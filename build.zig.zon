@@ -1,0 +1,23 @@
+.{
+    // The package name, as an enum literal.
+    .name = .jsn_prototype_1,
+
+    // The version of the prototype.
+    .version = "0.1.0",
+
+    // The compiler the project is built and tested with, locked in mise.toml. Zig 0.16 moved file
+    // and process access under std.Io, which the compiler uses.
+    .minimum_zig_version = "0.16.0",
+
+    // Identifies the package to the build system. Generated once and never changed.
+    .fingerprint = 0x291971c5efa8dae5,
+
+    .dependencies = .{},
+
+    // What goes into the package when another project fetches it.
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
