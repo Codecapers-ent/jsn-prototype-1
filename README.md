@@ -64,6 +64,11 @@ The compiler tokenizes and parses the entry module and every module it imports i
 | `scripts/test-hello-world.sh zig-out/bin/jsn` | The smoke test for `examples/hello.js`: compiles it, runs the executable and checks its output and exit code. Run `zig build` first. |
 | `scripts/test-functions.sh zig-out/bin/jsn` | The smoke test for `examples/functions.js`, which calls functions in the same file. Run `zig build` first. |
 | `scripts/test-imports.sh zig-out/bin/jsn` | The smoke test for `examples/imports/main.js`, which calls functions imported from other files. Run `zig build` first. |
+| `scripts/test-imports-anywhere.sh zig-out/bin/jsn` | The smoke test for `examples/imports-anywhere/main.js`, which has imports between functions and after the entry call. Run `zig build` first. |
+| `scripts/test-import-cycle.sh zig-out/bin/jsn` | The smoke test for `examples/import-cycle/main.js`, whose modules import each other. Run `zig build` first. |
+| `scripts/test-call-chain.sh zig-out/bin/jsn` | The smoke test for `examples/call-chain/main.js`, which calls through three imported modules and back. Run `zig build` first. |
+| `scripts/test-shared-module.sh zig-out/bin/jsn` | The smoke test for `examples/shared-module/main.js`, where three modules import the same one. Run `zig build` first. |
+| `scripts/test-recursion.sh zig-out/bin/jsn` | The smoke test for `examples/recursion.js`, whose functions call each other until the stack runs out. Run `zig build` first. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
 
 Each script has a `.md` file beside it with its arguments.
@@ -78,7 +83,12 @@ Each script has a `.md` file beside it with its arguments.
 ├── examples/                   Holds the example programs, each with a smoke test in scripts/.
 │   ├── hello.js                Prints one line from one function.
 │   ├── functions.js            Calls functions in the same file.
-│   └── imports/main.js         Calls functions imported from greetings.js and parting/farewells.js.
+│   ├── recursion.js            Has two functions that call each other until the stack runs out.
+│   ├── imports/main.js         Calls functions imported from greetings.js and parting/farewells.js.
+│   ├── imports-anywhere/main.js Imports between functions and after the entry call.
+│   ├── import-cycle/main.js    Calls back and forth between two modules that import each other.
+│   ├── call-chain/main.js      Calls through three imported modules and back.
+│   └── shared-module/main.js   Calls one module that three others import.
 ├── scripts/                    Holds the smoke tests, their shared steps and the coverage check.
 └── src/                        Holds the compiler's source.
     ├── main.zig                Is the entry point: reads the source files and writes the executable.
@@ -86,7 +96,7 @@ Each script has a `.md` file beside it with its arguments.
         ├── compiler.zig        Loads every module, then runs the resolver and the code generator.
         ├── tokenizer.zig       Splits the source into tokens.
         ├── parser.zig          Parses the tokens into the tree in ast.zig.
-        ├── resolver.zig        Resolves imports and calls and checks for call cycles.
+        ├── resolver.zig        Resolves each import and call to the function it names.
         ├── code-generator.zig  Builds the executable from the tree.
         ├── x86-64-encoder.zig  Encodes the x86_64 instructions the code generator uses.
         └── elf-header.zig      Encodes the ELF headers of the executable.

@@ -53,13 +53,61 @@ function main() {
 main()
 ```
 
+A function can call itself, directly or through other functions. This is `examples/recursion.js`, where `ping` and `pong` call each other. The language has no conditions yet, so a function that calls itself never stops on its own: the program prints until the stack runs out (see [Meaning](#meaning)).
+
+```js
+function main() {
+  console.log("ping and pong call each other until the stack runs out")
+  ping()
+}
+
+function ping() {
+  console.log("ping")
+  pong()
+}
+
+function pong() {
+  console.log("pong")
+  ping()
+}
+
+main()
+```
+
+An import can go anywhere at the top level of a module: before, between or after its functions, and after the entry call. This is `examples/imports-anywhere/main.js`:
+
+```js
+import { first } from "./steps.js"
+
+function main() {
+  first()
+  second()
+  third()
+}
+
+import { second } from "./steps.js"
+
+main()
+
+import { third } from "./steps.js"
+```
+
+More examples show the other ways modules fit together, and each has a smoke test in `scripts/` that checks its `console.log` lines come out in order:
+
+| Example | What it shows |
+| --- | --- |
+| `examples/import-cycle/main.js` | Two modules that import each other, with calls going back and forth between them. |
+| `examples/call-chain/main.js` | A chain of calls through three imported modules, printing on the way in and on the way back out. |
+| `examples/shared-module/main.js` | One module imported by three others, each calling the same function. |
+
 ## Grammar
 
 The grammar is in EBNF (ISO 14977). Text in double quotes is a terminal. `console`, `log` and `from` are identifiers whose text the parser checks.
 
 ```ebnf
-entry_module         = { import_declaration } , { function_declaration } , entry_call ;
-imported_module      = { import_declaration } , { function_declaration } ;
+entry_module         = { module_item } , entry_call , { import_declaration } ;
+imported_module      = { module_item } ;
+module_item          = import_declaration | function_declaration ;
 import_declaration   = "import" , "{" , identifier , { "," , identifier } , "}" , "from" , module_path ;
 module_path          = string_literal ;
 function_declaration = [ "export" ] , "function" , identifier , "(" , ")" , "{" , { statement } , "}" ;
@@ -93,6 +141,7 @@ The identifiers `function`, `import` and `export` are keywords. Whitespace separ
 - A module path names another file relative to the directory of the module that imports it. It starts with `./` or `../` and ends with `.js`, for example `"./greetings.js"` or `"../greetings.js"`. The compiler reports an error for any other path.
 - Each file is loaded once, however many modules import it and by whatever path. Two paths name the same file when they are the same after resolving their `.` and `..` segments.
 - Modules may import each other in a cycle. Only calls run, so a cycle of imports is fine.
+- An import can go anywhere at the top level of a module, but not inside a function. Where it stands makes no difference: every name it imports can be called from anywhere in the module, including from functions above it and from the entry call.
 - The compiler reports an error when an imported file cannot be read. The error points at the module path in the import.
 - Only the entry module ends with a call. An imported module that has a call outside a function is a syntax error.
 - Every file has the 1 MiB size limit that the entry file has.
@@ -102,12 +151,13 @@ The identifiers `function`, `import` and `export` are keywords. Whitespace separ
 - Each module has its own set of names: the functions it declares and the names it imports. A name appears once in that set. The compiler reports an error when two functions, two imported names, or a function and an imported name in the same module share a name.
 - Every call, the entry call included, names a function in its own module's set of names. The compiler reports an error when it names anything else.
 - Every imported name is a function that the imported module declares with `export`. The compiler reports an error when the imported module has no such function, or has it without `export`. A module cannot export a name that it imports.
-- Calls must not form a cycle, because with no conditions a function that calls itself, directly or through other functions, never ends. The compiler reports an error at a call that closes a cycle. This holds for every function in every module, whether the program calls it or not.
+- A function can call itself, directly or through other functions, in the same module or across modules.
 
 ## Meaning
 
 - Running the program runs the entry call.
 - A call runs the body of the function it names, then carries on with the statement after the call.
+- Every call that has not finished yet takes space on the stack. The language has no conditions yet, so a function that calls itself never finishes, and the program runs until the stack runs out. The kernel then ends it with the signal `SIGSEGV`, which a shell reports as exit code 139. Everything it wrote before that has already gone to standard output. How many calls fit depends on the stack size limit, which `ulimit -s` shows.
 - Each `log_call` writes its string, then a line feed, to standard output.
 - The program exits with code 0 when every write succeeds. It exits with code 1 as soon as a write fails or writes fewer bytes than asked.
 
