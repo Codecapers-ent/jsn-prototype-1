@@ -1,0 +1,15 @@
+# test-examples.sh
+
+Runs the smoke test of every example at once and writes an overview of the results. The smoke tests are the `scripts/test-*.sh` scripts other than this one, [test-unit.sh](test-unit.md) and [test-coverage.sh](test-coverage.md), so a new example's smoke test is picked up without changing this script.
+
+```sh
+zig build
+scripts/test-examples.sh zig-out/bin/jsn tmp/examples
+```
+
+| Argument | Required | What it does |
+| --- | --- | --- |
+| `<compiler>` | Yes | The path of the jsn compiler to test. |
+| `<log-directory>` | Yes | The directory to write each smoke test's output, `<test>.log`, and `examples.results`, the result of each smoke test, to. |
+
+Each smoke test works in its own temporary directory, so they all run at the same time. When they have finished, it prints the overview with [write-test-overview.sh](write-test-overview.md). It exits with code 0 and prints `PASS` when every smoke test passes. Otherwise it prints the log of each failed smoke test and `FAIL`, and exits with code 1.

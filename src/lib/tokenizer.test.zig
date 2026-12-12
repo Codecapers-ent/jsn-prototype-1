@@ -105,13 +105,14 @@ test "tokenize frees everything when an allocation fails" {
 //
 test "read_token reads each punctuator" {
     var diagnostic: Diagnostic = undefined;
-    const source = "(){}.";
+    const source = "(){}.,";
     const expected_kinds = [_]Token.Kind{
         .left_parenthesis,
         .right_parenthesis,
         .left_brace,
         .right_brace,
         .period,
+        .comma,
     };
     for (expected_kinds, 0..) |expected_kind, offset| {
         const token = try tokenizer.read_token(source, @intCast(offset), &diagnostic);
@@ -255,4 +256,24 @@ test "__read_token_identifier recognises the keyword function" {
 
     const identifier = tokenizer.__read_token_identifier("functions", 0);
     try expectEqual(Token.Kind.identifier, identifier.kind);
+}
+
+//
+// Checks __read_token_identifier gives the keyword kinds for `import` and `export`, and the
+// identifier kind for `from`, which the parser checks by its text.
+//
+test "__read_token_identifier recognises the keywords import and export" {
+    const import_keyword = tokenizer.__read_token_identifier("import {", 0);
+    try expectEqual(Token.Kind.keyword_import, import_keyword.kind);
+    try expectEqual(6, import_keyword.end);
+
+    const export_keyword = tokenizer.__read_token_identifier("export function", 0);
+    try expectEqual(Token.Kind.keyword_export, export_keyword.kind);
+    try expectEqual(6, export_keyword.end);
+
+    const from = tokenizer.__read_token_identifier("from", 0);
+    try expectEqual(Token.Kind.identifier, from.kind);
+
+    const longer = tokenizer.__read_token_identifier("imports", 0);
+    try expectEqual(Token.Kind.identifier, longer.kind);
 }

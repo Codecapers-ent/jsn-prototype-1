@@ -1,0 +1,129 @@
+#
+# Tests the jsn compiler: runs every unit test, runs the smoke test of every example and checks
+# that the unit tests and a compile run every line of src/. It only reads the repository and
+# changes nothing. It runs on every push to main, on pull requests that change the compiler, its
+# examples or its tests, and by hand from the Actions tab. docs/workflows/test-compiler.md
+# describes it.
+#
+name: Test Compiler
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - "src/**"
+      - "examples/**"
+      - "scripts/**"
+      - "build.zig"
+      - "build.zig.zon"
+      - "mise.toml"
+      - ".github/workflows/test-compiler.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  #
+  # kcov is not in Ubuntu's packages, so the coverage job builds this tag from source.
+  #
+  KCOV_VERSION: v44
+
+jobs:
+  #
+  # Builds the compiler and its unit tests and runs every unit test. It needs no other job, so
+  # it runs at the same time as the smoke tests and the coverage check.
+  #
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Runs every unit test and writes the overview, one category per test file, to the run
+      # summary.
+      #
+      - name: Run the unit tests
+        run: scripts/test-unit.sh tmp/unit-tests
+
+  #
+  # Builds the compiler and runs the smoke test of every example: compile it, run it and check
+  # its output and exit codes. It needs no other job.
+  #
+  smoke-tests:
+    name: Smoke tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Runs every smoke test at once and writes the overview to the run summary.
+      #
+      - name: Run the smoke tests
+        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples
+
+  #
+  # Runs the unit tests and one compile under kcov and fails unless every line of src/ ran. It
+  # needs no other job.
+  #
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Builds kcov from its tag with the libraries its build needs, as its INSTALL.md
+      # describes.
+      #
+      - name: Install kcov
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes binutils-dev cmake libcurl4-openssl-dev libdw-dev \
+            libelf-dev libiberty-dev libssl-dev zlib1g-dev
+          git clone --depth 1 --branch "$KCOV_VERSION" https://github.com/SimonKagstrom/kcov.git \
+            "$RUNNER_TEMP/kcov"
+          cmake -S "$RUNNER_TEMP/kcov" -B "$RUNNER_TEMP/kcov/build"
+          cmake --build "$RUNNER_TEMP/kcov/build" --parallel
+          sudo cmake --install "$RUNNER_TEMP/kcov/build"
+          kcov --version
+
+      #
+      # Measures the coverage and writes the overview, one line per file, to the run summary.
+      #
+      - name: Check the coverage
+        run: scripts/test-coverage.sh tmp/coverage

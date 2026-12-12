@@ -1,6 +1,7 @@
 //
-// The jsn command: reads a jsn source file, compiles it and writes the Linux x86_64 executable,
-// reporting each problem on standard error with a nonzero exit code.
+// The jsn command: reads a jsn program's entry file, compiles it with the files it imports and
+// writes the Linux x86_64 executable, reporting each problem on standard error with a nonzero
+// exit code.
 //
 
 const std = @import("std");
@@ -10,12 +11,12 @@ const compiler = @import("lib/compiler.zig");
 const diagnostic_module = @import("lib/diagnostic.zig");
 const elf_header = @import("lib/elf-header.zig");
 const parser = @import("lib/parser.zig");
+const resolver = @import("lib/resolver.zig");
 const tokenizer = @import("lib/tokenizer.zig");
 const x86_64_encoder = @import("lib/x86-64-encoder.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-const Diagnostic = diagnostic_module.Diagnostic;
 
 //
 // Runs the jsn command with the process's arguments in the current directory, then exits with the
@@ -37,10 +38,11 @@ pub fn main(init: std.process.Init) !void {
 }
 
 //
-// Compiles the source file named by `arguments[1]` to the executable `arguments[2]`, both relative
-// to `directory`, and returns the exit code for the process: 0 on success, 1 when a file cannot be
-// read or written or the source has a syntax error, and 2 when the arguments are wrong. Each
-// problem is reported on `stderr`.
+// Compiles the program whose entry file is named by `arguments[1]` to the executable
+// `arguments[2]`, both relative to `directory`, reading the files it imports from `directory`
+// too. Returns the exit code for the process: 0 on success, 1 when a file cannot be read or
+// written or the program has an error, and 2 when the arguments are wrong. Each problem is
+// reported on `stderr`.
 //
 pub fn run(
     io: std.Io,
@@ -89,16 +91,23 @@ pub fn run(
 
     assert(source.len <= compiler.source_size_max);
 
-    var diagnostic: Diagnostic = undefined;
-    const executable = compiler.compile(gpa, source, &diagnostic) catch |err| switch (err) {
+    const disk_file_reader: RunDiskFileReader = .{
+        .io = io,
+        .directory = directory,
+    };
+    var error_report: compiler.ErrorReport = undefined;
+    const executable = compiler.compile(gpa, source_path, source, .{
+        .context = &disk_file_reader,
+        .read_file = __run_read_file_callback,
+    }, &error_report) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidSyntax => {
-            const location = diagnostic_module.source_location(source, diagnostic.offset);
+        error.InvalidSyntax, error.InvalidProgram => {
+            defer gpa.free(error_report.module_path);
             try stderr.print("{s}:{d}:{d}: {s}\n", .{
-                source_path,
-                location.line,
-                location.column,
-                diagnostic.message,
+                error_report.module_path,
+                error_report.location.line,
+                error_report.location.column,
+                error_report.message,
             });
             return 1;
         },
@@ -125,6 +134,50 @@ pub fn run(
     return 0;
 }
 
+//
+// Where __run_read_file_callback reads the files of imported modules from: the directory run
+// works in, with the Io to read it.
+//
+pub const RunDiskFileReader = struct {
+    //
+    // The Io run was given, which every file access needs.
+    //
+    io: std.Io,
+
+    //
+    // The directory the paths are relative to, the same one the entry file is read from.
+    //
+    directory: std.Io.Dir,
+};
+
+//
+// Reads the file at `path` for the compiler, through the RunDiskFileReader `context` points at,
+// so run can give the compiler a file reader that reads from disk. Returns the bytes, owned by
+// the caller, or the compiler.ReadFileError that tells the person what is wrong with the path.
+//
+pub fn __run_read_file_callback(
+    context: *const anyopaque,
+    gpa: Allocator,
+    path: []const u8,
+) compiler.ReadFileError![]u8 {
+    assert(path.len > 0);
+
+    const disk_file_reader: *const RunDiskFileReader = @ptrCast(@alignCast(context));
+    const bytes = disk_file_reader.directory.readFileAlloc(
+        disk_file_reader.io,
+        path,
+        gpa,
+        .limited(compiler.source_size_max + 1),
+    ) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.StreamTooLong => return error.FileTooLarge,
+        error.FileNotFound => return error.FileNotFound,
+        else => return error.FileUnreadable,
+    };
+    assert(bytes.len <= compiler.source_size_max);
+    return bytes;
+}
+
 test {
     _ = @import("main.test.zig");
 
@@ -138,6 +191,7 @@ test {
     _ = diagnostic_module;
     _ = elf_header;
     _ = parser;
+    _ = resolver;
     _ = tokenizer;
     _ = x86_64_encoder;
 }

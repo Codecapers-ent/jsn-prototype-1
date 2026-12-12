@@ -3,7 +3,8 @@
 # Builds the compiler and its unit tests, runs the unit tests and one compile of
 # examples/hello.js under kcov, merges the two reports and fails unless every line of src/
 # outside the test files ran. The compile under kcov covers main, which the unit tests cannot
-# call because it ends the process.
+# call because it ends the process. It writes the overview of the coverage, one line per file,
+# with scripts/write-test-overview.sh.
 #
 
 set -euo pipefail
@@ -32,13 +33,16 @@ kcov --merge "$report_directory/merged" \
   "$report_directory/unit-tests" "$report_directory/compiler"
 
 coverage_file="$report_directory/merged/kcov-merged/coverage.json"
-uncovered=$(jq -r '.files[] | select(.covered_lines != .total_lines)
-  | "\(.file): \(.covered_lines) of \(.total_lines) lines ran"' "$coverage_file")
-if [ -n "$uncovered" ]; then
-  echo "FAIL: These files have lines that never ran:" >&2
-  echo "$uncovered" >&2
-  echo "Report: $report_directory/merged/index.html" >&2
+results_file="$report_directory/coverage.results"
+jq -r '.files[] | [(if .covered_lines == .total_lines then "PASS" else "FAIL" end), "",
+  "\(.file | sub(".*/src/"; "src/")): \(.covered_lines) of \(.total_lines) lines ran"] | @tsv' \
+  "$coverage_file" | sort -t "$(printf '\t')" -k 3 > "$results_file"
+"$repository_root/scripts/write-test-overview.sh" "Coverage" \
+  "Every line of src/ outside the test files, run by the unit tests and one compile under kcov." \
+  "$results_file"
+echo "Report: $report_directory/merged/index.html"
+if grep -q '^FAIL' "$results_file"; then
+  echo "FAIL: Some files in src/ have lines that never ran." >&2
   exit 1
 fi
 echo "PASS: Every line of src/ ran. Coverage $(jq -r .percent_covered "$coverage_file")%."
-echo "Report: $report_directory/merged/index.html"

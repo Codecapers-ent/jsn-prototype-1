@@ -38,6 +38,8 @@ pub const Token = struct {
     //
     pub const Kind = enum {
         keyword_function,
+        keyword_import,
+        keyword_export,
         identifier,
         string_literal,
         left_parenthesis,
@@ -45,6 +47,7 @@ pub const Token = struct {
         left_brace,
         right_brace,
         period,
+        comma,
         end_of_file,
     };
 };
@@ -108,6 +111,7 @@ pub fn read_token(source: []const u8, start: u32, diagnostic: *Diagnostic) Synta
         '{' => .left_brace,
         '}' => .right_brace,
         '.' => .period,
+        ',' => .comma,
         '"' => {
             return __read_token_string_literal(source, token_start, diagnostic);
         },
@@ -198,8 +202,8 @@ pub fn __read_token_string_literal(
 }
 
 //
-// Reads the identifier, or the keyword `function`, that starts at `start`, so read_token can
-// return it.
+// Reads the identifier, or the keyword `function`, `import` or `export`, that starts at `start`,
+// so read_token can return it.
 //
 pub fn __read_token_identifier(source: []const u8, start: u32) Token {
     assert(start < source.len);
@@ -216,9 +220,18 @@ pub fn __read_token_identifier(source: []const u8, start: u32) Token {
         }
     }
     assert(offset > start);
+    const text = source[start..offset];
     var kind: Token.Kind = .identifier;
-    if (std.mem.eql(u8, source[start..offset], "function")) {
+    if (std.mem.eql(u8, text, "function")) {
         kind = .keyword_function;
+    } else {
+        if (std.mem.eql(u8, text, "import")) {
+            kind = .keyword_import;
+        } else {
+            if (std.mem.eql(u8, text, "export")) {
+                kind = .keyword_export;
+            }
+        }
     }
     return .{
         .kind = kind,

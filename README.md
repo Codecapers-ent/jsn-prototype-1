@@ -70,16 +70,20 @@ The compiler tokenizes and parses the entry module and every module it imports i
 | `scripts/test-shared-module.sh zig-out/bin/jsn` | The smoke test for `examples/shared-module/main.js`, where three modules import the same one. Run `zig build` first. |
 | `scripts/test-recursion.sh zig-out/bin/jsn` | The smoke test for `examples/recursion.js`, whose functions call each other until the stack runs out. Run `zig build` first. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
+| `scripts/test-unit.sh tmp/unit-tests` | Every unit test, with an overview of the results by test file. |
+| `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test at once, with an overview of the results. Run `zig build` first. |
 
-Each script has a `.md` file beside it with its arguments.
+Each script has a `.md` file beside it with its arguments. The [Test Compiler workflow](docs/workflows/test-compiler.md) runs the unit tests, the smoke tests and the coverage check on every push to `main` and on pull requests, and shows an overview of each on the run page.
 
 ## Layout
 
 ```
 .
+├── .github/workflows/          Holds the Test Compiler workflow.
 ├── build.zig                   Builds the compiler and the unit tests.
 ├── docs/language.md            Defines the jsn language in EBNF.
 ├── docs/how-it-works.md        Explains how the compiler and the executables it writes work.
+├── docs/workflows/             Describes each GitHub Actions workflow.
 ├── examples/                   Holds the example programs, each with a smoke test in scripts/.
 │   ├── hello.js                Prints one line from one function.
 │   ├── functions.js            Calls functions in the same file.
@@ -89,7 +93,7 @@ Each script has a `.md` file beside it with its arguments.
 │   ├── import-cycle/main.js    Calls back and forth between two modules that import each other.
 │   ├── call-chain/main.js      Calls through three imported modules and back.
 │   └── shared-module/main.js   Calls one module that three others import.
-├── scripts/                    Holds the smoke tests, their shared steps and the coverage check.
+├── scripts/                    Holds the test scripts, their shared steps and the coverage check.
 └── src/                        Holds the compiler's source.
     ├── main.zig                Is the entry point: reads the source files and writes the executable.
     └── lib/                    Holds the compiler library that main.zig calls.

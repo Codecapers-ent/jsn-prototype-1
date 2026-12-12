@@ -7,7 +7,6 @@
 const std = @import("std");
 const main_module = @import("main.zig");
 const compiler = @import("lib/compiler.zig");
-const diagnostic_module = @import("lib/diagnostic.zig");
 
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -81,14 +80,105 @@ test "run writes the executable" {
         .unlimited,
     );
     defer std.testing.allocator.free(written);
-    var diagnostic: diagnostic_module.Diagnostic = undefined;
-    const expected = try compiler.compile(std.testing.allocator, hello_source, &diagnostic);
+    const disk_file_reader: main_module.RunDiskFileReader = .{
+        .io = std.testing.io,
+        .directory = temporary.dir,
+    };
+    var error_report: compiler.ErrorReport = undefined;
+    const expected = try compiler.compile(std.testing.allocator, "hello.js", hello_source, .{
+        .context = &disk_file_reader,
+        .read_file = main_module.__run_read_file_callback,
+    }, &error_report);
     defer std.testing.allocator.free(expected);
     try expectEqualSlices(u8, expected, written);
 
     const stat = try temporary.dir.statFile(std.testing.io, "hello", .{});
     const owner_execute = 0o100;
     try expectEqual(owner_execute, stat.permissions.toMode() & owner_execute);
+}
+
+//
+// Writes a program of two modules into `directory`: app/main.js imports greet from
+// app/lib/greet.js, so run has to read an imported file from a subdirectory.
+//
+fn write_imports_program(directory: std.Io.Dir) !void {
+    try directory.createDirPath(std.testing.io, "app/lib");
+    try directory.writeFile(std.testing.io, .{
+        .sub_path = "app/main.js",
+        .data = "import { greet } from \"./lib/greet.js\"\nfunction main() { greet() }\nmain()\n",
+    });
+    try directory.writeFile(std.testing.io, .{
+        .sub_path = "app/lib/greet.js",
+        .data = "export function greet() {\n  console.log(\"Hello\")\n}\n",
+    });
+}
+
+//
+// Checks run reads the modules the entry file imports from disk and writes the executable.
+//
+test "run compiles a program with an imported module" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try write_imports_program(temporary.dir);
+
+    const result = try run_in(temporary.dir, &.{ "jsn", "app/main.js", "greet" });
+    try expectEqual(0, result.exit_code);
+    try expectEqualStrings("", stderr_text(&result));
+
+    const written = try temporary.dir.readFileAlloc(
+        std.testing.io,
+        "greet",
+        std.testing.allocator,
+        .unlimited,
+    );
+    defer std.testing.allocator.free(written);
+    try std.testing.expect(std.mem.startsWith(u8, written, std.elf.MAGIC));
+    try std.testing.expect(std.mem.endsWith(u8, written, "Hello\n"));
+}
+
+//
+// Checks run reports an error in an imported module with that module's path, line and column.
+//
+test "run reports an error in an imported module" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.createDirPath(std.testing.io, "app");
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "app/main.js",
+        .data = "import { b } from \"./b.js\"\nfunction main() { b() }\nmain()\n",
+    });
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "app/b.js",
+        .data = "function b() {}\n",
+    });
+
+    const result = try run_in(temporary.dir, &.{ "jsn", "app/main.js", "out" });
+    try expectEqual(1, result.exit_code);
+    try expectEqualStrings(
+        "app/main.js:1:10: The imported module declares this function without 'export'. " ++
+            "Add 'export' to its declaration to import it.\n",
+        stderr_text(&result),
+    );
+}
+
+//
+// Checks run reports an imported file that does not exist at the module path in the import.
+//
+test "run reports a missing imported file" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "main.js",
+        .data = "import { b } from \"./b.js\"\nfunction main() { b() }\nmain()\n",
+    });
+
+    const result = try run_in(temporary.dir, &.{ "jsn", "main.js", "out" });
+    try expectEqual(1, result.exit_code);
+    try expectEqualStrings(
+        "main.js:1:19: No file exists at this module path. " ++
+            "Check the path against the files beside this module.\n",
+        stderr_text(&result),
+    );
 }
 
 //
@@ -192,7 +282,7 @@ test "run reports an executable it cannot write" {
 }
 
 //
-// Calls run on the example with the allocator checkAllAllocationFailures gives.
+// Calls run on the program in app/main.js with the allocator checkAllAllocationFailures gives.
 //
 fn run_example(gpa: Allocator, directory: std.Io.Dir) !void {
     var stderr_buffer: [512]u8 = undefined;
@@ -201,7 +291,7 @@ fn run_example(gpa: Allocator, directory: std.Io.Dir) !void {
         std.testing.io,
         gpa,
         directory,
-        &.{ "jsn", "hello.js", "hello" },
+        &.{ "jsn", "app/main.js", "greet" },
         &stderr,
     );
     try expectEqual(0, exit_code);
@@ -213,14 +303,90 @@ fn run_example(gpa: Allocator, directory: std.Io.Dir) !void {
 test "run frees everything when an allocation fails" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
-    try temporary.dir.writeFile(std.testing.io, .{
-        .sub_path = "hello.js",
-        .data = hello_source,
-    });
+    try write_imports_program(temporary.dir);
 
     try std.testing.checkAllAllocationFailures(
         std.testing.allocator,
         run_example,
+        .{temporary.dir},
+    );
+}
+
+//
+// Calls __run_read_file_callback for `path` in `directory`.
+//
+fn read_file_in(
+    gpa: Allocator,
+    directory: std.Io.Dir,
+    path: []const u8,
+) compiler.ReadFileError![]u8 {
+    const disk_file_reader: main_module.RunDiskFileReader = .{
+        .io = std.testing.io,
+        .directory = directory,
+    };
+    return main_module.__run_read_file_callback(&disk_file_reader, gpa, path);
+}
+
+//
+// Checks __run_read_file_callback returns the bytes of a file in the directory.
+//
+test "__run_read_file_callback reads a file" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try write_imports_program(temporary.dir);
+
+    const bytes = try read_file_in(std.testing.allocator, temporary.dir, "app/lib/greet.js");
+    defer std.testing.allocator.free(bytes);
+    try expectEqualStrings("export function greet() {\n  console.log(\"Hello\")\n}\n", bytes);
+}
+
+//
+// Checks __run_read_file_callback turns each failure into the compiler.ReadFileError for it: a
+// missing file, a file over the limit, and a path it cannot read because part of it is a file.
+//
+test "__run_read_file_callback reports each failure" {
+    const gpa = std.testing.allocator;
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try write_imports_program(temporary.dir);
+    const large = try gpa.alloc(u8, compiler.source_size_max + 1);
+    defer gpa.free(large);
+    @memset(large, ' ');
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "large.js",
+        .data = large,
+    });
+
+    try std.testing.expectError(error.FileNotFound, read_file_in(gpa, temporary.dir, "x.js"));
+    try std.testing.expectError(
+        error.FileTooLarge,
+        read_file_in(gpa, temporary.dir, "large.js"),
+    );
+    try std.testing.expectError(
+        error.FileUnreadable,
+        read_file_in(gpa, temporary.dir, "app/main.js/x.js"),
+    );
+}
+
+//
+// Calls __run_read_file_callback with the allocator checkAllAllocationFailures gives, freeing the
+// result.
+//
+fn read_file_example(gpa: Allocator, directory: std.Io.Dir) !void {
+    const bytes = try read_file_in(gpa, directory, "app/lib/greet.js");
+    gpa.free(bytes);
+}
+
+//
+// Checks __run_read_file_callback returns OutOfMemory and leaks nothing when its allocation fails.
+//
+test "__run_read_file_callback frees everything when an allocation fails" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try write_imports_program(temporary.dir);
+    try std.testing.checkAllAllocationFailures(
+        std.testing.allocator,
+        read_file_example,
         .{temporary.dir},
     );
 }
