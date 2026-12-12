@@ -144,7 +144,7 @@ The identifiers `function`, `import` and `export` are keywords. Whitespace separ
 - An import can go anywhere at the top level of a module, but not inside a function. Where it stands makes no difference: every name it imports can be called from anywhere in the module, including from functions above it and from the entry call.
 - The compiler reports an error when an imported file cannot be read. The error points at the module path in the import.
 - Only the entry module ends with a call. An imported module that has a call outside a function is a syntax error.
-- Every file has the 1 MiB size limit that the entry file has.
+- Every file has the 1 MiB size limit that the entry file has. All the files of a program together have a limit of 64 MiB, and the compiler reports an error at the import that takes the program over it.
 
 ## Names
 
@@ -163,4 +163,4 @@ The identifiers `function`, `import` and `export` are keywords. Whitespace separ
 
 ## Errors
 
-Every error is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the path of the module the error is in. The first error stops the compile.
+Every error is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the path of the module the error is in, relative to the directory the compiler runs in, with its `.` and `..` segments resolved. The first error stops the compile.

@@ -82,3 +82,28 @@ test "encode_jne_relative32 encodes the displacement" {
 test "syscall is 0f 05" {
     try expectEqualSlices(u8, "\x0f\x05", &encoder.syscall);
 }
+
+//
+// Checks encode_call_relative32 writes e8 and the displacement, little-endian, for a call
+// forwards and a call backwards. The bytes are what an assembler gives for `call` to a label that
+// far from the end of the call.
+//
+test "encode_call_relative32 encodes the displacement" {
+    try expectEqualSlices(
+        u8,
+        "\xe8\x10\x00\x00\x00",
+        &encoder.encode_call_relative32(16),
+    );
+    try expectEqualSlices(
+        u8,
+        "\xe8\xfb\xff\xff\xff",
+        &encoder.encode_call_relative32(-5),
+    );
+}
+
+//
+// Checks ret is c3.
+//
+test "ret is c3" {
+    try expectEqualSlices(u8, "\xc3", &encoder.ret);
+}

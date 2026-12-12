@@ -14,8 +14,16 @@ const assert = std.debug.assert;
 pub const SyntaxError = error{InvalidSyntax};
 
 //
-// A compile error the tokenizer or the parser found, so main.zig can print the message with the
-// line and column of the offset.
+// The error the compiler returns when the program keeps to the grammar but breaks a rule of
+// docs/language.md about modules or names: a module that cannot be loaded, a name declared twice
+// or a call to a name that is not there. The compiler and the resolver fill in a Diagnostic
+// before returning it.
+//
+pub const ProgramError = error{InvalidProgram};
+
+//
+// A compile error the tokenizer, the parser or the resolver found in one module, so the compiler
+// can report the message with the line and column of the offset.
 //
 pub const Diagnostic = struct {
     //
@@ -68,6 +76,24 @@ pub fn source_location(source: []const u8, offset: u32) SourceLocation {
     assert(location.column <= offset + 1);
     return location;
 }
+
+//
+// A Diagnostic and the module it is in, so the compiler can tell which module's path and source
+// the offset belongs to. The resolver works on every module at once, so it fills this in rather
+// than a bare Diagnostic.
+//
+pub const ModuleDiagnostic = struct {
+    //
+    // The index of the module in the compiler's list of loaded modules, where the entry module is
+    // 0.
+    //
+    module_index: u32,
+
+    //
+    // The offset in that module's source and the message.
+    //
+    diagnostic: Diagnostic,
+};
 
 test {
     _ = @import("diagnostic.test.zig");

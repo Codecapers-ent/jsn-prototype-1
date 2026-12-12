@@ -1,0 +1,13 @@
+# test-unit.sh
+
+Runs every unit test and writes an overview of the results. It builds the compiler and its unit tests, runs the test binary, saves its output to a log and prints the overview with [write-test-overview.sh](write-test-overview.md), one category per test file.
+
+```sh
+scripts/test-unit.sh tmp/unit-tests
+```
+
+| Argument | Required | What it does |
+| --- | --- | --- |
+| `<log-directory>` | Yes | The directory to write `unit-tests.log`, the test runner's output, and `unit-tests.results`, the result of each test, to. |
+
+It needs `zig` on the path. It reads each line the test runner prints, such as `<index>/<count> lib.parser.test.test.<test name>...OK`, and puts the test under the test file it is in, here `src/lib/parser.test.zig`. It exits with code 0 and prints `PASS` when every test passes. Otherwise it prints the log and `FAIL`, and exits with code 1. When the test binary fails without naming a failed test, for example when it crashes, the overview gets a failed line for the whole run.

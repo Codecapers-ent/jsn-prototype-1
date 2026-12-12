@@ -86,6 +86,28 @@ pub fn encode_jne_relative32(displacement: i32) [6]u8 {
     return bytes;
 }
 
+//
+// The `ret` instruction (the "zo" form: opcode 0xc3), which pops the return address a `call`
+// pushed and jumps to it, so a function's code returns to the statement after its call.
+//
+pub const ret = [1]u8{
+    0xc3,
+};
+
+//
+// Encodes `call rel32` (the "d" form: 0xe8, then the displacement). The processor pushes the
+// address of the next instruction and adds the displacement to it, so `displacement` counts from
+// the end of these 5 bytes.
+//
+pub fn encode_call_relative32(displacement: i32) [5]u8 {
+    var bytes: [5]u8 = undefined;
+    bytes[0] = 0xe8;
+    std.mem.writeInt(i32, bytes[1..5], displacement, .little);
+    assert(bytes[0] == 0xe8);
+    assert(std.mem.readInt(i32, bytes[1..5], .little) == displacement);
+    return bytes;
+}
+
 test {
     _ = @import("x86-64-encoder.test.zig");
 }

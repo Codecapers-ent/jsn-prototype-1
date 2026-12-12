@@ -10,4 +10,4 @@ scripts/test-coverage.sh tmp/coverage
 | --- | --- | --- |
 | `<report-directory>` | Yes | The directory to write the kcov reports to. The merged report is `<report-directory>/merged/index.html`. |
 
-It needs `zig`, `kcov` and `jq` on the path. It prints `PASS` and the path of the report when every line ran, and lists each file with lines that never ran otherwise.
+It needs `zig`, `kcov` and `jq` on the path. It prints an overview with [write-test-overview.sh](write-test-overview.md), with one line per file saying how many of its lines ran, then the path of the report. It exits with code 0 and prints `PASS` when every line ran, and exits with code 1 and prints `FAIL` otherwise. The failed lines in the overview name the files with lines that never ran.
