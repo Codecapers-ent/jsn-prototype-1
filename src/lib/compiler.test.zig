@@ -13,6 +13,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
 const runtime_image_module = @import("runtime-image.zig");
+const stage_clock_module = @import("stage-clock.zig");
 const target_module = @import("target.zig");
 
 const expect = std.testing.expect;
@@ -429,6 +430,44 @@ fn expect_compile_loads(
     try result;
     try expectEqual(1, output_count);
     return open_count.load(.monotonic);
+}
+
+//
+// Checks compile marks its stages done on the clock in its options: moving the clock's last mark
+// back a second puts that second in the load stage, which compile marks first, the linker marks
+// the resolve, layout and generate stages, and compile leaves the free and write stages to its
+// caller.
+//
+test "compile marks its stages done on the stage clock" {
+    const gpa = std.testing.allocator;
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &imports_files,
+        .open_count = &open_count,
+    };
+    var clock: stage_clock_module.StageClock = undefined;
+    stage_clock_module.init_stage_clock(&clock, std.testing.io);
+    clock.last_mark.nanoseconds -= std.time.ns_per_s;
+    var error_report: compiler.ErrorReport = undefined;
+    var output_count: u32 = 0;
+    try compiler.compile(
+        gpa,
+        std.testing.io,
+        "imports/main.js",
+        memory_file_opener(&memory_files),
+        .{
+            .parallel = 2,
+            .runtime = test_runtime(),
+            .stage_clock = &clock,
+        },
+        counting_output(&output_count),
+        &error_report,
+    );
+    try expectEqual(1, output_count);
+    const Stage = stage_clock_module.Stage;
+    try expect(clock.stage_nanoseconds[@intFromEnum(Stage.load)] >= std.time.ns_per_s);
+    try expectEqual(@as(u64, 0), clock.stage_nanoseconds[@intFromEnum(Stage.free)]);
+    try expectEqual(@as(u64, 0), clock.stage_nanoseconds[@intFromEnum(Stage.write)]);
 }
 
 //

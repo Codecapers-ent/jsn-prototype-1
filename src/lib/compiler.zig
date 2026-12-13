@@ -19,6 +19,7 @@ const linker = @import("linker.zig");
 const lower_module = @import("lower-module.zig");
 const parser_module = @import("parser.zig");
 const runtime_image = @import("runtime-image.zig");
+const stage_clock_module = @import("stage-clock.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const target_module = @import("target.zig");
 const tokenizer_module = @import("tokenizer.zig");
@@ -212,6 +213,13 @@ pub const CompileOptions = struct {
     // functions the generated code calls and the linker places in the executable.
     //
     runtime: *const RuntimeImage,
+
+    //
+    // The clock to mark each stage done on, when the caller times the compile. compile marks the
+    // load stage (loading, parsing, lowering and making the machine code of every module), and
+    // the linker marks the resolve, layout and generate stages. The caller marks the rest.
+    //
+    stage_clock: ?*stage_clock_module.StageClock = null,
 };
 
 //
@@ -295,6 +303,8 @@ pub fn compile(
         }
     };
     defer gpa.free(load_order);
+
+    stage_clock_module.mark_stage_done(options.stage_clock, .load);
 
     var executable: Executable = undefined;
     const link_result = __compile_link(
@@ -408,6 +418,7 @@ pub fn __compile_link(
             .target = options.target,
             .runtime = options.runtime,
             .io = io,
+            .stage_clock = options.stage_clock,
         },
         executable,
         module_diagnostic,

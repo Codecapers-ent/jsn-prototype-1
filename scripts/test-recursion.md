@@ -5,7 +5,7 @@ A smoke test. It compiles `examples/recursion.js` with the given compiler and ru
 The test checks that:
 
 - the executable printed `ping and pong call each other until the stack runs out` first, then `ping` and `pong` in turn, one per line, at least 1,000 lines of them;
-- the operating system ended it because its stack overflowed: with `SIGSEGV`, which gives exit code 139, on Linux and macOS, and with `STATUS_STACK_OVERFLOW` on Windows;
+- the operating system ended it because its stack overflowed: with `SIGSEGV`, which gives exit code 139, on Linux and macOS, and on Windows with `STATUS_STACK_OVERFLOW`, or with `STATUS_ACCESS_VIOLATION` when the overflow comes inside `WriteFile`, which can step past the guard page at the end of the stack at once (exit code 127 or 139 under Git Bash);
 - it exits with code 1 when a write to standard output fails.
 
 ```sh

@@ -194,6 +194,14 @@ pub fn read_range(
 }
 
 //
+// Is the most bytes of one part that write_executable hands the writer at once. A single write of
+// a whole 100 MiB executable takes about 0.66 s on the Windows runner, while the same bytes
+// written 8 MiB at a time take about 0.03 s, and the smaller writes cost nothing on the other
+// platforms.
+//
+pub const write_chunk_length: usize = 8 * 1024 * 1024;
+
+//
 // Writes the whole file to `writer`: each part in turn, with zeros in the gaps and after the last
 // part.
 //
@@ -207,7 +215,12 @@ pub fn write_executable(
     for (executable.parts.items) |part| {
         assert(part.offset >= offset);
         try writer.splatByteAll(0, @intCast(part.offset - offset));
-        try writer.writeAll(part.bytes);
+        var written: usize = 0;
+        while (written < part.bytes.len) {
+            const chunk_end = @min(written + write_chunk_length, part.bytes.len);
+            try writer.writeAll(part.bytes[written..chunk_end]);
+            written = chunk_end;
+        }
         offset = part.offset + part.bytes.len;
     }
     try writer.splatByteAll(0, @intCast(executable.size - offset));

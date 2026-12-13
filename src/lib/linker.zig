@@ -40,6 +40,7 @@ const os_imports = @import("os-imports.zig");
 const pe_file = @import("pe-file.zig");
 const runtime_image = @import("runtime-image.zig");
 const startup_stub = @import("startup-stub.zig");
+const stage_clock_module = @import("stage-clock.zig");
 const target_module = @import("target.zig");
 const x86_64_backend = @import("x86-64-backend.zig");
 
@@ -55,6 +56,7 @@ const RelocationKind = machine_code.RelocationKind;
 const RuntimeImage = runtime_image.RuntimeImage;
 const Segment = executable_module.Segment;
 const Target = target_module.Target;
+const StageClock = stage_clock_module.StageClock;
 
 //
 // The name of the runtime function the startup stub calls.
@@ -595,6 +597,12 @@ pub const LinkOptions = struct {
     // Runs the tasks that hash the code signature on macOS.
     //
     io: std.Io,
+
+    //
+    // The clock to mark the resolve, layout and generate stages done on, when the caller times
+    // the compile with --timings.
+    //
+    stage_clock: ?*StageClock = null,
 };
 
 //
@@ -762,6 +770,7 @@ pub fn link_program(
     var link: ModuleLink = undefined;
     try module_linker.link_modules(gpa, inputs, &link, module_diagnostic);
     defer module_linker.free_module_link(gpa, &link);
+    stage_clock_module.mark_stage_done(options.stage_clock, .resolve);
 
     const runtime_start = runtime_image.find_symbol(options.runtime, runtime_start_symbol) orelse {
         module_diagnostic.* = .{
@@ -781,6 +790,7 @@ pub fn link_program(
     try plan_layout(gpa, modules, &link, options, &layout);
     defer free_layout(gpa, &layout);
     try check_size_limits(modules, &link, &layout, module_diagnostic);
+    stage_clock_module.mark_stage_done(options.stage_clock, .layout);
 
     executable.* = .{};
     errdefer executable_module.free_executable(gpa, executable);
@@ -794,6 +804,7 @@ pub fn link_program(
         .runtime_start = runtime_start,
     };
     try write_program(&writer);
+    stage_clock_module.mark_stage_done(options.stage_clock, .generate);
 }
 
 //

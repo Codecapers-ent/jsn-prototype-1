@@ -1,6 +1,6 @@
 # jsn-prototype-1
 
-jsn is a compiler, written in Zig, that compiles the whole of JavaScript, as ECMAScript 2025 defines it for modules, to native executables for Linux, macOS and Windows. Each executable holds the program as machine code and the jsn runtime, written in Zig, which gives the program its garbage-collected values, objects, built-ins, promises and event loop. The program runs as machine code from start to end, never interpreted and with no bytecode virtual machine. `eval` and `new Function` compile their code to machine code too, at run time. [docs/language.md](docs/language.md) defines the language and [docs/how-it-works.md](docs/how-it-works.md) explains how jsn compiles it.
+jsn is a compiler, written in Zig, that compiles the whole of JavaScript, as ECMAScript 2025 defines it for modules, to native executables for Linux or macOS on x86_64 or aarch64 (64-bit Arm), or for Windows on x86_64. Each executable holds the program as machine code and the jsn runtime, written in Zig, which gives the program its garbage-collected values, objects, built-ins, promises and event loop. The program runs as machine code from start to end, never interpreted and with no bytecode virtual machine. `eval` and `new Function` compile their code to machine code too, at run time. [docs/language.md](docs/language.md) defines the language and [docs/how-it-works.md](docs/how-it-works.md) explains how jsn compiles it.
 
 ## Requirements
 
@@ -22,6 +22,8 @@ jsn runs on each of these platforms and writes executables for each of them. The
 | `x86_64-macos` | macOS on Intel | Mach-O that calls libSystem, ad-hoc signed. | `macos-15-intel` |
 | `aarch64-macos` | macOS on Apple silicon | Mach-O that calls libSystem, ad-hoc signed. | `macos-15` |
 | `x86_64-windows` | Windows on x86_64 | PE console program that calls kernel32.dll. | `windows-2025` |
+
+jsn does not run on Windows on aarch64 and writes no executables for it.
 
 The target names are the ones Zig's own `-target` option uses. [docs/how-it-works.md](docs/how-it-works.md#the-executable) explains how jsn writes each executable.
 
@@ -58,7 +60,7 @@ zig-out/bin/jsn --parse examples/syntax/classes.js
 ```
 
 ```
-jsn [--parallel <count>] [--target <target>] <source.js> <executable>
+jsn [--parallel <count>] [--target <target>] [--timings] <source.js> <executable>
 jsn --parse <source.js>
 ```
 
@@ -66,6 +68,7 @@ jsn --parse <source.js>
 | --- | --- | --- |
 | `--parallel <count>` | No | The most files to load at once, a whole number from 1 to 256. The default is 10. The executable is the same whatever the count. |
 | `--target <target>` | No | The platform to write the executable for, one of the targets in [Platforms](#platforms). The default is the platform jsn runs on. |
+| `--timings` | No | Prints how long each stage of the compile took on standard error once the executable is written: loading (reading, parsing, lowering and making the machine code of every module), resolving, laying out, generating, freeing and writing, then the total. |
 | `--parse` | No | Parses `<source.js>` alone and prints its syntax tree to standard output, instead of compiling. It takes no other option and no `<executable>`. |
 | `<source.js>` | Yes | The entry module of the jsn program to compile, or the file to parse with `--parse`. |
 | `<executable>` | Yes, without `--parse` | The file to write the executable to. jsn sets its executable permission on Linux and macOS. On Windows, give the name an `.exe` ending to run it from the Command Prompt or PowerShell. Git Bash runs it without one. |
