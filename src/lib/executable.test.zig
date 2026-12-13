@@ -69,3 +69,27 @@ fn build_and_free(gpa: Allocator) !void {
     try build(gpa, &executable);
     executable_module.free_executable(gpa, &executable);
 }
+
+//
+// Checks that own_buffer keeps the buffer until free_executable, and frees the buffer itself
+// when it cannot grow the list of owned buffers, so the testing allocator reports no leak on
+// either path.
+//
+test "own_buffer keeps the buffer or frees it when the list cannot grow" {
+    var executable: Executable = .{};
+    const kept = try testing.allocator.dupe(u8, "kept");
+    try executable_module.own_buffer(testing.allocator, &executable, kept);
+    try testing.expectEqual(@as(usize, 1), executable.owned.items.len);
+    executable_module.free_executable(testing.allocator, &executable);
+
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 1 });
+    const gpa = failing.allocator();
+    var refused: Executable = .{};
+    const buffer = try gpa.dupe(u8, "lost");
+    try testing.expectError(
+        error.OutOfMemory,
+        executable_module.own_buffer(gpa, &refused, buffer),
+    );
+    try testing.expectEqual(@as(usize, 0), refused.owned.items.len);
+    executable_module.free_executable(gpa, &refused);
+}

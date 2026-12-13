@@ -2246,3 +2246,59 @@ test "__parse_parenthesized_or_arrow_finish" {
         \\      body: Identifier d
     );
 }
+
+//
+// Checks that __parse_primary_or_arrow_word reads an `async` with `function` on the next line as
+// the name `async` alone, because a line break between them ends the async function, by parsing
+// it and checking the node and the token left after it.
+//
+test "__parse_primary_or_arrow_word leaves a `function` on the next line after `async`" {
+    const gpa = std.testing.allocator;
+    var test_parser: operators_test.TestParser = undefined;
+    defer operators_test.deinit_test_parser(gpa, &test_parser);
+    try operators_test.init_test_parser(gpa, &test_parser, "async\nfunction f() {}", setup_module);
+    const node = try parse_primary_or_arrow_word_with_arrow(gpa, &test_parser.parser);
+    try expect(syntax_tree.node_at(&test_parser.tree, node).data == .identifier);
+    try expect(test_parser.parser.current.keyword == .function);
+}
+
+//
+// Checks that parse_object_literal reads `get`, `set` and `async` followed by `,`, `}` or `=` as
+// shorthand properties rather than the start of a getter, setter or async method, by comparing
+// the tree with acorn's.
+//
+test "parse_object_literal reads `get`, `set` and `async` as shorthand properties" {
+    try expect_parse(
+        "{get, set, async}",
+        setup_module,
+        parse_object_literal,
+        \\ObjectExpression
+        \\  properties:
+        \\    Property shorthand kind=init
+        \\      key: Identifier get
+        \\      value: Identifier get
+        \\    Property shorthand kind=init
+        \\      key: Identifier set
+        \\      value: Identifier set
+        \\    Property shorthand kind=init
+        \\      key: Identifier async
+        \\      value: Identifier async
+    );
+}
+
+//
+// Checks that parse_parenthesized_or_arrow reads `(a)` with `=>` on the next line as the
+// parenthesized name, because a line break before the `=>` ends the arrow function, by parsing it
+// and checking the node and the token left after it.
+//
+test "parse_parenthesized_or_arrow leaves a `=>` on the next line after `(a)`" {
+    const gpa = std.testing.allocator;
+    var test_parser: operators_test.TestParser = undefined;
+    defer operators_test.deinit_test_parser(gpa, &test_parser);
+    try operators_test.init_test_parser(gpa, &test_parser, "(a)\n=> b", setup_module);
+    const node = try parse_parenthesized_or_arrow_with_arrow(gpa, &test_parser.parser);
+    const expression = syntax_tree.node_at(&test_parser.tree, node);
+    try expect(expression.data == .identifier);
+    try expect(expression.is_parenthesized);
+    try expect(test_parser.parser.current.kind == .arrow);
+}

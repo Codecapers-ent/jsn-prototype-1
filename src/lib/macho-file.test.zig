@@ -201,3 +201,126 @@ test "compute_uuid hashes every part and sets the version 4 bits" {
     const second = macho_file.compute_uuid(&executable);
     try testing.expect(!std.mem.eql(u8, &first, &second));
 }
+
+//
+// Header options for x86_64 with the __got in __DATA, for the tests that call one header
+// helper at a time.
+//
+const helper_options: macho_file.HeaderOptions = .{
+    .processor = .x86_64,
+    .entry_offset = 0x800,
+    .code_end = 0x6000,
+    .got_segment = 2,
+    .linkedit_offset = 0x10000,
+    .linkedit_address = macho_file.base_address + 0x14000,
+    .signature_offset = 0x10400,
+    .signature_size = 0x100,
+    .uuid = [_]u8{0} ** 16,
+};
+
+//
+// Checks each kind of segment command on its own: __TEXT is executable with __text from the
+// entry to the end of the code, __RTDATA is writable with no section, and __DATA has the __got at
+// its start. Each command is read back with std.macho's iterator.
+//
+test "__write_headers_segment writes __text, no section or __got by segment" {
+    var buffer: [512]u8 align(8) = undefined;
+    const header: macho.mach_header_64 = .{
+        .magic = macho.MH_MAGIC_64,
+        .cputype = macho.CPU_TYPE_X86_64,
+        .cpusubtype = 0,
+        .filetype = macho.MH_EXECUTE,
+        .ncmds = 3,
+        .sizeofcmds = 0,
+        .flags = 0,
+    };
+    var end: u32 = 0;
+    for (segments, 0..) |segment, index| {
+        end = macho_file.__write_headers_segment(&buffer, end, segment, index, helper_options);
+    }
+    const section_size = @sizeOf(macho.section_64);
+    try testing.expectEqual(
+        @as(u32, 3 * @sizeOf(macho.segment_command_64) + 2 * section_size),
+        end,
+    );
+    var counted = header;
+    counted.sizeofcmds = end;
+    var commands = try macho.LoadCommandIterator.init(&counted, buffer[0..end]);
+
+    const text_command = (try commands.next()).?;
+    const text = text_command.cast(macho.segment_command_64).?;
+    try testing.expectEqualStrings("__TEXT", text.segName());
+    try testing.expect(text.initprot.EXEC);
+    try testing.expect(!text.initprot.WRITE);
+    try testing.expectEqual(@as(u32, 1), text.nsects);
+    const text_section = text_command.getSections()[0];
+    try testing.expectEqualStrings("__text", text_section.sectName());
+    try testing.expectEqual(macho_file.base_address + 0x800, text_section.addr);
+    try testing.expectEqual(@as(u64, 0x6000 - 0x800), text_section.size);
+    try testing.expectEqual(@as(u32, 0x800), text_section.offset);
+
+    const runtime_data = (try commands.next()).?.cast(macho.segment_command_64).?;
+    try testing.expectEqualStrings("__RTDATA", runtime_data.segName());
+    try testing.expect(runtime_data.initprot.WRITE);
+    try testing.expect(!runtime_data.initprot.EXEC);
+    try testing.expectEqual(@as(u32, 0), runtime_data.nsects);
+    try testing.expectEqual(@as(u64, 0x4000), runtime_data.vmsize);
+    try testing.expectEqual(@as(u64, 0x100), runtime_data.filesize);
+
+    const data_command = (try commands.next()).?;
+    const got_section = data_command.getSections()[0];
+    try testing.expectEqualStrings("__got", got_section.sectName());
+    try testing.expectEqualStrings("__DATA", got_section.segName());
+    try testing.expectEqual(macho_file.base_address + 0xC000, got_section.addr);
+    try testing.expectEqual(@as(u32, 0xC000), got_section.offset);
+    try testing.expectEqual(@as(u32, 3), got_section.@"align");
+}
+
+//
+// Checks that the __LINKEDIT commands point the bind opcodes, symbol table, string table and
+// indirect symbol table at `linkedit_offset`, with one undefined symbol per import.
+//
+test "__write_headers_linkedit_commands points every table into __LINKEDIT" {
+    var buffer: [256]u8 align(8) = undefined;
+    const end = macho_file.__write_headers_linkedit_commands(&buffer, 0, helper_options);
+    try testing.expectEqual(@as(u32, @sizeOf(macho.dyld_info_command) +
+        @sizeOf(macho.symtab_command) + @sizeOf(macho.dysymtab_command)), end);
+    const dyld_info = std.mem.bytesToValue(macho.dyld_info_command, buffer[0..]);
+    try testing.expectEqual(macho.LC.DYLD_INFO_ONLY, dyld_info.cmd);
+    try testing.expectEqual(@as(u32, 0x10000), dyld_info.bind_off);
+    try testing.expectEqual(@as(u32, 0), dyld_info.rebase_size);
+    const symtab_start = @sizeOf(macho.dyld_info_command);
+    const symbol_table = std.mem.bytesToValue(macho.symtab_command, buffer[symtab_start..]);
+    try testing.expectEqual(macho.LC.SYMTAB, symbol_table.cmd);
+    try testing.expectEqual(@as(u32, os_imports.macos_imports.len), symbol_table.nsyms);
+    try testing.expect(symbol_table.symoff >= 0x10000);
+    try testing.expect(symbol_table.stroff > symbol_table.symoff);
+    const dysymtab_start = symtab_start + @sizeOf(macho.symtab_command);
+    const dynamic = std.mem.bytesToValue(macho.dysymtab_command, buffer[dysymtab_start..]);
+    try testing.expectEqual(macho.LC.DYSYMTAB, dynamic.cmd);
+    try testing.expectEqual(@as(u32, 0), dynamic.iundefsym);
+    try testing.expectEqual(symbol_table.nsyms, dynamic.nundefsym);
+    try testing.expectEqual(symbol_table.nsyms, dynamic.nindirectsyms);
+    try testing.expect(dynamic.indirectsymoff > 0x10000);
+}
+
+//
+// Checks that appending copies the bytes at the offset, leaves the rest alone and returns the
+// offset after them.
+//
+test "__write_headers_append copies bytes and returns the next offset" {
+    var buffer = [_]u8{0} ** 6;
+    try testing.expectEqual(@as(u32, 4), macho_file.__write_headers_append(&buffer, 1, "xyz"));
+    try testing.expectEqualSlices(u8, &.{ 0, 'x', 'y', 'z', 0, 0 }, &buffer);
+}
+
+//
+// Checks that a name fills a 16-byte field padded with zeros, and that a 16-byte name fills it
+// with no terminator.
+//
+test "__write_headers_name pads names to 16 bytes" {
+    const text = macho_file.__write_headers_name("__TEXT");
+    try testing.expectEqualSlices(u8, "__TEXT" ++ [_]u8{0} ** 10, &text);
+    const full = macho_file.__write_headers_name("0123456789abcdef");
+    try testing.expectEqualSlices(u8, "0123456789abcdef", &full);
+}

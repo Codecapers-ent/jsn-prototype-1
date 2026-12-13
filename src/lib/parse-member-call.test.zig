@@ -1878,3 +1878,18 @@ test "__parse_template_literal_finish" {
         \\    Identifier e
     );
 }
+
+//
+// Checks that parse_left_hand_side_or_arrow reads `async(a)` with `=>` on the next line as a call
+// of `async`, because a line break before the `=>` ends the async arrow function, by parsing it
+// and checking the node and the token left after it.
+//
+test "parse_left_hand_side_or_arrow leaves a `=>` on the next line after `async(a)`" {
+    const gpa = std.testing.allocator;
+    var test_parser: operators_test.TestParser = undefined;
+    defer operators_test.deinit_test_parser(gpa, &test_parser);
+    try operators_test.init_test_parser(gpa, &test_parser, "async(a)\n=> b", setup_module);
+    const node = try parse_left_hand_side_or_arrow_with_arrow(gpa, &test_parser.parser);
+    try expect(syntax_tree.node_at(&test_parser.tree, node).data == .call_expression);
+    try expect(test_parser.parser.current.kind == .arrow);
+}

@@ -71,3 +71,95 @@ test "encode_stub calls the runtime with adrp and add on aarch64" {
     try testing.expectEqual(@as(u32, 7), macos.fixup_count);
     try testing.expectEqual(startup_stub.StubTarget.imports_table, macos.fixups[0].target);
 }
+
+//
+// Checks that the x86_64 encoder writes the macOS stub with no `xor ebp, ebp` and no copy of the
+// import tables, by calling it directly on an empty stub and reading its first instructions.
+//
+test "__encode_stub_x86_64 starts the macOS stub with the stack alignment" {
+    var stub: Stub = .{};
+    startup_stub.__encode_stub_x86_64(&stub, .macos, 1);
+    try testing.expectEqualSlices(u8, &.{ 0x48, 0x83, 0xE4, 0xF0 }, code_of(&stub)[0..4]);
+    try testing.expectEqualSlices(u8, &.{ 0x0F, 0x0B }, code_of(&stub)[stub.length - 2 ..]);
+    try testing.expectEqual(@as(u32, 4), stub.fixup_count);
+}
+
+//
+// Checks that the aarch64 encoder writes the Linux stub's zero frame pointer and link register
+// and passes no import table, by calling it directly and reading the first instructions.
+//
+test "__encode_stub_aarch64 clears the frame registers on Linux" {
+    var stub: Stub = .{};
+    startup_stub.__encode_stub_aarch64(&stub, .linux, 0);
+    try testing.expectEqualSlices(u8, &.{ 0x1D, 0x00, 0x80, 0xD2 }, code_of(&stub)[0..4]);
+    try testing.expectEqualSlices(u8, &.{ 0x1E, 0x00, 0x80, 0xD2 }, code_of(&stub)[4..8]);
+    try testing.expectEqualSlices(u8, &.{ 0x01, 0x00, 0x80, 0xD2 }, code_of(&stub)[12..16]);
+    try testing.expectEqual(@as(u32, 5), stub.fixup_count);
+}
+
+//
+// Checks that `lea` appends a RIP-relative load with a fixup on its 32-bit displacement, three
+// bytes into the instruction.
+//
+test "__encode_stub_lea appends a lea with its fixup" {
+    var stub: Stub = .{};
+    startup_stub.__encode_stub_append(&stub, &.{0x90});
+    startup_stub.__encode_stub_lea(&stub, .rdx, .runtime_base);
+    try testing.expectEqualSlices(
+        u8,
+        &.{ 0x90, 0x48, 0x8D, 0x15, 0x00, 0x00, 0x00, 0x00 },
+        code_of(&stub),
+    );
+    try testing.expectEqual(@as(u32, 1), stub.fixup_count);
+    try testing.expectEqual(@as(u32, 4), stub.fixups[0].offset);
+    try testing.expectEqual(.x86_64_pc_relative_32, stub.fixups[0].kind);
+    try testing.expectEqual(startup_stub.StubTarget.runtime_base, stub.fixups[0].target);
+}
+
+//
+// Checks that an address appends `adrp` and `add` with a page fixup on the first and a page
+// offset fixup on the second, both for the same target.
+//
+test "__encode_stub_address appends adrp and add with two fixups" {
+    var stub: Stub = .{};
+    startup_stub.__encode_stub_address(&stub, .x1, .program_info);
+    try testing.expectEqualSlices(
+        u8,
+        &.{ 0x01, 0x00, 0x00, 0x90, 0x21, 0x00, 0x00, 0x91 },
+        code_of(&stub),
+    );
+    try testing.expectEqual(@as(u32, 2), stub.fixup_count);
+    try testing.expectEqual(@as(u32, 0), stub.fixups[0].offset);
+    try testing.expectEqual(.aarch64_page_21, stub.fixups[0].kind);
+    try testing.expectEqual(@as(u32, 4), stub.fixups[1].offset);
+    try testing.expectEqual(.aarch64_page_offset_12, stub.fixups[1].kind);
+    try testing.expectEqual(startup_stub.StubTarget.program_info, stub.fixups[1].target);
+}
+
+//
+// Checks that appending copies the bytes after those already there and grows the length.
+//
+test "__encode_stub_append copies bytes to the end of the code" {
+    var stub: Stub = .{};
+    startup_stub.__encode_stub_append(&stub, &.{ 0x01, 0x02 });
+    startup_stub.__encode_stub_append(&stub, &.{0x03});
+    try testing.expectEqual(@as(u32, 3), stub.length);
+    try testing.expectEqualSlices(u8, &.{ 0x01, 0x02, 0x03 }, code_of(&stub));
+}
+
+//
+// Checks that a fixup is stored in order with its offset, kind and target.
+//
+test "__encode_stub_fixup records fixups in order" {
+    var stub: Stub = .{};
+    startup_stub.__encode_stub_fixup(&stub, 5, .aarch64_branch_26, .runtime_start);
+    startup_stub.__encode_stub_fixup(&stub, 9, .x86_64_pc_relative_32, .{ .import_library = 2 });
+    try testing.expectEqual(@as(u32, 2), stub.fixup_count);
+    try testing.expectEqual(@as(u32, 5), stub.fixups[0].offset);
+    try testing.expectEqual(.aarch64_branch_26, stub.fixups[0].kind);
+    try testing.expectEqual(startup_stub.StubTarget.runtime_start, stub.fixups[0].target);
+    try testing.expectEqual(
+        startup_stub.StubTarget{ .import_library = 2 },
+        stub.fixups[1].target,
+    );
+}

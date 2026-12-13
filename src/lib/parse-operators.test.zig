@@ -2637,3 +2637,156 @@ test "check_delete_operand" {
         \\  property: Identifier y
     );
 }
+
+//
+// Checks that assignment_operator_of maps each of the sixteen assignment tokens to its operator,
+// by calling it on every token kind in a table of pairs.
+//
+test "assignment_operator_of maps every assignment token" {
+    const Pair = struct { Token.Kind, syntax_tree.AssignmentOperator };
+    const pairs = [_]Pair{
+        .{ .equal, .@"=" },
+        .{ .plus_equal, .@"+=" },
+        .{ .minus_equal, .@"-=" },
+        .{ .star_equal, .@"*=" },
+        .{ .slash_equal, .@"/=" },
+        .{ .percent_equal, .@"%=" },
+        .{ .star_star_equal, .@"**=" },
+        .{ .less_less_equal, .@"<<=" },
+        .{ .greater_greater_equal, .@">>=" },
+        .{ .greater_greater_greater_equal, .@">>>=" },
+        .{ .pipe_equal, .@"|=" },
+        .{ .caret_equal, .@"^=" },
+        .{ .ampersand_equal, .@"&=" },
+        .{ .pipe_pipe_equal, .@"||=" },
+        .{ .ampersand_ampersand_equal, .@"&&=" },
+        .{ .question_question_equal, .@"??=" },
+    };
+    for (pairs) |pair| {
+        try expectEqual(pair[1], parse_operators.assignment_operator_of(pair[0]).?);
+    }
+    try expectEqual(null, parse_operators.assignment_operator_of(.plus));
+}
+
+//
+// Checks that is_expression_start says yes to every token kind that can start an expression and
+// no to tokens that cannot, by calling it on each kind of its list and on a few others.
+//
+test "is_expression_start says yes to every token that starts an expression" {
+    const starts = [_]Token.Kind{
+        .identifier,
+        .private_name,
+        .string_literal,
+        .numeric_literal,
+        .bigint_literal,
+        .regular_expression,
+        .template_full,
+        .template_head,
+        .left_brace,
+        .left_parenthesis,
+        .left_bracket,
+        .plus,
+        .minus,
+        .bang,
+        .tilde,
+        .plus_plus,
+        .minus_minus,
+        .slash,
+        .slash_equal,
+    };
+    for (starts) |kind| {
+        try expect(parse_operators.is_expression_start(kind));
+    }
+    try expect(!parse_operators.is_expression_start(.right_bracket));
+    try expect(!parse_operators.is_expression_start(.comma));
+    try expect(!parse_operators.is_expression_start(.end_of_file));
+}
+
+//
+// Checks that binary_operation_of reads every binary and logical operator, by parsing each one
+// from source and comparing the operation it returns.
+//
+test "binary_operation_of reads every binary and logical operator" {
+    const gpa = std.testing.allocator;
+    const Pair = struct { []const u8, parse_operators.BinaryOperation };
+    const pairs = [_]Pair{
+        .{ "??", .{ .logical = .@"??" } },
+        .{ "||", .{ .logical = .@"||" } },
+        .{ "&&", .{ .logical = .@"&&" } },
+        .{ "|", .{ .binary = .@"|" } },
+        .{ "^", .{ .binary = .@"^" } },
+        .{ "&", .{ .binary = .@"&" } },
+        .{ "==", .{ .binary = .@"==" } },
+        .{ "!=", .{ .binary = .@"!=" } },
+        .{ "===", .{ .binary = .@"===" } },
+        .{ "!==", .{ .binary = .@"!==" } },
+        .{ "<", .{ .binary = .@"<" } },
+        .{ ">", .{ .binary = .@">" } },
+        .{ "<=", .{ .binary = .@"<=" } },
+        .{ ">=", .{ .binary = .@">=" } },
+        .{ "<<", .{ .binary = .@"<<" } },
+        .{ ">>", .{ .binary = .@">>" } },
+        .{ ">>>", .{ .binary = .@">>>" } },
+        .{ "+", .{ .binary = .@"+" } },
+        .{ "-", .{ .binary = .@"-" } },
+        .{ "*", .{ .binary = .@"*" } },
+        .{ "/", .{ .binary = .@"/" } },
+        .{ "%", .{ .binary = .@"%" } },
+        .{ "instanceof", .{ .binary = .instanceof } },
+        .{ "in", .{ .binary = .in } },
+    };
+    for (pairs) |pair| {
+        const operation = (try binary_operation_of_source(gpa, pair[0], true)).?;
+        try expectEqual(pair[1], operation);
+    }
+}
+
+//
+// Checks binary_precedence for every operator, in the order of the precedence table of
+// docs/language.md, so a change to any level fails here.
+//
+test "binary_precedence ranks every operator" {
+    const Pair = struct { parse_operators.BinaryOperation, u8 };
+    const pairs = [_]Pair{
+        .{ .{ .logical = .@"??" }, 1 },
+        .{ .{ .logical = .@"||" }, 1 },
+        .{ .{ .logical = .@"&&" }, 2 },
+        .{ .{ .binary = .@"|" }, 3 },
+        .{ .{ .binary = .@"^" }, 4 },
+        .{ .{ .binary = .@"&" }, 5 },
+        .{ .{ .binary = .@"==" }, 6 },
+        .{ .{ .binary = .@"!=" }, 6 },
+        .{ .{ .binary = .@"===" }, 6 },
+        .{ .{ .binary = .@"!==" }, 6 },
+        .{ .{ .binary = .@"<" }, 7 },
+        .{ .{ .binary = .@">" }, 7 },
+        .{ .{ .binary = .@"<=" }, 7 },
+        .{ .{ .binary = .@">=" }, 7 },
+        .{ .{ .binary = .instanceof }, 7 },
+        .{ .{ .binary = .in }, 7 },
+        .{ .{ .binary = .@"<<" }, 8 },
+        .{ .{ .binary = .@">>" }, 8 },
+        .{ .{ .binary = .@">>>" }, 8 },
+        .{ .{ .binary = .@"+" }, 9 },
+        .{ .{ .binary = .@"-" }, 9 },
+        .{ .{ .binary = .@"*" }, 10 },
+        .{ .{ .binary = .@"/" }, 10 },
+        .{ .{ .binary = .@"%" }, 10 },
+        .{ .{ .binary = .@"**" }, 11 },
+    };
+    for (pairs) |pair| {
+        try expectEqual(pair[1], parse_operators.binary_precedence(pair[0]));
+    }
+}
+
+//
+// Checks that unary_operator_of reads `+` and `!`, the two operators the test above it does not
+// read, and refuses an escaped `void` and `delete`, which are names, not operators.
+//
+test "unary_operator_of reads `+` and `!` and refuses escaped keywords" {
+    const gpa = std.testing.allocator;
+    try expectEqual(syntax_tree.UnaryOperator.@"+", (try unary_operator_of_source(gpa, "+")).?);
+    try expectEqual(syntax_tree.UnaryOperator.@"!", (try unary_operator_of_source(gpa, "!")).?);
+    try expectEqual(null, try unary_operator_of_source(gpa, "v\\u006fid"));
+    try expectEqual(null, try unary_operator_of_source(gpa, "d\\u0065lete"));
+}

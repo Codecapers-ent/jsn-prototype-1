@@ -1930,3 +1930,275 @@ test "__rescan_regular_expression_body and __rescan_regular_expression_flags" {
     const after = try tokenizer_module.__peek_byte(&test_tokenizer.tokenizer, 0);
     try std.testing.expectEqual(';', after);
 }
+
+//
+// Tests rescan_template_continuation directly: after the `}` that ends a substitution it reads a
+// template_middle up to the next `${`, then a template_tail up to the closing backtick, each with
+// its own text and the location of its `}`.
+//
+test "rescan_template_continuation reads a middle and a tail" {
+    const gpa = std.testing.allocator;
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, "}ab${}cd`;", .{
+        .buffer_size = 4,
+    });
+    defer deinit_test_tokenizer(gpa, &test_tokenizer);
+
+    const tokenizer = &test_tokenizer.tokenizer;
+    const diagnostic = &test_tokenizer.diagnostic;
+    const first = try tokenizer_module.next_token(gpa, tokenizer, diagnostic);
+    try std.testing.expectEqual(.right_brace, first.kind);
+    const middle = try tokenizer_module.rescan_template_continuation(
+        gpa,
+        tokenizer,
+        first,
+        diagnostic,
+    );
+    try std.testing.expectEqual(.template_middle, middle.kind);
+    try std.testing.expectEqualStrings("ab", middle.text);
+    try std.testing.expectEqual(1, middle.location.column);
+    const second = try tokenizer_module.next_token(gpa, tokenizer, diagnostic);
+    try std.testing.expectEqual(.right_brace, second.kind);
+    const tail = try tokenizer_module.rescan_template_continuation(
+        gpa,
+        tokenizer,
+        second,
+        diagnostic,
+    );
+    try std.testing.expectEqual(.template_tail, tail.kind);
+    try std.testing.expectEqualStrings("cd", tail.text);
+    try std.testing.expectEqual(6, tail.location.column);
+    const after = try tokenizer_module.next_token(gpa, tokenizer, diagnostic);
+    try std.testing.expectEqual(.semicolon, after.kind);
+}
+
+//
+// Tests rescan_template_continuation directly on a template that never closes: it reports the
+// missing backtick at the `}` it started from.
+//
+test "rescan_template_continuation reports a template with no closing backtick" {
+    const gpa = std.testing.allocator;
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, "}abc", .{
+        .buffer_size = 4,
+    });
+    defer deinit_test_tokenizer(gpa, &test_tokenizer);
+
+    const tokenizer = &test_tokenizer.tokenizer;
+    const diagnostic = &test_tokenizer.diagnostic;
+    const brace = try tokenizer_module.next_token(gpa, tokenizer, diagnostic);
+    try std.testing.expectError(
+        error.InvalidSyntax,
+        tokenizer_module.rescan_template_continuation(gpa, tokenizer, brace, diagnostic),
+    );
+    const message = "This template has no closing backtick.";
+    try std.testing.expectEqualStrings(message, diagnostic.message);
+    try std.testing.expectEqual(1, diagnostic.location.column);
+}
+
+//
+// Tests __next_token_number directly on the prefixed radixes it reads itself: each of `0b`, `0o`
+// and `0x` in both cases, with and without the `n` of a BigInt literal.
+//
+test "__next_token_number reads every radix prefix" {
+    const gpa = std.testing.allocator;
+    const sources = [_][]const u8{ "0b101;", "0B1n;", "0o17;", "0O7n;", "0XfF;", "0x0n;" };
+    const kinds = [_]Token.Kind{
+        .numeric_literal,
+        .bigint_literal,
+        .numeric_literal,
+        .bigint_literal,
+        .numeric_literal,
+        .bigint_literal,
+    };
+    for (sources, kinds) |source, kind| {
+        var test_tokenizer: TestTokenizer = undefined;
+        init_test_tokenizer(&test_tokenizer, source, .{
+            .buffer_size = 4,
+        });
+        defer deinit_test_tokenizer(gpa, &test_tokenizer);
+
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(gpa);
+
+        const result = try tokenizer_module.__next_token_number(
+            gpa,
+            &test_tokenizer.tokenizer,
+            &text,
+            &test_tokenizer.diagnostic,
+        );
+        try std.testing.expectEqual(kind, result);
+        try std.testing.expectEqualStrings(source[0 .. source.len - 1], text.items);
+    }
+}
+
+//
+// Tests __next_token_number directly on each literal it refuses: a leading `0` before a digit or a
+// `_`, a prefix with no digits, a prefix digit of the wrong radix and a name right after it. Each
+// error's message and column are checked.
+//
+test "__next_token_number reports each broken literal" {
+    const gpa = std.testing.allocator;
+    const sources = [_][]const u8{ "010", "08", "0_1", "0x;", "0b2", "0o8", "0x1g", "1_" };
+    const expected = [_][]const u8{
+        "1:1 A module cannot have a number that starts with `0` and a digit, such as `010` or " ++
+            "`08`.",
+        "1:1 A module cannot have a number that starts with `0` and a digit, such as `010` or " ++
+            "`08`.",
+        "1:2 A `_` cannot follow a leading `0`.",
+        "1:3 This number has no digits after its `0x`, `0o` or `0b` prefix.",
+        "1:3 This number has no digits after its `0x`, `0o` or `0b` prefix.",
+        "1:3 This number has no digits after its `0x`, `0o` or `0b` prefix.",
+        "1:4 A name or a digit cannot follow a numeric literal directly.",
+        "1:2 A `_` must stand between two digits.",
+    };
+    for (sources, expected) |source, expected_error| {
+        var test_tokenizer: TestTokenizer = undefined;
+        init_test_tokenizer(&test_tokenizer, source, .{
+            .buffer_size = 4,
+        });
+        defer deinit_test_tokenizer(gpa, &test_tokenizer);
+
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(gpa);
+
+        try std.testing.expectError(error.InvalidSyntax, tokenizer_module.__next_token_number(
+            gpa,
+            &test_tokenizer.tokenizer,
+            &text,
+            &test_tokenizer.diagnostic,
+        ));
+        const diagnostic = test_tokenizer.diagnostic;
+        const description = try std.fmt.allocPrint(gpa, "{d}:{d} {s}", .{
+            diagnostic.location.line,
+            diagnostic.location.column,
+            diagnostic.message,
+        });
+        defer gpa.free(description);
+
+        try std.testing.expectEqualStrings(expected_error, description);
+    }
+}
+
+//
+// Tests __next_token_number_decimal directly: an exponent with a sign, an integer BigInt literal,
+// and each literal it refuses, which are an exponent with no digits and a BigInt literal with a
+// decimal point or an exponent.
+//
+test "__next_token_number_decimal reads exponents and refuses broken BigInt literals" {
+    const gpa = std.testing.allocator;
+    const valid_sources = [_][]const u8{ "1e+5;", "2E-3;", "3.;", "45n;" };
+    const valid_kinds = [_]Token.Kind{
+        .numeric_literal,
+        .numeric_literal,
+        .numeric_literal,
+        .bigint_literal,
+    };
+    for (valid_sources, valid_kinds) |source, kind| {
+        var test_tokenizer: TestTokenizer = undefined;
+        init_test_tokenizer(&test_tokenizer, source, .{
+            .buffer_size = 4,
+        });
+        defer deinit_test_tokenizer(gpa, &test_tokenizer);
+
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(gpa);
+
+        const result = try tokenizer_module.__next_token_number_decimal(
+            gpa,
+            &test_tokenizer.tokenizer,
+            &text,
+            &test_tokenizer.diagnostic,
+        );
+        try std.testing.expectEqual(kind, result);
+        try std.testing.expectEqualStrings(source[0 .. source.len - 1], text.items);
+    }
+    const broken_sources = [_][]const u8{ "1e;", "1e+;", "1.5n", "1e3n", ".5n" };
+    const messages = [_][]const u8{
+        "This number has no digits in its exponent.",
+        "This number has no digits in its exponent.",
+        "A BigInt literal cannot have a decimal point or an exponent.",
+        "A BigInt literal cannot have a decimal point or an exponent.",
+        "A BigInt literal cannot have a decimal point or an exponent.",
+    };
+    for (broken_sources, messages) |source, message| {
+        var test_tokenizer: TestTokenizer = undefined;
+        init_test_tokenizer(&test_tokenizer, source, .{
+            .buffer_size = 4,
+        });
+        defer deinit_test_tokenizer(gpa, &test_tokenizer);
+
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(gpa);
+
+        try std.testing.expectError(
+            error.InvalidSyntax,
+            tokenizer_module.__next_token_number_decimal(
+                gpa,
+                &test_tokenizer.tokenizer,
+                &text,
+                &test_tokenizer.diagnostic,
+            ),
+        );
+        try std.testing.expectEqualStrings(message, test_tokenizer.diagnostic.message);
+    }
+}
+
+//
+// Tests __next_token_number_check_end directly on the character after a one-digit literal: the
+// end of the source, punctuation, whitespace and line terminators outside ASCII pass; an ASCII
+// name or digit, a backslash and a name character outside ASCII fail; and bytes that are not
+// UTF-8 fail with their own message.
+//
+test "__next_token_number_check_end accepts only a character that ends a literal" {
+    const gpa = std.testing.allocator;
+    const sources = [_][]const u8{
+        "1",
+        "1;",
+        "1 ",
+        "1\u{00A0}",
+        "1\u{2028}",
+        "1a",
+        "19",
+        "1$",
+        "1\\u0061",
+        "1\u{00E9}",
+        "1\xFF",
+    };
+    const messages = [_]?[]const u8{
+        null,
+        null,
+        null,
+        null,
+        null,
+        "A name or a digit cannot follow a numeric literal directly.",
+        "A name or a digit cannot follow a numeric literal directly.",
+        "A name or a digit cannot follow a numeric literal directly.",
+        "A name or a digit cannot follow a numeric literal directly.",
+        "A name or a digit cannot follow a numeric literal directly.",
+        "This byte does not start a valid UTF-8 character.",
+    };
+    for (sources, messages) |source, expected_message| {
+        var test_tokenizer: TestTokenizer = undefined;
+        init_test_tokenizer(&test_tokenizer, source, .{
+            .buffer_size = 4,
+        });
+        defer deinit_test_tokenizer(gpa, &test_tokenizer);
+
+        const tokenizer = &test_tokenizer.tokenizer;
+        _ = try tokenizer_module.__peek_byte(tokenizer, 0);
+        tokenizer_module.__advance_byte(tokenizer);
+        const result = tokenizer_module.__next_token_number_check_end(
+            tokenizer,
+            &test_tokenizer.diagnostic,
+        );
+        if (expected_message) |message| {
+            try std.testing.expectError(error.InvalidSyntax, result);
+            try std.testing.expectEqualStrings(message, test_tokenizer.diagnostic.message);
+            try std.testing.expectEqual(2, test_tokenizer.diagnostic.location.column);
+        } else {
+            try result;
+            try std.testing.expectEqual(2, tokenizer.location.column);
+        }
+    }
+}

@@ -391,6 +391,58 @@ test "declare lets a var share the name of a single-name catch parameter" {
     }));
 }
 
+//
+// Makes each early error declare reports in turn, on a new parser each time, and checks the
+// message and location of each, so every refusal of __declare_in_current_scope and __declare_var
+// says what went wrong rather than only that something did.
+//
+test "declare reports each early error with its own message" {
+    const gpa = std.testing.allocator;
+    const already = "This name is already declared in this scope.";
+    const lexical = "This name is already declared with `let`, `const`, `class`, `function` " ++
+        "or `import`.";
+    const parameters = "A function cannot have two parameters of the same name.";
+    const Case = struct {
+        scope: ?parse_scopes.ScopeKind,
+        first: BindingKind,
+        second: BindingKind,
+        message: []const u8,
+    };
+    const cases = [_]Case{
+        .{
+            .scope = .function,
+            .first = .lexical,
+            .second = .function_declaration,
+            .message = already,
+        },
+        .{
+            .scope = .block,
+            .first = .lexical,
+            .second = .function_declaration,
+            .message = already,
+        },
+        .{ .scope = .function, .first = .parameter, .second = .parameter, .message = parameters },
+        .{ .scope = null, .first = .import, .second = .lexical, .message = already },
+        .{ .scope = null, .first = .lexical, .second = .var_binding, .message = lexical },
+    };
+    for (cases) |case| {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture);
+        defer deinit_fixture(gpa, &fixture);
+        const parser = &fixture.parser;
+        if (case.scope) |kind| {
+            try parse_scopes.enter_scope(gpa, parser, kind);
+        }
+        try parse_scopes.declare(gpa, parser, "a", case.first, at(1));
+        try expectError(
+            error.InvalidSyntax,
+            parse_scopes.declare(gpa, parser, "a", case.second, at(2)),
+        );
+        try expectEqualStrings(case.message, fixture.diagnostic.message);
+        try expectEqual(@as(u64, 2), fixture.diagnostic.location.column);
+    }
+}
+
 test "declare exports names of the module scope while a declaration is exported" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;

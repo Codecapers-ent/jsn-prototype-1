@@ -1305,3 +1305,493 @@ test "__check_private_names_enter_class and leave_class add and take back a clas
     try expectEqual(0, declared.names.items.len);
     try expectEqual(0, declared.counts.count());
 }
+
+//
+// The kinds of key add_key can make: an identifier, a string literal or a private name.
+//
+const KeyKind = enum { identifier, string, private };
+
+//
+// Adds an identifier, string or private name node named `name` to the tree of `parser`, as the
+// key of an element that a test hands straight to an element helper.
+//
+fn add_key(
+    gpa: Allocator,
+    parser: *Parser,
+    kind: KeyKind,
+    name: []const u8,
+) !NodeIndex {
+    const location: SourceLocation = .{
+        .line = 1,
+        .column = 1,
+    };
+    const reference = try syntax_tree.add_string(gpa, parser.tree, name);
+    return switch (kind) {
+        .identifier => parser_module.add_node(gpa, parser, location, .{ .identifier = reference }),
+        .string => parser_module.add_node(gpa, parser, location, .{
+            .string_literal = reference,
+        }),
+        .private => parser_module.add_node(gpa, parser, location, .{
+            .private_identifier = reference,
+        }),
+    };
+}
+
+//
+// Calls __parse_class_element_method by name on the parameters and body in `source`, for an
+// element whose key is the identifier `name`, and checks the node it returns, or, with
+// `expected` null, that it fails at `column` of line 1.
+//
+fn expect_method(
+    source: []const u8,
+    name: []const u8,
+    is_static: bool,
+    modifiers: parse_classes.MethodModifiers,
+    has_super_class: bool,
+    expected: ?[]const u8,
+    column: u64,
+) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    var class_state: ClassState = .{
+        .has_super_class = has_super_class,
+        .has_constructor = false,
+        .private_names = .empty,
+    };
+    defer class_state.private_names.deinit(gpa);
+
+    const parser = &test_parser.parser;
+    const key = try add_key(gpa, parser, .identifier, name);
+    const element = element_with_key(key, false, is_static);
+    const result = parse_classes.__parse_class_element_method(
+        gpa,
+        parser,
+        &class_state,
+        element,
+        modifiers,
+    );
+    if (expected) |text| {
+        const node = try result;
+        try expect_tree(&test_parser, node, text);
+        try expectEqual(.end_of_file, parser.current.kind);
+        return;
+    }
+    try expectError(error.InvalidSyntax, result);
+    try expect_location(&test_parser, 1, column);
+}
+
+test "__parse_class_element_method called directly builds methods and the constructor" {
+    const method: parse_classes.MethodModifiers = .{
+        .kind = .method,
+        .is_async = false,
+        .is_generator = false,
+    };
+    try expect_method(
+        "() {}",
+        "m",
+        false,
+        method,
+        false,
+        "method_definition{ key=identifier:m value=function_expression{ params=[]" ++
+            " body=block_statement[] } kind=method }",
+        0,
+    );
+    try expect_method(
+        "() { super() }",
+        "constructor",
+        false,
+        method,
+        true,
+        "method_definition{ key=identifier:constructor value=function_expression{ params=[]" ++
+            " body=block_statement[expression_statement(call_expression{ callee=super" ++
+            " arguments=[] })] } kind=constructor }",
+        0,
+    );
+    try expect_method(
+        "() {}",
+        "x",
+        false,
+        .{
+            .kind = .get,
+            .is_async = false,
+            .is_generator = false,
+        },
+        false,
+        "method_definition{ key=identifier:x value=function_expression{ params=[]" ++
+            " body=block_statement[] } kind=get }",
+        0,
+    );
+    try expect_method(
+        "(v) {}",
+        "x",
+        true,
+        .{
+            .kind = .set,
+            .is_async = false,
+            .is_generator = false,
+        },
+        false,
+        "method_definition{ key=identifier:x value=function_expression{" ++
+            " params=[identifier:v] body=block_statement[] } kind=set is_static }",
+        0,
+    );
+    try expect_method(
+        "() { yield; await 1 }",
+        "g",
+        false,
+        .{
+            .kind = .method,
+            .is_async = true,
+            .is_generator = true,
+        },
+        false,
+        "method_definition{ key=identifier:g value=function_expression{ params=[]" ++
+            " body=block_statement[expression_statement(yield_expression{ })" ++
+            " expression_statement(await_expression(numeric_literal:1))] is_async" ++
+            " is_generator } kind=method }",
+        0,
+    );
+}
+
+test "__parse_class_element_method called directly reports each of its errors" {
+    const plain: parse_classes.MethodModifiers = .{
+        .kind = .method,
+        .is_async = false,
+        .is_generator = false,
+    };
+    try expect_method("() {}", "constructor", false, .{
+        .kind = .get,
+        .is_async = false,
+        .is_generator = false,
+    }, false, null, 1);
+    try expect_method("() {}", "constructor", false, .{
+        .kind = .method,
+        .is_async = false,
+        .is_generator = true,
+    }, false, null, 1);
+    try expect_method("() {}", "constructor", false, .{
+        .kind = .method,
+        .is_async = true,
+        .is_generator = false,
+    }, false, null, 1);
+    try expect_method("() {}", "prototype", true, plain, false, null, 1);
+    try expect_method("x", "m", false, plain, false, null, 1);
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "x");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    var class_state: ClassState = .{
+        .has_super_class = false,
+        .has_constructor = false,
+        .private_names = .empty,
+    };
+    defer class_state.private_names.deinit(gpa);
+
+    const parser = &test_parser.parser;
+    const key = try add_key(gpa, parser, .identifier, "m");
+    const result = parse_classes.__parse_class_element_method(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(key, false, false),
+        plain,
+    );
+    try expectError(error.InvalidSyntax, result);
+    try expectEqualStrings("Expected `(` here.", test_parser.diagnostic.message);
+}
+
+test "__parse_class_element_method called directly refuses a second constructor" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "() {}");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    var class_state: ClassState = .{
+        .has_super_class = false,
+        .has_constructor = true,
+        .private_names = .empty,
+    };
+    defer class_state.private_names.deinit(gpa);
+
+    const parser = &test_parser.parser;
+    const key = try add_key(gpa, parser, .string, "constructor");
+    const result = parse_classes.__parse_class_element_method(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(key, false, false),
+        .{
+            .kind = .method,
+            .is_async = false,
+            .is_generator = false,
+        },
+    );
+    try expectError(error.InvalidSyntax, result);
+    try expectEqualStrings(
+        "A class can have only one constructor.",
+        test_parser.diagnostic.message,
+    );
+}
+
+//
+// Calls __parse_class_element_field by name on the rest of a field in `source`, for an element
+// whose key is a `kind` key named `name`, and checks the node it returns, or, with `expected`
+// null, that it fails at `column` of line 1 with `message`.
+//
+fn expect_field(
+    source: []const u8,
+    kind: KeyKind,
+    name: []const u8,
+    is_static: bool,
+    expected: ?[]const u8,
+    column: u64,
+    message: []const u8,
+) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    var class_state: ClassState = .{
+        .has_super_class = false,
+        .has_constructor = false,
+        .private_names = .empty,
+    };
+    defer class_state.private_names.deinit(gpa);
+
+    const parser = &test_parser.parser;
+    const key = try add_key(gpa, parser, kind, name);
+    const element = element_with_key(key, false, is_static);
+    const result = parse_classes.__parse_class_element_field(gpa, parser, &class_state, element);
+    if (expected) |text| {
+        const node = try result;
+        try expect_tree(&test_parser, node, text);
+        try expectEqual(.end_of_file, parser.current.kind);
+        return;
+    }
+    try expectError(error.InvalidSyntax, result);
+    try expect_location(&test_parser, 1, column);
+    try expectEqualStrings(message, test_parser.diagnostic.message);
+}
+
+test "__parse_class_element_field called directly reads a field with and without a value" {
+    try expect_field(
+        ";",
+        .identifier,
+        "a",
+        false,
+        "property_definition{ key=identifier:a }",
+        0,
+        "",
+    );
+    try expect_field(
+        "= 1 + 2;",
+        .string,
+        "b",
+        false,
+        "property_definition{ key=string_literal:b value=binary_expression{ operator=+" ++
+            " left=numeric_literal:1 right=numeric_literal:2 } }",
+        0,
+        "",
+    );
+    try expect_field(
+        "",
+        .private,
+        "#c",
+        true,
+        "property_definition{ key=private_identifier:#c is_static }",
+        0,
+        "",
+    );
+}
+
+test "__parse_class_element_field called directly reports each of its errors" {
+    try expect_field(
+        "",
+        .identifier,
+        "constructor",
+        false,
+        null,
+        1,
+        "A class field cannot be named `constructor`.",
+    );
+    try expect_field(
+        "",
+        .string,
+        "prototype",
+        true,
+        null,
+        1,
+        "A static class element cannot be named `prototype`.",
+    );
+    try expect_field(
+        "= 1 2",
+        .identifier,
+        "a",
+        false,
+        null,
+        5,
+        "Expected `;` or a new line here.",
+    );
+}
+
+test "__declare_private_name called directly notes names and pairs getters with setters" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    var class_state: ClassState = .{
+        .has_super_class = false,
+        .has_constructor = false,
+        .private_names = .empty,
+    };
+    defer class_state.private_names.deinit(gpa);
+
+    const parser = &test_parser.parser;
+    const public_key = try add_key(gpa, parser, .identifier, "a");
+    const a = try add_key(gpa, parser, .private, "#a");
+    const b = try add_key(gpa, parser, .private, "#b");
+    const c = try add_key(gpa, parser, .private, "#c");
+
+    //
+    // A key that is not private is left out of the state, however often it comes.
+    //
+    try parse_classes.__declare_private_name(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(public_key, false, false),
+        .method,
+    );
+    try parse_classes.__declare_private_name(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(public_key, false, false),
+        .method,
+    );
+    try expectEqual(0, class_state.private_names.count());
+
+    //
+    // An instance setter then getter make one complete name.
+    //
+    try parse_classes.__declare_private_name(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(a, false, false),
+        .set,
+    );
+    try parse_classes.__declare_private_name(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(a, false, false),
+        .get,
+    );
+
+    //
+    // A static getter then setter make one complete name.
+    //
+    try parse_classes.__declare_private_name(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(b, false, true),
+        .get,
+    );
+    try parse_classes.__declare_private_name(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(b, false, true),
+        .set,
+    );
+    try expectEqual(2, class_state.private_names.count());
+
+    //
+    // A complete name takes nothing more, not even a getter.
+    //
+    try expectError(error.InvalidSyntax, parse_classes.__declare_private_name(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(a, false, false),
+        .get,
+    ));
+    try expectEqualStrings(
+        "A class cannot declare the same private name twice.",
+        test_parser.diagnostic.message,
+    );
+
+    //
+    // A static getter and an instance setter do not pair.
+    //
+    try parse_classes.__declare_private_name(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(c, false, true),
+        .get,
+    );
+    try expectError(error.InvalidSyntax, parse_classes.__declare_private_name(
+        gpa,
+        parser,
+        &class_state,
+        element_with_key(c, false, false),
+        .set,
+    ));
+}
+
+//
+// Parses the class in `source` with parse_class as a declaration, and checks its private names
+// when it parses, and checks that one of the two fails with `message`, so each syntax error of
+// parse-classes.zig is tied to its own text and not only to where it points.
+//
+fn expect_class_message(source: []const u8, message: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    const result = parse_classes.parse_class(gpa, parser, .declaration);
+    if (result) |node| {
+        try expectError(error.InvalidSyntax, parse_classes.check_private_names(gpa, parser, node));
+    } else |failure| {
+        try expectEqual(error.InvalidSyntax, failure);
+    }
+    try expectEqualStrings(message, test_parser.diagnostic.message);
+}
+
+test "each syntax error of parse-classes.zig gives its own message" {
+    try expect_class_message("class {}", "A class declaration needs a name.");
+    try expect_class_message("class A", "Expected `{` to start the class body.");
+    try expect_class_message("class A { m() {}", "Expected `}` to end the class body.");
+    try expect_class_message("class A { static { a", "Expected `}` to end the static block.");
+    try expect_class_message(
+        "class A { #constructor }",
+        "A class element cannot be named `#constructor`.",
+    );
+    try expect_class_message(
+        "class A { get constructor() {} }",
+        "A class constructor cannot be a getter or a setter.",
+    );
+    try expect_class_message(
+        "class A { *constructor() {} }",
+        "A class constructor cannot be a generator.",
+    );
+    try expect_class_message(
+        "class A { async constructor() {} }",
+        "A class constructor cannot be async.",
+    );
+    try expect_class_message(
+        "class A { m() { this.#x } }",
+        "This private name is not declared by a class around it.",
+    );
+}

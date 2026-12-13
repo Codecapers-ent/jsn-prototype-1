@@ -1013,3 +1013,89 @@ test "__parse_function_body_is_directive accepts a statement of a lone string" {
     }
 }
 
+
+//
+// Calls `function`, as function(gpa, parser), on `source` and checks that it fails with
+// `message`, so each syntax error of parse-functions.zig is tied to its own text and not only to
+// where it points.
+//
+fn expect_error_message(source: []const u8, comptime function: anytype, message: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    try expectError(error.InvalidSyntax, function(gpa, &test_parser.parser));
+    try expectEqualStrings(message, test_parser.diagnostic.message);
+}
+
+//
+// Parses a function declaration at the current `function` for expect_error_message.
+//
+fn parse_function_declaration(gpa: Allocator, parser: *Parser) !NodeIndex {
+    const location = parser.current.location;
+    return parse_functions.parse_function(gpa, parser, .declaration, false, location);
+}
+
+//
+// Parses the rest of a class getter at the current `(` for expect_error_message.
+//
+fn parse_getter(gpa: Allocator, parser: *Parser) !NodeIndex {
+    const location = parser.current.location;
+    return parse_functions.parse_method(gpa, parser, .get, false, false, location);
+}
+
+//
+// Parses the rest of a class setter at the current `(` for expect_error_message.
+//
+fn parse_setter(gpa: Allocator, parser: *Parser) !NodeIndex {
+    const location = parser.current.location;
+    return parse_functions.parse_method(gpa, parser, .set, false, false, location);
+}
+
+//
+// Parses a parameter list at the current `(` in a function's scope for expect_error_message.
+//
+fn parse_parameter_list(gpa: Allocator, parser: *Parser) !void {
+    parser.context.in_parameters = true;
+    try parse_scopes_enter_function(gpa, parser);
+    _ = try parse_functions.parse_parameters(gpa, parser);
+}
+
+test "each syntax error of parse-functions.zig gives its own message" {
+    try expect_error_message(
+        "function () {}",
+        parse_function_declaration,
+        "A function declaration needs a name.",
+    );
+    try expect_error_message("(a) {}", parse_getter, "A getter cannot have parameters.");
+    try expect_error_message("(...a) {}", parse_setter, "A setter cannot have a rest parameter.");
+    try expect_error_message("(a, b) {}", parse_setter, "A setter needs exactly one parameter.");
+    try expect_error_message("(a)\n=> a", parse_arrow, "A line break cannot come before `=>`.");
+    try expect_error_message(
+        "(...a = 1)",
+        parse_parameter_list,
+        "A rest parameter cannot have a default value.",
+    );
+    try expect_error_message(
+        "(...a, b)",
+        parse_parameter_list,
+        "A rest parameter must be the last parameter.",
+    );
+    try expect_error_message("a", parse_parameter_list, "Expected `(` here.");
+    try expect_error_message(
+        "(a b)",
+        parse_parameter_list,
+        "Expected `,` or `)` after a parameter.",
+    );
+    try expect_error_message(
+        "() a",
+        parse_parameters_and_body,
+        "Expected `{` to start the function body.",
+    );
+    try expect_error_message(
+        "() { a",
+        parse_parameters_and_body,
+        "Expected `}` to end the function body.",
+    );
+}
