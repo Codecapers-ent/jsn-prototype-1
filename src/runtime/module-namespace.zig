@@ -79,10 +79,11 @@ pub fn binding_value(rt: *Runtime, namespace: Value, position: u64) Thrown!Value
     if (record.kind == program_info.export_kind_namespace) {
         return module_records.namespace_of(rt, record.module_index);
     }
-    const target = module_records.info_of(rt, record.module_index);
-    const cell: *const u64 = @ptrFromInt(target.environment_cell_address);
     var value = value_module.empty_value;
-    if (cell.* != 0) {
+    if (record.kind == program_info.export_kind_global) {
+        value = program_info.globals_of(rt.program.?)[record.slot];
+    } else if (cell_of(rt, record.module_index).* != 0) {
+        const cell = cell_of(rt, record.module_index);
         const environment: [*]const u64 = @ptrFromInt(cell.*);
         value = environment[2 + record.slot];
     }
@@ -90,6 +91,13 @@ pub fn binding_value(rt: *Runtime, namespace: Value, position: u64) Thrown!Value
         return errors.throw_reference_error_name(rt, "Cannot access '", program_info.export_name_of(record), "' before initialization");
     }
     return value;
+}
+
+//
+// Returns the global cell that holds a module's environment pointer.
+//
+fn cell_of(rt: *Runtime, module_index: u64) *const u64 {
+    return @ptrFromInt(module_records.info_of(rt, module_index).environment_cell_address);
 }
 
 //

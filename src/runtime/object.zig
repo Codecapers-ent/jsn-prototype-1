@@ -20,6 +20,7 @@ const module_namespace = @import("module-namespace.zig");
 const number_format = @import("number-format.zig");
 const object_layout = @import("object-layout.zig");
 const property_table = @import("property-table.zig");
+const proxy = @import("proxy.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
 const value_array = @import("value-array.zig");
@@ -275,7 +276,9 @@ pub fn leave_native(rt: *Runtime) void {
 // [[GetPrototypeOf]].
 //
 pub fn get_prototype_of(rt: *Runtime, object: Value) Thrown!Value {
-    _ = rt;
+    if (object_layout.class_of(object) == .proxy) {
+        return proxy.get_prototype_of(rt, object);
+    }
     return object_layout.object_of(object).prototype;
 }
 
@@ -284,8 +287,10 @@ pub fn get_prototype_of(rt: *Runtime, object: Value) Thrown!Value {
 // cycle and a change of a module namespace or an immutable prototype.
 //
 pub fn set_prototype_of(rt: *Runtime, object: Value, prototype: Value) Thrown!bool {
-    _ = rt;
     assert(prototype == value_module.null_value or value_module.is_object(prototype));
+    if (object_layout.class_of(object) == .proxy) {
+        return proxy.set_prototype_of(rt, object, prototype);
+    }
     const target = object_layout.object_of(object);
     if (target.prototype == prototype) {
         return true;
@@ -314,7 +319,9 @@ pub fn set_prototype_of(rt: *Runtime, object: Value, prototype: Value) Thrown!bo
 // [[IsExtensible]].
 //
 pub fn is_extensible(rt: *Runtime, object: Value) Thrown!bool {
-    _ = rt;
+    if (object_layout.class_of(object) == .proxy) {
+        return proxy.is_extensible(rt, object);
+    }
     return object_layout.object_of(object).header.flags & object_flag.extensible != 0;
 }
 
@@ -322,7 +329,9 @@ pub fn is_extensible(rt: *Runtime, object: Value) Thrown!bool {
 // [[PreventExtensions]]. An array keeps its dense elements, which can still change in place.
 //
 pub fn prevent_extensions(rt: *Runtime, object: Value) Thrown!bool {
-    _ = rt;
+    if (object_layout.class_of(object) == .proxy) {
+        return proxy.prevent_extensions(rt, object);
+    }
     object_layout.object_of(object).header.flags &= ~object_flag.extensible;
     return true;
 }
@@ -345,6 +354,9 @@ pub fn get_own_property(rt: *Runtime, object: Value, key: Value, descriptor: *Pr
         },
         .module_namespace => {
             return module_namespace.get_own_property(rt, object, key, descriptor);
+        },
+        .proxy => {
+            return proxy.get_own_property(rt, object, key, descriptor);
         },
         else => {},
     }
@@ -395,6 +407,9 @@ pub fn define_own_property(rt: *Runtime, object: Value, key: Value, descriptor: 
         },
         .module_namespace => {
             return module_namespace.define_own_property(rt, object, key, descriptor);
+        },
+        .proxy => {
+            return proxy.define_own_property(rt, object, key, descriptor);
         },
         else => {},
     }
@@ -555,6 +570,9 @@ pub fn has_property(rt: *Runtime, object: Value, key: Value) Thrown!bool {
     var current = object;
     var depth: u64 = 0;
     while (true) {
+        if (object_layout.class_of(current) == .proxy) {
+            return proxy.has_property(rt, current, key);
+        }
         var descriptor: PropertyDescriptor = .{};
         if (try get_own_property(rt, current, key, &descriptor)) {
             return true;
@@ -587,6 +605,9 @@ pub fn get(rt: *Runtime, object: Value, key: Value, receiver: Value) Thrown!Valu
         } else {
             if (class == .module_namespace) {
                 return module_namespace.get(rt, current, key);
+            }
+            if (class == .proxy) {
+                return proxy.get(rt, current, key, receiver);
             }
             var descriptor: PropertyDescriptor = .{};
             if (try get_own_property(rt, current, key, &descriptor)) {
@@ -638,6 +659,9 @@ pub fn set(rt: *Runtime, object: Value, key: Value, value: Value, receiver: Valu
     while (true) {
         if (object_layout.class_of(current) == .module_namespace) {
             return false;
+        }
+        if (object_layout.class_of(current) == .proxy) {
+            return proxy.set(rt, current, key, value, receiver);
         }
         var own: PropertyDescriptor = .{};
         if (try get_own_property(rt, current, key, &own)) {
@@ -729,6 +753,9 @@ pub fn delete(rt: *Runtime, object: Value, key: Value) Thrown!bool {
         .module_namespace => {
             return module_namespace.delete(rt, object, key);
         },
+        .proxy => {
+            return proxy.delete(rt, object, key);
+        },
         else => {},
     }
     return ordinary_delete(rt, object, key);
@@ -804,6 +831,9 @@ pub fn own_property_keys(rt: *Runtime, object: Value) Thrown!KeyList {
         },
         .module_namespace => {
             return module_namespace.own_property_keys(rt, object);
+        },
+        .proxy => {
+            return proxy.own_property_keys(rt, object);
         },
         else => {},
     }
@@ -971,6 +1001,10 @@ pub fn is_constructor(value: Value) bool {
 // their target once Proxy is defined).
 //
 pub fn is_array(value: Value) bool {
+    if (object_layout.is_class(value, .proxy)) {
+        const target = proxy.target_of(value);
+        return target != value_module.null_value and is_array(target);
+    }
     return object_layout.is_class(value, .array);
 }
 

@@ -449,6 +449,29 @@ test "compile loads a program from imported modules" {
 }
 
 //
+// Checks compile loads a JSON file as a module whose default export is its value.
+//
+test "compile loads a JSON module" {
+    const json_files = [_]MemoryFile{
+        .{
+            .path = "json/main.js",
+            .source =
+            \\import data from "./data.json" with { type: "json" }
+            \\console.log(data.name)
+            ,
+        },
+        .{
+            .path = "json/data.json",
+            .source =
+            \\{ "name": "jsn", "list": [1, 2.5, true, null] }
+            ,
+        },
+    };
+    const count = try expect_compile_loads(std.testing.io, "json/main.js", &json_files, 1);
+    try expectEqual(2, count);
+}
+
+//
 // Checks compile opens each module of an import cycle once, including a module that imports the
 // entry module, and normalizes the entry path.
 //

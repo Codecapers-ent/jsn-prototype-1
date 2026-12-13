@@ -227,7 +227,7 @@ pub fn parse_labeled_statement(gpa: Allocator, parser: *Parser) ParseError!NodeI
         if (after.kind != .colon) {
             break;
         }
-        try parser_module.check_identifier(parser, false);
+        try parser_module.check_label_identifier(parser);
         const name_text = parser.current.text;
         const label_base = parser.context.label_base;
         for (parser.labels.items[label_base..]) |label| {

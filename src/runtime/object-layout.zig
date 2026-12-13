@@ -61,6 +61,10 @@ pub const ObjectClass = enum(u8) {
     timeout,
     immediate,
     string_iterator,
+    map_iterator,
+    set_iterator,
+    iterator_helper,
+    wrap_for_valid_iterator,
 };
 
 //

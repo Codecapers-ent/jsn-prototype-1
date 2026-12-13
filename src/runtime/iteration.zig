@@ -77,6 +77,14 @@ pub fn get_iterator(rt: *Runtime, value: Value, is_async: bool) Thrown!Value {
         object_layout.layout_of(IteratorRecordObject, record).fast_array = 1;
         return record;
     }
+    return get_iterator_from_method(rt, value, is_async);
+}
+
+//
+// GetIterator without the plain-array shortcut: the record always holds the iterator object
+// and its next method (yield* calls next, throw and return on it directly).
+//
+pub fn get_iterator_from_method(rt: *Runtime, value: Value, is_async: bool) Thrown!Value {
     var kind = record_sync;
     var method = undefined_value;
     if (is_async) {

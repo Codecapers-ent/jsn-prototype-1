@@ -16,6 +16,7 @@ const intern = @import("intern.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
 const property_table = @import("property-table.zig");
+const proxy = @import("proxy.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
 const symbol = @import("symbol.zig");
@@ -215,6 +216,9 @@ pub fn call(rt: *Runtime, callee: Value, this: Value, arguments: []const Value) 
         .bound_function => {
             return __call_bound(rt, callee, arguments);
         },
+        .proxy => {
+            return proxy.call(rt, callee, this, arguments);
+        },
         else => {
             return errors.throw_not_callable(rt, callee, "function");
         },
@@ -352,6 +356,9 @@ pub fn construct(rt: *Runtime, callee: Value, arguments: []const Value, new_targ
                 target_new_target = bound.target;
             }
             return construct(rt, bound.target, combined, target_new_target);
+        },
+        .proxy => {
+            return proxy.construct(rt, callee, arguments, new_target);
         },
         else => {
             return errors.throw_not_callable(rt, callee, "constructor");

@@ -1,10 +1,8 @@
 //
-// The Array constructor (Array, Array.isArray, Array.of, Array.from) and the Array.prototype
-// methods programs use most: the iterators (values, keys, entries, [Symbol.iterator]), push,
-// pop, shift, unshift, slice, splice, concat, join, toString, reverse, fill, at, indexOf,
-// lastIndexOf, includes, find, findIndex, findLast, findLastIndex, forEach, map, filter, some,
-// every, reduce, reduceRight, flat and sort. Each works on any array-like `this` through
-// property gets and sets, as ECMA-262 writes them.
+// The Array constructor (Array, Array.isArray, Array.of, Array.from, Array.fromAsync,
+// Array[Symbol.species]) and every Array.prototype method of ECMA-262 2025 clause 23.1, with
+// Symbol.unscopables. Each works on any array-like `this` through property gets and sets, as
+// ECMA-262 writes them, and keeps holes.
 //
 
 const std = @import("std");
@@ -16,6 +14,7 @@ const function = @import("../function.zig");
 const iteration = @import("../iteration.zig");
 const iterator_builtins = @import("iterator.zig");
 const object = @import("../object.zig");
+const promise = @import("../promise.zig");
 const object_layout = @import("../object-layout.zig");
 const operators = @import("../operators.zig");
 const property_table = @import("../property-table.zig");
@@ -58,6 +57,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, constructor, "isArray", is_array, 1);
     _ = define.define_method(rt, constructor, "of", array_of, 0);
     _ = define.define_method(rt, constructor, "from", array_from, 1);
+    _ = define.define_method(rt, constructor, "fromAsync", array_from_async, 1);
     define.define_getter(rt, constructor, runtime_state.well_known_symbol(rt, .species), species_getter, null);
     _ = define.define_method(rt, prototype, "at", at, 1);
     _ = define.define_method(rt, prototype, "concat", concat, 1);
@@ -89,10 +89,40 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, prototype, "splice", splice, 2);
     _ = define.define_method(rt, prototype, "toString", to_string, 0);
     _ = define.define_method(rt, prototype, "unshift", unshift, 1);
+    _ = define.define_method(rt, prototype, "copyWithin", copy_within, 2);
+    _ = define.define_method(rt, prototype, "flatMap", flat_map, 1);
+    _ = define.define_method(rt, prototype, "toLocaleString", to_locale_string, 0);
+    _ = define.define_method(rt, prototype, "toReversed", to_reversed, 0);
+    _ = define.define_method(rt, prototype, "toSorted", to_sorted, 1);
+    _ = define.define_method(rt, prototype, "toSpliced", to_spliced, 2);
+    _ = define.define_method(rt, prototype, "with", with, 2);
     const values_function = define.define_method(rt, prototype, "values", values, 0);
     define.set_intrinsic(rt, .array_prototype_values, values_function);
     const iterator_key = runtime_state.well_known_symbol(rt, .iterator);
     object.define_builtin_property(rt, prototype, iterator_key, values_function);
+    const unscopables_key = runtime_state.well_known_symbol(rt, .unscopables);
+    const unscopables = unscopables_list(rt);
+    object.define_property_with_attributes(rt, prototype, unscopables_key, unscopables, attribute.configurable);
+}
+
+//
+// The names Array.prototype[Symbol.unscopables] hides from `with` scopes.
+//
+pub const unscopable_names = [_][]const u8{
+    "at",       "copyWithin", "entries",  "fill",      "find",       "findIndex",
+    "findLast", "findLastIndex", "flat",  "flatMap",   "includes",   "keys",
+    "toReversed", "toSorted",  "toSpliced", "values",
+};
+
+//
+// Builds the null-prototype object of Array.prototype[Symbol.unscopables].
+//
+pub fn unscopables_list(rt: *Runtime) Value {
+    const list = object.create_object(rt, value_module.null_value);
+    for (unscopable_names) |name| {
+        define.define_value(rt, list, name, value_module.true_value, attribute.default_data);
+    }
+    return list;
 }
 
 //
@@ -1081,6 +1111,478 @@ pub fn sorts_before(rt: *Runtime, left: Value, right: Value, comparator: Value) 
     const left_text = try conversions.to_string(rt, left);
     const right_text = try conversions.to_string(rt, right);
     return string.compare(rt, left_text, right_text) == .lt;
+}
+
+//
+// Array.prototype.copyWithin(target, start, end): moves a range inside the array, holes kept.
+//
+pub fn copy_within(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const length = receiver.length;
+    const to = try relative_index(rt, argument(call, 0), length, 0);
+    const from = try relative_index(rt, argument(call, 1), length, 0);
+    const end = try relative_index(rt, argument(call, 2), length, length);
+    const count = @min(end - from, length - to);
+    if (count <= 0) {
+        return receiver.target;
+    }
+    if (from < to and to < from + count) {
+        var offset = count;
+        while (offset > 0) {
+            offset -= 1;
+            try move_element(rt, receiver.target, from + offset, to + offset);
+        }
+    } else {
+        var offset: f64 = 0;
+        while (offset < count) : (offset += 1) {
+            try move_element(rt, receiver.target, from + offset, to + offset);
+        }
+    }
+    return receiver.target;
+}
+
+//
+// Array.prototype.flatMap(callback, thisArg): maps, then flattens one level.
+//
+pub fn flat_map(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const callback = argument(call, 0);
+    try require_callable(rt, callback);
+    const result = array.create_array(rt, 0);
+    var index: f64 = 0;
+    while (index < receiver.length) : (index += 1) {
+        if (!try has_at(rt, receiver.target, index)) {
+            continue;
+        }
+        const element = try get_at(rt, receiver.target, index);
+        const arguments = [_]Value{ element, value_module.from_number(index), receiver.target };
+        const mapped = try function.call(rt, callback, argument(call, 1), &arguments);
+        if (object.is_array(mapped)) {
+            const inner_length = try conversions.length_of_array_like(rt, mapped);
+            try flatten_into(rt, result, mapped, inner_length, 0);
+        } else {
+            array.append(rt, result, mapped);
+        }
+    }
+    return result;
+}
+
+//
+// Array.prototype.toLocaleString(): each element's toLocaleString(), joined by ",".
+//
+pub fn to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    for (rt.join_stack.items) |active| {
+        if (active == receiver.target) {
+            return runtime_state.name_value(rt, .empty);
+        }
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    rt.join_stack.append(gpa, receiver.target) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    defer _ = rt.join_stack.pop();
+
+    const separator = string.string_from_latin1(rt, ",");
+    var result = runtime_state.name_value(rt, .empty);
+    var index: f64 = 0;
+    while (index < receiver.length) : (index += 1) {
+        if (index > 0) {
+            result = try string.concat(rt, result, separator);
+        }
+        const element = try get_at(rt, receiver.target, index);
+        if (!value_module.is_nullish(element)) {
+            const holder = try conversions.to_object(rt, element);
+            const method = try object.get(rt, holder, define.key_of(rt, "toLocaleString"), element);
+            try require_callable(rt, method);
+            const text = try function.call(rt, method, element, &.{});
+            result = try string.concat(rt, result, try conversions.to_string(rt, text));
+        }
+    }
+    return result;
+}
+
+//
+// A new array of a length for the copying methods, throwing above 2^32 - 1.
+//
+pub fn copy_target(rt: *Runtime, length: f64) Thrown!Value {
+    if (length > length_max) {
+        return errors.throw_range_error(rt, "Invalid array length");
+    }
+    return array.create_array(rt, 0);
+}
+
+//
+// Array.prototype.toReversed(): a reversed copy, holes read as undefined.
+//
+pub fn to_reversed(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const result = try copy_target(rt, receiver.length);
+    var index = receiver.length;
+    while (index > 0) {
+        index -= 1;
+        array.append(rt, result, try get_at(rt, receiver.target, index));
+    }
+    return result;
+}
+
+//
+// Array.prototype.toSorted(comparator): a sorted copy, holes read as undefined.
+//
+pub fn to_sorted(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const comparator = argument(call, 0);
+    if (comparator != undefined_value and !object.is_callable(comparator)) {
+        return errors.throw_type_error(rt, "The comparison function must be either a function or undefined");
+    }
+    const receiver = try receiver_of(rt, call);
+    const result = try copy_target(rt, receiver.length);
+    var undefined_count: f64 = 0;
+    var index: f64 = 0;
+    while (index < receiver.length) : (index += 1) {
+        const element = try get_at(rt, receiver.target, index);
+        if (element == undefined_value) {
+            undefined_count += 1;
+        } else {
+            array.append(rt, result, element);
+        }
+    }
+    const scratch = array.create_array(rt, 0);
+    for (array.dense_elements_of(result)) |element| {
+        array.append(rt, scratch, element);
+    }
+    try merge_sort(rt, array.dense_elements_of(result), array.dense_elements_of(scratch), comparator);
+    while (undefined_count > 0) : (undefined_count -= 1) {
+        array.append(rt, result, undefined_value);
+    }
+    return result;
+}
+
+//
+// Array.prototype.toSpliced(start, skipCount, ...items): a copy with a range replaced.
+//
+pub fn to_spliced(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const length = receiver.length;
+    const start = try relative_index(rt, argument(call, 0), length, 0);
+    var skip_count: f64 = 0;
+    if (call.arguments.len == 1) {
+        skip_count = length - start;
+    } else if (call.arguments.len > 1) {
+        const requested = try conversions.to_integer_or_infinity(rt, call.arguments[1]);
+        skip_count = @min(@max(requested, 0), length - start);
+    }
+    var items: []const Value = &.{};
+    if (call.arguments.len > 2) {
+        items = call.arguments[2..];
+    }
+    const new_length = length + @as(f64, @floatFromInt(items.len)) - skip_count;
+    if (new_length > safe_length_max) {
+        return errors.throw_type_error(rt, "Invalid array length");
+    }
+    const result = try copy_target(rt, new_length);
+    var index: f64 = 0;
+    while (index < start) : (index += 1) {
+        array.append(rt, result, try get_at(rt, receiver.target, index));
+    }
+    for (items) |item| {
+        array.append(rt, result, item);
+    }
+    index = start + skip_count;
+    while (index < length) : (index += 1) {
+        array.append(rt, result, try get_at(rt, receiver.target, index));
+    }
+    return result;
+}
+
+//
+// Array.prototype.with(index, value): a copy with one element replaced.
+//
+pub fn with(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const relative = try conversions.to_integer_or_infinity(rt, argument(call, 0));
+    var actual = relative;
+    if (relative < 0) {
+        actual = receiver.length + relative;
+    }
+    if (actual >= receiver.length or actual < 0) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Invalid index : ");
+        errors.append_value(rt, &message, value_module.from_number(relative));
+        return errors.throw_built(rt, .range_error, &message);
+    }
+    const result = try copy_target(rt, receiver.length);
+    var index: f64 = 0;
+    while (index < receiver.length) : (index += 1) {
+        if (index == actual) {
+            array.append(rt, result, argument(call, 1));
+        } else {
+            array.append(rt, result, try get_at(rt, receiver.target, index));
+        }
+    }
+    return result;
+}
+
+//
+// The slots of Array.fromAsync's state array, which its native closures share.
+//
+pub const from_async_slot = struct {
+    pub const result: f64 = 0;
+    pub const promise: f64 = 1;
+    pub const map_function: f64 = 2;
+    pub const this_argument: f64 = 3;
+    pub const mode: f64 = 4;
+    pub const iterator: f64 = 5;
+    pub const next_method: f64 = 6;
+    pub const length: f64 = 7;
+    pub const index: f64 = 8;
+};
+
+//
+// The ways Array.fromAsync reads its input.
+//
+pub const from_async_mode = struct {
+    pub const async_iterator: f64 = 0;
+    pub const sync_iterator: f64 = 1;
+    pub const array_like: f64 = 2;
+};
+
+//
+// Reads a number slot of a fromAsync state.
+//
+pub fn state_number(rt: *Runtime, state: Value, slot: f64) Thrown!f64 {
+    return value_module.to_number_unchecked(try get_at(rt, state, slot));
+}
+
+//
+// Array.fromAsync(items, mapFn, thisArg): a promise of the array of the awaited elements of an
+// async iterable, a sync iterable or an array-like.
+//
+pub fn array_from_async(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = promise.create_intrinsic_promise(rt);
+    const state = array.create_array(rt, 0);
+    from_async_start(rt, call, state, made) catch {
+        promise.reject_promise(rt, made, promise.take_exception(rt));
+    };
+    return made;
+}
+
+//
+// Sets up a fromAsync state and reads the first element.
+//
+pub fn from_async_start(rt: *Runtime, call: *const NativeCall, state: Value, made: Value) Thrown!void {
+    const items = argument(call, 0);
+    const map_function = argument(call, 1);
+    try set_at(rt, state, from_async_slot.result, array.create_array(rt, 0));
+    try set_at(rt, state, from_async_slot.promise, made);
+    try set_at(rt, state, from_async_slot.map_function, map_function);
+    try set_at(rt, state, from_async_slot.this_argument, argument(call, 2));
+    try set_at(rt, state, from_async_slot.index, value_module.from_number(0));
+    try set_at(rt, state, from_async_slot.mode, value_module.from_number(from_async_mode.array_like));
+    if (map_function != undefined_value) {
+        try require_callable(rt, map_function);
+    }
+    var mode = from_async_mode.array_like;
+    var method = undefined_value;
+    if (!value_module.is_nullish(items)) {
+        method = try conversions.get_method(rt, items, runtime_state.well_known_symbol(rt, .async_iterator));
+        mode = from_async_mode.async_iterator;
+        if (method == undefined_value) {
+            method = try conversions.get_method(rt, items, runtime_state.well_known_symbol(rt, .iterator));
+            mode = from_async_mode.sync_iterator;
+        }
+    }
+    if (method == undefined_value) {
+        const source = try conversions.to_object(rt, items);
+        try set_at(rt, state, from_async_slot.iterator, source);
+        const length = try conversions.length_of_array_like(rt, source);
+        try set_at(rt, state, from_async_slot.length, value_module.from_number(length));
+        return from_async_step(rt, state);
+    }
+    const iterator = try function.call(rt, method, items, &.{});
+    if (!value_module.is_object(iterator)) {
+        return errors.throw_type_error(rt, "Result of the Symbol.asyncIterator method is not an object");
+    }
+    const next_method = try object.get(rt, iterator, define.key_of(rt, "next"), iterator);
+    try set_at(rt, state, from_async_slot.mode, value_module.from_number(mode));
+    try set_at(rt, state, from_async_slot.iterator, iterator);
+    try set_at(rt, state, from_async_slot.next_method, next_method);
+    return from_async_step(rt, state);
+}
+
+//
+// Awaits a value, continuing with native closures that capture the state.
+//
+pub fn from_async_await(
+    rt: *Runtime,
+    state: Value,
+    awaited: Value,
+    comptime on_fulfilled: define.NativeBody,
+    comptime on_rejected: define.NativeBody,
+) Thrown!void {
+    const constructor = runtime_state.intrinsic(rt, .promise_constructor);
+    const settled = try promise.promise_resolve(rt, constructor, awaited);
+    const fulfilled = define.create_function(rt, on_fulfilled, runtime_state.name_value(rt, .empty), 1);
+    define.slots_of(fulfilled)[0] = state;
+    const rejected = define.create_function(rt, on_rejected, runtime_state.name_value(rt, .empty), 1);
+    define.slots_of(rejected)[0] = state;
+    promise.perform_then(rt, settled, fulfilled, rejected, null, undefined_value);
+}
+
+//
+// Reads the next element of a fromAsync input, or settles its promise at the end.
+//
+pub fn from_async_step(rt: *Runtime, state: Value) Thrown!void {
+    const mode = try state_number(rt, state, from_async_slot.mode);
+    const index = try state_number(rt, state, from_async_slot.index);
+    const source = try get_at(rt, state, from_async_slot.iterator);
+    if (mode == from_async_mode.array_like) {
+        const length = try state_number(rt, state, from_async_slot.length);
+        if (index >= length) {
+            return from_async_finish(rt, state);
+        }
+        const element = try get_at(rt, source, index);
+        return from_async_await(rt, state, element, from_async_value_body, from_async_rejected_body);
+    }
+    const next_method = try get_at(rt, state, from_async_slot.next_method);
+    const result = try function.call(rt, next_method, source, &.{});
+    if (mode == from_async_mode.async_iterator) {
+        return from_async_await(rt, state, result, from_async_result_body, from_async_plain_rejected_body);
+    }
+    try from_async_result(rt, state, result, true);
+}
+
+//
+// Handles an iterator result: settles at done, else awaits (sync) or uses (async) its value.
+//
+pub fn from_async_result(rt: *Runtime, state: Value, result: Value, await_value: bool) Thrown!void {
+    if (!value_module.is_object(result)) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Iterator result ");
+        errors.append_value(rt, &message, result);
+        errors.append_text(rt, &message, " is not an object");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    const done = try object.get(rt, result, define.key_of(rt, "done"), result);
+    if (conversions.to_boolean(done)) {
+        return from_async_finish(rt, state);
+    }
+    const element = try object.get(rt, result, define.key_of(rt, "value"), result);
+    if (await_value) {
+        return from_async_await(rt, state, element, from_async_value_body, from_async_rejected_body);
+    }
+    try from_async_value(rt, state, element);
+}
+
+//
+// Maps an element (awaiting the mapped value) or stores it.
+//
+pub fn from_async_value(rt: *Runtime, state: Value, element: Value) Thrown!void {
+    const map_function = try get_at(rt, state, from_async_slot.map_function);
+    if (map_function == undefined_value) {
+        return from_async_store(rt, state, element);
+    }
+    const index = try get_at(rt, state, from_async_slot.index);
+    const this_argument = try get_at(rt, state, from_async_slot.this_argument);
+    const mapped = try function.call(rt, map_function, this_argument, &.{ element, index });
+    try from_async_await(rt, state, mapped, from_async_store_body, from_async_rejected_body);
+}
+
+//
+// Stores an element at the next index and reads the one after.
+//
+pub fn from_async_store(rt: *Runtime, state: Value, element: Value) Thrown!void {
+    const index = try state_number(rt, state, from_async_slot.index);
+    const result = try get_at(rt, state, from_async_slot.result);
+    if (!try object.create_data_property(rt, result, key_at(rt, index), element)) {
+        return errors.throw_type_error_key(rt, "Cannot add property ", key_at(rt, index), ", object is not extensible");
+    }
+    try set_at(rt, state, from_async_slot.index, value_module.from_number(index + 1));
+    try from_async_step(rt, state);
+}
+
+//
+// Sets the result's length and fulfills the promise with it.
+//
+pub fn from_async_finish(rt: *Runtime, state: Value) Thrown!void {
+    const result = try get_at(rt, state, from_async_slot.result);
+    try set_length(rt, result, try state_number(rt, state, from_async_slot.index));
+    promise.fulfill_promise(rt, try get_at(rt, state, from_async_slot.promise), result);
+}
+
+//
+// Rejects the promise, first calling the iterator's return method when `close` (its outcome
+// ignored).
+//
+pub fn from_async_fail(rt: *Runtime, state: Value, reason: Value, close: bool) Value {
+    const mode = state_number(rt, state, from_async_slot.mode) catch from_async_mode.array_like;
+    if (close and mode != from_async_mode.array_like) {
+        if (get_at(rt, state, from_async_slot.iterator)) |iterator| {
+            const return_key = define.key_of(rt, "return");
+            if (conversions.get_method(rt, iterator, return_key)) |method| {
+                if (method != undefined_value) {
+                    _ = function.call(rt, method, iterator, &.{}) catch {
+                        _ = promise.take_exception(rt);
+                    };
+                }
+            } else |_| {
+                _ = promise.take_exception(rt);
+            }
+        } else |_| {
+            _ = promise.take_exception(rt);
+        }
+    }
+    const made = get_at(rt, state, from_async_slot.promise) catch {
+        return undefined_value;
+    };
+    promise.reject_promise(rt, made, reason);
+    return undefined_value;
+}
+
+//
+// The continuation after an awaited element: map or store it.
+//
+pub fn from_async_value_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = define.slots_of(call.callee)[0];
+    from_async_value(rt, state, argument(call, 0)) catch {
+        return from_async_fail(rt, state, promise.take_exception(rt), true);
+    };
+    return undefined_value;
+}
+
+//
+// The continuation after an awaited mapped value: store it.
+//
+pub fn from_async_store_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = define.slots_of(call.callee)[0];
+    from_async_store(rt, state, argument(call, 0)) catch {
+        return from_async_fail(rt, state, promise.take_exception(rt), false);
+    };
+    return undefined_value;
+}
+
+//
+// The continuation after an async iterator's awaited next() result.
+//
+pub fn from_async_result_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = define.slots_of(call.callee)[0];
+    from_async_result(rt, state, argument(call, 0), false) catch {
+        return from_async_fail(rt, state, promise.take_exception(rt), false);
+    };
+    return undefined_value;
+}
+
+//
+// A rejected element or mapped value: close the iterator and reject.
+//
+pub fn from_async_rejected_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return from_async_fail(rt, define.slots_of(call.callee)[0], argument(call, 0), true);
+}
+
+//
+// A rejected next() result: reject without closing.
+//
+pub fn from_async_plain_rejected_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return from_async_fail(rt, define.slots_of(call.callee)[0], argument(call, 0), false);
 }
 
 test {
