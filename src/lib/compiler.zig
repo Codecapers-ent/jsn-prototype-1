@@ -235,6 +235,7 @@ pub fn compile(
 
     const executable = __compile_generate(
         gpa,
+        io,
         &ordered_modules,
         options.target,
         &module_diagnostic,
@@ -1061,10 +1062,12 @@ pub fn __compile_free_ordered_modules(gpa: Allocator, ordered_modules: *const Or
 // Resolves every call of `ordered_modules` and builds the executable for `target`, so compile has
 // one place to report an error from either stage. Returns the bytes, owned by the caller. When
 // the program breaks a rule of either stage, it points `module_diagnostic` at the error, with the
-// module's position in load order, and returns error.InvalidProgram.
+// module's position in load order, and returns error.InvalidProgram. `io` runs the tasks that
+// hash the pages of a macOS executable's code signature.
 //
 pub fn __compile_generate(
     gpa: Allocator,
+    io: std.Io,
     ordered_modules: *const OrderedModules,
     target: target_module.Target,
     module_diagnostic: *ModuleDiagnostic,
@@ -1082,6 +1085,7 @@ pub fn __compile_generate(
 
     return code_generator.generate_executable(
         gpa,
+        io,
         ordered_modules.modules,
         &resolution,
         target,

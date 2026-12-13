@@ -153,7 +153,7 @@ fn expect_valid_macho_file(
     const region_copy = try gpa.dupe(u8, region);
     defer gpa.free(region_copy);
 
-    macho_file.write_macho_file(buffer, &layout, options);
+    macho_file.write_macho_file(std.testing.io, buffer, &layout, options);
     try expectEqualSlices(u8, region_copy, region);
 
     var header_reader: std.Io.Reader = .fixed(buffer);
@@ -519,14 +519,16 @@ test "write_macho_file writes an executable with no strings" {
 }
 
 //
-// Checks the UUID is the start of the SHA-256 hash of the code with only the version and variant
-// bits changed, that the same code gives the same UUID and that other code gives another one.
+// Checks the UUID is the two XxHash3 hashes of the code, with seeds 0 and 1, with only the version
+// and variant bits changed, that the same code gives the same UUID and that other code gives
+// another one.
 //
 test "__write_macho_file_uuid makes a version 4 UUID from the code" {
     const code = "some machine code";
     const uuid = macho_file.__write_macho_file_uuid(code);
-    var digest: [32]u8 = undefined;
-    Sha256.hash(code, &digest, .{});
+    var digest: [16]u8 = undefined;
+    std.mem.writeInt(u64, digest[0..8], std.hash.XxHash3.hash(0, code), .little);
+    std.mem.writeInt(u64, digest[8..16], std.hash.XxHash3.hash(1, code), .little);
 
     try expectEqual(4, uuid[6] >> 4);
     try expectEqual(2, uuid[8] >> 6);

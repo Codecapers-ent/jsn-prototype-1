@@ -170,10 +170,12 @@ pub fn executable_code_sizes(target: Target) CodeSizes {
 // Builds the executable for `target` from `modules`, in load order, whose calls `resolution`
 // resolves, so the compiler can write it to a file. Returns the bytes of the whole file, owned by
 // the caller. When the code region would be larger than the target's size limit, it points
-// `module_diagnostic` at the statement that takes it past and returns error.InvalidProgram.
+// `module_diagnostic` at the statement that takes it past and returns error.InvalidProgram. `io`
+// runs the tasks that hash the pages of a macOS executable's code signature.
 //
 pub fn generate_executable(
     gpa: Allocator,
+    io: std.Io,
     modules: []const ast.Module,
     resolution: *const resolver.Resolution,
     target: Target,
@@ -231,7 +233,7 @@ pub fn generate_executable(
     assert(bytes.items.ptr == buffer.ptr);
 
     const exit_size = executable_code_sizes(target).exit;
-    __generate_executable_write_file(buffer, &file_layout, .{
+    __generate_executable_write_file(io, buffer, &file_layout, .{
         .processor = target_module.target_processor(target),
         .entry_offset = headers_size + exit_size,
         .strings_offset = layout.strings_offset,
@@ -626,9 +628,10 @@ pub const FileWriteOptions = struct {
 //
 // Writes the file format around the code region in `buffer`, the whole file, whose code region is
 // already filled in: the headers before it, and on macOS and Windows the import tables after it
-// and on macOS the code signature last.
+// and on macOS the code signature last, whose pages tasks of `io` hash.
 //
 pub fn __generate_executable_write_file(
+    io: std.Io,
     buffer: []u8,
     file_layout: *const FileLayout,
     options: FileWriteOptions,
@@ -647,7 +650,7 @@ pub fn __generate_executable_write_file(
         },
         .macos => |*macho_layout| {
             assert(macho_layout.processor == options.processor);
-            macho_file.write_macho_file(buffer, macho_layout, .{
+            macho_file.write_macho_file(io, buffer, macho_layout, .{
                 .entry_offset = options.entry_offset,
                 .strings_offset = options.strings_offset,
             });

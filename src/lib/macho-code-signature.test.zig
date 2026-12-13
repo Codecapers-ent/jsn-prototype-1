@@ -64,7 +64,7 @@ test "write_code_signature writes a signature the kernel reads back" {
     var signature: [224]u8 = undefined;
     @memset(&signature, 0xaa);
     try expectEqual(signature.len, code_signature.code_signature_size(signed_bytes.len));
-    code_signature.write_code_signature(&signature, &signed_bytes, 0x2000);
+    code_signature.write_code_signature(std.testing.io, &signature, &signed_bytes, 0x2000);
 
     const blob_size = 123 + 3 * 32;
     try expectEqual(macho.CSMAGIC_EMBEDDED_SIGNATURE, read_big_u32(&signature, 0));
@@ -121,14 +121,107 @@ test "write_code_signature writes a signature the kernel reads back" {
 test "write_code_signature hashes every signed byte" {
     var signed_bytes = [_]u8{0x11} ** 100;
     var first_signature: [160]u8 = undefined;
-    code_signature.write_code_signature(&first_signature, &signed_bytes, 100);
+    code_signature.write_code_signature(std.testing.io, &first_signature, &signed_bytes, 100);
     signed_bytes[99] = 0x12;
     var second_signature: [160]u8 = undefined;
-    code_signature.write_code_signature(&second_signature, &signed_bytes, 100);
+    code_signature.write_code_signature(std.testing.io, &second_signature, &signed_bytes, 100);
 
     try expectEqual(1, read_big_u32(&first_signature, 20 + 28));
     try expectEqualSlices(u8, first_signature[0..123], second_signature[0..123]);
     try expectEqual(false, std.mem.eql(u8, first_signature[123..155], second_signature[123..155]));
+}
+
+//
+// Checks the task count at its edges: one task below twice the pages one task hashes, one more for
+// each code_signature_task_page_min pages, and never more than code_signature_task_max.
+//
+test "code_signature_task_count gives one task per run of pages up to the most" {
+    try expectEqual(1, code_signature.code_signature_task_count(1));
+    try expectEqual(1, code_signature.code_signature_task_count(511));
+    try expectEqual(2, code_signature.code_signature_task_count(512));
+    try expectEqual(3, code_signature.code_signature_task_count(3 * 256 + 255));
+    try expectEqual(8, code_signature.code_signature_task_count(8 * 256));
+    try expectEqual(8, code_signature.code_signature_task_count(1_000_000));
+}
+
+//
+// Fills `bytes` with a pattern that differs from page to page, so a hash of the wrong page fails.
+//
+fn fill_pattern(bytes: []u8) void {
+    for (bytes, 0..) |*byte, index| {
+        byte.* = @truncate(index * 31 + index / 4096);
+    }
+}
+
+//
+// Checks every one of `page_count` hashes in `hashes` is the SHA-256 hash of its page of
+// `signed_bytes`, the last page being what is left.
+//
+fn expect_page_hashes(hashes: []const u8, signed_bytes: []const u8, page_count: u64) !void {
+    var page_index: u64 = 0;
+    while (page_index < page_count) : (page_index += 1) {
+        const page_start = page_index * 4096;
+        const page_end = @min(page_start + 4096, signed_bytes.len);
+        var expected_hash: [32]u8 = undefined;
+        Sha256.hash(signed_bytes[page_start..page_end], &expected_hash, .{});
+        try expectEqualSlices(u8, &expected_hash, hashes[page_index * 32 ..][0..32]);
+    }
+}
+
+//
+// Hashes 1,000 pages and a part page, which takes 3 tasks of 334 pages, the last 333, and checks
+// every hash, so a run that starts or ends on the wrong page fails the test.
+//
+test "__write_code_signature_hashes hashes every page on several tasks" {
+    const gpa = std.testing.allocator;
+    const signed_bytes = try gpa.alloc(u8, 1000 * 4096 + 100);
+    defer gpa.free(signed_bytes);
+    fill_pattern(signed_bytes);
+    const hashes = try gpa.alloc(u8, 1001 * 32);
+    defer gpa.free(hashes);
+    @memset(hashes, 0xaa);
+
+    try expectEqual(3, code_signature.code_signature_task_count(1001));
+    code_signature.__write_code_signature_hashes(std.testing.io, hashes, signed_bytes);
+    try expect_page_hashes(hashes, signed_bytes, 1001);
+}
+
+//
+// Hashes 600 pages with an Io that can start no task, so the calling thread hashes the second run
+// itself, and checks every hash is the same as with tasks.
+//
+test "__write_code_signature_hashes hashes on the calling thread when no task starts" {
+    const gpa = std.testing.allocator;
+    const signed_bytes = try gpa.alloc(u8, 600 * 4096);
+    defer gpa.free(signed_bytes);
+    fill_pattern(signed_bytes);
+    const hashes = try gpa.alloc(u8, 600 * 32);
+    defer gpa.free(hashes);
+    @memset(hashes, 0xaa);
+
+    var single_threaded: std.Io.Threaded = .init_single_threaded;
+    code_signature.__write_code_signature_hashes(single_threaded.io(), hashes, signed_bytes);
+    try expect_page_hashes(hashes, signed_bytes, 600);
+}
+
+//
+// Hashes pages 1 and 2 of three and a part page, and checks only their hashes are written and the
+// part page counts as the page it is.
+//
+test "__write_code_signature_hash_pages hashes only the pages asked for" {
+    var signed_bytes: [3 * 4096 + 10]u8 = undefined;
+    fill_pattern(&signed_bytes);
+    var hashes = [_]u8{0xaa} ** (4 * 32);
+
+    code_signature.__write_code_signature_hash_pages(&hashes, &signed_bytes, 1, 3);
+    try expectEqualSlices(u8, &([_]u8{0xaa} ** 32), hashes[0..32]);
+    try expect_page_hashes(hashes[32..96], signed_bytes[4096 .. 3 * 4096], 2);
+    try expectEqualSlices(u8, &([_]u8{0xaa} ** 32), hashes[96..128]);
+
+    code_signature.__write_code_signature_hash_pages(&hashes, &signed_bytes, 3, 4);
+    var last_hash: [32]u8 = undefined;
+    Sha256.hash(signed_bytes[3 * 4096 ..], &last_hash, .{});
+    try expectEqualSlices(u8, &last_hash, hashes[96..128]);
 }
 
 //

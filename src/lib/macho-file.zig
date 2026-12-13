@@ -456,9 +456,11 @@ pub const MachoWriteOptions = struct {
 // code region the code generator has already filled in: the header and the load commands before
 // it, then the zero padding, __DATA and the link-edit data after it, and last the code signature
 // over every byte before the signature. Only buffer[0..macho_headers_size] and the bytes from
-// layout.region_end on are written, so the code region is left as it is.
+// layout.region_end on are written, so the code region is left as it is. Tasks of `io` hash the
+// pages of the code signature.
 //
 pub fn write_macho_file(
+    io: std.Io,
     buffer: []u8,
     layout: *const MachoLayout,
     options: MachoWriteOptions,
@@ -493,6 +495,7 @@ pub fn write_macho_file(
     @memcpy(buffer[layout.string_table_offset..][0..string_table.len], string_table);
 
     code_signature.write_code_signature(
+        io,
         buffer[layout.signature_offset..],
         buffer[0..layout.signature_offset],
         layout.text_size,
@@ -501,17 +504,18 @@ pub fn write_macho_file(
 }
 
 //
-// Returns the UUID of the executable, the first 16 bytes of the SHA-256 hash of the code `region`
-// with the RFC 4122 version 4 and variant bits set, as LC_UUID needs a conforming UUID. A UUID
-// made from the code is the same on every compile of the same program, as Zig's linker makes it
-// the same by hashing the file.
+// Returns the UUID of the executable: two 64-bit XxHash3 hashes of the code `region`, with seeds
+// 0 and 1, little-endian one after the other, with the RFC 4122 version 4 and variant bits set,
+// as LC_UUID needs a conforming UUID. A UUID made from the code is the same on every compile of
+// the same program, as Zig's linker makes it the same by hashing the file. The UUID only has to
+// tell executables apart, so it uses XxHash3, which reads the code many times faster than SHA-256.
 //
 pub fn __write_macho_file_uuid(region: []const u8) [16]u8 {
     assert(region.len > 0);
 
-    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(region, &digest, .{});
-    var uuid: [16]u8 = digest[0..16].*;
+    var uuid: [16]u8 = undefined;
+    std.mem.writeInt(u64, uuid[0..8], std.hash.XxHash3.hash(0, region), .little);
+    std.mem.writeInt(u64, uuid[8..16], std.hash.XxHash3.hash(1, region), .little);
     uuid[6] = (uuid[6] & 0x0f) | 0x40;
     uuid[8] = (uuid[8] & 0x3f) | 0x80;
     assert(uuid[6] >> 4 == 4);
