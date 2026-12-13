@@ -7,10 +7,11 @@
 
 const std = @import("std");
 const ast = @import("ast.zig");
+const chunked_reader_module = @import("chunked-reader.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const parser = @import("parser.zig");
 const resolver = @import("resolver.zig");
-const tokenizer = @import("tokenizer.zig");
+const tokenizer_module = @import("tokenizer.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -18,6 +19,7 @@ const expectEqualSlices = std.testing.expectEqualSlices;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const expectError = std.testing.expectError;
 const Allocator = std.mem.Allocator;
+const ChunkedReader = chunked_reader_module.ChunkedReader;
 const Diagnostic = diagnostic_module.Diagnostic;
 const ModuleDiagnostic = diagnostic_module.ModuleDiagnostic;
 const NameBinding = resolver.NameBinding;
@@ -36,6 +38,20 @@ const exporting_source = "export function shown() {} function hidden() {} export
 const relaying_source = "import { shown } from \"./m.js\" export function other() {}";
 
 //
+// An ImportListener that ignores every import, for the parse in parse_modules, which knows the
+// import targets of each test already.
+//
+fn ignore_import(
+    context: *anyopaque,
+    gpa: Allocator,
+    import: *const ast.ImportDeclaration,
+) Allocator.Error!void {
+    _ = context;
+    _ = gpa;
+    _ = import;
+}
+
+//
 // Parses `sources` with the testing allocator, the first as the entry module and the rest as
 // imported modules. The caller frees the modules with free_modules.
 //
@@ -43,14 +59,25 @@ fn parse_modules(sources: []const []const u8) ![]ast.Module {
     const gpa = std.testing.allocator;
     const modules = try gpa.alloc(ast.Module, sources.len);
     for (sources, modules, 0..) |source, *module, module_index| {
-        var diagnostic: Diagnostic = undefined;
-        const tokens = try tokenizer.tokenize(gpa, source, &diagnostic);
-        defer gpa.free(tokens);
+        var buffer: [16]u8 = undefined;
+        var chunked_reader: ChunkedReader = undefined;
+        chunked_reader_module.init_chunked_reader(&chunked_reader, source, &buffer, .{
+            .chunk_size = 16,
+        });
+        var tokenizer: tokenizer_module.Tokenizer = undefined;
+        tokenizer_module.init_tokenizer(&tokenizer, &chunked_reader.interface);
+        defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
+
         var module_kind: parser.ModuleKind = .imported;
         if (module_index == 0) {
             module_kind = .entry;
         }
-        module.* = try parser.parse(gpa, source, tokens, module_kind, &diagnostic);
+        var context: u8 = 0;
+        var diagnostic: Diagnostic = undefined;
+        module.* = try parser.parse(gpa, &tokenizer, module_kind, &diagnostic, .{
+            .context = &context,
+            .on_import = ignore_import,
+        });
     }
     return modules;
 }
@@ -91,13 +118,14 @@ fn expect_resolution(
 
 //
 // Resolves `sources`, whose module `index` imports `import_targets[index]`, expecting
-// error.InvalidProgram, and checks the Diagnostic's module, offset and message.
+// error.InvalidProgram, and checks the Diagnostic's module, column and message. Every source of
+// these tests is one line.
 //
 fn expect_program_error(
     sources: []const []const u8,
     import_targets: []const []const u32,
     expected_module_index: u32,
-    expected_offset: u32,
+    expected_column: u64,
     expected_message: []const u8,
 ) !void {
     const modules = try parse_modules(sources);
@@ -111,7 +139,8 @@ fn expect_program_error(
     );
     try expectError(error.InvalidProgram, result);
     try expectEqual(expected_module_index, module_diagnostic.module_index);
-    try expectEqual(expected_offset, module_diagnostic.diagnostic.offset);
+    try expectEqual(1, module_diagnostic.diagnostic.location.line);
+    try expectEqual(expected_column, module_diagnostic.diagnostic.location.column);
     try expectEqualStrings(expected_message, module_diagnostic.diagnostic.message);
 }
 
@@ -181,7 +210,7 @@ test "resolve reports two functions with one name" {
         &.{"function a() {} function a() {} a()"},
         &.{&.{}},
         0,
-        25,
+        26,
         "Another function in this module has this name. Each name in a module stands for one " ++
             "function.",
     );
@@ -199,14 +228,14 @@ test "resolve reports an imported name already in the module" {
     }, &.{
         &.{1},
         &.{},
-    }, 0, 9, message);
+    }, 0, 10, message);
     try expect_program_error(&.{
         "import { a } from \"./m.js\" import { a } from \"./m.js\" a()",
         exporting_source,
     }, &.{
         &.{ 1, 1 },
         &.{},
-    }, 0, 36, message);
+    }, 0, 37, message);
 }
 
 //
@@ -220,7 +249,7 @@ test "resolve reports an import of a function that is not exported" {
     }, &.{
         &.{1},
         &.{},
-    }, 0, 9, "The imported module declares this function without 'export'. Add 'export' to " ++
+    }, 0, 10, "The imported module declares this function without 'export'. Add 'export' to " ++
         "its declaration to import it.");
     try expect_program_error(&.{
         "import { nothing } from \"./m.js\" nothing()",
@@ -228,7 +257,7 @@ test "resolve reports an import of a function that is not exported" {
     }, &.{
         &.{1},
         &.{},
-    }, 0, 9, "The imported module declares no function with this name.");
+    }, 0, 10, "The imported module declares no function with this name.");
     try expect_program_error(&.{
         "import { shown } from \"./r.js\" shown()",
         exporting_source,
@@ -237,7 +266,7 @@ test "resolve reports an import of a function that is not exported" {
         &.{2},
         &.{},
         &.{1},
-    }, 0, 9, "The imported module declares no function with this name. It imports the name " ++
+    }, 0, 10, "The imported module declares no function with this name. It imports the name " ++
         "itself, and a module can only export a function it declares.");
 }
 
@@ -251,17 +280,17 @@ test "resolve reports a call to a name the module does not have" {
         &.{"function main() { console.log(\"a\") nobody() } main()"},
         &.{&.{}},
         0,
-        35,
+        36,
         message,
     );
-    try expect_program_error(&.{"function main() {} start()"}, &.{&.{}}, 0, 19, message);
+    try expect_program_error(&.{"function main() {} start()"}, &.{&.{}}, 0, 20, message);
     try expect_program_error(&.{
         "import { f } from \"./f.js\" function main() { f() } main()",
         "export function f() { g() }",
     }, &.{
         &.{1},
         &.{},
-    }, 1, 22, message);
+    }, 1, 23, message);
 }
 
 //
@@ -310,7 +339,7 @@ test "resolve frees the call targets on a later error" {
     }, &.{
         &.{1},
         &.{},
-    }, 1, 22, "This call names no function that this module declares or imports.");
+    }, 1, 23, "This call names no function that this module declares or imports.");
 }
 
 //
@@ -362,7 +391,7 @@ test "__resolve_declare_functions reports a name declared twice" {
     );
     try expectError(error.InvalidProgram, result);
     try expectEqual(3, module_diagnostic.module_index);
-    try expectEqual(41, module_diagnostic.diagnostic.offset);
+    try expectEqual(42, module_diagnostic.diagnostic.location.column);
 }
 
 //
@@ -441,7 +470,7 @@ test "__resolve_declare_imports reports a name the target does not export" {
     );
     try expectError(error.InvalidProgram, result);
     try expectEqual(0, module_diagnostic.module_index);
-    try expectEqual(9, module_diagnostic.diagnostic.offset);
+    try expectEqual(10, module_diagnostic.diagnostic.location.column);
 }
 
 //
@@ -476,15 +505,24 @@ test "__resolve_exported_function accepts only exported functions" {
                 .names = &.{
                     .{
                         .name = "relayed",
-                        .offset = 9,
+                        .location = .{
+                            .line = 1,
+                            .column = 10,
+                        },
                     },
                     .{
                         .name = "pending",
-                        .offset = 18,
+                        .location = .{
+                            .line = 1,
+                            .column = 19,
+                        },
                     },
                 },
                 .module_path = "./r.js",
-                .module_path_offset = 32,
+                .module_path_location = .{
+                    .line = 1,
+                    .column = 33,
+                },
             },
         },
         .functions = &.{},
@@ -493,24 +531,33 @@ test "__resolve_exported_function accepts only exported functions" {
 
     const shown = resolver.__resolve_exported_function(&name_table, &imported_module, .{
         .name = "shown",
-        .offset = 1,
+        .location = .{
+            .line = 1,
+            .column = 2,
+        },
     }, module_context);
     try expectEqual(4, shown.?.function_index);
 
     const hidden = resolver.__resolve_exported_function(&name_table, &imported_module, .{
         .name = "hidden",
-        .offset = 11,
+        .location = .{
+            .line = 1,
+            .column = 12,
+        },
     }, module_context);
     try expectEqual(null, hidden);
-    try expectEqual(11, module_diagnostic.diagnostic.offset);
+    try expectEqual(12, module_diagnostic.diagnostic.location.column);
     try expect(std.mem.indexOf(u8, module_diagnostic.diagnostic.message, "'export'") != null);
 
     const missing = resolver.__resolve_exported_function(&name_table, &imported_module, .{
         .name = "missing",
-        .offset = 12,
+        .location = .{
+            .line = 1,
+            .column = 13,
+        },
     }, module_context);
     try expectEqual(null, missing);
-    try expectEqual(12, module_diagnostic.diagnostic.offset);
+    try expectEqual(13, module_diagnostic.diagnostic.location.column);
     try expectEqualStrings(
         "The imported module declares no function with this name.",
         module_diagnostic.diagnostic.message,
@@ -518,19 +565,25 @@ test "__resolve_exported_function accepts only exported functions" {
 
     const relayed = resolver.__resolve_exported_function(&name_table, &imported_module, .{
         .name = "relayed",
-        .offset = 13,
+        .location = .{
+            .line = 1,
+            .column = 14,
+        },
     }, module_context);
     try expectEqual(null, relayed);
-    try expectEqual(13, module_diagnostic.diagnostic.offset);
+    try expectEqual(14, module_diagnostic.diagnostic.location.column);
     try expectEqual(2, module_diagnostic.module_index);
     try expectEqualStrings(resolver.reexport_message, module_diagnostic.diagnostic.message);
 
     const pending = resolver.__resolve_exported_function(&name_table, &imported_module, .{
         .name = "pending",
-        .offset = 14,
+        .location = .{
+            .line = 1,
+            .column = 15,
+        },
     }, module_context);
     try expectEqual(null, pending);
-    try expectEqual(14, module_diagnostic.diagnostic.offset);
+    try expectEqual(15, module_diagnostic.diagnostic.location.column);
     try expectEqualStrings(resolver.reexport_message, module_diagnostic.diagnostic.message);
 }
 
@@ -580,28 +633,38 @@ test "__resolve_call looks the name up" {
 
     try expectEqual(8, try resolver.__resolve_call(&name_table, &.{
         .function_name = "run",
-        .offset = 0,
+        .location = .{
+            .line = 1,
+            .column = 1,
+        },
     }, module_context));
 
     const result = resolver.__resolve_call(&name_table, &.{
         .function_name = "walk",
-        .offset = 30,
+        .location = .{
+            .line = 1,
+            .column = 31,
+        },
     }, module_context);
     try expectError(error.InvalidProgram, result);
     try expectEqual(1, module_diagnostic.module_index);
-    try expectEqual(30, module_diagnostic.diagnostic.offset);
+    try expectEqual(31, module_diagnostic.diagnostic.location.column);
 }
 
 //
-// Checks __resolve_report fills in the module, the offset and the message.
+// Checks __resolve_report fills in the module, the location and the message.
 //
 test "__resolve_report fills in the diagnostic" {
     var module_diagnostic: ModuleDiagnostic = undefined;
     resolver.__resolve_report(.{
         .module_index = 4,
         .module_diagnostic = &module_diagnostic,
-    }, 17, "Something is wrong.");
+    }, .{
+        .line = 3,
+        .column = 17,
+    }, "Something is wrong.");
     try expectEqual(4, module_diagnostic.module_index);
-    try expectEqual(17, module_diagnostic.diagnostic.offset);
+    try expectEqual(3, module_diagnostic.diagnostic.location.line);
+    try expectEqual(17, module_diagnostic.diagnostic.location.column);
     try expectEqualStrings("Something is wrong.", module_diagnostic.diagnostic.message);
 }

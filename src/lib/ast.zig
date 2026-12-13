@@ -4,25 +4,26 @@
 //
 
 const std = @import("std");
+const diagnostic_module = @import("diagnostic.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const SourceLocation = diagnostic_module.SourceLocation;
 
 //
 // One module: the imports and functions it declares, and the entry call when it is the entry
-// module. Every name and string in it borrows the module's source.
+// module. The Module owns every list and every string in it, because the source it was read from
+// is gone by the time the later stages run; free_module frees them all.
 //
 pub const Module = struct {
     //
     // The import declarations, in source order wherever they stand in the file, so the later
-    // stages never depend on where an import was. The Module owns this slice and the names of
-    // each import; free_module frees them.
+    // stages never depend on where an import was.
     //
     imports: []const ImportDeclaration,
 
     //
-    // The function declarations, in source order. The Module owns this slice and the body of
-    // each function; free_module frees them.
+    // The function declarations, in source order.
     //
     functions: []const FunctionDeclaration,
 
@@ -38,7 +39,7 @@ pub const Module = struct {
 //
 pub const ImportDeclaration = struct {
     //
-    // The names imported, in source order. The Module owns this slice.
+    // The names imported, in source order.
     //
     names: []const ImportedName,
 
@@ -48,10 +49,10 @@ pub const ImportDeclaration = struct {
     module_path: []const u8,
 
     //
-    // The offset of the module path's opening quote, where an error about loading the module
+    // The location of the module path's opening quote, where an error about loading the module
     // points.
     //
-    module_path_offset: u32,
+    module_path_location: SourceLocation,
 };
 
 //
@@ -59,14 +60,14 @@ pub const ImportDeclaration = struct {
 //
 pub const ImportedName = struct {
     //
-    // The name, borrowed from the source.
+    // The name.
     //
     name: []const u8,
 
     //
-    // The offset of the name in the source, where an error about the name points.
+    // The location of the name, where an error about the name points.
     //
-    offset: u32,
+    location: SourceLocation,
 };
 
 //
@@ -74,14 +75,14 @@ pub const ImportedName = struct {
 //
 pub const FunctionDeclaration = struct {
     //
-    // The function's name, borrowed from the source.
+    // The function's name.
     //
     name: []const u8,
 
     //
-    // The offset of the name in the source, where an error about the name points.
+    // The location of the name, where an error about the name points.
     //
-    offset: u32,
+    location: SourceLocation,
 
     //
     // Whether the declaration starts with `export`, which lets other modules import the function.
@@ -89,7 +90,7 @@ pub const FunctionDeclaration = struct {
     is_exported: bool,
 
     //
-    // The statements in the body, in source order. The Module owns this slice.
+    // The statements in the body, in source order.
     //
     body: []const Statement,
 };
@@ -114,9 +115,14 @@ pub const Statement = union(enum) {
 //
 pub const LogCall = struct {
     //
-    // The bytes between the quotes of the string literal, borrowed from the source.
+    // The bytes between the quotes of the string literal.
     //
     message: []const u8,
+
+    //
+    // The location of `console`, where an error about the statement points.
+    //
+    location: SourceLocation,
 };
 
 //
@@ -124,32 +130,77 @@ pub const LogCall = struct {
 //
 pub const FunctionCall = struct {
     //
-    // The name of the function called, borrowed from the source.
+    // The name of the function called.
     //
     function_name: []const u8,
 
     //
-    // The offset of the name in the source, where an error about the call points.
+    // The location of the name, where an error about the call points.
     //
-    offset: u32,
+    location: SourceLocation,
 };
 
 //
-// Frees the memory a Module owns: its lists of imports and functions, the names of each import
-// and the body of each function, so the compiler can drop the tree once the executable is
-// generated. The strings in the tree borrow the source and stay.
+// Frees everything a Module owns: its imports, its functions and its entry call, so the compiler
+// can drop the tree once the executable is generated.
 //
 pub fn free_module(gpa: Allocator, module: *const Module) void {
-    for (module.imports) |import| {
-        assert(import.names.len > 0);
-        gpa.free(import.names);
+    for (module.imports) |*import| {
+        free_import_declaration(gpa, import);
     }
     gpa.free(module.imports);
-    for (module.functions) |function| {
-        assert(function.name.len > 0);
-        gpa.free(function.body);
+    for (module.functions) |*function| {
+        free_function_declaration(gpa, function);
     }
     gpa.free(module.functions);
+    if (module.entry_call) |entry_call| {
+        assert(entry_call.function_name.len > 0);
+        gpa.free(entry_call.function_name);
+    }
+}
+
+//
+// Frees what an ImportDeclaration owns: each imported name, the list of names and the module path,
+// so free_module and the parser, on an error, free an import the same way.
+//
+pub fn free_import_declaration(gpa: Allocator, import: *const ImportDeclaration) void {
+    assert(import.names.len > 0);
+
+    for (import.names) |imported_name| {
+        assert(imported_name.name.len > 0);
+        gpa.free(imported_name.name);
+    }
+    gpa.free(import.names);
+    gpa.free(import.module_path);
+}
+
+//
+// Frees what a FunctionDeclaration owns: its name, each statement of its body and the body, so
+// free_module and the parser, on an error, free a function the same way.
+//
+pub fn free_function_declaration(gpa: Allocator, function: *const FunctionDeclaration) void {
+    assert(function.name.len > 0);
+
+    gpa.free(function.name);
+    for (function.body) |*statement| {
+        free_statement(gpa, statement);
+    }
+    gpa.free(function.body);
+}
+
+//
+// Frees the string a Statement owns: the message of a log call or the name of a function call.
+//
+pub fn free_statement(gpa: Allocator, statement: *const Statement) void {
+    switch (statement.*) {
+        .log_call => |log_call| {
+            gpa.free(log_call.message);
+        },
+        .function_call => |function_call| {
+            assert(function_call.function_name.len > 0);
+            gpa.free(function_call.function_name);
+        },
+    }
 }
 
 test {

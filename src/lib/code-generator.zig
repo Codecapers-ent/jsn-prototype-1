@@ -20,12 +20,16 @@
 
 const std = @import("std");
 const ast = @import("ast.zig");
+const diagnostic_module = @import("diagnostic.zig");
 const elf_header = @import("elf-header.zig");
 const encoder = @import("x86-64-encoder.zig");
 const resolver = @import("resolver.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const ModuleDiagnostic = diagnostic_module.ModuleDiagnostic;
+const ProgramError = diagnostic_module.ProgramError;
+const SourceLocation = diagnostic_module.SourceLocation;
 const linux_system_call = std.os.linux.syscalls.X64;
 
 //
@@ -50,17 +54,42 @@ pub const call_sequence_size: u32 = 5;
 const standard_output = 1;
 
 //
+// The largest executable the code generator writes, just under 2 GiB. Every call and every jump to
+// the failure code is a 32-bit signed displacement within the file, and every message length is
+// the signed 32-bit immediate of `cmp rax`, so the whole file must fit in an i32.
+//
+pub const executable_size_max: u64 = std.math.maxInt(i32);
+
+//
+// The message for the statement, or the function's `ret`, that would take the executable past
+// executable_size_max.
+//
+pub const executable_size_message = std.fmt.comptimePrint(
+    "The executable would grow past its limit of {d} bytes here, because its calls and jumps " ++
+        "are 32-bit.",
+    .{executable_size_max},
+);
+
+comptime {
+    assert(elf_header.headers_size + 2 * exit_sequence_size + call_sequence_size <
+        executable_size_max);
+}
+
+//
 // Builds the executable for `modules`, in load order, whose calls `resolution` resolves, so the
-// compiler can write it to a file. Returns the bytes of the whole file, owned by the caller.
+// compiler can write it to a file. Returns the bytes of the whole file, owned by the caller. When
+// the executable would be larger than executable_size_max, it points `module_diagnostic` at the
+// statement that takes it past and returns error.InvalidProgram.
 //
 pub fn generate_executable(
     gpa: Allocator,
     modules: []const ast.Module,
     resolution: *const resolver.Resolution,
-) Allocator.Error![]u8 {
+    module_diagnostic: *ModuleDiagnostic,
+) (Allocator.Error || ProgramError)![]u8 {
     assert(modules.len >= 1);
 
-    const layout = try __generate_executable_layout(gpa, modules);
+    const layout = try __generate_executable_layout(gpa, modules, module_diagnostic);
     defer gpa.free(layout.function_offsets);
     assert(resolution.entry_function_index < layout.function_offsets.len);
 
@@ -156,14 +185,33 @@ pub const Layout = struct {
 };
 
 //
+// Where an error about the size of the executable points: a module and a place in it.
+//
+pub const SizeErrorPlace = struct {
+    //
+    // The index of the module in load order.
+    //
+    module_index: u32,
+
+    //
+    // The statement or function name in that module.
+    //
+    location: SourceLocation,
+};
+
+//
 // Works out the Layout of the executable for `modules`, so generate_executable can make one
 // allocation of the exact file size and write every address in one pass. The caller owns the
-// returned function offsets.
+// returned function offsets. It adds up the size of the file statement by statement, and when a
+// statement, or a function's `ret`, takes it past executable_size_max, it points
+// `module_diagnostic` at that statement, or at the function's name, and returns
+// error.InvalidProgram.
 //
 pub fn __generate_executable_layout(
     gpa: Allocator,
     modules: []const ast.Module,
-) Allocator.Error!Layout {
+    module_diagnostic: *ModuleDiagnostic,
+) (Allocator.Error || ProgramError)!Layout {
     var function_count: u32 = 0;
     for (modules) |module| {
         function_count += @intCast(module.functions.len);
@@ -171,39 +219,75 @@ pub fn __generate_executable_layout(
     const function_offsets = try gpa.alloc(u32, function_count);
     errdefer gpa.free(function_offsets);
 
-    var offset: u32 = elf_header.headers_size + exit_sequence_size + call_sequence_size +
+    //
+    // Both sizes are 64-bit, so adding a statement can go past the limit without overflowing.
+    //
+    var code_size: u64 = elf_header.headers_size + exit_sequence_size + call_sequence_size +
         exit_sequence_size;
-    var strings_size: u32 = 0;
+    var strings_size: u64 = 0;
     var function_index: u32 = 0;
-    for (modules) |module| {
+    for (modules, 0..) |module, module_index| {
         for (module.functions) |function| {
-            function_offsets[function_index] = offset;
+            function_offsets[function_index] = @intCast(code_size);
             function_index += 1;
             for (function.body) |statement| {
+                var location: SourceLocation = undefined;
                 switch (statement) {
                     .log_call => |log_call| {
-                        offset += write_sequence_size;
-                        strings_size += @intCast(log_call.message.len + 1);
+                        code_size += write_sequence_size;
+                        strings_size += log_call.message.len + 1;
+                        location = log_call.location;
                     },
-                    .function_call => {
-                        offset += call_sequence_size;
+                    .function_call => |function_call| {
+                        code_size += call_sequence_size;
+                        location = function_call.location;
                     },
                 }
+                if (code_size + strings_size > executable_size_max) {
+                    __generate_executable_layout_report(module_diagnostic, .{
+                        .module_index = @intCast(module_index),
+                        .location = location,
+                    });
+                    return error.InvalidProgram;
+                }
             }
-            offset += encoder.ret.len;
+            code_size += encoder.ret.len;
+            if (code_size + strings_size > executable_size_max) {
+                __generate_executable_layout_report(module_diagnostic, .{
+                    .module_index = @intCast(module_index),
+                    .location = function.location,
+                });
+                return error.InvalidProgram;
+            }
         }
     }
     assert(function_index == function_count);
-
-    //
-    // Every call and every failure jump is a 32-bit signed displacement within the file.
-    //
-    assert(offset + strings_size <= std.math.maxInt(i32));
+    assert(code_size + strings_size <= executable_size_max);
     return .{
         .function_offsets = function_offsets,
-        .strings_offset = offset,
-        .file_size = offset + strings_size,
+        .strings_offset = @intCast(code_size),
+        .file_size = @intCast(code_size + strings_size),
     };
+}
+
+//
+// Points `module_diagnostic` at `place` with executable_size_message, so both checks of
+// __generate_executable_layout report the same way.
+//
+pub fn __generate_executable_layout_report(
+    module_diagnostic: *ModuleDiagnostic,
+    place: SizeErrorPlace,
+) void {
+    assert(place.location.line >= 1);
+
+    module_diagnostic.* = .{
+        .module_index = place.module_index,
+        .diagnostic = .{
+            .location = place.location,
+            .message = executable_size_message,
+        },
+    };
+    assert(module_diagnostic.diagnostic.message.len > 0);
 }
 
 //
