@@ -15,6 +15,7 @@ scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
 | [perf-many-modules](../scripts/perf-many-modules.md) | An entry module that imports 5,000 small modules. | Compile time at most 0.25 s. Peak memory at most 32 MiB. |
 | [perf-large-program](../scripts/perf-large-program.md) | 1,000 modules of 100 functions with 10 `console.log` lines each: about 50 MiB of source and a million statements. | Compile time at most 1.0 s at the default `--parallel` count. Peak memory at most 256 MiB. |
 | [perf-parallel-scaling](../scripts/perf-parallel-scaling.md) | 500 modules of 100 functions with 10 `console.log` lines each. | The default `--parallel` count takes at most 0.80 of the time `--parallel 1` takes, on a machine with 2 CPUs or more. Local runs only: CI leaves it out. |
+| [perf-parse](../scripts/perf-parse.md) | A generated module that uses every area of the parser's grammar, repeated to about 32 MiB, printed with `--parse` to `/dev/null`. | Parse time at most 2.0 s. Peak memory at most 16 MiB, whatever the size of the file. |
 | [perf-streaming](../scripts/perf-streaming.md) | One 256 MiB entry module, almost all of it lines of spaces. | Compile time at most 1.0 s, at least 256 MiB a second. Peak memory at most 8 MiB, whatever the size of the file. |
 
 Each target is about twice what the compiler needs on a healthy 4-CPU machine, so a busy CI runner does not fail a test, while a change that doubles a cost does. A time is the middle of three compiles, and a peak memory is the largest of the three.
