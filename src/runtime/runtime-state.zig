@@ -169,6 +169,7 @@ pub const Name = enum(u32) {
     bigint,
     anonymous,
     Error,
+    Object,
     resolve,
     reject,
     status,

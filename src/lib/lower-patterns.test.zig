@@ -218,8 +218,8 @@ test "has_rest_property finds a rest element last" {
     const expected = [_]bool{ true, false, false };
     for (declarators, expected) |declarator, has_rest| {
         const pattern = syntax_tree.node_at(tree, declarator).data.variable_declarator.id;
-        const list = syntax_tree.node_at(tree, pattern).data.object_pattern;
-        const items = syntax_tree.node_list_items(tree, list);
+        const pattern_list = syntax_tree.node_at(tree, pattern).data.object_pattern;
+        const items = syntax_tree.node_list_items(tree, pattern_list);
         try expectEqual(has_rest, lower_patterns.has_rest_property(&fixture.function, items));
     }
 }

@@ -441,7 +441,7 @@ pub fn combinator_loop(
             .race => {},
         }
         if (combinator != .race) {
-            adjust_remaining(shared, 1);
+            _ = adjust_remaining(shared, 1);
         }
         const then_key = runtime_state.name_value(rt, .then);
         _ = try function.invoke(rt, next_promise, then_key, &.{ on_fulfilled, on_rejected });
