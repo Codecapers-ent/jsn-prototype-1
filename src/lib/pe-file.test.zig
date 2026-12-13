@@ -138,3 +138,47 @@ test "write_imports names every library and function the runtime imports" {
     try testing.expectEqual(@as(u32, 0), end.name_rva);
     try testing.expectEqual(@as(u64, 0x400), pe_file.raw_size(0x234));
 }
+
+//
+// Checks the section header of each kind of segment: the first, executable one skips the page
+// of headers and runs to the next segment's address, and the last, writable one keeps its own
+// memory size with its file size rounded up to the file alignment.
+//
+test "__write_headers_section skips the headers and ends at the next segment" {
+    const text = pe_file.__write_headers_section(&segments, 0);
+    try testing.expectEqualSlices(u8, ".text\x00\x00\x00", &text.name);
+    try testing.expectEqual(@as(u32, 0x1000), text.virtual_address);
+    try testing.expectEqual(@as(u32, 0x3000), text.virtual_size);
+    try testing.expectEqual(@as(u32, 0x1000), text.pointer_to_raw_data);
+    try testing.expectEqual(@as(u32, 0x2000), text.size_of_raw_data);
+    try testing.expect(text.flags.CNT_CODE);
+    try testing.expect(text.flags.MEM_EXECUTE);
+    try testing.expect(!text.flags.MEM_WRITE);
+
+    const rtdata = pe_file.__write_headers_section(&segments, 1);
+    try testing.expectEqual(@as(u32, 0x4000), rtdata.virtual_address);
+    try testing.expectEqual(@as(u32, 0x1000), rtdata.virtual_size);
+    try testing.expectEqual(@as(u32, 0x4000), rtdata.pointer_to_raw_data);
+    try testing.expectEqual(@as(u32, 0x200), rtdata.size_of_raw_data);
+
+    const data = pe_file.__write_headers_section(&segments, 2);
+    try testing.expectEqualSlices(u8, ".data\x00\x00\x00", &data.name);
+    try testing.expectEqual(@as(u32, 0x5000), data.virtual_address);
+    try testing.expectEqual(@as(u32, 0x3000), data.virtual_size);
+    try testing.expectEqual(@as(u32, 0x5000), data.pointer_to_raw_data);
+    try testing.expectEqual(@as(u32, 0x400), data.size_of_raw_data);
+    try testing.expect(data.flags.CNT_INITIALIZED_DATA);
+    try testing.expect(data.flags.MEM_WRITE);
+    try testing.expect(!data.flags.MEM_EXECUTE);
+}
+
+//
+// Checks that appending copies the bytes at the offset, leaves the rest alone and returns the
+// offset after them.
+//
+test "__write_headers_append copies bytes and returns the next offset" {
+    var buffer = [_]u8{0} ** 8;
+    const next = pe_file.__write_headers_append(&buffer, 2, "abc");
+    try testing.expectEqual(@as(u32, 5), next);
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 'a', 'b', 'c', 0, 0, 0 }, &buffer);
+}

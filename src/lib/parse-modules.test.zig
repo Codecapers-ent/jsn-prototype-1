@@ -797,3 +797,198 @@ test "imports and exports free everything when an allocation fails" {
         \\var m;
     });
 }
+
+//
+// Where the `export` of the declarations the direct tests below parse would be, since those
+// tests start the parser after it.
+//
+const export_location: SourceLocation = .{
+    .line = 1,
+    .column = 1,
+};
+
+//
+// Calls parse_export_all_declaration at the current `*`, in the shape expect_parse takes.
+//
+fn parse_export_all_after_export(gpa: Allocator, parser: *Parser) !NodeIndex {
+    return parse_modules.parse_export_all_declaration(gpa, parser, export_location);
+}
+
+//
+// Calls parse_export_default_declaration at the current `default`, in the shape expect_parse
+// takes.
+//
+fn parse_export_default_after_export(gpa: Allocator, parser: *Parser) !NodeIndex {
+    return parse_modules.parse_export_default_declaration(gpa, parser, export_location);
+}
+
+//
+// Calls parse_export_named_specifiers at the current `{`, in the shape expect_parse takes.
+//
+fn parse_export_named_after_export(gpa: Allocator, parser: *Parser) !NodeIndex {
+    return parse_modules.parse_export_named_specifiers(gpa, parser, export_location);
+}
+
+test "parse_export_all_declaration called at `*` parses with and without a name" {
+    try expect_parse("* from \"a\";", parse_export_all_after_export,
+        \\ExportAllDeclaration
+        \\  source: Literal "a"
+        \\
+    );
+    try expect_parse("* as b from \"c\" with { type: \"json\" }", parse_export_all_after_export,
+        \\ExportAllDeclaration
+        \\  exported: Identifier b
+        \\  source: Literal "c"
+        \\  attributes:
+        \\    ImportAttribute
+        \\      key: Identifier type
+        \\      value: Literal "json"
+        \\
+    );
+    try expect_parse_error(
+        "* as b \"c\";",
+        parse_export_all_after_export,
+        1,
+        8,
+        "Expected `from` here.",
+    );
+    try expect_parse_error(
+        "* from \"a\" b",
+        parse_export_all_after_export,
+        1,
+        12,
+        "Expected `;` or a new line here.",
+    );
+}
+
+test "parse_export_default_declaration called at `default` parses each kind of declaration" {
+    try expect_parse("default function f() {}", parse_export_default_after_export,
+        \\ExportDefaultDeclaration
+        \\  declaration: FunctionDeclaration
+        \\    id: Identifier f
+        \\    body: BlockStatement
+        \\
+    );
+    try expect_parse("default async function () {}", parse_export_default_after_export,
+        \\ExportDefaultDeclaration
+        \\  declaration: FunctionDeclaration async
+        \\    body: BlockStatement
+        \\
+    );
+    try expect_parse("default class C {}", parse_export_default_after_export,
+        \\ExportDefaultDeclaration
+        \\  declaration: ClassDeclaration
+        \\    id: Identifier C
+        \\    body: ClassBody
+        \\
+    );
+    try expect_parse("default a = 1;", parse_export_default_after_export,
+        \\ExportDefaultDeclaration
+        \\  declaration: AssignmentExpression operator==
+        \\    left: Identifier a
+        \\    right: Literal 1
+        \\
+    );
+    try expect_parse_error(
+        "default 1 2",
+        parse_export_default_after_export,
+        1,
+        11,
+        "Expected `;` or a new line here.",
+    );
+}
+
+test "parse_export_named_specifiers called at `{` parses local and re-exported names" {
+    try expect_parse("{ };", parse_export_named_after_export,
+        \\ExportNamedDeclaration
+        \\
+    );
+    try expect_parse(
+        "{ a as \"b\" } from \"m\" with { x: \"y\" };",
+        parse_export_named_after_export,
+        \\ExportNamedDeclaration
+        \\  specifiers:
+        \\    ExportSpecifier
+        \\      local: Identifier a
+        \\      exported: Literal "b"
+        \\  source: Literal "m"
+        \\  attributes:
+        \\    ImportAttribute
+        \\      key: Identifier x
+        \\      value: Literal "y"
+        \\
+    );
+    try expect_parse_error(
+        "{ a b }",
+        parse_export_named_after_export,
+        1,
+        5,
+        "Expected `,` or `}` here.",
+    );
+    try expect_parse_error(
+        "{ \"a\" }",
+        parse_export_named_after_export,
+        1,
+        3,
+        "A string can name an export's binding only in `export { } from`.",
+    );
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "{ a, b as c, }");
+    defer deinit_fixture(gpa, &fixture);
+    _ = try parse_export_named_after_export(gpa, &fixture.parser);
+    try expectEqual(@as(usize, 2), fixture.parser.scope_state.pending_exports.items.len);
+}
+
+test "check_local_exports called on a list of specifiers notes or refuses each local name" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct {
+        source: []const u8,
+        message: ?[]const u8,
+        column: u64,
+        pending: usize,
+    }{
+        .{
+            .source = "{ a, b as c, d } from \"m\"",
+            .message = null,
+            .column = 0,
+            .pending = 3,
+        },
+        .{
+            .source = "{ }         from \"m\"",
+            .message = null,
+            .column = 0,
+            .pending = 0,
+        },
+        .{
+            .source = "{ a, if as b } from \"m\"",
+            .message = "A reserved word cannot name a binding to export.",
+            .column = 6,
+            .pending = 1,
+        },
+        .{
+            .source = "{ \"s\" as b } from \"m\"",
+            .message = "A string can name an export's binding only in `export { } from`.",
+            .column = 3,
+            .pending = 0,
+        },
+    };
+    for (cases) |case| {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, case.source);
+        defer deinit_fixture(gpa, &fixture);
+
+        const parser = &fixture.parser;
+        const node = try parse_export_named_after_export(gpa, parser);
+        try expectEqual(@as(usize, 0), parser.scope_state.pending_exports.items.len);
+        const declaration = parser_module.node_pointer(parser, node).data.export_named_declaration;
+        const result = parse_modules.check_local_exports(gpa, parser, declaration.specifiers);
+        if (case.message) |message| {
+            try expectError(error.InvalidSyntax, result);
+            try expect_diagnostic(&fixture, 1, case.column, message);
+        } else {
+            try result;
+        }
+        try expectEqual(case.pending, parser.scope_state.pending_exports.items.len);
+    }
+}

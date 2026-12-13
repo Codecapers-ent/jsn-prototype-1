@@ -573,3 +573,40 @@ test "encode_add_register64_register64 encodes both registers" {
         &encoder.encode_add_register64_register64(.r11, .rdx),
     );
 }
+
+//
+// Checks the memory and register-register forms with r12 as the register and r8 or r9 as the
+// base, so REX.R and REX.B are each set on their own and together, against llvm-mc's bytes.
+//
+test "the memory and register-register forms set REX.R and REX.B" {
+    // mov qword ptr [r9 + 8], r12
+    try expectEqualSlices(
+        u8,
+        "\x4d\x89\x61\x08",
+        &encoder.encode_store64_displacement8(.r9, 8, .r12),
+    );
+    // mov qword ptr [r8 - 128], rbx
+    try expectEqualSlices(
+        u8,
+        "\x49\x89\x58\x80",
+        &encoder.encode_store64_displacement8(.r8, -128, .rbx),
+    );
+    // lea r12, [r8 + 0x10000]
+    try expectEqualSlices(
+        u8,
+        "\x4d\x8d\xa0\x00\x00\x01\x00",
+        &encoder.encode_lea_displacement32(.r12, .r8, 0x10000),
+    );
+    // cmp r12, rsp
+    try expectEqualSlices(
+        u8,
+        "\x49\x39\xe4",
+        &encoder.encode_cmp_register64_register64(.r12, .rsp),
+    );
+    // add rsp, r12
+    try expectEqualSlices(
+        u8,
+        "\x4c\x01\xe4",
+        &encoder.encode_add_register64_register64(.rsp, .r12),
+    );
+}

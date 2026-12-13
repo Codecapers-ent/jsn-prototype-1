@@ -990,6 +990,61 @@ test "analyse_function resolves the name of a declaration declared in a block sc
     );
 }
 
+//
+// Calls analyse_function_body directly on the function scope of a declaration with a default
+// parameter and of one with plain parameters, and checks the bindings each parameter gets, that
+// only parameter expressions open a body scope mapped from the body block, and that the function
+// scope is current again afterwards.
+//
+test "analyse_function_body opens a body scope only when its parameters have expressions" {
+    const gpa = std.testing.allocator;
+    var fixture: AnalyserFixture = undefined;
+    try init_analyser_fixture(
+        gpa,
+        \\function f(a = 1, b) { var c; let d; a; }
+        \\function g(e) { var h; }
+        \\
+    ,
+        &fixture,
+    );
+    defer deinit_analyser_fixture(gpa, &fixture);
+    const tree = &fixture.parsed.tree;
+    const analyser = &fixture.analyser;
+    const analysis = &fixture.analysis;
+    const f_node = fixture.parsed.items.items[0];
+    const f = syntax_tree.node_at(tree, f_node).data.function_declaration;
+    const f_params = syntax_tree.node_list_items(tree, f.params);
+    const f_scope = try scope_analysis.open_scope(gpa, analyser, .function, f_node);
+    try scope_analysis.analyse_function_body(gpa, analyser, f.params, f.body);
+    try expectEqual(f_scope, analyser.scope);
+    try expectEqual(@as(usize, 3), analysis.scopes.items.len);
+    try expectEqual(scope_analysis.ScopeKind.function_body, analysis.scopes.items[2].kind);
+    try expectEqual(f_node, analysis.scopes.items[2].node);
+    try expectEqual(@as(u32, 2), analysis.node_map[f.body]);
+    const a = analysis.bindings.items[binding_named(analysis, "a")];
+    const b = analysis.bindings.items[binding_named(analysis, "b")];
+    try expectEqual(f_params[0], a.declaration_node);
+    try expectEqual(f_params[0], a.initialized_after);
+    try expectEqual(f_params[1], b.declaration_node);
+    try expectEqual(f_params[1], b.initialized_after);
+    try expectEqual(f_scope, a.scope);
+    try expectEqual(@as(u32, 2), analysis.bindings.items[binding_named(analysis, "c")].scope);
+    try expectEqual(@as(u32, 2), analysis.bindings.items[binding_named(analysis, "d")].scope);
+    scope_analysis.close_scope(analyser);
+    const g_node = fixture.parsed.items.items[1];
+    const g = syntax_tree.node_at(tree, g_node).data.function_declaration;
+    const g_scope = try scope_analysis.open_scope(gpa, analyser, .function, g_node);
+    try scope_analysis.analyse_function_body(gpa, analyser, g.params, g.body);
+    try expectEqual(g_scope, analyser.scope);
+    try expectEqual(@as(usize, 4), analysis.scopes.items.len);
+    try expectEqual(no_index, analysis.node_map[g.body]);
+    const e = analysis.bindings.items[binding_named(analysis, "e")];
+    try expectEqual(no_index, e.initialized_after);
+    try expectEqual(g_scope, e.scope);
+    try expectEqual(g_scope, analysis.bindings.items[binding_named(analysis, "h")].scope);
+    scope_analysis.close_scope(analyser);
+}
+
 test "analyse_arrow declares parameters of expression and block bodies" {
     try expect_summary(
         \\(a, b) => a + b;

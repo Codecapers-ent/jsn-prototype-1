@@ -896,6 +896,14 @@ test "parse_object_binding_pattern" {
         5,
         "This name is already declared in this scope.",
     );
+    try expect_parse_error(
+        "{a: b c}",
+        setup_module,
+        parse_object_binding_pattern_lexical,
+        1,
+        7,
+        "Expected `,` or `}` here.",
+    );
 }
 
 test "parse_binding_property" {

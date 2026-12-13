@@ -40,3 +40,32 @@ test "is_id_continue accepts marks and digits and rejects pattern syntax" {
     try testing.expect(unicode_identifiers.is_id_continue(0x200C));
     try testing.expect(!unicode_identifiers.is_id_continue(0x10FFFF));
 }
+
+//
+// Checks the two properties against each other over every code point: each ID_Start code point is
+// also ID_Continue, as Unicode defines them, so a name that starts with a character can go on with
+// it too.
+//
+test "is_id_continue holds for every code point is_id_start holds for" {
+    var code_point: u21 = 0;
+    while (true) : (code_point += 1) {
+        if (unicode_identifiers.is_id_start(code_point)) {
+            try testing.expect(unicode_identifiers.is_id_continue(code_point));
+        }
+        if (code_point == 0x10FFFF) {
+            break;
+        }
+    }
+}
+
+//
+// Checks both properties refuse every ASCII code point, letters and digits included, because the
+// tables cover only code points outside ASCII and the tokenizer decides ASCII names itself.
+//
+test "is_id_start and is_id_continue refuse every ASCII code point" {
+    var code_point: u21 = 0;
+    while (code_point < 0x80) : (code_point += 1) {
+        try testing.expect(!unicode_identifiers.is_id_start(code_point));
+        try testing.expect(!unicode_identifiers.is_id_continue(code_point));
+    }
+}

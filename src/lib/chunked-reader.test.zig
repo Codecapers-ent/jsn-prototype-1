@@ -126,3 +126,52 @@ test "__init_chunked_reader_stream fails when its gate times out" {
     const stream = chunked_reader_module.__init_chunked_reader_stream;
     try expectError(error.ReadFailed, stream(&chunked_reader.interface, &writer, .unlimited));
 }
+
+//
+// Checks __init_chunked_reader_stream ends the stream at the end of its bytes when the failure
+// position is past them, so a reader that fails late still reads a short source whole.
+//
+test "__init_chunked_reader_stream ends before a failure position past the bytes" {
+    var buffer: [4]u8 = undefined;
+    var chunked_reader: ChunkedReader = undefined;
+    chunked_reader_module.init_chunked_reader(&chunked_reader, "abc", &buffer, .{
+        .chunk_size = 2,
+        .failure_position = 10,
+    });
+    var output: [16]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&output);
+    const stream = chunked_reader_module.__init_chunked_reader_stream;
+    try expectEqual(2, try stream(&chunked_reader.interface, &writer, .unlimited));
+    try expectEqual(1, try stream(&chunked_reader.interface, &writer, .unlimited));
+    try expectError(
+        error.EndOfStream,
+        stream(&chunked_reader.interface, &writer, .unlimited),
+    );
+    try expectEqualStrings("abc", writer.buffered());
+}
+
+//
+// Checks __init_chunked_reader_stream waits for its gate only before the first byte: once the
+// first chunk is out, a gate that is unset again does not stop the next read.
+//
+test "__init_chunked_reader_stream waits for its gate only before the first byte" {
+    var event: std.Io.Event = .unset;
+    event.set(std.testing.io);
+    var buffer: [4]u8 = undefined;
+    var chunked_reader: ChunkedReader = undefined;
+    chunked_reader_module.init_chunked_reader(&chunked_reader, "abcd", &buffer, .{
+        .chunk_size = 2,
+        .gate = .{
+            .io = std.testing.io,
+            .event = &event,
+            .timeout_milliseconds = 1,
+        },
+    });
+    var output: [16]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&output);
+    const stream = chunked_reader_module.__init_chunked_reader_stream;
+    try expectEqual(2, try stream(&chunked_reader.interface, &writer, .unlimited));
+    event.reset();
+    try expectEqual(2, try stream(&chunked_reader.interface, &writer, .unlimited));
+    try expectEqualStrings("abcd", writer.buffered());
+}
