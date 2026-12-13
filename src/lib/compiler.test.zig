@@ -995,11 +995,44 @@ test "compile frees everything when an allocation fails while reporting an error
 }
 
 //
-// Loads the program at `entry_path` in `files` into `load_state` with one worker.
+// What a test loads with __compile_load_files on the calling thread alone: the queue of files and
+// the LoadResults that hold their modules.
+//
+const TestLoad = struct {
+    //
+    // The queue of files.
+    //
+    load_state: LoadState,
+
+    //
+    // The LoadResults, allocated with the test's allocator.
+    //
+    own_results: std.ArrayList(*compiler.LoadResult),
+
+    //
+    // Nothing loaded.
+    //
+    const empty: TestLoad = .{
+        .load_state = .empty,
+        .own_results = .empty,
+    };
+};
+
+//
+// Frees everything in `test_load`.
+//
+fn free_test_load(gpa: Allocator, test_load: *TestLoad) void {
+    compiler.__compile_free_load_state(gpa, &test_load.load_state);
+    compiler.__compile_free_load_results(gpa, &test_load.own_results);
+}
+
+//
+// Loads the program at `entry_path` in `files` into `test_load` with no workers, so the calling
+// thread loads each file itself with `gpa`.
 //
 fn load_files(
     gpa: Allocator,
-    load_state: *LoadState,
+    test_load: *TestLoad,
     entry_path: []const u8,
     files: []const MemoryFile,
 ) Allocator.Error!void {
@@ -1009,24 +1042,32 @@ fn load_files(
         .open_count = &open_count,
         .timeout_milliseconds = short_wait,
     };
+    var job_buffer: [1]compiler.LoadJob = undefined;
+    var report_buffer: [1]compiler.LoadReport = undefined;
+    var channels: compiler.LoadChannels = .{
+        .jobs = .init(&job_buffer),
+        .reports = .init(&report_buffer),
+    };
     try compiler.__compile_load_files(
         gpa,
         std.testing.io,
-        load_state,
+        &test_load.load_state,
+        &channels,
+        0,
+        &test_load.own_results,
         entry_path,
         memory_file_opener(&memory_files),
-        .{
-            .parallel = 1,
-        },
     );
 }
 
 //
-// Checks __compile_free_load_state frees every kind of file: parsed, broken and missing.
+// Checks __compile_free_load_state frees every kind of file: parsed, broken, missing and never
+// loaded.
 //
 test "__compile_free_load_state frees every file" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
+    var test_load: TestLoad = .empty;
+    defer compiler.__compile_free_load_results(gpa, &test_load.own_results);
     const files = [_]MemoryFile{
         .{
             .path = "main.js",
@@ -1038,320 +1079,377 @@ test "__compile_free_load_state frees every file" {
             .source = "export function a() {\n",
         },
     };
-    try load_files(gpa, &load_state, "main.js", &files);
-    try expectEqual(3, load_state.files.items.len);
-    compiler.__compile_free_load_state(gpa, &load_state);
+    try load_files(gpa, &test_load, "main.js", &files);
+    try expectEqual(3, test_load.load_state.files.items.len);
+    _ = try compiler.__compile_queue_file(gpa, &test_load.load_state, "never.js", .imported);
+    compiler.__compile_free_load_state(gpa, &test_load.load_state);
 
     var empty_state: LoadState = .empty;
     compiler.__compile_free_load_state(gpa, &empty_state);
 }
 
 //
-// Checks __compile_load_files loads every file the entry file reaches, in the order they joined
-// the queue, with the outcome of each and the imports each read.
+// Returns a job to load the file at `path` as file 0.
 //
-test "__compile_load_files loads every file into the queue" {
+fn job_for(path: []const u8, module_kind: parser.ModuleKind) compiler.LoadJob {
+    return .{
+        .file_index = 0,
+        .path = path,
+        .module_kind = module_kind,
+    };
+}
+
+//
+// Checks __compile_free_load_results frees every kind of LoadResult: parsed, broken with imports
+// and missing, and an empty list.
+//
+test "__compile_free_load_results frees every result" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    try load_files(gpa, &load_state, "imports/./main.js", &imports_files);
-
-    const files = load_state.files.items;
-    try expectEqual(3, files.len);
-    try expectEqualStrings("imports/main.js", files[0].path);
-    try expectEqualStrings("imports/greetings.js", files[1].path);
-    try expectEqualStrings("imports/parting/farewells.js", files[2].path);
-    try expectEqual(.entry, files[0].module_kind);
-    try expectEqual(.imported, files[1].module_kind);
-    for (files) |file| {
-        try expectEqual(.parsed, file.outcome);
+    var load_results: std.ArrayList(*compiler.LoadResult) = .empty;
+    const files = [_]MemoryFile{
+        .{
+            .path = "bad.js",
+            .source = "import { c } from \"./c.js\"\n@",
+        },
+    };
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &files,
+        .open_count = &open_count,
+    };
+    const file_opener = memory_file_opener(&memory_files);
+    var buffer: [8]u8 = undefined;
+    const jobs = [_]compiler.LoadJob{
+        job_for("bad.js", .imported),
+        job_for("missing.js", .imported),
+    };
+    for (jobs) |load_job| {
+        _ = compiler.__compile_load_job(gpa, &load_results, load_job, file_opener, &buffer);
     }
-    try expectEqual(2, files[0].imports.items.len);
-    try expectEqual(1, files[0].imports.items[0].file_index);
-    try expectEqual(2, files[0].imports.items[1].file_index);
-    try expectEqual(1, files[2].imports.items[0].file_index);
-    try expectEqual(1, files[2].imports.items[0].location.line);
-    try expectEqual(23, files[2].imports.items[0].location.column);
-    try expectEqual(3, load_state.next_file_index);
-    try expectEqual(0, load_state.busy_worker_count);
+    const imports_opener = memory_file_opener(&.{
+        .files = &imports_files,
+        .open_count = &open_count,
+    });
+    const main_job = job_for("imports/main.js", .entry);
+    _ = compiler.__compile_load_job(gpa, &load_results, main_job, imports_opener, &buffer);
+    try expectEqual(3, load_results.items.len);
+    try expectEqual(.invalid_syntax, load_results.items[0].outcome);
+    try expectEqual(.not_found, load_results.items[1].outcome);
+    try expectEqual(.parsed, load_results.items[2].outcome);
+    compiler.__compile_free_load_results(gpa, &load_results);
+
+    var empty_results: std.ArrayList(*compiler.LoadResult) = .empty;
+    compiler.__compile_free_load_results(gpa, &empty_results);
 }
 
 //
-// Calls __compile_load_files on examples/imports with the allocator checkAllAllocationFailures
-// gives.
+// Channels with room for `count` messages each, in buffers the test owns.
 //
-fn load_files_example(gpa: Allocator) !void {
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    try load_files(gpa, &load_state, "imports/main.js", &imports_files);
+const TestChannels = struct {
+    job_buffer: [4]compiler.LoadJob,
+    report_buffer: [4]compiler.LoadReport,
+    channels: compiler.LoadChannels,
+};
+
+//
+// Makes the channels of `test_channels` with room for `count` messages each, at most 4.
+//
+fn init_test_channels(test_channels: *TestChannels, count: u32) void {
+    test_channels.channels = .{
+        .jobs = .init(test_channels.job_buffer[0..count]),
+        .reports = .init(test_channels.report_buffer[0..count]),
+    };
 }
 
 //
-// Checks __compile_load_files returns OutOfMemory and leaks nothing when any allocation fails,
-// whether the queue, the opener or the parser runs out.
+// Checks __compile_start_workers starts as many workers as asked, which load the jobs they are
+// given, and starts none when the system can start no task.
 //
-test "__compile_load_files frees everything when an allocation fails" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, load_files_example, .{});
-}
-
-//
-// Checks __compile_queue_file adds a new file once, returns the index of a file the queue already
-// holds and frees the path it was given then.
-//
-test "__compile_queue_file adds a file once" {
+test "__compile_start_workers starts the workers" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-
-    const entry_index = try compiler.__compile_queue_file(
-        gpa,
-        std.testing.io,
-        &load_state,
-        try gpa.dupe(u8, "main.js"),
-        .entry,
-    );
-    const a_index = try compiler.__compile_queue_file(
-        gpa,
-        std.testing.io,
-        &load_state,
-        try gpa.dupe(u8, "a.js"),
-        .imported,
-    );
-    const again_index = try compiler.__compile_queue_file(
-        gpa,
-        std.testing.io,
-        &load_state,
-        try gpa.dupe(u8, "a.js"),
-        .imported,
-    );
-    try expectEqual(0, entry_index);
-    try expectEqual(1, a_index);
-    try expectEqual(1, again_index);
-    try expectEqual(2, load_state.files.items.len);
-    try expectEqual(.waiting, load_state.files.items[1].outcome);
-    try expectEqual(.imported, load_state.files.items[1].module_kind);
-    try expectEqual(0, load_state.next_file_index);
-
-    //
-    // Loading never ran, so the files are marked missing for the free to skip their modules.
-    //
-    for (load_state.files.items) |file| {
-        file.outcome = .not_found;
-    }
-}
-
-//
-// Calls __compile_queue_file for two paths with the allocator checkAllAllocationFailures gives.
-//
-fn queue_file_example(gpa: Allocator) !void {
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    _ = try compiler.__compile_queue_file(
-        gpa,
-        std.testing.io,
-        &load_state,
-        try gpa.dupe(u8, "main.js"),
-        .entry,
-    );
-    _ = try compiler.__compile_queue_file(
-        gpa,
-        std.testing.io,
-        &load_state,
-        try gpa.dupe(u8, "a.js"),
-        .imported,
-    );
-    for (load_state.files.items) |file| {
-        file.outcome = .not_found;
-    }
-}
-
-//
-// Checks __compile_queue_file frees the path and leaks nothing when an allocation fails.
-//
-test "__compile_queue_file frees everything when an allocation fails" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, queue_file_example, .{});
-}
-
-//
-// Checks __compile_load_worker loads the queue's files, and the files they add, until the queue
-// is empty.
-//
-test "__compile_load_worker loads every file in the queue" {
-    const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    _ = try compiler.__compile_queue_file(
-        gpa,
-        std.testing.io,
-        &load_state,
-        try gpa.dupe(u8, "imports/main.js"),
-        .entry,
-    );
-
+    const io = std.testing.io;
     var open_count: std.atomic.Value(u32) = .init(0);
     const memory_files: MemoryFiles = .{
         .files = &imports_files,
         .open_count = &open_count,
     };
-    compiler.__compile_load_worker(
-        gpa,
-        std.testing.io,
-        &load_state,
-        memory_file_opener(&memory_files),
+    const file_opener = memory_file_opener(&memory_files);
+
+    var test_channels: TestChannels = undefined;
+    init_test_channels(&test_channels, 3);
+    var group: std.Io.Group = .init;
+    const options: compiler.CompileOptions = .{
+        .parallel = 3,
+    };
+    const count = compiler.__compile_start_workers(
+        io,
+        &group,
+        &test_channels.channels,
+        file_opener,
+        options,
     );
-    try expectEqual(3, load_state.files.items.len);
-    try expectEqual(3, load_state.next_file_index);
-    try expectEqual(3, open_count.load(.monotonic));
-    for (load_state.files.items) |file| {
-        try expectEqual(.parsed, file.outcome);
-    }
+    try expectEqual(3, count);
+    try test_channels.channels.jobs.putOne(io, job_for("imports/greetings.js", .imported));
+    const load_report = try test_channels.channels.reports.getOne(io);
+    try expectEqual(.parsed, load_report.result.?.outcome);
+    compiler.__compile_stop_workers(io, &group, &test_channels.channels);
+
+    var threaded: std.Io.Threaded = .init(gpa, .{
+        .concurrent_limit = .nothing,
+    });
+    defer threaded.deinit();
+    var limited_channels: TestChannels = undefined;
+    init_test_channels(&limited_channels, 3);
+    var limited_group: std.Io.Group = .init;
+    const limited_count = compiler.__compile_start_workers(
+        threaded.io(),
+        &limited_group,
+        &limited_channels.channels,
+        file_opener,
+        options,
+    );
+    try expectEqual(0, limited_count);
+    compiler.__compile_stop_workers(threaded.io(), &limited_group, &limited_channels.channels);
 }
 
 //
-// Calls __compile_load_worker_claim, so a test can run it as a task while another busy worker
-// holds the queue.
+// Checks __compile_stop_workers closes the queue of jobs and waits for each worker to stop, even
+// one that never got a job.
 //
-fn claim_task(load_state: *LoadState) ?*compiler.LoadedFile {
-    return compiler.__compile_load_worker_claim(std.testing.io, load_state);
+test "__compile_stop_workers stops every worker" {
+    const io = std.testing.io;
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &imports_files,
+        .open_count = &open_count,
+    };
+    var test_channels: TestChannels = undefined;
+    init_test_channels(&test_channels, 2);
+    var group: std.Io.Group = .init;
+    const count = compiler.__compile_start_workers(
+        io,
+        &group,
+        &test_channels.channels,
+        memory_file_opener(&memory_files),
+        .{
+            .parallel = 2,
+        },
+    );
+    try expectEqual(2, count);
+    compiler.__compile_stop_workers(io, &group, &test_channels.channels);
+    try expectError(error.Closed, test_channels.channels.jobs.putOne(io, job_for("a.js", .entry)));
+    try expectEqual(0, open_count.load(.monotonic));
 }
 
 //
-// Checks __compile_load_worker_claim takes the front of the queue, returns null when the queue is
-// empty and no worker is busy or memory has run out, and waits while another worker is busy until
-// a file joins the queue.
+// Runs __compile_load_worker, so a test can run it as a task.
 //
-test "__compile_load_worker_claim takes files and waits for busy workers" {
+fn worker_task(channels: *compiler.LoadChannels, file_opener: compiler.FileOpener) void {
+    compiler.__compile_load_worker(std.testing.io, channels, file_opener);
+}
+
+//
+// Checks __compile_load_worker loads each job it takes with its own allocator and reports it,
+// until the queue of jobs is closed.
+//
+test "__compile_load_worker loads jobs until the queue closes" {
+    const io = std.testing.io;
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &imports_files,
+        .open_count = &open_count,
+    };
+    var test_channels: TestChannels = undefined;
+    init_test_channels(&test_channels, 2);
+    const channels = &test_channels.channels;
+    var worker_future = try io.concurrent(worker_task, .{
+        channels,
+        memory_file_opener(&memory_files),
+    });
+
+    try channels.jobs.putOne(io, job_for("imports/main.js", .entry));
+    const main_report = try channels.reports.getOne(io);
+    try expectEqual(.parsed, main_report.result.?.outcome);
+    try expectEqual(2, main_report.result.?.imports.items.len);
+    try channels.jobs.putOne(io, job_for("imports/missing.js", .imported));
+    const missing_report = try channels.reports.getOne(io);
+    try expectEqual(.not_found, missing_report.result.?.outcome);
+
+    channels.jobs.close(io);
+    worker_future.await(io);
+    try expectEqual(2, open_count.load(.monotonic));
+}
+
+//
+// Checks __compile_load_next_job takes one job, loads it and puts its report, and returns false
+// once the queue of jobs is closed and empty.
+//
+test "__compile_load_next_job loads one job" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    defer {
-        for (load_state.files.items) |file| {
-            file.outcome = .not_found;
-        }
+    var load_results: std.ArrayList(*compiler.LoadResult) = .empty;
+    defer compiler.__compile_free_load_results(gpa, &load_results);
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &imports_files,
+        .open_count = &open_count,
+    };
+    const file_opener = memory_file_opener(&memory_files);
+    var test_channels: TestChannels = undefined;
+    init_test_channels(&test_channels, 1);
+    const channels = &test_channels.channels;
+    var buffer: [8]u8 = undefined;
+
+    var load_job = job_for("imports/greetings.js", .imported);
+    load_job.file_index = 7;
+    try channels.jobs.putOne(io, load_job);
+    try expect(compiler.__compile_load_next_job(
+        gpa,
+        io,
+        channels,
+        &load_results,
+        file_opener,
+        &buffer,
+    ));
+    const load_report = try channels.reports.getOne(io);
+    try expectEqual(7, load_report.file_index);
+    try expectEqual(load_results.items[0], load_report.result.?);
+    try expectEqual(2, load_report.result.?.module.functions.len);
+
+    channels.jobs.close(io);
+    try expect(!compiler.__compile_load_next_job(
+        gpa,
+        io,
+        channels,
+        &load_results,
+        file_opener,
+        &buffer,
+    ));
+    try expectEqual(1, load_results.items.len);
+}
+
+//
+// Checks __compile_load_job keeps the LoadResult it makes in the list and reports it with the
+// job's file index.
+//
+test "__compile_load_job reports the file it loaded" {
+    const gpa = std.testing.allocator;
+    var load_results: std.ArrayList(*compiler.LoadResult) = .empty;
+    defer compiler.__compile_free_load_results(gpa, &load_results);
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &imports_files,
+        .open_count = &open_count,
+    };
+    var buffer: [8]u8 = undefined;
+    var load_job = job_for("imports/parting/farewells.js", .imported);
+    load_job.file_index = 2;
+    const load_report = compiler.__compile_load_job(
+        gpa,
+        &load_results,
+        load_job,
+        memory_file_opener(&memory_files),
+        &buffer,
+    );
+    try expectEqual(2, load_report.file_index);
+    try expectEqual(1, load_results.items.len);
+    try expectEqual(load_results.items[0], load_report.result.?);
+    try expectEqual(.parsed, load_report.result.?.outcome);
+    try expectEqualStrings("imports/greetings.js", load_report.result.?.imports.items[0].path);
+}
+
+//
+// Calls __compile_load_job on a file with imports with the allocator checkAllAllocationFailures
+// gives, returning OutOfMemory when the report has no result.
+//
+fn load_job_example(gpa: Allocator) !void {
+    var load_results: std.ArrayList(*compiler.LoadResult) = .empty;
+    defer compiler.__compile_free_load_results(gpa, &load_results);
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &imports_files,
+        .open_count = &open_count,
+    };
+    var buffer: [8]u8 = undefined;
+    const load_report = compiler.__compile_load_job(
+        gpa,
+        &load_results,
+        job_for("imports/main.js", .entry),
+        memory_file_opener(&memory_files),
+        &buffer,
+    );
+    if (load_report.result == null) {
+        return error.OutOfMemory;
     }
-
-    try expectEqual(null, compiler.__compile_load_worker_claim(io, &load_state));
-
-    _ = try compiler.__compile_queue_file(gpa, io, &load_state, try gpa.dupe(u8, "a.js"), .entry);
-    const a_file = compiler.__compile_load_worker_claim(io, &load_state).?;
-    try expectEqualStrings("a.js", a_file.path);
-    try expectEqual(1, load_state.busy_worker_count);
-    try expectEqual(1, load_state.next_file_index);
-
-    var claim_future = try io.concurrent(claim_task, .{&load_state});
-    _ = try compiler.__compile_queue_file(
-        gpa,
-        io,
-        &load_state,
-        try gpa.dupe(u8, "b.js"),
-        .imported,
-    );
-    const b_file = claim_future.await(io).?;
-    try expectEqualStrings("b.js", b_file.path);
-    try expectEqual(2, load_state.busy_worker_count);
-
-    compiler.__compile_load_worker_finish(io, &load_state);
-    compiler.__compile_load_worker_finish(io, &load_state);
-    _ = try compiler.__compile_queue_file(
-        gpa,
-        io,
-        &load_state,
-        try gpa.dupe(u8, "c.js"),
-        .imported,
-    );
-    load_state.out_of_memory = true;
-    try expectEqual(null, compiler.__compile_load_worker_claim(io, &load_state));
 }
 
 //
-// Checks __compile_load_worker_finish counts the worker as no longer busy.
+// Checks __compile_load_job reports running out of memory, wherever it happens, and leaks
+// nothing.
 //
-test "__compile_load_worker_finish counts the worker out" {
-    var load_state: LoadState = .empty;
-    load_state.busy_worker_count = 2;
-    compiler.__compile_load_worker_finish(std.testing.io, &load_state);
-    try expectEqual(1, load_state.busy_worker_count);
-    compiler.__compile_load_worker_finish(std.testing.io, &load_state);
-    try expectEqual(0, load_state.busy_worker_count);
+test "__compile_load_job reports an allocation that fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, load_job_example, .{});
 }
 
 //
-// Checks __compile_record_out_of_memory sets the flag that stops every worker.
-//
-test "__compile_record_out_of_memory stops the workers" {
-    var load_state: LoadState = .empty;
-    compiler.__compile_record_out_of_memory(std.testing.io, &load_state);
-    try expect(load_state.out_of_memory);
-    try expectEqual(null, compiler.__compile_load_worker_claim(std.testing.io, &load_state));
-}
-
-//
-// Queues the file at `path` as the only file of `load_state` and loads it from `files` with
-// __compile_load_file, returning the file.
+// Loads the file at `path` from `files` into `load_result` with __compile_load_file.
 //
 fn load_one_file(
     gpa: Allocator,
-    load_state: *LoadState,
+    load_result: *compiler.LoadResult,
     path: []const u8,
     module_kind: parser.ModuleKind,
     files: []const MemoryFile,
-) !*compiler.LoadedFile {
-    const file_index = try compiler.__compile_queue_file(
-        gpa,
-        std.testing.io,
-        load_state,
-        try gpa.dupe(u8, path),
-        module_kind,
-    );
-    const file = load_state.files.items[file_index];
+) Allocator.Error!void {
+    load_result.* = .{
+        .outcome = .waiting,
+        .module = undefined,
+        .diagnostic = undefined,
+        .imports = .empty,
+    };
     var open_count: std.atomic.Value(u32) = .init(0);
     const memory_files: MemoryFiles = .{
         .files = files,
         .open_count = &open_count,
     };
     var buffer: [8]u8 = undefined;
-    compiler.__compile_load_file(
+    try compiler.__compile_load_file(
         gpa,
-        std.testing.io,
-        load_state,
-        file,
+        load_result,
+        job_for(path, module_kind),
         memory_file_opener(&memory_files),
         &buffer,
     );
-    load_state.next_file_index = @intCast(load_state.files.items.len);
-    return file;
 }
 
 //
-// Marks every file of `load_state` that loading never reached as missing, so the free skips their
-// modules.
+// Frees what load_one_file loaded into `load_result`.
 //
-fn mark_waiting_files(load_state: *LoadState) void {
-    for (load_state.files.items) |file| {
-        if (file.outcome == .waiting) {
-            file.outcome = .not_found;
-        }
+fn free_one_file(gpa: Allocator, load_result: *compiler.LoadResult) void {
+    if (load_result.outcome == .parsed) {
+        ast.free_module(gpa, &load_result.module);
     }
+    for (load_result.imports.items) |found_import| {
+        gpa.free(found_import.path);
+    }
+    load_result.imports.deinit(gpa);
 }
 
 //
-// Checks __compile_load_file parses a file, queues each file it imports and records the imports.
+// Checks __compile_load_file parses a file and records each import with its resolved path.
 //
-test "__compile_load_file parses a file and queues its imports" {
+test "__compile_load_file parses a file and records its imports" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    defer mark_waiting_files(&load_state);
-
-    const file = try load_one_file(gpa, &load_state, "imports/main.js", .entry, &imports_files);
-    try expectEqual(.parsed, file.outcome);
-    try expectEqual(2, file.module.imports.len);
-    try expectEqual(1, file.module.functions.len);
-    try expectEqual(3, load_state.files.items.len);
-    try expectEqualStrings("imports/parting/farewells.js", load_state.files.items[2].path);
-    try expectEqual(2, file.imports.items.len);
-    try expectEqual(2, file.imports.items[1].location.line);
+    var load_result: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &load_result, "imports/main.js", .entry, &imports_files);
+    defer free_one_file(gpa, &load_result);
+    try expectEqual(.parsed, load_result.outcome);
+    try expectEqual(2, load_result.module.imports.len);
+    try expectEqual(1, load_result.module.functions.len);
+    try expectEqual(2, load_result.imports.items.len);
+    try expectEqualStrings("imports/greetings.js", load_result.imports.items[0].path);
+    try expectEqualStrings("imports/parting/farewells.js", load_result.imports.items[1].path);
+    try expectEqual(2, load_result.imports.items[1].location.line);
 }
 
 //
@@ -1361,9 +1459,6 @@ test "__compile_load_file parses a file and queues its imports" {
 //
 test "__compile_load_file records why a file did not load" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    defer mark_waiting_files(&load_state);
     const files = [_]MemoryFile{
         .{
             .path = "closed.js",
@@ -1380,55 +1475,62 @@ test "__compile_load_file records why a file did not load" {
         },
     };
 
-    const missing = try load_one_file(gpa, &load_state, "missing.js", .imported, &files);
+    var missing: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &missing, "missing.js", .imported, &files);
+    defer free_one_file(gpa, &missing);
     try expectEqual(.not_found, missing.outcome);
-    const closed = try load_one_file(gpa, &load_state, "closed.js", .imported, &files);
+
+    var closed: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &closed, "closed.js", .imported, &files);
+    defer free_one_file(gpa, &closed);
     try expectEqual(.unreadable, closed.outcome);
-    const broken = try load_one_file(gpa, &load_state, "broken.js", .imported, &files);
+
+    var broken: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &broken, "broken.js", .imported, &files);
+    defer free_one_file(gpa, &broken);
     try expectEqual(.unreadable, broken.outcome);
-    const bad = try load_one_file(gpa, &load_state, "bad.js", .imported, &files);
+
+    var bad: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &bad, "bad.js", .imported, &files);
+    defer free_one_file(gpa, &bad);
     try expectEqual(.invalid_syntax, bad.outcome);
     try expectEqual(2, bad.diagnostic.location.line);
     try expectEqual(1, bad.diagnostic.location.column);
     try expectEqual(1, bad.imports.items.len);
-    try expectEqualStrings("c.js", load_state.files.items[bad.imports.items[0].file_index].path);
+    try expectEqualStrings("c.js", bad.imports.items[0].path);
 }
 
 //
-// Calls __compile_load_file on a file with an import with the allocator
-// checkAllAllocationFailures gives, returning OutOfMemory when a worker recorded it.
+// Calls __compile_load_file on a file with imports with the allocator checkAllAllocationFailures
+// gives.
 //
 fn load_file_example(gpa: Allocator) !void {
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    defer mark_waiting_files(&load_state);
-    _ = try load_one_file(gpa, &load_state, "imports/main.js", .entry, &imports_files);
-    if (load_state.out_of_memory) {
-        return error.OutOfMemory;
-    }
+    var load_result: compiler.LoadResult = undefined;
+    defer free_one_file(gpa, &load_result);
+    try load_one_file(gpa, &load_result, "imports/main.js", .entry, &imports_files);
 }
 
 //
-// Checks __compile_load_file records running out of memory, in the opener or the parser, and
+// Checks __compile_load_file returns OutOfMemory when the opener or the parser runs out, and
 // leaks nothing.
 //
-test "__compile_load_file records an allocation that fails" {
+test "__compile_load_file returns an allocation that fails" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, load_file_example, .{});
 }
 
 //
-// Calls __compile_load_file_on_import for `module_path` from the file at `importer_path`.
+// Calls __compile_load_file_on_import for `module_path` from the file at `importer_path`,
+// recording it in `load_result`.
 //
 fn on_import(
     gpa: Allocator,
-    load_state: *LoadState,
-    importer: *compiler.LoadedFile,
+    load_result: *compiler.LoadResult,
+    importer_path: []const u8,
     module_path: []const u8,
 ) !void {
     var import_context: compiler.ImportContext = .{
-        .io = std.testing.io,
-        .load_state = load_state,
-        .file = importer,
+        .importer_path = importer_path,
+        .load_result = load_result,
     };
     const import: ast.ImportDeclaration = .{
         .names = &.{},
@@ -1442,64 +1544,46 @@ fn on_import(
 }
 
 //
-// Checks __compile_load_file_on_import resolves a module path against the importing file's
-// directory, or the entry path's directory for a file with none, and adds each file once.
+// Returns a LoadResult with no outcome and no imports yet.
 //
-test "__compile_load_file_on_import queues the imported file" {
+fn empty_result() compiler.LoadResult {
+    return .{
+        .outcome = .waiting,
+        .module = undefined,
+        .diagnostic = undefined,
+        .imports = .empty,
+    };
+}
+
+//
+// Checks __compile_load_file_on_import resolves a module path against the importing file's
+// directory, or the entry path's directory for a file with none, and records it.
+//
+test "__compile_load_file_on_import records the resolved path" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    defer mark_waiting_files(&load_state);
+    var load_result = empty_result();
+    defer free_one_file(gpa, &load_result);
 
-    const io = std.testing.io;
-    const main_index = try compiler.__compile_queue_file(
-        gpa,
-        io,
-        &load_state,
-        try gpa.dupe(u8, "main.js"),
-        .entry,
-    );
-    const nested_index = try compiler.__compile_queue_file(
-        gpa,
-        io,
-        &load_state,
-        try gpa.dupe(u8, "app/lib/nested.js"),
-        .imported,
-    );
-    const main_file = load_state.files.items[main_index];
-    const nested_file = load_state.files.items[nested_index];
+    try on_import(gpa, &load_result, "main.js", "./app/a.js");
+    try on_import(gpa, &load_result, "app/lib/nested.js", "../a.js");
+    try on_import(gpa, &load_result, "app/lib/nested.js", "./b.js");
 
-    try on_import(gpa, &load_state, main_file, "./app/a.js");
-    try on_import(gpa, &load_state, nested_file, "../a.js");
-    try on_import(gpa, &load_state, nested_file, "./b.js");
-
-    try expectEqual(4, load_state.files.items.len);
-    try expectEqualStrings("app/a.js", load_state.files.items[2].path);
-    try expectEqualStrings("app/lib/b.js", load_state.files.items[3].path);
-    try expectEqual(1, main_file.imports.items.len);
-    try expectEqual(2, main_file.imports.items[0].file_index);
-    try expectEqual(2, nested_file.imports.items.len);
-    try expectEqual(2, nested_file.imports.items[0].file_index);
-    try expectEqual(3, nested_file.imports.items[1].file_index);
-    try expectEqual(3, nested_file.imports.items[1].location.line);
-    try expectEqual(19, nested_file.imports.items[1].location.column);
+    const imports = load_result.imports.items;
+    try expectEqual(3, imports.len);
+    try expectEqualStrings("app/a.js", imports[0].path);
+    try expectEqualStrings("app/a.js", imports[1].path);
+    try expectEqualStrings("app/lib/b.js", imports[2].path);
+    try expectEqual(3, imports[2].location.line);
+    try expectEqual(19, imports[2].location.column);
 }
 
 //
 // Calls __compile_load_file_on_import with the allocator checkAllAllocationFailures gives.
 //
 fn on_import_example(gpa: Allocator) !void {
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    defer mark_waiting_files(&load_state);
-    const main_index = try compiler.__compile_queue_file(
-        gpa,
-        std.testing.io,
-        &load_state,
-        try gpa.dupe(u8, "main.js"),
-        .entry,
-    );
-    try on_import(gpa, &load_state, load_state.files.items[main_index], "./a.js");
+    var load_result = empty_result();
+    defer free_one_file(gpa, &load_result);
+    try on_import(gpa, &load_result, "main.js", "./a.js");
 }
 
 //
@@ -1510,14 +1594,227 @@ test "__compile_load_file_on_import frees everything when an allocation fails" {
 }
 
 //
+// Checks __compile_load_files loads every file the entry file reaches, in the order they joined
+// the queue, with the outcome of each and the imports each read, whether the calling thread loads
+// them itself or sends them to workers.
+//
+test "__compile_load_files loads every file into the queue" {
+    const gpa = std.testing.allocator;
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "imports/./main.js", &imports_files);
+
+    const files = test_load.load_state.files.items;
+    try expectEqual(3, files.len);
+    try expectEqualStrings("imports/main.js", files[0].path);
+    try expectEqualStrings("imports/greetings.js", files[1].path);
+    try expectEqualStrings("imports/parting/farewells.js", files[2].path);
+    try expectEqual(.entry, files[0].module_kind);
+    try expectEqual(.imported, files[1].module_kind);
+    for (files) |file| {
+        try expectEqual(.parsed, file.outcome);
+    }
+    try expectEqual(2, files[0].imports.items.len);
+    try expectEqual(1, files[0].imports.items[0].file_index);
+    try expectEqual(2, files[0].imports.items[1].file_index);
+    try expectEqual(1, files[2].imports.items[0].file_index);
+    try expectEqual(1, files[2].imports.items[0].location.line);
+    try expectEqual(23, files[2].imports.items[0].location.column);
+    try expectEqual(3, test_load.load_state.next_file_index);
+    try expectEqual(3, test_load.own_results.items.len);
+
+    const io = std.testing.io;
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &imports_files,
+        .open_count = &open_count,
+    };
+    const file_opener = memory_file_opener(&memory_files);
+    var test_channels: TestChannels = undefined;
+    init_test_channels(&test_channels, 2);
+    var group: std.Io.Group = .init;
+    const count = compiler.__compile_start_workers(
+        io,
+        &group,
+        &test_channels.channels,
+        file_opener,
+        .{
+            .parallel = 2,
+        },
+    );
+    defer compiler.__compile_stop_workers(io, &group, &test_channels.channels);
+    var worker_load: TestLoad = .empty;
+    defer free_test_load(gpa, &worker_load);
+    try compiler.__compile_load_files(
+        gpa,
+        io,
+        &worker_load.load_state,
+        &test_channels.channels,
+        count,
+        &worker_load.own_results,
+        "imports/main.js",
+        file_opener,
+    );
+    try expectEqual(3, worker_load.load_state.files.items.len);
+    try expectEqual(0, worker_load.own_results.items.len);
+    try expectEqual(3, open_count.load(.monotonic));
+    for (worker_load.load_state.files.items) |file| {
+        try expectEqual(.parsed, file.outcome);
+    }
+}
+
+//
+// Calls __compile_load_files on examples/imports with the allocator checkAllAllocationFailures
+// gives.
+//
+fn load_files_example(gpa: Allocator) !void {
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "imports/main.js", &imports_files);
+}
+
+//
+// Checks __compile_load_files returns OutOfMemory and leaks nothing when any allocation fails,
+// whether the queue, the opener or the parser runs out.
+//
+test "__compile_load_files frees everything when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, load_files_example, .{});
+}
+
+//
+// Checks __compile_next_job takes the files of the queue in order.
+//
+test "__compile_next_job takes the next file" {
+    const gpa = std.testing.allocator;
+    var load_state: LoadState = .empty;
+    defer compiler.__compile_free_load_state(gpa, &load_state);
+    _ = try compiler.__compile_queue_file(gpa, &load_state, "main.js", .entry);
+    _ = try compiler.__compile_queue_file(gpa, &load_state, "a.js", .imported);
+
+    const main_job = compiler.__compile_next_job(&load_state);
+    try expectEqual(0, main_job.file_index);
+    try expectEqualStrings("main.js", main_job.path);
+    try expectEqual(.entry, main_job.module_kind);
+    const a_job = compiler.__compile_next_job(&load_state);
+    try expectEqual(1, a_job.file_index);
+    try expectEqual(.imported, a_job.module_kind);
+    try expectEqual(2, load_state.next_file_index);
+}
+
+//
+// Checks __compile_record_report copies the outcome and the module into the file, queues each
+// imported file once and records the imports, and returns OutOfMemory for a report with no
+// result.
+//
+test "__compile_record_report records a loaded file" {
+    const gpa = std.testing.allocator;
+    var load_state: LoadState = .empty;
+    defer compiler.__compile_free_load_state(gpa, &load_state);
+    _ = try compiler.__compile_queue_file(gpa, &load_state, "imports/main.js", .entry);
+    _ = try compiler.__compile_queue_file(gpa, &load_state, "imports/greetings.js", .imported);
+
+    var load_result: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &load_result, "imports/main.js", .entry, &imports_files);
+    defer free_one_file(gpa, &load_result);
+    try compiler.__compile_record_report(gpa, &load_state, .{
+        .file_index = 0,
+        .result = &load_result,
+    });
+
+    const files = load_state.files.items;
+    try expectEqual(3, files.len);
+    try expectEqualStrings("imports/parting/farewells.js", files[2].path);
+    try expectEqual(.parsed, files[0].outcome);
+    try expectEqual(load_result.module.functions.ptr, files[0].module.functions.ptr);
+    try expectEqual(2, files[0].imports.items.len);
+    try expectEqual(1, files[0].imports.items[0].file_index);
+    try expectEqual(2, files[0].imports.items[1].file_index);
+    try expectEqual(2, files[0].imports.items[1].location.line);
+
+    try expectError(error.OutOfMemory, compiler.__compile_record_report(gpa, &load_state, .{
+        .file_index = 1,
+        .result = null,
+    }));
+    try expectEqual(.waiting, files[1].outcome);
+}
+
+//
+// Calls __compile_record_report for examples/imports/main.js with the allocator
+// checkAllAllocationFailures gives for the queue.
+//
+fn record_report_example(gpa: Allocator, load_result: *const compiler.LoadResult) !void {
+    var load_state: LoadState = .empty;
+    defer compiler.__compile_free_load_state(gpa, &load_state);
+    _ = try compiler.__compile_queue_file(gpa, &load_state, "imports/main.js", .entry);
+    try compiler.__compile_record_report(gpa, &load_state, .{
+        .file_index = 0,
+        .result = load_result,
+    });
+}
+
+//
+// Checks __compile_record_report leaks nothing when an allocation fails.
+//
+test "__compile_record_report frees everything when an allocation fails" {
+    const gpa = std.testing.allocator;
+    var load_result: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &load_result, "imports/main.js", .entry, &imports_files);
+    defer free_one_file(gpa, &load_result);
+    const loaded: *const compiler.LoadResult = &load_result;
+    try std.testing.checkAllAllocationFailures(gpa, record_report_example, .{loaded});
+}
+
+//
+// Checks __compile_queue_file adds a new file once, with its own copy of the path, and returns the
+// index of a file the queue already holds.
+//
+test "__compile_queue_file adds a file once" {
+    const gpa = std.testing.allocator;
+    var load_state: LoadState = .empty;
+    defer compiler.__compile_free_load_state(gpa, &load_state);
+
+    var path_buffer = "a.js".*;
+    const entry_index = try compiler.__compile_queue_file(gpa, &load_state, "main.js", .entry);
+    const a_index = try compiler.__compile_queue_file(gpa, &load_state, &path_buffer, .imported);
+    path_buffer[0] = 'x';
+    const again_index = try compiler.__compile_queue_file(gpa, &load_state, "a.js", .imported);
+    try expectEqual(0, entry_index);
+    try expectEqual(1, a_index);
+    try expectEqual(1, again_index);
+    try expectEqual(2, load_state.files.items.len);
+    try expectEqualStrings("a.js", load_state.files.items[1].path);
+    try expectEqual(.waiting, load_state.files.items[1].outcome);
+    try expectEqual(.imported, load_state.files.items[1].module_kind);
+    try expectEqual(0, load_state.next_file_index);
+}
+
+//
+// Calls __compile_queue_file for two paths with the allocator checkAllAllocationFailures gives.
+//
+fn queue_file_example(gpa: Allocator) !void {
+    var load_state: LoadState = .empty;
+    defer compiler.__compile_free_load_state(gpa, &load_state);
+    _ = try compiler.__compile_queue_file(gpa, &load_state, "main.js", .entry);
+    _ = try compiler.__compile_queue_file(gpa, &load_state, "a.js", .imported);
+}
+
+//
+// Checks __compile_queue_file leaks nothing when an allocation fails.
+//
+test "__compile_queue_file frees everything when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, queue_file_example, .{});
+}
+
+//
 // Checks __compile_load_order lists the files breadth first from the entry file, in the order each
 // file declares its imports, whatever order they joined the queue in.
 //
 test "__compile_load_order puts the files in load order" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    try load_files(gpa, &load_state, "imports/main.js", &imports_files);
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "imports/main.js", &imports_files);
+    const load_state = &test_load.load_state;
 
     //
     // The queue order here is the load order, so the test swaps two files' imports to give a
@@ -1549,9 +1846,10 @@ fn expect_load_order_error(
     message: []const u8,
 ) !void {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    try load_files(gpa, &load_state, "main.js", files);
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "main.js", files);
+    const load_state = &test_load.load_state;
 
     var module_diagnostic: ModuleDiagnostic = undefined;
     try expectError(expected_error, compiler.__compile_load_order(
@@ -1634,9 +1932,10 @@ fn load_order_example(gpa: Allocator, files: []const *compiler.LoadedFile) !void
 //
 test "__compile_load_order frees everything when an allocation fails" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    try load_files(gpa, &load_state, "imports/main.js", &imports_files);
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "imports/main.js", &imports_files);
+    const load_state = &test_load.load_state;
     try std.testing.checkAllAllocationFailures(
         gpa,
         load_order_example,
@@ -1668,9 +1967,10 @@ test "__compile_load_order_report points at the module" {
 //
 test "__compile_order_modules numbers the modules in load order" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    try load_files(gpa, &load_state, "imports/main.js", &imports_files);
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "imports/main.js", &imports_files);
+    const load_state = &test_load.load_state;
     const files = load_state.files.items;
 
     const ordered_modules = try compiler.__compile_order_modules(gpa, files, &.{ 0, 2, 1 });
@@ -1696,9 +1996,10 @@ fn order_modules_example(gpa: Allocator, files: []const *compiler.LoadedFile) !v
 //
 test "__compile_order_modules frees everything when an allocation fails" {
     const gpa = std.testing.allocator;
-    var load_state: LoadState = .empty;
-    defer compiler.__compile_free_load_state(gpa, &load_state);
-    try load_files(gpa, &load_state, "imports/main.js", &imports_files);
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "imports/main.js", &imports_files);
+    const load_state = &test_load.load_state;
     try std.testing.checkAllAllocationFailures(
         gpa,
         order_modules_example,

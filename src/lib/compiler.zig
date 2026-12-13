@@ -1,12 +1,14 @@
 //
 // Runs the compiler's stages in order on a jsn program: load every module, then resolve every
 // call, then generate the executable. Loading works from a queue of files seeded with the entry
-// file: up to `parallel` workers take files from the front of the queue, open each through a file
-// opener the caller gives and stream it through the tokenizer and the parser, adding each file an
-// import names to the back of the queue as soon as the parser has read the import. When loading is
-// over, the modules are put in load order, breadth first from the entry module, so the result is
-// the same whatever order the workers finished in. main.zig handles the files on disk and the
-// messages; this file handles only streams and the paths it asks the file opener for.
+// file, which only the calling thread touches. It sends each file to one of up to `parallel`
+// workers as a message, and each worker opens the file through a file opener the caller gives,
+// streams it through the tokenizer and the parser with an allocator of its own and sends back a
+// message with the module and the paths of the files it imports, which join the back of the
+// queue. The workers share no memory with each other and take no locks. When loading is over, the
+// modules are put in load order, breadth first from the entry module, so the result is the same
+// whatever order the workers finished in. main.zig handles the files on disk and the messages;
+// this file handles only streams and the paths it asks the file opener for.
 //
 
 const std = @import("std");
@@ -16,6 +18,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const parser = @import("parser.zig");
 const resolver = @import("resolver.zig");
 const tokenizer_module = @import("tokenizer.zig");
+const worker_allocator_module = @import("worker-allocator.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -154,11 +157,11 @@ pub const CompileOptions = struct {
 //
 // Compiles the program whose entry module is at `entry_path` into the bytes of a Linux x86_64
 // executable for main.zig to write to a file. It opens every file with `file_opener`, up to
-// `options.parallel` at once, using `io` to run the workers. `gpa` must be safe to use from
-// several threads, because every worker parses with it. Returns the bytes, owned by the caller.
-// When the program has an error, it fills in `error_report`, whose module path the caller then
-// owns, and returns error.InvalidSyntax or error.InvalidProgram. When the entry file cannot be
-// loaded, it returns an EntryFileError.
+// `options.parallel` at once, using `io` to run the workers. Only the calling thread uses `gpa`;
+// each worker makes its own allocator. Returns the bytes, owned by the caller. When the program
+// has an error, it fills in `error_report`, whose module path the caller then owns, and returns
+// error.InvalidSyntax or error.InvalidProgram. When the entry file cannot be loaded, it returns an
+// EntryFileError.
 //
 pub fn compile(
     gpa: Allocator,
@@ -172,10 +175,35 @@ pub fn compile(
     assert(options.parallel >= 1);
     assert(options.parallel <= parallel_max);
 
+    const job_buffer = try gpa.alloc(LoadJob, options.parallel);
+    defer gpa.free(job_buffer);
+    const report_buffer = try gpa.alloc(LoadReport, options.parallel);
+    defer gpa.free(report_buffer);
+
+    var channels: LoadChannels = .{
+        .jobs = .init(job_buffer),
+        .reports = .init(report_buffer),
+    };
+    var group: std.Io.Group = .init;
+    const worker_count = __compile_start_workers(io, &group, &channels, file_opener, options);
+    defer __compile_stop_workers(io, &group, &channels);
+
+    var own_results: std.ArrayList(*LoadResult) = .empty;
+    defer __compile_free_load_results(gpa, &own_results);
+
     var load_state: LoadState = .empty;
     defer __compile_free_load_state(gpa, &load_state);
 
-    try __compile_load_files(gpa, io, &load_state, entry_path, file_opener, options);
+    try __compile_load_files(
+        gpa,
+        io,
+        &load_state,
+        &channels,
+        worker_count,
+        &own_results,
+        entry_path,
+        file_opener,
+    );
     const files = load_state.files.items;
     switch (files[0].outcome) {
         .not_found => return error.EntryFileNotFound,
@@ -218,17 +246,17 @@ pub fn compile(
 //
 pub const FileOutcome = enum {
     //
-    // No worker has finished the file yet.
+    // The file has not been loaded yet.
     //
     waiting,
 
     //
-    // The file was parsed, and its LoadedFile holds the module.
+    // The file was parsed, and the module is ready.
     //
     parsed,
 
     //
-    // The file breaks the grammar, and its LoadedFile holds the Diagnostic.
+    // The file breaks the grammar, and the Diagnostic says where.
     //
     invalid_syntax,
 
@@ -241,6 +269,104 @@ pub const FileOutcome = enum {
     // The file cannot be opened or read to the end.
     //
     unreadable,
+};
+
+//
+// One import a worker found in a file: the resolved path of the file it names and where its module
+// path is.
+//
+pub const FoundImport = struct {
+    //
+    // The path of the imported file, resolved against the directory of the importing file and
+    // normalized, so two paths to the same file are equal. The worker's allocator owns it.
+    //
+    path: []u8,
+
+    //
+    // The location of the module path in the importing file.
+    //
+    location: SourceLocation,
+};
+
+//
+// What a worker made of one file. The worker allocates it, and everything in it, with its own
+// allocator, and frees it with the same allocator once compiling is over. The calling thread only
+// reads it.
+//
+pub const LoadResult = struct {
+    //
+    // What loading the file gave.
+    //
+    outcome: FileOutcome,
+
+    //
+    // The module, when the outcome is parsed.
+    //
+    module: ast.Module,
+
+    //
+    // The syntax error, when the outcome is invalid_syntax.
+    //
+    diagnostic: Diagnostic,
+
+    //
+    // Each import the parser read, in order, even when a later part of the file broke the
+    // grammar.
+    //
+    imports: std.ArrayList(FoundImport),
+};
+
+//
+// A message from the calling thread to a worker: load this file.
+//
+pub const LoadJob = struct {
+    //
+    // The index of the file in LoadState.files, which the worker sends back in its LoadReport.
+    //
+    file_index: u32,
+
+    //
+    // The path of the file. The calling thread owns it and keeps it until compiling is over.
+    //
+    path: []const u8,
+
+    //
+    // The grammar rule to parse the file with.
+    //
+    module_kind: parser.ModuleKind,
+};
+
+//
+// A message from a worker to the calling thread: this file is loaded.
+//
+pub const LoadReport = struct {
+    //
+    // The index of the file in LoadState.files, from its LoadJob.
+    //
+    file_index: u32,
+
+    //
+    // What the worker made of the file, or null when the worker ran out of memory.
+    //
+    result: ?*const LoadResult,
+};
+
+//
+// The two queues the calling thread and the workers talk through. The calling thread puts jobs and
+// takes reports, and each worker takes jobs and puts reports. They share nothing else while
+// loading. Each queue holds at most one message for each worker.
+//
+pub const LoadChannels = struct {
+    //
+    // The files waiting for a worker. Closed once compiling is over, which tells every worker to
+    // free what it made and stop.
+    //
+    jobs: std.Io.Queue(LoadJob),
+
+    //
+    // The files the workers have loaded.
+    //
+    reports: std.Io.Queue(LoadReport),
 };
 
 //
@@ -260,8 +386,7 @@ pub const LoadedImport = struct {
 };
 
 //
-// One file in the queue and what loading it gave. Each is allocated on its own, so a worker can
-// fill it in while another worker adds files to the queue.
+// One file in the queue and what loading it gave, kept by the calling thread.
 //
 pub const LoadedFile = struct {
     //
@@ -280,7 +405,7 @@ pub const LoadedFile = struct {
     outcome: FileOutcome,
 
     //
-    // The module, owned, when the outcome is parsed.
+    // The module, when the outcome is parsed. The LoadResult the worker made owns it.
     //
     module: ast.Module,
 
@@ -297,23 +422,12 @@ pub const LoadedFile = struct {
 };
 
 //
-// The queue of files and everything the workers share, behind one lock.
+// The queue of files. Only the calling thread reads or changes it, so it needs no lock.
 //
 pub const LoadState = struct {
     //
-    // The lock every worker takes to read or change the fields below.
-    //
-    mutex: std.Io.Mutex,
-
-    //
-    // Signalled when a file joins the queue, a worker finishes a file or memory runs out, so a
-    // worker waiting for work wakes up.
-    //
-    condition: std.Io.Condition,
-
-    //
     // Every file the queue has ever held, in the order they joined it. The files from index
-    // next_file_index on are the queue. Owned.
+    // next_file_index on are waiting for a worker. Owned.
     //
     files: std.ArrayList(*LoadedFile),
 
@@ -323,46 +437,28 @@ pub const LoadState = struct {
     file_indexes: std.StringHashMapUnmanaged(u32),
 
     //
-    // The index in `files` of the front of the queue.
+    // The index in `files` of the next file to send to a worker.
     //
     next_file_index: u32,
-
-    //
-    // How many workers are loading a file. Only such a worker can add to the queue, so loading is
-    // over when the queue is empty and this is 0.
-    //
-    busy_worker_count: u32,
-
-    //
-    // Whether a worker ran out of memory, which stops every worker.
-    //
-    out_of_memory: bool,
 
     //
     // No files.
     //
     pub const empty: LoadState = .{
-        .mutex = .init,
-        .condition = .init,
         .files = .empty,
         .file_indexes = .empty,
         .next_file_index = 0,
-        .busy_worker_count = 0,
-        .out_of_memory = false,
     };
 };
 
 //
-// Frees everything `load_state` owns: each file's path, module and imports, and the queue.
+// Frees everything `load_state` owns: each file's path and imports, and the queue. The modules
+// belong to the workers' LoadResults and are freed with them.
 //
 pub fn __compile_free_load_state(gpa: Allocator, load_state: *LoadState) void {
-    assert(load_state.busy_worker_count == 0);
     assert(load_state.next_file_index <= load_state.files.items.len);
 
     for (load_state.files.items) |file| {
-        if (file.outcome == .parsed) {
-            ast.free_module(gpa, &file.module);
-        }
         file.imports.deinit(gpa);
         gpa.free(file.path);
         gpa.destroy(file);
@@ -372,242 +468,248 @@ pub fn __compile_free_load_state(gpa: Allocator, load_state: *LoadState) void {
 }
 
 //
-// Loads the entry file and every file it imports, directly or through other imports, into
-// `load_state`. It starts up to `options.parallel` - 1 workers as tasks of a group, runs one more
-// itself and waits for them all. When the system cannot start as many tasks as asked, it runs with
-// those it could start. Returns error.OutOfMemory when any worker ran out of memory.
+// Frees each LoadResult in `load_results` and everything in it, then the list, with `gpa`, the
+// allocator that made them.
 //
-pub fn __compile_load_files(
+pub fn __compile_free_load_results(
     gpa: Allocator,
-    io: std.Io,
-    load_state: *LoadState,
-    entry_path: []const u8,
-    file_opener: FileOpener,
-    options: CompileOptions,
-) Allocator.Error!void {
-    assert(load_state.files.items.len == 0);
+    load_results: *std.ArrayList(*LoadResult),
+) void {
+    assert(load_results.items.len <= load_results.capacity);
 
-    const path = try std.fs.path.resolvePosix(gpa, &.{entry_path});
-    const entry_index = try __compile_queue_file(gpa, io, load_state, path, .entry);
-    assert(entry_index == 0);
-
-    var group: std.Io.Group = .init;
-    var worker_count: u32 = 1;
-    while (worker_count < options.parallel) {
-        const arguments = .{ gpa, io, load_state, file_opener };
-        group.concurrent(io, __compile_load_worker, arguments) catch break;
-        worker_count += 1;
+    for (load_results.items) |load_result| {
+        if (load_result.outcome == .parsed) {
+            ast.free_module(gpa, &load_result.module);
+        }
+        for (load_result.imports.items) |found_import| {
+            gpa.free(found_import.path);
+        }
+        load_result.imports.deinit(gpa);
+        gpa.destroy(load_result);
     }
-    __compile_load_worker(gpa, io, load_state, file_opener);
-
-    //
-    // Nothing in loading waits on a cancelation point, so a cancel only reaches the await, once
-    // every worker is done. The cancel is passed on to the caller's next cancelation point.
-    //
-    group.await(io) catch io.recancel();
-    assert(load_state.busy_worker_count == 0);
-    if (load_state.out_of_memory) {
-        return error.OutOfMemory;
-    }
-    assert(load_state.next_file_index == load_state.files.items.len);
+    load_results.deinit(gpa);
 }
 
 //
-// Adds the file at `path` to the back of the queue unless the queue has held it before, and
-// returns its index in `load_state.files`, so each file is loaded once however many imports name
-// it. It takes ownership of `path`, which it keeps for a new file and frees otherwise.
+// Starts up to `options.parallel` workers as tasks of `group`, each taking jobs from and putting
+// reports to `channels`. Returns how many it started, which is fewer when the system cannot start
+// as many tasks as asked, and can be 0.
 //
-pub fn __compile_queue_file(
+pub fn __compile_start_workers(
+    io: std.Io,
+    group: *std.Io.Group,
+    channels: *LoadChannels,
+    file_opener: FileOpener,
+    options: CompileOptions,
+) u32 {
+    assert(options.parallel >= 1);
+
+    var worker_count: u32 = 0;
+    while (worker_count < options.parallel) {
+        const arguments = .{ io, channels, file_opener };
+        group.concurrent(io, __compile_load_worker, arguments) catch break;
+        worker_count += 1;
+    }
+    assert(worker_count <= options.parallel);
+    return worker_count;
+}
+
+//
+// Closes the queue of jobs, which tells every worker to free what it made and stop, and waits for
+// them all.
+//
+pub fn __compile_stop_workers(
+    io: std.Io,
+    group: *std.Io.Group,
+    channels: *LoadChannels,
+) void {
+    channels.jobs.close(io);
+
+    //
+    // Nothing a worker does waits on a cancelation point, so a cancel only reaches the await, once
+    // every worker is done. The cancel is passed on to the caller's next cancelation point.
+    //
+    group.await(io) catch io.recancel();
+}
+
+//
+// One worker. It makes its own allocator, then takes jobs from `channels` and loads each file,
+// until the queue of jobs is closed. Then it frees everything it made, with the allocator that made
+// it, on its own thread.
+//
+pub fn __compile_load_worker(
+    io: std.Io,
+    channels: *LoadChannels,
+    file_opener: FileOpener,
+) void {
+    var worker_allocator: worker_allocator_module.WorkerAllocator = undefined;
+    worker_allocator_module.init_worker_allocator(&worker_allocator, std.heap.page_allocator);
+    defer {
+        const check = worker_allocator_module.deinit_worker_allocator(&worker_allocator);
+        assert(check == .ok);
+    }
+    const worker_gpa = worker_allocator_module.allocator_of(&worker_allocator);
+
+    var load_results: std.ArrayList(*LoadResult) = .empty;
+    defer __compile_free_load_results(worker_gpa, &load_results);
+
+    var buffer: [read_buffer_size]u8 = undefined;
+    while (__compile_load_next_job(
+        worker_gpa,
+        io,
+        channels,
+        &load_results,
+        file_opener,
+        &buffer,
+    )) {}
+}
+
+//
+// Takes one job from `channels`, loads its file with `gpa`, keeping the LoadResult in
+// `load_results`, and puts the report back. Returns false, having done nothing, when the queue of
+// jobs is closed and empty.
+//
+pub fn __compile_load_next_job(
     gpa: Allocator,
     io: std.Io,
-    load_state: *LoadState,
-    path: []u8,
-    module_kind: parser.ModuleKind,
-) Allocator.Error!u32 {
-    assert(path.len > 0);
+    channels: *LoadChannels,
+    load_results: *std.ArrayList(*LoadResult),
+    file_opener: FileOpener,
+    buffer: []u8,
+) bool {
+    assert(buffer.len > 0);
 
-    errdefer gpa.free(path);
-    load_state.mutex.lockUncancelable(io);
-    defer load_state.mutex.unlock(io);
+    const load_job = channels.jobs.getOneUncancelable(io) catch |err| {
+        switch (err) {
+            error.Closed => return false,
+        }
+    };
+    const load_report = __compile_load_job(gpa, load_results, load_job, file_opener, buffer);
 
-    if (load_state.file_indexes.get(path)) |file_index| {
-        gpa.free(path);
-        return file_index;
-    }
-    try load_state.files.ensureUnusedCapacity(gpa, 1);
-    try load_state.file_indexes.ensureUnusedCapacity(gpa, 1);
-    const file = try gpa.create(LoadedFile);
-    file.* = .{
-        .path = path,
-        .module_kind = module_kind,
+    //
+    // Only the jobs queue is ever closed, so putting a report cannot fail.
+    //
+    channels.reports.putOneUncancelable(io, load_report) catch unreachable;
+    return true;
+}
+
+//
+// Loads the file `load_job` names into a new LoadResult, allocated with `gpa` and added to
+// `load_results` so it is freed later, and returns the report for the calling thread. The report
+// has no result when memory ran out.
+//
+pub fn __compile_load_job(
+    gpa: Allocator,
+    load_results: *std.ArrayList(*LoadResult),
+    load_job: LoadJob,
+    file_opener: FileOpener,
+    buffer: []u8,
+) LoadReport {
+    assert(load_job.path.len > 0);
+
+    const no_memory_report: LoadReport = .{
+        .file_index = load_job.file_index,
+        .result = null,
+    };
+    load_results.ensureUnusedCapacity(gpa, 1) catch return no_memory_report;
+    const load_result = gpa.create(LoadResult) catch return no_memory_report;
+    load_result.* = .{
         .outcome = .waiting,
         .module = undefined,
         .diagnostic = undefined,
         .imports = .empty,
     };
-    const file_index: u32 = @intCast(load_state.files.items.len);
-    load_state.files.appendAssumeCapacity(file);
-    load_state.file_indexes.putAssumeCapacityNoClobber(path, file_index);
-    load_state.condition.broadcast(io);
-    assert(load_state.files.items[file_index] == file);
-    return file_index;
+    load_results.appendAssumeCapacity(load_result);
+
+    __compile_load_file(gpa, load_result, load_job, file_opener, buffer) catch {
+        return no_memory_report;
+    };
+    assert(load_result.outcome != .waiting);
+    return .{
+        .file_index = load_job.file_index,
+        .result = load_result,
+    };
 }
 
 //
-// One worker: takes files from the front of the queue and loads each, until loading is over, so
-// __compile_load_files can run several at once. Each worker reads through a buffer of its own.
-//
-pub fn __compile_load_worker(
-    gpa: Allocator,
-    io: std.Io,
-    load_state: *LoadState,
-    file_opener: FileOpener,
-) void {
-    var buffer: [read_buffer_size]u8 = undefined;
-    while (__compile_load_worker_claim(io, load_state)) |file| {
-        __compile_load_file(gpa, io, load_state, file, file_opener, &buffer);
-        __compile_load_worker_finish(io, load_state);
-    }
-}
-
-//
-// Takes the file at the front of the queue for a worker and counts the worker as busy. When the
-// queue is empty but another worker is busy, it waits, because that worker may still add a file.
-// Returns null when loading is over or memory has run out.
-//
-pub fn __compile_load_worker_claim(io: std.Io, load_state: *LoadState) ?*LoadedFile {
-    load_state.mutex.lockUncancelable(io);
-    defer load_state.mutex.unlock(io);
-
-    while (true) {
-        if (load_state.out_of_memory) {
-            return null;
-        }
-        if (load_state.next_file_index < load_state.files.items.len) {
-            const file = load_state.files.items[load_state.next_file_index];
-            load_state.next_file_index += 1;
-            load_state.busy_worker_count += 1;
-            return file;
-        }
-        if (load_state.busy_worker_count == 0) {
-            return null;
-        }
-        load_state.condition.waitUncancelable(io, &load_state.mutex);
-    }
-}
-
-//
-// Counts a worker as no longer busy and wakes the waiting workers, because the file it finished
-// may have been the last one that could add to the queue.
-//
-pub fn __compile_load_worker_finish(io: std.Io, load_state: *LoadState) void {
-    load_state.mutex.lockUncancelable(io);
-    defer load_state.mutex.unlock(io);
-
-    assert(load_state.busy_worker_count > 0);
-    load_state.busy_worker_count -= 1;
-    load_state.condition.broadcast(io);
-}
-
-//
-// Notes that a worker ran out of memory and wakes the waiting workers, so every worker stops and
-// __compile_load_files returns error.OutOfMemory.
-//
-pub fn __compile_record_out_of_memory(io: std.Io, load_state: *LoadState) void {
-    load_state.mutex.lockUncancelable(io);
-    defer load_state.mutex.unlock(io);
-
-    load_state.out_of_memory = true;
-    load_state.condition.broadcast(io);
-}
-
-//
-// Where an import found by __compile_load_file goes: the file the import is in, and the queue to
-// add the imported file to.
-//
-pub const ImportContext = struct {
-    //
-    // The Io the lock of the queue needs.
-    //
-    io: std.Io,
-
-    //
-    // The queue.
-    //
-    load_state: *LoadState,
-
-    //
-    // The file the parser is reading.
-    //
-    file: *LoadedFile,
-};
-
-//
-// Opens `file` with `file_opener`, streams it through the tokenizer and the parser with `buffer`
-// and records the outcome in `file`. Each import the parser reads joins the queue at once, so
-// other workers can load it while this one carries on.
+// Opens the file `load_job` names with `file_opener`, streams it through the tokenizer and the
+// parser with `buffer` and records the outcome in `load_result`. Everything it allocates is
+// allocated with `gpa`.
 //
 pub fn __compile_load_file(
     gpa: Allocator,
-    io: std.Io,
-    load_state: *LoadState,
-    file: *LoadedFile,
+    load_result: *LoadResult,
+    load_job: LoadJob,
     file_opener: FileOpener,
     buffer: []u8,
-) void {
-    assert(file.outcome == .waiting);
+) Allocator.Error!void {
+    assert(load_result.outcome == .waiting);
     assert(buffer.len > 0);
 
-    const reader = file_opener.open_file(file_opener.context, gpa, file.path, buffer) catch |err| {
+    const context = file_opener.context;
+    const reader = file_opener.open_file(context, gpa, load_job.path, buffer) catch |err| {
         switch (err) {
-            error.OutOfMemory => {
-                __compile_record_out_of_memory(io, load_state);
-            },
+            error.OutOfMemory => return error.OutOfMemory,
             error.FileNotFound => {
-                file.outcome = .not_found;
+                load_result.outcome = .not_found;
             },
             error.FileUnreadable => {
-                file.outcome = .unreadable;
+                load_result.outcome = .unreadable;
             },
         }
         return;
     };
-    defer file_opener.close_file(file_opener.context, gpa, reader);
+    defer file_opener.close_file(context, gpa, reader);
 
     var tokenizer: tokenizer_module.Tokenizer = undefined;
     tokenizer_module.init_tokenizer(&tokenizer, reader);
     defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
 
     var import_context: ImportContext = .{
-        .io = io,
-        .load_state = load_state,
-        .file = file,
+        .importer_path = load_job.path,
+        .load_result = load_result,
     };
-    file.module = parser.parse(gpa, &tokenizer, file.module_kind, &file.diagnostic, .{
+    const module_kind = load_job.module_kind;
+    const diagnostic = &load_result.diagnostic;
+    load_result.module = parser.parse(gpa, &tokenizer, module_kind, diagnostic, .{
         .context = &import_context,
         .on_import = __compile_load_file_on_import,
     }) catch |err| {
         switch (err) {
-            error.OutOfMemory => {
-                __compile_record_out_of_memory(io, load_state);
-            },
+            error.OutOfMemory => return error.OutOfMemory,
             error.InvalidSyntax => {
-                file.outcome = .invalid_syntax;
+                load_result.outcome = .invalid_syntax;
             },
             error.ReadFailed => {
-                file.outcome = .unreadable;
+                load_result.outcome = .unreadable;
             },
         }
         return;
     };
-    file.outcome = .parsed;
-    assert(file.module.imports.len == file.imports.items.len);
+    load_result.outcome = .parsed;
+    assert(load_result.module.imports.len == load_result.imports.items.len);
 }
 
 //
+// Where an import found by __compile_load_file goes: the path of the file the import is in, and
+// the LoadResult to record it in.
+//
+pub const ImportContext = struct {
+    //
+    // The path of the file the parser is reading.
+    //
+    importer_path: []const u8,
+
+    //
+    // The LoadResult of that file.
+    //
+    load_result: *LoadResult,
+};
+
+//
 // Resolves the module path of `import` against the directory of the file the ImportContext
-// `context` points at, adds the file to the queue and records the import in the file, as the
-// ImportListener __compile_load_file gives the parser.
+// `context` names, and records the import in its LoadResult, as the ImportListener
+// __compile_load_file gives the parser.
 //
 pub fn __compile_load_file_on_import(
     context: *anyopaque,
@@ -617,25 +719,162 @@ pub fn __compile_load_file_on_import(
     assert(import.module_path.len > 0);
 
     const import_context: *ImportContext = @ptrCast(@alignCast(context));
-    const file = import_context.file;
-    try file.imports.ensureUnusedCapacity(gpa, 1);
+    const imports = &import_context.load_result.imports;
+    try imports.ensureUnusedCapacity(gpa, 1);
 
     //
     // A path with no directory part is in the directory the entry path is relative to.
     //
-    const directory = std.fs.path.dirnamePosix(file.path) orelse "";
+    const directory = std.fs.path.dirnamePosix(import_context.importer_path) orelse "";
     const path = try std.fs.path.resolvePosix(gpa, &.{ directory, import.module_path });
-    const file_index = try __compile_queue_file(
-        gpa,
-        import_context.io,
-        import_context.load_state,
-        path,
-        .imported,
-    );
-    file.imports.appendAssumeCapacity(.{
-        .file_index = file_index,
+    imports.appendAssumeCapacity(.{
+        .path = path,
         .location = import.module_path_location,
     });
+}
+
+//
+// Loads the entry file and every file it imports, directly or through other imports, into
+// `load_state`. It sends each file in the queue to the `worker_count` workers through `channels`,
+// one job for each worker at a time, and adds the files each report names to the queue. When
+// there are no workers, it loads each file itself with `gpa`, keeping the LoadResults in
+// `own_results`. It returns once every file is loaded and no job is left with a worker. Returns
+// error.OutOfMemory when it or any worker ran out of memory.
+//
+pub fn __compile_load_files(
+    gpa: Allocator,
+    io: std.Io,
+    load_state: *LoadState,
+    channels: *LoadChannels,
+    worker_count: u32,
+    own_results: *std.ArrayList(*LoadResult),
+    entry_path: []const u8,
+    file_opener: FileOpener,
+) Allocator.Error!void {
+    assert(load_state.files.items.len == 0);
+    assert(channels.jobs.capacity() >= @max(worker_count, 1));
+
+    const path = try std.fs.path.resolvePosix(gpa, &.{entry_path});
+    defer gpa.free(path);
+    const entry_index = try __compile_queue_file(gpa, load_state, path, .entry);
+    assert(entry_index == 0);
+
+    var buffer: [read_buffer_size]u8 = undefined;
+    const job_limit = @max(worker_count, 1);
+    var job_count: u32 = 0;
+    var out_of_memory = false;
+    while (true) {
+        while (!out_of_memory and job_count < job_limit and
+            load_state.next_file_index < load_state.files.items.len)
+        {
+            const load_job = __compile_next_job(load_state);
+            channels.jobs.putOneUncancelable(io, load_job) catch unreachable;
+            job_count += 1;
+        }
+        if (job_count == 0) {
+            break;
+        }
+        if (worker_count == 0) {
+            const loaded = __compile_load_next_job(
+                gpa,
+                io,
+                channels,
+                own_results,
+                file_opener,
+                &buffer,
+            );
+            assert(loaded);
+        }
+        const load_report = channels.reports.getOneUncancelable(io) catch unreachable;
+        job_count -= 1;
+        __compile_record_report(gpa, load_state, load_report) catch {
+            out_of_memory = true;
+        };
+    }
+    if (out_of_memory) {
+        return error.OutOfMemory;
+    }
+    assert(load_state.next_file_index == load_state.files.items.len);
+}
+
+//
+// Takes the next file waiting in `load_state` and returns the job that tells a worker to load it.
+//
+pub fn __compile_next_job(load_state: *LoadState) LoadJob {
+    assert(load_state.next_file_index < load_state.files.items.len);
+
+    const file_index = load_state.next_file_index;
+    const file = load_state.files.items[file_index];
+    load_state.next_file_index += 1;
+    return .{
+        .file_index = file_index,
+        .path = file.path,
+        .module_kind = file.module_kind,
+    };
+}
+
+//
+// Records what a worker made of a file in `load_state`: the outcome, the module or the syntax
+// error, and each import, adding each imported file to the queue. Returns error.OutOfMemory when
+// the report has no result or recording it runs out of memory.
+//
+pub fn __compile_record_report(
+    gpa: Allocator,
+    load_state: *LoadState,
+    load_report: LoadReport,
+) Allocator.Error!void {
+    assert(load_report.file_index < load_state.files.items.len);
+
+    const load_result = load_report.result orelse return error.OutOfMemory;
+    const file = load_state.files.items[load_report.file_index];
+    assert(file.outcome == .waiting);
+    try file.imports.ensureTotalCapacity(gpa, load_result.imports.items.len);
+    for (load_result.imports.items) |found_import| {
+        const file_index = try __compile_queue_file(gpa, load_state, found_import.path, .imported);
+        file.imports.appendAssumeCapacity(.{
+            .file_index = file_index,
+            .location = found_import.location,
+        });
+    }
+    file.outcome = load_result.outcome;
+    file.module = load_result.module;
+    file.diagnostic = load_result.diagnostic;
+}
+
+//
+// Adds the file at `path` to the back of the queue unless the queue has held it before, and
+// returns its index in `load_state.files`, so each file is loaded once however many imports name
+// it. It keeps a copy of `path` for a new file.
+//
+pub fn __compile_queue_file(
+    gpa: Allocator,
+    load_state: *LoadState,
+    path: []const u8,
+    module_kind: parser.ModuleKind,
+) Allocator.Error!u32 {
+    assert(path.len > 0);
+
+    if (load_state.file_indexes.get(path)) |file_index| {
+        return file_index;
+    }
+    try load_state.files.ensureUnusedCapacity(gpa, 1);
+    try load_state.file_indexes.ensureUnusedCapacity(gpa, 1);
+    const owned_path = try gpa.dupe(u8, path);
+    errdefer gpa.free(owned_path);
+    const file = try gpa.create(LoadedFile);
+    file.* = .{
+        .path = owned_path,
+        .module_kind = module_kind,
+        .outcome = .waiting,
+        .module = undefined,
+        .diagnostic = undefined,
+        .imports = .empty,
+    };
+    const file_index: u32 = @intCast(load_state.files.items.len);
+    load_state.files.appendAssumeCapacity(file);
+    load_state.file_indexes.putAssumeCapacityNoClobber(owned_path, file_index);
+    assert(load_state.files.items[file_index] == file);
+    return file_index;
 }
 
 //
