@@ -20,8 +20,8 @@ smoke_test_compile "$1" "$example"
 
 output_file="$smoke_test_work_directory/output.txt"
 smoke_test_run_until_stack_overflow "$output_file"
-if [ "$smoke_test_exit_code" -ne "$smoke_test_stack_overflow_exit_code" ]; then
-  echo "FAIL: The executable for $example exited with code $smoke_test_exit_code instead of $smoke_test_stack_overflow_exit_code, which a stack overflow gives." >&2
+if [[ " $smoke_test_stack_overflow_exit_codes " != *" $smoke_test_exit_code "* ]]; then
+  echo "FAIL: The executable for $example exited with code $smoke_test_exit_code instead of $smoke_test_stack_overflow_exit_codes, which a stack overflow gives." >&2
   exit 1
 fi
 

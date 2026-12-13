@@ -2,7 +2,7 @@
 // The jsn command: compiles a JavaScript program, from its entry module and the modules it
 // imports, into an executable for the platform it runs on or the one --target names, or prints
 // the syntax tree of one module with --parse, reporting each problem on standard error with a
-// nonzero exit code.
+// nonzero exit code. With --timings it also prints how long each stage of the compile took.
 //
 
 const std = @import("std");
@@ -45,6 +45,7 @@ const parser = @import("lib/parser.zig");
 const pe_file = @import("lib/pe-file.zig");
 const runtime_image = @import("lib/runtime-image.zig");
 const scope_analysis = @import("lib/scope-analysis.zig");
+const stage_clock_module = @import("lib/stage-clock.zig");
 const startup_stub = @import("lib/startup-stub.zig");
 const syntax_tree = @import("lib/syntax-tree.zig");
 const syntax_tree_printer = @import("lib/syntax-tree-printer.zig");
@@ -124,12 +125,13 @@ pub fn main(init: std.process.Init) !void {
 // The text run prints when the arguments are wrong.
 //
 pub const usage_text =
-    \\Usage: jsn [--parallel <count>] [--target <target>] <source.js> <executable>
+    \\Usage: jsn [--parallel <count>] [--target <target>] [--timings] <source.js> <executable>
     \\       jsn --parse <source.js>
     \\Compiles the JavaScript program whose entry module is <source.js> into the executable
     \\<executable>, or with --parse prints the syntax tree of <source.js>.
     \\<target> is the platform to write it for: x86_64-linux, aarch64-linux, x86_64-macos,
     \\aarch64-macos or x86_64-windows. The default is the platform jsn runs on.
+    \\--timings prints how long each stage of the compile took on standard error.
     \\
 ;
 
@@ -137,9 +139,10 @@ pub const usage_text =
 // Compiles the program whose entry file the arguments name into the executable they name, both
 // relative to `directory`, reading the files it imports from `directory` too and linking in the
 // runtime image of `runtime_images` for the target's processor, or with --parse prints the
-// syntax tree of the file they name to `stdout`. `gpa` must be safe to use from several threads,
-// because the compiler loads files in parallel. Returns the exit code for the process: 0 on
-// success, 1 when a file cannot be read or written or the program has an error, and 2 when the
+// syntax tree of the file they name to `stdout`. When they ask for timings, it prints the time of
+// each stage on `stderr` after writing the executable. `gpa` must be safe to use from several
+// threads, because the compiler loads files in parallel. Returns the exit code for the process: 0
+// on success, 1 when a file cannot be read or written or the program has an error, and 2 when the
 // arguments are wrong. Each problem is reported on `stderr`.
 //
 pub fn run(
@@ -177,6 +180,17 @@ pub fn run(
         return __run_print_syntax_tree(gpa, &disk_file_opener, source_path, stdout, stderr);
     }
 
+    //
+    // The clock starts after the arguments are read, so the load stage covers the compile from its
+    // first step, reading the runtime image included.
+    //
+    var stage_clock: stage_clock_module.StageClock = undefined;
+    stage_clock_module.init_stage_clock(&stage_clock, io);
+    const used_stage_clock: ?*stage_clock_module.StageClock = if (run_arguments.timings)
+        &stage_clock
+    else
+        null;
+
     var image_bytes = runtime_images.x86_64;
     if (target_module.target_processor(run_arguments.target) == .aarch64) {
         image_bytes = runtime_images.aarch64;
@@ -199,6 +213,7 @@ pub fn run(
         .io = io,
         .directory = directory,
         .path = run_arguments.executable_path,
+        .stage_clock = used_stage_clock,
         .failure = null,
     };
     var error_report: compiler.ErrorReport = undefined;
@@ -215,6 +230,7 @@ pub fn run(
             .parallel = run_arguments.parallel,
             .target = run_arguments.target,
             .runtime = &image,
+            .stage_clock = used_stage_clock,
         },
         .{
             .context = &executable_file,
@@ -254,6 +270,14 @@ pub fn run(
             return 1;
         },
     };
+    //
+    // compile writes the executable through __run_write_executable_callback before it frees the
+    // modules and stops the workers, so the free stage takes the rest of its time.
+    //
+    stage_clock_module.mark_stage_done(used_stage_clock, .free);
+    if (run_arguments.timings) {
+        try stage_clock_module.write_stage_timings(&stage_clock, run_arguments.target, stderr);
+    }
     return 0;
 }
 
@@ -285,6 +309,11 @@ pub const RunExecutableFile = struct {
     path: []const u8,
 
     //
+    // The clock to mark the free and write stages done on, when run times the compile.
+    //
+    stage_clock: ?*stage_clock_module.StageClock,
+
+    //
     // Why the file could not be written, once __run_write_executable_callback has failed.
     //
     failure: ?anyerror,
@@ -299,7 +328,10 @@ pub const write_buffer_size: u32 = 64 * 1024;
 //
 // Creates the file the RunExecutableFile `context` points at, executable by its owner and the
 // others who may read it, and streams the parts of `executable` into it, as the ExecutableOutput
-// run gives the compiler. On a failure it records the reason in the RunExecutableFile and returns
+// run gives the compiler. write_executable hands the writer at most
+// executable_module.write_chunk_length bytes at once, so no single write to the file is large
+// enough to be slow on Windows. Marks the free and write stages done on the file's stage clock
+// when run times the compile. On a failure it records the reason in the RunExecutableFile and returns
 // error.OutputFailed.
 //
 pub fn __run_write_executable_callback(
@@ -311,6 +343,10 @@ pub fn __run_write_executable_callback(
     const executable_file: *RunExecutableFile = @ptrCast(@alignCast(context));
     const io = executable_file.io;
     assert(executable_file.failure == null);
+    //
+    // The time since the generate stage ended went on freeing the linker's lists.
+    //
+    stage_clock_module.mark_stage_done(executable_file.stage_clock, .free);
     const file = executable_file.directory.createFile(io, executable_file.path, .{
         .permissions = .executable_file,
     }) catch |err| {
@@ -329,6 +365,7 @@ pub fn __run_write_executable_callback(
         executable_file.failure = file_writer.err orelse error.WriteFailed;
         return error.OutputFailed;
     };
+    stage_clock_module.mark_stage_done(executable_file.stage_clock, .write);
 }
 
 //
@@ -434,6 +471,11 @@ pub const RunArguments = struct {
     // instead of compiling it.
     //
     is_parse: bool,
+
+    //
+    // Whether to print the time of each stage of the compile.
+    //
+    timings: bool,
 };
 
 //
@@ -457,8 +499,8 @@ pub const ArgumentError = error{
 };
 
 //
-// Reads `arguments`, the program name then `[--parallel <count>] [--target <target>] <source.js>
-// <executable>`, with the options in either order, or `--parse <source.js>`, into
+// Reads `arguments`, the program name then `[--parallel <count>] [--target <target>] [--timings]
+// <source.js> <executable>`, with the options in any order, or `--parse <source.js>`, into
 // `run_arguments`, so run knows what to do, or returns why the command line is wrong.
 //
 pub fn __run_parse_arguments(
@@ -474,20 +516,27 @@ pub fn __run_parse_arguments(
             .parallel = 1,
             .target = target_module.host_target,
             .is_parse = true,
+            .timings = false,
         };
         return;
     }
     var parallel: ?u32 = null;
     var target: ?target_module.Target = null;
+    var timings = false;
 
     //
-    // Each option takes two arguments and there are two options, so the loop runs at most twice
-    // and stops with two arguments left for the paths.
+    // There are three options, each at most once, so the loop runs at most three times and stops
+    // with two arguments left for the paths. --timings takes one argument and the others take two.
     //
     var index: u32 = 1;
     while (arguments.len - index > 2) {
-        assert(index <= 3);
+        assert(index <= 5);
         const option = arguments[index];
+        if (std.mem.eql(u8, option, "--timings") and !timings) {
+            timings = true;
+            index += 1;
+            continue;
+        }
         const value = arguments[index + 1];
         if (std.mem.eql(u8, option, "--parallel") and parallel == null) {
             parallel = __run_parse_arguments_count(value) orelse {
@@ -513,6 +562,7 @@ pub fn __run_parse_arguments(
         .parallel = parallel orelse compiler.parallel_default,
         .target = target orelse target_module.host_target,
         .is_parse = false,
+        .timings = timings,
     };
     assert(run_arguments.parallel >= 1);
     assert(run_arguments.parallel <= compiler.parallel_max);
@@ -664,6 +714,7 @@ test {
     _ = pe_file;
     _ = runtime_image;
     _ = scope_analysis;
+    _ = stage_clock_module;
     _ = startup_stub;
     _ = syntax_tree;
     _ = syntax_tree_printer;

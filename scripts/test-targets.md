@@ -9,7 +9,6 @@ A smoke test of `--target`. It compiles `examples/hello.js` with the given compi
 | `x86_64-macos` | The file starts with the 64-bit Mach-O magic number and its CPU type is x86_64 (`0x01000007`). |
 | `aarch64-macos` | The file starts with the 64-bit Mach-O magic number and its CPU type is arm64 (`0x0100000c`). |
 | `x86_64-windows` | The file starts with `MZ`, the PE header the DOS header points at starts with `PE` and two zero bytes, and its machine is x86_64 (`0x8664`). |
-| `aarch64-windows` | The same as `x86_64-windows`, with the machine arm64 (`0xaa64`). |
 
 It also checks that the compiler refuses a target it does not know with exit code 2. The smoke tests of the examples run the executables for the platform the test runs on, so together they cover every target on every platform.
 
