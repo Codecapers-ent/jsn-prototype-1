@@ -122,30 +122,34 @@ pub fn install_function_constructor(
 
 //
 // GeneratorFunction(...parameters, body), AsyncGeneratorFunction(...) and AsyncFunction(...):
-// CreateDynamicFunction compiles the source at run time, which the run-time compiler does not
-// do yet, so each throws a TypeError naming the constructor.
+// CreateDynamicFunction compiles source text at run time. jsn compiles programs ahead of time
+// and does not support that, as it does not support eval, so each throws an EvalError naming the
+// constructor.
 //
 pub fn generator_function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     _ = call;
-    return errors.throw_type_error(
+    return errors.throw_error(
         rt,
-        "GeneratorFunction constructor: compiling source at run time is not supported yet",
+        .eval_error,
+        "GeneratorFunction is not supported: jsn compiles programs ahead of time",
     );
 }
 
 pub fn async_generator_function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     _ = call;
-    return errors.throw_type_error(
+    return errors.throw_error(
         rt,
-        "AsyncGeneratorFunction constructor: compiling source at run time is not supported yet",
+        .eval_error,
+        "AsyncGeneratorFunction is not supported: jsn compiles programs ahead of time",
     );
 }
 
 pub fn async_function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     _ = call;
-    return errors.throw_type_error(
+    return errors.throw_error(
         rt,
-        "AsyncFunction constructor: compiling source at run time is not supported yet",
+        .eval_error,
+        "AsyncFunction is not supported: jsn compiles programs ahead of time",
     );
 }
 

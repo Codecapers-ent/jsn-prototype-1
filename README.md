@@ -1,6 +1,6 @@
 # jsn-prototype-1
 
-jsn is a compiler, written in Zig, that compiles the whole of JavaScript, as ECMAScript 2025 defines it for modules, to native executables for Linux or macOS on x86_64 or aarch64 (64-bit Arm), or for Windows on x86_64. Each executable holds the program as machine code and the jsn runtime, written in Zig, which gives the program its garbage-collected values, objects, built-ins, promises and event loop. The program runs as machine code from start to end, never interpreted and with no bytecode virtual machine. `eval` and `new Function` compile their code to machine code too, at run time. [docs/language.md](docs/language.md) defines the language and [docs/how-it-works.md](docs/how-it-works.md) explains how jsn compiles it.
+jsn is a compiler, written in Zig, that compiles the whole of JavaScript, as ECMAScript 2025 defines it for modules, to native executables for Linux or macOS on x86_64 or aarch64 (64-bit Arm), or for Windows on x86_64. Each executable holds the program as machine code and the jsn runtime, written in Zig, which gives the program its garbage-collected values, objects, built-ins, promises and event loop. The program runs as machine code from start to end, never interpreted and with no bytecode virtual machine. [docs/language.md](docs/language.md) defines the language and [docs/how-it-works.md](docs/how-it-works.md) explains how jsn compiles it.
 
 ## Requirements
 
@@ -75,6 +75,16 @@ jsn --parse <source.js>
 
 jsn streams each source file and never holds a whole file in memory, so a file can be any size. It exits with code 0 when it writes the executable, 1 when a file cannot be read or written or the program has a syntax or link error, and 2 when the arguments are wrong, including a `--parallel` count that is not a whole number from 1 to 256 or a `--target` that is not in [Platforms](#platforms). An error in the program is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the module the error is in.
 
+## Limitations
+
+jsn compiles programs ahead of time and leaves out a few features that would need a compiler or large data in every executable. The Claude Doc "jsn: features skipped for now" lists them, with what each would need, so they can be taken up later.
+
+- `eval` is not supported: a direct `eval(...)` is a compile-time error and the global `eval` function throws an `EvalError`.
+- The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors throw an `EvalError` for source text, since they would compile it at run time. `new Function()` with no arguments still makes an empty function.
+- There is no `Intl` and no locale data. The `toLocaleString` family ignores its `locales` argument and always writes Node v22's `en-US` form.
+
+[docs/language.md](docs/language.md) gives the details.
+
 ## How it works
 
 ```mermaid
@@ -115,7 +125,7 @@ Each smoke test runs every example live under node v22 and compiles and runs it 
 | Exit codes | The exit code of each of the runs. |
 | Failed writes | A run whose every write to standard output fails, compared on its standard error and exit code. |
 
-Node is the only reference: the smoke tests read no stored output. The syntax tests compare the tree of `--parse` with acorn's, so run `scripts/install-acorn.sh` first.
+Node is the only reference: the smoke tests read no stored output, except the two that check what jsn does not support (`eval` and the `Function` constructors), where node's behaviour is not jsn's. The syntax tests compare the tree of `--parse` with acorn's, so run `scripts/install-acorn.sh` first.
 
 | Command | What it tests |
 | --- | --- |

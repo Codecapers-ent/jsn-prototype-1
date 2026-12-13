@@ -1,0 +1,7 @@
+AsyncFunction GeneratorFunction AsyncGeneratorFunction
+true EvalError Function is not supported: jsn compiles programs ahead of time
+true EvalError Function is not supported: jsn compiles programs ahead of time
+true EvalError AsyncFunction is not supported: jsn compiles programs ahead of time
+true EvalError GeneratorFunction is not supported: jsn compiles programs ahead of time
+true EvalError AsyncGeneratorFunction is not supported: jsn compiles programs ahead of time
+function undefined 0 anonymous

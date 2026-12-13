@@ -98,9 +98,9 @@ Regular expressions run on the runtime's own engine: a parser from the pattern t
 
 ## eval and Function
 
-The `Function`, `GeneratorFunction`, `AsyncFunction` and `AsyncGeneratorFunction` constructors compile their source at run time to machine code. The runtime image holds the same tokenizer, parser, scope analysis, lowering and backend as the compiler. `eval` is not supported, because jsn compiles programs ahead of time: a direct call `eval(...)` is a compile-time error, and the global `eval` function throws an `EvalError` with the message `eval is not supported: jsn compiles programs ahead of time`.
+`eval` is not supported, because jsn compiles programs ahead of time: a direct call `eval(...)` is a compile-time error, and the global `eval` function throws an `EvalError` with the message `eval is not supported: jsn compiles programs ahead of time`.
 
-The runtime writes the code into pages that are writable, then makes them executable before it runs the code, so a page is never writable and executable at once. Each platform does this its own way: `mmap` and `mprotect` on Linux, `MAP_JIT` and `pthread_jit_write_protect_np` on macOS, and `VirtualAlloc` and `VirtualProtect` on Windows. Code compiled at run time calls the runtime functions of the running image by name, through a table of the image's exports.
+The `Function`, `GeneratorFunction`, `AsyncFunction` and `AsyncGeneratorFunction` constructors are not supported for the same reason. Each converts its arguments to strings, as `CreateDynamicFunction` does, and then throws an `EvalError` such as `Function is not supported: jsn compiles programs ahead of time`. `Function` with no arguments makes an empty function.
 
 ## The platform layer
 

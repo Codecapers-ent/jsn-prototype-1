@@ -51,6 +51,10 @@ test "the Function constructor makes an empty function with no arguments and thr
     try testing.expect(value_module.is_object(empty));
     const arguments = [_]Value{string.string_from_latin1(rt, "return 1")};
     try testing.expectError(error.Thrown, json_test.call_body(rt, function.function_constructor, &arguments));
+    const object = @import("../object.zig");
+    const expected = runtime_state.intrinsic(rt, .eval_error_prototype);
+    try testing.expectEqual(expected, try object.get_prototype_of(rt, rt.pending_exception));
+    rt.pending_exception = value_module.undefined_value;
 }
 
 test "Function.prototype call, apply, bind and toString" {

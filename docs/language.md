@@ -323,10 +323,11 @@ Every module that keeps to the parser's grammar compiles, and its code runs as E
 - Every statement and declaration: `var`, `let`, `const`, functions, classes with private and static members, `if`, `switch`, every loop, labels, `try`, `catch` and `finally`. Every module is strict mode code, as the specification makes it.
 - Every expression: the operators, number and BigInt arithmetic, optional chaining, template literals and tagged templates, regular expression literals, destructuring, spread and rest, `new.target`, `super` and `import.meta`.
 - Generators, async functions, async generators, `for await` and top-level `await`.
-- The `Function` constructors, which compile their code at run time to machine code.
 - Every built-in object of ECMAScript 2025, and the Node globals `console` and the timer functions.
 
 `eval` is not supported. jsn compiles a program ahead of time, so it has no compiler at run time that could run source text in the scope of the code that calls `eval`, and supporting it would make every function that might call it keep its variables by name. So a direct call `eval(...)` is a compile-time error, reported with file, line and column like a syntax error: `eval is not supported: jsn compiles programs ahead of time`. The global `eval` function, reached by an indirect call such as `(0, eval)(text)` or `globalThis.eval(text)`, throws an `EvalError` with the same message. The name `eval` is otherwise fine: a property named `eval`, `typeof eval` and passing the function around all work.
+
+The `Function` constructor is not supported for the same reason: it compiles source text at run time. `new Function(...)` and `Function(...)` with arguments, and the constructors of the other function kinds (`AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction`, reached through the `constructor` property of such a function), convert their arguments to strings and then throw an `EvalError`, for example `Function is not supported: jsn compiles programs ahead of time`. `new Function()` with no arguments makes an empty function named `anonymous`, since there is no source text to compile.
 
 [runtime.md](runtime.md) explains how the runtime gives compiled code its values, objects, built-ins and event loop.
 

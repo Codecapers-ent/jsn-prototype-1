@@ -98,3 +98,27 @@ test "Iterator.prototype accessors" {
     const prototype = test_runtime.lookup(rt, "Iterator.prototype");
     try test_runtime.expect_value(test_runtime.call_getter(rt, "Iterator.prototype.constructor", prototype), test_runtime.lookup(rt, "Iterator"));
 }
+
+test "the GeneratorFunction, AsyncGeneratorFunction and AsyncFunction constructors throw an EvalError" {
+    const iterator = @import("iterator.zig");
+    const json_test = @import("json.test.zig");
+    const object = @import("../object.zig");
+    const platform_module = @import("../platform.zig");
+    const realm = @import("../realm.zig");
+    const runtime_state = @import("../runtime-state.zig");
+    const string = @import("../string.zig");
+    var platform: platform_module.Platform = undefined;
+    const rt = json_test.create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const body = [_]value_module.Value{string.string_from_latin1(rt, "return 1")};
+    const expected = runtime_state.intrinsic(rt, .eval_error_prototype);
+    try testing.expectError(error.Thrown, json_test.call_body(rt, iterator.generator_function_constructor, &body));
+    try testing.expectEqual(expected, try object.get_prototype_of(rt, rt.pending_exception));
+    rt.pending_exception = undefined_value;
+    try testing.expectError(error.Thrown, json_test.call_body(rt, iterator.async_generator_function_constructor, &body));
+    try testing.expectEqual(expected, try object.get_prototype_of(rt, rt.pending_exception));
+    rt.pending_exception = undefined_value;
+    try testing.expectError(error.Thrown, json_test.call_body(rt, iterator.async_function_constructor, &body));
+    try testing.expectEqual(expected, try object.get_prototype_of(rt, rt.pending_exception));
+    rt.pending_exception = undefined_value;
+}
