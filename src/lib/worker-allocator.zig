@@ -29,8 +29,24 @@ pub const smallest_size_shift: u32 = std.math.log2(@sizeOf(usize));
 //
 pub const size_class_count: u32 = std.math.log2(slab_length) - smallest_size_shift;
 
+//
+// The length the allocator asks the backing allocator for to make one slab: two slabs' worth,
+// aligned only to the page, so a slab aligned to slab_length always fits inside it. The allocator
+// does not ask the backing allocator for slab_length alignment itself, because Zig's page
+// allocator cannot align past the 64 KiB allocation granularity of Windows and fails instead.
+// The pages of the reservation the slab does not use are never touched, so they take no memory.
+//
+pub const slab_reservation_length: usize = 2 * slab_length;
+
+//
+// The alignment the allocator asks the backing allocator for a slab's reservation: the smallest
+// page, which every platform's page allocator gives.
+//
+pub const slab_reservation_alignment: Alignment = .fromByteUnits(std.heap.page_size_min);
+
 comptime {
     assert(std.math.isPowerOfTwo(slab_length));
+    assert(slab_reservation_length >= slab_length + slab_length - std.heap.page_size_min);
     assert(size_class_count >= 1);
     assert(@as(usize, 1) << (smallest_size_shift + size_class_count - 1) < slab_length);
 }
@@ -59,7 +75,7 @@ pub const WorkerAllocator = struct {
     free_lists: [size_class_count]usize,
 
     //
-    // The address of every slab, to give back in deinit_worker_allocator.
+    // The address of every slab's reservation, to give back in deinit_worker_allocator.
     //
     slab_addresses: std.ArrayList(usize),
 
@@ -92,10 +108,13 @@ pub fn init_worker_allocator(
 //
 pub fn deinit_worker_allocator(worker_allocator: *WorkerAllocator) std.heap.Check {
     const backing_allocator = worker_allocator.backing_allocator;
-    const slab_alignment: Alignment = .fromByteUnits(slab_length);
-    for (worker_allocator.slab_addresses.items) |slab_address| {
-        const slab: [*]u8 = @ptrFromInt(slab_address);
-        backing_allocator.rawFree(slab[0..slab_length], slab_alignment, @returnAddress());
+    for (worker_allocator.slab_addresses.items) |reservation_address| {
+        const reservation: [*]u8 = @ptrFromInt(reservation_address);
+        backing_allocator.rawFree(
+            reservation[0..slab_reservation_length],
+            slab_reservation_alignment,
+            @returnAddress(),
+        );
     }
     worker_allocator.slab_addresses.deinit(backing_allocator);
     if (worker_allocator.live_block_count != 0) {
@@ -186,12 +205,18 @@ pub fn __allocator_of_alloc(
     worker_allocator.slab_addresses.ensureUnusedCapacity(backing_allocator, 1) catch {
         return null;
     };
-    const slab_alignment: Alignment = .fromByteUnits(slab_length);
-    const slab = backing_allocator.rawAlloc(slab_length, slab_alignment, return_address) orelse {
+    const reservation = backing_allocator.rawAlloc(
+        slab_reservation_length,
+        slab_reservation_alignment,
+        return_address,
+    ) orelse {
         return null;
     };
-    assert(@intFromPtr(slab) % slab_length == 0);
-    worker_allocator.slab_addresses.appendAssumeCapacity(@intFromPtr(slab));
+    const slab_address = std.mem.alignForward(usize, @intFromPtr(reservation), slab_length);
+    const slab: [*]u8 = @ptrFromInt(slab_address);
+    assert(slab_address % slab_length == 0);
+    assert(slab_address + slab_length <= @intFromPtr(reservation) + slab_reservation_length);
+    worker_allocator.slab_addresses.appendAssumeCapacity(@intFromPtr(reservation));
     worker_allocator.next_addresses[size_class] = @intFromPtr(slab) + block_length;
     worker_allocator.live_block_count += 1;
     return slab;

@@ -156,6 +156,7 @@ test "generate_executable lays out headers, code and strings" {
     var module_diagnostic: ModuleDiagnostic = undefined;
     const executable = try code_generator.generate_executable(
         gpa,
+        std.testing.io,
         &two_module_program,
         &two_module_resolution,
         .x86_64_linux,
@@ -188,6 +189,7 @@ test "generate_executable writes the file format of every target" {
         var module_diagnostic: ModuleDiagnostic = undefined;
         const executable = try code_generator.generate_executable(
             gpa,
+            std.testing.io,
             &two_module_program,
             &two_module_resolution,
             target,
@@ -318,6 +320,7 @@ test "generate_executable handles an empty function" {
     var module_diagnostic: ModuleDiagnostic = undefined;
     const executable = try code_generator.generate_executable(
         gpa,
+        std.testing.io,
         &modules,
         &resolution,
         .x86_64_linux,
@@ -339,6 +342,7 @@ fn generate_example(gpa: Allocator) !void {
         var module_diagnostic: ModuleDiagnostic = undefined;
         const executable = try code_generator.generate_executable(
             gpa,
+            std.testing.io,
             &two_module_program,
             &two_module_resolution,
             target,
@@ -647,6 +651,7 @@ test "generate_executable reports an executable past the size limit" {
         var module_diagnostic: ModuleDiagnostic = undefined;
         try expectError(error.InvalidProgram, code_generator.generate_executable(
             std.testing.allocator,
+            std.testing.io,
             &.{module},
             &.{
                 .call_targets = &.{},
@@ -823,7 +828,7 @@ test "__generate_executable_write_file writes the headers of each file format" {
     @memset(&buffer, 0xaa);
     var file_layout: code_generator.FileLayout = undefined;
     code_generator.__generate_executable_file_layout(.aarch64_linux, buffer.len, &file_layout);
-    code_generator.__generate_executable_write_file(&buffer, &file_layout, .{
+    code_generator.__generate_executable_write_file(std.testing.io, &buffer, &file_layout, .{
         .processor = .aarch64,
         .entry_offset = elf_header.headers_size + 4,
         .strings_offset = elf_header.headers_size + 8,
@@ -843,7 +848,7 @@ test "__generate_executable_write_file writes the headers of each file format" {
         defer gpa.free(file);
 
         @memset(file, 0xaa);
-        code_generator.__generate_executable_write_file(file, &file_layout, .{
+        code_generator.__generate_executable_write_file(std.testing.io, file, &file_layout, .{
             .processor = target_module.target_processor(target),
             .entry_offset = 0x380,
             .strings_offset = 0x390,
