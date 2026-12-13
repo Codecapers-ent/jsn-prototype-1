@@ -1,20 +1,37 @@
 # smoke-test-lib.sh
 
-The shared steps for the smoke tests of the examples. It is not run on its own: a smoke test sources it. Most smoke tests call `run_example_smoke_test`, so each new example needs only a short script that names the example and its output.
+The shared steps for the smoke tests of the examples. A smoke test sources it. Every example is checked against node, live: node v22 runs the example as an ES module, jsn compiles it, and the executable runs. Node and the executable both run from the example's folder. The two must give the same standard output, the same standard error, the same lines in the same order with both streams in one file, and the same exit codes, also when every write to standard output fails. An example needs only its `.js` file.
+
+Most smoke tests call `run_example_folder_smoke_tests` with a folder of examples, so a new smoke test is a short script that names the folder:
 
 ```sh
 source "$(dirname "$0")/smoke-test-lib.sh"
-run_example_smoke_test "$1" examples/functions.js $'Start\nHello\n'
+run_example_folder_smoke_tests "$1" examples/builtins/date
 ```
+
+[test-smoke.sh](test-smoke.md) runs every smoke test at once, or checks the examples and folders it is given.
+
+## Functions
 
 | Function | Arguments | What it does |
 | --- | --- | --- |
-| `run_example_smoke_test` | `<compiler> <example> <expected-output>` | Compiles the example, runs the executable and checks that it prints exactly the expected output, line feeds included, and exits with code 0. Then checks that it exits with code 1 when a write to standard output fails. Prints `PASS` when every check passes. |
-| `run_example_folder_smoke_tests` | `<compiler> <folder>` | Compiles and runs every example in a folder of `examples/language`. An example is a `.js` file with a `.out` file beside it that holds its exact output, and a `.exit-code` file beside it holds the exit code of an example that ends with an uncaught exception, 0 otherwise. Checks each example's output and exit code, and checks that an example that exits with code 0 exits with code 1 when a write to standard output fails. Prints `PASS` or `FAIL` for each example and goes on after a failure, then exits with code 1 when any example failed or the folder holds no example. The `test-language-<feature>.sh` smoke tests call it. |
-| `smoke_test_compile` | `<compiler> <example>` | Compiles the example into a new temporary directory and sets `smoke_test_work_directory` and `smoke_test_executable`. For a test whose example needs other checks, like `test-recursion.sh`. |
-| `smoke_test_check_write_failure` | `<example>` | Runs the executable from `smoke_test_compile` with a standard output that every write fails on, and checks that it exits with code 1. On Linux that is `/dev/full`. On macOS and Windows it is a file opened only for reading, because macOS has no `/dev/full` and Git Bash's `/dev/full` exists only for programs built for Git Bash. |
-| `smoke_test_run_until_stack_overflow` | `<output-file>` | Runs the executable from `smoke_test_compile` with its standard output in the file and a 1 MiB stack, and sets `smoke_test_exit_code` to its exit code and `smoke_test_stack_overflow_exit_code` to the exit code the platform gives a process its stack overflow ends. On Linux and macOS, `ulimit -s` sets the stack and the code is 139, from `SIGSEGV`. On Windows the executable reserves 1 MiB itself, and the code is the one Git Bash reports for `STATUS_STACK_OVERFLOW`. |
+| `run_example_folder_smoke_tests` | `<compiler> <folder>` | Checks every example in one folder against node with `run_example_smoke_tests`. It runs from the repository root, so the folder is relative to it. The `test-<area>-<feature>.sh` smoke tests call it. |
+| `run_example_smoke_test` | `<compiler> <example>` | Checks one example against node: its entry module, which may import others. It runs from the repository root, so the example is relative to it. |
+| `run_example_smoke_tests` | `<compiler> <example-or-folder>...` | Checks each given `.js` file, and every `.js` file in each given folder and its subfolders, against node with `smoke_test_compare_with_node`. A module that other examples import is checked as an entry too, since node runs it as one. The examples run in the C locale's order of their paths, so the order is the same on every platform. It first calls `smoke_test_require_node`. It prints `PASS` or `FAIL` for each example and goes on after a failure. At the end it exits with code 1 and prints `FAIL` with the number of failed examples when any example failed. It also exits with code 1 and prints `FAIL` when it finds no `.js` file. Otherwise it prints `PASS` with the number of examples. |
+| `smoke_test_compare_with_node` | `<compiler> <example> <work-directory>` | Checks one example against node. It runs the example with `node --experimental-default-type=module`, which loads a `.js` file outside any `package.json` as an ES module, as jsn compiles it. Then it compiles the example into `<work-directory>` and runs the executable. Both run three ways with `smoke_test_run_three_ways`. It compares the exit codes, standard output, standard error, both streams in one file, and standard error when writes to standard output fail, with `smoke_test_compare_result`. It prints `PASS` with node's exit code when all five match. It prints `FAIL` with each difference, and returns 1, when any differs. When jsn cannot compile the example, it prints `FAIL` with jsn's exit code, node's exit code and the first lines the compiler printed, and returns 1. A test that checks more than an example, such as the compiler's memory, calls it itself. |
+| `smoke_test_require_node` | None | Checks that the `node` on the PATH is node v22. When there is no `node`, or it is another version, it prints `FAIL` with how to fix it and returns 1, since every smoke test compares with node. |
+| `smoke_test_run_three_ways` | `<folder> <prefix> <program> [<argument>...]` | Runs one program three ways from `<folder>`, with standard input from `/dev/null`: with standard output and standard error in separate files, with both in one file, and with a standard output that every write fails on. It writes `<prefix>.stdout`, `<prefix>.stderr`, `<prefix>.both`, `<prefix>.write-failure` (the standard error of the third run) and `<prefix>.exit-codes` (the three exit codes, one per line). On Linux the failing standard output is `/dev/full`. On macOS and Windows it is a file opened only for reading, because macOS has no `/dev/full` and Git Bash's `/dev/full` works only for programs built for Git Bash. |
+| `smoke_test_compare_result` | `<what> <node-file> <executable-file>` | Compares one result of node with the same result of the executable. When they differ, it prints a unified diff, node's lines marked `-` and the executable's `+`, cut to 60 lines, under a line that names `<what>`, and returns 1. |
+| `smoke_test_run_with_time_limit` | `<program> [<argument>...]` | Runs a command with the time limit, where the `timeout` command is there. It returns the command's exit code, or 124 when the time ran out, so an example that never ends cannot stop the tests. |
+| `smoke_test_make_work_directory` | None | Makes a temporary directory under `tmp/` in the repository and sets `smoke_test_work_directory` to it. The script removes it when it ends. |
 
-`<compiler>` is the path of the jsn compiler to test, which compiles for the platform the test runs on, `<example>` is the entry module of the example, relative to the repository root, and `<folder>` is a folder of examples, relative to the repository root.
+`<compiler>` is the path of the jsn compiler to test, which compiles for the platform the test runs on.
 
-Each test works in its own temporary directory under `tmp/` and removes it when the script ends, so several runs can go at once. When a check fails, the function prints `FAIL` with the reason, and the differences when the output is wrong, then exits with code 1.
+## Settings
+
+| Variable | Value | Why it is set |
+| --- | --- | --- |
+| `smoke_test_node_major_version` | `22` | The node major version the examples are checked against. Another version can print other output, such as a new built-in in an inspected object, so the tests run with this one only. |
+| `smoke_test_time_limit` | `60` | The seconds a compile or a run may take, where the `timeout` command is there. A run that takes longer fails. |
+
+Each run of `run_example_smoke_tests` works in its own temporary directory under `tmp/`, with one directory per example, and removes it when the script ends, so several smoke tests can run at once.

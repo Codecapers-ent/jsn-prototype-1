@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 #
-# Smoke test: compiles each example in examples/builtins/bigint with the jsn compiler given as the
-# first argument, runs the executable and checks that it prints exactly what node printed for the
-# example and exits with the same code. The examples cover BigInt arithmetic, large factorials,
-# BigInt.asIntN and asUintN, conversions with a radix and the errors from mixing BigInt with Number.
+# Smoke test: runs each .js file in examples/builtins/bigint and its subfolders with node v22,
+# compiles it with the jsn compiler given as the first argument and runs the executable. The
+# executable must give exactly node's standard output, standard error, order of lines with both
+# streams in one file, and exit codes, also when every write to standard output fails. The examples
+# cover BigInt arithmetic, large factorials, BigInt.asIntN and asUintN, conversions with a radix and
+# the errors from mixing BigInt with Number.
 #
 
 set -euo pipefail

@@ -1,6 +1,8 @@
 # test-functions.sh
 
-A smoke test. It compiles `examples/functions.js` with the given compiler, runs the executable and checks that it prints `Start`, `Hello`, `*waves*`, `Hello`, `*waves*` and `Done`, one per line, and exits with code 0. That shows functions calling each other in the same file, in any order of declaration and more than once. It then runs the executable with standard output on `/dev/full` and checks that it exits with code 1.
+A smoke test of `examples/functions.js`. The example's functions call each other in the same file, in any order of declaration and more than once.
+
+It runs the example live under node v22 as an ES module (`node --experimental-default-type=module`), from the example's folder, compiles it with the given compiler and runs the executable from the same folder. It then compares the executable with node directly: standard output, standard error, both streams written to one file (which shows the order of their lines), and the exit code of each run, also of a run where every write to standard output fails, with the standard error of that run. No stored output is read: node is the reference. It needs node v22 on the `PATH`.
 
 ```sh
 zig build
@@ -11,4 +13,4 @@ scripts/test-functions.sh zig-out/bin/jsn
 | --- | --- | --- |
 | `<compiler>` | Yes | The path of the jsn compiler to test. |
 
-It uses the shared steps in [smoke-test-lib.sh](smoke-test-lib.md). It exits with code 0 and prints `PASS` when every check passes, and exits with code 1 and prints `FAIL` with the reason otherwise.
+It uses `run_example_smoke_test` from the shared steps in [smoke-test-lib.sh](smoke-test-lib.md), which works in its own temporary directory under `tmp/` and removes it when it ends. It exits with code 0 and prints `PASS` when the executable behaves exactly like node, and exits with code 1 and prints `FAIL` with each difference otherwise, as a unified diff with node's lines marked `-` and the executable's `+`.

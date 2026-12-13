@@ -1,158 +1,276 @@
 #!/usr/bin/env bash
 #
-# Shared steps for the smoke tests of the examples. A smoke test sources this file. Most call
-# run_example_smoke_test with the compiler, the entry module of an example and the exact output
-# the example prints. A test whose example needs other checks calls the smaller steps
-# smoke_test_compile, smoke_test_check_write_failure and smoke_test_run_until_stack_overflow
-# itself.
+# Shared steps for the smoke tests of the examples. A smoke test sources this file. Every example
+# is checked against node, live: node v22 runs the example as an ES module, jsn compiles it and the
+# executable runs, both from the example's folder, and the two must give the same standard output,
+# the same standard error, the same lines in the same order when both streams go to one file, and
+# the same exit code, also when every write to standard output fails. No stored output is read.
+#
+# Most smoke tests call run_example_folder_smoke_tests with a folder of examples, or
+# run_example_smoke_test with one example. A test that checks more than an example, such as the
+# compiler's memory, calls smoke_test_compare_with_node itself.
 #
 
 #
-# Compiles one example into a new temporary directory under tmp/, which is removed when the
-# script ends. Sets smoke_test_work_directory to that directory and smoke_test_executable to the
-# executable. Prints FAIL with the reason and exits with code 1 when the compile fails.
+# The node major version the examples are checked against. Another version can print other
+# output, such as a new built-in in an inspected object, so the tests run with this one only.
+#
+smoke_test_node_major_version=22
+
+#
+# The seconds a compile or a run may take, where the `timeout` command is there. A run that takes
+# longer fails, so an example that never ends cannot stop the tests.
+#
+smoke_test_time_limit=60
+
+#
+# Checks that node v22 is on the PATH. Prints FAIL with how to get it and returns 1 when it is
+# not, since every smoke test compares with node.
+#
+smoke_test_require_node() {
+  if ! command -v node > /dev/null; then
+    echo "FAIL: The smoke tests compare every example with node, and node is not on the PATH." \
+      "Install node v$smoke_test_node_major_version (https://nodejs.org) and run them again." >&2
+    return 1
+  fi
+  local version
+  version=$(node --version)
+  case "$version" in
+    "v$smoke_test_node_major_version".*) ;;
+    *)
+      echo "FAIL: The smoke tests compare every example with node v$smoke_test_node_major_version," \
+        "and the node on the PATH is $version. Put node v$smoke_test_node_major_version first on" \
+        "the PATH and run them again." >&2
+      return 1
+      ;;
+  esac
+}
+
+#
+# Runs a command with the time limit. Uses the `timeout` command where it is there, and perl's
+# alarm on macOS, which has no `timeout`. Returns the command's exit code, or 124 (`timeout`) or
+# 142 (perl, killed by the alarm) when the time ran out.
+#
+#   $@  the command and its arguments
+#
+smoke_test_run_with_time_limit() {
+  if command -v timeout > /dev/null; then
+    timeout "$smoke_test_time_limit" "$@"
+  elif command -v perl > /dev/null; then
+    perl -e 'alarm shift; exec @ARGV or die "exec failed: $!\n"' "$smoke_test_time_limit" "$@"
+  else
+    "$@"
+  fi
+}
+
+#
+# Runs one program three ways from its folder, with no standard input: with standard output and
+# standard error in separate files, with both in one file, and with a standard output that every
+# write fails on. Writes <prefix>.stdout, <prefix>.stderr, <prefix>.both, <prefix>.write-failure
+# (the standard error of the third run) and <prefix>.exit-codes (the three exit codes, one per
+# line).
+#
+# On Linux the failing standard output is /dev/full. macOS has no /dev/full, and Git Bash's
+# /dev/full exists only for programs built for Git Bash, so on macOS and Windows it is a file
+# opened only for reading.
+#
+#   $1  the folder to run the program from
+#   $2  the path of the files to write, without the extension
+#   $@  the program and its arguments, after the first two arguments
+#
+smoke_test_run_three_ways() {
+  local folder=$1
+  local prefix=$2
+  shift 2
+
+  local separate_exit_code=0
+  local both_exit_code=0
+  local failure_exit_code=0
+  (cd "$folder" && smoke_test_run_with_time_limit "$@" < /dev/null \
+    > "$prefix.stdout" 2> "$prefix.stderr") || separate_exit_code=$?
+  (cd "$folder" && smoke_test_run_with_time_limit "$@" < /dev/null \
+    > "$prefix.both" 2>&1) || both_exit_code=$?
+  case "$(uname -s)" in
+    Darwin* | MINGW* | MSYS*)
+      : > "$prefix.read-only"
+      (cd "$folder" && smoke_test_run_with_time_limit "$@" < /dev/null \
+        1< "$prefix.read-only" 2> "$prefix.write-failure") || failure_exit_code=$?
+      ;;
+    *)
+      (cd "$folder" && smoke_test_run_with_time_limit "$@" < /dev/null \
+        > /dev/full 2> "$prefix.write-failure") || failure_exit_code=$?
+      ;;
+  esac
+  printf '%s\n%s\n%s\n' "$separate_exit_code" "$both_exit_code" "$failure_exit_code" \
+    > "$prefix.exit-codes"
+}
+
+#
+# Compares one result of node with the same result of the executable. Prints the differences as a
+# unified diff, node's lines marked - and the executable's +, cut to 60 lines, and returns 1 when
+# they differ.
+#
+#   $1  what the files hold, for the message, such as "standard output"
+#   $2  node's file
+#   $3  the executable's file
+#
+smoke_test_compare_result() {
+  local what=$1
+  local node_file=$2
+  local executable_file=$3
+
+  if cmp -s "$node_file" "$executable_file"; then
+    return 0
+  fi
+  echo "  The $what differs from node's (- node, + jsn):" >&2
+  diff -u -L "node: $what" -L "jsn: $what" "$node_file" "$executable_file" | head -n 60 >&2 || true
+  return 1
+}
+
+#
+# Checks one example against node. Runs it with node v22 as an ES module, compiles it with jsn,
+# runs the executable, and compares standard output, standard error, both streams in one file and
+# every exit code. Prints PASS, or FAIL with each difference, and returns 0 or 1.
 #
 #   $1  the path of the jsn compiler to test
-#   $2  the entry module of the example, relative to the repository root
+#   $2  the entry module of the example
+#   $3  an empty directory to work in
 #
-smoke_test_compile() {
+smoke_test_compare_with_node() {
   local compiler=$1
   local example=$2
+  local work_directory=$3
 
+  local folder
+  folder=$(cd "$(dirname "$example")" && pwd)
+  local entry
+  entry="$folder/$(basename "$example")"
+  mkdir -p "$work_directory"
+
+  #
+  # The flag makes node load a .js file outside any package.json as an ES module, which is what
+  # jsn compiles it as, so the example runs from its own path with its imports as they are.
+  #
+  smoke_test_run_three_ways "$folder" "$work_directory/node" \
+    node --experimental-default-type=module "$entry"
+
+  #
+  # An example that node itself cannot finish in time is not a reference, so it fails here rather
+  # than passing when jsn times out the same way.
+  #
+  if grep -qxE '124|142' "$work_directory/node.exit-codes"; then
+    echo "FAIL: $example: node did not finish it within $smoke_test_time_limit seconds." >&2
+    return 1
+  fi
+
+  local executable="$work_directory/program"
+  local compile_exit_code=0
+  smoke_test_run_with_time_limit "$compiler" "$entry" "$executable" \
+    > "$work_directory/compile.txt" 2>&1 || compile_exit_code=$?
+  if [ "$compile_exit_code" -ne 0 ] || [ ! -x "$executable" ]; then
+    echo "FAIL: $example: jsn could not compile it (exit code $compile_exit_code). node exited" \
+      "with code $(head -n 1 "$work_directory/node.exit-codes"). The compiler printed:" >&2
+    head -n 20 "$work_directory/compile.txt" | sed 's/^/  /' >&2
+    return 1
+  fi
+  smoke_test_run_three_ways "$folder" "$work_directory/jsn" "$executable"
+
+  local same=0
+  smoke_test_compare_result "set of exit codes (separate streams, one file, failed writes)" \
+    "$work_directory/node.exit-codes" "$work_directory/jsn.exit-codes" || same=1
+  smoke_test_compare_result "standard output" \
+    "$work_directory/node.stdout" "$work_directory/jsn.stdout" || same=1
+  smoke_test_compare_result "standard error" \
+    "$work_directory/node.stderr" "$work_directory/jsn.stderr" || same=1
+  smoke_test_compare_result "output with both streams in one file" \
+    "$work_directory/node.both" "$work_directory/jsn.both" || same=1
+  smoke_test_compare_result "standard error when standard output writes fail" \
+    "$work_directory/node.write-failure" "$work_directory/jsn.write-failure" || same=1
+  if [ "$same" -ne 0 ]; then
+    echo "FAIL: $example: the executable did not behave like node (differences above)." >&2
+    return 1
+  fi
+  echo "PASS: $example behaved exactly like node (exit code" \
+    "$(head -n 1 "$work_directory/node.exit-codes"))."
+}
+
+#
+# Makes a temporary directory under tmp/ in the repository, removed when the script ends, and
+# sets smoke_test_work_directory to it.
+#
+smoke_test_make_work_directory() {
   local repository_root
   repository_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   mkdir -p "$repository_root/tmp"
   smoke_test_work_directory=$(mktemp -d "$repository_root/tmp/smoke-test.XXXXXX")
   trap 'rm -rf "$smoke_test_work_directory"' EXIT
-  smoke_test_executable="$smoke_test_work_directory/program"
-
-  if ! "$compiler" "$repository_root/$example" "$smoke_test_executable"; then
-    echo "FAIL: The compiler could not compile $example." >&2
-    exit 1
-  fi
-  if [ ! -x "$smoke_test_executable" ]; then
-    echo "FAIL: The compiler wrote no executable file at $smoke_test_executable." >&2
-    exit 1
-  fi
 }
 
 #
-# Runs the executable from smoke_test_compile with a standard output that every write fails on,
-# and checks it exits with code 1. On Linux that is /dev/full. macOS has no /dev/full, and Git
-# Bash's /dev/full exists only for programs built for Git Bash, so on macOS and Windows it is a
-# file opened only for reading. Prints FAIL with the reason and exits with code 1 otherwise.
-#
-#   $1  the entry module of the example, for the message
-#
-smoke_test_check_write_failure() {
-  local example=$1
-
-  local failure_exit_code
-  set +e
-  case "$(uname -s)" in
-    Darwin* | MINGW* | MSYS*)
-      local read_only_file="$smoke_test_work_directory/read-only.txt"
-      : > "$read_only_file"
-      "$smoke_test_executable" 1< "$read_only_file"
-      failure_exit_code=$?
-      ;;
-    *)
-      "$smoke_test_executable" > /dev/full
-      failure_exit_code=$?
-      ;;
-  esac
-  set -e
-  if [ "$failure_exit_code" -ne 1 ]; then
-    echo "FAIL: A failed write to standard output gave exit code $failure_exit_code instead of 1 for $example." >&2
-    exit 1
-  fi
-}
-
-#
-# Runs the executable from smoke_test_compile with its standard output in a file and a 1 MiB
-# stack, for an example that recurses until its stack overflows. Sets smoke_test_exit_code to its
-# exit code and smoke_test_stack_overflow_exit_code to the exit code the platform gives a process
-# its stack overflow ends, so the test can compare the two. The shell's own crash notice goes to
-# /dev/null, since the crash is what the test expects.
-#
-#   $1  the file to write the executable's standard output to
-#
-smoke_test_run_until_stack_overflow() {
-  local output_file=$1
-
-  set +e
-  case "$(uname -s)" in
-    MINGW* | MSYS*)
-      #
-      # The executable reserves a 1 MiB stack itself, so it runs with no limit from the shell.
-      # Windows ends it with STATUS_STACK_OVERFLOW (0xC00000FD). The MSYS2 runtime under Git Bash
-      # turns an NTSTATUS of 0xC0000000 or above into an exit code in pinfo::status_exit, in
-      # winsup/cygwin/pinfo.cc: STATUS_ACCESS_VIOLATION becomes SIGSEGV, and a status it does not
-      # name, STATUS_STACK_OVERFLOW among them, becomes exit code 127.
-      #
-      { "$smoke_test_executable" > "$output_file"; } 2> /dev/null
-      smoke_test_exit_code=$?
-      smoke_test_stack_overflow_exit_code=127
-      ;;
-    *)
-      #
-      # The limit keeps the run short and the same on every machine, whatever limit the shell
-      # has. The kernel ends the process with SIGSEGV, which the shell reports as 128 + 11.
-      #
-      { (ulimit -s 1024 && exec "$smoke_test_executable") > "$output_file"; } 2> /dev/null
-      smoke_test_exit_code=$?
-      smoke_test_stack_overflow_exit_code=139
-      ;;
-  esac
-  set -e
-}
-
-#
-# Compiles and runs one example and checks that it prints exactly the expected output, exits with
-# code 0, and exits with code 1 when a write to standard output fails. Prints PASS and returns when
-# every check passes, and prints FAIL with the reason and exits with code 1 otherwise.
+# Checks every example in the given files and folders against node, in the C locale's order of
+# their paths, so the order is the same on every platform. Every .js file in a folder, searched
+# recursively, is an example: a module that other examples import is checked as an entry too,
+# since node runs it as one. Prints PASS or FAIL for each example, goes on after a failure, and
+# exits with code 1 at the end when any example failed or none was found.
 #
 #   $1  the path of the jsn compiler to test
-#   $2  the entry module of the example, relative to the repository root
-#   $3  the exact output the executable must print, line feeds included
+#   $@  the example files and folders, after the first argument
 #
-run_example_smoke_test() {
+run_example_smoke_tests() {
   local compiler=$1
-  local example=$2
-  local expected_output=$3
+  shift
 
-  smoke_test_compile "$compiler" "$example"
-
-  local exit_code
-  set +e
-  "$smoke_test_executable" > "$smoke_test_work_directory/output.txt"
-  exit_code=$?
-  set -e
-  if [ "$exit_code" -ne 0 ]; then
-    echo "FAIL: The executable for $example exited with code $exit_code instead of 0." >&2
+  smoke_test_require_node || exit 1
+  if [ ! -f "$compiler" ]; then
+    echo "FAIL: There is no compiler at $compiler. Build it with zig build and pass" \
+      "zig-out/bin/jsn." >&2
     exit 1
   fi
-  printf '%s' "$expected_output" > "$smoke_test_work_directory/expected.txt"
-  if ! cmp -s "$smoke_test_work_directory/expected.txt" "$smoke_test_work_directory/output.txt"; then
-    echo "FAIL: The executable for $example printed the wrong output. The differences:" >&2
-    diff "$smoke_test_work_directory/expected.txt" "$smoke_test_work_directory/output.txt" >&2 || true
+  local compiler_path
+  compiler_path=$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")
+  local path
+  for path in "$@"; do
+    if [ ! -e "$path" ]; then
+      echo "FAIL: There is no example or folder at $path." >&2
+      exit 1
+    fi
+  done
+  smoke_test_make_work_directory
+
+  local examples=()
+  local example
+  while IFS= read -r example; do
+    examples+=("$example")
+  done < <(find "$@" -name '*.js' | LC_ALL=C sort)
+  if [ "${#examples[@]}" -eq 0 ]; then
+    echo "FAIL: No example (.js file) was found in $*." >&2
     exit 1
   fi
 
-  smoke_test_check_write_failure "$example"
+  local example_count=0
+  local failure_count=0
+  for example in "${examples[@]}"; do
+    example_count=$((example_count + 1))
+    if ! smoke_test_compare_with_node "$compiler_path" "$example" \
+      "$smoke_test_work_directory/example-$example_count"; then
+      failure_count=$((failure_count + 1))
+    fi
+  done
 
-  echo "PASS: $example compiled, printed what it should and exited with code 0."
+  if [ "$failure_count" -ne 0 ]; then
+    echo "FAIL: $failure_count of the $example_count examples in $* did not behave like node." >&2
+    exit 1
+  fi
+  if [ "$example_count" -eq 1 ]; then
+    echo "PASS: The example $* behaved exactly like node."
+  else
+    echo "PASS: All $example_count examples in $* behaved exactly like node."
+  fi
 }
 
 #
-# Compiles and runs every example in one folder of examples/language and checks each one. An
-# example is a .js file with a .out file of the same name beside it, which holds the exact output
-# its executable must print. The other .js files, without a .out file, are modules the examples
-# import. An example that ends with an uncaught exception has a .exit-code file beside it with the
-# exit code it must end with; every other example must exit with code 0. An example that exits
-# with code 0 must also exit with code 1 when a write to standard output fails. Prints PASS or
-# FAIL for each example, goes on to the next one after a failure, and exits with code 1 at the end
-# when any example failed or the folder holds no example.
+# Checks every example in one folder against node. The test-<area>-<feature>.sh smoke tests call
+# it. Runs from the repository root, so the folder is relative to it.
 #
 #   $1  the path of the jsn compiler to test
 #   $2  the folder of examples, relative to the repository root
@@ -163,84 +281,22 @@ run_example_folder_smoke_tests() {
 
   local repository_root
   repository_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-  mkdir -p "$repository_root/tmp"
-  smoke_test_work_directory=$(mktemp -d "$repository_root/tmp/smoke-test.XXXXXX")
-  trap 'rm -rf "$smoke_test_work_directory"' EXIT
+  local compiler_path
+  compiler_path=$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")
+  cd "$repository_root"
+  run_example_smoke_tests "$compiler_path" "$folder"
+}
 
-  #
-  # The C locale sorts the paths the same way on every platform, so the examples run and print
-  # in the same order everywhere.
-  #
-  local expected_outputs=()
-  local expected_output_file
-  while IFS= read -r expected_output_file; do
-    expected_outputs+=("$expected_output_file")
-  done < <(cd "$repository_root" && find "$folder" -name '*.out' | LC_ALL=C sort)
-  if [ "${#expected_outputs[@]}" -eq 0 ]; then
-    echo "FAIL: $folder holds no example: no .out file was found." >&2
-    exit 1
-  fi
+#
+# Checks one example against node: its entry module, which may import others. Runs from the
+# repository root, so the example is relative to it.
+#
+#   $1  the path of the jsn compiler to test
+#   $2  the entry module of the example, relative to the repository root
+#
+run_example_smoke_test() {
+  local compiler=$1
+  local example=$2
 
-  local example_count=0
-  local failure_count=0
-  local output_file="$smoke_test_work_directory/output.txt"
-  local error_file="$smoke_test_work_directory/error.txt"
-  for expected_output_file in "${expected_outputs[@]}"; do
-    local example="${expected_output_file%.out}.js"
-    local exit_code_file="${expected_output_file%.out}.exit-code"
-    example_count=$((example_count + 1))
-    smoke_test_executable="$smoke_test_work_directory/program-$example_count"
-
-    if ! "$compiler" "$repository_root/$example" "$smoke_test_executable"; then
-      echo "FAIL: The compiler could not compile $example." >&2
-      failure_count=$((failure_count + 1))
-      continue
-    fi
-    if [ ! -x "$smoke_test_executable" ]; then
-      echo "FAIL: The compiler wrote no executable file for $example." >&2
-      failure_count=$((failure_count + 1))
-      continue
-    fi
-
-    local expected_exit_code=0
-    if [ -f "$repository_root/$exit_code_file" ]; then
-      expected_exit_code=$(tr -d ' \r\n' < "$repository_root/$exit_code_file")
-    fi
-    local exit_code
-    set +e
-    "$smoke_test_executable" > "$output_file" 2> "$error_file"
-    exit_code=$?
-    set -e
-
-    if [ "$exit_code" -ne "$expected_exit_code" ]; then
-      echo "FAIL: The executable for $example exited with code $exit_code" \
-        "instead of $expected_exit_code. Its standard error:" >&2
-      head -n 20 "$error_file" >&2
-      failure_count=$((failure_count + 1))
-      continue
-    fi
-    if ! cmp -s "$repository_root/$expected_output_file" "$output_file"; then
-      echo "FAIL: The executable for $example printed the wrong output. The differences:" >&2
-      diff "$repository_root/$expected_output_file" "$output_file" >&2 || true
-      failure_count=$((failure_count + 1))
-      continue
-    fi
-
-    #
-    # smoke_test_check_write_failure exits when the check fails, so it runs in a subshell, which
-    # returns its exit code and leaves this loop running.
-    #
-    if [ "$expected_exit_code" -eq 0 ] && ! (smoke_test_check_write_failure "$example"); then
-      failure_count=$((failure_count + 1))
-      continue
-    fi
-
-    echo "PASS: $example printed what it should and exited with code $expected_exit_code."
-  done
-
-  if [ "$failure_count" -ne 0 ]; then
-    echo "FAIL: $failure_count of the $example_count examples in $folder failed." >&2
-    exit 1
-  fi
-  echo "PASS: Every example in $folder compiled, printed what it should and exited as it should."
+  run_example_folder_smoke_tests "$compiler" "$example"
 }

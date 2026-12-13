@@ -3,9 +3,10 @@
 # Runs the smoke test of every example, all at once, with the jsn compiler given as the first
 # argument, saves each one's output to a log and writes the overview of the results with
 # scripts/write-test-overview.sh. The smoke tests are the scripts/test-*.sh scripts other than
-# this one, test-unit.sh, test-coverage.sh and test-performance.sh. Exits with code 1, after printing the log of each
-# failed smoke test, when any smoke test fails. Any further arguments name smoke tests to leave
-# out, such as test-targets, which CI leaves out.
+# this one, test-unit.sh, test-coverage.sh, test-performance.sh and test-smoke.sh, which checks the
+# examples it is given and would run every smoke test a second time. Exits with code 1, after
+# printing the log of each failed smoke test, when any smoke test fails. Any further arguments name
+# smoke tests to leave out, such as test-targets, which CI leaves out.
 #
 
 set -euo pipefail
@@ -27,7 +28,7 @@ skipped_tests=" $* "
 smoke_tests=()
 for script in "$repository_root"/scripts/test-*.sh; do
   case "$(basename "$script")" in
-    test-examples.sh | test-unit.sh | test-coverage.sh | test-performance.sh) ;;
+    test-examples.sh | test-unit.sh | test-coverage.sh | test-performance.sh | test-smoke.sh) ;;
     *)
       if [[ "$skipped_tests" == *" $(basename "$script" .sh) "* ]]; then
         echo "--- $(basename "$script" .sh) skipped"
