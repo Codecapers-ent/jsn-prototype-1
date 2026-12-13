@@ -39,8 +39,8 @@ perf-stages-statements, a million `console.log` statements, in seconds:
 | --- | --- | --- | --- | --- | --- | --- |
 | x86_64-linux | 0.50 | 0.05 | 0.05 | 0.15 | 0.05 | 1.00 |
 | aarch64-linux | 0.35 | 0.05 | 0.05 | 0.12 | 0.05 | 0.50 |
-| x86_64-macos | 1.50 | 0.50 | 0.25 | 0.75 | 0.50 | 1.00 |
-| aarch64-macos | 0.60 | 0.20 | 0.10 | 0.30 | 0.20 | 0.30 |
+| x86_64-macos | 0.50 | 0.06 | 0.05 | 0.60 | 0.05 | 0.15 |
+| aarch64-macos | 0.10 | 0.05 | 0.05 | 0.10 | 0.05 | 0.10 |
 | x86_64-windows | 0.55 | 0.05 | 0.05 | 0.10 | 0.05 | 1.50 |
 
 perf-stages-calls, a million calls between modules, in seconds:
@@ -49,11 +49,11 @@ perf-stages-calls, a million calls between modules, in seconds:
 | --- | --- | --- | --- | --- | --- | --- |
 | x86_64-linux | 0.30 | 0.12 | 0.05 | 0.05 | 0.05 | 0.10 |
 | aarch64-linux | 0.20 | 0.10 | 0.05 | 0.05 | 0.05 | 0.10 |
-| x86_64-macos | 1.50 | 0.50 | 0.25 | 0.75 | 0.50 | 1.00 |
-| aarch64-macos | 0.60 | 0.20 | 0.10 | 0.30 | 0.20 | 0.30 |
+| x86_64-macos | 0.40 | 0.18 | 0.05 | 0.08 | 0.05 | 0.10 |
+| aarch64-macos | 0.10 | 0.06 | 0.05 | 0.05 | 0.05 | 0.10 |
 | x86_64-windows | 0.35 | 0.12 | 0.05 | 0.05 | 0.05 | 0.10 |
 
-The macOS targets are the first, wider ones, until CI has measured the macOS runners.
+The x86_64 macOS generate target is wider than the other platforms', because generating a macOS executable includes hashing every page of it for its code signature, which is slowest on the Intel runner: 0.19 s there for the large program, against 0.03 s on Apple silicon. The write targets have a floor of 0.10 s, because a disk can stall a write for longer than the scheduler stalls a stage.
 
 ## How the tests are measured
 
