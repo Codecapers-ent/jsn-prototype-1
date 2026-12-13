@@ -71,8 +71,8 @@ smoke_test_check_write_failure() {
 #
 # Runs the executable from smoke_test_compile with its standard output in a file and a 1 MiB
 # stack, for an example that recurses until its stack overflows. Sets smoke_test_exit_code to its
-# exit code and smoke_test_stack_overflow_exit_code to the exit code the platform gives a process
-# its stack overflow ends, so the test can compare the two. The shell's own crash notice goes to
+# exit code and smoke_test_stack_overflow_exit_codes to the exit codes, separated by spaces, the
+# platform gives a process its stack overflow ends, so the test can compare them. The shell's own crash notice goes to
 # /dev/null, since the crash is what the test expects.
 #
 #   $1  the file to write the executable's standard output to
@@ -88,11 +88,14 @@ smoke_test_run_until_stack_overflow() {
       # Windows ends it with STATUS_STACK_OVERFLOW (0xC00000FD). The MSYS2 runtime under Git Bash
       # turns an NTSTATUS of 0xC0000000 or above into an exit code in pinfo::status_exit, in
       # winsup/cygwin/pinfo.cc: STATUS_ACCESS_VIOLATION becomes SIGSEGV, and a status it does not
-      # name, STATUS_STACK_OVERFLOW among them, becomes exit code 127.
+      # name, STATUS_STACK_OVERFLOW among them, becomes exit code 127. When the overflow comes
+      # inside WriteFile, which can move the stack pointer past the guard page at the end of the
+      # stack in one step, Windows ends the process with STATUS_ACCESS_VIOLATION instead, which
+      # becomes exit code 139, so a run gives either code.
       #
       { "$smoke_test_executable" > "$output_file"; } 2> /dev/null
       smoke_test_exit_code=$?
-      smoke_test_stack_overflow_exit_code=127
+      smoke_test_stack_overflow_exit_codes="127 139"
       ;;
     *)
       #
@@ -101,7 +104,7 @@ smoke_test_run_until_stack_overflow() {
       #
       { (ulimit -s 1024 && exec "$smoke_test_executable") > "$output_file"; } 2> /dev/null
       smoke_test_exit_code=$?
-      smoke_test_stack_overflow_exit_code=139
+      smoke_test_stack_overflow_exit_codes="139"
       ;;
   esac
   set -e
