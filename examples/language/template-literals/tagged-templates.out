@@ -1,0 +1,16 @@
+strings: 4 ["sum of "," and "," is ","."]
+values: 3 [10,20,30]
+done
+strings: 1 ["no values"]
+values: 0 []
+done
+strings: 3 ["","",""]
+values: 2 [10,20]
+done
+The [BROWN] [FOX] jumped.
+Total: $12.50 plus tax $1.25
+a\tb|c\nd vs a	b|c
+d
+same strings object each time: true
+strings array is frozen: true
+>> member tag 42!

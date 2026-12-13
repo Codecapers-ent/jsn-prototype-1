@@ -1,0 +1,12 @@
+// Converts between numbers and strings with the built-in functions a program reaches for.
+console.log(Number("42"), Number("  8  "), Number("0x10"), Number("1e3"), Number(""), Number("4px"))
+console.log(Number(true), Number(false), Number(null), Number(undefined), Number([]), Number([7]))
+console.log(parseInt("42px"), parseInt("ff", 16), parseInt("101", 2), parseInt("abc"))
+console.log(parseFloat("3.14abc"), parseFloat(".5"), parseFloat("-0"), parseFloat("Infinity"))
+console.log((255).toString(16), (255).toString(2), (-255).toString(36))
+console.log((3.14159).toFixed(2), (0.000123).toExponential(1), (1234.5678).toPrecision(6))
+console.log((1e21).toFixed(2), (2.5).toFixed(0), (1.005).toFixed(2))
+console.log(Number.isInteger(5), Number.isInteger(5.5), Number.isSafeInteger(2 ** 53))
+console.log(Math.max(3, 9, -1), Math.min(), Math.max(), Math.sqrt(2), Math.PI)
+console.log(Math.floor(-2.5), Math.ceil(-2.5), Math.round(2.5), Math.round(-2.5), Math.sign(-7))
+console.log(String(0.1), (25).toString(), 1 + "", 1 + 2 + "3", "1" + 2 + 3)

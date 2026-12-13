@@ -1,0 +1,7 @@
+shared.js runs once
+left.js runs after shared.js, record() = 1
+deep/bottom.js runs, same function either way: true
+deep/bottom.js: record() = 2
+right.js runs after deep/bottom.js, record() = 3
+order.js runs last, after all its imports
+order.js: record() = 4

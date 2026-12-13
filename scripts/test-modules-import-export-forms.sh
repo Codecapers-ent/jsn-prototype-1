@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#
+# Smoke test: compiles each example in examples/modules/import-export-forms with the jsn compiler
+# given as the first argument, runs the executable and checks that it prints exactly what node
+# printed for the example and exits with the same code. The examples cover every form of import and
+# export: named, renamed and string names, default exports of functions, classes and expressions,
+# namespaces, re-exports, export * and export * as.
+#
+
+set -euo pipefail
+
+if [ "$#" -ne 1 ]; then
+  echo "Usage: scripts/test-modules-import-export-forms.sh <compiler>" >&2
+  echo "Compiles each example in examples/modules/import-export-forms with <compiler>, runs it" >&2
+  echo "and checks its output and exit code." >&2
+  exit 2
+fi
+
+source "$(dirname "$0")/smoke-test-lib.sh"
+run_example_folder_smoke_tests "$1" examples/modules/import-export-forms

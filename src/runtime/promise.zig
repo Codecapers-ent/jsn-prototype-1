@@ -1,0 +1,475 @@
+//
+// Promises: settling, resolving (thenables through jobs), reactions, capabilities, PromiseResolve,
+// the job queue and the tracking of rejections that nothing handles. `await` uses reactions whose
+// `awaiting` field names the coroutine object to resume instead of a handler.
+//
+
+const std = @import("std");
+const async_function = @import("async-function.zig");
+const errors = @import("errors.zig");
+const function = @import("function.zig");
+const object = @import("object.zig");
+const object_layout = @import("object-layout.zig");
+const runtime_state = @import("runtime-state.zig");
+const value_array = @import("value-array.zig");
+const value_module = @import("value.zig");
+
+const assert = std.debug.assert;
+const PromiseObject = object_layout.PromiseObject;
+const PromiseReactionObject = object_layout.PromiseReactionObject;
+const Runtime = runtime_state.Runtime;
+const Thrown = runtime_state.Thrown;
+const Value = value_module.Value;
+const promise_state = object_layout.promise_state;
+const reaction_type = object_layout.reaction_type;
+const undefined_value = value_module.undefined_value;
+
+//
+// A promise capability: the promise and its resolve and reject functions. For a promise of the
+// intrinsic %Promise% both functions are UNDEFINED and the runtime settles the promise directly.
+//
+pub const Capability = struct {
+    //
+    // The promise.
+    //
+    promise: Value,
+
+    //
+    // Its resolve function, or UNDEFINED for direct resolution.
+    //
+    resolve: Value = undefined_value,
+
+    //
+    // Its reject function, or UNDEFINED for direct rejection.
+    //
+    reject: Value = undefined_value,
+};
+
+//
+// The slots of a resolving function: the promise, the partner function and the shared flag that
+// either function has run.
+//
+pub const resolving_slot = struct {
+    pub const promise: usize = 0;
+    pub const partner: usize = 1;
+    pub const already_resolved: usize = 2;
+};
+
+//
+// Makes a pending promise with a prototype.
+//
+pub fn create_promise(rt: *Runtime, prototype: Value) Value {
+    const made = object.allocate_object(rt, PromiseObject, .promise, prototype);
+    made.state = promise_state.pending;
+    made.result = undefined_value;
+    made.reactions = 0;
+    made.reaction_count = 0;
+    made.is_handled = 0;
+    return object_layout.value_of_object(&made.object);
+}
+
+//
+// Makes a pending promise of the intrinsic %Promise%.
+//
+pub fn create_intrinsic_promise(rt: *Runtime) Value {
+    return create_promise(rt, runtime_state.intrinsic(rt, .promise_prototype));
+}
+
+//
+// Returns whether a value is a promise object.
+//
+pub fn is_promise(value: Value) bool {
+    return value_module.is_object(value) and object_layout.class_of(value) == .promise;
+}
+
+//
+// Returns the promise layout of a promise value.
+//
+pub fn promise_of(value: Value) *PromiseObject {
+    assert(is_promise(value));
+    return object_layout.layout_of(PromiseObject, value);
+}
+
+//
+// FulfillPromise.
+//
+pub fn fulfill_promise(rt: *Runtime, promise_value: Value, value: Value) void {
+    settle_promise(rt, promise_value, promise_state.fulfilled, value);
+}
+
+//
+// RejectPromise, with HostPromiseRejectionTracker's "reject" operation.
+//
+pub fn reject_promise(rt: *Runtime, promise_value: Value, reason: Value) void {
+    settle_promise(rt, promise_value, promise_state.rejected, reason);
+    if (promise_of(promise_value).is_handled == 0) {
+        rt.unhandled_rejections.append(runtime_state.system_allocator(rt), promise_value) catch {
+            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        };
+    }
+}
+
+//
+// Settles a pending promise and queues a job for each reaction of the matching type.
+//
+pub fn settle_promise(rt: *Runtime, promise_value: Value, state: u64, result: Value) void {
+    const promise = promise_of(promise_value);
+    assert(promise.state == promise_state.pending);
+    assert(state != promise_state.pending);
+    promise.state = state;
+    promise.result = result;
+    const reactions = promise.reactions;
+    const count = promise.reaction_count;
+    promise.reactions = 0;
+    promise.reaction_count = 0;
+    if (reactions == 0) {
+        return;
+    }
+    for (value_array.values_of(reactions)[0..count]) |reaction| {
+        const layout = object_layout.layout_of(PromiseReactionObject, reaction);
+        const wanted: u64 = switch (state) {
+            promise_state.fulfilled => reaction_type.fulfill,
+            else => reaction_type.reject,
+        };
+        if (layout.reaction_type == wanted) {
+            enqueue_job(rt, .{ .kind = runtime_state.job_kind.promise_reaction, .first = reaction, .second = result, .third = undefined_value });
+        }
+    }
+}
+
+//
+// The [[Resolve]] steps of a promise's resolve function once it has not run before: rejects on
+// self-resolution, fulfills with a non-thenable, else queues a job that calls `then`.
+//
+pub fn resolve_promise(rt: *Runtime, promise_value: Value, resolution: Value) void {
+    if (resolution == promise_value) {
+        const reason = errors.create_error(rt, .type_error, "Chaining cycle detected for promise #<Promise>");
+        return reject_promise(rt, promise_value, reason);
+    }
+    if (!value_module.is_object(resolution)) {
+        return fulfill_promise(rt, promise_value, resolution);
+    }
+    const then = object.get_named(rt, resolution, .then) catch {
+        const reason = rt.pending_exception;
+        rt.pending_exception = undefined_value;
+        return reject_promise(rt, promise_value, reason);
+    };
+    if (!object.is_callable(then)) {
+        return fulfill_promise(rt, promise_value, resolution);
+    }
+    enqueue_job(rt, .{ .kind = runtime_state.job_kind.promise_resolve_thenable, .first = promise_value, .second = resolution, .third = then });
+}
+
+//
+// CreateResolvingFunctions: a resolve and a reject function that share an already-resolved
+// flag.
+//
+pub fn create_resolving_functions(rt: *Runtime, promise_value: Value) [2]Value {
+    const empty = runtime_state.name_value(rt, .empty);
+    const resolve = function.create_native_function(rt, &resolve_function, empty, 1, .{});
+    const reject = function.create_native_function(rt, &reject_function, empty, 1, .{});
+    const resolve_layout = function.function_of(resolve);
+    const reject_layout = function.function_of(reject);
+    resolve_layout.slots[resolving_slot.promise] = promise_value;
+    resolve_layout.slots[resolving_slot.partner] = reject;
+    resolve_layout.slots[resolving_slot.already_resolved] = value_module.false_value;
+    reject_layout.slots[resolving_slot.promise] = promise_value;
+    reject_layout.slots[resolving_slot.partner] = resolve;
+    reject_layout.slots[resolving_slot.already_resolved] = value_module.false_value;
+    return .{ resolve, reject };
+}
+
+//
+// Marks both resolving functions as used. Returns false when one has run before.
+//
+pub fn __claim_resolving(callee: Value) bool {
+    const layout = function.function_of(callee);
+    if (layout.slots[resolving_slot.already_resolved] == value_module.true_value) {
+        return false;
+    }
+    layout.slots[resolving_slot.already_resolved] = value_module.true_value;
+    const partner = function.function_of(layout.slots[resolving_slot.partner]);
+    partner.slots[resolving_slot.already_resolved] = value_module.true_value;
+    return true;
+}
+
+//
+// A promise resolve function.
+//
+pub fn resolve_function(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = new_target;
+    if (__claim_resolving(callee)) {
+        const resolution = function.argument_at(function.arguments_slice(argument_count, arguments), 0);
+        resolve_promise(rt, function.function_of(callee).slots[resolving_slot.promise], resolution);
+    }
+    return undefined_value;
+}
+
+//
+// A promise reject function.
+//
+pub fn reject_function(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = new_target;
+    if (__claim_resolving(callee)) {
+        const reason = function.argument_at(function.arguments_slice(argument_count, arguments), 0);
+        reject_promise(rt, function.function_of(callee).slots[resolving_slot.promise], reason);
+    }
+    return undefined_value;
+}
+
+//
+// NewPromiseCapability(C): a new intrinsic promise when C is %Promise%, else constructs C with an
+// executor that captures the resolve and reject functions.
+//
+pub fn new_capability(rt: *Runtime, constructor: Value) Thrown!Capability {
+    if (constructor == runtime_state.intrinsic(rt, .promise_constructor)) {
+        return .{ .promise = create_intrinsic_promise(rt) };
+    }
+    if (!object.is_constructor(constructor)) {
+        return errors.throw_not_callable(rt, constructor, "constructor");
+    }
+    const empty = runtime_state.name_value(rt, .empty);
+    const executor = function.create_native_function(rt, &capability_executor, empty, 2, .{});
+    const promise_value = try function.construct(rt, constructor, &.{executor}, constructor);
+    const slots = function.function_of(executor).slots;
+    if (!object.is_callable(slots[0])) {
+        return errors.throw_type_error(rt, "Promise resolve or reject function is not callable");
+    }
+    if (!object.is_callable(slots[1])) {
+        return errors.throw_type_error(rt, "Promise resolve or reject function is not callable");
+    }
+    return .{ .promise = promise_value, .resolve = slots[0], .reject = slots[1] };
+}
+
+//
+// GetCapabilitiesExecutor: stores the resolve and reject functions it is called with.
+//
+pub fn capability_executor(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = new_target;
+    const slots = &function.function_of(callee).slots;
+    if (slots[0] != undefined_value or slots[1] != undefined_value) {
+        return runtime_state.result_of(errors.throw_type_error(rt, "Promise executor has already been invoked with non-undefined arguments"));
+    }
+    const given = function.arguments_slice(argument_count, arguments);
+    slots[0] = function.argument_at(given, 0);
+    slots[1] = function.argument_at(given, 1);
+    return undefined_value;
+}
+
+//
+// Resolves a capability's promise with a value, calling its resolve function when it has one.
+//
+pub fn resolve_capability(rt: *Runtime, capability: Capability, value: Value) Thrown!void {
+    if (capability.resolve == undefined_value) {
+        if (promise_of(capability.promise).state == promise_state.pending) {
+            resolve_promise(rt, capability.promise, value);
+        }
+        return;
+    }
+    _ = try function.call(rt, capability.resolve, undefined_value, &.{value});
+}
+
+//
+// Rejects a capability's promise, calling its reject function when it has one.
+//
+pub fn reject_capability(rt: *Runtime, capability: Capability, reason: Value) Thrown!void {
+    if (capability.reject == undefined_value) {
+        if (promise_of(capability.promise).state == promise_state.pending) {
+            reject_promise(rt, capability.promise, reason);
+        }
+        return;
+    }
+    _ = try function.call(rt, capability.reject, undefined_value, &.{reason});
+}
+
+//
+// Takes the pending exception: the thrown value, cleared from the runtime.
+//
+pub fn take_exception(rt: *Runtime) Value {
+    const thrown = rt.pending_exception;
+    rt.pending_exception = undefined_value;
+    rt.pending_is_return = 0;
+    return thrown;
+}
+
+//
+// PromiseResolve(C, x): x itself when it is a promise whose constructor is C, else a new promise
+// of C resolved with x.
+//
+pub fn promise_resolve(rt: *Runtime, constructor: Value, value: Value) Thrown!Value {
+    if (is_promise(value)) {
+        const value_constructor = try object.get_named(rt, value, .constructor);
+        if (value_constructor == constructor) {
+            return value;
+        }
+    }
+    const capability = try new_capability(rt, constructor);
+    try resolve_capability(rt, capability, value);
+    return capability.promise;
+}
+
+//
+// PerformPromiseThen: adds a fulfill and a reject reaction, or queues one when the promise has
+// settled. `awaiting` is the coroutine object an await resumes, or UNDEFINED.
+//
+pub fn perform_then(rt: *Runtime, promise_value: Value, on_fulfilled: Value, on_rejected: Value, capability: ?Capability, awaiting: Value) void {
+    const promise = promise_of(promise_value);
+    var handlers: [2]Value = .{ undefined_value, undefined_value };
+    if (object.is_callable(on_fulfilled)) {
+        handlers[0] = on_fulfilled;
+    }
+    if (object.is_callable(on_rejected)) {
+        handlers[1] = on_rejected;
+    }
+    var reactions: [2]Value = undefined;
+    for (0..2) |position| {
+        const made = object.allocate_object(rt, PromiseReactionObject, .promise_reaction, value_module.null_value);
+        made.capability_promise = undefined_value;
+        made.capability_resolve = undefined_value;
+        made.capability_reject = undefined_value;
+        if (capability) |given| {
+            made.capability_promise = given.promise;
+            made.capability_resolve = given.resolve;
+            made.capability_reject = given.reject;
+        }
+        made.reaction_type = position;
+        made.handler = handlers[position];
+        made.awaiting = awaiting;
+        reactions[position] = object_layout.value_of_object(&made.object);
+    }
+    switch (promise.state) {
+        promise_state.pending => {
+            const needed = promise.reaction_count + 2;
+            if (promise.reactions == 0) {
+                promise.reactions = value_array.allocate_value_array(rt, 4);
+            } else if (value_array.capacity_of(promise.reactions) < needed) {
+                promise.reactions = value_array.grow_value_array(rt, promise.reactions, promise.reaction_count, needed);
+            }
+            const values = value_array.values_of(promise.reactions);
+            values[promise.reaction_count] = reactions[0];
+            values[promise.reaction_count + 1] = reactions[1];
+            promise.reaction_count = needed;
+        },
+        promise_state.fulfilled => {
+            enqueue_job(rt, .{ .kind = runtime_state.job_kind.promise_reaction, .first = reactions[0], .second = promise.result, .third = undefined_value });
+        },
+        else => {
+            if (promise.is_handled == 0) {
+                untrack_rejection(rt, promise_value);
+            }
+            enqueue_job(rt, .{ .kind = runtime_state.job_kind.promise_reaction, .first = reactions[1], .second = promise.result, .third = undefined_value });
+        },
+    }
+    promise.is_handled = 1;
+}
+
+//
+// HostPromiseRejectionTracker's "handle" operation: forgets a rejected promise once a handler
+// is added.
+//
+pub fn untrack_rejection(rt: *Runtime, promise_value: Value) void {
+    const list = &rt.unhandled_rejections;
+    for (list.items, 0..) |tracked, position| {
+        if (tracked == promise_value) {
+            _ = list.orderedRemove(position);
+            return;
+        }
+    }
+}
+
+//
+// Queues a job.
+//
+pub fn enqueue_job(rt: *Runtime, job: runtime_state.Job) void {
+    rt.jobs.append(runtime_state.system_allocator(rt), job) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+}
+
+//
+// Runs queued jobs in order, jobs they queue included, until the queue is empty. Returns the
+// value a job threw that nothing catches (a queueMicrotask callback), else null.
+//
+pub fn run_jobs(rt: *Runtime) ?Value {
+    while (rt.job_queue_head < rt.jobs.items.len) {
+        const job = rt.jobs.items[rt.job_queue_head];
+        rt.job_queue_head += 1;
+        run_job(rt, job) catch {
+            return take_exception(rt);
+        };
+    }
+    rt.jobs.clearRetainingCapacity();
+    rt.job_queue_head = 0;
+    return null;
+}
+
+//
+// Runs one job.
+//
+pub fn run_job(rt: *Runtime, job: runtime_state.Job) Thrown!void {
+    switch (job.kind) {
+        runtime_state.job_kind.promise_reaction => {
+            return run_reaction_job(rt, job.first, job.second);
+        },
+        runtime_state.job_kind.promise_resolve_thenable => {
+            return run_thenable_job(rt, job.first, job.second, job.third);
+        },
+        else => {
+            _ = try function.call(rt, job.first, undefined_value, &.{});
+        },
+    }
+}
+
+//
+// NewPromiseReactionJob: resumes an awaiting coroutine, or calls the handler (passing the
+// argument through when there is none) and settles the derived promise with its completion.
+//
+pub fn run_reaction_job(rt: *Runtime, reaction: Value, argument: Value) Thrown!void {
+    const layout = object_layout.layout_of(PromiseReactionObject, reaction);
+    if (layout.awaiting != undefined_value) {
+        const thrown = layout.reaction_type == reaction_type.reject;
+        async_function.resume_after_await(rt, layout.awaiting, argument, thrown);
+        return;
+    }
+    var handler_result = argument;
+    var rejected = layout.reaction_type == reaction_type.reject;
+    if (layout.handler != undefined_value) {
+        if (function.call(rt, layout.handler, undefined_value, &.{argument})) |result| {
+            handler_result = result;
+            rejected = false;
+        } else |_| {
+            handler_result = take_exception(rt);
+            rejected = true;
+        }
+    }
+    if (layout.capability_promise == undefined_value) {
+        if (rejected and layout.handler != undefined_value) {
+            return runtime_state.throw_value(rt, handler_result);
+        }
+        return;
+    }
+    const capability: Capability = .{ .promise = layout.capability_promise, .resolve = layout.capability_resolve, .reject = layout.capability_reject };
+    if (rejected) {
+        return reject_capability(rt, capability, handler_result);
+    }
+    return resolve_capability(rt, capability, handler_result);
+}
+
+//
+// NewPromiseResolveThenableJob: calls `then` on the thenable with new resolving functions for the
+// promise, rejecting it when `then` throws.
+//
+pub fn run_thenable_job(rt: *Runtime, promise_value: Value, thenable: Value, then: Value) Thrown!void {
+    const resolving = create_resolving_functions(rt, promise_value);
+    _ = function.call(rt, then, thenable, &resolving) catch {
+        const reason = take_exception(rt);
+        _ = try function.call(rt, resolving[1], undefined_value, &.{reason});
+    };
+}
+
+test {
+    _ = @import("promise.test.zig");
+}

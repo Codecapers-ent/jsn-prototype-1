@@ -1,0 +1,30 @@
+a producer that never waits, a slow consumer, capacity 2:
+writer put writer-1
+reader took writer-1
+writer put writer-2
+writer put writer-3
+writer put writer-4
+reader took writer-2
+writer put writer-5
+writer finished
+reader took writer-3
+reader took writer-4
+reader took writer-5
+reader stops
+reader got writer-1, writer-2, writer-3, writer-4, writer-5
+two producers, two consumers, capacity 1:
+even put even-1
+left took even-1
+even put even-2
+right took even-2
+even put even-3
+left took even-3
+odd put odd-1
+left took odd-1
+odd put odd-2
+right took odd-2
+odd put odd-3
+left took odd-3
+left stops
+right stops
+every item arrived once: even-1, even-2, even-3, odd-1, odd-2, odd-3

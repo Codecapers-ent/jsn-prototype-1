@@ -1,0 +1,1 @@
+examples/syntax-errors/template-invalid-escape.js:2:5: This template has an invalid escape, which only a tagged template can hold.

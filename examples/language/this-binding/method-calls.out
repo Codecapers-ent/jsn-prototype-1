@@ -1,0 +1,12 @@
+method call: 2
+a detached method has this undefined in a module: TypeError
+first second undefined
+bracket access is a method call too: first
+parentheses keep the method call: first
+a comma expression loses it: undefined
+inner
+[
+  'plain function: this is undefined',
+  "arrow: this is the module's undefined: true"
+]
+chained methods: 10

@@ -1,0 +1,11 @@
+Point { x: 1, y: 2 } Point3D { x: 1, y: 2, z: 3 } Empty {}
+Tagged [TagValue] {}
+[ Point { x: 0, y: 0 } ] { origin: Point { x: 0, y: 0 } }
+[class Point] [class Point3D extends Point] [class Empty] [class (anonymous)]
+[Function: named] [Function (anonymous)] [AsyncFunction: asyncNamed] [GeneratorFunction: generatorNamed]
+[AsyncFunction (anonymous)] [AsyncGeneratorFunction: asyncGenerator] [Function: max] [Function: length]
+[Function: bound ] [Function: bound length]
+[Function: withProperties] { extra: 'property' }
+Point {} Point {}
+OldStyle { value: 5 }
+{ field: 1 }

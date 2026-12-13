@@ -1,0 +1,6 @@
+Program
+  body:
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: Literal 1

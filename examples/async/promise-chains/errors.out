@@ -1,0 +1,15 @@
+the synchronous code ends
+the second argument of then got a TypeError: rejected at the start
+finally runs after a fulfilment
+finally runs after a rejection
+only the first settlement counts: 404
+an executor that throws rejects: thrown in the executor
+a thenable whose then getter throws rejects: the then getter throws
+an error thrown in finally replaces the value: thrown in finally
+catch got: thrown in a then
+the chain goes on with: recovered
+finally keeps the value: value for finally
+finally keeps the rejection: rejection for finally
+catch after a timer got: rejected by a timer
+the next catch got a RangeError: thrown again from catch
+resolving a promise with itself rejects with a TypeError

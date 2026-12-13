@@ -1,0 +1,11 @@
+Widget costs 9.99
+blue #00f true 1 number key number key
+42 | name | price | color | colorCode | id1 | quoted key | describe
+integer keys come first: 1 2 b a -1
+{ theme: 'light', size: 16, debug: true, extra: 'yes' }
+spread of null and strings: { '0': 'h', '1': 'i' }
+3
+spread copies one level: 20
+after delete: false undefined
+hasOwn: true false
+duplicate keys keep the last: 2

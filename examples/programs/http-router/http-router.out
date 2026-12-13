@@ -1,0 +1,63 @@
+One at a time:
+POST /users -> 201 {"id":1,"name":"Ada"}
+POST /users -> 201 {"id":2,"name":"Grace"}
+POST /users -> 400 {"error":"a user needs a name"}
+GET /users -> 200 ["Ada","Grace"]
+GET /users/2 -> 200 {"id":2,"name":"Grace"}
+GET /users/9 -> 404 {"error":"no user 9"}
+DELETE /users/1 -> 204
+DELETE /users/1 -> 404 {"error":"no user 1"}
+PUT /users/2 -> 405 {"error":"PUT is not allowed on /users/2"}
+GET /nowhere -> 404 {"error":"nothing at /nowhere"}
+GET /crash -> 500 {"error":"internal error: TypeError"}
+GET /files/docs/readme.txt -> 200 "file readme.txt in docs"
+
+At once, printed as each finishes:
+GET /missing -> 404 {"error":"nothing at /missing"}
+GET /users/2 -> 200 {"id":2,"name":"Grace"}
+GET /users -> 200 ["Grace"]
+POST /users -> 201 {"id":3,"name":"Edsger"}
+GET /slow/250 -> 200 "waited 250 ms"
+GET /slow/600 -> 504 {"error":"timed out after 400 ms"}
+GET /slow/900 -> 504 {"error":"timed out after 400 ms"}
+statuses in the order sent: 504 200 201 200 404 504 200
+
+Log of the middleware:
+  #1 start POST /users
+  #1 end 201
+  #2 start POST /users
+  #2 end 201
+  #3 start POST /users
+  #3 end 400
+  #4 start GET /users
+  #4 end 200
+  #5 start GET /users/2
+  #5 end 200
+  #6 start GET /users/9
+  #6 end 404
+  #7 start DELETE /users/1
+  #7 end 204
+  #8 start DELETE /users/1
+  #8 end 404
+  #9 start PUT /users/2
+  #9 end 405
+  #10 start GET /nowhere
+  #10 end 404
+  #11 start GET /crash
+  #11 end 500
+  #12 start GET /files/docs/readme.txt
+  #12 end 200
+  #13 start GET /slow/600
+  #14 start GET /users/2
+  #15 start POST /users
+  #16 start GET /slow/250
+  #17 start GET /missing
+  #18 start GET /slow/900
+  #19 start GET /users
+  #17 end 404
+  #14 end 200
+  #19 end 200
+  #15 end 201
+  #16 end 200
+  #13 end 504
+  #18 end 504

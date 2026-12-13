@@ -1,0 +1,1 @@
+examples/syntax-errors/identifier-after-number.js:2:6: A name or a digit cannot follow a numeric literal directly.

@@ -143,3 +143,104 @@ run_example_smoke_test() {
 
   echo "PASS: $example compiled, printed what it should and exited with code 0."
 }
+
+#
+# Compiles and runs every example in one folder of examples/language and checks each one. An
+# example is a .js file with a .out file of the same name beside it, which holds the exact output
+# its executable must print. The other .js files, without a .out file, are modules the examples
+# import. An example that ends with an uncaught exception has a .exit-code file beside it with the
+# exit code it must end with; every other example must exit with code 0. An example that exits
+# with code 0 must also exit with code 1 when a write to standard output fails. Prints PASS or
+# FAIL for each example, goes on to the next one after a failure, and exits with code 1 at the end
+# when any example failed or the folder holds no example.
+#
+#   $1  the path of the jsn compiler to test
+#   $2  the folder of examples, relative to the repository root
+#
+run_example_folder_smoke_tests() {
+  local compiler=$1
+  local folder=$2
+
+  local repository_root
+  repository_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+  mkdir -p "$repository_root/tmp"
+  smoke_test_work_directory=$(mktemp -d "$repository_root/tmp/smoke-test.XXXXXX")
+  trap 'rm -rf "$smoke_test_work_directory"' EXIT
+
+  #
+  # The C locale sorts the paths the same way on every platform, so the examples run and print
+  # in the same order everywhere.
+  #
+  local expected_outputs=()
+  local expected_output_file
+  while IFS= read -r expected_output_file; do
+    expected_outputs+=("$expected_output_file")
+  done < <(cd "$repository_root" && find "$folder" -name '*.out' | LC_ALL=C sort)
+  if [ "${#expected_outputs[@]}" -eq 0 ]; then
+    echo "FAIL: $folder holds no example: no .out file was found." >&2
+    exit 1
+  fi
+
+  local example_count=0
+  local failure_count=0
+  local output_file="$smoke_test_work_directory/output.txt"
+  local error_file="$smoke_test_work_directory/error.txt"
+  for expected_output_file in "${expected_outputs[@]}"; do
+    local example="${expected_output_file%.out}.js"
+    local exit_code_file="${expected_output_file%.out}.exit-code"
+    example_count=$((example_count + 1))
+    smoke_test_executable="$smoke_test_work_directory/program-$example_count"
+
+    if ! "$compiler" "$repository_root/$example" "$smoke_test_executable"; then
+      echo "FAIL: The compiler could not compile $example." >&2
+      failure_count=$((failure_count + 1))
+      continue
+    fi
+    if [ ! -x "$smoke_test_executable" ]; then
+      echo "FAIL: The compiler wrote no executable file for $example." >&2
+      failure_count=$((failure_count + 1))
+      continue
+    fi
+
+    local expected_exit_code=0
+    if [ -f "$repository_root/$exit_code_file" ]; then
+      expected_exit_code=$(tr -d ' \r\n' < "$repository_root/$exit_code_file")
+    fi
+    local exit_code
+    set +e
+    "$smoke_test_executable" > "$output_file" 2> "$error_file"
+    exit_code=$?
+    set -e
+
+    if [ "$exit_code" -ne "$expected_exit_code" ]; then
+      echo "FAIL: The executable for $example exited with code $exit_code" \
+        "instead of $expected_exit_code. Its standard error:" >&2
+      head -n 20 "$error_file" >&2
+      failure_count=$((failure_count + 1))
+      continue
+    fi
+    if ! cmp -s "$repository_root/$expected_output_file" "$output_file"; then
+      echo "FAIL: The executable for $example printed the wrong output. The differences:" >&2
+      diff "$repository_root/$expected_output_file" "$output_file" >&2 || true
+      failure_count=$((failure_count + 1))
+      continue
+    fi
+
+    #
+    # smoke_test_check_write_failure exits when the check fails, so it runs in a subshell, which
+    # returns its exit code and leaves this loop running.
+    #
+    if [ "$expected_exit_code" -eq 0 ] && ! (smoke_test_check_write_failure "$example"); then
+      failure_count=$((failure_count + 1))
+      continue
+    fi
+
+    echo "PASS: $example printed what it should and exited with code $expected_exit_code."
+  done
+
+  if [ "$failure_count" -ne 0 ]; then
+    echo "FAIL: $failure_count of the $example_count examples in $folder failed." >&2
+    exit 1
+  fi
+  echo "PASS: Every example in $folder compiled, printed what it should and exited as it should."
+}

@@ -1,0 +1,124 @@
+Program
+  body:
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ConditionalExpression
+          test: Identifier a
+          consequent: Identifier b
+          alternate: Identifier c
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ConditionalExpression
+          test: Identifier a
+          consequent: Identifier b
+          alternate: ConditionalExpression
+            test: Identifier c
+            consequent: Identifier d
+            alternate: Identifier e
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ConditionalExpression
+          test: Identifier a
+          consequent: ConditionalExpression
+            test: Identifier b
+            consequent: Identifier c
+            alternate: Identifier d
+          alternate: Identifier e
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: SequenceExpression
+          expressions:
+            Identifier a
+            Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: SequenceExpression
+          expressions:
+            Identifier a
+            Identifier b
+            Identifier c
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ConditionalExpression
+          test: Identifier a
+          consequent: SequenceExpression
+            expressions:
+              Identifier b
+              Identifier c
+          alternate: Identifier d
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ConditionalExpression
+          test: Identifier a
+          consequent: AssignmentExpression operator==
+            left: Identifier b
+            right: Literal 1
+          alternate: AssignmentExpression operator==
+            left: Identifier c
+            right: Literal 2
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ConditionalExpression
+          test: LogicalExpression operator=||
+            left: Identifier a
+            right: Identifier b
+          consequent: LogicalExpression operator=&&
+            left: Identifier c
+            right: Identifier d
+          alternate: LogicalExpression operator=??
+            left: Identifier e
+            right: Identifier f
+    ForStatement
+      init: SequenceExpression
+        expressions:
+          AssignmentExpression operator==
+            left: Identifier a
+            right: Literal 1
+          AssignmentExpression operator==
+            left: Identifier b
+            right: Literal 2
+      test: BinaryExpression operator=<
+        left: Identifier a
+        right: Identifier b
+      update: SequenceExpression
+        expressions:
+          UpdateExpression operator=++
+            argument: Identifier a
+          UpdateExpression operator=--
+            argument: Identifier b
+      body: BlockStatement
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ConditionalExpression
+          test: Identifier a
+          consequent: ArrowFunctionExpression expression
+            body: Identifier b
+          alternate: ArrowFunctionExpression expression
+            body: Identifier c
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ConditionalExpression
+          test: Identifier a
+          consequent: ObjectExpression
+            properties:
+              Property shorthand kind=init
+                key: Identifier b
+                value: Identifier b
+          alternate: ArrayExpression
+            elements:
+              Identifier c
+    ExpressionStatement
+      expression: SequenceExpression
+        expressions:
+          Identifier a
+          Identifier b

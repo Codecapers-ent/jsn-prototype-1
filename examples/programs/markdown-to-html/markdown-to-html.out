@@ -1,0 +1,46 @@
+<h1 id="release-notes">Release notes</h1>
+<p>Version <strong>2.0</strong> brings <em>faster</em> builds and a <a href="https://example.com/guide">new guide</a>.</p>
+<h2 id="what-changed">What changed</h2>
+<ul>
+  <li>The parser reads <strong>every</strong> module once</li>
+  <li>Errors point at the <code>line</code> and column</li>
+  <li>Old flags are <del>kept</del> removed</li>
+</ul>
+<h2 id="upgrading">Upgrading</h2>
+<ol>
+  <li>Read the guide</li>
+  <li>Run <code>jsn --version</code> to check</li>
+  <li>Rebuild with &lt;care&gt; &amp; patience</li>
+</ol>
+<ol start="5">
+  <li>A list can start at five</li>
+  <li>And go on</li>
+</ol>
+<blockquote><p>Upgrading takes <em>minutes</em>, not hours. Every program keeps working.</p></blockquote>
+<hr>
+<h2 id="what-changed-2">What changed</h2>
+<p>The same heading twice gets a second id.</p>
+<pre><code class="language-js">const answer = 6 * 7 // &lt;b&gt;not bold&lt;/b&gt;
+console.log(`answer: ${answer}`)</code></pre>
+<p>Thanks to everyone who sent a fix.</p>
+
+Table of contents:
+- Release notes (#release-notes)
+  - What changed (#what-changed)
+  - Upgrading (#upgrading)
+  - What changed (#what-changed-2)
+
+Inline checks:
+plain text with <tags> & "quotes"
+  => plain text with &lt;tags&gt; &amp; &quot;quotes&quot;
+**bold** and *italic* and _also italic_
+  => <strong>bold</strong> and <em>italic</em> and <em>also italic</em>
+snake_case_names stay as they are
+  => snake_case_names stay as they are
+`code with **stars**` stays literal
+  => <code>code with **stars**</code> stays literal
+[a link](https://example.com/a?b=1&c=2) in a sentence
+  => <a href="https://example.com/a?b=1&amp;c=2">a link</a> in a sentence
+~~gone~~ and **nested _italic_ inside bold**
+  => <del>gone</del> and <strong>nested <em>italic</em> inside bold</strong>
+slugs: hello-world | spaces-around | café-crème | version-2-0

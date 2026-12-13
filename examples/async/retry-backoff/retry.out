@@ -1,0 +1,30 @@
+succeeds on the third attempt:
+  attempt 1 failed: timeout on attempt 1
+  waiting 10 ms
+  attempt 2 failed: timeout on attempt 2
+  waiting 20 ms
+  attempt 3 succeeded
+response after 3 attempts
+never succeeds:
+  attempt 1 failed: timeout on attempt 1
+  waiting 10 ms
+  attempt 2 failed: timeout on attempt 2
+  waiting 20 ms
+  attempt 3 failed: timeout on attempt 3
+gave up after 3 attempts, last error: timeout on attempt 3
+permanent error:
+  attempt 1 failed: invalid credentials
+stopped with PermanentError: invalid credentials
+no attempts:
+RangeError: maxAttempts must be at least 1
+two retries at once, one with a long backoff and one with a short one:
+  attempt 1 failed: timeout on attempt 1
+  waiting 80 ms
+  attempt 1 failed: timeout on attempt 1
+  waiting 10 ms
+  attempt 2 failed: timeout on attempt 2
+  waiting 20 ms
+  attempt 3 succeeded
+  attempt 2 succeeded
+slow retry: response after 2 attempts
+fast retry: response after 3 attempts

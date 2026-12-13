@@ -1,0 +1,13 @@
+0,12,16,390,176
+12,130,44
+forEach sees the same array: true
+true false
+true false
+12 undefined
+1 -1
+44 4
+undefined -1
+false true
+12,130,44
+1,2,3 1,2,3,10,20
+TypeError

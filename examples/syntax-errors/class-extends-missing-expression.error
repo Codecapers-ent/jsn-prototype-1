@@ -1,0 +1,1 @@
+examples/syntax-errors/class-extends-missing-expression.js:3:1: Expected `{` to start the class body.

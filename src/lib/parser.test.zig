@@ -1,15 +1,16 @@
 //
-// Tests the parser: that it builds the right tree for good modules of both kinds, that it passes
-// each import to the listener as soon as it is read, that each parse function reads the tokens
-// its grammar rule names, and that each kind of bad module gives a Diagnostic at the right line
-// and column. Each test reads its source through a ChunkedReader and the real tokenizer.
+// Tests parser.zig. Each test sets up a parser over a short module and calls one function of
+// parser.zig at the token it starts on, then checks the token the parser reached, the node or
+// list it added, or the syntax error and where it points. parse_module_item is checked on whole
+// modules, with the trees it returns printed as `jsn --parse` prints them and compared with the
+// trees acorn builds for the same source.
 //
 
 const std = @import("std");
-const ast = @import("ast.zig");
-const chunked_reader_module = @import("chunked-reader.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("parser.zig");
+const printer = @import("syntax-tree-printer.zig");
+const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 
 const expect = std.testing.expect;
@@ -17,1251 +18,738 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const expectError = std.testing.expectError;
 const Allocator = std.mem.Allocator;
-const ChunkedReader = chunked_reader_module.ChunkedReader;
 const Diagnostic = diagnostic_module.Diagnostic;
-const ImportListener = parser_module.ImportListener;
-const ModuleKind = parser_module.ModuleKind;
-const Parser = parser_module.Parser;
 const SourceLocation = diagnostic_module.SourceLocation;
-const Tokenizer = tokenizer_module.Tokenizer;
+const SyntaxError = diagnostic_module.SyntaxError;
+const Token = tokenizer_module.Token;
+const NodeIndex = syntax_tree.NodeIndex;
+const Parser = parser_module.Parser;
 
 //
-// The example program from examples/hello.js.
+// A parser over a source held in memory, with the tree it builds, so a test can call one function
+// at the current token and look at what it did.
 //
-const hello_source =
-    \\function main() {
-    \\  console.log("Hello, world!")
-    \\}
-    \\
-    \\main()
-    \\
-;
-
-//
-// An entry module with an import before its function and another after the entry call, so the
-// tests cover imports wherever they stand.
-//
-const imports_anywhere_source =
-    "import { b } from \"./b.js\"\n" ++
-    "function main() { console.log(\"a\") b() }\n" ++
-    "main()\n" ++
-    "import { c, d } from \"../c.js\"\n";
-
-//
-// A parser reading a source in memory, with the stream and tokenizer it reads through, so a test
-// that calls a parse function directly can set one up in two lines.
-//
-const TestParser = struct {
-    buffer: [4]u8,
-    chunked_reader: ChunkedReader,
-    tokenizer: Tokenizer,
+const Fixture = struct {
+    reader: std.Io.Reader,
+    tokenizer: tokenizer_module.Tokenizer,
+    tree: syntax_tree.Tree,
+    diagnostic: Diagnostic,
     parser: Parser,
+    requests: std.ArrayList(u8),
 };
 
 //
-// Sets up `test_parser` to read `source` two bytes at a time, at its first token. The caller
-// frees it with deinit_test_parser.
+// Notes a module specifier in the fixture's requests as `specifier@line:column` and a line feed,
+// so a test can check which specifiers parse_module_item passed on.
 //
-fn init_test_parser(gpa: Allocator, test_parser: *TestParser, source: []const u8) !void {
-    chunked_reader_module.init_chunked_reader(
-        &test_parser.chunked_reader,
-        source,
-        &test_parser.buffer,
-        .{
-            .chunk_size = 2,
-        },
-    );
-    tokenizer_module.init_tokenizer(&test_parser.tokenizer, &test_parser.chunked_reader.interface);
-    errdefer tokenizer_module.deinit_tokenizer(gpa, &test_parser.tokenizer);
-
-    var diagnostic: Diagnostic = undefined;
-    test_parser.parser = .{
-        .tokenizer = &test_parser.tokenizer,
-        .current = try tokenizer_module.next_token(gpa, &test_parser.tokenizer, &diagnostic),
-        .peeked = null,
-    };
-}
-
-//
-// Frees what init_test_parser set up.
-//
-fn deinit_test_parser(gpa: Allocator, test_parser: *TestParser) void {
-    tokenizer_module.deinit_tokenizer(gpa, &test_parser.tokenizer);
-}
-
-//
-// The location of every import the listener heard about, in order.
-//
-const RecordedImports = struct {
-    locations: std.ArrayList(SourceLocation),
-};
-
-//
-// Notes the location of `import` in the RecordedImports `context` points at, as the ImportListener
-// of the tests.
-//
-fn record_import(
+fn note_module_request(
     context: *anyopaque,
     gpa: Allocator,
-    import: *const ast.ImportDeclaration,
+    specifier: []const u8,
+    location: SourceLocation,
 ) Allocator.Error!void {
-    const recorded_imports: *RecordedImports = @ptrCast(@alignCast(context));
-    try recorded_imports.locations.append(gpa, import.module_path_location);
+    const requests: *std.ArrayList(u8) = @ptrCast(@alignCast(context));
+    try requests.print(gpa, "{s}@{d}:{d}\n", .{
+        specifier,
+        location.line,
+        location.column,
+    });
 }
 
 //
-// Returns an ImportListener that notes each import in `recorded_imports`.
+// Sets up the tokenizer, tree and diagnostic of `fixture` over `source`, which is at least 4 bytes
+// long, as the tokenizer's reader needs, but not the parser, so a test can call init_parser.
 //
-fn recording_listener(recorded_imports: *RecordedImports) ImportListener {
-    return .{
-        .context = recorded_imports,
-        .on_import = record_import,
-    };
-}
-
-//
-// An ImportListener that runs out of memory on every import.
-//
-fn failing_import(
-    context: *anyopaque,
-    gpa: Allocator,
-    import: *const ast.ImportDeclaration,
-) Allocator.Error!void {
-    _ = context;
+fn init_fixture_parts(gpa: Allocator, fixture: *Fixture, source: []const u8) void {
     _ = gpa;
-    _ = import;
-    return error.OutOfMemory;
+    fixture.reader = std.Io.Reader.fixed(source);
+    tokenizer_module.init_tokenizer(&fixture.tokenizer, &fixture.reader);
+    syntax_tree.init_tree(&fixture.tree);
+    fixture.diagnostic = .{
+        .location = .{
+            .line = 1,
+            .column = 1,
+        },
+        .message = "no error",
+    };
+    fixture.requests = .empty;
 }
 
 //
-// What parse_source found: the Module on success, or the Diagnostic on a syntax error.
+// Frees the memory of the parts init_fixture_parts set up.
 //
-const ParseResult = union(enum) {
-    module: ast.Module,
-    syntax_error: Diagnostic,
-};
+fn deinit_fixture_parts(gpa: Allocator, fixture: *Fixture) void {
+    syntax_tree.deinit_tree(gpa, &fixture.tree);
+    tokenizer_module.deinit_tokenizer(gpa, &fixture.tokenizer);
+    fixture.requests.deinit(gpa);
+}
 
 //
-// Parses `source` as a module of kind `module_kind` with `gpa`, reading it three bytes at a time,
-// and notes each import in `recorded_imports`. The caller frees a returned Module with
-// ast.free_module.
+// Returns the module request listener that notes specifiers in the requests of `fixture`.
 //
-fn parse_source(
-    gpa: Allocator,
-    source: []const u8,
-    module_kind: ModuleKind,
-    recorded_imports: *RecordedImports,
-) (Allocator.Error || error{ReadFailed})!ParseResult {
-    var buffer: [4]u8 = undefined;
-    var chunked_reader: ChunkedReader = undefined;
-    chunked_reader_module.init_chunked_reader(&chunked_reader, source, &buffer, .{
-        .chunk_size = 3,
-    });
-    var tokenizer: Tokenizer = undefined;
-    tokenizer_module.init_tokenizer(&tokenizer, &chunked_reader.interface);
-    defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
-
-    var diagnostic: Diagnostic = undefined;
-    const module = parser_module.parse(
-        gpa,
-        &tokenizer,
-        module_kind,
-        &diagnostic,
-        recording_listener(recorded_imports),
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.ReadFailed => return error.ReadFailed,
-        error.InvalidSyntax => return .{
-            .syntax_error = diagnostic,
-        },
-    };
+fn fixture_listener(fixture: *Fixture) parser_module.ModuleRequestListener {
     return .{
-        .module = module,
+        .context = &fixture.requests,
+        .on_module_request = note_module_request,
     };
 }
 
 //
-// Parses `source` as a module of kind `module_kind`, expecting a module, which the caller frees
-// with ast.free_module.
+// Sets up `fixture` to parse `source`, which is at least 4 bytes long, with the parser at its
+// first token.
 //
-fn expect_module(
-    source: []const u8,
-    module_kind: ModuleKind,
-    recorded_imports: *RecordedImports,
-) !ast.Module {
-    const result = try parse_source(std.testing.allocator, source, module_kind, recorded_imports);
-    switch (result) {
-        .module => |module| {
-            return module;
-        },
-        .syntax_error => {
-            return error.TestExpectedModule;
-        },
-    }
-}
-
-//
-// Parses `source` as a module of kind `module_kind`, expecting a syntax error, and checks it
-// points at `expected_line` and `expected_column` with `expected_message`.
-//
-fn expect_syntax_error(
-    source: []const u8,
-    module_kind: ModuleKind,
-    expected_line: u64,
-    expected_column: u64,
-    expected_message: []const u8,
-) !void {
-    const gpa = std.testing.allocator;
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
-    };
-    defer recorded_imports.locations.deinit(gpa);
-
-    const result = try parse_source(gpa, source, module_kind, &recorded_imports);
-    switch (result) {
-        .module => |module| {
-            ast.free_module(gpa, &module);
-            return error.TestExpectedSyntaxError;
-        },
-        .syntax_error => |diagnostic| {
-            try expectEqual(expected_line, diagnostic.location.line);
-            try expectEqual(expected_column, diagnostic.location.column);
-            try expectEqualStrings(expected_message, diagnostic.message);
-        },
-    }
-}
-
-//
-// Checks parse builds the tree of the example program as an entry module, with the line and
-// column of each name.
-//
-test "parse builds the example program" {
-    const gpa = std.testing.allocator;
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
-    };
-    defer recorded_imports.locations.deinit(gpa);
-
-    const module = try expect_module(hello_source, .entry, &recorded_imports);
-    defer ast.free_module(gpa, &module);
-
-    try expectEqual(0, module.imports.len);
-    try expectEqual(1, module.functions.len);
-    try expectEqualStrings("main", module.functions[0].name);
-    try expectEqual(1, module.functions[0].location.line);
-    try expectEqual(10, module.functions[0].location.column);
-    try expect(!module.functions[0].is_exported);
-    try expectEqual(1, module.functions[0].body.len);
-    const log_call = module.functions[0].body[0].log_call;
-    try expectEqualStrings("Hello, world!", log_call.message);
-    try expectEqual(2, log_call.location.line);
-    try expectEqual(3, log_call.location.column);
-    try expectEqualStrings("main", module.entry_call.?.function_name);
-    try expectEqual(5, module.entry_call.?.location.line);
-    try expectEqual(1, module.entry_call.?.location.column);
-    try expectEqual(0, recorded_imports.locations.items.len);
-}
-
-//
-// Checks parse collects the imports before the functions and after the entry call into one list
-// in source order, passes each to the listener, and keeps log calls and function calls in the
-// body in order.
-//
-test "parse collects imports wherever they stand" {
-    const gpa = std.testing.allocator;
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
-    };
-    defer recorded_imports.locations.deinit(gpa);
-
-    const module = try expect_module(imports_anywhere_source, .entry, &recorded_imports);
-    defer ast.free_module(gpa, &module);
-
-    try expectEqual(2, module.imports.len);
-    try expectEqual(1, module.imports[0].names.len);
-    try expectEqualStrings("b", module.imports[0].names[0].name);
-    try expectEqual(10, module.imports[0].names[0].location.column);
-    try expectEqualStrings("./b.js", module.imports[0].module_path);
-    try expectEqual(1, module.imports[0].module_path_location.line);
-    try expectEqual(19, module.imports[0].module_path_location.column);
-    try expectEqual(2, module.imports[1].names.len);
-    try expectEqualStrings("c", module.imports[1].names[0].name);
-    try expectEqualStrings("d", module.imports[1].names[1].name);
-    try expectEqual(4, module.imports[1].names[1].location.line);
-    try expectEqual(13, module.imports[1].names[1].location.column);
-    try expectEqualStrings("../c.js", module.imports[1].module_path);
-    try expectEqual(4, module.imports[1].module_path_location.line);
-    try expectEqual(22, module.imports[1].module_path_location.column);
-
-    try expectEqual(1, module.functions.len);
-    const body = module.functions[0].body;
-    try expectEqual(2, body.len);
-    try expectEqualStrings("a", body[0].log_call.message);
-    try expectEqualStrings("b", body[1].function_call.function_name);
-    try expectEqual(2, body[1].function_call.location.line);
-    try expectEqual(36, body[1].function_call.location.column);
-    try expectEqualStrings("main", module.entry_call.?.function_name);
-
-    try expectEqual(2, recorded_imports.locations.items.len);
-    try expectEqual(1, recorded_imports.locations.items[0].line);
-    try expectEqual(4, recorded_imports.locations.items[1].line);
-}
-
-//
-// Checks parse reads an imported module, which has no entry call, and an empty imported module.
-//
-test "parse builds an imported module" {
-    const gpa = std.testing.allocator;
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
-    };
-    defer recorded_imports.locations.deinit(gpa);
-
-    const source = "import { a } from \"./a.js\"\nexport function f() { a() }";
-    const module = try expect_module(source, .imported, &recorded_imports);
-    defer ast.free_module(gpa, &module);
-
-    try expectEqual(1, module.imports.len);
-    try expectEqual(1, module.functions.len);
-    try expectEqualStrings("f", module.functions[0].name);
-    try expectEqual(2, module.functions[0].location.line);
-    try expectEqual(17, module.functions[0].location.column);
-    try expect(module.functions[0].is_exported);
-    try expectEqualStrings("a", module.functions[0].body[0].function_call.function_name);
-    try expectEqual(null, module.entry_call);
-
-    const empty_module = try expect_module("", .imported, &recorded_imports);
-    defer ast.free_module(gpa, &empty_module);
-    try expectEqual(0, empty_module.imports.len);
-    try expectEqual(0, empty_module.functions.len);
-    try expectEqual(null, empty_module.entry_call);
-}
-
-//
-// Checks parse accepts an entry module that is only the entry call, as the grammar allows.
-//
-test "parse reads an entry module with no items" {
-    const gpa = std.testing.allocator;
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
-    };
-    defer recorded_imports.locations.deinit(gpa);
-
-    const module = try expect_module("start()", .entry, &recorded_imports);
-    defer ast.free_module(gpa, &module);
-    try expectEqual(0, module.imports.len);
-    try expectEqual(0, module.functions.len);
-    try expectEqualStrings("start", module.entry_call.?.function_name);
-}
-
-//
-// Checks parse reports an entry module with no entry call, and tokens other than imports after
-// the entry call.
-//
-test "parse reports what is wrong around the entry call" {
-    try expect_syntax_error(
-        "function f() {}",
-        .entry,
-        1,
-        16,
-        "Expected an import, a function or the call that starts the program.",
-    );
-    try expect_syntax_error(
-        "",
-        .entry,
-        1,
-        1,
-        "Expected an import, a function or the call that starts the program.",
-    );
-    try expect_syntax_error(
-        "function f() {} f() f()",
-        .entry,
-        1,
-        21,
-        "Expected an import or the end of the file after the call that starts the program.",
-    );
-    try expect_syntax_error(
-        "f()\nfunction g() {}",
-        .entry,
-        2,
-        1,
-        "Expected an import or the end of the file after the call that starts the program.",
-    );
-}
-
-//
-// Checks parse reports a call outside a function in an imported module.
-//
-test "parse reports a call outside a function in an imported module" {
-    try expect_syntax_error(
-        "export function f() {} f()",
-        .imported,
-        1,
-        24,
-        "Expected an import or a function. Only the entry module has a call outside a function.",
-    );
-}
-
-//
-// Checks parse frees the imports, functions and entry call it built when a later token is wrong.
-// The testing allocator fails the test on a leak.
-//
-test "parse frees what it built when the module ends badly" {
-    try expect_syntax_error(
-        "import { a } from \"./a.js\" function f() { console.log(\"a\") } g(",
-        .entry,
-        1,
-        64,
-        "Expected ')'. The call passes no arguments.",
-    );
-    try expect_syntax_error(
-        "function f() {} f() import { a } from a",
-        .entry,
-        1,
-        39,
-        "Expected the module path as a string literal after 'from'.",
-    );
-}
-
-//
-// Checks parse passes on every import before a syntax error, even when the error is in the very
-// next token, and none after it.
-//
-test "parse passes on the imports before a syntax error" {
-    const gpa = std.testing.allocator;
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
-    };
-    defer recorded_imports.locations.deinit(gpa);
-
-    const source = "import { a } from \"./a.js\"@ import { b } from \"./b.js\"";
-    const result = try parse_source(gpa, source, .imported, &recorded_imports);
-    try expectEqual(27, result.syntax_error.location.column);
-    try expectEqualStrings(
-        "This character starts no token of the language.",
-        result.syntax_error.message,
-    );
-    try expectEqual(1, recorded_imports.locations.items.len);
-    try expectEqual(19, recorded_imports.locations.items[0].column);
-}
-
-//
-// Checks parse reports the first error in the file when a token that starts nothing comes after a
-// token the grammar does not allow, because it reads no further than the token it rejects.
-//
-test "parse reports the error that comes first in the file" {
-    try expect_syntax_error(
-        "function f x @",
-        .imported,
-        1,
-        12,
-        "Expected '(' after the function name.",
-    );
-}
-
-//
-// Checks parse returns error.ReadFailed when the stream fails, and frees what it built.
-//
-test "parse reports a stream that fails" {
-    const gpa = std.testing.allocator;
-    var buffer: [4]u8 = undefined;
-    var chunked_reader: ChunkedReader = undefined;
-    chunked_reader_module.init_chunked_reader(&chunked_reader, hello_source, &buffer, .{
-        .chunk_size = 3,
-        .failure_position = 30,
-    });
-    var tokenizer: Tokenizer = undefined;
-    tokenizer_module.init_tokenizer(&tokenizer, &chunked_reader.interface);
-    defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
-
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
-    };
-    var diagnostic: Diagnostic = undefined;
-    try expectError(error.ReadFailed, parser_module.parse(
+fn init_fixture(gpa: Allocator, fixture: *Fixture, source: []const u8) !void {
+    init_fixture_parts(gpa, fixture, source);
+    errdefer deinit_fixture_parts(gpa, fixture);
+    try parser_module.init_parser(
         gpa,
-        &tokenizer,
-        .entry,
-        &diagnostic,
-        recording_listener(&recorded_imports),
-    ));
-}
-
-//
-// Checks parse passes on the error of an import listener that runs out of memory, and frees what
-// it built.
-//
-test "parse passes on an error of the import listener" {
-    const gpa = std.testing.allocator;
-    var buffer: [4]u8 = undefined;
-    var chunked_reader: ChunkedReader = undefined;
-    chunked_reader_module.init_chunked_reader(
-        &chunked_reader,
-        imports_anywhere_source,
-        &buffer,
-        .{
-            .chunk_size = 3,
-        },
+        &fixture.parser,
+        &fixture.tokenizer,
+        &fixture.tree,
+        &fixture.diagnostic,
+        fixture_listener(fixture),
     );
-    var tokenizer: Tokenizer = undefined;
-    tokenizer_module.init_tokenizer(&tokenizer, &chunked_reader.interface);
-    defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
-
-    var context: u8 = 0;
-    var diagnostic: Diagnostic = undefined;
-    try expectError(error.OutOfMemory, parser_module.parse(gpa, &tokenizer, .entry, &diagnostic, .{
-        .context = &context,
-        .on_import = failing_import,
-    }));
 }
 
 //
-// Parses the module with imports anywhere with `gpa`, freeing what it returns.
+// Frees the memory of `fixture`.
 //
-fn parse_example(gpa: Allocator) !void {
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
-    };
-    defer recorded_imports.locations.deinit(gpa);
-
-    const result = try parse_source(gpa, imports_anywhere_source, .entry, &recorded_imports);
-    ast.free_module(gpa, &result.module);
+fn deinit_fixture(gpa: Allocator, fixture: *Fixture) void {
+    parser_module.deinit_parser(gpa, &fixture.parser);
+    deinit_fixture_parts(gpa, fixture);
 }
 
 //
-// Checks parse leaks no memory when any of its allocations fails.
+// Checks that the parser reported `message` at `line` and `column`.
 //
-test "parse frees everything when an allocation fails" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, parse_example, .{});
+fn expect_diagnostic(fixture: *Fixture, line: u64, column: u64, message: []const u8) !void {
+    try expectEqualStrings(message, fixture.diagnostic.message);
+    try expectEqual(line, fixture.diagnostic.location.line);
+    try expectEqual(column, fixture.diagnostic.location.column);
 }
 
 //
-// Checks __parse_module_item parses an import and a function onto their lists, then returns false
-// without reading a token that starts neither.
+// Returns the text of the Identifier node at `index`.
 //
-test "__parse_module_item parses imports and functions until neither is next" {
+fn identifier_text(fixture: *Fixture, index: NodeIndex) []const u8 {
+    const node = syntax_tree.node_at(&fixture.tree, index);
+    return syntax_tree.string_bytes(&fixture.tree, node.data.identifier);
+}
+
+//
+// Parses every item of `source` with parse_module_item, appending each item's tree, printed with
+// no indentation, to `output`, and clearing the tree between items as a caller does.
+//
+fn parse_items(gpa: Allocator, source: []const u8, output: *std.Io.Writer.Allocating) !void {
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    var tasks: std.ArrayList(printer.PrintTask) = .empty;
+    defer tasks.deinit(gpa);
+    while (try parser_module.parse_module_item(gpa, &fixture.parser)) |item| {
+        printer.print_node(gpa, &output.writer, &fixture.tree, &tasks, item, 0) catch |err| {
+            switch (err) {
+                error.WriteFailed => return error.OutOfMemory,
+                error.OutOfMemory => return error.OutOfMemory,
+            }
+        };
+        syntax_tree.clear_tree(&fixture.tree);
+    }
+}
+
+//
+// Parses every item of `source` and checks that their trees print as `expected`.
+//
+fn expect_items(source: []const u8, expected: []const u8) !void {
     const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "import {a} from \"./a.js\" export function f() {} x");
-    defer deinit_test_parser(gpa, &test_parser);
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    try parse_items(gpa, source, &output);
+    try expectEqualStrings(expected, output.written());
+}
 
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
-    };
-    defer recorded_imports.locations.deinit(gpa);
-    var diagnostic: Diagnostic = undefined;
-    var imports: std.ArrayList(ast.ImportDeclaration) = .empty;
-    defer {
-        for (imports.items) |*import| {
-            ast.free_import_declaration(gpa, import);
+//
+// Parses every item of `source` and checks that it fails with `message` at `line` and `column`.
+//
+fn expect_items_error(source: []const u8, line: u64, column: u64, message: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    const result = while (true) {
+        const item = parser_module.parse_module_item(gpa, &fixture.parser) catch |err| {
+            break err;
+        };
+        if (item == null) {
+            break error.TestUnexpectedResult;
         }
-        imports.deinit(gpa);
-    }
-    var functions: std.ArrayList(ast.FunctionDeclaration) = .empty;
-    defer {
-        for (functions.items) |*function| {
-            ast.free_function_declaration(gpa, function);
-        }
-        functions.deinit(gpa);
-    }
-
-    const parser = &test_parser.parser;
-    const listener = recording_listener(&recorded_imports);
-    try expect(try parser_module.__parse_module_item(
-        gpa,
-        parser,
-        &imports,
-        &functions,
-        &diagnostic,
-        listener,
-    ));
-    try expectEqual(1, imports.items.len);
-    try expectEqual(1, recorded_imports.locations.items.len);
-    try expectEqual(.keyword_export, parser.current.kind);
-
-    try expect(try parser_module.__parse_module_item(
-        gpa,
-        parser,
-        &imports,
-        &functions,
-        &diagnostic,
-        listener,
-    ));
-    try expectEqual(1, functions.items.len);
-    try expect(functions.items[0].is_exported);
-    try expectEqualStrings("x", parser.current.text);
-
-    try expect(!try parser_module.__parse_module_item(
-        gpa,
-        parser,
-        &imports,
-        &functions,
-        &diagnostic,
-        listener,
-    ));
-    try expectEqualStrings("x", parser.current.text);
-}
-
-//
-// Checks __parse_import_declaration_append parses the import, appends it to the list, passes it
-// to the listener and reads the token after it.
-//
-test "__parse_import_declaration_append appends the import" {
-    const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "import { a, b } from \"./a.js\" next");
-    defer deinit_test_parser(gpa, &test_parser);
-
-    var recorded_imports: RecordedImports = .{
-        .locations = .empty,
+        syntax_tree.clear_tree(&fixture.tree);
     };
-    defer recorded_imports.locations.deinit(gpa);
-    var diagnostic: Diagnostic = undefined;
-    var imports: std.ArrayList(ast.ImportDeclaration) = .empty;
-    defer {
-        for (imports.items) |*import| {
-            ast.free_import_declaration(gpa, import);
-        }
-        imports.deinit(gpa);
-    }
+    try expectEqual(error.InvalidSyntax, result);
+    try expect_diagnostic(&fixture, line, column, message);
+}
 
-    try parser_module.__parse_import_declaration_append(
+//
+// Runs init_parser over `source` and checks the parser it sets up, so checkAllAllocationFailures
+// can run it with a failing allocator.
+//
+fn check_init_parser(gpa: Allocator, source: []const u8) !void {
+    var fixture: Fixture = undefined;
+    init_fixture_parts(gpa, &fixture, source);
+    defer deinit_fixture_parts(gpa, &fixture);
+    try parser_module.init_parser(
         gpa,
-        &test_parser.parser,
-        &imports,
-        &diagnostic,
-        recording_listener(&recorded_imports),
+        &fixture.parser,
+        &fixture.tokenizer,
+        &fixture.tree,
+        &fixture.diagnostic,
+        fixture_listener(&fixture),
     );
-    try expectEqual(1, imports.items.len);
-    try expectEqual(2, imports.items[0].names.len);
-    try expectEqualStrings("./a.js", imports.items[0].module_path);
-    try expectEqual(1, recorded_imports.locations.items.len);
-    try expectEqual(22, recorded_imports.locations.items[0].column);
-    try expectEqualStrings("next", test_parser.parser.current.text);
+    defer parser_module.deinit_parser(gpa, &fixture.parser);
+    try expectEqual(Token.Kind.identifier, fixture.parser.current.kind);
+    try expectEqualStrings("first", fixture.parser.current.text);
+    try expect(fixture.parser.peeked == null);
+    try expectEqual(parser_module.module_context, fixture.parser.context);
+    try expect(fixture.parser.cover_initializer_location == null);
+    try expect(fixture.parser.yield_or_await_location == null);
 }
 
-//
-// Checks __parse_import_declaration reads every name and the path with their locations, and stops
-// with the path as the current token.
-//
-test "__parse_import_declaration reads the names and the path" {
-    const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "import { a, b , c } from \"../x/y.js\"");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-
-    const import = try parser_module.__parse_import_declaration(
-        gpa,
-        &test_parser.parser,
-        &diagnostic,
-    );
-    defer ast.free_import_declaration(gpa, &import);
-    try expectEqual(3, import.names.len);
-    try expectEqualStrings("a", import.names[0].name);
-    try expectEqual(10, import.names[0].location.column);
-    try expectEqualStrings("b", import.names[1].name);
-    try expectEqual(13, import.names[1].location.column);
-    try expectEqualStrings("c", import.names[2].name);
-    try expectEqual(17, import.names[2].location.column);
-    try expectEqualStrings("../x/y.js", import.module_path);
-    try expectEqual(26, import.module_path_location.column);
-    try expectEqual(.string_literal, test_parser.parser.current.kind);
-}
-
-//
-// Checks __parse_import_declaration reports each token of the import that is wrong or missing,
-// and a module path of the wrong form.
-//
-test "__parse_import_declaration reports each wrong token" {
-    try expect_syntax_error(
-        "import a from \"./a.js\"",
-        .imported,
-        1,
-        8,
-        "Expected '{' after 'import'. An import names the functions it imports in braces.",
-    );
-    try expect_syntax_error(
-        "import {} from \"./a.js\"",
-        .imported,
-        1,
-        9,
-        "Expected the name of a function to import.",
-    );
-    try expect_syntax_error(
-        "import { a, } from \"./a.js\"",
-        .imported,
-        1,
-        13,
-        "Expected the name of a function to import.",
-    );
-    try expect_syntax_error(
-        "import { a b } from \"./a.js\"",
-        .imported,
-        1,
-        12,
-        "Expected ',' or '}' after the imported name.",
-    );
-    try expect_syntax_error(
-        "import { a } \"./a.js\"",
-        .imported,
-        1,
-        14,
-        "Expected 'from' after the imported names.",
-    );
-    try expect_syntax_error(
-        "import { a } form \"./a.js\"",
-        .imported,
-        1,
-        14,
-        "Expected 'from' after the imported names.",
-    );
-    try expect_syntax_error(
-        "import { a } from a",
-        .imported,
-        1,
-        19,
-        "Expected the module path as a string literal after 'from'.",
-    );
-    try expect_syntax_error(
-        "import { a } from \"a.js\"",
-        .imported,
-        1,
-        19,
-        "A module path starts with './' or '../' and ends with '.js'.",
-    );
-    try expect_syntax_error(
-        "import { a } from \"./a.ts\"",
-        .imported,
-        1,
-        19,
-        "A module path starts with './' or '../' and ends with '.js'.",
-    );
-}
-
-//
-// Parses an import whose path is wrong with `gpa`, and passes on only error.OutOfMemory.
-//
-fn parse_bad_import(gpa: Allocator) !void {
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "import { a, b } from \"b.js\"");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-
-    const import = parser_module.__parse_import_declaration(
-        gpa,
-        &test_parser.parser,
-        &diagnostic,
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return,
-    };
-    ast.free_import_declaration(gpa, &import);
-    return error.TestExpectedSyntaxError;
-}
-
-//
-// Checks __parse_import_declaration leaks no memory when an allocation fails or the path is
-// wrong.
-//
-test "__parse_import_declaration frees the names on every error" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, parse_bad_import, .{});
-}
-
-//
-// Parses a good import with `gpa`, so every allocation of __parse_import_declaration can fail.
-//
-fn parse_good_import(gpa: Allocator) !void {
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "import { a, b } from \"./b.js\"");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-
-    const import = try parser_module.__parse_import_declaration(
-        gpa,
-        &test_parser.parser,
-        &diagnostic,
-    );
-    ast.free_import_declaration(gpa, &import);
-}
-
-//
-// Checks __parse_import_declaration leaks no memory when any allocation of a good import fails.
-//
-test "__parse_import_declaration frees everything when an allocation fails" {
-    try std.testing.checkAllAllocationFailures(std.testing.allocator, parse_good_import, .{});
-}
-
-//
-// Checks __parse_import_declaration_is_module_path accepts paths that start with `./` or `../`
-// and end with `.js`, and nothing else.
-//
-test "__parse_import_declaration_is_module_path checks the start and the end" {
-    try expect(parser_module.__parse_import_declaration_is_module_path("./a.js"));
-    try expect(parser_module.__parse_import_declaration_is_module_path("../a.js"));
-    try expect(parser_module.__parse_import_declaration_is_module_path("../../a/b.js"));
-    try expect(!parser_module.__parse_import_declaration_is_module_path("a.js"));
-    try expect(!parser_module.__parse_import_declaration_is_module_path("/a.js"));
-    try expect(!parser_module.__parse_import_declaration_is_module_path(".../a.js"));
-    try expect(!parser_module.__parse_import_declaration_is_module_path("./a"));
-    try expect(!parser_module.__parse_import_declaration_is_module_path("./a.jsx"));
-    try expect(!parser_module.__parse_import_declaration_is_module_path(""));
-}
-
-//
-// Checks __parse_function_declaration reports each missing token of the declaration.
-//
-test "__parse_function_declaration reports each missing token" {
-    try expect_syntax_error(
-        "export f() {}",
-        .imported,
-        1,
-        8,
-        "Expected 'function'. Only a function can be exported.",
-    );
-    try expect_syntax_error(
-        "function () {}",
-        .imported,
-        1,
-        10,
-        "Expected the function name after 'function'.",
-    );
-    try expect_syntax_error(
-        "function f {}",
-        .imported,
-        1,
-        12,
-        "Expected '(' after the function name.",
-    );
-    try expect_syntax_error(
-        "function f(x) {}",
-        .imported,
-        1,
-        12,
-        "Expected ')'. The function takes no parameters.",
-    );
-    try expect_syntax_error(
-        "function f() f()",
-        .imported,
-        1,
-        14,
-        "Expected '{' to start the function body.",
-    );
-    try expect_syntax_error(
-        "function f() {",
-        .imported,
-        1,
-        15,
-        "Expected 'console.log', a function call or '}'.",
-    );
-    try expect_syntax_error(
-        "function f() { g() console.log(\"a\") h(",
-        .imported,
-        1,
-        39,
-        "Expected ')'. The call passes no arguments.",
-    );
-}
-
-//
-// Checks __parse_function_declaration reads `export`, the name and a body of both kinds of
-// statement, and stops after the closing brace.
-//
-test "__parse_function_declaration reads the declaration" {
-    const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(
-        gpa,
-        &test_parser,
-        "export function go() { console.log(\"x\") helper() } go()",
-    );
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-
-    const function = try parser_module.__parse_function_declaration(
-        gpa,
-        &test_parser.parser,
-        &diagnostic,
-    );
-    defer ast.free_function_declaration(gpa, &function);
-    try expectEqualStrings("go", function.name);
-    try expectEqual(17, function.location.column);
-    try expect(function.is_exported);
-    try expectEqual(2, function.body.len);
-    try expectEqualStrings("x", function.body[0].log_call.message);
-    try expectEqual(24, function.body[0].log_call.location.column);
-    try expectEqualStrings("helper", function.body[1].function_call.function_name);
-    try expectEqual(41, function.body[1].function_call.location.column);
-    try expectEqualStrings("go", test_parser.parser.current.text);
-}
-
-//
-// Checks __parse_function_declaration reads a declaration without `export` and an empty body.
-//
-test "__parse_function_declaration reads an empty private function" {
-    const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "function idle() {}");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-
-    const function = try parser_module.__parse_function_declaration(
-        gpa,
-        &test_parser.parser,
-        &diagnostic,
-    );
-    defer ast.free_function_declaration(gpa, &function);
-    try expect(!function.is_exported);
-    try expectEqual(0, function.body.len);
-    try expectEqual(.end_of_file, test_parser.parser.current.kind);
-}
-
-//
-// Parses a function with both kinds of statement with `gpa`.
-//
-fn parse_function_example(gpa: Allocator) !void {
-    var test_parser: TestParser = undefined;
-    try init_test_parser(
-        gpa,
-        &test_parser,
-        "function go() { console.log(\"x\") helper() console.log(\"y\") }",
-    );
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-
-    const function = try parser_module.__parse_function_declaration(
-        gpa,
-        &test_parser.parser,
-        &diagnostic,
-    );
-    ast.free_function_declaration(gpa, &function);
-}
-
-//
-// Checks __parse_function_declaration leaks no memory when any of its allocations fails.
-//
-test "__parse_function_declaration frees everything when an allocation fails" {
+test "init_parser reads the first token and starts in the module context" {
+    try check_init_parser(std.testing.allocator, "  first second");
     try std.testing.checkAllAllocationFailures(
         std.testing.allocator,
-        parse_function_example,
-        .{},
+        check_init_parser,
+        .{"  first second"},
     );
 }
 
-//
-// Parses one statement of `source` with __parse_statement.
-//
-fn parse_statement_source(gpa: Allocator, source: []const u8) !ast.Statement {
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, source);
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-    return parser_module.__parse_statement(gpa, &test_parser.parser, &diagnostic);
-}
-
-//
-// Checks __parse_statement reads console.log as a log call, and any other name, `console` without
-// a period included, as a function call.
-//
-test "__parse_statement tells log calls from function calls" {
+test "init_parser reports an error in the first token" {
     const gpa = std.testing.allocator;
-
-    const log_statement = try parse_statement_source(gpa, "console.log(\"a\")");
-    defer ast.free_statement(gpa, &log_statement);
-    try expectEqualStrings("a", log_statement.log_call.message);
-
-    const console_statement = try parse_statement_source(gpa, "console()");
-    defer ast.free_statement(gpa, &console_statement);
-    try expectEqualStrings("console", console_statement.function_call.function_name);
-
-    const call_statement = try parse_statement_source(gpa, "greet()");
-    defer ast.free_statement(gpa, &call_statement);
-    try expectEqualStrings("greet", call_statement.function_call.function_name);
-}
-
-//
-// Checks __parse_statement reports a token that starts no statement, `console` at the end of the
-// file, which it reads as a call, and a byte after `console` that starts no token.
-//
-test "__parse_statement reports a token that starts no statement" {
-    const gpa = std.testing.allocator;
-    var diagnostic: Diagnostic = undefined;
-    const cases = [_]struct { source: []const u8, column: u64, message: []const u8 }{
-        .{
-            .source = "{",
-            .column = 1,
-            .message = "Expected 'console.log', a function call or '}'.",
-        },
-        .{
-            .source = "console",
-            .column = 8,
-            .message = "Expected '(' after the function name.",
-        },
-        .{
-            .source = "console @",
-            .column = 9,
-            .message = "This character starts no token of the language.",
-        },
-    };
-    for (cases) |case| {
-        var test_parser: TestParser = undefined;
-        try init_test_parser(gpa, &test_parser, case.source);
-        defer deinit_test_parser(gpa, &test_parser);
-        try expectError(
-            error.InvalidSyntax,
-            parser_module.__parse_statement(gpa, &test_parser.parser, &diagnostic),
-        );
-        try expectEqual(case.column, diagnostic.location.column);
-        try expectEqualStrings(case.message, diagnostic.message);
-    }
-}
-
-//
-// Checks __parse_log_call reports each token of the call that is wrong or missing.
-//
-test "__parse_log_call reports each wrong token" {
-    try expect_syntax_error(
-        "function f() { console.error(\"a\") } f()",
-        .entry,
-        1,
-        24,
-        "Expected 'log' after 'console.'.",
-    );
-    try expect_syntax_error(
-        "function f() { console. } f()",
-        .entry,
-        1,
-        25,
-        "Expected 'log' after 'console.'.",
-    );
-    try expect_syntax_error(
-        "function f() { console.log \"a\" } f()",
-        .entry,
-        1,
-        28,
-        "Expected '(' after 'console.log'.",
-    );
-    try expect_syntax_error(
-        "function f() { console.log() } f()",
-        .entry,
-        1,
-        28,
-        "Expected a string literal as the argument of 'console.log'.",
-    );
-    try expect_syntax_error(
-        "function f() { console.log(\"a\" } f()",
-        .entry,
-        1,
-        32,
-        "Expected ')' to end the call to 'console.log'.",
-    );
-
-    const gpa = std.testing.allocator;
-    var diagnostic: Diagnostic = undefined;
-    const cases = [_]struct { source: []const u8, column: u64, message: []const u8 }{
-        .{
-            .source = "print(\"a\")",
-            .column = 1,
-            .message = "Expected 'console.log' or '}'.",
-        },
-        .{
-            .source = "console(\"a\")",
-            .column = 8,
-            .message = "Expected '.' after 'console'.",
-        },
-    };
-    for (cases) |case| {
-        var test_parser: TestParser = undefined;
-        try init_test_parser(gpa, &test_parser, case.source);
-        defer deinit_test_parser(gpa, &test_parser);
-        try expectError(
-            error.InvalidSyntax,
-            parser_module.__parse_log_call(gpa, &test_parser.parser, &diagnostic),
-        );
-        try expectEqual(case.column, diagnostic.location.column);
-        try expectEqualStrings(case.message, diagnostic.message);
-    }
-}
-
-//
-// Checks __parse_log_call takes the message from between the quotes and the location of
-// `console`.
-//
-test "__parse_log_call reads the message" {
-    const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "\n  console.log(\"hi there\")");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-
-    const log_call = try parser_module.__parse_log_call(gpa, &test_parser.parser, &diagnostic);
-    defer gpa.free(log_call.message);
-    try expectEqualStrings("hi there", log_call.message);
-    try expectEqual(2, log_call.location.line);
-    try expectEqual(3, log_call.location.column);
-    try expectEqual(.end_of_file, test_parser.parser.current.kind);
-}
-
-//
-// Checks __parse_function_call reads the name and its location, and stops after the parentheses.
-//
-test "__parse_function_call reads the call" {
-    const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "  run()");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-
-    const call = try parser_module.__parse_function_call(
+    var fixture: Fixture = undefined;
+    init_fixture_parts(gpa, &fixture, "\"abc");
+    defer deinit_fixture_parts(gpa, &fixture);
+    try expectError(error.InvalidSyntax, parser_module.init_parser(
         gpa,
-        &test_parser.parser,
-        "name",
-        &diagnostic,
+        &fixture.parser,
+        &fixture.tokenizer,
+        &fixture.tree,
+        &fixture.diagnostic,
+        fixture_listener(&fixture),
+    ));
+    try expectEqual(@as(u64, 1), fixture.diagnostic.location.line);
+}
+
+test "deinit_parser frees the stacks and the scope names" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "let a; label: ;");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    _ = try parser_module.parse_module_item(gpa, parser);
+    try parser.scratch.append(gpa, 0);
+    try parser.labels.append(gpa, .{
+        .name = .{
+            .start = 0,
+            .length = 0,
+        },
+        .is_loop = false,
+    });
+    try expect(parser.scope_state.module_names.count() == 1);
+}
+
+test "parse_module_item parses imports, exports and statements one at a time" {
+    try expect_items(
+        "import a from \"m\";\nimport(\"n\");\nimport.meta;\nexport { a };\nlet b = 1;",
+        \\ImportDeclaration
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier a
+        \\  source: Literal "m"
+        \\ExpressionStatement
+        \\  expression: ImportExpression
+        \\    source: Literal "n"
+        \\ExpressionStatement
+        \\  expression: MetaProperty
+        \\    meta: Identifier import
+        \\    property: Identifier meta
+        \\ExportNamedDeclaration
+        \\  specifiers:
+        \\    ExportSpecifier
+        \\      local: Identifier a
+        \\      exported: Identifier a
+        \\VariableDeclaration kind=let
+        \\  declarations:
+        \\    VariableDeclarator
+        \\      id: Identifier b
+        \\      init: Literal 1
+        \\
     );
-    defer gpa.free(call.function_name);
-    try expectEqualStrings("run", call.function_name);
-    try expectEqual(3, call.location.column);
-    try expectEqual(.end_of_file, test_parser.parser.current.kind);
+    try expect_items("    ", "");
+}
+
+test "parse_module_item passes module specifiers to the listener" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "import \"a\";\nexport * from \"b\";");
+    defer deinit_fixture(gpa, &fixture);
+    while (try parser_module.parse_module_item(gpa, &fixture.parser)) |_| {
+        syntax_tree.clear_tree(&fixture.tree);
+    }
+    try expectEqualStrings("a@1:8\nb@2:15\n", fixture.requests.items);
+}
+
+test "parse_module_item resets the context before each item" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a;\nb;");
+    defer deinit_fixture(gpa, &fixture);
+    fixture.parser.context.in_function = true;
+    _ = try parser_module.parse_module_item(gpa, &fixture.parser);
+    try expectEqual(parser_module.module_context, fixture.parser.context);
+}
+
+test "parse_module_item checks the exports once the module ends" {
+    try expect_items_error("export { a };", 1, 10, "The module exports a name it never declares.");
+    try expect_items_error("let a;\nlet a;", 2, 5, "This name is already declared in this scope.");
+    try expect_items_error("a b;", 1, 3, "Expected `;` or a new line here.");
+}
+
+test "parse_module_item checks the private names of each item" {
+    try expect_items_error(
+        "class A { #a; }\nthis.#a;",
+        2,
+        6,
+        "This private name is not declared by a class around it.",
+    );
+    try expect_items(
+        "class A { m() { return this.#b; } #b; }",
+        \\ClassDeclaration
+        \\  id: Identifier A
+        \\  body: ClassBody
+        \\    body:
+        \\      MethodDefinition kind=method
+        \\        key: Identifier m
+        \\        value: FunctionExpression
+        \\          body: BlockStatement
+        \\            body:
+        \\              ReturnStatement
+        \\                argument: MemberExpression
+        \\                  object: ThisExpression
+        \\                  property: PrivateIdentifier b
+        \\      PropertyDefinition
+        \\        key: PrivateIdentifier b
+        \\
+    );
+}
+
+test "__parse_module_item_tree hands each kind of item to its rule" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "import \"a\"; import.meta; export {}; a;");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const import = try parser_module.__parse_module_item_tree(gpa, parser);
+    try expect(syntax_tree.node_at(&fixture.tree, import).data == .import_declaration);
+    const meta = try parser_module.__parse_module_item_tree(gpa, parser);
+    try expect(syntax_tree.node_at(&fixture.tree, meta).data == .expression_statement);
+    const exported = try parser_module.__parse_module_item_tree(gpa, parser);
+    try expect(syntax_tree.node_at(&fixture.tree, exported).data == .export_named_declaration);
+    const statement = try parser_module.__parse_module_item_tree(gpa, parser);
+    try expect(syntax_tree.node_at(&fixture.tree, statement).data == .expression_statement);
+    try expectEqual(Token.Kind.end_of_file, parser.current.kind);
 }
 
 //
-// Checks __parse_function_call reports each token of the call that is wrong or missing, with the
-// caller's message for a missing name.
+// Parses `source` with parse_module_item to its end, for checkAllAllocationFailures.
 //
-test "__parse_function_call reports each wrong token" {
-    try expect_syntax_error(
-        "function f() { print(\"a\") } f()",
-        .entry,
-        1,
-        22,
-        "Expected ')'. The call passes no arguments.",
-    );
-    try expect_syntax_error(
-        "function f() {} f",
-        .entry,
-        1,
-        18,
-        "Expected '(' after the function name.",
-    );
+fn parse_all(gpa: Allocator, source: []const u8) !void {
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    try parse_items(gpa, source, &output);
+}
 
+test "parse_module_item frees what it allocated when it runs out of memory" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, parse_all, .{
+        "import a, { b as c } from \"m\" with { type: \"json\" };\n" ++
+            "export { a, c as \"d\" };\nexport default function f() {}\n" ++
+            "outer: for (let i of a) { switch (i) { case 1: break outer; default: } }\n" ++
+            "try { throw a; } catch ({ e }) { var g; }\nclass K { #p; m() { this.#p; } }",
+    });
+}
+
+test "advance moves to the peeked token, then to new ones" {
     const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "(");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-    try expectError(
-        error.InvalidSyntax,
-        parser_module.__parse_function_call(gpa, &test_parser.parser, "caller", &diagnostic),
-    );
-    try expectEqual(1, diagnostic.location.column);
-    try expectEqualStrings("caller", diagnostic.message);
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    _ = try parser_module.peek(gpa, parser);
+    try parser_module.advance(gpa, parser);
+    try expectEqualStrings("b", parser.current.text);
+    try expect(parser.peeked == null);
+    try parser_module.advance(gpa, parser);
+    try expectEqualStrings("c", parser.current.text);
+    try parser_module.advance(gpa, parser);
+    try expectEqual(Token.Kind.end_of_file, parser.current.kind);
+}
+
+test "advance reports an error in the next token" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a \"b");
+    defer deinit_fixture(gpa, &fixture);
+    try expectError(error.InvalidSyntax, parser_module.advance(gpa, &fixture.parser));
+}
+
+test "peek reads the token after the current one once" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const first = try parser_module.peek(gpa, parser);
+    try expectEqualStrings("b", first.text);
+    const second = try parser_module.peek(gpa, parser);
+    try expectEqualStrings("b", second.text);
+    try expectEqualStrings("a", parser.current.text);
+}
+
+test "rescan_regular_expression reads a `/` or `/=` again as a regular expression" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "/a/g /=b/;");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    try parser_module.rescan_regular_expression(gpa, parser);
+    try expectEqual(Token.Kind.regular_expression, parser.current.kind);
+    try expectEqualStrings("/a/g", parser.current.text);
+    try parser_module.advance(gpa, parser);
+    try expectEqual(Token.Kind.slash_equal, parser.current.kind);
+    try parser_module.rescan_regular_expression(gpa, parser);
+    try expectEqual(Token.Kind.regular_expression, parser.current.kind);
+    try parser_module.advance(gpa, parser);
+    try expectEqual(Token.Kind.semicolon, parser.current.kind);
+}
+
+test "rescan_template_continuation reads a `}` again as the rest of a template" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "`a${b}c${d}e`");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    try expectEqual(Token.Kind.template_head, parser.current.kind);
+    try parser_module.advance(gpa, parser);
+    try parser_module.advance(gpa, parser);
+    try parser_module.rescan_template_continuation(gpa, parser);
+    try expectEqual(Token.Kind.template_middle, parser.current.kind);
+    try parser_module.advance(gpa, parser);
+    try parser_module.advance(gpa, parser);
+    try parser_module.rescan_template_continuation(gpa, parser);
+    try expectEqual(Token.Kind.template_tail, parser.current.kind);
+}
+
+test "fail fills in the diagnostic and returns InvalidSyntax" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c");
+    defer deinit_fixture(gpa, &fixture);
+    const location: SourceLocation = .{
+        .line = 3,
+        .column = 7,
+    };
+    const result = parser_module.fail(&fixture.parser, location, "Something is wrong.");
+    try expectEqual(error.InvalidSyntax, result);
+    try expect_diagnostic(&fixture, 3, 7, "Something is wrong.");
+}
+
+test "expect moves past a token of the kind and reports any other" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "( a )");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const location = try parser_module.expect(gpa, parser, .left_parenthesis, "Expected `(`.");
+    try expectEqual(@as(u64, 1), location.column);
+    try expectEqualStrings("a", parser.current.text);
+    const result = parser_module.expect(gpa, parser, .right_parenthesis, "Expected `)`.");
+    try expectError(error.InvalidSyntax, result);
+    try expect_diagnostic(&fixture, 1, 3, "Expected `)`.");
+}
+
+test "eat moves past a token of the kind only" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "; a;");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    try expect(try parser_module.eat(gpa, parser, .semicolon));
+    try expect(!try parser_module.eat(gpa, parser, .semicolon));
+    try expectEqualStrings("a", parser.current.text);
+}
+
+test "is_keyword matches an unescaped keyword only" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "of \\u006ff \"of\"");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    try expect(parser_module.is_keyword(parser, .of));
+    try expect(!parser_module.is_keyword(parser, .as));
+    try parser_module.advance(gpa, parser);
+    try expectEqual(tokenizer_module.Keyword.of, parser.current.keyword);
+    try expect(!parser_module.is_keyword(parser, .of));
+    try parser_module.advance(gpa, parser);
+    try expect(!parser_module.is_keyword(parser, .of));
+}
+
+test "eat_keyword moves past the keyword only" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "as of;");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    try expect(!try parser_module.eat_keyword(gpa, parser, .of));
+    try expect(try parser_module.eat_keyword(gpa, parser, .as));
+    try expectEqualStrings("of", parser.current.text);
+}
+
+test "expect_keyword moves past the keyword and reports anything else" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "from x;");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const location = try parser_module.expect_keyword(gpa, parser, .from, "Expected `from`.");
+    try expectEqual(@as(u64, 1), location.column);
+    const result = parser_module.expect_keyword(gpa, parser, .from, "Expected `from`.");
+    try expectError(error.InvalidSyntax, result);
+    try expect_diagnostic(&fixture, 1, 6, "Expected `from`.");
+}
+
+test "consume_semicolon accepts `;`, `}`, the end and a new line, and nothing else" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "; }\nb c");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    try parser_module.consume_semicolon(gpa, parser);
+    try expectEqual(Token.Kind.right_brace, parser.current.kind);
+    try parser_module.consume_semicolon(gpa, parser);
+    try expectEqual(Token.Kind.right_brace, parser.current.kind);
+    try parser_module.advance(gpa, parser);
+    try parser_module.consume_semicolon(gpa, parser);
+    try expectEqualStrings("b", parser.current.text);
+    try parser_module.advance(gpa, parser);
+    try expectError(error.InvalidSyntax, parser_module.consume_semicolon(gpa, parser));
+    try expect_diagnostic(&fixture, 2, 3, "Expected `;` or a new line here.");
+    try parser_module.advance(gpa, parser);
+    try parser_module.consume_semicolon(gpa, parser);
+    try expectEqual(Token.Kind.end_of_file, parser.current.kind);
+}
+
+test "add_node adds a node that is not parenthesized and returns its index" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c");
+    defer deinit_fixture(gpa, &fixture);
+    const location: SourceLocation = .{
+        .line = 2,
+        .column = 4,
+    };
+    const first = try parser_module.add_node(gpa, &fixture.parser, location, .empty_statement);
+    const second = try parser_module.add_node(gpa, &fixture.parser, location, .debugger_statement);
+    try expectEqual(@as(NodeIndex, 0), first);
+    try expectEqual(@as(NodeIndex, 1), second);
+    const node = syntax_tree.node_at(&fixture.tree, second);
+    try expect(!node.is_parenthesized);
+    try expectEqual(location, node.location);
+    try expect(node.data == .debugger_statement);
+}
+
+test "node_pointer returns the node for a rule to change" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const index = try parser_module.parse_identifier_reference(gpa, parser);
+    parser_module.node_pointer(parser, index).is_parenthesized = true;
+    try expect(syntax_tree.node_at(&fixture.tree, index).is_parenthesized);
+}
+
+test "begin_list, push_list_item and finish_list build a list from the scratch stack" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const outer = parser_module.begin_list(parser);
+    try expectEqual(@as(u32, 0), outer);
+    const a = try parser_module.parse_identifier_reference(gpa, parser);
+    try parser_module.push_list_item(gpa, parser, a);
+    const inner = parser_module.begin_list(parser);
+    try expectEqual(@as(u32, 1), inner);
+    const b = try parser_module.parse_identifier_reference(gpa, parser);
+    try parser_module.push_list_item(gpa, parser, b);
+    const inner_list = try parser_module.finish_list(gpa, parser, inner);
+    const c = try parser_module.parse_identifier_reference(gpa, parser);
+    try parser_module.push_list_item(gpa, parser, c);
+    const outer_list = try parser_module.finish_list(gpa, parser, outer);
+    try expectEqual(@as(usize, 0), parser.scratch.items.len);
+    const inner_items = syntax_tree.node_list_items(&fixture.tree, inner_list);
+    try std.testing.expectEqualSlices(NodeIndex, &.{b}, inner_items);
+    const outer_items = syntax_tree.node_list_items(&fixture.tree, outer_list);
+    try std.testing.expectEqualSlices(NodeIndex, &.{ a, c }, outer_items);
+    const empty = try parser_module.finish_list(gpa, parser, parser_module.begin_list(parser));
+    try expectEqual(@as(u32, 0), empty.count);
+}
+
+test "add_token_text copies the current token's text into the tree" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "name other");
+    defer deinit_fixture(gpa, &fixture);
+    const reference = try parser_module.add_token_text(gpa, &fixture.parser);
+    try parser_module.advance(gpa, &fixture.parser);
+    try parser_module.advance(gpa, &fixture.parser);
+    try expectEqualStrings("name", syntax_tree.string_bytes(&fixture.tree, reference));
+}
+
+test "parse_identifier_name takes any name, reserved words too" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "class \\u0061wait 1");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const class = try parser_module.parse_identifier_name(gpa, parser);
+    try expectEqualStrings("class", identifier_text(&fixture, class));
+    const escaped = try parser_module.parse_identifier_name(gpa, parser);
+    try expectEqualStrings("await", identifier_text(&fixture, escaped));
+    try expectEqual(@as(u64, 7), syntax_tree.node_at(&fixture.tree, escaped).location.column);
+    const result = parser_module.parse_identifier_name(gpa, parser);
+    try expectError(error.InvalidSyntax, result);
+    try expect_diagnostic(&fixture, 1, 18, "Expected a name here.");
 }
 
 //
-// Checks __expect_identifier accepts the identifier with the given text and moves on, and
-// reports another identifier or another kind of token without moving on.
+// Sets up a parser over `source`, with `context` in place of the module context, and checks that
+// check_identifier(parser, is_binding) at the first token reports `message`, or nothing when
+// `message` is null.
 //
-test "__expect_identifier matches the text of the identifier" {
+fn expect_check_identifier(
+    source: []const u8,
+    context: parser_module.Context,
+    is_binding: bool,
+    message: ?[]const u8,
+) !void {
     const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "console log (");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-    const parser = &test_parser.parser;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    fixture.parser.context = context;
+    const result = parser_module.check_identifier(&fixture.parser, is_binding);
+    if (message) |text| {
+        try expectError(error.InvalidSyntax, result);
+        try expect_diagnostic(&fixture, 1, 1, text);
+    } else {
+        try result;
+    }
+}
 
-    try parser_module.__expect_identifier(gpa, parser, "console", "first", &diagnostic);
-    try expectEqualStrings("log", parser.current.text);
-
-    try expectError(
-        error.InvalidSyntax,
-        parser_module.__expect_identifier(gpa, parser, "console", "second", &diagnostic),
+test "check_identifier refuses reserved words and the names a context forbids" {
+    const module = parser_module.module_context;
+    var static_block = module;
+    static_block.in_static_block = true;
+    var class_field = module;
+    class_field.forbids_arguments = true;
+    try expect_check_identifier("name", module, true, null);
+    try expect_check_identifier("eval", module, false, null);
+    try expect_check_identifier("arguments", module, false, null);
+    try expect_check_identifier("async of", module, true, null);
+    try expect_check_identifier("1234", module, false, "Expected a name here.");
+    const await_message = "`await` is a reserved word in a module.";
+    try expect_check_identifier("await", module, false, await_message);
+    try expect_check_identifier("\\u0061wait", module, false, await_message);
+    try expect_check_identifier(
+        "await",
+        static_block,
+        false,
+        "A class static block cannot use `await`.",
     );
-    try expectEqual(9, diagnostic.location.column);
-    try expectEqualStrings("second", diagnostic.message);
-    try expectEqualStrings("log", parser.current.text);
-
-    try parser_module.__expect_identifier(gpa, parser, "log", "third", &diagnostic);
-    try expectError(
-        error.InvalidSyntax,
-        parser_module.__expect_identifier(gpa, parser, "log", "fourth", &diagnostic),
+    const reserved_message = "This reserved word cannot be a name.";
+    try expect_check_identifier("yield", module, false, reserved_message);
+    try expect_check_identifier("let;", module, true, reserved_message);
+    try expect_check_identifier("\\u0063lass", module, false, reserved_message);
+    try expect_check_identifier(
+        "arguments",
+        class_field,
+        false,
+        "A class field cannot use `arguments`.",
     );
-    try expectEqual(13, diagnostic.location.column);
-    try expectEqual(.left_parenthesis, parser.current.kind);
+    const declare_message = "A module cannot declare `eval` or `arguments`.";
+    try expect_check_identifier("eval", module, true, declare_message);
+    try expect_check_identifier("arguments", module, true, declare_message);
+}
+
+test "parse_binding_identifier parses a name a module can declare" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a\\u0062 eval");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const name = try parser_module.parse_binding_identifier(gpa, parser);
+    try expectEqualStrings("ab", identifier_text(&fixture, name));
+    const result = parser_module.parse_binding_identifier(gpa, parser);
+    try expectError(error.InvalidSyntax, result);
+    try expect_diagnostic(&fixture, 1, 9, "A module cannot declare `eval` or `arguments`.");
+}
+
+test "parse_identifier_reference parses a name that refers to a binding" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "eval this");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const name = try parser_module.parse_identifier_reference(gpa, parser);
+    try expectEqualStrings("eval", identifier_text(&fixture, name));
+    const result = parser_module.parse_identifier_reference(gpa, parser);
+    try expectError(error.InvalidSyntax, result);
+    try expect_diagnostic(&fixture, 1, 6, "This reserved word cannot be a name.");
 }
 
 //
-// Checks __expect_token returns a token of the expected kind and moves on, reports another kind
-// without moving on, and stays at end_of_file.
+// Checks that the parser's context is the one with_context set, then fails when `should_fail`.
 //
-test "__expect_token checks the kind of the next token" {
-    const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "( )");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-    const parser = &test_parser.parser;
+fn check_context_inside(gpa: Allocator, parser: *Parser, should_fail: bool) SyntaxError!u32 {
+    _ = gpa;
+    if (!parser.context.in_iteration) {
+        return error.InvalidSyntax;
+    }
+    if (should_fail) {
+        return parser_module.fail(parser, parser.current.location, "Failed inside.");
+    }
+    return 7;
+}
 
-    const token = try parser_module.__expect_token(
+test "with_context sets the context for the call and restores it, even on an error" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    var context = parser_module.module_context;
+    context.in_iteration = true;
+    const value = try parser_module.with_context(
         gpa,
         parser,
-        .left_parenthesis,
-        "a",
-        &diagnostic,
+        context,
+        check_context_inside,
+        .{false},
     );
-    try expectEqual(1, token.location.column);
-    try expectEqual(.right_parenthesis, parser.current.kind);
-
-    try expectError(
-        error.InvalidSyntax,
-        parser_module.__expect_token(gpa, parser, .left_brace, "b", &diagnostic),
-    );
-    try expectEqual(3, diagnostic.location.column);
-    try expectEqualStrings("b", diagnostic.message);
-    try expectEqual(.right_parenthesis, parser.current.kind);
-
-    _ = try parser_module.__expect_token(gpa, parser, .right_parenthesis, "c", &diagnostic);
-    const end = try parser_module.__expect_token(gpa, parser, .end_of_file, "d", &diagnostic);
-    try expectEqual(4, end.location.column);
-    try expectEqual(.end_of_file, parser.current.kind);
-}
-
-//
-// Checks __advance_parser reads a new token, or takes the one __peek_token already read.
-//
-test "__advance_parser moves to the next token" {
-    const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "a b c");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-    const parser = &test_parser.parser;
-
-    try parser_module.__advance_parser(gpa, parser, &diagnostic);
-    try expectEqualStrings("b", parser.current.text);
-    _ = try parser_module.__peek_token(gpa, parser, &diagnostic);
-    try parser_module.__advance_parser(gpa, parser, &diagnostic);
-    try expectEqualStrings("c", parser.current.text);
-    try expectEqual(null, parser.peeked);
-    try parser_module.__advance_parser(gpa, parser, &diagnostic);
-    try expectEqual(.end_of_file, parser.current.kind);
-}
-
-//
-// Checks __peek_token reads the token after the current one once, and leaves the current one in
-// place with its text.
-//
-test "__peek_token looks one token ahead" {
-    const gpa = std.testing.allocator;
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "console.log");
-    defer deinit_test_parser(gpa, &test_parser);
-    var diagnostic: Diagnostic = undefined;
-    const parser = &test_parser.parser;
-
-    const first = try parser_module.__peek_token(gpa, parser, &diagnostic);
-    const second = try parser_module.__peek_token(gpa, parser, &diagnostic);
-    try expectEqual(.period, first.kind);
-    try expectEqual(8, second.location.column);
-    try expectEqualStrings("console", parser.current.text);
-    try expect(parser.peeked != null);
+    try expectEqual(@as(u32, 7), value);
+    try expectEqual(parser_module.module_context, parser.context);
+    const result = parser_module.with_context(gpa, parser, context, check_context_inside, .{true});
+    try expectError(error.InvalidSyntax, result);
+    try expect_diagnostic(&fixture, 1, 1, "Failed inside.");
+    try expectEqual(parser_module.module_context, parser.context);
 }

@@ -1,0 +1,9 @@
+custom:21C v2
+custom:P(1,2) v1
+json:{"plain":true}
+json:[1,2]
+json:null
+the symbol stays out of JSON and keys: {"x":1,"y":2} x,y
+but it is an own property: 1 true
+registered symbols match across lookups: true
+a,b

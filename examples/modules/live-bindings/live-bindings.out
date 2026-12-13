@@ -1,0 +1,13 @@
+at the start: 0 0 0 0 0 0
+after two increments: 2 2 2 2 2 0
+after reset: 0 0 0 0 0 0
+assigning to an import throws a TypeError
+assigning to a namespace property throws a TypeError
+after the failed assignments: 0 0 0 0 0 0
+mode before: first version
+mode after: upgraded version (from the function named upgradedMode)
+theme: light light
+theme after setTheme: dark dark
+after timer 1: 1 1 1 1 1 0
+after timer 2: 2 2 2 2 2 0
+after timer 3: 3 3 3 3 3 0

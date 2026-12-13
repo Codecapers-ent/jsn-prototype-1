@@ -1,0 +1,1 @@
+examples/syntax-errors/unterminated-regular-expression.js:2:5: This regular expression has no closing `/`.

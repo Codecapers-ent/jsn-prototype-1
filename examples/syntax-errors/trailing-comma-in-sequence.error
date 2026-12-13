@@ -1,0 +1,1 @@
+examples/syntax-errors/trailing-comma-in-sequence.js:2:10: A trailing comma or rest element in parentheses needs `=>` after them.

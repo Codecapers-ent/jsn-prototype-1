@@ -1,0 +1,1 @@
+examples/syntax-errors/return-outside-function.js:2:1: A `return` statement can only appear in a function.

@@ -1,0 +1,8 @@
+NaN   S . . . .
+0     . S = . .
+-0    . = S . .
+0     . . . S .
+null  . . . . S
+includes finds NaN: true indexOf does not: -1
+set size: 2
+map lookup with +0: zero

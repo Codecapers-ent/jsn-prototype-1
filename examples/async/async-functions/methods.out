@@ -1,0 +1,12 @@
+declaration: 42
+expression: 15
+arrow function: 5
+arrow function without braces: -8
+object method: 123
+computed method: a method with a computed name
+static method then deposit: 15
+private method in a loop: 21
+subclass method calling super: 55
+each async function is an AsyncFunction
+an async arrow function has no prototype: true
+async methods have the names addToBase and open

@@ -1,0 +1,78 @@
+Program
+  body:
+    TryStatement
+      block: BlockStatement
+      handler: CatchClause
+        param: Identifier e
+        body: BlockStatement
+    TryStatement
+      block: BlockStatement
+      finalizer: BlockStatement
+    TryStatement
+      block: BlockStatement
+      handler: CatchClause
+        param: Identifier e
+        body: BlockStatement
+      finalizer: BlockStatement
+    TryStatement
+      block: BlockStatement
+      handler: CatchClause
+        body: BlockStatement
+    TryStatement
+      block: BlockStatement
+      handler: CatchClause
+        body: BlockStatement
+      finalizer: BlockStatement
+    TryStatement
+      block: BlockStatement
+        body:
+          ExpressionStatement
+            expression: CallExpression
+              callee: Identifier a
+      handler: CatchClause
+        param: ObjectPattern
+          properties:
+            Property shorthand kind=init
+              key: Identifier message
+              value: Identifier message
+            Property shorthand kind=init
+              key: Identifier stack
+              value: Identifier stack
+        body: BlockStatement
+          body:
+            ExpressionStatement
+              expression: CallExpression
+                callee: Identifier b
+                arguments:
+                  Identifier message
+    TryStatement
+      block: BlockStatement
+        body:
+          ExpressionStatement
+            expression: CallExpression
+              callee: Identifier a
+      handler: CatchClause
+        param: ArrayPattern
+          elements:
+            Identifier first
+        body: BlockStatement
+    TryStatement
+      block: BlockStatement
+        body:
+          TryStatement
+            block: BlockStatement
+              body:
+                ExpressionStatement
+                  expression: CallExpression
+                    callee: Identifier inner
+            finalizer: BlockStatement
+              body:
+                ExpressionStatement
+                  expression: CallExpression
+                    callee: Identifier cleanup
+      handler: CatchClause
+        param: Identifier outer
+        body: BlockStatement
+          body:
+            ThrowStatement
+              argument: Identifier outer

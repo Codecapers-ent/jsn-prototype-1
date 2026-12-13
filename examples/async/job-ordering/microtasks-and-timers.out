@@ -1,0 +1,13 @@
+1 synchronous start
+2 async function body before the first await
+3 synchronous end
+4 first queueMicrotask
+5 first then
+6 after the first await
+7 second queueMicrotask, queued after the first then
+8 second then, queued when the first then returned
+9 after the second await
+10 first timer of delay 0
+11 microtask queued by the first timer runs before the second timer
+12 queueMicrotask from the first timer
+13 second timer of delay 0

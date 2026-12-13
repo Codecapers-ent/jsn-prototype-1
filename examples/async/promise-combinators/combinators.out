@@ -1,0 +1,17 @@
+all keeps the input order: slow, fast, plain
+all rejects with the first rejection: all failed early
+allSettled: fulfilled with good
+allSettled: rejected with bad
+allSettled: fulfilled with 42
+any takes the first fulfilment: second wins
+any rejects with an AggregateError of 2 errors
+its errors keep the input order: one, two
+race takes the first to settle: hare
+race rejects when the first to settle rejects: the race failed
+a race against a timeout: in time
+the losing timeout still rejects later and is caught
+all of nothing: []
+allSettled of nothing: []
+any of nothing rejects with an AggregateError
+race of nothing never settles
+all takes any iterable: set member, another

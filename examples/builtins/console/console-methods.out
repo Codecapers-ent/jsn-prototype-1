@@ -1,0 +1,23 @@
+info goes to standard output
+debug goes to standard output
+Group title
+  indented once
+    {
+      multi: 'line',
+      object: [
+        'with',   'an',
+        'array',  'that',
+        'is',     'long',
+        'enough', 'to',
+        'wrap',   'here'
+      ]
+    }
+  back to one level
+not indented
+default: 1
+default: 2
+label: 1
+default: 1
+'a string from dir'
+{ dir: { depth: { two: [Object] } } }
+function function

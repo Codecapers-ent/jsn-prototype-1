@@ -1,0 +1,3 @@
+//
+// Tests scope-analysis.zig.
+//

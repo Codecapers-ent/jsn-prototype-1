@@ -1,0 +1,22 @@
+0 is falsy
+-0 is falsy
+1 is truthy
+"" is falsy
+"0" is truthy
+" " is truthy
+null is falsy
+undefined is falsy
+NaN is falsy
+[] is truthy
+{} is truthy
+false is falsy
+true is truthy
+0n is falsy
+Infinity is truthy
+false true true false
+second 0 fallback first
+null null
+calls made: a c e f g
+true false false
+a Boolean object is truthy
+2 10 -1

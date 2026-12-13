@@ -1,0 +1,13 @@
+outer start
+inner 1
+inner 2
+inner returned: inner result
+a
+b
+10
+20
+set item
+outer end
+1,2,3,4,5,6
+  echo received first
+  echo received second

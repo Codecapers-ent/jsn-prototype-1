@@ -1,0 +1,8 @@
+then got 2
+catch got broken at 2
+finally receives 0 arguments
+after finally recovered
+from inner promise
+TypeError: inner rejection
+RangeError
+chain done

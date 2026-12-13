@@ -1,0 +1,12 @@
+all: slow,fast,plain,4
+all rejected: all failed
+fulfilled kept
+rejected lost
+fulfilled 3
+any: third ok
+AggregateError a,b
+race: quick
+race rejected: quick failure
+0 0
+any of nothing: AggregateError 0
+true

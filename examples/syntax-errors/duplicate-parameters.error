@@ -1,0 +1,1 @@
+examples/syntax-errors/duplicate-parameters.js:2:15: A function cannot have two parameters of the same name.

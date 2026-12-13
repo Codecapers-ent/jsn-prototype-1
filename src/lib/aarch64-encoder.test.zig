@@ -399,3 +399,134 @@ test "pop_frame is fd 7b c1 a8" {
     // ldp x29, x30, [sp], #16
     try expectEqualSlices(u8, "\xfd\x7b\xc1\xa8", &encoder.pop_frame);
 }
+
+//
+// Checks `sub ..., lsl #12` with one page, the largest immediate and a numbered register.
+//
+test "encode_sub_immediate_shifted12 encodes the shifted immediate" {
+    // sub sp, sp, #1, lsl #12
+    try expectEqualSlices(
+        u8,
+        "\xff\x07\x40\xd1",
+        &encoder.encode_sub_immediate_shifted12(.sp, .sp, 1),
+    );
+    // sub sp, sp, #4095, lsl #12
+    try expectEqualSlices(
+        u8,
+        "\xff\xff\x7f\xd1",
+        &encoder.encode_sub_immediate_shifted12(.sp, .sp, 4095),
+    );
+    // sub x16, x16, #2, lsl #12
+    try expectEqualSlices(
+        u8,
+        "\x10\x0a\x40\xd1",
+        &encoder.encode_sub_immediate_shifted12(.x16, .x16, 2),
+    );
+}
+
+//
+// Checks `subs Xd, Xn, #immediate` with the loop counter's decrement and the largest immediate.
+//
+test "encode_subs_immediate encodes each operand" {
+    // subs x16, x16, #1
+    try expectEqualSlices(u8, "\x10\x06\x00\xf1", &encoder.encode_subs_immediate(.x16, .x16, 1));
+    // subs x0, x9, #4095
+    try expectEqualSlices(u8, "\x20\xfd\x3f\xf1", &encoder.encode_subs_immediate(.x0, .x9, 4095));
+}
+
+//
+// Checks `cmp Xn, #immediate` with zero, the largest immediate and another register.
+//
+test "encode_cmp_immediate encodes the register and the immediate" {
+    // cmp x9, #0
+    try expectEqualSlices(u8, "\x3f\x01\x00\xf1", &encoder.encode_cmp_immediate(.x9, 0));
+    // cmp x9, #4095
+    try expectEqualSlices(u8, "\x3f\xfd\x3f\xf1", &encoder.encode_cmp_immediate(.x9, 4095));
+    // cmp x0, #17
+    try expectEqualSlices(u8, "\x1f\x44\x00\xf1", &encoder.encode_cmp_immediate(.x0, 17));
+}
+
+//
+// Checks `b.ne` with a forward, a backward and the largest displacement.
+//
+test "encode_branch_not_equal encodes the displacement" {
+    // b.ne #8
+    try expectEqualSlices(u8, "\x41\x00\x00\x54", &encoder.encode_branch_not_equal(8));
+    // b.ne #-12
+    try expectEqualSlices(u8, "\xa1\xff\xff\x54", &encoder.encode_branch_not_equal(-12));
+    // b.ne #1048572
+    try expectEqualSlices(u8, "\xe1\xff\x7f\x54", &encoder.encode_branch_not_equal(1048572));
+}
+
+//
+// Checks `str Xt, [Xn|SP, #offset]` with the stack pointer, the largest offset and numbered bases.
+//
+test "encode_str64_unsigned_offset encodes each operand" {
+    // str x0, [sp]
+    try expectEqualSlices(
+        u8,
+        "\xe0\x03\x00\xf9",
+        &encoder.encode_str64_unsigned_offset(.x0, .sp, 0),
+    );
+    // str x5, [sp, #40]
+    try expectEqualSlices(
+        u8,
+        "\xe5\x17\x00\xf9",
+        &encoder.encode_str64_unsigned_offset(.x5, .sp, 40),
+    );
+    // str x9, [x17, #32760]
+    try expectEqualSlices(
+        u8,
+        "\x29\xfe\x3f\xf9",
+        &encoder.encode_str64_unsigned_offset(.x9, .x17, 32760),
+    );
+    // str x30, [x9, #8]
+    try expectEqualSlices(
+        u8,
+        "\x3e\x05\x00\xf9",
+        &encoder.encode_str64_unsigned_offset(.x30, .x9, 8),
+    );
+}
+
+//
+// Checks the `str xzr, [sp]` bytes.
+//
+test "probe_sp is str xzr, [sp]" {
+    // str xzr, [sp]
+    try expectEqualSlices(u8, "\xff\x03\x00\xf9", &encoder.probe_sp);
+}
+
+//
+// Checks `add Xd, Xn, Xm` with scratch registers and the return address register.
+//
+test "encode_add_register encodes the three registers" {
+    // add x9, x9, x10
+    try expectEqualSlices(u8, "\x29\x01\x0a\x8b", &encoder.encode_add_register(.x9, .x9, .x10));
+    // add x17, x1, x30
+    try expectEqualSlices(u8, "\x31\x00\x1e\x8b", &encoder.encode_add_register(.x17, .x1, .x30));
+}
+
+//
+// Checks `add Xd, sp, Xm` with several registers. The assembler prints it without the uxtx it
+// encodes, because UXTX is the default extension when an operand is the stack pointer.
+//
+test "encode_add_stack_pointer_register encodes the two registers" {
+    // add x17, sp, x17
+    try expectEqualSlices(
+        u8,
+        "\xf1\x63\x31\x8b",
+        &encoder.encode_add_stack_pointer_register(.x17, .x17),
+    );
+    // add x9, sp, x10
+    try expectEqualSlices(
+        u8,
+        "\xe9\x63\x2a\x8b",
+        &encoder.encode_add_stack_pointer_register(.x9, .x10),
+    );
+    // add x0, sp, x30, uxtx
+    try expectEqualSlices(
+        u8,
+        "\xe0\x63\x3e\x8b",
+        &encoder.encode_add_stack_pointer_register(.x0, .x30),
+    );
+}

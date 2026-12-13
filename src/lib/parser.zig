@@ -1,30 +1,177 @@
 //
-// Parses one jsn module into the tree in ast.zig, by recursive descent: one function for each rule
-// of the grammar in docs/language.md, each reading the tokens its rule names. It reads the tokens
-// one at a time from a Tokenizer and keeps only the current token and, when a rule needs it, the
-// one after, so no list of tokens is ever built.
+// Parses a JavaScript module, one top-level item at a time, into the syntax tree in
+// syntax-tree.zig, by recursive descent with one function for each rule of the grammar in
+// docs/language.md. This file holds the parser's state and the helpers every rule uses: reading
+// tokens, reporting errors, adding nodes, automatic semicolon insertion and the names the rules
+// check. The rules themselves are in the parse-<area>.zig files. It reads the tokens one at a
+// time from a Tokenizer and keeps only the current token and, when a rule needs it, the one
+// after, so no list of tokens is ever built.
 //
 
 const std = @import("std");
-const ast = @import("ast.zig");
 const diagnostic_module = @import("diagnostic.zig");
+const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
+const parse_classes = @import("parse-classes.zig");
+const parse_modules = @import("parse-modules.zig");
+const parse_scopes = @import("parse-scopes.zig");
+const parse_statements = @import("parse-statements.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Diagnostic = diagnostic_module.Diagnostic;
+const SourceLocation = diagnostic_module.SourceLocation;
+const SyntaxError = diagnostic_module.SyntaxError;
+const Keyword = tokenizer_module.Keyword;
 const Token = tokenizer_module.Token;
 const Tokenizer = tokenizer_module.Tokenizer;
+const NodeIndex = syntax_tree.NodeIndex;
+const NodeList = syntax_tree.NodeList;
+const StringReference = syntax_tree.StringReference;
+const Tree = syntax_tree.Tree;
 
 //
-// The errors parse returns: those of the tokenizer, and those of the import listener, which can
-// only run out of memory.
+// The errors every parse function returns: those of the tokenizer, and those of the module request
+// listener, which can only run out of memory.
 //
 pub const ParseError = tokenizer_module.TokenizeError;
 
 //
+// Hears about each module specifier of a static import or export while it is the current token,
+// so the compiler can start loading the module it names while the parser carries on, and a
+// syntax error later in the file never hides an import before it.
+//
+pub const ModuleRequestListener = struct {
+    //
+    // The state on_module_request needs, passed back to it on every call.
+    //
+    context: *anyopaque,
+
+    //
+    // Takes note of `specifier`, the value of the string literal at `location`, which is borrowed
+    // until the parser reads on. It can only run out of memory.
+    //
+    on_module_request: *const fn (
+        context: *anyopaque,
+        gpa: Allocator,
+        specifier: []const u8,
+        location: SourceLocation,
+    ) Allocator.Error!void,
+};
+
+//
+// What the code around the parser's place allows, which the rules for functions, classes and
+// loops set and restore, so a rule can check where `await`, `yield`, `return`, `break`,
+// `continue`, `super`, `new.target` and `arguments` stand.
+//
+pub const Context = struct {
+    //
+    // Whether the parser is in a function body, where `return` can stand.
+    //
+    in_function: bool,
+
+    //
+    // Whether an `await` expression can stand here: at the top level of the module and in an
+    // async function, outside its parameters.
+    //
+    is_async: bool,
+
+    //
+    // Whether a `yield` expression can stand here: in a generator function, outside its
+    // parameters.
+    //
+    is_generator: bool,
+
+    //
+    // Whether the parser is in a function's parameters, where `await` and `yield` expressions of
+    // that function cannot stand.
+    //
+    in_parameters: bool,
+
+    //
+    // Whether `super.name` and `super[name]` can stand here: in methods, class fields and static
+    // blocks, and arrow functions inside them.
+    //
+    allow_super_property: bool,
+
+    //
+    // Whether `super(...)` can stand here: in the constructor of a class with `extends`, and arrow
+    // functions inside it.
+    //
+    allow_super_call: bool,
+
+    //
+    // Whether `new.target` can stand here: in any function that is not an arrow function, class
+    // fields and static blocks, and arrow functions inside those.
+    //
+    allow_new_target: bool,
+
+    //
+    // Whether `arguments` cannot be named here: in class fields and static blocks, and arrow
+    // functions inside them.
+    //
+    forbids_arguments: bool,
+
+    //
+    // Whether the parser is in a class static block, where `await` cannot be used at all.
+    //
+    in_static_block: bool,
+
+    //
+    // Whether the parser is in a loop of the current function, where `continue` and a bare
+    // `break` can stand.
+    //
+    in_iteration: bool,
+
+    //
+    // Whether the parser is in a `switch` of the current function, where a bare `break` can
+    // stand.
+    //
+    in_switch: bool,
+
+    //
+    // The index in Parser.labels of the first label of the current function, because a label
+    // outside the function cannot be the target of a `break` or `continue` in it.
+    //
+    label_base: u32,
+};
+
+//
+// The context at the top level of a module: `await` can stand there, nothing else.
+//
+pub const module_context: Context = .{
+    .in_function = false,
+    .is_async = true,
+    .is_generator = false,
+    .in_parameters = false,
+    .allow_super_property = false,
+    .allow_super_call = false,
+    .allow_new_target = false,
+    .forbids_arguments = false,
+    .in_static_block = false,
+    .in_iteration = false,
+    .in_switch = false,
+    .label_base = 0,
+};
+
+//
+// A label around the statement being parsed.
+//
+pub const Label = struct {
+    //
+    // The label's name, in the tree's strings.
+    //
+    name: StringReference,
+
+    //
+    // Whether it labels a loop, so `continue` can name it.
+    //
+    is_loop: bool,
+};
+
+//
 // Where the parser is in the module. Every parse function takes it, so they share one place in
-// the tokens.
+// the tokens and one tree.
 //
 pub const Parser = struct {
     //
@@ -33,592 +180,463 @@ pub const Parser = struct {
     tokenizer: *Tokenizer,
 
     //
+    // The tree of the item being parsed.
+    //
+    tree: *Tree,
+
+    //
+    // The diagnostic an error fills in.
+    //
+    diagnostic: *Diagnostic,
+
+    //
+    // Hears about each module specifier.
+    //
+    module_request_listener: ModuleRequestListener,
+
+    //
     // The next token to read. Its text borrows the tokenizer.
     //
     current: Token,
 
     //
-    // The token after `current`, once __peek_token has read it, so __parse_statement can tell
-    // `console.` from a call. Its text borrows the tokenizer.
+    // The token after `current`, once peek has read it. Its text borrows the tokenizer.
     //
     peeked: ?Token,
+
+    //
+    // A stack of node indexes that the rules push the children of a list onto, then turn into a
+    // NodeList with finish_list, so building a list allocates only when the stack grows.
+    //
+    scratch: std.ArrayList(NodeIndex),
+
+    //
+    // The labels around the statement being parsed, outermost first.
+    //
+    labels: std.ArrayList(Label),
+
+    //
+    // What the code around the parser's place allows.
+    //
+    context: Context,
+
+    //
+    // The location of the first `{ a = 1 }` shorthand with an initializer in the expression being
+    // parsed, which is only valid once the expression turns into a pattern, or null.
+    //
+    cover_initializer_location: ?SourceLocation,
+
+    //
+    // The location of the first `await` or `yield` expression in the expression being parsed, so
+    // parameters of an arrow function, which are parsed as an expression first, can be refused
+    // when they hold one, or null.
+    //
+    yield_or_await_location: ?SourceLocation,
+
+    //
+    // The names each open scope declares and the names the module exports, for the early errors
+    // of parse-scopes.zig.
+    //
+    scope_state: parse_scopes.ScopeState,
 };
 
 //
-// Which grammar rule a module is parsed with: the file given to the compiler is an entry_module,
-// which ends with the call that starts the program, and every file it imports is an
-// imported_module, which has no call outside a function.
+// Sets up `parser` to parse the module `tokenizer` reads into `tree`, which the caller set up
+// with init_tree, filling in `diagnostic` on an error and passing module specifiers to
+// `module_request_listener`. It reads the first token.
 //
-pub const ModuleKind = enum {
-    entry,
-    imported,
-};
-
-//
-// Hears about each import declaration as soon as the parser has read it, so the compiler can start
-// loading the imported module while the parser carries on with the rest of the file.
-//
-pub const ImportListener = struct {
-    //
-    // The state on_import needs, passed back to it on every call.
-    //
-    context: *anyopaque,
-
-    //
-    // Takes note of `import`, which the parser still owns and frees later. It can only run out of
-    // memory.
-    //
-    on_import: *const fn (
-        context: *anyopaque,
-        gpa: Allocator,
-        import: *const ast.ImportDeclaration,
-    ) Allocator.Error!void,
-};
-
-//
-// Parses the module `tokenizer` reads into a Module for the compiler, with the grammar rule
-// `module_kind` names, and passes each import declaration to `import_listener` as soon as it is
-// read. The caller owns the Module and frees it with ast.free_module. When the source breaks the
-// grammar, it fills in `diagnostic` and returns error.InvalidSyntax, after passing on every import
-// before the error.
-//
-pub fn parse(
+pub fn init_parser(
     gpa: Allocator,
+    parser: *Parser,
     tokenizer: *Tokenizer,
-    module_kind: ModuleKind,
+    tree: *Tree,
     diagnostic: *Diagnostic,
-    import_listener: ImportListener,
-) ParseError!ast.Module {
-    var parser: Parser = .{
+    module_request_listener: ModuleRequestListener,
+) ParseError!void {
+    assert(tree.nodes.items.len == 0);
+
+    parser.* = .{
         .tokenizer = tokenizer,
-        .current = try tokenizer_module.next_token(gpa, tokenizer, diagnostic),
+        .tree = tree,
+        .diagnostic = diagnostic,
+        .module_request_listener = module_request_listener,
+        .current = undefined,
         .peeked = null,
+        .scratch = .empty,
+        .labels = .empty,
+        .context = module_context,
+        .cover_initializer_location = null,
+        .yield_or_await_location = null,
+        .scope_state = undefined,
     };
+    parse_scopes.init_scope_state(&parser.scope_state);
+    parser.current = try tokenizer_module.next_token(gpa, tokenizer, diagnostic);
+    assert(parser.current.location.line >= 1);
+}
 
-    var imports: std.ArrayList(ast.ImportDeclaration) = .empty;
-    errdefer {
-        for (imports.items) |*import| {
-            ast.free_import_declaration(gpa, import);
-        }
-        imports.deinit(gpa);
-    }
-    var functions: std.ArrayList(ast.FunctionDeclaration) = .empty;
-    errdefer {
-        for (functions.items) |*function| {
-            ast.free_function_declaration(gpa, function);
-        }
-        functions.deinit(gpa);
-    }
+//
+// Frees the memory of `parser`'s stacks and scope names. The tree and the tokenizer are the
+// caller's.
+//
+pub fn deinit_parser(gpa: Allocator, parser: *Parser) void {
+    assert(parser.labels.items.len <= parser.labels.capacity);
 
-    while (try __parse_module_item(
-        gpa,
-        &parser,
-        &imports,
-        &functions,
-        diagnostic,
-        import_listener,
-    )) {
-        assert(parser.current.location.line >= 1);
-    }
+    parser.scratch.deinit(gpa);
+    parser.labels.deinit(gpa);
+    parse_scopes.deinit_scope_state(gpa, &parser.scope_state);
+}
 
-    var entry_call: ?ast.FunctionCall = null;
-    errdefer {
-        if (entry_call) |call| {
-            gpa.free(call.function_name);
+//
+// Parses the next top-level item of the module into the tree and returns its node, or returns
+// null at the end of the module, once the checks that need the whole module have passed. The
+// caller reads the item's tree, then clears it with syntax_tree.clear_tree before the next call,
+// so the tree only ever holds one item. Each item's private names are checked once the item is
+// whole, because a method can use a name its class declares after it.
+//
+pub fn parse_module_item(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex {
+    assert(parser.scratch.items.len == 0);
+    assert(parser.labels.items.len == 0);
+    assert(parser.scope_state.scopes.items.len == 0);
+
+    if (parser.current.kind == .end_of_file) {
+        try parse_scopes.check_module_end(parser);
+        return null;
+    }
+    parser.context = module_context;
+    const item = try __parse_module_item_tree(gpa, parser);
+    try parse_classes.check_private_names(gpa, parser, item);
+    return item;
+}
+
+//
+// Parses the import declaration, export declaration or statement list item at the current token,
+// for parse_module_item.
+//
+pub fn __parse_module_item_tree(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    assert(parser.current.kind != .end_of_file);
+    assert(parser.context.label_base == 0);
+
+    if (is_keyword(parser, .import)) {
+        const after = try peek(gpa, parser);
+        if (after.kind != .left_parenthesis and after.kind != .period) {
+            return try parse_modules.parse_import_declaration(gpa, parser);
         }
     }
-    switch (module_kind) {
-        .entry => {
-            entry_call = try __parse_function_call(
-                gpa,
-                &parser,
-                "Expected an import, a function or the call that starts the program.",
-                diagnostic,
-            );
-            while (parser.current.kind == .keyword_import) {
-                try __parse_import_declaration_append(
-                    gpa,
-                    &parser,
-                    &imports,
-                    diagnostic,
-                    import_listener,
-                );
-            }
-            _ = try __expect_token(
-                gpa,
-                &parser,
-                .end_of_file,
-                "Expected an import or the end of the file after the call that starts the program.",
-                diagnostic,
-            );
-        },
-        .imported => {
-            _ = try __expect_token(
-                gpa,
-                &parser,
-                .end_of_file,
-                "Expected an import or a function. Only the entry module has a call outside a " ++
-                    "function.",
-                diagnostic,
-            );
-        },
+    if (is_keyword(parser, .@"export")) {
+        return try parse_modules.parse_export_declaration(gpa, parser);
     }
+    return try parse_statements.parse_statement_list_item(gpa, parser);
+}
+
+//
+// Moves to the next token: the peeked one if there is one, else a new one from the tokenizer.
+//
+pub fn advance(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind != .end_of_file or parser.peeked == null);
+
+    if (parser.peeked) |token| {
+        parser.current = token;
+        parser.peeked = null;
+        return;
+    }
+    parser.current = try tokenizer_module.next_token(gpa, parser.tokenizer, parser.diagnostic);
+}
+
+//
+// Returns the token after the current one, reading it once. A rule may only peek where the
+// current token can be neither the start of a regular expression nor the end of a template
+// substitution, because those need the tokenizer to rescan from the current token.
+//
+pub fn peek(gpa: Allocator, parser: *Parser) ParseError!*const Token {
+    if (parser.peeked == null) {
+        parser.peeked = try tokenizer_module.next_token(gpa, parser.tokenizer, parser.diagnostic);
+    }
+    assert(parser.peeked != null);
+    return &parser.peeked.?;
+}
+
+//
+// Reads the current `/` or `/=` token again as a regular expression literal, because the grammar
+// expects an expression here.
+//
+pub fn rescan_regular_expression(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.peeked == null);
+    assert(parser.current.kind == .slash or parser.current.kind == .slash_equal);
 
-    const owned_functions = try functions.toOwnedSlice(gpa);
-    errdefer {
-        for (owned_functions) |*function| {
-            ast.free_function_declaration(gpa, function);
-        }
-        gpa.free(owned_functions);
-    }
-    const owned_imports = try imports.toOwnedSlice(gpa);
-    return .{
-        .imports = owned_imports,
-        .functions = owned_functions,
-        .entry_call = entry_call,
-    };
+    parser.current = try tokenizer_module.rescan_regular_expression(
+        gpa,
+        parser.tokenizer,
+        parser.current,
+        parser.diagnostic,
+    );
 }
 
 //
-// Parses one `module_item` when the next token starts one: an import declaration goes on
-// `imports` and to `import_listener`, and a function declaration on `functions`. Returns true when
-// it parsed an item and false, reading nothing, when the next token starts neither, so parse knows
-// the items have ended.
+// Reads the current `}` token again as the continuation of a template, because it ends a
+// substitution.
 //
-pub fn __parse_module_item(
-    gpa: Allocator,
-    parser: *Parser,
-    imports: *std.ArrayList(ast.ImportDeclaration),
-    functions: *std.ArrayList(ast.FunctionDeclaration),
-    diagnostic: *Diagnostic,
-    import_listener: ImportListener,
-) ParseError!bool {
-    switch (parser.current.kind) {
-        .keyword_import => {
-            try __parse_import_declaration_append(
-                gpa,
-                parser,
-                imports,
-                diagnostic,
-                import_listener,
-            );
-            return true;
-        },
-        .keyword_export, .keyword_function => {
-            try functions.ensureUnusedCapacity(gpa, 1);
-            const function = try __parse_function_declaration(gpa, parser, diagnostic);
-            functions.appendAssumeCapacity(function);
-            return true;
-        },
-        else => {
-            return false;
-        },
-    }
+pub fn rescan_template_continuation(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.peeked == null);
+    assert(parser.current.kind == .right_brace);
+
+    parser.current = try tokenizer_module.rescan_template_continuation(
+        gpa,
+        parser.tokenizer,
+        parser.current,
+        parser.diagnostic,
+    );
 }
 
 //
-// Parses an import declaration, appends it to `imports` and passes it to `import_listener`, then
-// reads the token after it. The import reaches the listener before that token is read, so an
-// error in the next token never hides an import the file declared before it.
+// Fills in the diagnostic with `message` at `location` and returns error.InvalidSyntax, so every
+// rule reports an error the same way: `return parser_module.fail(parser, location, "...")`.
 //
-pub fn __parse_import_declaration_append(
-    gpa: Allocator,
-    parser: *Parser,
-    imports: *std.ArrayList(ast.ImportDeclaration),
-    diagnostic: *Diagnostic,
-    import_listener: ImportListener,
-) ParseError!void {
-    assert(parser.current.kind == .keyword_import);
-
-    try imports.ensureUnusedCapacity(gpa, 1);
-    const import = try __parse_import_declaration(gpa, parser, diagnostic);
-    imports.appendAssumeCapacity(import);
-    assert(parser.current.kind == .string_literal);
-    try import_listener.on_import(import_listener.context, gpa, &import);
-    try __advance_parser(gpa, parser, diagnostic);
-}
-
-//
-// Parses `import_declaration`: the keyword, the names in braces separated by commas, `from` and
-// the module path. It stops with the module path as the current token, so
-// __parse_import_declaration_append can pass the import on before reading further. The caller owns
-// the returned import. When the module path does not start with `./` or `../` or does not end with
-// `.js`, it points `diagnostic` at the path and returns error.InvalidSyntax.
-//
-pub fn __parse_import_declaration(
-    gpa: Allocator,
-    parser: *Parser,
-    diagnostic: *Diagnostic,
-) ParseError!ast.ImportDeclaration {
-    _ = try __expect_token(gpa, parser, .keyword_import, "Expected 'import'.", diagnostic);
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .left_brace,
-        "Expected '{' after 'import'. An import names the functions it imports in braces.",
-        diagnostic,
-    );
-
-    var names: std.ArrayList(ast.ImportedName) = .empty;
-    errdefer {
-        for (names.items) |imported_name| {
-            gpa.free(imported_name.name);
-        }
-        names.deinit(gpa);
-    }
-
-    while (true) {
-        try names.ensureUnusedCapacity(gpa, 1);
-        const name_token = try __expect_token(
-            gpa,
-            parser,
-            .identifier,
-            "Expected the name of a function to import.",
-            diagnostic,
-        );
-
-        //
-        // The name's text is overwritten once two more tokens are read, so it is copied now.
-        //
-        names.appendAssumeCapacity(.{
-            .name = try gpa.dupe(u8, name_token.text),
-            .location = name_token.location,
-        });
-        if (parser.current.kind != .comma) {
-            break;
-        }
-        try __advance_parser(gpa, parser, diagnostic);
-    }
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .right_brace,
-        "Expected ',' or '}' after the imported name.",
-        diagnostic,
-    );
-    try __expect_identifier(
-        gpa,
-        parser,
-        "from",
-        "Expected 'from' after the imported names.",
-        diagnostic,
-    );
-
-    const path_token = parser.current;
-    if (path_token.kind != .string_literal) {
-        diagnostic.* = .{
-            .location = path_token.location,
-            .message = "Expected the module path as a string literal after 'from'.",
-        };
-        return error.InvalidSyntax;
-    }
-    if (!__parse_import_declaration_is_module_path(path_token.text)) {
-        diagnostic.* = .{
-            .location = path_token.location,
-            .message = "A module path starts with './' or '../' and ends with '.js'.",
-        };
-        return error.InvalidSyntax;
-    }
-    const module_path = try gpa.dupe(u8, path_token.text);
-    errdefer gpa.free(module_path);
-    return .{
-        .names = try names.toOwnedSlice(gpa),
-        .module_path = module_path,
-        .module_path_location = path_token.location,
-    };
-}
-
-//
-// Returns whether `path` has the form docs/language.md gives a module path: it starts with `./`
-// or `../` and ends with `.js`, so __parse_import_declaration can reject any other path.
-//
-pub fn __parse_import_declaration_is_module_path(path: []const u8) bool {
-    if (!std.mem.endsWith(u8, path, ".js")) {
-        return false;
-    }
-    if (std.mem.startsWith(u8, path, "./")) {
-        return true;
-    }
-    return std.mem.startsWith(u8, path, "../");
-}
-
-//
-// Parses `function_declaration`: an optional `export`, the keyword `function`, the name, an empty
-// parameter list and a body of statements. The caller owns the returned declaration.
-//
-pub fn __parse_function_declaration(
-    gpa: Allocator,
-    parser: *Parser,
-    diagnostic: *Diagnostic,
-) ParseError!ast.FunctionDeclaration {
-    var is_exported = false;
-    if (parser.current.kind == .keyword_export) {
-        try __advance_parser(gpa, parser, diagnostic);
-        is_exported = true;
-    }
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .keyword_function,
-        "Expected 'function'. Only a function can be exported.",
-        diagnostic,
-    );
-    const name_token = try __expect_token(
-        gpa,
-        parser,
-        .identifier,
-        "Expected the function name after 'function'.",
-        diagnostic,
-    );
-    const name = try gpa.dupe(u8, name_token.text);
-    errdefer gpa.free(name);
-    const location = name_token.location;
-
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .left_parenthesis,
-        "Expected '(' after the function name.",
-        diagnostic,
-    );
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .right_parenthesis,
-        "Expected ')'. The function takes no parameters.",
-        diagnostic,
-    );
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .left_brace,
-        "Expected '{' to start the function body.",
-        diagnostic,
-    );
-
-    var body: std.ArrayList(ast.Statement) = .empty;
-    errdefer {
-        for (body.items) |*statement| {
-            ast.free_statement(gpa, statement);
-        }
-        body.deinit(gpa);
-    }
-
-    while (parser.current.kind != .right_brace) {
-        try body.ensureUnusedCapacity(gpa, 1);
-        const statement = try __parse_statement(gpa, parser, diagnostic);
-        body.appendAssumeCapacity(statement);
-    }
-    _ = try __expect_token(gpa, parser, .right_brace, "Expected '}'.", diagnostic);
-
-    assert(name.len > 0);
-    return .{
-        .name = name,
-        .location = location,
-        .is_exported = is_exported,
-        .body = try body.toOwnedSlice(gpa),
-    };
-}
-
-//
-// Parses `statement`: a log_call when the next tokens are `console` and `.`, and a function_call
-// otherwise, as docs/language.md says. It reads the token after `console` only when the current
-// token is `console`, so every other statement is parsed with one token of lookahead. The caller
-// owns the returned statement.
-//
-pub fn __parse_statement(
-    gpa: Allocator,
-    parser: *Parser,
-    diagnostic: *Diagnostic,
-) ParseError!ast.Statement {
-    const token = parser.current;
-    if (token.kind == .identifier) {
-        if (std.mem.eql(u8, token.text, "console")) {
-            const next = try __peek_token(gpa, parser, diagnostic);
-            if (next.kind == .period) {
-                return .{
-                    .log_call = try __parse_log_call(gpa, parser, diagnostic),
-                };
-            }
-        }
-    }
-    return .{
-        .function_call = try __parse_function_call(
-            gpa,
-            parser,
-            "Expected 'console.log', a function call or '}'.",
-            diagnostic,
-        ),
-    };
-}
-
-//
-// Parses `log_call`: console.log with one string literal. The caller owns the returned message.
-//
-pub fn __parse_log_call(
-    gpa: Allocator,
-    parser: *Parser,
-    diagnostic: *Diagnostic,
-) ParseError!ast.LogCall {
-    const location = parser.current.location;
-    try __expect_identifier(gpa, parser, "console", "Expected 'console.log' or '}'.", diagnostic);
-    _ = try __expect_token(gpa, parser, .period, "Expected '.' after 'console'.", diagnostic);
-    try __expect_identifier(gpa, parser, "log", "Expected 'log' after 'console.'.", diagnostic);
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .left_parenthesis,
-        "Expected '(' after 'console.log'.",
-        diagnostic,
-    );
-    const string_token = try __expect_token(
-        gpa,
-        parser,
-        .string_literal,
-        "Expected a string literal as the argument of 'console.log'.",
-        diagnostic,
-    );
-    const message = try gpa.dupe(u8, string_token.text);
-    errdefer gpa.free(message);
-
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .right_parenthesis,
-        "Expected ')' to end the call to 'console.log'.",
-        diagnostic,
-    );
-    return .{
-        .message = message,
-        .location = location,
-    };
-}
-
-//
-// Parses `function_call`: a name and an empty argument list. When the next token is not an
-// identifier, it points `diagnostic` at it with `name_message`, which says what the caller
-// expected there. The caller owns the returned name.
-//
-pub fn __parse_function_call(
-    gpa: Allocator,
-    parser: *Parser,
-    name_message: []const u8,
-    diagnostic: *Diagnostic,
-) ParseError!ast.FunctionCall {
-    assert(name_message.len > 0);
-
-    const name_token = try __expect_token(gpa, parser, .identifier, name_message, diagnostic);
-    const function_name = try gpa.dupe(u8, name_token.text);
-    errdefer gpa.free(function_name);
-    const location = name_token.location;
-
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .left_parenthesis,
-        "Expected '(' after the function name.",
-        diagnostic,
-    );
-    _ = try __expect_token(
-        gpa,
-        parser,
-        .right_parenthesis,
-        "Expected ')'. The call passes no arguments.",
-        diagnostic,
-    );
-    assert(function_name.len > 0);
-    return .{
-        .function_name = function_name,
-        .location = location,
-    };
-}
-
-//
-// Reads the next token when it is an identifier with the text `text`, so the parse functions can
-// match `console`, `log` and `from`. Otherwise it points `diagnostic` at the token with `message`
-// and returns error.InvalidSyntax.
-//
-pub fn __expect_identifier(
-    gpa: Allocator,
-    parser: *Parser,
-    text: []const u8,
-    message: []const u8,
-    diagnostic: *Diagnostic,
-) ParseError!void {
-    assert(text.len > 0);
+pub fn fail(parser: *Parser, location: SourceLocation, message: []const u8) SyntaxError {
     assert(message.len > 0);
+    assert(location.line >= 1);
 
-    const token = parser.current;
-    if (token.kind == .identifier) {
-        if (std.mem.eql(u8, token.text, text)) {
-            try __advance_parser(gpa, parser, diagnostic);
-            return;
-        }
-    }
-    diagnostic.* = .{
-        .location = token.location,
+    parser.diagnostic.* = .{
+        .location = location,
         .message = message,
     };
     return error.InvalidSyntax;
 }
 
 //
-// Reads the next token when it is of kind `kind` and returns it, so the parse functions can check
-// each token their rule names. Its text stays valid until the parser reads one more token.
-// Otherwise it points `diagnostic` at the token with `message` and returns error.InvalidSyntax.
+// Reports `message` at the current token unless it is of `kind`, and moves past it when it is,
+// returning its location.
 //
-pub fn __expect_token(
+pub fn expect(
     gpa: Allocator,
     parser: *Parser,
     kind: Token.Kind,
     message: []const u8,
-    diagnostic: *Diagnostic,
-) ParseError!Token {
-    assert(message.len > 0);
-
-    const token = parser.current;
-    if (token.kind != kind) {
-        diagnostic.* = .{
-            .location = token.location,
-            .message = message,
-        };
-        return error.InvalidSyntax;
+) ParseError!SourceLocation {
+    const location = parser.current.location;
+    if (parser.current.kind != kind) {
+        return fail(parser, location, message);
     }
-    if (kind != .end_of_file) {
-        try __advance_parser(gpa, parser, diagnostic);
-    }
-    return token;
+    try advance(gpa, parser);
+    return location;
 }
 
 //
-// Moves to the next token: the one __peek_token already read, or a new one from the tokenizer.
+// Moves past the current token when it is of `kind` and returns whether it did.
 //
-pub fn __advance_parser(gpa: Allocator, parser: *Parser, diagnostic: *Diagnostic) ParseError!void {
-    assert(parser.current.kind != .end_of_file);
+pub fn eat(gpa: Allocator, parser: *Parser, kind: Token.Kind) ParseError!bool {
+    if (parser.current.kind != kind) {
+        return false;
+    }
+    try advance(gpa, parser);
+    assert(parser.current.location.line >= 1);
+    return true;
+}
 
-    if (parser.peeked) |peeked| {
-        parser.current = peeked;
-        parser.peeked = null;
+//
+// Returns whether the current token is the keyword or contextual keyword `keyword`, written with
+// no escape.
+//
+pub fn is_keyword(parser: *const Parser, keyword: Keyword) bool {
+    assert(keyword != .none);
+
+    return parser.current.kind == .identifier and parser.current.keyword == keyword and
+        !parser.current.is_escaped;
+}
+
+//
+// Moves past the current token when it is the keyword `keyword` and returns whether it did.
+//
+pub fn eat_keyword(gpa: Allocator, parser: *Parser, keyword: Keyword) ParseError!bool {
+    if (!is_keyword(parser, keyword)) {
+        return false;
+    }
+    try advance(gpa, parser);
+    return true;
+}
+
+//
+// Reports `message` unless the current token is the keyword `keyword`, and moves past it.
+//
+pub fn expect_keyword(
+    gpa: Allocator,
+    parser: *Parser,
+    keyword: Keyword,
+    message: []const u8,
+) ParseError!SourceLocation {
+    const location = parser.current.location;
+    if (!is_keyword(parser, keyword)) {
+        return fail(parser, location, message);
+    }
+    try advance(gpa, parser);
+    return location;
+}
+
+//
+// Ends a statement that ends with `;` in the grammar: moves past the `;`, or accepts its absence
+// by automatic semicolon insertion when the current token is `}`, the end of the file or on a
+// later line, and otherwise reports that a `;` was expected.
+//
+pub fn consume_semicolon(gpa: Allocator, parser: *Parser) ParseError!void {
+    if (try eat(gpa, parser, .semicolon)) {
         return;
     }
-    parser.current = try tokenizer_module.next_token(gpa, parser.tokenizer, diagnostic);
-    assert(parser.peeked == null);
+    const kind = parser.current.kind;
+    if (kind == .right_brace or kind == .end_of_file or parser.current.newline_before) {
+        return;
+    }
+    return fail(parser, parser.current.location, "Expected `;` or a new line here.");
 }
 
 //
-// Returns the token after the current one, reading it from the tokenizer the first time, so
-// __parse_statement can look one token ahead.
+// Adds a node to the tree and returns its index.
 //
-pub fn __peek_token(gpa: Allocator, parser: *Parser, diagnostic: *Diagnostic) ParseError!Token {
-    assert(parser.current.kind != .end_of_file);
+pub fn add_node(
+    gpa: Allocator,
+    parser: *Parser,
+    location: SourceLocation,
+    data: syntax_tree.Data,
+) ParseError!NodeIndex {
+    assert(location.line >= 1);
 
-    if (parser.peeked) |peeked| {
-        return peeked;
+    return syntax_tree.add_node(gpa, parser.tree, .{
+        .location = location,
+        .is_parenthesized = false,
+        .data = data,
+    });
+}
+
+//
+// Returns the node at `index` for the rule to change, such as setting is_parenthesized or turning
+// an expression into a pattern. The pointer is valid until the next node is added.
+//
+pub fn node_pointer(parser: *Parser, index: NodeIndex) *syntax_tree.Node {
+    assert(index < parser.tree.nodes.items.len);
+
+    const node = &parser.tree.nodes.items[index];
+    assert(node.location.line >= 1);
+    return node;
+}
+
+//
+// Returns where the scratch stack is, so a rule can push a list's children and turn them into a
+// NodeList with finish_list from there.
+//
+pub fn begin_list(parser: *const Parser) u32 {
+    const start: u32 = @intCast(parser.scratch.items.len);
+    assert(start <= parser.scratch.capacity);
+    return start;
+}
+
+//
+// Pushes a child onto the scratch stack.
+//
+pub fn push_list_item(gpa: Allocator, parser: *Parser, index: NodeIndex) ParseError!void {
+    assert(index < parser.tree.nodes.items.len);
+
+    try parser.scratch.append(gpa, index);
+}
+
+//
+// Turns the children pushed since `start` into a NodeList in the tree, and takes them off the
+// scratch stack.
+//
+pub fn finish_list(gpa: Allocator, parser: *Parser, start: u32) ParseError!NodeList {
+    assert(start <= parser.scratch.items.len);
+
+    const list = try syntax_tree.add_node_list(gpa, parser.tree, parser.scratch.items[start..]);
+    parser.scratch.shrinkRetainingCapacity(start);
+    assert(parser.scratch.items.len == start);
+    return list;
+}
+
+//
+// Copies the current token's text into the tree's strings, so a node can keep it after the token
+// is gone.
+//
+pub fn add_token_text(gpa: Allocator, parser: *Parser) ParseError!StringReference {
+    return syntax_tree.add_string(gpa, parser.tree, parser.current.text);
+}
+
+//
+// Parses an identifier name, any name including reserved words, as after `.` or as a property
+// key, into an Identifier node.
+//
+pub fn parse_identifier_name(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    if (parser.current.kind != .identifier) {
+        return fail(parser, location, "Expected a name here.");
     }
-    const token = try tokenizer_module.next_token(gpa, parser.tokenizer, diagnostic);
-    parser.peeked = token;
-    return token;
+    const name = try add_token_text(gpa, parser);
+    try advance(gpa, parser);
+    return add_node(gpa, parser, location, .{ .identifier = name });
+}
+
+//
+// Checks that the current token can name a binding or a reference here, in a module, which is
+// strict mode code: an identifier that is no reserved word, nor `arguments` where class fields
+// forbid it. With `is_binding`, `eval` and `arguments` cannot be declared either.
+//
+pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
+    const token = parser.current;
+    if (token.kind != .identifier) {
+        return fail(parser, token.location, "Expected a name here.");
+    }
+    if (token.keyword == .@"await") {
+        if (parser.context.in_static_block) {
+            return fail(parser, token.location, "A class static block cannot use `await`.");
+        }
+        return fail(parser, token.location, "`await` is a reserved word in a module.");
+    }
+    if (tokenizer_module.is_reserved_word(token.keyword)) {
+        return fail(parser, token.location, "This reserved word cannot be a name.");
+    }
+    if (token.keyword == .arguments and parser.context.forbids_arguments) {
+        return fail(parser, token.location, "A class field cannot use `arguments`.");
+    }
+    if (is_binding and (token.keyword == .eval or token.keyword == .arguments)) {
+        return fail(parser, token.location, "A module cannot declare `eval` or `arguments`.");
+    }
+}
+
+//
+// Parses the name of a binding, such as a declared variable, parameter or function, into an
+// Identifier node.
+//
+pub fn parse_binding_identifier(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    try check_identifier(parser, true);
+    const location = parser.current.location;
+    const name = try add_token_text(gpa, parser);
+    try advance(gpa, parser);
+    return add_node(gpa, parser, location, .{ .identifier = name });
+}
+
+//
+// Parses a name that refers to a binding into an Identifier node.
+//
+pub fn parse_identifier_reference(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    try check_identifier(parser, false);
+    const location = parser.current.location;
+    const name = try add_token_text(gpa, parser);
+    try advance(gpa, parser);
+    return add_node(gpa, parser, location, .{ .identifier = name });
+}
+
+//
+// Runs `function` with `context` in place of the parser's context and restores the old one
+// afterwards, even when it fails, so a rule for a function, class or loop can change what the code
+// inside it allows. `function` is called as function(gpa, parser, arguments...).
+//
+pub fn with_context(
+    gpa: Allocator,
+    parser: *Parser,
+    context: Context,
+    comptime function: anytype,
+    arguments: anytype,
+) @typeInfo(@TypeOf(function)).@"fn".return_type.? {
+    const saved = parser.context;
+    defer parser.context = saved;
+    parser.context = context;
+    return @call(.auto, function, .{ gpa, parser } ++ arguments);
 }
 
 test {

@@ -1,0 +1,12 @@
+var: changed in block | let: only in block
+var: changed in block | let: start
+inside a bare block
+outside, hidden is undefined
+inner
+middle
+outer
+var loop counter after loop: 3
+let loop counter after loop: undefined
+two
+block function
+in a module a function declared in a block stays there: undefined

@@ -1,0 +1,1 @@
+examples/syntax-errors/undefined-label.js:2:16: No statement around this one in the same function has this label.

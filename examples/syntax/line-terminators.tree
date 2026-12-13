@@ -1,0 +1,43 @@
+Program
+  body:
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier a
+        right: Literal 1
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier b
+        right: Literal 2
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier c
+        right: Literal 3
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier d
+        right: Literal 4
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier e
+        right: Literal 5
+    FunctionDeclaration
+      id: Identifier f
+      body: BlockStatement
+        body:
+          ReturnStatement
+          ExpressionStatement
+            expression: Identifier a
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: TemplateLiteral
+          quasis:
+            TemplateElement cooked="template\nwith\ncarriage returns" raw="template\nwith\ncarriage returns" tail
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier y
+        right: Literal 6
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier z
+        right: Literal 7

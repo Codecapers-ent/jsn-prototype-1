@@ -1,0 +1,72 @@
+
+Counts
+======
+paragraphs:               4
+sentences:                18
+words:                    189
+distinct words:           94
+UTF-16 code units:        990
+code points:              989
+lines:                    15
+numbers:                  1952
+questions:                2
+exclamations:             1
+
+Averages
+========
+letters per word:         4.04
+words per sentence:       10.50
+words per paragraph:      38 / 53 / 57 / 41
+
+Most common words
+=================
+ 1. compiler         6    3.2%
+ 2. program          6    3.2%
+ 3. code             3    1.6%
+ 4. end              3    1.6%
+ 5. into             3    1.6%
+ 6. tree             3    1.6%
+ 7. write            3    1.6%
+ 8. back             2    1.1%
+
+Most common letters
+===================
+ 1. e              104   13.6%
+ 2. t               83   10.9%
+ 3. a               62    8.1%
+ 4. o               61    8.0%
+ 5. r               60    7.9%
+ 6. n               50    6.6%
+
+Most common word pairs
+======================
+ 1. a compiler       4    2.1%
+ 2. a program        3    1.6%
+ 3. and it           2    1.1%
+ 4. and the          2    1.1%
+ 5. back end         2    1.1%
+
+Word lengths
+============
+  1 | ######## 14
+  2 | ############## 24
+  3 | ############################## 52
+  4 | ################# 29
+  5 | ################ 28
+  6 | ############ 21
+  7 | ###### 11
+  8 | #### 7
+  9 | # 2
+ 12 | # 1
+
+Curiosities
+===========
+longest words:            instructions, compilers, registers
+palindromes:              did, level, racecar, wow
+words used once:          64
+non-ASCII words:          naïve, café
+emoji:                    🙂
+capitalized words:        Both Did In It Most One Seventy The Then Was Wow Yes
+first sentence:           A compiler reads a program and writes another program.
+last sentence:            Yes, it was.
+shouted:                  WAS IT WORTH IT?

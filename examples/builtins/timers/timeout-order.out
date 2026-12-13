@@ -1,0 +1,9 @@
+synchronous code
+microtask before any timer
+10 ms, first
+10 ms, second
+100 ms
+microtask from the 100 ms callback
+arguments: a b
+300 ms
+set at 100 ms for 300 ms more

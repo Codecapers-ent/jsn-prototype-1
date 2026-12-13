@@ -1,0 +1,11 @@
+#ff0000 #0000ff
+mix(#ff0000, #00ff00)
+the default export: white
+keys in order: blue,default,green,mix,red
+tag: Module [object Module]
+no prototype: null
+has: true false
+computed access: #00ff00
+writing to a namespace throws TypeError
+adding to a namespace throws TypeError
+destructured: #ff0000 blue,default,green,mix

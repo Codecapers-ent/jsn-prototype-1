@@ -1,0 +1,11 @@
+symbol Symbol(id) id false
+123 456
+keys: [ 'name' ] json: {"name":"Mo"}
+symbol keys: [ 'Symbol(id)', 'Symbol(id)' ]
+all keys: 3
+for-in sees name
+registry returns the same symbol: true app.shared undefined
+a symbol does not convert to a string implicitly: TypeError
+Symbol is not a constructor: TypeError
+1 0
+description of an empty symbol: undefined true

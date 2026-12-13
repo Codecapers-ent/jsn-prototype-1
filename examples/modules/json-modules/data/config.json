@@ -1,0 +1,9 @@
+{
+  "name": "jsn",
+  "targets": ["x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows"],
+  "limits": {
+    "stack": 1048576,
+    "strict": true
+  },
+  "nothing": null
+}

@@ -1,0 +1,7 @@
+evaluating odd.js
+odd.js can call the hoisted isEven already: true
+but EVEN_LABEL is not initialized yet: ReferenceError
+evaluating even.js
+evaluating main.js
+true true false
+4 is even | 9 is odd

@@ -1,0 +1,1382 @@
+//
+// Holds the state lowering shares while it turns one module into IR, and the operations every
+// lowering file uses on it: the module-wide tables (functions, data blobs, program cells, string
+// constants, the frame slot of each binding and the environment slot of each scope), the state of
+// the function being lowered (its builder, scope, exception handler and the stack of loops,
+// switches, labels, finally blocks and iterators around the current statement), and reading,
+// writing and initializing bindings wherever they live.
+//
+
+const std = @import("std");
+const ir = @import("ir.zig");
+const syntax_tree = @import("syntax-tree.zig");
+const scope_analysis = @import("scope-analysis.zig");
+const lower_builder = @import("lower-builder.zig");
+const lower_module = @import("lower-module.zig");
+const diagnostic_module = @import("diagnostic.zig");
+
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const NodeIndex = syntax_tree.NodeIndex;
+const Tree = syntax_tree.Tree;
+const Analysis = scope_analysis.Analysis;
+const Binding = scope_analysis.Binding;
+const FunctionBuilder = lower_builder.FunctionBuilder;
+const LoweredFunction = lower_module.LoweredFunction;
+const SourceLocation = diagnostic_module.SourceLocation;
+const no_index = scope_analysis.no_index;
+const values = ir.values;
+
+//
+// The kinds of compiled function, numbered as the FunctionInfo record in runtime-abi.md numbers
+// them.
+//
+pub const FunctionKind = enum(u32) {
+    normal = 0,
+    arrow = 1,
+    method = 2,
+    getter = 3,
+    setter = 4,
+    generator = 5,
+    async_function = 6,
+    async_generator = 7,
+    async_arrow = 8,
+    base_constructor = 9,
+    derived_constructor = 10,
+    class_field_initializer = 11,
+    generator_method = 12,
+    async_method = 13,
+    async_generator_method = 14,
+    module_body = 15,
+    async_module_body = 16,
+};
+
+//
+// The FunctionInfo flag bits of runtime-abi.md.
+//
+pub const function_flags = struct {
+    pub const is_strict: u32 = 1;
+    pub const has_simple_parameters: u32 = 2;
+    pub const uses_arguments: u32 = 4;
+};
+
+//
+// The byte offsets in a FunctionInfo record.
+//
+pub const function_info_offsets = struct {
+    pub const code_address: u32 = 0;
+    pub const kind: u32 = 8;
+    pub const flags: u32 = 12;
+    pub const length: u32 = 16;
+    pub const name_length: u32 = 20;
+    pub const module_index: u32 = 24;
+    pub const name: u32 = 32;
+};
+
+//
+// The byte offset of an environment's parent pointer and of its first slot, fixed by design.md.
+//
+pub const environment_parent_offset: u32 = 8;
+pub const environment_first_slot_offset: u32 = 16;
+
+//
+// A string constant of the module: the cell that caches its string value and the blob of its
+// bytes.
+//
+pub const StringConstant = struct {
+    //
+    // The module-local cell jsn_string_constant caches the value in.
+    //
+    global: ir.GlobalId,
+
+    //
+    // The module-local blob of the WTF-8 bytes.
+    //
+    data: ir.DataId,
+};
+
+//
+// The module-wide state of lowering one module.
+//
+pub const ModuleLowering = struct {
+    //
+    // The module's whole tree, read only.
+    //
+    tree: *const Tree,
+
+    //
+    // The scope analysis of the tree, read only.
+    //
+    analysis: *const Analysis,
+
+    //
+    // The finished functions, by module-local id. A function's id is reserved before its body is
+    // lowered, so an outer function can refer to it, and its entry is filled in when it is done.
+    //
+    functions: std.ArrayList(LoweredFunction),
+
+    //
+    // The data blobs, by module-local id.
+    //
+    data_blobs: std.ArrayList(ir.DataBlob),
+
+    //
+    // The words the linker sets to module indexes.
+    //
+    data_patches: std.ArrayList(lower_module.DataPatch),
+
+    //
+    // The next free module-local global id.
+    //
+    global_count: u32,
+
+    //
+    // Each string constant's bytes to its cell and blob, so each string is stored once. The keys
+    // borrow the blobs' bytes.
+    //
+    string_constants: std.StringHashMapUnmanaged(StringConstant),
+
+    //
+    // Each byte blob's bytes to its id, for names and texts passed as bytes and a length. The
+    // keys borrow the blobs' bytes.
+    //
+    byte_blobs: std.StringHashMapUnmanaged(ir.DataId),
+
+    //
+    // The frame slot of each binding that lives in one, by binding index, valid while its scope
+    // is open.
+    //
+    binding_slots: []u32,
+
+    //
+    // The frame slot holding each scope's environment pointer, by scope index, valid while the
+    // scope is open.
+    //
+    environment_slots: []u32,
+
+    //
+    // Whether each function scope is a derived class constructor, by scope index, so `this` in it
+    // and in its arrow functions is checked for EMPTY.
+    //
+    is_derived_constructor: []bool,
+
+    //
+    // The blob holding the module's own index, or no_index until first needed.
+    //
+    module_index_data: ir.DataId,
+
+    //
+    // The modules the module requests, in source order.
+    //
+    requests: std.ArrayList(lower_module.ModuleRequest),
+
+    //
+    // The blob holding the index of each requested module, by request, or no_index until first
+    // needed.
+    //
+    request_index_data: std.ArrayList(ir.DataId),
+};
+
+//
+// Sets up `module` to lower the module whose tree is `tree` and analysis `analysis`, which it
+// borrows. The caller frees it with deinit_module_lowering.
+//
+pub fn init_module_lowering(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    tree: *const Tree,
+    analysis: *const Analysis,
+) Allocator.Error!void {
+    module.* = .{
+        .tree = tree,
+        .analysis = analysis,
+        .functions = .empty,
+        .data_blobs = .empty,
+        .data_patches = .empty,
+        .global_count = analysis.global_count,
+        .string_constants = .empty,
+        .byte_blobs = .empty,
+        .binding_slots = &.{},
+        .environment_slots = &.{},
+        .is_derived_constructor = &.{},
+        .module_index_data = no_index,
+        .requests = .empty,
+        .request_index_data = .empty,
+    };
+    errdefer deinit_module_lowering(gpa, module);
+    module.binding_slots = try gpa.alloc(u32, analysis.bindings.items.len);
+    @memset(module.binding_slots, no_index);
+    module.environment_slots = try gpa.alloc(u32, analysis.scopes.items.len);
+    @memset(module.environment_slots, no_index);
+    module.is_derived_constructor = try gpa.alloc(bool, analysis.scopes.items.len);
+    @memset(module.is_derived_constructor, false);
+    assert(module.global_count >= analysis.import_count);
+}
+
+//
+// Frees everything `module` holds: the functions, blobs, patches and requests still in it (those
+// lower_module has not moved into its result) and the tables.
+//
+pub fn deinit_module_lowering(gpa: Allocator, module: *ModuleLowering) void {
+    assert(module.global_count >= module.analysis.import_count);
+
+    for (module.functions.items) |lowered| {
+        gpa.free(lowered.function.instructions);
+        gpa.free(lowered.argument_slots);
+    }
+    module.functions.deinit(gpa);
+    for (module.data_blobs.items) |blob| {
+        gpa.free(blob.bytes);
+        gpa.free(blob.function_references);
+        gpa.free(blob.data_references);
+    }
+    module.data_blobs.deinit(gpa);
+    module.data_patches.deinit(gpa);
+    module.string_constants.deinit(gpa);
+    module.byte_blobs.deinit(gpa);
+    gpa.free(module.binding_slots);
+    gpa.free(module.environment_slots);
+    gpa.free(module.is_derived_constructor);
+    for (module.requests.items) |request| {
+        gpa.free(request.specifier);
+    }
+    module.requests.deinit(gpa);
+    module.request_index_data.deinit(gpa);
+    module.* = undefined;
+}
+
+//
+// Returns the index of the request for `specifier` in the module's requests, adding it the first
+// time at `location`. A static import or export marks it static.
+//
+pub fn add_module_request(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    specifier: []const u8,
+    location: SourceLocation,
+    is_static: bool,
+) Allocator.Error!u32 {
+    for (module.requests.items, 0..) |*request, index| {
+        if (std.mem.eql(u8, request.specifier, specifier)) {
+            if (is_static) {
+                request.is_static = true;
+            }
+            return @intCast(index);
+        }
+    }
+    try module.request_index_data.ensureUnusedCapacity(gpa, 1);
+    const copy = try gpa.dupe(u8, specifier);
+    errdefer gpa.free(copy);
+    try module.requests.append(gpa, .{
+        .specifier = copy,
+        .location = location,
+        .is_static = is_static,
+    });
+    module.request_index_data.appendAssumeCapacity(no_index);
+    assert(module.requests.items.len == module.request_index_data.items.len);
+    return @intCast(module.requests.items.len - 1);
+}
+
+//
+// What a control entry around the current statement is.
+//
+pub const ControlKind = enum {
+    //
+    // A loop: `break` and `continue` go to it.
+    //
+    loop,
+
+    //
+    // A switch: only `break` goes to it.
+    //
+    switch_statement,
+
+    //
+    // A labelled statement that is not a loop: only `break` with its label goes to it.
+    //
+    labeled_block,
+
+    //
+    // A try statement with a finally block, which every exit through it runs first.
+    //
+    finally,
+
+    //
+    // A for-of loop's iterator, which every exit out of the loop closes.
+    //
+    iterator,
+};
+
+//
+// A place a `break`, `continue` or `return` leaves through a finally block, which the finally
+// block goes on to once it has run.
+//
+pub const FinallyExit = struct {
+    //
+    // What the exit is.
+    //
+    kind: ExitKind,
+
+    //
+    // The index of the control entry a break or continue goes to, or no_index for a return.
+    //
+    target: u32,
+};
+
+//
+// What kind of exit.
+//
+pub const ExitKind = enum {
+    break_statement,
+    continue_statement,
+    return_statement,
+};
+
+//
+// One entry on the stack of loops, switches, labels, finally blocks and iterators around the
+// current statement.
+//
+pub const ControlEntry = struct {
+    //
+    // What it is.
+    //
+    kind: ControlKind,
+
+    //
+    // The labels of a loop or labelled statement: a range of FunctionLowering.label_names.
+    //
+    label_start: u32,
+    label_count: u32,
+
+    //
+    // Where a `break` goes, for a loop, switch or labelled block.
+    //
+    break_label: ir.Label,
+
+    //
+    // Where a `continue` goes, for a loop.
+    //
+    continue_label: ir.Label,
+
+    //
+    // The exception handler in effect outside the entry, where an exception thrown while leaving
+    // it goes.
+    //
+    outer_handler: ir.Label,
+
+    //
+    // The finally block's start, for a finally entry.
+    //
+    finally_label: ir.Label,
+
+    //
+    // The slot holding the number of the exit a finally block continues with: 0 for falling off
+    // the end of the try or catch block, 1 for a throw, 2 and up for the entries of `exits`.
+    //
+    completion_slot: ir.Slot,
+
+    //
+    // The slot holding the thrown value while a finally block runs for a throw.
+    //
+    value_slot: ir.Slot,
+
+    //
+    // The exits through a finally block, where exit i has completion number i + 2.
+    //
+    exits: std.ArrayList(FinallyExit),
+
+    //
+    // The slot holding the iterator record, for an iterator entry.
+    //
+    record_slot: ir.Slot,
+};
+
+//
+// The completion numbers of a finally block that are not exits.
+//
+pub const completion_normal: u64 = 0;
+pub const completion_throw: u64 = 1;
+pub const completion_first_exit: u64 = 2;
+
+//
+// The state of lowering one function.
+//
+pub const FunctionLowering = struct {
+    //
+    // The module's state.
+    //
+    module: *ModuleLowering,
+
+    //
+    // The function's instructions so far.
+    //
+    builder: FunctionBuilder,
+
+    //
+    // The function's scope in the analysis.
+    //
+    function_scope: u32,
+
+    //
+    // The scope the lowering is in.
+    //
+    scope: u32,
+
+    //
+    // Where an exception goes from the current place: the innermost catch or finally block, an
+    // iterator to close, or throw_label.
+    //
+    handler: ir.Label,
+
+    //
+    // The function's exception exit, which returns the exception value.
+    //
+    throw_label: ir.Label,
+
+    //
+    // The kind of function.
+    //
+    kind: FunctionKind,
+
+    //
+    // The slot holding the environment the function's closure was created with, or no_index when
+    // the function does not read it.
+    //
+    closure_environment: u32,
+
+    //
+    // The slot a `return` through a finally block keeps its value in while the block runs, the
+    // first slot after the parameters.
+    //
+    return_slot: ir.Slot,
+
+    //
+    // The loops, switches, labels, finally blocks and iterators around the current statement.
+    //
+    control: std.ArrayList(ControlEntry),
+
+    //
+    // The label names of the control entries, and the labels waiting for the next statement.
+    //
+    label_names: std.ArrayList([]const u8),
+
+    //
+    // How many names at the end of label_names wait for the next statement.
+    //
+    pending_label_count: u32,
+
+    //
+    // Where an optional chain being lowered goes when a `?.` finds null or undefined, or no_index
+    // outside an optional chain.
+    //
+    optional_label: u32,
+};
+
+//
+// Sets up `function` to lower the function whose scope is `function_scope` in `module`, of `kind`.
+//
+pub fn init_function_lowering(
+    function: *FunctionLowering,
+    module: *ModuleLowering,
+    function_scope: u32,
+    kind: FunctionKind,
+) void {
+    assert(function_scope < module.analysis.scopes.items.len);
+
+    function.* = .{
+        .module = module,
+        .builder = undefined,
+        .function_scope = function_scope,
+        .scope = function_scope,
+        .handler = 0,
+        .throw_label = 0,
+        .kind = kind,
+        .closure_environment = no_index,
+        .return_slot = no_index,
+        .control = .empty,
+        .label_names = .empty,
+        .pending_label_count = 0,
+        .optional_label = no_index,
+    };
+    lower_builder.init_builder(&function.builder);
+    function.throw_label = lower_builder.new_label(&function.builder);
+    function.handler = function.throw_label;
+    function.return_slot = lower_builder.allocate_slot(&function.builder);
+    assert(function.handler == 0);
+}
+
+//
+// Frees what `function` holds but its builder, which finish_builder or deinit_builder takes.
+//
+pub fn deinit_function_lowering(gpa: Allocator, function: *FunctionLowering) void {
+    assert(function.control.items.len == 0 or function.control.items.len > 0);
+
+    for (function.control.items) |*entry| {
+        entry.exits.deinit(gpa);
+    }
+    function.control.deinit(gpa);
+    function.label_names.deinit(gpa);
+}
+
+//
+// Returns the tree of the module being lowered.
+//
+pub fn tree_of(function: *const FunctionLowering) *const Tree {
+    return function.module.tree;
+}
+
+//
+// Returns the node at `index`.
+//
+pub fn node_of(function: *const FunctionLowering, index: NodeIndex) *const syntax_tree.Node {
+    return syntax_tree.node_at(function.module.tree, index);
+}
+
+//
+// Returns the bytes of an Identifier, string literal or other node holding a StringReference.
+//
+pub fn string_of(
+    function: *const FunctionLowering,
+    reference: syntax_tree.StringReference,
+) []const u8 {
+    return syntax_tree.string_bytes(function.module.tree, reference);
+}
+
+//
+// Returns the scope record at `index`.
+//
+pub fn scope_at(function: *const FunctionLowering, index: u32) *const scope_analysis.Scope {
+    assert(index < function.module.analysis.scopes.items.len);
+
+    return &function.module.analysis.scopes.items[index];
+}
+
+//
+// Returns the binding record at `index`.
+//
+pub fn binding_at(function: *const FunctionLowering, index: u32) *const Binding {
+    assert(index < function.module.analysis.bindings.items.len);
+
+    return &function.module.analysis.bindings.items[index];
+}
+
+//
+// Returns a new label of the function.
+//
+pub fn new_label(function: *FunctionLowering) ir.Label {
+    return lower_builder.new_label(&function.builder);
+}
+
+//
+// Returns a new slot of the function, given back with release_slots.
+//
+pub fn new_slot(function: *FunctionLowering) ir.Slot {
+    return lower_builder.allocate_slot(&function.builder);
+}
+
+//
+// Returns the first of `count` new consecutive slots.
+//
+pub fn new_slots(function: *FunctionLowering, count: u32) ir.Slot {
+    return lower_builder.allocate_slots(&function.builder, count);
+}
+
+//
+// Returns where the slot stack is, for release_slots.
+//
+pub fn slot_mark(function: *const FunctionLowering) u32 {
+    return function.builder.slot_top;
+}
+
+//
+// Gives back the slots handed out since `mark`.
+//
+pub fn release_slots(function: *FunctionLowering, mark: u32) void {
+    lower_builder.release_slots(&function.builder, mark);
+}
+
+//
+// Appends a call of runtime function `name` with `arguments` after the runtime state, going to
+// the current exception handler when it throws.
+//
+pub fn call(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ?ir.Slot,
+    name: []const u8,
+    arguments: []const ir.Slot,
+) Allocator.Error!void {
+    try lower_builder.emit_call(
+        gpa,
+        &function.builder,
+        destination,
+        name,
+        arguments,
+        function.handler,
+    );
+}
+
+//
+// Appends a call of runtime function `name` that never throws.
+//
+pub fn call_infallible(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ?ir.Slot,
+    name: []const u8,
+    arguments: []const ir.Slot,
+) Allocator.Error!void {
+    try lower_builder.emit_call(gpa, &function.builder, destination, name, arguments, null);
+}
+
+//
+// Appends a load of a constant.
+//
+pub fn constant(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ir.Slot,
+    value: u64,
+) Allocator.Error!void {
+    try lower_builder.emit_constant(gpa, &function.builder, destination, value);
+}
+
+//
+// Appends a copy of one slot to another.
+//
+pub fn move(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ir.Slot,
+    source: ir.Slot,
+) Allocator.Error!void {
+    try lower_builder.emit_move(gpa, &function.builder, destination, source);
+}
+
+//
+// Places a label.
+//
+pub fn place(gpa: Allocator, function: *FunctionLowering, label: ir.Label) Allocator.Error!void {
+    try lower_builder.place_label(gpa, &function.builder, label);
+}
+
+//
+// Appends a jump.
+//
+pub fn jump(gpa: Allocator, function: *FunctionLowering, label: ir.Label) Allocator.Error!void {
+    try lower_builder.emit_jump(gpa, &function.builder, label);
+}
+
+//
+// Appends a branch taken when `slot` holds `value`.
+//
+pub fn branch_if_equal(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    slot: ir.Slot,
+    value: u64,
+    target: ir.Label,
+) Allocator.Error!void {
+    try lower_builder.emit_branch_if_equal(gpa, &function.builder, slot, value, target);
+}
+
+//
+// Appends a branch taken when `slot` does not hold `value`.
+//
+pub fn branch_if_not_equal(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    slot: ir.Slot,
+    value: u64,
+    target: ir.Label,
+) Allocator.Error!void {
+    try lower_builder.emit_branch_if_not_equal(gpa, &function.builder, slot, value, target);
+}
+
+//
+// Adds a data blob owning `bytes` with no references and returns its id.
+//
+pub fn add_data_blob(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    bytes: []u8,
+    alignment: u32,
+) Allocator.Error!ir.DataId {
+    assert(alignment >= 1);
+    assert(alignment <= 8);
+
+    const id: ir.DataId = @intCast(module.data_blobs.items.len);
+    try module.data_blobs.append(gpa, .{
+        .id = id,
+        .bytes = bytes,
+        .alignment = alignment,
+        .function_references = &.{},
+        .data_references = &.{},
+    });
+    return id;
+}
+
+//
+// Returns the id of a blob holding a copy of `bytes`, adding it the first time, so each text is
+// stored once per module.
+//
+pub fn byte_blob(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    bytes: []const u8,
+) Allocator.Error!ir.DataId {
+    if (module.byte_blobs.get(bytes)) |existing| {
+        return existing;
+    }
+    const copy = try gpa.dupe(u8, bytes);
+    var is_owned = true;
+    errdefer if (is_owned) gpa.free(copy);
+    const id = try add_data_blob(gpa, module, copy, 1);
+    is_owned = false;
+    try module.byte_blobs.put(gpa, copy, id);
+    assert(module.data_blobs.items[id].bytes.len == bytes.len);
+    return id;
+}
+
+//
+// Returns a new module-local global cell.
+//
+pub fn new_global(module: *ModuleLowering) ir.GlobalId {
+    const global = module.global_count;
+    module.global_count += 1;
+    assert(module.global_count > global);
+    return global;
+}
+
+//
+// Returns the string constant for `bytes`, adding its cell and blob the first time.
+//
+pub fn string_constant_of(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    bytes: []const u8,
+) Allocator.Error!StringConstant {
+    if (module.string_constants.get(bytes)) |existing| {
+        return existing;
+    }
+    const data = try byte_blob(gpa, module, bytes);
+    const entry: StringConstant = .{
+        .global = new_global(module),
+        .data = data,
+    };
+    try module.string_constants.put(gpa, module.data_blobs.items[data].bytes, entry);
+    return entry;
+}
+
+//
+// Appends the loads of a constant's cell address, blob address and byte length into three
+// consecutive new slots and returns the first: the last three arguments of jsn_string_constant,
+// jsn_bigint_constant and jsn_console_log_string.
+//
+pub fn load_constant_arguments(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    global: ir.GlobalId,
+    data: ir.DataId,
+) Allocator.Error!ir.Slot {
+    const first = new_slots(function, 3);
+    const length = function.module.data_blobs.items[data].bytes.len;
+    try lower_builder.emit(gpa, &function.builder, .{
+        .load_global_address = .{
+            .destination = first,
+            .global = global,
+        },
+    });
+    try lower_builder.emit(gpa, &function.builder, .{
+        .load_data_address = .{
+            .destination = first + 1,
+            .data = data,
+        },
+    });
+    try constant(gpa, function, first + 2, length);
+    return first;
+}
+
+//
+// Appends code that puts the string value of `bytes` in `destination`.
+//
+pub fn load_string(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ir.Slot,
+    bytes: []const u8,
+) Allocator.Error!void {
+    const string = try string_constant_of(gpa, function.module, bytes);
+    const mark = slot_mark(function);
+    const first = try load_constant_arguments(gpa, function, string.global, string.data);
+    try call_infallible(
+        gpa,
+        function,
+        destination,
+        "jsn_string_constant",
+        &.{ first, first + 1, first + 2 },
+    );
+    release_slots(function, mark);
+}
+
+//
+// Appends code that puts the address of data blob `data` in `destination`.
+//
+pub fn load_data_address(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ir.Slot,
+    data: ir.DataId,
+) Allocator.Error!void {
+    try lower_builder.emit(gpa, &function.builder, .{
+        .load_data_address = .{
+            .destination = destination,
+            .data = data,
+        },
+    });
+}
+
+//
+// Appends code that puts the address of global cell `global` in `destination`.
+//
+pub fn load_global_address(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ir.Slot,
+    global: ir.GlobalId,
+) Allocator.Error!void {
+    try lower_builder.emit(gpa, &function.builder, .{
+        .load_global_address = .{
+            .destination = destination,
+            .global = global,
+        },
+    });
+}
+
+//
+// Appends code that puts the address and the byte length of a copy of `bytes` in two new
+// consecutive slots and returns the first, for the (bytes, length) argument pairs of the runtime.
+//
+pub fn load_bytes_arguments(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    bytes: []const u8,
+) Allocator.Error!ir.Slot {
+    const data = try byte_blob(gpa, function.module, bytes);
+    const first = new_slots(function, 2);
+    try load_data_address(gpa, function, first, data);
+    try constant(gpa, function, first + 1, bytes.len);
+    return first;
+}
+
+//
+// Appends a call of a runtime function that always throws with a message of `bytes`, such as
+// jsn_throw_type_error, so control goes to the current exception handler.
+//
+pub fn throw_with_message(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    name: []const u8,
+    bytes: []const u8,
+) Allocator.Error!void {
+    const mark = slot_mark(function);
+    const first = try load_bytes_arguments(gpa, function, bytes);
+    try call(gpa, function, null, name, &.{ first, first + 1 });
+    release_slots(function, mark);
+}
+
+//
+// Returns the blob holding the module's own index, adding it and its data patch the first time.
+//
+pub fn module_index_blob(gpa: Allocator, module: *ModuleLowering) Allocator.Error!ir.DataId {
+    if (module.module_index_data != no_index) {
+        return module.module_index_data;
+    }
+    const bytes = try gpa.alloc(u8, 8);
+    @memset(bytes, 0);
+    var is_owned = true;
+    errdefer if (is_owned) gpa.free(bytes);
+    const id = try add_data_blob(gpa, module, bytes, 8);
+    is_owned = false;
+    try module.data_patches.append(gpa, .{
+        .data = id,
+        .offset = 0,
+        .module = .own,
+    });
+    module.module_index_data = id;
+    return id;
+}
+
+//
+// Returns the blob holding the index of requested module `request`, adding it and its data patch
+// the first time.
+//
+pub fn request_index_blob(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    request: u32,
+) Allocator.Error!ir.DataId {
+    assert(request < module.request_index_data.items.len);
+
+    if (module.request_index_data.items[request] != no_index) {
+        return module.request_index_data.items[request];
+    }
+    const bytes = try gpa.alloc(u8, 8);
+    @memset(bytes, 0);
+    var is_owned = true;
+    errdefer if (is_owned) gpa.free(bytes);
+    const id = try add_data_blob(gpa, module, bytes, 8);
+    is_owned = false;
+    try module.data_patches.append(gpa, .{
+        .data = id,
+        .offset = 0,
+        .module = .{ .request = request },
+    });
+    module.request_index_data.items[request] = id;
+    return id;
+}
+
+//
+// Appends code that loads the 64-bit word in blob `data` into `destination`: a module index.
+//
+pub fn load_blob_word(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ir.Slot,
+    data: ir.DataId,
+) Allocator.Error!void {
+    try load_data_address(gpa, function, destination, data);
+    try lower_builder.emit_load_field(gpa, &function.builder, destination, destination, 0);
+}
+
+//
+// Adds the FunctionInfo record of runtime-abi.md for function `id` and returns its blob: the code
+// address the linker fills in, `kind`, `flags`, `length`, the module index the linker fills in
+// and `name`.
+//
+pub fn function_info_blob(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    id: ir.FunctionId,
+    kind: FunctionKind,
+    flags: u32,
+    length: u32,
+    name: []const u8,
+) Allocator.Error!ir.DataId {
+    const offsets = function_info_offsets;
+    const size = std.mem.alignForward(usize, offsets.name + name.len, 8);
+    const bytes = try gpa.alloc(u8, size);
+    var is_owned = true;
+    errdefer if (is_owned) gpa.free(bytes);
+    @memset(bytes, 0);
+    std.mem.writeInt(u32, bytes[offsets.kind..][0..4], @intFromEnum(kind), .little);
+    std.mem.writeInt(u32, bytes[offsets.flags..][0..4], flags | function_flags.is_strict, .little);
+    std.mem.writeInt(u32, bytes[offsets.length..][0..4], length, .little);
+    std.mem.writeInt(u32, bytes[offsets.name_length..][0..4], @intCast(name.len), .little);
+    @memcpy(bytes[offsets.name..][0..name.len], name);
+    const references = try gpa.alloc(ir.FunctionReference, 1);
+    errdefer gpa.free(references);
+    references[0] = .{
+        .offset = offsets.code_address,
+        .function = id,
+    };
+    try module.data_patches.ensureUnusedCapacity(gpa, 1);
+    const data: ir.DataId = @intCast(module.data_blobs.items.len);
+    try module.data_blobs.append(gpa, .{
+        .id = data,
+        .bytes = bytes,
+        .alignment = 8,
+        .function_references = references,
+        .data_references = &.{},
+    });
+    is_owned = false;
+    module.data_patches.appendAssumeCapacity(.{
+        .data = data,
+        .offset = offsets.module_index,
+        .module = .own,
+    });
+    return data;
+}
+
+//
+// Reserves the next module-local function id, whose entry finish_function fills in, so a closure
+// can refer to a function before its body is lowered.
+//
+pub fn reserve_function(gpa: Allocator, module: *ModuleLowering) Allocator.Error!ir.FunctionId {
+    const id: ir.FunctionId = @intCast(module.functions.items.len);
+    try module.functions.append(gpa, .{
+        .function = .{
+            .id = id,
+            .slot_count = ir.parameter_slot_count,
+            .label_count = 0,
+            .instructions = &.{},
+        },
+        .argument_slots = &.{},
+    });
+    return id;
+}
+
+//
+// Ends `function`: places its exception exit, which returns the exception value, and stores its
+// finished IR under `id`.
+//
+pub fn finish_function(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    id: ir.FunctionId,
+) Allocator.Error!void {
+    assert(function.control.items.len == 0);
+    assert(id < function.module.functions.items.len);
+
+    try place(gpa, function, function.throw_label);
+    const slot = new_slot(function);
+    try constant(gpa, function, slot, values.exception_value);
+    try lower_builder.emit_return(gpa, &function.builder, slot);
+    const lowered = try lower_builder.finish_builder(gpa, &function.builder, id);
+    function.module.functions.items[id] = lowered;
+}
+
+//
+// Returns the innermost scope that has an environment from `scope` out to the function's own
+// scope, or no_index when none of them has one.
+//
+pub fn innermost_environment_scope(function: *const FunctionLowering, scope: u32) u32 {
+    var current = scope;
+    while (current != no_index) {
+        const record = scope_at(function, current);
+        if (record.environment_size > 0) {
+            return current;
+        }
+        if (current == function.function_scope) {
+            return no_index;
+        }
+        current = record.parent;
+    }
+    return no_index;
+}
+
+//
+// Appends code that puts the environment pointer in effect at `scope` in a slot and returns the
+// slot: the environment of the innermost scope that has one, else the closure environment, else
+// a new slot holding 0.
+//
+pub fn current_environment(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    scope: u32,
+) Allocator.Error!ir.Slot {
+    const environment_scope = innermost_environment_scope(function, scope);
+    if (environment_scope != no_index) {
+        const slot = function.module.environment_slots[environment_scope];
+        assert(slot != no_index);
+        return slot;
+    }
+    if (function.closure_environment != no_index) {
+        return function.closure_environment;
+    }
+    const slot = new_slot(function);
+    try constant(gpa, function, slot, 0);
+    return slot;
+}
+
+//
+// Returns how many parent links lead from the closure environment of the current function to
+// the environment of `target`, a scope of an outer function.
+//
+pub fn environment_hops(function: *const FunctionLowering, target: u32) u32 {
+    var hops: u32 = 0;
+    var current = scope_at(function, function.function_scope).parent;
+    while (current != target) {
+        assert(current != no_index);
+        const record = scope_at(function, current);
+        if (record.environment_size > 0) {
+            hops += 1;
+        }
+        current = record.parent;
+    }
+    assert(scope_at(function, target).environment_size > 0);
+    return hops;
+}
+
+//
+// Where a binding lives, worked out for one access.
+//
+pub const BindingPlace = union(enum) {
+    //
+    // A frame slot.
+    //
+    frame: ir.Slot,
+
+    //
+    // A program cell.
+    //
+    global: ir.GlobalId,
+
+    //
+    // Slot `offset` from the environment pointer in slot `base`.
+    //
+    environment: EnvironmentPlace,
+};
+
+//
+// A binding's place in an environment.
+//
+pub const EnvironmentPlace = struct {
+    //
+    // The slot holding the environment pointer.
+    //
+    base: ir.Slot,
+
+    //
+    // The byte offset of the binding in the environment.
+    //
+    offset: u32,
+};
+
+//
+// Appends whatever code reaches binding `binding` from the current function (walking the parent
+// links of outer environments into a new slot) and returns its place.
+//
+pub fn binding_place(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    binding: u32,
+) Allocator.Error!BindingPlace {
+    const record = binding_at(function, binding);
+    if (record.global != no_index) {
+        return .{ .global = record.global };
+    }
+    if (!record.is_captured) {
+        if (record.kind == .function_name) {
+            return .{ .frame = ir.parameter_slots.callee };
+        }
+        const slot = function.module.binding_slots[binding];
+        assert(slot != no_index);
+        return .{ .frame = slot };
+    }
+    const offset = environment_first_slot_offset + 8 * record.environment_index;
+    const binding_function = scope_at(function, record.scope).function;
+    if (binding_function == function.function_scope) {
+        const base = function.module.environment_slots[record.scope];
+        assert(base != no_index);
+        return .{
+            .environment = .{
+                .base = base,
+                .offset = offset,
+            },
+        };
+    }
+    assert(function.closure_environment != no_index);
+    const hops = environment_hops(function, record.scope);
+    if (hops == 0) {
+        return .{
+            .environment = .{
+                .base = function.closure_environment,
+                .offset = offset,
+            },
+        };
+    }
+    const base = new_slot(function);
+    var source: ir.Slot = function.closure_environment;
+    var hop: u32 = 0;
+    while (hop < hops) : (hop += 1) {
+        try lower_builder.emit_load_field(
+            gpa,
+            &function.builder,
+            base,
+            source,
+            environment_parent_offset,
+        );
+        source = base;
+    }
+    return .{
+        .environment = .{
+            .base = base,
+            .offset = offset,
+        },
+    };
+}
+
+//
+// Appends a load of the value at `place` into `destination`.
+//
+pub fn load_place(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ir.Slot,
+    place_value: BindingPlace,
+) Allocator.Error!void {
+    switch (place_value) {
+        .frame => |slot| try move(gpa, function, destination, slot),
+        .global => |global| {
+            try load_global_address(gpa, function, destination, global);
+            try lower_builder.emit_load_field(gpa, &function.builder, destination, destination, 0);
+        },
+        .environment => |fields| {
+            try lower_builder.emit_load_field(
+                gpa,
+                &function.builder,
+                destination,
+                fields.base,
+                fields.offset,
+            );
+        },
+    }
+}
+
+//
+// Appends a store of `source` at `place`.
+//
+pub fn store_place(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    place_value: BindingPlace,
+    source: ir.Slot,
+) Allocator.Error!void {
+    switch (place_value) {
+        .frame => |slot| try move(gpa, function, slot, source),
+        .global => |global| {
+            const address = new_slot(function);
+            try load_global_address(gpa, function, address, global);
+            try lower_builder.emit_store_field(gpa, &function.builder, address, 0, source);
+        },
+        .environment => |fields| {
+            try lower_builder.emit_store_field(
+                gpa,
+                &function.builder,
+                fields.base,
+                fields.offset,
+                source,
+            );
+        },
+    }
+}
+
+//
+// Returns whether a read of `binding` at node `reference` in the current function must check for
+// EMPTY: true for the kinds with a TDZ, unless the binding belongs to the current function, is
+// not in a switch, and the reference comes after its declaration.
+//
+pub fn needs_initialization_check(
+    function: *const FunctionLowering,
+    binding: u32,
+    reference: NodeIndex,
+) bool {
+    const record = binding_at(function, binding);
+    switch (record.kind) {
+        .let_binding, .const_binding, .class_binding, .class_name, .default_export => {},
+        .import_binding => return true,
+        .parameter => {
+            if (record.initialized_after == no_index) {
+                return false;
+            }
+        },
+        else => return false,
+    }
+    const scope = scope_at(function, record.scope);
+    if (scope.function != function.function_scope) {
+        return true;
+    }
+    if (scope.kind == .switch_block) {
+        return true;
+    }
+    if (record.initialized_after == no_index) {
+        return true;
+    }
+    if (reference == no_index) {
+        return true;
+    }
+    return reference <= record.initialized_after;
+}
+
+//
+// Appends a check that `slot`, the value of `binding`, is not EMPTY, throwing a ReferenceError
+// that names the binding when it is.
+//
+pub fn check_initialized(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    slot: ir.Slot,
+    binding: u32,
+) Allocator.Error!void {
+    const record = binding_at(function, binding);
+    const done = new_label(function);
+    try branch_if_not_equal(gpa, function, slot, values.empty_value, done);
+    var name = record.name;
+    if (name.len == 0) {
+        name = "default";
+    }
+    const mark = slot_mark(function);
+    const first = try load_bytes_arguments(gpa, function, name);
+    try call(gpa, function, null, "jsn_throw_uninitialized", &.{ first, first + 1 });
+    release_slots(function, mark);
+    try place(gpa, function, done);
+}
+
+//
+// Appends a read of binding `binding`, referred to at node `reference` (no_index when no node
+// refers to it), into `destination`, with the EMPTY check when the binding needs one.
+//
+pub fn read_binding(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    destination: ir.Slot,
+    binding: u32,
+    reference: NodeIndex,
+) Allocator.Error!void {
+    const mark = slot_mark(function);
+    const place_value = try binding_place(gpa, function, binding);
+    try load_place(gpa, function, destination, place_value);
+    release_slots(function, mark);
+    if (needs_initialization_check(function, binding, reference)) {
+        try check_initialized(gpa, function, destination, binding);
+    }
+}
+
+//
+// Appends a store of `source` into binding `binding` as its initialization: no check.
+//
+pub fn initialize_binding(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    binding: u32,
+    source: ir.Slot,
+) Allocator.Error!void {
+    const mark = slot_mark(function);
+    const place_value = try binding_place(gpa, function, binding);
+    try store_place(gpa, function, place_value, source);
+    release_slots(function, mark);
+}
+
+//
+// Appends an assignment of `source` to binding `binding` at node `reference`: a ReferenceError
+// when the binding is still EMPTY, a TypeError when it cannot be assigned, else the store.
+//
+pub fn assign_binding(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    binding: u32,
+    source: ir.Slot,
+    reference: NodeIndex,
+) Allocator.Error!void {
+    const record = binding_at(function, binding);
+    const mark = slot_mark(function);
+    const place_value = try binding_place(gpa, function, binding);
+    if (needs_initialization_check(function, binding, reference)) {
+        const current = new_slot(function);
+        try load_place(gpa, function, current, place_value);
+        try check_initialized(gpa, function, current, binding);
+    }
+    switch (record.kind) {
+        .const_binding, .class_name, .import_binding, .function_name => {
+            const first = try load_bytes_arguments(gpa, function, record.name);
+            try call(gpa, function, null, "jsn_throw_const_assignment", &.{ first, first + 1 });
+        },
+        else => try store_place(gpa, function, place_value, source),
+    }
+    release_slots(function, mark);
+}
+
+test {
+    _ = @import("lower-context.test.zig");
+}

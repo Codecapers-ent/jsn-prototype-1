@@ -1,0 +1,11 @@
+countdown 3
+countdown 2
+countdown 1
+countdown 0
+5 4 3 2 1 0
+9 8
+0,1,1,2,3,5,8,13,21,34
+{ value: 10, done: false } { value: 20, done: false } { value: 30, done: false } { value: undefined, done: true }
+manual step o
+manual step k
+[ 200, 100, 0 ]

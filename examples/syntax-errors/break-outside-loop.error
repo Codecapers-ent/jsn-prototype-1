@@ -1,0 +1,1 @@
+examples/syntax-errors/break-outside-loop.js:2:1: `break` can only appear in a loop or a `switch` statement.

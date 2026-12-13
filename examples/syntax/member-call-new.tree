@@ -1,0 +1,166 @@
+Program
+  body:
+    ExpressionStatement
+      expression: MemberExpression
+        object: Identifier a
+        property: Identifier b
+    ExpressionStatement
+      expression: MemberExpression
+        object: MemberExpression
+          object: MemberExpression
+            object: Identifier a
+            property: Identifier b
+          property: Identifier c
+        property: Identifier d
+    ExpressionStatement
+      expression: MemberExpression computed
+        object: Identifier a
+        property: Identifier b
+    ExpressionStatement
+      expression: MemberExpression computed
+        object: MemberExpression computed
+          object: Identifier a
+          property: Identifier b
+        property: Identifier c
+    ExpressionStatement
+      expression: MemberExpression computed
+        object: Identifier a
+        property: Literal "string"
+    ExpressionStatement
+      expression: MemberExpression computed
+        object: Identifier a
+        property: Literal 0
+    ExpressionStatement
+      expression: MemberExpression computed
+        object: Identifier a
+        property: BinaryExpression operator=+
+          left: Identifier b
+          right: Identifier c
+    ExpressionStatement
+      expression: MemberExpression
+        object: MemberExpression computed
+          object: MemberExpression
+            object: Identifier a
+            property: Identifier b
+          property: Identifier c
+        property: Identifier d
+    ExpressionStatement
+      expression: CallExpression
+        callee: Identifier a
+    ExpressionStatement
+      expression: CallExpression
+        callee: Identifier a
+        arguments:
+          Identifier b
+    ExpressionStatement
+      expression: CallExpression
+        callee: Identifier a
+        arguments:
+          Identifier b
+          Identifier c
+    ExpressionStatement
+      expression: CallExpression
+        callee: CallExpression
+          callee: Identifier a
+          arguments:
+            Identifier b
+        arguments:
+          Identifier c
+    ExpressionStatement
+      expression: CallExpression
+        callee: MemberExpression
+          object: Identifier a
+          property: Identifier b
+    ExpressionStatement
+      expression: CallExpression
+        callee: MemberExpression computed
+          object: Identifier a
+          property: Identifier b
+    ExpressionStatement
+      expression: CallExpression
+        callee: MemberExpression
+          object: CallExpression
+            callee: MemberExpression
+              object: CallExpression
+                callee: Identifier a
+              property: Identifier b
+          property: Identifier c
+    ExpressionStatement
+      expression: NewExpression
+        callee: Identifier A
+    ExpressionStatement
+      expression: NewExpression
+        callee: Identifier A
+    ExpressionStatement
+      expression: NewExpression
+        callee: Identifier A
+        arguments:
+          Identifier b
+          Identifier c
+    ExpressionStatement
+      expression: NewExpression
+        callee: MemberExpression
+          object: Identifier A
+          property: Identifier B
+    ExpressionStatement
+      expression: NewExpression
+        callee: MemberExpression
+          object: Identifier A
+          property: Identifier B
+    ExpressionStatement
+      expression: MemberExpression
+        object: NewExpression
+          callee: Identifier A
+        property: Identifier b
+    ExpressionStatement
+      expression: NewExpression
+        callee: CallExpression
+          callee: Identifier a
+    ExpressionStatement
+      expression: NewExpression
+        callee: CallExpression
+          callee: MemberExpression
+            object: Identifier a
+            property: Identifier b
+    ExpressionStatement
+      expression: NewExpression
+        callee: NewExpression
+          callee: Identifier A
+    ExpressionStatement
+      expression: NewExpression
+        callee: NewExpression
+          callee: Identifier A
+    ExpressionStatement
+      expression: NewExpression
+        callee: MemberExpression computed
+          object: Identifier a
+          property: Identifier b
+    ExpressionStatement
+      expression: NewExpression
+        callee: MemberExpression
+          object: MemberExpression computed
+            object: Identifier a
+            property: Identifier b
+          property: Identifier c
+    ExpressionStatement
+      expression: NewExpression
+        callee: MemberExpression
+          object: CallExpression
+            callee: Identifier a
+          property: Identifier b
+    ExpressionStatement
+      expression: MemberExpression computed
+        object: MemberExpression
+          object: CallExpression
+            callee: CallExpression
+              callee: MemberExpression
+                object: MemberExpression
+                  object: Identifier a
+                  property: Identifier b
+                property: Identifier c
+              arguments:
+                Identifier d
+            arguments:
+              Identifier e
+          property: Identifier f
+        property: Identifier g

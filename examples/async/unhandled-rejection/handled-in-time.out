@@ -1,0 +1,5 @@
+rejected a promise with no handler yet
+one microtask later, still no handler
+the caller caught: thrown after an await
+the late handler got: handled a little later
+the handler added up front got: rejected in a timer

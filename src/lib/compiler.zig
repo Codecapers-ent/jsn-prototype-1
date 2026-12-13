@@ -1,7 +1,7 @@
 //
-// Runs the compiler's stages in order on a jsn program: load every module, then resolve every
-// call, then generate the executable. Loading works from a queue of files seeded with the entry
-// file, which only the calling thread touches. It sends each file to one of up to `parallel`
+// Runs the compiler's stages in order on a JavaScript program: load every module, then link the
+// executable. Loading works from a queue of files seeded with the entry file, which only the
+// calling thread touches. It sends each file to one of up to `parallel`
 // workers as a message, and each worker opens the file through a file opener the caller gives,
 // streams it through the tokenizer and the parser with an allocator of its own and sends back a
 // message with the module and the paths of the files it imports, which join the back of the
@@ -12,11 +12,9 @@
 //
 
 const std = @import("std");
-const ast = @import("ast.zig");
-const code_generator = @import("code-generator.zig");
 const diagnostic_module = @import("diagnostic.zig");
-const parser = @import("parser.zig");
-const resolver = @import("resolver.zig");
+const parser_module = @import("parser.zig");
+const syntax_tree = @import("syntax-tree.zig");
 const target_module = @import("target.zig");
 const tokenizer_module = @import("tokenizer.zig");
 const worker_allocator_module = @import("worker-allocator.zig");
@@ -230,30 +228,23 @@ pub fn compile(
     };
     defer gpa.free(load_order);
 
-    const ordered_modules = try __compile_order_modules(gpa, files, load_order);
-    defer __compile_free_ordered_modules(gpa, &ordered_modules);
-
-    const executable = __compile_generate(
-        gpa,
-        io,
-        &ordered_modules,
-        options.target,
-        &module_diagnostic,
-    ) catch |err| {
-        switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidProgram => {
-                const path = files[load_order[module_diagnostic.module_index]].path;
-                try __compile_fill_error_report(gpa, path, &module_diagnostic, error_report);
-                return error.InvalidProgram;
-            },
-        }
-    };
-    assert(executable.len > code_generator.executable_headers_size(
-        target_module.target_operating_system(options.target),
-    ));
-    return executable;
+    __compile_load_order_report(&module_diagnostic, 0, .{
+        .location = .{
+            .line = 1,
+            .column = 1,
+        },
+        .message = lowering_missing_message,
+    });
+    try __compile_fill_error_report(gpa, files[0].path, &module_diagnostic, error_report);
+    return error.InvalidProgram;
 }
+
+//
+// The message compile reports once every module parses, until the stage that lowers a syntax
+// tree to the intermediate representation is part of the compiler.
+//
+pub const lowering_missing_message = "This program parses, and the stage that compiles a " ++
+    "syntax tree to machine code is still being built.";
 
 //
 // What became of a file in the queue.
@@ -314,18 +305,13 @@ pub const LoadResult = struct {
     outcome: FileOutcome,
 
     //
-    // The module, when the outcome is parsed.
-    //
-    module: ast.Module,
-
-    //
     // The syntax error, when the outcome is invalid_syntax.
     //
     diagnostic: Diagnostic,
 
     //
-    // Each import the parser read, in order, even when a later part of the file broke the
-    // grammar.
+    // Each module request the parser read, in order, even when a later part of the file broke
+    // the grammar.
     //
     imports: std.ArrayList(FoundImport),
 };
@@ -343,11 +329,6 @@ pub const LoadJob = struct {
     // The path of the file. The calling thread owns it and keeps it until compiling is over.
     //
     path: []const u8,
-
-    //
-    // The grammar rule to parse the file with.
-    //
-    module_kind: parser.ModuleKind,
 };
 
 //
@@ -409,19 +390,9 @@ pub const LoadedFile = struct {
     path: []u8,
 
     //
-    // The grammar rule the file is parsed with: entry for the entry file, imported for the rest.
-    //
-    module_kind: parser.ModuleKind,
-
-    //
     // What loading the file gave.
     //
     outcome: FileOutcome,
-
-    //
-    // The module, when the outcome is parsed. The LoadResult the worker made owns it.
-    //
-    module: ast.Module,
 
     //
     // The syntax error, when the outcome is invalid_syntax.
@@ -466,8 +437,8 @@ pub const LoadState = struct {
 };
 
 //
-// Frees everything `load_state` owns: each file's path and imports, and the queue. The modules
-// belong to the workers' LoadResults and are freed with them.
+// Frees everything `load_state` owns: each file's path and imports, and the queue. What the
+// workers made of each file belongs to their LoadResults and is freed with them.
 //
 pub fn __compile_free_load_state(gpa: Allocator, load_state: *LoadState) void {
     assert(load_state.next_file_index <= load_state.files.items.len);
@@ -492,9 +463,6 @@ pub fn __compile_free_load_results(
     assert(load_results.items.len <= load_results.capacity);
 
     for (load_results.items) |load_result| {
-        if (load_result.outcome == .parsed) {
-            ast.free_module(gpa, &load_result.module);
-        }
         for (load_result.imports.items) |found_import| {
             gpa.free(found_import.path);
         }
@@ -629,7 +597,6 @@ pub fn __compile_load_job(
     const load_result = gpa.create(LoadResult) catch return no_memory_report;
     load_result.* = .{
         .outcome = .waiting,
-        .module = undefined,
         .diagnostic = undefined,
         .imports = .empty,
     };
@@ -647,8 +614,8 @@ pub fn __compile_load_job(
 
 //
 // Opens the file `load_job` names with `file_opener`, streams it through the tokenizer and the
-// parser with `buffer` and records the outcome in `load_result`. Everything it allocates is
-// allocated with `gpa`.
+// parser with `buffer`, one top-level item at a time, and records the outcome in `load_result`.
+// Everything it allocates is allocated with `gpa`.
 //
 pub fn __compile_load_file(
     gpa: Allocator,
@@ -679,16 +646,15 @@ pub fn __compile_load_file(
     tokenizer_module.init_tokenizer(&tokenizer, reader);
     defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
 
+    var tree: syntax_tree.Tree = undefined;
+    syntax_tree.init_tree(&tree);
+    defer syntax_tree.deinit_tree(gpa, &tree);
+
     var import_context: ImportContext = .{
         .importer_path = load_job.path,
         .load_result = load_result,
     };
-    const module_kind = load_job.module_kind;
-    const diagnostic = &load_result.diagnostic;
-    load_result.module = parser.parse(gpa, &tokenizer, module_kind, diagnostic, .{
-        .context = &import_context,
-        .on_import = __compile_load_file_on_import,
-    }) catch |err| {
+    __compile_load_file_parse(gpa, &tokenizer, &tree, &import_context) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidSyntax => {
@@ -701,7 +667,42 @@ pub fn __compile_load_file(
         return;
     };
     load_result.outcome = .parsed;
-    assert(load_result.module.imports.len == load_result.imports.items.len);
+    assert(tree.nodes.items.len == 0);
+}
+
+//
+// Parses the module `tokenizer` reads, one top-level item at a time into `tree`, which it clears
+// after each item, so __compile_load_file holds one item in memory at a time. It passes each
+// module request to __compile_load_file_on_import with `import_context`, and fills in the
+// LoadResult's diagnostic on a syntax error.
+//
+pub fn __compile_load_file_parse(
+    gpa: Allocator,
+    tokenizer: *tokenizer_module.Tokenizer,
+    tree: *syntax_tree.Tree,
+    import_context: *ImportContext,
+) parser_module.ParseError!void {
+    assert(tree.nodes.items.len == 0);
+
+    var parser: parser_module.Parser = undefined;
+    try parser_module.init_parser(
+        gpa,
+        &parser,
+        tokenizer,
+        tree,
+        &import_context.load_result.diagnostic,
+        .{
+            .context = import_context,
+            .on_module_request = __compile_load_file_on_import,
+        },
+    );
+    defer parser_module.deinit_parser(gpa, &parser);
+
+    while (try parser_module.parse_module_item(gpa, &parser)) |item| {
+        assert(item < tree.nodes.items.len);
+        syntax_tree.clear_tree(tree);
+    }
+    assert(tree.nodes.items.len == 0);
 }
 
 //
@@ -721,16 +722,17 @@ pub const ImportContext = struct {
 };
 
 //
-// Resolves the module path of `import` against the directory of the file the ImportContext
-// `context` names, and records the import in its LoadResult, as the ImportListener
-// __compile_load_file gives the parser.
+// Resolves `specifier`, the module specifier of an import or export at `location`, against the
+// directory of the file the ImportContext `context` names, and records the import in its
+// LoadResult, as the ModuleRequestListener __compile_load_file_parse gives the parser.
 //
 pub fn __compile_load_file_on_import(
     context: *anyopaque,
     gpa: Allocator,
-    import: *const ast.ImportDeclaration,
+    specifier: []const u8,
+    location: SourceLocation,
 ) Allocator.Error!void {
-    assert(import.module_path.len > 0);
+    assert(location.line >= 1);
 
     const import_context: *ImportContext = @ptrCast(@alignCast(context));
     const imports = &import_context.load_result.imports;
@@ -740,10 +742,10 @@ pub fn __compile_load_file_on_import(
     // A path with no directory part is in the directory the entry path is relative to.
     //
     const directory = std.fs.path.dirnamePosix(import_context.importer_path) orelse "";
-    const path = try std.fs.path.resolvePosix(gpa, &.{ directory, import.module_path });
+    const path = try std.fs.path.resolvePosix(gpa, &.{ directory, specifier });
     imports.appendAssumeCapacity(.{
         .path = path,
-        .location = import.module_path_location,
+        .location = location,
     });
 }
 
@@ -770,7 +772,7 @@ pub fn __compile_load_files(
 
     const path = try std.fs.path.resolvePosix(gpa, &.{entry_path});
     defer gpa.free(path);
-    const entry_index = try __compile_queue_file(gpa, load_state, path, .entry);
+    const entry_index = try __compile_queue_file(gpa, load_state, path);
     assert(entry_index == 0);
 
     var buffer: [read_buffer_size]u8 = undefined;
@@ -823,7 +825,6 @@ pub fn __compile_next_job(load_state: *LoadState) LoadJob {
     return .{
         .file_index = file_index,
         .path = file.path,
-        .module_kind = file.module_kind,
     };
 }
 
@@ -844,14 +845,13 @@ pub fn __compile_record_report(
     assert(file.outcome == .waiting);
     try file.imports.ensureTotalCapacity(gpa, load_result.imports.items.len);
     for (load_result.imports.items) |found_import| {
-        const file_index = try __compile_queue_file(gpa, load_state, found_import.path, .imported);
+        const file_index = try __compile_queue_file(gpa, load_state, found_import.path);
         file.imports.appendAssumeCapacity(.{
             .file_index = file_index,
             .location = found_import.location,
         });
     }
     file.outcome = load_result.outcome;
-    file.module = load_result.module;
     file.diagnostic = load_result.diagnostic;
 }
 
@@ -864,7 +864,6 @@ pub fn __compile_queue_file(
     gpa: Allocator,
     load_state: *LoadState,
     path: []const u8,
-    module_kind: parser.ModuleKind,
 ) Allocator.Error!u32 {
     assert(path.len > 0);
 
@@ -878,9 +877,7 @@ pub fn __compile_queue_file(
     const file = try gpa.create(LoadedFile);
     file.* = .{
         .path = owned_path,
-        .module_kind = module_kind,
         .outcome = .waiting,
-        .module = undefined,
         .diagnostic = undefined,
         .imports = .empty,
     };
@@ -979,118 +976,6 @@ pub fn __compile_load_order_report(
         .diagnostic = diagnostic,
     };
     assert(module_diagnostic.diagnostic.location.line >= 1);
-}
-
-//
-// The modules in load order, as the resolver and the code generator take them.
-//
-pub const OrderedModules = struct {
-    //
-    // The module of each file in load order. The slice is owned; the trees in it are borrowed
-    // from the LoadedFiles.
-    //
-    modules: []ast.Module,
-
-    //
-    // For each module, the position in load order of the module each of its imports names. Owned.
-    //
-    import_targets: [][]const u32,
-};
-
-//
-// Lists the modules of `files` in `load_order`, with each import pointing at the position in load
-// order of the module it names, so the resolver and the code generator number modules in load
-// order. The caller frees the result with __compile_free_ordered_modules.
-//
-pub fn __compile_order_modules(
-    gpa: Allocator,
-    files: []const *LoadedFile,
-    load_order: []const u32,
-) Allocator.Error!OrderedModules {
-    assert(load_order.len == files.len);
-
-    const positions = try gpa.alloc(u32, files.len);
-    defer gpa.free(positions);
-
-    for (load_order, 0..) |file_index, position| {
-        positions[file_index] = @intCast(position);
-    }
-
-    const modules = try gpa.alloc(ast.Module, load_order.len);
-    errdefer gpa.free(modules);
-    const import_targets = try gpa.alloc([]const u32, load_order.len);
-    errdefer gpa.free(import_targets);
-    var filled_count: u32 = 0;
-    errdefer {
-        for (import_targets[0..filled_count]) |module_import_targets| {
-            gpa.free(module_import_targets);
-        }
-    }
-
-    for (load_order, modules, import_targets) |file_index, *module, *module_import_targets| {
-        const file = files[file_index];
-        assert(file.outcome == .parsed);
-        module.* = file.module;
-        const targets = try gpa.alloc(u32, file.imports.items.len);
-        for (file.imports.items, targets) |import, *target| {
-            target.* = positions[import.file_index];
-        }
-        module_import_targets.* = targets;
-        filled_count += 1;
-    }
-    assert(filled_count == load_order.len);
-    return .{
-        .modules = modules,
-        .import_targets = import_targets,
-    };
-}
-
-//
-// Frees what __compile_order_modules allocated. The trees stay with the LoadedFiles.
-//
-pub fn __compile_free_ordered_modules(gpa: Allocator, ordered_modules: *const OrderedModules) void {
-    assert(ordered_modules.modules.len == ordered_modules.import_targets.len);
-
-    for (ordered_modules.import_targets) |module_import_targets| {
-        gpa.free(module_import_targets);
-    }
-    gpa.free(ordered_modules.import_targets);
-    gpa.free(ordered_modules.modules);
-}
-
-//
-// Resolves every call of `ordered_modules` and builds the executable for `target`, so compile has
-// one place to report an error from either stage. Returns the bytes, owned by the caller. When
-// the program breaks a rule of either stage, it points `module_diagnostic` at the error, with the
-// module's position in load order, and returns error.InvalidProgram. `io` runs the tasks that
-// hash the pages of a macOS executable's code signature.
-//
-pub fn __compile_generate(
-    gpa: Allocator,
-    io: std.Io,
-    ordered_modules: *const OrderedModules,
-    target: target_module.Target,
-    module_diagnostic: *ModuleDiagnostic,
-) (Allocator.Error || diagnostic_module.ProgramError)![]u8 {
-    assert(ordered_modules.modules.len >= 1);
-    assert(ordered_modules.modules.len == ordered_modules.import_targets.len);
-
-    const resolution = try resolver.resolve(
-        gpa,
-        ordered_modules.modules,
-        ordered_modules.import_targets,
-        module_diagnostic,
-    );
-    defer gpa.free(resolution.call_targets);
-
-    return code_generator.generate_executable(
-        gpa,
-        io,
-        ordered_modules.modules,
-        &resolution,
-        target,
-        module_diagnostic,
-    );
 }
 
 //

@@ -1,0 +1,98 @@
+Program
+  body:
+    ExpressionStatement
+      expression: TemplateLiteral
+        quasis:
+          TemplateElement cooked="" raw="" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        quasis:
+          TemplateElement cooked="plain" raw="plain" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        expressions:
+          Identifier b
+        quasis:
+          TemplateElement cooked="a" raw="a"
+          TemplateElement cooked="c" raw="c" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        expressions:
+          Identifier a
+          Identifier b
+          Identifier c
+        quasis:
+          TemplateElement cooked="" raw=""
+          TemplateElement cooked="" raw=""
+          TemplateElement cooked="" raw=""
+          TemplateElement cooked="" raw="" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        expressions:
+          TemplateLiteral
+            expressions:
+              Identifier deep
+            quasis:
+              TemplateElement cooked="inner " raw="inner "
+              TemplateElement cooked=" inner" raw=" inner" tail
+        quasis:
+          TemplateElement cooked="outer " raw="outer "
+          TemplateElement cooked=" outer" raw=" outer" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        quasis:
+          TemplateElement cooked="line one\nline two" raw="line one\nline two" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        quasis:
+          TemplateElement cooked="escapes \n \t A A 😀 ` $ { \\" raw="escapes \\n \\t \\x41 \\u0041 \\u{1F600} \\` \\$ \\{ \\\\" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        quasis:
+          TemplateElement cooked="dollar $ and brace { and ${not}" raw="dollar $ and brace { and $\\{not}" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        expressions:
+          MemberExpression
+            object: ObjectExpression
+              properties:
+                Property kind=init
+                  key: Identifier a
+                  value: Literal 1
+            property: Identifier a
+        quasis:
+          TemplateElement cooked="" raw=""
+          TemplateElement cooked="" raw="" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        expressions:
+          BinaryExpression operator=+
+            left: Identifier a
+            right: BinaryExpression operator=*
+              left: Identifier b
+              right: Identifier c
+        quasis:
+          TemplateElement cooked="" raw=""
+          TemplateElement cooked="" raw="" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        expressions:
+          CallExpression
+            callee: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: TemplateLiteral
+                      quasis:
+                        TemplateElement cooked="x" raw="x" tail
+        quasis:
+          TemplateElement cooked="" raw=""
+          TemplateElement cooked="" raw="" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        quasis:
+          TemplateElement cooked="continued" raw="\\\ncontinued" tail
+    ExpressionStatement
+      expression: TemplateLiteral
+        quasis:
+          TemplateElement cooked="\u0000" raw="\\0" tail

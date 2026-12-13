@@ -1,0 +1,6 @@
+true
+3 2 symbol
+getter runs
+setter receives 10
+{"0":9,"1":"b"}
+TypeError

@@ -1,0 +1,1 @@
+examples/syntax-errors/catch-duplicate-binding.js:2:19: This name is already declared in this scope.

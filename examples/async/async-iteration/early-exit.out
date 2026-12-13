@@ -1,0 +1,10 @@
+break: the generator's finally runs after 3 values
+return: the generator's finally runs after 5 values
+firstAbove returned 5
+throw: the generator's finally runs after 2 values
+caught: stop at two
+tracked: return was called after 5 values
+labelled continue in round 1: the generator's finally runs after 1 values
+labelled continue in round 2: the generator's finally runs after 2 values
+manual: the generator's finally runs after 1 values
+after return, next gives done: true

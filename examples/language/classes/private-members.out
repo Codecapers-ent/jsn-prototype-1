@@ -1,0 +1,8 @@
+70 70 1 2
+Noor: deposit 100, withdraw 30
+same balance: true
+private fields are hidden: owner,number undefined
+brand check: true false
+insufficient funds in account 2
+reading a private field of another object throws TypeError
+arrow field keeps this: 2

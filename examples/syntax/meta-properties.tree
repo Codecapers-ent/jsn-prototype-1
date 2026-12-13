@@ -1,0 +1,157 @@
+Program
+  body:
+    FunctionDeclaration
+      id: Identifier F
+      body: BlockStatement
+        body:
+          IfStatement
+            test: UnaryExpression operator=! prefix
+              argument: MetaProperty
+                meta: Identifier new
+                property: Identifier target
+            consequent: ThrowStatement
+              argument: NewExpression
+                callee: Identifier TypeError
+          VariableDeclaration kind=const
+            declarations:
+              VariableDeclarator
+                id: Identifier arrow
+                init: ArrowFunctionExpression expression
+                  body: MetaProperty
+                    meta: Identifier new
+                    property: Identifier target
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: FunctionExpression
+          body: BlockStatement
+            body:
+              ReturnStatement
+                argument: MetaProperty
+                  meta: Identifier new
+                  property: Identifier target
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            Property method kind=init
+              key: Identifier method
+              value: FunctionExpression
+                body: BlockStatement
+                  body:
+                    ReturnStatement
+                      argument: BinaryExpression operator=+
+                        left: CallExpression
+                          callee: MemberExpression
+                            object: Super
+                            property: Identifier method
+                        right: MemberExpression computed
+                          object: Super
+                          property: Literal "computed"
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            Property kind=get
+              key: Identifier g
+              value: FunctionExpression
+                body: BlockStatement
+                  body:
+                    ReturnStatement
+                      argument: MemberExpression
+                        object: Super
+                        property: Identifier g
+            Property kind=set
+              key: Identifier s
+              value: FunctionExpression
+                params:
+                  Identifier v
+                body: BlockStatement
+                  body:
+                    ExpressionStatement
+                      expression: AssignmentExpression operator==
+                        left: MemberExpression
+                          object: Super
+                          property: Identifier s
+                        right: Identifier v
+    ClassDeclaration
+      id: Identifier A
+      superClass: Identifier B
+      body: ClassBody
+        body:
+          MethodDefinition kind=constructor
+            key: Identifier constructor
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ExpressionStatement
+                    expression: CallExpression
+                      callee: Super
+                  ExpressionStatement
+                    expression: MetaProperty
+                      meta: Identifier new
+                      property: Identifier target
+                  VariableDeclaration kind=const
+                    declarations:
+                      VariableDeclarator
+                        id: Identifier arrow
+                        init: ArrowFunctionExpression expression
+                          body: CallExpression
+                            callee: MemberExpression
+                              object: Super
+                              property: Identifier method
+                  VariableDeclaration kind=const
+                    declarations:
+                      VariableDeclarator
+                        id: Identifier call
+                        init: ArrowFunctionExpression expression
+                          body: CallExpression
+                            callee: Super
+          MethodDefinition kind=method
+            key: Identifier method
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: CallExpression
+                      callee: MemberExpression
+                        object: Super
+                        property: Identifier method
+          MethodDefinition static kind=method
+            key: Identifier method
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: CallExpression
+                      callee: MemberExpression
+                        object: Super
+                        property: Identifier method
+          PropertyDefinition
+            key: Identifier field
+            value: MemberExpression
+              object: Super
+              property: Identifier field
+          PropertyDefinition static
+            key: Identifier field
+            value: MetaProperty
+              meta: Identifier new
+              property: Identifier target
+          StaticBlock
+            body:
+              ExpressionStatement
+                expression: MemberExpression
+                  object: Super
+                  property: Identifier staticBlock
+              ExpressionStatement
+                expression: MetaProperty
+                  meta: Identifier new
+                  property: Identifier target
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: MetaProperty
+          meta: Identifier import
+          property: Identifier meta

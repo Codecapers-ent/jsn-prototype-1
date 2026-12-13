@@ -1,0 +1,206 @@
+//
+// Lists the library functions an executable imports for the runtime on macOS and on Windows, in
+// the order of the imports table the startup code passes to jsn_runtime_start. The runtime
+// reads each function's address at its index, so these lists follow src/runtime/platform.zig's
+// macos_imports and windows_imports entry for entry, which main.test.zig checks.
+//
+
+const std = @import("std");
+
+const assert = std.debug.assert;
+
+//
+// A library function: the library that defines it and its symbol name.
+//
+pub const ImportedFunction = struct {
+    //
+    // libSystem's install name on macOS, the DLL name on Windows.
+    //
+    library: []const u8,
+
+    //
+    // The symbol name the loader binds, without the leading underscore of a Mach-O symbol.
+    //
+    name: []const u8,
+};
+
+//
+// A run of imports from one library, which a Windows executable lists in one import directory
+// entry with its own import address table.
+//
+pub const ImportLibrary = struct {
+    //
+    // The library's file name.
+    //
+    name: []const u8,
+
+    //
+    // The index of its first function in the imports table.
+    //
+    first: u32,
+
+    //
+    // How many functions follow from it.
+    //
+    count: u32,
+};
+
+//
+// The install name of libSystem.
+//
+pub const libsystem_path = "/usr/lib/libSystem.B.dylib";
+
+//
+// The macOS imports table, in table order.
+//
+pub const macos_imports = [_]ImportedFunction{
+    .{
+        .library = libsystem_path,
+        .name = "write",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "mmap",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "munmap",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "mprotect",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "exit",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "clock_gettime",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "nanosleep",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getentropy",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "localtime_r",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "pthread_jit_write_protect_np",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "sys_icache_invalidate",
+    },
+};
+
+//
+// The Windows imports table, in table order.
+//
+pub const windows_imports = [_]ImportedFunction{
+    .{
+        .library = "kernel32.dll",
+        .name = "GetStdHandle",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "WriteFile",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "VirtualAlloc",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "VirtualFree",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "VirtualProtect",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "FlushInstructionCache",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetCurrentProcess",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "ExitProcess",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "QueryPerformanceCounter",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "QueryPerformanceFrequency",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetSystemTimePreciseAsFileTime",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "Sleep",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetTimeZoneInformation",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SystemTimeToTzSpecificLocalTime",
+    },
+    .{
+        .library = "bcryptprimitives.dll",
+        .name = "ProcessPrng",
+    },
+};
+
+//
+// The Windows imports grouped by library, in table order.
+//
+pub const windows_libraries = group_libraries(&windows_imports);
+
+//
+// Returns the runs of `imports` that share a library, in order. A library that comes back after
+// another one starts a new run.
+//
+pub fn group_libraries(comptime imports: []const ImportedFunction) []const ImportLibrary {
+    comptime {
+        assert(imports.len > 0);
+        var libraries: []const ImportLibrary = &.{};
+        var first: u32 = 0;
+        for (imports, 0..) |function, index| {
+            const is_last = index + 1 == imports.len;
+            if (is_last or !std.mem.eql(u8, imports[index + 1].library, function.library)) {
+                libraries = libraries ++ [_]ImportLibrary{.{
+                    .name = function.library,
+                    .first = first,
+                    .count = index + 1 - first,
+                }};
+                first = index + 1;
+            }
+        }
+        const result = libraries[0..libraries.len].*;
+        return &result;
+    }
+}
+
+comptime {
+    assert(windows_libraries.len == 2);
+    assert(windows_libraries[1].first + windows_libraries[1].count == windows_imports.len);
+}
+
+test {
+    _ = @import("os-imports.test.zig");
+}

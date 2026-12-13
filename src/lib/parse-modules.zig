@@ -1,0 +1,516 @@
+//
+// Parses import and export declarations, which stand only at the top level of a module. It
+// declares each imported name in the module scope, notes each exported name so an export name is
+// never used twice, and passes each module specifier to the parser's module request listener while
+// it is the current token, so the compiler can start loading that module at once.
+//
+
+const std = @import("std");
+const parse_classes = @import("parse-classes.zig");
+const parse_functions = @import("parse-functions.zig");
+const parse_operators = @import("parse-operators.zig");
+const parse_scopes = @import("parse-scopes.zig");
+const parse_statements = @import("parse-statements.zig");
+const parser_module = @import("parser.zig");
+const syntax_tree = @import("syntax-tree.zig");
+const tokenizer_module = @import("tokenizer.zig");
+
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const NodeIndex = syntax_tree.NodeIndex;
+const NodeList = syntax_tree.NodeList;
+const ParseError = parser_module.ParseError;
+const Parser = parser_module.Parser;
+const SourceLocation = @import("diagnostic.zig").SourceLocation;
+
+//
+// Parses an import declaration from its `import`, the current token: a default binding, a
+// namespace binding, named bindings or none, the module specifier, its attributes and the `;`.
+//
+pub fn parse_import_declaration(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    assert(parser_module.is_keyword(parser, .import));
+
+    try parser_module.advance(gpa, parser);
+    const start = parser_module.begin_list(parser);
+    if (parser.current.kind != .string_literal) {
+        try __parse_import_declaration_clause(gpa, parser);
+        _ = try parser_module.expect_keyword(gpa, parser, .from, "Expected `from` here.");
+    }
+    const source = try parse_module_specifier(gpa, parser);
+    const specifiers = try parser_module.finish_list(gpa, parser, start);
+    const attributes = try parse_import_attributes(gpa, parser);
+    try parser_module.consume_semicolon(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{
+        .import_declaration = .{
+            .specifiers = specifiers,
+            .source = source,
+            .attributes = attributes,
+        },
+    });
+}
+
+//
+// Parses the bindings of an import declaration up to its `from`, pushing each specifier onto the
+// scratch stack and declaring each name it binds, for parse_import_declaration.
+//
+pub fn __parse_import_declaration_clause(gpa: Allocator, parser: *Parser) ParseError!void {
+    const list_start = parser.scratch.items.len;
+
+    if (parser.current.kind == .identifier) {
+        const location = parser.current.location;
+        const local = try parse_imported_binding(gpa, parser);
+        const specifier = try parser_module.add_node(gpa, parser, location, .{
+            .import_default_specifier = local,
+        });
+        try parser_module.push_list_item(gpa, parser, specifier);
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            return;
+        }
+    }
+    if (parser.current.kind == .star) {
+        const location = parser.current.location;
+        try parser_module.advance(gpa, parser);
+        _ = try parser_module.expect_keyword(gpa, parser, .as, "Expected `as` here.");
+        const local = try parse_imported_binding(gpa, parser);
+        const specifier = try parser_module.add_node(gpa, parser, location, .{
+            .import_namespace_specifier = local,
+        });
+        try parser_module.push_list_item(gpa, parser, specifier);
+        return;
+    }
+    if (parser.current.kind != .left_brace) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "Expected a name, `*` or `{` here.",
+        );
+    }
+    try parser_module.advance(gpa, parser);
+    while (parser.current.kind != .right_brace) {
+        const specifier = try parse_import_specifier(gpa, parser);
+        try parser_module.push_list_item(gpa, parser, specifier);
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            break;
+        }
+    }
+    _ = try parser_module.expect(gpa, parser, .right_brace, "Expected `,` or `}` here.");
+    assert(parser.scratch.items.len >= list_start);
+}
+
+//
+// Parses the name an import binds, as a binding identifier, and declares it in the module scope.
+//
+pub fn parse_imported_binding(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const local = try parser_module.parse_binding_identifier(gpa, parser);
+    const reference = parser_module.node_pointer(parser, local).data.identifier;
+    const name = syntax_tree.string_bytes(parser.tree, reference);
+    assert(name.len > 0);
+    try parse_scopes.declare(gpa, parser, name, .import, location);
+    return local;
+}
+
+//
+// Parses one specifier of an import's `{ }`: `name`, or `exported as name` where `exported` is any
+// identifier name or a string.
+//
+pub fn parse_import_specifier(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    var imported: NodeIndex = undefined;
+    if (parser.current.kind == .string_literal) {
+        imported = try parse_module_export_name(gpa, parser);
+        _ = try parser_module.expect_keyword(gpa, parser, .as, "Expected `as` here.");
+    } else {
+        if (parser.current.kind != .identifier) {
+            return parser_module.fail(parser, location, "Expected a name or a string here.");
+        }
+        //
+        // A name after `{` is an identifier, after which no regular expression can start.
+        //
+        const after = try parser_module.peek(gpa, parser);
+        if (after.kind != .identifier or after.keyword != .as or after.is_escaped) {
+            const local = try parse_imported_binding(gpa, parser);
+            return parser_module.add_node(gpa, parser, location, .{
+                .import_specifier = .{
+                    .imported = local,
+                    .local = local,
+                },
+            });
+        }
+        imported = try parser_module.parse_identifier_name(gpa, parser);
+        try parser_module.advance(gpa, parser);
+    }
+    const local = try parse_imported_binding(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{
+        .import_specifier = .{
+            .imported = imported,
+            .local = local,
+        },
+    });
+}
+
+//
+// Parses the string literal of a module specifier into a Literal node, telling the module request
+// listener about it while it is still the current token.
+//
+pub fn parse_module_specifier(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    if (parser.current.kind != .string_literal) {
+        return parser_module.fail(parser, location, "Expected the module's path as a string here.");
+    }
+    const listener = parser.module_request_listener;
+    try listener.on_module_request(listener.context, gpa, parser.current.text, location);
+    const value = try parser_module.add_token_text(gpa, parser);
+    try parser_module.advance(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{ .string_literal = value });
+}
+
+//
+// Parses the attributes of an import or a re-export, `with { key: "value", ... }`, if there are
+// any, into ImportAttribute nodes. A key can be any identifier name or a string, and a key used
+// twice is a syntax error.
+//
+pub fn parse_import_attributes(gpa: Allocator, parser: *Parser) ParseError!NodeList {
+    if (!try parser_module.eat_keyword(gpa, parser, .with)) {
+        return syntax_tree.empty_node_list;
+    }
+    _ = try parser_module.expect(gpa, parser, .left_brace, "Expected `{` here.");
+    const start = parser_module.begin_list(parser);
+    while (parser.current.kind != .right_brace) {
+        const location = parser.current.location;
+        var key: NodeIndex = undefined;
+        if (parser.current.kind == .string_literal) {
+            const text = try parser_module.add_token_text(gpa, parser);
+            try parser_module.advance(gpa, parser);
+            key = try parser_module.add_node(gpa, parser, location, .{ .string_literal = text });
+        } else {
+            key = try parser_module.parse_identifier_name(gpa, parser);
+        }
+        const key_name = module_export_name_text(parser, key);
+        for (parser.scratch.items[start..]) |attribute| {
+            const other = parser_module.node_pointer(parser, attribute).data.import_attribute.key;
+            const other_name = module_export_name_text(parser, other);
+            if (std.mem.eql(u8, key_name, other_name)) {
+                return parser_module.fail(
+                    parser,
+                    location,
+                    "An import cannot give the same attribute twice.",
+                );
+            }
+        }
+        _ = try parser_module.expect(gpa, parser, .colon, "Expected `:` here.");
+        const value_location = parser.current.location;
+        if (parser.current.kind != .string_literal) {
+            return parser_module.fail(parser, value_location, "Expected a string here.");
+        }
+        const text = try parser_module.add_token_text(gpa, parser);
+        try parser_module.advance(gpa, parser);
+        const value = try parser_module.add_node(gpa, parser, value_location, .{
+            .string_literal = text,
+        });
+        const attribute = try parser_module.add_node(gpa, parser, location, .{
+            .import_attribute = .{
+                .key = key,
+                .value = value,
+            },
+        });
+        try parser_module.push_list_item(gpa, parser, attribute);
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            break;
+        }
+    }
+    _ = try parser_module.expect(gpa, parser, .right_brace, "Expected `,` or `}` here.");
+    return parser_module.finish_list(gpa, parser, start);
+}
+
+//
+// Parses a module export name, an identifier name or a string, as in `export { a as "b c" }`, into
+// an Identifier or a string Literal. A string must be valid Unicode: a lone surrogate, which the
+// tokenizer keeps as WTF-8, is a syntax error.
+//
+pub fn parse_module_export_name(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    if (parser.current.kind == .string_literal) {
+        if (has_lone_surrogate(parser.current.text)) {
+            return parser_module.fail(
+                parser,
+                location,
+                "An export name cannot hold a lone surrogate.",
+            );
+        }
+        const text = try parser_module.add_token_text(gpa, parser);
+        try parser_module.advance(gpa, parser);
+        return parser_module.add_node(gpa, parser, location, .{ .string_literal = text });
+    }
+    if (parser.current.kind != .identifier) {
+        return parser_module.fail(parser, location, "Expected a name or a string here.");
+    }
+    return parser_module.parse_identifier_name(gpa, parser);
+}
+
+//
+// Returns whether the WTF-8 `bytes` hold a lone surrogate. WTF-8 writes a surrogate pair as one
+// four-byte sequence, so any three-byte sequence of a surrogate, 0xED and a byte from 0xA0 to
+// 0xBF, is a lone one.
+//
+pub fn has_lone_surrogate(bytes: []const u8) bool {
+    var index: u64 = 0;
+    while (index + 1 < bytes.len) : (index += 1) {
+        if (bytes[index] == 0xED and bytes[index + 1] >= 0xA0 and bytes[index + 1] <= 0xBF) {
+            return true;
+        }
+    }
+    assert(index <= bytes.len);
+    return false;
+}
+
+//
+// Returns the name a module export name node, an Identifier or a string Literal, stands for, as
+// bytes borrowed from the tree.
+//
+pub fn module_export_name_text(parser: *Parser, node_index: NodeIndex) []const u8 {
+    const node = parser_module.node_pointer(parser, node_index);
+    if (node.data == .identifier) {
+        return syntax_tree.string_bytes(parser.tree, node.data.identifier);
+    }
+    assert(node.data == .string_literal);
+    return syntax_tree.string_bytes(parser.tree, node.data.string_literal);
+}
+
+//
+// Parses an export declaration from its `export`, the current token: `export * from`, `export *
+// as name from`, `export default`, `export { names }` with or without `from`, or `export` and a
+// declaration. Each export name is noted, so one used twice is a syntax error.
+//
+pub fn parse_export_declaration(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    assert(parser_module.is_keyword(parser, .@"export"));
+
+    try parser_module.advance(gpa, parser);
+    if (parser.current.kind == .star) {
+        return parse_export_all_declaration(gpa, parser, location);
+    }
+    if (parser_module.is_keyword(parser, .default)) {
+        return parse_export_default_declaration(gpa, parser, location);
+    }
+    if (parser.current.kind == .left_brace) {
+        return parse_export_named_specifiers(gpa, parser, location);
+    }
+    const is_declaration = parser_module.is_keyword(parser, .@"var") or
+        parser_module.is_keyword(parser, .let) or
+        parser_module.is_keyword(parser, .@"const") or
+        parser_module.is_keyword(parser, .function) or
+        parser_module.is_keyword(parser, .class) or
+        try parse_statements.is_async_function_start(gpa, parser);
+    if (!is_declaration) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "Expected a declaration, `default`, `{` or `*` after `export`.",
+        );
+    }
+    const state = &parser.scope_state;
+    assert(!state.is_exporting);
+    state.is_exporting = true;
+    defer state.is_exporting = false;
+    const declaration = try parse_statements.parse_statement_list_item(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{
+        .export_named_declaration = .{
+            .declaration = declaration,
+            .specifiers = syntax_tree.empty_node_list,
+            .source = null,
+            .attributes = syntax_tree.empty_node_list,
+        },
+    });
+}
+
+//
+// Parses `export * from "module"` or `export * as name from "module"` from the `*`, with its
+// attributes and `;`. `location` is where its `export` is.
+//
+pub fn parse_export_all_declaration(
+    gpa: Allocator,
+    parser: *Parser,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser.current.kind == .star);
+
+    try parser_module.advance(gpa, parser);
+    var exported: ?NodeIndex = null;
+    if (try parser_module.eat_keyword(gpa, parser, .as)) {
+        const name_location = parser.current.location;
+        const name = try parse_module_export_name(gpa, parser);
+        try parse_scopes.add_export_name(
+            gpa,
+            parser,
+            module_export_name_text(parser, name),
+            name_location,
+        );
+        exported = name;
+    }
+    _ = try parser_module.expect_keyword(gpa, parser, .from, "Expected `from` here.");
+    const source = try parse_module_specifier(gpa, parser);
+    const attributes = try parse_import_attributes(gpa, parser);
+    try parser_module.consume_semicolon(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{
+        .export_all_declaration = .{
+            .exported = exported,
+            .source = source,
+            .attributes = attributes,
+        },
+    });
+}
+
+//
+// Parses `export default` from the `default`: a function or class declaration whose name can be
+// left out, or an assignment expression and its `;`. `location` is where its `export` is.
+//
+pub fn parse_export_default_declaration(
+    gpa: Allocator,
+    parser: *Parser,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser_module.is_keyword(parser, .default));
+
+    try parse_scopes.add_export_name(gpa, parser, "default", parser.current.location);
+    try parser_module.advance(gpa, parser);
+    const start = parser.current.location;
+    var declaration: NodeIndex = undefined;
+    if (parser_module.is_keyword(parser, .function)) {
+        declaration = try parse_functions.parse_function(
+            gpa,
+            parser,
+            .export_default,
+            false,
+            start,
+        );
+    } else if (try parse_statements.is_async_function_start(gpa, parser)) {
+        try parser_module.advance(gpa, parser);
+        declaration = try parse_functions.parse_function(
+            gpa,
+            parser,
+            .export_default,
+            true,
+            start,
+        );
+    } else if (parser_module.is_keyword(parser, .class)) {
+        declaration = try parse_classes.parse_class(gpa, parser, .export_default);
+    } else {
+        declaration = try parse_operators.parse_assignment_expression(gpa, parser, true);
+        try parser_module.consume_semicolon(gpa, parser);
+    }
+    return parser_module.add_node(gpa, parser, location, .{
+        .export_default_declaration = declaration,
+    });
+}
+
+//
+// Parses `export { names }` from the `{`, with `from "module"` and attributes if it re-exports,
+// and its `;`. Without `from`, each name it exports is the module's own binding, so it must be a
+// name that is no reserved word, never a string, and the module must declare it somewhere.
+// `location` is where its `export` is.
+//
+pub fn parse_export_named_specifiers(
+    gpa: Allocator,
+    parser: *Parser,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser.current.kind == .left_brace);
+
+    try parser_module.advance(gpa, parser);
+    const start = parser_module.begin_list(parser);
+    while (parser.current.kind != .right_brace) {
+        const specifier_location = parser.current.location;
+        const local = try parse_module_export_name(gpa, parser);
+        var exported = local;
+        var exported_location = specifier_location;
+        if (try parser_module.eat_keyword(gpa, parser, .as)) {
+            exported_location = parser.current.location;
+            exported = try parse_module_export_name(gpa, parser);
+        }
+        try parse_scopes.add_export_name(
+            gpa,
+            parser,
+            module_export_name_text(parser, exported),
+            exported_location,
+        );
+        const specifier = try parser_module.add_node(gpa, parser, specifier_location, .{
+            .export_specifier = .{
+                .local = local,
+                .exported = exported,
+            },
+        });
+        try parser_module.push_list_item(gpa, parser, specifier);
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            break;
+        }
+    }
+    _ = try parser_module.expect(gpa, parser, .right_brace, "Expected `,` or `}` here.");
+    const specifiers = try parser_module.finish_list(gpa, parser, start);
+    var source: ?NodeIndex = null;
+    var attributes = syntax_tree.empty_node_list;
+    if (try parser_module.eat_keyword(gpa, parser, .from)) {
+        source = try parse_module_specifier(gpa, parser);
+        attributes = try parse_import_attributes(gpa, parser);
+    } else {
+        try check_local_exports(gpa, parser, specifiers);
+    }
+    try parser_module.consume_semicolon(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{
+        .export_named_declaration = .{
+            .declaration = null,
+            .specifiers = specifiers,
+            .source = source,
+            .attributes = attributes,
+        },
+    });
+}
+
+//
+// Checks the local names of `export { names }` with no `from`: each must be a name that is no
+// reserved word, never a string, and is noted so the end of the module can check that the module
+// declares it.
+//
+pub fn check_local_exports(gpa: Allocator, parser: *Parser, specifiers: NodeList) ParseError!void {
+    assert(specifiers.start + specifiers.count <= parser.tree.extra.items.len);
+
+    var position: u32 = 0;
+    while (position < specifiers.count) : (position += 1) {
+        const specifier_index = parser.tree.extra.items[specifiers.start + position];
+        const specifier = parser_module.node_pointer(parser, specifier_index);
+        const local = parser_module.node_pointer(parser, specifier.data.export_specifier.local);
+        const location = local.location;
+        switch (local.data) {
+            .identifier => |reference| {
+                const name = syntax_tree.string_bytes(parser.tree, reference);
+                if (tokenizer_module.is_reserved_word(tokenizer_module.keyword_of(name))) {
+                    return parser_module.fail(
+                        parser,
+                        location,
+                        "A reserved word cannot name a binding to export.",
+                    );
+                }
+                try parse_scopes.add_local_export(gpa, parser, name, location);
+            },
+            else => {
+                assert(local.data == .string_literal);
+                return parser_module.fail(
+                    parser,
+                    location,
+                    "A string can name an export's binding only in `export { } from`.",
+                );
+            },
+        }
+    }
+}
+
+test {
+    _ = @import("parse-modules.test.zig");
+}

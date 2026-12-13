@@ -1,0 +1,1 @@
+examples/syntax-errors/arguments-in-class-field.js:2:15: A class field cannot use `arguments`.

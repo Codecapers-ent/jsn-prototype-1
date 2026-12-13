@@ -1,0 +1,1 @@
+examples/syntax-errors/rest-element-trailing-comma.js:2:10: A rest element must be last, with no comma or default after it.

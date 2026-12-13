@@ -1,0 +1,13 @@
+object true
+true true true
+false false false
+set on globalThis string
+undefined
+undefined false false false
+NaN false false false
+Infinity false false false
+assign to undefined: TypeError
+assign to NaN: TypeError
+0 object,object,object,object
+true false true
+undefined true undefined

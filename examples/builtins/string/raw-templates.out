@@ -1,0 +1,10 @@
+a\nb2\t
+x1y2z
+a-b+c
+{"cooked":["one "," three ",""],"raw":["one "," three ",""],"values":["two",4]}
+{"cooked":["AB"],"raw":["A\\x42"],"values":[]}
+{"cooked":[null],"raw":["\\unicode"],"values":[]}
+true true true
+multi
+line WORLD nested 3
+1,2 [object Object] null undefined 0.30000000000000004

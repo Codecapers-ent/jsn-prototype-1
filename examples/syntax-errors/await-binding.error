@@ -1,0 +1,1 @@
+examples/syntax-errors/await-binding.js:2:5: `await` is a reserved word in a module.

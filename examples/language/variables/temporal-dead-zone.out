@@ -1,0 +1,7 @@
+hello!
+inner block value is in its dead zone: ReferenceError
+inner
+outer
+using a let in its own initializer throws ReferenceError
+[ 4, 8 ]
+a later parameter in an earlier default throws ReferenceError

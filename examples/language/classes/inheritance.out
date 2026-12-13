@@ -1,0 +1,12 @@
+rectangle with area 12.00
+square with area 4.00 (side 2)
+circle with area 3.14
+ascending: circle square rectangle
+descending: rectangle square circle
+shapes created: 3
+true true true false
+true true
+inherited static: 3 false
+this before super throws ReferenceError
+broken
+the default constructor passes arguments on: implicit

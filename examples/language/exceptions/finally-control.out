@@ -1,0 +1,8 @@
+from finally
+finally returned, so the error is dropped
+caught second
+original
+body 0, finally 0, finally 1, body 2, finally 2, finally 3
+the break in finally won
+inner > inner finally > outer finally > after
+succeeded on attempt 2, finally ran 3 times

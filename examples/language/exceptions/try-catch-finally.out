@@ -1,0 +1,11 @@
+result: 3
+finally runs for divisor 4
+caught RangeError with message cannot divide by zero
+finally runs for divisor 0
+any value can be thrown: string a plain string
+thrown object code: 42
+catch without a binding
+try -> finally without catch
+inner try, inner finally, outer catch inner, outer finally
+with a cause | the cause | true
+TypeError: bad type | true

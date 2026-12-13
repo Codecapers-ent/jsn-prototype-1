@@ -1,0 +1,16 @@
+Rex says woof
+true
+true true
+false true
+null
+false key
+true
+Tom says meow
+true
+true
+null
+true
+true
+cycle: TypeError
+closed: TypeError
+Polly says hello false

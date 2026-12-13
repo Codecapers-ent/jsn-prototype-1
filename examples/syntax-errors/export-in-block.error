@@ -1,0 +1,1 @@
+examples/syntax-errors/export-in-block.js:2:3: An export declaration can only stand at the top level of the module.

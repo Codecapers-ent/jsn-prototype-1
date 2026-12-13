@@ -1,0 +1,1 @@
+examples/syntax-errors/continue-to-block-label.js:2:28: `continue` can only name the label of a loop.

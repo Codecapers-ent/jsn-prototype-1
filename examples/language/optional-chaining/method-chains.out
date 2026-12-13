@@ -1,0 +1,10 @@
+spell-check  [spell] checked 19 characters | no afterSave hook
+word-count   no beforeSave hook | 4 words
+broken       no beforeSave hook | no afterSave hook
+empty        no beforeSave hook | no afterSave hook
+admin
+undefined
+undefined
+steps taken: one, two, stop
+calling a null function optionally: undefined
+optional call on a member that is not a function throws: TypeError

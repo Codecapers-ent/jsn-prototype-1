@@ -1,0 +1,1 @@
+examples/syntax-errors/import-in-function.js:2:16: An import declaration can only stand at the top level of the module.

@@ -1,0 +1,1 @@
+examples/syntax-errors/octal-escape.js:2:6: A module cannot have an octal escape such as `\1` or `\01`.
