@@ -274,12 +274,9 @@ fn expect_file_format(executable: []const u8, target: Target) !void {
             try expectEqualStrings("MZ", executable[0..2]);
             const pe_offset = std.mem.readInt(u32, executable[0x3c..0x40], .little);
             try expectEqualStrings("PE\x00\x00", executable[pe_offset..][0..4]);
-            var machine: u16 = 0x8664;
-            if (processor == .aarch64) {
-                machine = 0xaa64;
-            }
+            try expectEqual(.x86_64, processor);
             const pe_machine = executable[pe_offset + 4 ..][0..2];
-            try expectEqual(machine, std.mem.readInt(u16, pe_machine, .little));
+            try expectEqual(0x8664, std.mem.readInt(u16, pe_machine, .little));
         },
     }
 }
@@ -309,7 +306,7 @@ fn size_limit_of(target: Target) *const code_generator.SizeLimit {
         .x86_64_macos, .x86_64_windows => {
             return &code_generator.x86_64_library_size_limit;
         },
-        .aarch64_linux, .aarch64_macos, .aarch64_windows => {
+        .aarch64_linux, .aarch64_macos => {
             return &code_generator.aarch64_size_limit;
         },
     }
@@ -413,7 +410,7 @@ test "executable_size_limit gives the limit of each target" {
             limit.message,
         );
     }
-    for ([_]Target{ .aarch64_linux, .aarch64_macos, .aarch64_windows }) |target| {
+    for ([_]Target{ .aarch64_linux, .aarch64_macos }) |target| {
         const limit = code_generator.executable_size_limit(target);
         try expectEqual(134217727, limit.size_max);
         try expectEqualStrings(
@@ -680,7 +677,7 @@ test "generate_executable reports an executable past the size limit" {
     const byte: u8 = 'x';
     const module = try sized_module(&byte, 1 << 31, &.{});
     defer free_sized_module(&module);
-    for ([_]Target{ .x86_64_linux, .aarch64_windows }) |target| {
+    for ([_]Target{ .x86_64_linux, .aarch64_macos }) |target| {
         var module_diagnostic: ModuleDiagnostic = undefined;
         try expectError(error.InvalidProgram, code_generator.generate_executable(
             std.testing.allocator,
@@ -782,7 +779,7 @@ test "__generate_executable_code_place gives each file format's addresses" {
         .get_std_handle_address = 0,
     }, place);
 
-    code_generator.__generate_executable_file_layout(.aarch64_windows, 4000, &file_layout);
+    code_generator.__generate_executable_file_layout(.x86_64_windows, 4000, &file_layout);
     code_generator.__generate_executable_code_place(&file_layout, &place);
     try expectEqual(code_place.CodePlace{
         .operating_system = .windows,
@@ -874,7 +871,7 @@ test "__generate_executable_write_file writes the headers of each file format" {
     try expectEqualSlices(u8, &([_]u8{0xaa} ** 8), buffer[elf_header.headers_size..]);
 
     const region_end = 0x400;
-    for ([_]Target{ .x86_64_macos, .aarch64_windows }) |target| {
+    for ([_]Target{ .x86_64_macos, .x86_64_windows }) |target| {
         code_generator.__generate_executable_file_layout(target, region_end, &file_layout);
         const file_size = code_generator.__generate_executable_file_size(&file_layout);
 

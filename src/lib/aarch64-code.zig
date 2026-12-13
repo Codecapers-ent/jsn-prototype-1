@@ -1,8 +1,9 @@
 //
 // Writes the aarch64 machine code of each piece of an executable: the exit code, the entry code,
-// a write block, a call and the start and end of a function block, for Linux, macOS and Windows.
-// The code generator works out where everything goes and passes it in a CodePlace, so this file
-// only turns addresses into instructions.
+// a write block, a call and the start and end of a function block, for Linux and macOS, the two
+// operating systems jsn writes aarch64 executables for. The code generator works out where
+// everything goes and passes it in a CodePlace, so this file only turns addresses into
+// instructions.
 //
 // Each piece has a fixed size for its operating system, which code_sizes gives, so the code
 // generator can work out every address before it writes any code. Every instruction is 4 bytes,
@@ -47,36 +48,34 @@ pub const function_start: []const u8 = &encoder.push_frame;
 pub const function_return: []const u8 = &(encoder.pop_frame ++ encoder.ret);
 
 //
-// Returns the size of each piece of code for `operating_system`, so the code generator can lay out
-// the file before it writes any code. Each append function asserts it wrote exactly this size.
+// Returns the size of each piece of code for `operating_system`, Linux or macOS, so the code
+// generator can lay out the file before it writes any code. Each append function asserts it wrote
+// exactly this size.
 //
 pub fn code_sizes(operating_system: OperatingSystem) CodeSizes {
-    const sizes: CodeSizes = switch (operating_system) {
-        .linux => .{
+    assert(operating_system != .windows);
+
+    var sizes: CodeSizes = undefined;
+    if (operating_system == .linux) {
+        sizes = .{
             .exit = 3 * instruction_size,
             .entry = 1 * instruction_size,
             .write = 10 * instruction_size,
             .call = 1 * instruction_size,
             .function_start = 1 * instruction_size,
             .function_return = 2 * instruction_size,
-        },
-        .macos => .{
+        };
+    } else {
+        assert(operating_system == .macos);
+        sizes = .{
             .exit = 4 * instruction_size,
             .entry = 1 * instruction_size,
             .write = 13 * instruction_size,
             .call = 1 * instruction_size,
             .function_start = 1 * instruction_size,
             .function_return = 2 * instruction_size,
-        },
-        .windows => .{
-            .exit = 4 * instruction_size,
-            .entry = 6 * instruction_size,
-            .write = 20 * instruction_size,
-            .call = 1 * instruction_size,
-            .function_start = 1 * instruction_size,
-            .function_return = 2 * instruction_size,
-        },
-    };
+        };
+    }
     assert(sizes.function_start == function_start.len);
     assert(sizes.function_return == function_return.len);
     return sizes;
@@ -85,8 +84,7 @@ pub fn code_sizes(operating_system: OperatingSystem) CodeSizes {
 //
 // Appends the code that ends the process with `exit_code` at the file offset `bytes` has reached,
 // for the failure code and the success code. Linux makes the exit_group system call, as Zig's
-// start code does. macOS calls libSystem's exit and Windows calls ExitProcess, through their
-// import entries, and neither returns.
+// start code does. macOS calls libSystem's exit through its __got entry, which does not return.
 //
 pub fn append_exit(bytes: *std.ArrayList(u8), place: *const CodePlace, exit_code: u8) void {
     assert(code_place_is_valid(place));
@@ -94,27 +92,22 @@ pub fn append_exit(bytes: *std.ArrayList(u8), place: *const CodePlace, exit_code
 
     const start = bytes.items.len;
     bytes.appendSliceAssumeCapacity(&encoder.encode_movz(.x0, exit_code, 0));
-    switch (place.operating_system) {
-        .linux => {
-            bytes.appendSliceAssumeCapacity(&encoder.encode_movz(
-                .x8,
-                @intFromEnum(linux_system_call.exit_group),
-                0,
-            ));
-            bytes.appendSliceAssumeCapacity(&encoder.svc_zero);
-        },
-        .macos, .windows => {
-            __append_library_call(bytes, place, place.exit_address);
-        },
+    if (place.operating_system == .linux) {
+        bytes.appendSliceAssumeCapacity(&encoder.encode_movz(
+            .x8,
+            @intFromEnum(linux_system_call.exit_group),
+            0,
+        ));
+        bytes.appendSliceAssumeCapacity(&encoder.svc_zero);
+    } else {
+        __append_library_call(bytes, place, place.exit_address);
     }
     assert(bytes.items.len - start == code_sizes(place.operating_system).exit);
 }
 
 //
 // Appends the entry code, which calls the entry function whose block starts at
-// `function_address` and runs into the success code when it returns. On Windows it first calls
-// GetStdHandle(STD_OUTPUT_HANDLE) and keeps the handle in x19, which the calling convention
-// preserves across calls, so every write block can pass it to WriteFile.
+// `function_address` and runs into the success code when it returns.
 //
 pub fn append_entry(
     bytes: *std.ArrayList(u8),
@@ -125,17 +118,6 @@ pub fn append_entry(
     assert(__append_address(bytes, place) % instruction_size == 0);
 
     const start = bytes.items.len;
-    switch (place.operating_system) {
-        .linux, .macos => {},
-        .windows => {
-            //
-            // movn x0, #10 sets x0 to -11, STD_OUTPUT_HANDLE.
-            //
-            bytes.appendSliceAssumeCapacity(&encoder.encode_movn(.x0, 10, 0));
-            __append_library_call(bytes, place, place.get_std_handle_address);
-            bytes.appendSliceAssumeCapacity(&encoder.encode_mov_register(.x19, .x0));
-        },
-    }
     append_call(bytes, place, function_address);
     assert(bytes.items.len - start == code_sizes(place.operating_system).entry);
 }
@@ -143,7 +125,7 @@ pub fn append_entry(
 //
 // Appends `bl` to the function whose block starts at `function_address`, for a function call
 // statement and for the entry code. The function's block saves x30 itself, so the call is one
-// instruction on every operating system.
+// instruction on Linux and macOS alike.
 //
 pub fn append_call(bytes: *std.ArrayList(u8), place: *const CodePlace, function_address: u64) void {
     assert(code_place_is_valid(place));
@@ -171,16 +153,10 @@ pub fn append_write(
     assert(write_sequence.byte_count >= 1);
 
     const start = bytes.items.len;
-    switch (place.operating_system) {
-        .linux => {
-            __append_write_linux(bytes, place, write_sequence);
-        },
-        .macos => {
-            __append_write_macos(bytes, place, write_sequence);
-        },
-        .windows => {
-            __append_write_windows(bytes, place, write_sequence);
-        },
+    if (place.operating_system == .linux) {
+        __append_write_linux(bytes, place, write_sequence);
+    } else {
+        __append_write_macos(bytes, place, write_sequence);
     }
     assert(bytes.items.len - start == code_sizes(place.operating_system).write);
 }
@@ -238,48 +214,6 @@ pub fn __append_write_macos(
 }
 
 //
-// Appends the Windows write block: WriteFile(handle, buffer, count, &written, NULL) through its
-// import address table entry, with the handle the entry code kept in x19 and `written` in a
-// 16-byte stack slot, which keeps the stack pointer 16-byte aligned. WriteFile returns zero when
-// it fails and the count it wrote in the slot, so the block checks both. The call may change x0 to
-// x18, so the count is loaded again into x10 after it.
-//
-pub fn __append_write_windows(
-    bytes: *std.ArrayList(u8),
-    place: *const CodePlace,
-    write_sequence: WriteSequence,
-) void {
-    assert(place.operating_system == .windows);
-
-    const start = bytes.items.len;
-    bytes.appendSliceAssumeCapacity(&encoder.encode_sub_immediate(.sp, .sp, 16));
-    bytes.appendSliceAssumeCapacity(&encoder.encode_mov_register(.x0, .x19));
-    __append_page_address(bytes, place, .x1, write_sequence.string_address);
-    __append_byte_count(bytes, .x2, write_sequence.byte_count);
-    bytes.appendSliceAssumeCapacity(&encoder.encode_add_immediate(.x3, .sp, 0));
-    bytes.appendSliceAssumeCapacity(&encoder.encode_movz(.x4, 0, 0));
-    __append_library_call(bytes, place, place.write_address);
-
-    //
-    // The count WriteFile wrote is a 32-bit DWORD, so a 32-bit load reads it and zeroes the upper
-    // half of x9.
-    //
-    bytes.appendSliceAssumeCapacity(&encoder.encode_ldr32_unsigned_offset(.x9, .sp, 0));
-    bytes.appendSliceAssumeCapacity(&encoder.encode_add_immediate(.sp, .sp, 16));
-    bytes.appendSliceAssumeCapacity(&encoder.encode_compare_branch_nonzero32(
-        .x0,
-        2 * instruction_size,
-    ));
-    bytes.appendSliceAssumeCapacity(&encoder.encode_branch(
-        __append_branch_displacement(bytes, place, write_sequence.failure_address),
-    ));
-    __append_byte_count(bytes, .x10, write_sequence.byte_count);
-    bytes.appendSliceAssumeCapacity(&encoder.encode_cmp_register(.x9, .x10));
-    __append_failure_check(bytes, place, write_sequence.failure_address);
-    assert(bytes.items.len - start == 20 * instruction_size);
-}
-
-//
 // Appends `adrp` and `add` that set `register` to `address`, relative to the address of the adrp,
 // so a write block can point at its string wherever the loader puts the file. adrp reaches the
 // 4 KiB page and add the low 12 bits within it.
@@ -307,16 +241,16 @@ pub fn __append_page_address(
 
 //
 // Appends the call of the library function whose address the loader put at `entry_address`, an
-// entry in the Mach-O __got or the PE import address table: `adrp x16` to its page, `ldr x16` of
-// the entry and `blr x16`. x16 is the intra-procedure-call scratch register, which a call may
-// change anyway, so loading the address into it keeps every argument register free.
+// entry in the Mach-O __got: `adrp x16` to its page, `ldr x16` of the entry and `blr x16`. x16
+// is the intra-procedure-call scratch register, which a call may change anyway, so loading the
+// address into it keeps every argument register free.
 //
 pub fn __append_library_call(
     bytes: *std.ArrayList(u8),
     place: *const CodePlace,
     entry_address: u64,
 ) void {
-    assert(place.operating_system != .linux);
+    assert(place.operating_system == .macos);
     assert(entry_address % 8 == 0);
 
     const start = bytes.items.len;

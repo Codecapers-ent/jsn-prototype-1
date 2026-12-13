@@ -299,7 +299,7 @@ test "run prints the usage for the wrong arguments" {
             "<executable>\n" ++
             "Compiles the jsn program <source.js> into the executable <executable>.\n" ++
             "<target> is the platform to write it for: x86_64-linux, aarch64-linux, " ++
-            "x86_64-macos,\naarch64-macos, x86_64-windows or aarch64-windows. The default is " ++
+            "x86_64-macos,\naarch64-macos or x86_64-windows. The default is " ++
             "the platform jsn runs on.\n" ++
             "--timings prints how long each stage of the compile took on standard error.\n",
         stderr_text(&too_few),

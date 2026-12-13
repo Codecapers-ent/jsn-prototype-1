@@ -55,7 +55,7 @@ pub const usage_text =
     \\Usage: jsn [--parallel <count>] [--target <target>] [--timings] <source.js> <executable>
     \\Compiles the jsn program <source.js> into the executable <executable>.
     \\<target> is the platform to write it for: x86_64-linux, aarch64-linux, x86_64-macos,
-    \\aarch64-macos, x86_64-windows or aarch64-windows. The default is the platform jsn runs on.
+    \\aarch64-macos or x86_64-windows. The default is the platform jsn runs on.
     \\--timings prints how long each stage of the compile took on standard error.
     \\
 ;

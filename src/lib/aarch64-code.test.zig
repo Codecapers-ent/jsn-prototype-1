@@ -39,18 +39,6 @@ const macos_place: CodePlace = .{
 };
 
 //
-// A Windows place at the image base, with ExitProcess, WriteFile and GetStdHandle in an import
-// address table three pages after it.
-//
-const windows_place: CodePlace = .{
-    .operating_system = .windows,
-    .base_address = 0x140000000,
-    .exit_address = 0x140003000,
-    .write_address = 0x140003008,
-    .get_std_handle_address = 0x140003010,
-};
-
-//
 // The size of the buffer each test appends into, larger than the largest offset a test uses.
 //
 const buffer_size = 0x8000;
@@ -66,10 +54,10 @@ fn bytes_at_offset(buffer: []u8, offset: u32) std.ArrayList(u8) {
 }
 
 //
-// Checks the size of every piece on every operating system against the instruction counts the
+// Checks the size of every piece on Linux and macOS against the instruction counts the
 // sequences have, and that the function start and return are the same everywhere.
 //
-test "code_sizes gives the size of every piece on each operating system" {
+test "code_sizes gives the size of every piece on Linux and macOS" {
     try expectEqual(code_place.CodeSizes{
         .exit = 12,
         .entry = 4,
@@ -86,14 +74,6 @@ test "code_sizes gives the size of every piece on each operating system" {
         .function_start = 4,
         .function_return = 8,
     }, aarch64_code.code_sizes(.macos));
-    try expectEqual(code_place.CodeSizes{
-        .exit = 16,
-        .entry = 24,
-        .write = 80,
-        .call = 4,
-        .function_start = 4,
-        .function_return = 8,
-    }, aarch64_code.code_sizes(.windows));
 }
 
 //
@@ -171,32 +151,6 @@ test "append_exit on macOS calls exit through the __got" {
 }
 
 //
-// Checks the Windows exit calls ExitProcess through its import address table entry, whose offset
-// in its page is zero.
-//
-test "append_exit on Windows calls ExitProcess through the import address table" {
-    const gpa = std.testing.allocator;
-    const buffer = try gpa.alloc(u8, buffer_size);
-    defer gpa.free(buffer);
-
-    var bytes = bytes_at_offset(buffer, 0x400);
-    aarch64_code.append_exit(&bytes, &windows_place, 0);
-    try expectEqual(0x400 + aarch64_code.code_sizes(.windows).exit, bytes.items.len);
-    try expectEqualSlices(
-        u8,
-        // movz x0, #0
-        "\x00\x00\x80\xd2" ++
-            // adrp x16, #0x3000
-            "\x10\x00\x00\xf0" ++
-            // ldr x16, [x16]
-            "\x10\x02\x40\xf9" ++
-            // blr x16
-            "\x00\x02\x3f\xd6",
-        bytes.items[0x400..],
-    );
-}
-
-//
 // Checks the Linux and macOS entry code is one forward `bl` to the entry function.
 //
 test "append_entry on Linux and macOS calls the entry function" {
@@ -218,48 +172,17 @@ test "append_entry on Linux and macOS calls the entry function" {
 }
 
 //
-// Checks the Windows entry code gets the standard output handle, keeps it in x19 and then calls
-// the entry function, with the `bl` counting from its own address at the end of the code.
-//
-test "append_entry on Windows keeps the standard output handle in x19" {
-    const gpa = std.testing.allocator;
-    const buffer = try gpa.alloc(u8, buffer_size);
-    defer gpa.free(buffer);
-
-    var bytes = bytes_at_offset(buffer, 0x410);
-    aarch64_code.append_entry(&bytes, &windows_place, 0x140000500);
-    try expectEqual(0x410 + aarch64_code.code_sizes(.windows).entry, bytes.items.len);
-    try expectEqualSlices(
-        u8,
-        // movn x0, #10
-        "\x40\x01\x80\x92" ++
-            // adrp x16, #0x3000
-            "\x10\x00\x00\xf0" ++
-            // ldr x16, [x16, #0x10]
-            "\x10\x0a\x40\xf9" ++
-            // blr x16
-            "\x00\x02\x3f\xd6" ++
-            // mov x19, x0
-            "\xf3\x03\x00\xaa" ++
-            // bl #0xdc
-            "\x37\x00\x00\x94",
-        bytes.items[0x410..],
-    );
-}
-
-//
-// Checks a call backwards to an earlier function and a call forwards to a later one, on every
-// operating system, since a call is the same one instruction everywhere.
+// Checks a call backwards to an earlier function and a call forwards to a later one, on Linux and
+// macOS, since a call is the same one instruction on both.
 //
 test "append_call branches backwards and forwards" {
     const gpa = std.testing.allocator;
     const buffer = try gpa.alloc(u8, buffer_size);
     defer gpa.free(buffer);
 
-    const places = [3]*const CodePlace{
+    const places = [2]*const CodePlace{
         &linux_place,
         &macos_place,
-        &windows_place,
     };
     for (places) |place| {
         var bytes = bytes_at_offset(buffer, 0x2000);
@@ -399,69 +322,6 @@ test "append_write on macOS calls write through the __got and checks the count" 
 }
 
 //
-// Checks the Windows write block calls WriteFile with the handle in x19 and a stack slot for the
-// count, then checks the result and the count, with each `b` to the failure code counting from its
-// own address. The string's adrp is the first word of a page, in the same page as the string.
-//
-test "append_write on Windows calls WriteFile and checks the result and the count" {
-    const gpa = std.testing.allocator;
-    const buffer = try gpa.alloc(u8, buffer_size);
-    defer gpa.free(buffer);
-
-    var bytes = bytes_at_offset(buffer, 0x1ff8);
-    aarch64_code.append_write(&bytes, &windows_place, .{
-        .string_address = 0x140002f00,
-        .byte_count = 5,
-        .failure_address = 0x140000400,
-    });
-    try expectEqual(0x1ff8 + aarch64_code.code_sizes(.windows).write, bytes.items.len);
-    try expectEqualSlices(
-        u8,
-        // sub sp, sp, #16
-        "\xff\x43\x00\xd1" ++
-            // mov x0, x19
-            "\xe0\x03\x13\xaa" ++
-            // adrp x1, #0
-            "\x01\x00\x00\x90" ++
-            // add x1, x1, #0xf00
-            "\x21\x00\x3c\x91" ++
-            // movz x2, #5
-            "\xa2\x00\x80\xd2" ++
-            // movk x2, #0, lsl #16
-            "\x02\x00\xa0\xf2" ++
-            // add x3, sp, #0
-            "\xe3\x03\x00\x91" ++
-            // movz x4, #0
-            "\x04\x00\x80\xd2" ++
-            // adrp x16, #0x1000
-            "\x10\x00\x00\xb0" ++
-            // ldr x16, [x16, #8]
-            "\x10\x06\x40\xf9" ++
-            // blr x16
-            "\x00\x02\x3f\xd6" ++
-            // ldr w9, [sp]
-            "\xe9\x03\x40\xb9" ++
-            // add sp, sp, #16
-            "\xff\x43\x00\x91" ++
-            // cbnz w0, #8
-            "\x40\x00\x00\x35" ++
-            // b #-0x1c30
-            "\xf4\xf8\xff\x17" ++
-            // movz x10, #5
-            "\xaa\x00\x80\xd2" ++
-            // movk x10, #0, lsl #16
-            "\x0a\x00\xa0\xf2" ++
-            // cmp x9, x10
-            "\x3f\x01\x0a\xeb" ++
-            // b.eq #8
-            "\x40\x00\x00\x54" ++
-            // b #-0x1c44
-            "\xef\xf8\xff\x17",
-        bytes.items[0x1ff8..],
-    );
-}
-
-//
 // Checks the address of the next instruction is the base address plus the file offset reached.
 //
 test "__append_address adds the file offset to the base address" {
@@ -472,7 +332,7 @@ test "__append_address adds the file offset to the base address" {
     const empty_bytes = bytes_at_offset(buffer, 0);
     try expectEqual(0x400000, aarch64_code.__append_address(&empty_bytes, &linux_place));
     const bytes = bytes_at_offset(buffer, 0x1234);
-    try expectEqual(0x140001234, aarch64_code.__append_address(&bytes, &windows_place));
+    try expectEqual(0x100001234, aarch64_code.__append_address(&bytes, &macos_place));
 }
 
 //

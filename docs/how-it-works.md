@@ -107,9 +107,8 @@ The code generator writes the executable for one target, which `main.zig` passes
 | `x86_64-macos` | Mach-O, as Zig's `src/link/MachO.zig` writes it, with an ad-hoc code signature as `src/link/MachO/CodeSignature.zig` writes it. | x86_64. | Calls `write` and `exit` in libSystem, which dyld binds when it loads the program, because macOS has no stable system call interface and Zig links libSystem on macOS too. |
 | `aarch64-macos` | Mach-O with an ad-hoc code signature, which macOS on Apple silicon refuses to run without. | aarch64. | Calls `write` and `exit` in libSystem. |
 | `x86_64-windows` | PE32+ console program, as Zig's `src/link/Coff.zig` writes it. | x86_64. | Calls `GetStdHandle`, `WriteFile` and `ExitProcess` in kernel32.dll, which the Windows loader binds through the import table. These are the documented Windows API. |
-| `aarch64-windows` | PE32+ console program for Arm64. | aarch64. | Calls `GetStdHandle`, `WriteFile` and `ExitProcess` in kernel32.dll. |
 
-Every target follows its platform's calling convention for the library calls, as Zig's `abi.zig` files for each processor describe: System V on x86_64 Linux and macOS, the Microsoft x64 convention on x86_64 Windows, and the Arm64 procedure call standard on aarch64, with Apple's and Microsoft's variants of it.
+Every target follows its platform's calling convention for the library calls, as Zig's `abi.zig` files for each processor describe: System V on x86_64 Linux and macOS, the Microsoft x64 convention on x86_64 Windows, and the Arm64 procedure call standard on aarch64, with Apple's variant of it on macOS.
 
 ### Layout
 
@@ -119,7 +118,7 @@ Every target lays out its code in the same order, after the headers of its file 
 | --- | --- |
 | Headers | The headers of the file format: an ELF file header and program header, the Mach-O header and load commands, or the DOS, PE and section headers. |
 | Failure code | Ends the process with exit code 1. |
-| Entry code | The entry address is the start of this code. On Windows it first gets the handle of standard output with `GetStdHandle` and keeps it in a register the Windows calling convention preserves: `r12` on x86_64 and `x19` on aarch64. Then it calls the function the entry call names. |
+| Entry code | The entry address is the start of this code. On Windows it first gets the handle of standard output with `GetStdHandle` and keeps it in `r12`, a register the Windows calling convention preserves. Then it calls the function the entry call names. |
 | Success code | Ends the process with exit code 0. The entry code runs into it when the call returns. |
 | Function code | One block per function in every module, in load order and then declaration order. Each block has one piece of code per statement, in order, then a return. A `console.log` statement is a write block: it writes its string and line feed to standard output, then jumps to the failure code unless the write succeeded and wrote every byte. A function call statement is a call to the start of the named function's block. |
 | Strings | Each message followed by a line feed, in the order of the `console.log` statements in the function code. |
@@ -149,7 +148,7 @@ flowchart TB
 ### Machine code
 
 - **x86_64.** A call is `call` with a 32-bit displacement, which pushes the return address, and a function returns with `ret`. The Linux code loads each string's address as a 64-bit constant, because the file always loads at `0x400000`. The macOS and Windows code loads it relative to the instruction pointer, because those files are position independent, and calls a library function through its entry in `__got` or the import address table. Both calling conventions want the stack 16-byte aligned at a library call, and each call between the program's own functions moves it by 8 bytes, so a write block keeps the stack pointer in `rbx`, aligns the stack, makes the call and puts the stack pointer back. Windows also needs 32 bytes of shadow space and the fifth argument of `WriteFile` on the stack, and `WriteFile` returns the number of bytes it wrote in a stack slot, which the write block compares with the length of the string.
-- **aarch64.** A call is `bl`, which puts the return address in the link register `x30`, so every function block starts by pushing `x29` and `x30` on the stack with `stp` and ends by popping them with `ldp` before `ret`. That keeps the stack 16-byte aligned, as the Arm64 procedure call standard requires. The code loads each string's address with `adrp` and `add`, relative to its own address, and the address of a library function with `adrp` and `ldr` from its `__got` or import address table entry, then calls it with `blr`. A conditional branch reaches only 1 MiB, so a write block checks its result with a conditional branch over an unconditional `b` to the failure code, which reaches 128 MiB.
+- **aarch64.** A call is `bl`, which puts the return address in the link register `x30`, so every function block starts by pushing `x29` and `x30` on the stack with `stp` and ends by popping them with `ldp` before `ret`. That keeps the stack 16-byte aligned, as the Arm64 procedure call standard requires. The code loads each string's address with `adrp` and `add`, relative to its own address, and the address of a library function with `adrp` and `ldr` from its `__got` entry, then calls it with `blr`. A conditional branch reaches only 1 MiB, so a write block checks its result with a conditional branch over an unconditional `b` to the failure code, which reaches 128 MiB.
 
 ### Size limits
 

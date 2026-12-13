@@ -61,7 +61,7 @@ check_bytes() {
 # machine at offset 18. Mach-O: the 32-bit magic number 0xfeedfacf, then the 32-bit CPU type,
 # both little-endian. PE: the machine follows the 4-byte PE signature at the offset in e_lfanew.
 #
-for target in x86_64-linux aarch64-linux x86_64-macos aarch64-macos x86_64-windows aarch64-windows; do
+for target in x86_64-linux aarch64-linux x86_64-macos aarch64-macos x86_64-windows; do
   executable="$work_directory/hello-$target"
   if ! "$compiler" --target "$target" "$repository_root/examples/hello.js" "$executable"; then
     echo "FAIL: The compiler could not compile examples/hello.js for $target." >&2
@@ -84,16 +84,12 @@ for target in x86_64-linux aarch64-linux x86_64-macos aarch64-macos x86_64-windo
       check_bytes "$target" "magic number" "$(read_hex "$executable" 0 4)" cffaedfe
       check_bytes "$target" "CPU type" "$(read_hex "$executable" 4 4)" 0c000001
       ;;
-    x86_64-windows | aarch64-windows)
+    x86_64-windows)
       check_bytes "$target" "DOS magic number" "$(read_hex "$executable" 0 2)" 4d5a
       pe_offset_hex=$(read_hex "$executable" 60 4)
       pe_offset=$((16#${pe_offset_hex:6:2}${pe_offset_hex:4:2}${pe_offset_hex:2:2}${pe_offset_hex:0:2}))
       check_bytes "$target" "PE signature" "$(read_hex "$executable" "$pe_offset" 4)" 50450000
-      if [ "$target" = x86_64-windows ]; then
-        check_bytes "$target" "machine" "$(read_hex "$executable" $((pe_offset + 4)) 2)" 6486
-      else
-        check_bytes "$target" "machine" "$(read_hex "$executable" $((pe_offset + 4)) 2)" 64aa
-      fi
+      check_bytes "$target" "machine" "$(read_hex "$executable" $((pe_offset + 4)) 2)" 6486
       ;;
   esac
 done

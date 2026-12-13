@@ -53,12 +53,6 @@ test "target_name, target_processor and target_operating_system for every target
             .processor = .x86_64,
             .operating_system = .windows,
         },
-        .{
-            .target = .aarch64_windows,
-            .name = "aarch64-windows",
-            .processor = .aarch64,
-            .operating_system = .windows,
-        },
     };
     try expectEqual(std.enums.values(Target).len, table.len);
     for (table) |expected| {
