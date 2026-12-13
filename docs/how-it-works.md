@@ -4,59 +4,67 @@ This doc is for someone about to change the compiler. It covers how the parts fi
 
 ## The pipeline
 
-`main.zig` is the entry point. It reads the entry file, calls the compiler library in `src/lib/` and writes the executable file. The library works only on bytes in memory, so the unit tests can call every part of it without files or processes. When the library needs an imported module, it asks a file reader that `main.zig` passes in. `main.zig` passes one that reads from disk, and the unit tests pass one that serves files from a table in memory.
+`main.zig` is the entry point. It reads the command-line arguments, calls the compiler library in `src/lib/` and writes the executable file. The library reads source files only through a file opener that `main.zig` passes in. `main.zig` passes one that opens files on disk, and the unit tests pass one that serves files from a table in memory, so the unit tests can call every part of the library without touching the disk.
 
-The compiler loads modules, then runs two more stages in order, as Zig's own compiler does:
+The compiler loads every module, then runs two more stages in order, as Zig's own compiler does:
 
 ```mermaid
 flowchart LR
-    source_file[/"main.js"/] --> main["main.zig<br>reads the entry file"]
-    main -- "source bytes" --> tokenizer["Tokenizer"]
-    tokenizer -- "tokens" --> parser["Parser"]
-    parser -- "module paths" --> reader["File reader<br>from main.zig"]
-    reader -- "source bytes of<br>each imported file" --> tokenizer
-    parser -- "one syntax tree<br>per module" --> resolver["Resolver"]
+    main["main.zig<br>reads the arguments"] -- "entry path" --> queue["Queue of files<br>seeded with the entry file"]
+    queue -- "next file" --> workers["Up to --parallel workers<br>each streams one file<br>through the tokenizer and parser"]
+    workers -- "each new import" --> queue
+    workers -- "one syntax tree<br>per module" --> resolver["Resolver"]
     resolver -- "resolved program" --> code_generator["Code generator"]
     code_generator -- "executable bytes" --> main_write["main.zig<br>writes the file"]
     main_write --> executable_file[/"main"/]
-    tokenizer -. "error" .-> report["main.zig<br>prints file:line:column"]
-    parser -. "error" .-> report
+    workers -. "error" .-> report["main.zig<br>prints file:line:column"]
     resolver -. "error" .-> report
+    code_generator -. "error" .-> report
 ```
 
-1. **Loading.** The compiler tokenizes and parses the entry module, then each module it imports, then each module those import, until every module is loaded. It resolves each module path against the directory of the module that imports it and normalizes the result, and it keeps a table from normalized path to module, so each file is loaded once and a cycle of imports ends.
-   - **Tokenizer.** It reads one module's source one token at a time and returns the list of tokens, ending with an end-of-file token. A token holds its kind and the start and end offsets of its bytes in the source, and its text is read back from the source when needed. This is how Zig's tokenizer works, and it keeps every string in the source buffer.
-   - **Parser.** It is a recursive descent parser with one function for each grammar rule in [language.md](language.md). It reads the tokens and builds the abstract syntax tree in `ast.zig` for one module. It parses the entry module as an `entry_module` and the others as an `imported_module`. It collects the imports into one list per module wherever they stand in the file, so the later stages never depend on where an import was. The grammar has no nested rules, so the parse functions call each other but never recurse.
+1. **Loading.** The compiler keeps a queue of files to load, seeded with the entry file, and a set of every file the queue has ever held. Workers take files from the front of the queue, as many at once as `--parallel` allows, 10 unless the command line says otherwise. A worker opens its file and streams it through the tokenizer and the parser. Each time the parser finishes an import declaration, the worker resolves the module path against the directory of the importing module, normalizes it and adds the file to the queue unless the set already has it, while it carries on parsing the rest of its own file. So each file is loaded once, however many modules import it, and a cycle of imports ends. Loading is over when the queue is empty and no worker is still parsing, because only a worker that is parsing can add to the queue.
+   - **Tokenizer.** It reads one module's source from a stream, one byte at a time through a small buffer, and gives the parser one token at a time. It counts lines and columns as it goes, so each token carries the line and column where it starts. The text of an identifier or a string literal is copied into the module's memory, because the bytes it was read from are overwritten by the next read.
+   - **Parser.** It is a recursive descent parser with one function for each grammar rule in [language.md](language.md). It holds the current token and the one after it, which is all the lookahead the grammar needs, and builds the abstract syntax tree in `ast.zig` for one module. It parses the entry module as an `entry_module` and the others as an `imported_module`. It collects the imports into one list per module wherever they stand in the file, so the later stages never depend on where an import was. The grammar has no nested rules, so the parse functions call each other but never recurse.
+   - **Load order.** Workers finish their files in whatever order the disk and the scheduler give, so the order modules finish loading changes from run to run. When loading is over, the compiler puts the modules in load order: the entry module first, then breadth first through the imports, in the order each module declares them. Everything after loading, and the choice of which error to report, works in load order, so the compiler gives the same executable and the same error for the same files, whatever `--parallel` is and whatever order the files finished in.
 2. **Resolver.** It builds each module's set of names from its function declarations and imports, and reports a name that appears twice. It checks that each imported name is an exported function of the imported module, and points each call, the entry call included, at the function it names in whichever module declares it.
 3. **Code generator.** It walks the resolved program and writes the whole executable file into one buffer: ELF headers, machine code and strings.
+
+### Workers
+
+The workers share the queue, the set of files and the list of loaded modules, behind one lock. A worker that finds the queue empty while another worker is still parsing waits until that worker adds a file or finishes. `compile` starts the workers through `std.Io`, as tasks of one group that it waits for. When the system cannot start as many tasks at once as `--parallel` asks for, the compiler runs with as many as it could start, at least one, and the result is the same.
+
+A worker opens its file only while it reads it, and reads it through a buffer of its own, so at most `--parallel` files are open and at most `--parallel` buffers are in use at any time.
 
 ## Memory
 
 ```mermaid
 flowchart TB
-    source["Source buffer per module<br>entry file owned by main.zig, imported files owned by the compiler"]
-    tokens["Token list per module<br>owned by the compiler, freed after that module is parsed"]
-    tree["Syntax tree per module<br>owns its lists of imports, functions and statements, freed after code generation"]
+    buffer["Read buffer per worker<br>a few KiB, reused for each file the worker loads"]
+    token["Current and next token per worker<br>overwritten as the parser moves on"]
+    tree["Syntax tree per module<br>owns copies of its names, paths and messages, freed after code generation"]
     executable["Executable buffer<br>owned by main.zig after code generation"]
-    tokens -. "offsets into" .-> source
-    tree -. "names, paths and messages are slices of" .-> source
+    buffer -- "the tokenizer reads bytes from" --> token
+    token -- "the parser copies names, paths and messages into" --> tree
     tree -- "the code generator builds" --> executable
 ```
 
-- Each module's source buffer outlives every stage. The entry file's buffer belongs to `main.zig`. Each imported file's buffer comes from the file reader and belongs to the compiler, which frees it at the end of the compile. The tokens and the tree point into the buffer, so the names, paths and messages in the tree are slices of it.
-- Each module's token list belongs to the compiler and is freed once the parser is done with that module.
-- Each module's tree owns its lists of imports, functions and statements, and is freed once the code generator is done.
+- The compiler never holds a whole source file in memory, the entry file included. Each worker reads through its own fixed-size buffer, and the bytes in it are gone once the tokenizer has read past them.
+- The tokenizer and parser keep only the current token and the next one. There is no list of tokens.
+- Each module's tree owns copies of the names, module paths and messages it holds, with the line and column of each, and its lists of imports, functions and statements. It is freed once the code generator is done. So the memory a compile needs grows with the names and messages in the program, not with the size of its files: whitespace takes no memory at all.
+- The queue, the set of files and the list of modules belong to the compiler and are freed at the end of the compile.
 - The resolver's tables, the set of names per module and the function each call names, belong to the compiler and are freed once the code generator is done.
 - The code generator works out the file size before it writes anything, makes one allocation of exactly that size and returns it. `main.zig` frees it after writing the file.
 - When the program has an error, the path in the error report is a copy that belongs to `main.zig`, which frees it after printing the error.
 
 ## Errors
 
-The tokenizer, the parser and the resolver report every error in the program the same way. Each fills in a `Diagnostic` with the byte offset of the problem in the module's source and a message, then returns `error.InvalidSyntax` for a syntax error or `error.InvalidProgram` for an error the resolver finds. The compiler pairs the `Diagnostic` with the index of the module it is in. `compile` then fills in an `ErrorReport` with a copy of that module's path, the line and column of the offset and the message, because the modules and their sources are freed before it returns. `main.zig` prints `<file>:<line>:<column>: <message>` and frees the path. The first error stops the compile.
+The tokenizer, the parser and the resolver report every error in the program the same way. Each fills in a `Diagnostic` with the line and column of the problem and a message, then returns `error.InvalidSyntax` for a syntax error or `error.InvalidProgram` for an error the resolver finds. The compiler pairs the `Diagnostic` with the module it is in. `compile` then fills in an `ErrorReport` with a copy of that module's path, the line and column and the message, because the modules are freed before it returns. `main.zig` prints `<file>:<line>:<column>: <message>` and frees the path.
 
-When the file reader cannot read an imported file, or the file is over the 1 MiB limit for one file, the compiler reports it the same way, at the module path in the import, and returns `error.InvalidProgram`. It does the same when an imported file takes the program over the 64 MiB limit for all its files together. Running out of memory is the only other error the library returns. `main.zig` reports an entry file it cannot read, an entry file over the limit and an executable it cannot write.
+An error in one file does not stop the workers loading the others, because an error in a file earlier in load order may still be on its way. When loading is over, the compiler reports the error of the module that comes first in load order, and within that module the error that comes first in the file. A module whose parse fails has no imports after the error, so the load order up to that module is the same in every run. The first error stops the compile, so the resolver runs only when every module loaded.
 
-The limit for one file keeps every offset and size in a module in a 32-bit integer. The limit for the whole program keeps the executable under 2 GiB, so every `call` and every jump to the failure code fits the 32-bit signed displacement of its instruction.
+When the file opener cannot open or read an imported file, the compiler reports it the same way, at the module path of the first import of that file in load order, and returns `error.InvalidProgram`. Running out of memory is the only other error the library returns. `main.zig` reports an entry file it cannot open or read and an executable it cannot write.
+
+A file can be any size, because it is never held whole and lines and columns are 64-bit numbers. The executable has a limit: every `call` and every jump to the failure code is a 32-bit signed displacement, so the executable must stay under 2 GiB. The code generator works out its size before writing it, and when a statement would take it past the limit, it reports an error at that statement and returns `error.InvalidProgram`.
 
 ## The executable
 
@@ -102,7 +110,9 @@ The design choices that keep the code generator simple:
 
 - **Unit tests.** Each library file has its tests beside it in a file of the same name ending in `.test.zig`. The encoder and code generator tests compare bytes with the encoding an assembler gives for each instruction. The ELF header test reads the headers back with `std.elf`'s own reader. Every function that allocates has a test that fails each of its allocations in turn and checks no memory leaks.
 - **Smoke tests.** Each example has a smoke test that compiles it, runs the result and checks its output and exit codes, including the failure exit when standard output is `/dev/full`. `scripts/test-hello-world.sh` covers `examples/hello.js`. Every other example has its own `scripts/test-<example>.sh`, which checks that its `console.log` lines come out in the expected order, using the shared steps in `scripts/smoke-test-lib.sh`, so a new example needs only a short script. The recursion test runs its executable with a small stack size limit, checks the lines it printed and checks that the kernel ended it with `SIGSEGV`.
-- **Module loading.** The unit tests compile programs from a table of files in memory, through the same file reader interface `main.zig` uses, so imports, missing files, cycles of imports and every resolver error are tested without touching the disk.
+- **Module loading.** The unit tests compile programs from a table of files in memory, through the same file opener interface `main.zig` uses, so imports, missing files, cycles of imports and every resolver error are tested without touching the disk. The in-memory files hand out their bytes a few at a time, so every token is tested across the edge of a read.
+- **Parallel loading.** A unit test compiles a program whose entry module imports two files, with an in-memory opener that will not finish reading the first file until the second has been opened, so the test passes only when two workers load at once. Other unit tests compile the same program with `--parallel` 1 and with more, and with the files finishing in different orders, and check that the executables and the reported errors are the same.
+- **Streaming.** `scripts/test-large-file.sh` compiles a generated entry module and imported module far larger than the memory the compiler is allowed to use, and checks the executable's output and the compiler's peak memory. `scripts/test-many-modules.sh` compiles `examples/many-modules/main.js`, whose entry module imports many modules that share one more, with different `--parallel` counts and checks that every compile writes the same bytes.
 - **Every function directly.** Every function but `main`, the private helpers included, has tests of its own that call it directly, as well as running under the tests of the functions that call it.
 - **Coverage.** `scripts/test-coverage.sh` runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. The compile covers `main`, which a unit test cannot call because it ends the process. `build.zig` builds both binaries with the LLVM backend, because kcov reads the line tables LLVM writes.
 - **CI.** The [Test Compiler workflow](workflows/test-compiler.md) runs the unit tests, the smoke tests and the coverage check, each in its own job, on every push to `main` and on pull requests. The scripts it calls write an overview of each suite to the run page, the same overview they print in a local run.

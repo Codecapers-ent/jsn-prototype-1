@@ -99,6 +99,7 @@ More examples show the other ways modules fit together, and each has a smoke tes
 | `examples/import-cycle/main.js` | Two modules that import each other, with calls going back and forth between them. |
 | `examples/call-chain/main.js` | A chain of calls through three imported modules, printing on the way in and on the way back out. |
 | `examples/shared-module/main.js` | One module imported by three others, each calling the same function. |
+| `examples/many-modules/main.js` | An entry module that imports many modules, each of which imports one more module that they all share. The compiler loads them in parallel, and its smoke test checks that every `--parallel` count gives the same executable. |
 
 ## Grammar
 
@@ -142,9 +143,11 @@ The identifiers `function`, `import` and `export` are keywords. Whitespace separ
 - Each file is loaded once, however many modules import it and by whatever path. Two paths name the same file when they are the same after resolving their `.` and `..` segments.
 - Modules may import each other in a cycle. Only calls run, so a cycle of imports is fine.
 - An import can go anywhere at the top level of a module, but not inside a function. Where it stands makes no difference: every name it imports can be called from anywhere in the module, including from functions above it and from the entry call.
-- The compiler reports an error when an imported file cannot be read. The error points at the module path in the import.
+- The compiler reports an error when an imported file cannot be read. The error points at the module path in the first import of that file in load order.
 - Only the entry module ends with a call. An imported module that has a call outside a function is a syntax error.
-- Every file has the 1 MiB size limit that the entry file has. All the files of a program together have a limit of 64 MiB, and the compiler reports an error at the import that takes the program over it.
+- A file can be any size. The compiler reads each file as a stream and never holds a whole file in memory.
+- The executable has a limit of 2 GiB, because its calls and jumps are 32-bit. The compiler reports an error at the statement that would take the executable past it.
+- The load order of the modules is the entry module first, then breadth first through the imports, in the order each module declares them, with each file in it once. The compiler loads files in parallel and they finish in any order, but the executable and the errors follow the load order, so the same files always give the same executable and the same error.
 
 ## Names
 
@@ -163,4 +166,4 @@ The identifiers `function`, `import` and `export` are keywords. Whitespace separ
 
 ## Errors
 
-Every error is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the path of the module the error is in, relative to the directory the compiler runs in, with its `.` and `..` segments resolved. The first error stops the compile.
+Every error is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the path of the module the error is in, relative to the directory the compiler runs in, with its `.` and `..` segments resolved. The first error stops the compile. When more than one module has an error, the compiler reports the error of the module that comes first in load order, and within that module the error that comes first in the file.
