@@ -123,6 +123,11 @@ pub const export_kind_binding: u64 = 0;
 pub const export_kind_namespace: u64 = 1;
 
 //
+// The ExportInfo kind of a name bound to a program global cell: `slot` is the cell's index.
+//
+pub const export_kind_global: u64 = 2;
+
+//
 // One exported name, resolved by the linker through re-exports and `export *` to the binding
 // that holds its value.
 //
@@ -234,7 +239,7 @@ pub fn exports_of(module: *const ModuleInfo) []const ExportInfo {
 // Returns an exported name's bytes.
 //
 pub fn export_name_of(record: *const ExportInfo) []const u8 {
-    assert(record.kind <= export_kind_namespace);
+    assert(record.kind <= export_kind_global);
     if (record.name_length == 0) {
         return "";
     }

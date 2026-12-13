@@ -7,6 +7,7 @@
 const fixture_module = @import("lower-fixture.test.zig");
 
 const expect_calls_in_order = fixture_module.expect_calls_in_order;
+const check_allocation_failures = fixture_module.check_allocation_failures;
 
 test "a generator yields and delegates, and for-of steps and closes its iterator" {
     try expect_calls_in_order(
@@ -50,4 +51,34 @@ test "an exported let reads through its TDZ check and updates in place" {
             "jsn_class_create",
         },
     );
+}
+
+test "object methods of every kind and computed accessor names" {
+    const source = "let k = \"m\";\nlet o = { async *ag() {}, async am() {}, *gm() {}, get " ++
+        "[k]() { return 1; },\n" ++
+        "  set [k](v) {}, [k + 1]() {}, m() { return super.m; } };\nconsole.log(o);\n";
+    try check_allocation_failures(source);
+}
+
+test "arrows capture this, new.target, arguments and the home object" {
+    const source = "class A { m() { return 1; } }\nclass B extends A {\n" ++
+        "  constructor() { const f = () => super(); f(); const g = () => new.target; g(); }\n" ++
+        "  m() { const h = () => super.m() + this.x + arguments.length; return h(); }\n}\n" ++
+        "function F() { return () => [this, new.target, arguments]; }\n" ++
+        "const af = async () => 1; const ax = async x => x;\nconsole.log(new B().m(), F(), " ++
+        "af(), ax(1));\n";
+    try check_allocation_failures(source);
+}
+
+test "a derived constructor calls super with a spread and through an arrow" {
+    const source = "class A {}\nclass B extends A { constructor(...a) { super(...a); } }\n" ++
+        "class C extends A { constructor() { (() => super(1, 2))(); } }\nnew B(1); new C();\n";
+    try check_allocation_failures(source);
+}
+
+test "parameters with patterns, defaults and duplicate-free closures" {
+    const source = "function f(a, { b, c = 1 } = {}, [d, ...e] = [], ...r) { return () => a + " ++
+        "b + c + d + e + r; }\n" ++
+        "function g(x = () => x) { var x; return x; }\nconsole.log(f(1), g());\n";
+    try check_allocation_failures(source);
 }

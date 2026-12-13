@@ -972,8 +972,26 @@ pub fn __compile_load_file_lower(
     };
     defer file_opener.close_file(context, gpa, reader);
 
+    // A JSON module (`with { type: "json" }`) is the module `export default (<the JSON text>);`:
+    // JSON text is a JavaScript expression with the same value.
+    var json_source: ?[]u8 = null;
+    defer if (json_source) |source| gpa.free(source);
+    var json_reader: std.Io.Reader = undefined;
+    var source_reader = reader;
+    if (std.mem.endsWith(u8, load_job.path, ".json")) {
+        json_source = json_module_source(gpa, reader) catch |err| {
+            switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.ReadFailed => load_result.outcome = .unreadable,
+            }
+            return false;
+        };
+        json_reader = std.Io.Reader.fixed(json_source.?);
+        source_reader = &json_reader;
+    }
+
     var tokenizer: tokenizer_module.Tokenizer = undefined;
-    tokenizer_module.init_tokenizer(&tokenizer, reader);
+    tokenizer_module.init_tokenizer(&tokenizer, source_reader);
     defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
 
     var tree: syntax_tree.Tree = undefined;
@@ -1001,6 +1019,22 @@ pub fn __compile_load_file_lower(
     };
     try lower_module.lower_module(gpa, &tree, items.items, lowered);
     return true;
+}
+
+//
+// Reads a JSON file's text and returns the source of the module whose default export is its
+// value, owned by the caller.
+//
+fn json_module_source(gpa: Allocator, reader: *std.Io.Reader) (Allocator.Error || error{ReadFailed})![]u8 {
+    var source: std.Io.Writer.Allocating = .init(gpa);
+    errdefer source.deinit();
+    source.writer.writeAll("export default (") catch return error.OutOfMemory;
+    _ = reader.streamRemaining(&source.writer) catch |err| switch (err) {
+        error.ReadFailed => return error.ReadFailed,
+        error.WriteFailed => return error.OutOfMemory,
+    };
+    source.writer.writeAll("\n);\n") catch return error.OutOfMemory;
+    return source.toOwnedSlice();
 }
 
 //

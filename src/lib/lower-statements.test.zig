@@ -8,6 +8,7 @@ const std = @import("std");
 const fixture_module = @import("lower-fixture.test.zig");
 
 const expect_calls_in_order = fixture_module.expect_calls_in_order;
+const check_allocation_failures = fixture_module.check_allocation_failures;
 const expect_no_call = fixture_module.expect_no_call;
 
 test "a hello world program writes its constant string with jsn_console_log_string" {
@@ -81,4 +82,45 @@ test "while, do-while, switch and a labelled for-in lower without other calls" {
             "outer: for (const k in {a: 1}) { continue outer; }\n",
         &.{ "jsn_strict_equal", "jsn_call", "jsn_call", "jsn_for_in_create", "jsn_for_in_step" },
     );
+}
+
+test "labelled blocks, switch, try with break and continue through finally" {
+    const source = "let x = 1;\nl: { if (x) break l; x++; }\n" ++
+        "switch (x) { case 1: { let y = 2; console.log(y); } case 2: break; default: x = 3; }\n" ++
+        "outer: for (let i = 0; i < 3; i++) { try { if (i) continue outer; break; } catch { } " ++
+        "finally { x++; } }\n" ++
+        "function f() { try { return 1; } finally { console.log(2); } }\n" ++
+        "function g() { for (const v of [1]) { try { return v; } finally { x--; } } }\n" ++
+        "try { throw 1; } catch (e) { x = e; }\ntry { x++; } catch ({ message }) { }\n" ++
+        "console.log(f(), g(), x);\n";
+    try check_allocation_failures(source);
+}
+
+test "declarations without initializers, classes and functions in blocks" {
+    const source = "var a; let b; { class K {} function h() {} let c; console.log(K, h, c); }\n" ++
+        "for (let i = 0; i < 1; i++) { setTimeout(() => i); }\nfor (var j in {}) ;\n" ++
+        "do { a = 1; } while (!a);\nif (a) ; else ;\nconsole.log(a, b);\n";
+    try check_allocation_failures(source);
+}
+
+test "bare returns, labels that do not match, continue past a switch and repeated finally exits" {
+    const source = "function r() { return; }\nlet x = 0, i;\n" ++
+        "a: for (;;) { b: { break a; } }\n" ++
+        "for (;;) { switch (x) { case 0: x++; continue; default: } break; }\n" ++
+        "for (;;) { try { if (x) break; break; } finally { x++; } }\n" ++
+        "for (i = 0; i < 1; i++) ;\n" ++
+        "let f;\nswitch (x) { case 1: let y = 1; f = () => y; break; default: function sw() {} " ++
+        "}\n" ++
+        "function cap(p) { let q = 1; { let z = 2; } return () => p + q; }\n" ++
+        "function dflt(a = 1) { var b = 2; return () => a + b; }\n" ++
+        "console.log(r(), f, cap(1), dflt());\n";
+    try check_allocation_failures(source);
+}
+
+test "a closure whose own scope is captured takes its closure environment as parent" {
+    const source = "function outer() { let v = 1; function inner(p) { return () => v + p; } " ++
+        "return inner; }\n" ++
+        "console.log(outer()(2)());\n";
+    try expect_calls_in_order(source, &.{ "jsn_function_environment", "jsn_environment_create" });
+    try check_allocation_failures(source);
 }

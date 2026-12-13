@@ -480,7 +480,7 @@ pub fn parse_break_or_continue_statement(gpa: Allocator, parser: *Parser) ParseE
     try parser_module.advance(gpa, parser);
     var label: ?NodeIndex = null;
     if (parser.current.kind == .identifier and !parser.current.newline_before) {
-        try parser_module.check_identifier(parser, false);
+        try parser_module.check_label_identifier(parser);
         const name_location = parser.current.location;
         const target = __parse_break_or_continue_statement_find_label(parser) orelse {
             return parser_module.fail(

@@ -3,10 +3,13 @@
 // optional chains, ??, typeof of a global, void and delete, each lowered as a whole program.
 //
 
+const std = @import("std");
 const fixture_module = @import("lower-fixture.test.zig");
+const lower_expressions = @import("lower-expressions.zig");
 
 const expect_calls_in_order = fixture_module.expect_calls_in_order;
 const expect_no_call = fixture_module.expect_no_call;
+const check_allocation_failures = fixture_module.check_allocation_failures;
 
 test "an object literal defines accessors, a computed template key and a method with super" {
     try expect_calls_in_order(
@@ -33,4 +36,114 @@ test "console.log of something other than one constant string makes an ordinary 
     try expect_calls_in_order("console.log(\"a\", \"b\");\n", &.{ "jsn_get_global", "jsn_call" });
     try expect_no_call("console.log(\"a\", \"b\");\n", "jsn_console_log_string");
     try expect_no_call("let console = 1;\nconsole.log(\"a\");\n", "jsn_console_log_string");
+}
+
+test "literals: bigint, booleans, null, a regular expression and the constant globals" {
+    const source = "let b = 10n; let t = true; let f = false; let n = null; let r = /a+b/gi;\n" ++
+        "let u = undefined, nan = NaN, inf = Infinity;\nconsole.log(b, t, f, n, r, u, nan, inf);\n";
+    try expect_calls_in_order(source, &.{"jsn_regexp_create"});
+    try check_allocation_failures(source);
+}
+
+test "numeric literals in hex, octal, binary, with separators and past 64 bits" {
+    const source = "console.log(0x1F, 0o17, 0b1_01, 1_000.5, 0xFFFFFFFFFFFFFFFFFFFF, 0b0, " ++
+        "0x1FFFFFFFFFFFFFFFF1, 0O7, 0XaB, 0B1);\n";
+    try check_allocation_failures(source);
+}
+
+test "a tagged template passes a template object, with an undefined cooked string" {
+    const source = "function tag(s, ...v) { return s; " ++
+        "}\nconsole.log(tag`a${1}b${2}\\unicode`);\n" ++
+        "const o = { t: tag };\no.t`x`;\n";
+    try expect_calls_in_order(source, &.{ "jsn_template_object", "jsn_template_object" });
+    try check_allocation_failures(source);
+}
+
+test "class expressions, comma expressions and anonymous function names" {
+    const source = "let C = class {}; let D = (0, class {}); let g = () => 1; let N = class " ++
+        "Named {};\n" ++
+        "let s = (1, 2, 3);\nconsole.log(C, D, g, N, s);\n";
+    try check_allocation_failures(source);
+}
+
+test "import.meta, new.target and dynamic import with and without options" {
+    const source = "console.log(import.meta);\nfunction F() { return new.target; }\n" ++
+        "let s = \"./x.js\";\nimport(\"./y.js\");\nimport(\"./z.js\", { with: {} " ++
+        "});\nimport(s);\nF();\n";
+    try expect_calls_in_order(source, &.{ "jsn_import_meta", "jsn_dynamic_import" });
+    try check_allocation_failures(source);
+}
+
+test "unary operators on a local and typeof of a local" {
+    const source = "let x = 1;\nconsole.log(!x, -x, +x, ~x, typeof x, void x);\n";
+    try expect_calls_in_order(source, &.{
+        "jsn_logical_not", "jsn_negate", "jsn_to_number", "jsn_bitwise_not", "jsn_typeof",
+    });
+    try check_allocation_failures(source);
+}
+
+test "array holes, object literals with __proto__, string keys, spreads and computed keys" {
+    const source = "let k = \"c\"; let o = { a: 1 };\n" ++
+        "let p = { __proto__: null, \"b\": 2, [k]: 3, 'm'() {}, 4: 5, ...o, get [k]() { return " ++
+        "1; } };\n" ++
+        "let q = { \"__proto__\": o };\nlet a = [1, , 2, ...[3]];\nconsole.log(p, q, a);\n";
+    try expect_calls_in_order(source, &.{"jsn_object_set_prototype"});
+    try check_allocation_failures(source);
+}
+
+test "conditions with !, && and || jump without building booleans" {
+    const source = "let a = 1, b = 2;\nif (!a) console.log(1);\nif (a && b) console.log(2);\n" ++
+        "if (a || b) console.log(3);\nwhile (!(a || !b) && a) a--;\nconsole.log(a ? b : 0);\n";
+    try check_allocation_failures(source);
+}
+
+test "private in, optional calls, spread construction and closures over outer bindings" {
+    const source = "class C { #x; static has(o) { return #x in o; } }\nlet f = null;\nf?.();\n" ++
+        "f?.a.b();\nlet args = [1];\nnew Array(...args);\n" ++
+        "function outer() { let v = 1; return function inner() { return () => v; }; }\n" ++
+        "console.log(C.has({}), outer()()());\n";
+    try expect_calls_in_order(source, &.{"jsn_private_in"});
+    try expect_calls_in_order(source, &.{"jsn_construct_spread"});
+    try check_allocation_failures(source);
+}
+
+test "console.log only takes the string fast path for console.log with one string" {
+    const source = "function foo(s) {}\nconst other = { log: foo }; const a = { b: other };\n" ++
+        "foo(\"s\"); console[\"log\"](\"s\"); a.b.log(\"s\"); other.log(\"s\"); " ++
+        "console.log?.(\"s\");\n" ++
+        "console.log(1); console.log(\"a\", \"b\"); undeclaredObject.log(\"s\");\n";
+    try expect_no_call(source, "jsn_console_log_string");
+    try check_allocation_failures(source);
+}
+
+test "a top-level arrow reads this as undefined, templates join text, and yield has no argument" {
+    const source = "const t = () => this;\nlet x = 1;\nconsole.log(`a${x}b${x}`, t());\n" ++
+        "function* g() { yield; yield x; }\nconsole.log(g());\n";
+    try check_allocation_failures(source);
+}
+
+fn expect_literal(text: []const u8, expected: f64) !void {
+    const bits = try lower_expressions.numeric_literal_bits(std.testing.allocator, text);
+    try std.testing.expectEqual(expected, @as(f64, @bitCast(bits)));
+}
+
+test "numeric_literal_bits rounds every radix to the nearest f64, ties to even" {
+    try expect_literal("0", 0);
+    try expect_literal("1_000.5", 1000.5);
+    try expect_literal("1e400", std.math.inf(f64));
+    try expect_literal("0x1F", 31);
+    try expect_literal("0O17", 15);
+    try expect_literal("0b1_01", 5);
+    try expect_literal("0x0", 0);
+    try expect_literal("0x20000000000001", 9007199254740992.0);
+    try expect_literal("0x20000000000003", 9007199254740996.0);
+    try expect_literal("0xFFFFFFFFFFFFFFFFFF", 0x1p72);
+    try expect_literal("0x800000000000040000", 0x1p71);
+    try expect_literal("0x800000000000040001", 0x1p71 + 0x1p19);
+}
+
+test "__numeric_literal_bits_radix skips separators and leading zeros" {
+    const radix = lower_expressions.__numeric_literal_bits_radix;
+    try std.testing.expectEqual(@as(f64, 255), radix("00_ff", 4));
+    try std.testing.expectEqual(@as(f64, 8), radix("0_10", 3));
 }

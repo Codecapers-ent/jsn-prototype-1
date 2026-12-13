@@ -147,12 +147,47 @@ pub fn to_string(rt: *Runtime, value: Value, radix: u8) Value {
     assert(radix >= 2);
     assert(radix <= 36);
     const number = const_of(value);
+    if (radix == 32) {
+        return __to_string_radix_32(rt, number);
+    }
     const gpa = runtime_state.system_allocator(rt);
     const text = number.toStringAlloc(gpa, radix, .lower) catch {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
     defer gpa.free(text);
 
+    return string.string_from_latin1(rt, text);
+}
+
+//
+// Writes a BigInt in radix 32 by reading five bits per digit, as std.math.big.int writes radix
+// 32 digits wrong when a digit spans two limbs.
+//
+pub fn __to_string_radix_32(rt: *Runtime, number: big.Const) Value {
+    const gpa = runtime_state.system_allocator(rt);
+    const bit_count = @max(number.bitCountAbs(), 1);
+    const digit_count = (bit_count + 4) / 5;
+    const sign: usize = @intFromBool(!number.positive and !number.eqlZero());
+    const text = gpa.alloc(u8, digit_count + sign) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    defer gpa.free(text);
+
+    if (sign == 1) {
+        text[0] = '-';
+    }
+    for (0..digit_count) |index| {
+        const bit = (digit_count - 1 - index) * 5;
+        var digit: u64 = 0;
+        for (0..5) |offset| {
+            const position = bit + offset;
+            const limb = position / 64;
+            if (limb < number.limbs.len) {
+                digit |= ((number.limbs[limb] >> @intCast(position % 64)) & 1) << @intCast(offset);
+            }
+        }
+        text[sign + index] = "0123456789abcdefghijklmnopqrstuv"[digit];
+    }
     return string.string_from_latin1(rt, text);
 }
 

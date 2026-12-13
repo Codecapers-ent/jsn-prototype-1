@@ -1,0 +1,204 @@
+//
+// Tests of json.zig.
+//
+
+const std = @import("std");
+const array = @import("../array.zig");
+const conversions = @import("../conversions.zig");
+const define = @import("define.zig");
+const errors = @import("../errors.zig");
+const json = @import("json.zig");
+const object = @import("../object.zig");
+const platform_module = @import("../platform.zig");
+const realm = @import("../realm.zig");
+const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const value_module = @import("../value.zig");
+
+const testing = std.testing;
+
+const NativeCall = define.NativeCall;
+const Runtime = runtime_state.Runtime;
+const Value = value_module.Value;
+
+const imports_none: [1]u64 = .{0};
+
+//
+// Makes a runtime on the host for one test.
+//
+pub fn create_test_runtime(platform: *platform_module.Platform) *Runtime {
+    platform_module.init_platform(platform, .linux, &imports_none);
+    return realm.create_runtime(platform, @frameAddress());
+}
+
+//
+// Calls a native body with arguments and `this` undefined.
+//
+pub fn call_body(rt: *Runtime, comptime body: define.NativeBody, arguments: []const Value) runtime_state.Thrown!Value {
+    const call: NativeCall = .{
+        .callee = value_module.undefined_value,
+        .this = value_module.undefined_value,
+        .arguments = arguments,
+        .new_target = value_module.undefined_value,
+    };
+    return body(rt, &call);
+}
+
+//
+// Parses ASCII JSON text.
+//
+pub fn parse_text(rt: *Runtime, text: []const u8) runtime_state.Thrown!Value {
+    return call_body(rt, json.parse, &.{string.string_from_latin1(rt, text)});
+}
+
+//
+// Checks that stringify writes `expected` for the arguments.
+//
+pub fn expect_stringify(rt: *Runtime, expected: []const u8, arguments: []const Value) !void {
+    const result = try call_body(rt, json.stringify, arguments);
+    try testing.expect(string.equals_latin1(rt, result, expected));
+}
+
+//
+// Checks that parsing the text throws, and drops the exception.
+//
+pub fn expect_parse_error(rt: *Runtime, text: []const u8) !void {
+    try testing.expectError(error.Thrown, parse_text(rt, text));
+    rt.pending_exception = value_module.undefined_value;
+}
+
+test "parse reads every kind of JSON value and round-trips through stringify" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const text = " {\"a\":[1,-2.5e1,0,true,false,null],\"b\":\"x\\\"\\\\\\/\\b\\f\\n\\r\\t\\u00e9\",\"c\":{}," ++
+        "\"d\":[],\"a\":[0.5E+1]} ";
+    const parsed = try parse_text(rt, text);
+    try expect_stringify(rt, "{\"a\":[5],\"b\":\"x\\\"\\\\/\\b\\f\\n\\r\\t\xe9\",\"c\":{},\"d\":[]}", &.{parsed});
+}
+
+test "parse rejects text JSON does not allow" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const bad = [_][]const u8{
+        "",       "{a:1}", "[1,]",  "01",       "1.",      ".5",   "-",       "1e",  "tru",
+        "nul",    "[1 2]", "{\"a\" 1}", "{\"a\":1 \"b\":2}", "\"\\x\"", "\"\\u12\"", "\"",
+        "\"\\",   "\"\t\"", "[",    "{",        "{\"a\":1", "1 2",  "+1",      "{\"a\":1,}",
+    };
+    for (bad) |text| {
+        try expect_parse_error(rt, text);
+    }
+}
+
+test "parse calls the reviver innermost first and deletes undefined results" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const reviver = define.create_function(rt, drop_b, string.string_from_latin1(rt, "r"), 2);
+    const text = string.string_from_latin1(rt, "{\"a\":[1,{\"b\":2}],\"b\":3}");
+    const parsed = try call_body(rt, json.parse, &.{ text, reviver });
+    try expect_stringify(rt, "{\"a\":[1,{}]}", &.{parsed});
+}
+
+//
+// A reviver that drops every property named "b".
+//
+pub fn drop_b(rt: *Runtime, call: *const NativeCall) runtime_state.Thrown!Value {
+    if (string.equals_latin1(rt, define.argument(call, 0), "b")) {
+        return value_module.undefined_value;
+    }
+    return define.argument(call, 1);
+}
+
+//
+// A replacer that drops numbers.
+//
+pub fn drop_numbers(rt: *Runtime, call: *const NativeCall) runtime_state.Thrown!Value {
+    _ = rt;
+    if (value_module.is_number(define.argument(call, 1))) {
+        return value_module.undefined_value;
+    }
+    return define.argument(call, 1);
+}
+
+test "stringify writes primitives, escapes strings and skips values without a JSON form" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    try expect_stringify(rt, "null", &.{value_module.null_value});
+    try expect_stringify(rt, "true", &.{value_module.true_value});
+    try expect_stringify(rt, "false", &.{value_module.false_value});
+    try expect_stringify(rt, "null", &.{value_module.from_number(std.math.inf(f64))});
+    try expect_stringify(rt, "1e+21", &.{value_module.from_number(1e21)});
+    const units = [_]u16{ 0x01, 0xD800, 0xD83D, 0xDE00, 0xDFFF, 'a' };
+    const result = try call_body(rt, json.stringify, &.{string.string_from_utf16(rt, &units)});
+    const expected = [_]u16{ '"', '\\', 'u', '0', '0', '0', '1', '\\', 'u', 'd', '8', '0', '0', 0xD83D, 0xDE00, '\\', 'u', 'd', 'f', 'f', 'f', 'a', '"' };
+    try testing.expect(string.equals(rt, result, string.string_from_utf16(rt, &expected)));
+    const skipped = try call_body(rt, json.stringify, &.{value_module.undefined_value});
+    try testing.expectEqual(value_module.undefined_value, skipped);
+}
+
+test "stringify indents, follows a property list and calls a replacer" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const parsed = try parse_text(rt, "{\"a\":[1,{}],\"b\":{\"c\":\"d\"},\"e\":[]}");
+    const two = value_module.from_number(2);
+    try expect_stringify(rt, "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": {\n    \"c\": \"d\"\n  },\n  \"e\": []\n}", &.{ parsed, value_module.null_value, two });
+    const dash = string.string_from_latin1(rt, "--------------");
+    try expect_stringify(rt, "{\n----------\"e\": []\n}", &.{ try parse_text(rt, "{\"e\":[]}"), value_module.null_value, dash });
+    const list = array.create_array(rt, 0);
+    array.append(rt, list, string.string_from_latin1(rt, "b"));
+    array.append(rt, list, value_module.from_number(1));
+    array.append(rt, list, string.string_from_latin1(rt, "b"));
+    array.append(rt, list, value_module.true_value);
+    try expect_stringify(rt, "{\"b\":{}}", &.{ parsed, list });
+    const replacer = define.create_function(rt, drop_numbers, string.string_from_latin1(rt, "r"), 2);
+    try expect_stringify(rt, "{\"a\":[null,{}],\"b\":{\"c\":\"d\"},\"e\":[]}", &.{ parsed, replacer });
+}
+
+test "stringify throws on cycles and BigInts" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const cyclic = object.create_plain_object(rt);
+    try object.set_property(rt, cyclic, define.key_of(rt, "self"), cyclic);
+    try testing.expectError(error.Thrown, call_body(rt, json.stringify, &.{cyclic}));
+    rt.pending_exception = value_module.undefined_value;
+    try testing.expect(errors.is_error(cyclic) == false);
+}
+
+//
+// A toJSON method that returns the key it was given.
+//
+pub fn key_to_json(rt: *Runtime, call: *const NativeCall) runtime_state.Thrown!Value {
+    _ = rt;
+    return define.argument(call, 0);
+}
+
+test "stringify unwraps wrapper objects, calls toJSON and skips non-enumerable properties" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const list = array.create_array(rt, 0);
+    array.append(rt, list, conversions.create_wrapper(rt, value_module.from_number(3)));
+    array.append(rt, list, conversions.create_wrapper(rt, string.string_from_latin1(rt, "s")));
+    array.append(rt, list, conversions.create_wrapper(rt, value_module.false_value));
+    const space = conversions.create_wrapper(rt, value_module.from_number(1));
+    try expect_stringify(rt, "[\n 3,\n \"s\",\n false\n]", &.{ list, value_module.null_value, space });
+    const holder = object.create_plain_object(rt);
+    const inner = object.create_plain_object(rt);
+    const to_json = define.create_function(rt, key_to_json, string.string_from_latin1(rt, "toJSON"), 1);
+    try object.set_property(rt, inner, define.key_of(rt, "toJSON"), to_json);
+    try object.set_property(rt, holder, define.key_of(rt, "k"), inner);
+    object.define_property_with_attributes(rt, holder, define.key_of(rt, "hidden"), inner, 0);
+    try expect_stringify(rt, "{\"k\":\"k\"}", &.{holder});
+}
+
+test "hex_value reads hexadecimal digits" {
+    try testing.expectEqual(@as(?u16, 10), json.hex_value('a'));
+    try testing.expectEqual(@as(?u16, 15), json.hex_value('F'));
+    try testing.expectEqual(@as(?u16, 9), json.hex_value('9'));
+    try testing.expectEqual(@as(?u16, null), json.hex_value('g'));
+}

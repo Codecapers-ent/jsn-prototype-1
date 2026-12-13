@@ -599,6 +599,18 @@ pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
 }
 
 //
+// Checks that the current token can name a label, in a `label:` statement or after `break` or
+// `continue`. Labels live apart from bindings, so `arguments` names a label even in a class field
+// or static block, where it cannot name a reference.
+//
+pub fn check_label_identifier(parser: *Parser) SyntaxError!void {
+    const forbids_arguments = parser.context.forbids_arguments;
+    parser.context.forbids_arguments = false;
+    defer parser.context.forbids_arguments = forbids_arguments;
+    try check_identifier(parser, false);
+}
+
+//
 // Parses the name of a binding, such as a declared variable, parameter or function, into an
 // Identifier node.
 //

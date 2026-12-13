@@ -11,6 +11,8 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const regexp_validator = @import("regexp-validator.zig");
+const unicode_identifiers = @import("unicode-identifiers.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -431,6 +433,9 @@ pub fn rescan_regular_expression(
     }
     try __rescan_regular_expression_body(gpa, tokenizer, text, token.location, diagnostic);
     try __rescan_regular_expression_flags(gpa, tokenizer, text, diagnostic);
+    if (try regexp_validator.check_literal(gpa, text.items)) |problem| {
+        return __fail(diagnostic, token.location, problem.message);
+    }
     var result = token;
     result.kind = .regular_expression;
     result.text = text.items;
@@ -1185,8 +1190,8 @@ pub fn __read_identifier_name(
 
 //
 // Returns whether `code_point` can be in a name, at its start when `is_start`. In ASCII these are
-// the letters, `$` and `_`, and the digits after the start. Outside ASCII every character can be,
-// except whitespace, line terminators and surrogates, and U+200C and U+200D only after the start.
+// the letters, `$` and `_`, and the digits after the start. Outside ASCII they are the Unicode
+// ID_Start characters, and after the start the ID_Continue characters, U+200C and U+200D.
 //
 pub fn __is_identifier_code_point(code_point: u21, is_start: bool) bool {
     if (code_point < 0x80) {
@@ -1196,19 +1201,13 @@ pub fn __is_identifier_code_point(code_point: u21, is_start: bool) bool {
         }
         return __is_identifier_part_ascii_byte(byte);
     }
-    if (__is_whitespace_code_point(code_point)) {
-        return false;
-    }
-    if (__is_line_terminator_code_point(code_point)) {
-        return false;
-    }
-    if (code_point >= 0xD800 and code_point <= 0xDFFF) {
-        return false;
+    if (is_start) {
+        return unicode_identifiers.is_id_start(code_point);
     }
     if (code_point == 0x200C or code_point == 0x200D) {
-        return !is_start;
+        return true;
     }
-    return true;
+    return unicode_identifiers.is_id_continue(code_point);
 }
 
 //

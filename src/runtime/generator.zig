@@ -184,7 +184,7 @@ pub fn yield_value(rt: *Runtime, value: Value) Thrown!Value {
 pub fn yield_delegate(rt: *Runtime, iterable: Value) Thrown!Value {
     const owner = try __current_generator(rt);
     const is_async = object_layout.class_of(owner) == .async_generator;
-    const record_value = try iteration.get_iterator(rt, iterable, is_async);
+    const record_value = try iteration.get_iterator_from_method(rt, iterable, is_async);
     const record = object_layout.layout_of(object_layout.IteratorRecordObject, record_value);
     const iterator = record.iterator;
     var received_kind = transfer_kind.normal;

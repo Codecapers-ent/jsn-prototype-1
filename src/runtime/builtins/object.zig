@@ -49,6 +49,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, constructor, "getOwnPropertyNames", get_own_property_names, 1);
     _ = define.define_method(rt, constructor, "getOwnPropertySymbols", get_own_property_symbols, 1);
     _ = define.define_method(rt, constructor, "getPrototypeOf", get_prototype_of, 1);
+    _ = define.define_method(rt, constructor, "groupBy", group_by, 2);
     _ = define.define_method(rt, constructor, "hasOwn", has_own, 2);
     _ = define.define_method(rt, constructor, "is", is, 2);
     _ = define.define_method(rt, constructor, "isExtensible", is_extensible, 1);
@@ -67,6 +68,10 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .object_prototype_to_string, to_string_function);
     _ = define.define_method(rt, prototype, "valueOf", value_of, 0);
     define.define_getter(rt, prototype, runtime_state.name_value(rt, .__proto__), proto_getter, proto_setter);
+    _ = define.define_method(rt, prototype, "__defineGetter__", define_getter_method, 2);
+    _ = define.define_method(rt, prototype, "__defineSetter__", define_setter_method, 2);
+    _ = define.define_method(rt, prototype, "__lookupGetter__", lookup_getter_method, 1);
+    _ = define.define_method(rt, prototype, "__lookupSetter__", lookup_setter_method, 1);
 }
 
 //
@@ -782,6 +787,133 @@ pub fn proto_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     if (!try object.set_prototype_of(rt, target, prototype)) {
         return throw_set_prototype_failed(rt, target, prototype);
+    }
+    return undefined_value;
+}
+
+//
+// Object.groupBy(items, callback): a null-prototype object whose keys are the callback's results
+// (as property keys) and whose values are arrays of the items in iteration order.
+//
+pub fn group_by(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const items = argument(call, 0);
+    const callback = argument(call, 1);
+    if (value_module.is_nullish(items)) {
+        return errors.throw_type_error(rt, "Object.groupBy called on null or undefined");
+    }
+    if (!object.is_callable(callback)) {
+        var message: errors.MessageText = .empty;
+        errors.append_value(rt, &message, callback);
+        errors.append_text(rt, &message, " is not a function");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    const groups = object.create_object(rt, value_module.null_value);
+    const record = try iteration.get_iterator(rt, items, false);
+    var index: f64 = 0;
+    while (true) {
+        const item = try iteration.step(rt, record);
+        if (item == value_module.empty_value) {
+            return groups;
+        }
+        __group_by_add(rt, groups, callback, item, index) catch {
+            iteration.close_on_throw(rt, record);
+            return error.Thrown;
+        };
+        index += 1;
+    }
+}
+
+//
+// Adds one item of Object.groupBy to the group its callback result names.
+//
+pub fn __group_by_add(rt: *Runtime, groups: Value, callback: Value, item: Value, index: f64) Thrown!void {
+    const result = try function.call(rt, callback, undefined_value, &.{ item, value_module.from_number(index) });
+    const key = try conversions.to_property_key(rt, result);
+    var descriptor: PropertyDescriptor = .{};
+    if (try object.get_own_property(rt, groups, key, &descriptor)) {
+        array.append(rt, descriptor.value, item);
+        return;
+    }
+    const group = array.create_array_from(rt, &.{item});
+    try object.create_data_property_or_throw(rt, groups, key, group);
+}
+
+//
+// Object.prototype.__defineGetter__(key, getter).
+//
+pub fn define_getter_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return define_legacy_accessor(rt, call, true);
+}
+
+//
+// Object.prototype.__defineSetter__(key, setter).
+//
+pub fn define_setter_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return define_legacy_accessor(rt, call, false);
+}
+
+//
+// Defines an enumerable, configurable accessor half on ToObject(this), as __defineGetter__ and
+// __defineSetter__ do.
+//
+pub fn define_legacy_accessor(rt: *Runtime, call: *const NativeCall, is_getter: bool) Thrown!Value {
+    const target = try conversions.to_object(rt, call.this);
+    const accessor = argument(call, 1);
+    if (!object.is_callable(accessor)) {
+        if (is_getter) {
+            return errors.throw_type_error(rt, "Object.prototype.__defineGetter__: Expecting function");
+        }
+        return errors.throw_type_error(rt, "Object.prototype.__defineSetter__: Expecting function");
+    }
+    const key = try conversions.to_property_key(rt, argument(call, 0));
+    var descriptor: PropertyDescriptor = .{
+        .fields = descriptor_field.has_enumerable | descriptor_field.enumerable |
+            descriptor_field.has_configurable | descriptor_field.configurable,
+    };
+    if (is_getter) {
+        descriptor.getter = accessor;
+        descriptor.fields |= descriptor_field.has_get;
+    } else {
+        descriptor.setter = accessor;
+        descriptor.fields |= descriptor_field.has_set;
+    }
+    try object.define_property_or_throw(rt, target, key, &descriptor);
+    return undefined_value;
+}
+
+//
+// Object.prototype.__lookupGetter__(key).
+//
+pub fn lookup_getter_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return lookup_legacy_accessor(rt, call, true);
+}
+
+//
+// Object.prototype.__lookupSetter__(key).
+//
+pub fn lookup_setter_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return lookup_legacy_accessor(rt, call, false);
+}
+
+//
+// Walks the prototype chain of ToObject(this) to the first own property named key and returns
+// its getter or setter, or undefined for a data property or no property.
+//
+pub fn lookup_legacy_accessor(rt: *Runtime, call: *const NativeCall, is_getter: bool) Thrown!Value {
+    var current = try conversions.to_object(rt, call.this);
+    const key = try conversions.to_property_key(rt, argument(call, 0));
+    while (current != value_module.null_value) {
+        var descriptor: PropertyDescriptor = .{};
+        if (try object.get_own_property(rt, current, key, &descriptor)) {
+            if (descriptor.fields & (descriptor_field.has_get | descriptor_field.has_set) == 0) {
+                return undefined_value;
+            }
+            if (is_getter) {
+                return descriptor.getter;
+            }
+            return descriptor.setter;
+        }
+        current = try object.get_prototype_of(rt, current);
     }
     return undefined_value;
 }

@@ -89,6 +89,9 @@ pub fn report_uncaught(rt: *Runtime, thrown: Value) u8 {
 
 comptime {
     _ = @import("exports.zig");
+    _ = @import("exports-elements.zig");
+    _ = @import("regexp-exports.zig");
+    _ = @import("bigint-exports.zig");
 }
 
 test {

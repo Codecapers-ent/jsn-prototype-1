@@ -411,16 +411,6 @@ pub export fn jsn_super_call_spread(rt: *Runtime, active: Value, new_target: Val
     return result_of(function.super_call(rt, active, new_target, __spread_values(arguments_array)));
 }
 
-//
-// An unmapped arguments object: an array-like object with the arguments, length and
-// Symbol.iterator (here an array with Object.prototype methods missing is avoided by making a
-// plain array).
-//
-pub export fn jsn_arguments_create(rt: *Runtime, count: u64, values: u64, callee: Value) callconv(.c) Value {
-    _ = callee;
-    return array.create_array_from(rt, values_of(count, values));
-}
-
 pub export fn jsn_copy_data_properties(rt: *Runtime, target: Value, source: Value) callconv(.c) Value {
     return result_of(__copy_data_properties(rt, target, source, &.{}));
 }

@@ -161,7 +161,7 @@ pub fn insert_timer(rt: *Runtime, slot: u32, start: f64) void {
 pub fn list_for_duration(rt: *Runtime, duration: f64, start: f64) u32 {
     var free: u32 = @intCast(rt.timer_lists.items.len);
     for (rt.timer_lists.items, 0..) |list, position| {
-        if (list.head == no_index) {
+        if (!list_is_queued(rt, @intCast(position))) {
             if (free == rt.timer_lists.items.len) {
                 free = @intCast(position);
             }
@@ -191,6 +191,18 @@ pub fn list_for_duration(rt: *Runtime, duration: f64, start: f64) u32 {
     rt.next_timer_list_id += 1;
     sift_up(rt, rt.timer_lists.items[free].queue_position);
     return free;
+}
+
+//
+// Returns whether a timer list waits in the queue. A list that empties while its timers run stays
+// queued, so timers of its duration set from those callbacks join it as in Node.
+//
+pub fn list_is_queued(rt: *const Runtime, list_index: u32) bool {
+    const position = rt.timer_lists.items[list_index].queue_position;
+    if (position >= rt.timer_queue.items.len) {
+        return false;
+    }
+    return rt.timer_queue.items[position] == list_index;
 }
 
 //

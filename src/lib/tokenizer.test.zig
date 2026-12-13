@@ -491,10 +491,10 @@ test "next_token reads identifier names and keywords" {
         "identifier await (keyword await)",
         "identifier of (keyword of)",
     });
-    try expect_tokens("\\u0061b a\\u{62}c \\u{1F600}x i\\u0066 \\u{10000}", &.{
+    try expect_tokens("\\u0061b a\\u{62}c \\u{1D400}x i\\u0066 \\u{10000}", &.{
         "identifier ab (escaped)",
         "identifier abc (escaped)",
-        "identifier \u{1F600}x (escaped)",
+        "identifier \u{1D400}x (escaped)",
         "identifier if (escaped) (keyword if)",
         "identifier \u{10000} (escaped)",
     });
@@ -1529,7 +1529,11 @@ test "__is_identifier_code_point" {
     try std.testing.expect(is_identifier_code_point('1', false));
     try std.testing.expect(!is_identifier_code_point('-', false));
     try std.testing.expect(is_identifier_code_point(0xE9, true));
-    try std.testing.expect(is_identifier_code_point(0x1F600, true));
+    try std.testing.expect(is_identifier_code_point(0x1D400, true));
+    try std.testing.expect(!is_identifier_code_point(0x1F600, true));
+    try std.testing.expect(!is_identifier_code_point(0x2E2F, false));
+    try std.testing.expect(is_identifier_code_point(0x300, false));
+    try std.testing.expect(!is_identifier_code_point(0x300, true));
     try std.testing.expect(!is_identifier_code_point(0x200C, true));
     try std.testing.expect(is_identifier_code_point(0x200C, false));
     try std.testing.expect(!is_identifier_code_point(0x200D, true));
