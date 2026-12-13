@@ -2302,3 +2302,62 @@ test "parse_parenthesized_or_arrow leaves a `=>` on the next line after `(a)`" {
     try expect(expression.is_parenthesized);
     try expect(test_parser.parser.current.kind == .arrow);
 }
+
+//
+// Checks that __parse_primary_or_arrow_word reads `async` before an unescaped `in` or
+// `instanceof` as the name `async` alone, leaving the operator, and that an escaped `in` or
+// `instanceof` is still read as a reserved parameter name and refused, as acorn does. Each case is
+// parsed both by the word parser alone and as a whole expression, whose tree is compared with
+// acorn's.
+//
+test "__parse_primary_or_arrow_word reads `async` before `in` or `instanceof` as a name" {
+    const gpa = std.testing.allocator;
+    const operators = [_][]const u8{
+        "async in o",
+        "async instanceof o",
+    };
+    const keywords = [_]tokenizer_module.Keyword{
+        .in,
+        .instanceof,
+    };
+    for (operators, keywords) |source, keyword| {
+        var test_parser: operators_test.TestParser = undefined;
+        defer operators_test.deinit_test_parser(gpa, &test_parser);
+        try operators_test.init_test_parser(gpa, &test_parser, source, setup_module);
+        const node = try parse_primary_or_arrow_word_with_arrow(gpa, &test_parser.parser);
+        try expect(syntax_tree.node_at(&test_parser.tree, node).data == .identifier);
+        try expect(test_parser.parser.current.keyword == keyword);
+    }
+    try expect_parse(
+        "async in o",
+        setup_module,
+        operators_test.parse_expression_with_in,
+        \\BinaryExpression operator=in
+        \\  left: Identifier async
+        \\  right: Identifier o
+    );
+    try expect_parse(
+        "async instanceof Object",
+        setup_module,
+        operators_test.parse_expression_with_in,
+        \\BinaryExpression operator=instanceof
+        \\  left: Identifier async
+        \\  right: Identifier Object
+    );
+    try expect_parse_error(
+        "async \\u0069n o",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        1,
+        7,
+        "This reserved word cannot be a name.",
+    );
+    try expect_parse_error(
+        "async \\u0069nstanceof o",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        1,
+        7,
+        "This reserved word cannot be a name.",
+    );
+}

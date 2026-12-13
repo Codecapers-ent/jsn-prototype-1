@@ -147,8 +147,17 @@ pub fn __parse_primary_or_arrow_word(
             return parse_functions.parse_function(gpa, parser, .expression, true, location);
         }
         if (can_be_arrow and after.kind == .identifier and !after.newline_before) {
-            try parser_module.advance(gpa, parser);
-            return __parse_primary_or_arrow_name_arrow(gpa, parser, true, location);
+            //
+            // An unescaped `in` or `instanceof` after `async` is the operator, with `async` the
+            // name on its left. Any other word is the parameter, and a reserved one is refused
+            // there.
+            //
+            const is_operator = __is_unescaped_keyword(after, .in) or
+                __is_unescaped_keyword(after, .instanceof);
+            if (!is_operator) {
+                try parser_module.advance(gpa, parser);
+                return __parse_primary_or_arrow_name_arrow(gpa, parser, true, location);
+            }
         }
         if (can_be_arrow and after.kind == .arrow and !after.newline_before) {
             return __parse_primary_or_arrow_name_arrow(gpa, parser, false, location);
