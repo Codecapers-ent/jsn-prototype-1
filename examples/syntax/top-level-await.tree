@@ -1,0 +1,79 @@
+Program
+  body:
+    ExpressionStatement
+      expression: AwaitExpression
+        argument: Identifier promise
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier value
+          init: AwaitExpression
+            argument: CallExpression
+              callee: Identifier load
+    ForOfStatement await
+      left: VariableDeclaration kind=const
+        declarations:
+          VariableDeclarator
+            id: Identifier item
+      right: Identifier stream
+      body: BlockStatement
+    IfStatement
+      test: AwaitExpression
+        argument: CallExpression
+          callee: Identifier check
+      consequent: BlockStatement
+    ExpressionStatement
+      expression: AwaitExpression
+        argument: CallExpression
+          callee: MemberExpression
+            object: Identifier Promise
+            property: Identifier all
+          arguments:
+            ArrayExpression
+              elements:
+                Identifier a
+                Identifier b
+    ExportNamedDeclaration
+      declaration: VariableDeclaration kind=const
+        declarations:
+          VariableDeclarator
+            id: Identifier exported
+            init: AwaitExpression
+              argument: CallExpression
+                callee: Identifier compute
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: AwaitExpression
+          argument: AwaitExpression
+            argument: Identifier nested
+    TryStatement
+      block: BlockStatement
+        body:
+          ExpressionStatement
+            expression: AwaitExpression
+              argument: CallExpression
+                callee: Identifier risky
+      handler: CatchClause
+        body: BlockStatement
+          body:
+            ExpressionStatement
+              expression: AwaitExpression
+                argument: CallExpression
+                  callee: Identifier recover
+      finalizer: BlockStatement
+        body:
+          ExpressionStatement
+            expression: AwaitExpression
+              argument: CallExpression
+                callee: Identifier cleanup
+    BlockStatement
+      body:
+        ExpressionStatement
+          expression: AwaitExpression
+            argument: Identifier inBlock
+    LabeledStatement
+      body: ExpressionStatement
+        expression: AwaitExpression
+          argument: Identifier labeled
+      label: Identifier label

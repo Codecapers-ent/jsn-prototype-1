@@ -1,0 +1,494 @@
+//
+// Parses functions, arrow functions and methods: their parameters and bodies, with the early
+// errors ECMAScript 2025 gives them in a module. A function whose parameters are not all plain
+// names cannot start its body with a "use strict" directive, a getter takes no parameter and a
+// setter exactly one. The parameters declare their names in the function's scope, where the
+// scope rules refuse a name declared twice. Each function sets the parser's context for its
+// parameters and body, so the rules inside can check where `await`, `yield`, `return`, `super`,
+// `new.target` and `arguments` stand.
+//
+
+const std = @import("std");
+const diagnostic_module = @import("diagnostic.zig");
+const parser_module = @import("parser.zig");
+const parse_operators = @import("parse-operators.zig");
+const parse_patterns = @import("parse-patterns.zig");
+const parse_scopes = @import("parse-scopes.zig");
+const parse_statements = @import("parse-statements.zig");
+const syntax_tree = @import("syntax-tree.zig");
+
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const SourceLocation = diagnostic_module.SourceLocation;
+const Context = parser_module.Context;
+const ParseError = parser_module.ParseError;
+const Parser = parser_module.Parser;
+const NodeIndex = syntax_tree.NodeIndex;
+const NodeList = syntax_tree.NodeList;
+
+//
+// Where a function stands, which decides whether its name can be left out.
+//
+pub const FunctionKind = enum {
+    declaration,
+    expression,
+    export_default,
+};
+
+//
+// What a method is, which decides its parameters and what `super` can do in it.
+//
+pub const MethodKind = enum {
+    method,
+    get,
+    set,
+    constructor,
+    derived_constructor,
+    object_method,
+    object_get,
+    object_set,
+};
+
+//
+// The parameters and body of a function, which the rules for functions and methods put in a
+// Function node.
+//
+pub const FunctionParts = struct {
+    //
+    // The parameters.
+    //
+    params: NodeList,
+
+    //
+    // The BlockStatement of the body.
+    //
+    body: NodeIndex,
+};
+
+//
+// Parses a function declaration or expression, with the current token at `function` and, when
+// `is_async`, the `async` before it already read. `location` is where the function starts: the
+// `async` or the `function`. A declaration needs a name and declares it in the scope around it; a
+// function expression and an exported default function can leave it out. Returns a
+// FunctionDeclaration node, or a FunctionExpression node for an expression.
+//
+pub fn parse_function(
+    gpa: Allocator,
+    parser: *Parser,
+    kind: FunctionKind,
+    is_async: bool,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser_module.is_keyword(parser, .function));
+    assert(location.line >= 1);
+
+    try parser_module.advance(gpa, parser);
+    const is_generator = try parser_module.eat(gpa, parser, .star);
+    var id: ?NodeIndex = null;
+    if (parser.current.kind == .identifier) {
+        const name_location = parser.current.location;
+        const name = try parser_module.parse_binding_identifier(gpa, parser);
+        if (kind != .expression) {
+            const name_reference = parser_module.node_pointer(parser, name).data.identifier;
+            const name_bytes = syntax_tree.string_bytes(parser.tree, name_reference);
+            try parse_scopes.declare(gpa, parser, name_bytes, .function_declaration, name_location);
+        }
+        id = name;
+    } else {
+        if (kind == .declaration) {
+            return parser_module.fail(
+                parser,
+                parser.current.location,
+                "A function declaration needs a name.",
+            );
+        }
+    }
+    const context: Context = .{
+        .in_function = true,
+        .is_async = is_async,
+        .is_generator = is_generator,
+        .in_parameters = true,
+        .allow_super_property = false,
+        .allow_super_call = false,
+        .allow_new_target = true,
+        .forbids_arguments = false,
+        .in_static_block = false,
+        .in_iteration = false,
+        .in_switch = false,
+        .label_base = @intCast(parser.labels.items.len),
+    };
+    const parts = try parser_module.with_context(
+        gpa,
+        parser,
+        context,
+        __parse_function_parts,
+        .{null},
+    );
+    const function: syntax_tree.Function = .{
+        .id = id,
+        .params = parts.params,
+        .body = parts.body,
+        .is_async = is_async,
+        .is_generator = is_generator,
+    };
+    if (kind == .expression) {
+        return parser_module.add_node(gpa, parser, location, .{ .function_expression = function });
+    }
+    return parser_module.add_node(gpa, parser, location, .{ .function_declaration = function });
+}
+
+//
+// Parses an arrow function's body, with the current token at `=>` and `parameters` the
+// expressions the caller read in the parentheses before it, or the one name. `location` is where
+// the arrow function starts: the `async`, the `(` or the name. It turns the parameters into
+// patterns, declaring their names, which the scope rules refuse twice, and parses the body, a
+// block or an assignment expression, with the context of the function around it for `super`,
+// `new.target` and `arguments`. Returns an ArrowFunctionExpression node.
+//
+pub fn parse_arrow_function(
+    gpa: Allocator,
+    parser: *Parser,
+    parameters: NodeList,
+    is_async: bool,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser.current.kind == .arrow);
+    assert(location.line >= 1);
+
+    if (parser.current.newline_before) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "A line break cannot come before `=>`.",
+        );
+    }
+    var context = parser.context;
+    context.in_function = true;
+    context.is_async = is_async;
+    context.is_generator = false;
+    context.in_parameters = false;
+    context.in_iteration = false;
+    context.in_switch = false;
+    context.label_base = @intCast(parser.labels.items.len);
+    return parser_module.with_context(
+        gpa,
+        parser,
+        context,
+        __parse_arrow_function_body,
+        .{ parameters, is_async, location },
+    );
+}
+
+//
+// Parses the rest of an arrow function for parse_arrow_function, with the arrow function's
+// context in place and the current token at `=>`, and returns its node.
+//
+pub fn __parse_arrow_function_body(
+    gpa: Allocator,
+    parser: *Parser,
+    parameters: NodeList,
+    is_async: bool,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser.current.kind == .arrow);
+    assert(parser.context.in_function);
+
+    try parse_scopes.enter_scope(gpa, parser, .function);
+    try parse_patterns.to_parameters(gpa, parser, parameters);
+
+    // The body is an expression of its own: what the expression around the arrow function
+    // noted does not reach into it, and what it notes does not reach out.
+    const saved_cover_initializer = parser.cover_initializer_location;
+    const saved_yield_or_await = parser.yield_or_await_location;
+    defer parser.cover_initializer_location = saved_cover_initializer;
+    defer parser.yield_or_await_location = saved_yield_or_await;
+    parser.cover_initializer_location = null;
+    parser.yield_or_await_location = null;
+
+    try parser_module.advance(gpa, parser);
+    var body: NodeIndex = undefined;
+    var is_expression = false;
+    if (parser.current.kind == .left_brace) {
+        body = try parse_function_body(gpa, parser, parameters);
+    } else {
+        body = try parse_operators.parse_assignment_expression(gpa, parser, true);
+        is_expression = true;
+    }
+    try parse_scopes.exit_scope(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{
+        .arrow_function_expression = .{
+            .params = parameters,
+            .body = body,
+            .is_async = is_async,
+            .is_expression = is_expression,
+        },
+    });
+}
+
+//
+// Parses the parameters and body of a method, getter, setter or constructor of an object literal
+// or a class, with the current token at the `(` after its name. `location` is where the
+// FunctionExpression starts. A getter takes no parameter and a setter exactly one that is not a
+// rest parameter. `super.name` can stand in every method and `super(...)` only in the
+// constructor of a class with `extends`. Returns the FunctionExpression node, with no name.
+//
+pub fn parse_method(
+    gpa: Allocator,
+    parser: *Parser,
+    kind: MethodKind,
+    is_async: bool,
+    is_generator: bool,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser.current.kind == .left_parenthesis);
+    const is_plain_method = kind == .method or kind == .object_method;
+    if (!is_plain_method) assert(!is_async);
+    if (!is_plain_method) assert(!is_generator);
+
+    const context: Context = .{
+        .in_function = true,
+        .is_async = is_async,
+        .is_generator = is_generator,
+        .in_parameters = true,
+        .allow_super_property = true,
+        .allow_super_call = kind == .derived_constructor,
+        .allow_new_target = true,
+        .forbids_arguments = false,
+        .in_static_block = false,
+        .in_iteration = false,
+        .in_switch = false,
+        .label_base = @intCast(parser.labels.items.len),
+    };
+    const parts = try parser_module.with_context(
+        gpa,
+        parser,
+        context,
+        __parse_function_parts,
+        .{kind},
+    );
+    return parser_module.add_node(gpa, parser, location, .{
+        .function_expression = .{
+            .id = null,
+            .params = parts.params,
+            .body = parts.body,
+            .is_async = is_async,
+            .is_generator = is_generator,
+        },
+    });
+}
+
+//
+// Parses the parameters and body of a function or method for parse_function and parse_method,
+// with the function's context in place, `in_parameters` set and the current token at the `(`.
+// It opens the function's scope, which holds both its parameters and the names its body
+// declares, and closes it after the body. `method_kind` is the kind of a method, or null for a
+// function, so a getter's and a setter's parameters can be checked.
+//
+pub fn __parse_function_parts(
+    gpa: Allocator,
+    parser: *Parser,
+    method_kind: ?MethodKind,
+) ParseError!FunctionParts {
+    assert(parser.context.in_function);
+    assert(parser.context.in_parameters);
+
+    const saved_cover_initializer = parser.cover_initializer_location;
+    const saved_yield_or_await = parser.yield_or_await_location;
+    defer parser.cover_initializer_location = saved_cover_initializer;
+    defer parser.yield_or_await_location = saved_yield_or_await;
+    parser.cover_initializer_location = null;
+    parser.yield_or_await_location = null;
+
+    try parse_scopes.enter_scope(gpa, parser, .function);
+    const parenthesis_location = parser.current.location;
+    const params = try parse_parameters(gpa, parser);
+    if (method_kind) |kind| {
+        try __parse_function_parts_check_accessor(parser, kind, params, parenthesis_location);
+    }
+    parser.context.in_parameters = false;
+    const body = try parse_function_body(gpa, parser, params);
+    try parse_scopes.exit_scope(gpa, parser);
+    return .{
+        .params = params,
+        .body = body,
+    };
+}
+
+//
+// Reports an error when `params`, read from the parentheses at `location`, are wrong for a
+// getter or setter of `kind`: a getter takes none, a setter exactly one that is not a rest
+// parameter. Other kinds of method take any.
+//
+pub fn __parse_function_parts_check_accessor(
+    parser: *Parser,
+    kind: MethodKind,
+    params: NodeList,
+    location: SourceLocation,
+) ParseError!void {
+    assert(location.line >= 1);
+
+    if (kind == .get or kind == .object_get) {
+        if (params.count != 0) {
+            return parser_module.fail(parser, location, "A getter cannot have parameters.");
+        }
+        return;
+    }
+    if (kind == .set or kind == .object_set) {
+        if (params.count != 1) {
+            return parser_module.fail(parser, location, "A setter needs exactly one parameter.");
+        }
+        const parameter = syntax_tree.node_list_items(parser.tree, params)[0];
+        if (syntax_tree.node_at(parser.tree, parameter).data == .rest_element) {
+            return parser_module.fail(
+                parser,
+                location,
+                "A setter cannot have a rest parameter.",
+            );
+        }
+    }
+}
+
+//
+// Parses a function's parameters in parentheses, from the `(` to past the `)`: each a binding
+// target with an optional default, and a rest parameter, which comes last with no comma after it
+// and has no default. Each parameter declares its names in the current scope. Returns the
+// parameter nodes, with a RestElement for the rest parameter.
+//
+pub fn parse_parameters(gpa: Allocator, parser: *Parser) ParseError!NodeList {
+    assert(parser.context.in_parameters);
+
+    _ = try parser_module.expect(gpa, parser, .left_parenthesis, "Expected `(` here.");
+    const start = parser_module.begin_list(parser);
+    while (parser.current.kind != .right_parenthesis) {
+        if (parser.current.kind == .ellipsis) {
+            const rest = try __parse_parameters_rest(gpa, parser);
+            try parser_module.push_list_item(gpa, parser, rest);
+            break;
+        }
+        const parameter = try parse_patterns.parse_binding_element(gpa, parser, .parameter);
+        try parser_module.push_list_item(gpa, parser, parameter);
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            break;
+        }
+    }
+    _ = try parser_module.expect(
+        gpa,
+        parser,
+        .right_parenthesis,
+        "Expected `,` or `)` after a parameter.",
+    );
+    return parser_module.finish_list(gpa, parser, start);
+}
+
+//
+// Parses a rest parameter for parse_parameters, from the `...` to its binding target, which must
+// be followed by the `)`. Returns the RestElement node.
+//
+pub fn __parse_parameters_rest(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    assert(parser.current.kind == .ellipsis);
+
+    const location = parser.current.location;
+    try parser_module.advance(gpa, parser);
+    const argument = try parse_patterns.parse_binding_target(gpa, parser, .parameter);
+    if (parser.current.kind == .equal) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "A rest parameter cannot have a default value.",
+        );
+    }
+    if (parser.current.kind != .right_parenthesis) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "A rest parameter must be the last parameter.",
+        );
+    }
+    const rest = try parser_module.add_node(gpa, parser, location, .{ .rest_element = argument });
+    assert(rest > argument);
+    return rest;
+}
+
+//
+// Parses a function body, from the `{` to past the `}`, with the function's context in place,
+// and returns its BlockStatement node. It reads the directive prologue, the string literal
+// statements at the start, and reports a "use strict" directive when `params`, the function's
+// parameters, are not all plain names, as such a function cannot have one.
+//
+pub fn parse_function_body(gpa: Allocator, parser: *Parser, params: NodeList) ParseError!NodeIndex {
+    assert(parser.context.in_function);
+    assert(!parser.context.in_parameters);
+
+    const location = try parser_module.expect(
+        gpa,
+        parser,
+        .left_brace,
+        "Expected `{` to start the function body.",
+    );
+    const start = parser_module.begin_list(parser);
+    var in_prologue = true;
+    while (parser.current.kind != .right_brace) {
+        if (parser.current.kind == .end_of_file) {
+            return parser_module.fail(
+                parser,
+                parser.current.location,
+                "Expected `}` to end the function body.",
+            );
+        }
+        if (!in_prologue) {
+            const statement = try parse_statements.parse_statement_list_item(gpa, parser);
+            try parser_module.push_list_item(gpa, parser, statement);
+            continue;
+        }
+        const is_use_strict = __parse_function_body_is_use_strict(parser);
+        const statement = try parse_statements.parse_statement_list_item(gpa, parser);
+        try parser_module.push_list_item(gpa, parser, statement);
+        in_prologue = __parse_function_body_is_directive(parser, statement);
+        if (in_prologue and is_use_strict) {
+            try parse_patterns.check_parameters(gpa, parser, params, true);
+        }
+    }
+    const body = try parser_module.finish_list(gpa, parser, start);
+    try parser_module.advance(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{ .block_statement = body });
+}
+
+//
+// Returns whether the current token is a string literal written exactly `"use strict"` or
+// `'use strict'`, with no escape or line continuation, so parse_function_body can tell the
+// directive from a string with the same value. The tokenizer gives the value with escapes
+// applied, so it compares the token's length in the source: the tokenizer stands just after the
+// token until the parser peeks, and nothing peeks at the start of a statement.
+//
+pub fn __parse_function_body_is_use_strict(parser: *const Parser) bool {
+    const token = parser.current;
+    if (token.kind != .string_literal) {
+        return false;
+    }
+    if (!std.mem.eql(u8, token.text, "use strict")) {
+        return false;
+    }
+    if (parser.peeked != null) {
+        return false;
+    }
+    const end = parser.tokenizer.location;
+    assert(end.line >= token.location.line);
+    return end.line == token.location.line and end.column == token.location.column + 12;
+}
+
+//
+// Returns whether `statement` is a directive: an expression statement of a string literal alone,
+// not in parentheses, so parse_function_body knows whether the directive prologue goes on.
+//
+pub fn __parse_function_body_is_directive(parser: *const Parser, statement: NodeIndex) bool {
+    const node = syntax_tree.node_at(parser.tree, statement);
+    if (node.data != .expression_statement) {
+        return false;
+    }
+    const expression = syntax_tree.node_at(parser.tree, node.data.expression_statement);
+    return expression.data == .string_literal and !expression.is_parenthesized;
+}
+
+test {
+    _ = @import("parse-functions.test.zig");
+}

@@ -1,0 +1,8 @@
+Program
+  body:
+    ExportDefaultDeclaration
+      declaration: FunctionDeclaration generator async
+        id: Identifier named
+        body: BlockStatement
+    ExpressionStatement
+      expression: Literal 1

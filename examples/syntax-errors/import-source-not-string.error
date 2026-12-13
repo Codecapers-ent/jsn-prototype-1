@@ -1,0 +1,1 @@
+examples/syntax-errors/import-source-not-string.js:2:15: Expected the module's path as a string here.

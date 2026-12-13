@@ -10,9 +10,11 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const executable_module = @import("executable.zig");
 
 const assert = std.debug.assert;
 const macho = std.macho;
+const Executable = executable_module.Executable;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 //
@@ -103,23 +105,25 @@ pub fn code_signature_size(code_limit: u64) u64 {
 }
 
 //
-// Writes into `signature` the ad-hoc code signature of `signed_bytes`, the whole file before the
-// signature, so macOS accepts the executable. `text_segment_size` is the file size of the __TEXT
-// segment, which the code directory names as the executable segment of the main program.
-// `signature` must be exactly code_signature_size(signed_bytes.len) long. The pages are hashed on
+// Writes into `signature` the ad-hoc code signature of the first `code_limit` bytes of
+// `executable`, the whole file before the signature, so macOS accepts the executable.
+// `text_segment_size` is the file size of the __TEXT segment, which the code directory names as
+// the executable segment of the main program.
+// `signature` must be exactly code_signature_size(code_limit) long. The pages are hashed on
 // up to code_signature_task_count(page count) tasks at once, which `io` runs.
 //
 pub fn write_code_signature(
     io: std.Io,
     signature: []u8,
-    signed_bytes: []const u8,
+    executable: *const Executable,
+    code_limit: u64,
     text_segment_size: u64,
 ) void {
-    assert(signature.len == code_signature_size(signed_bytes.len));
-    assert(signed_bytes.len <= std.math.maxInt(u32));
-    assert(text_segment_size <= signed_bytes.len);
+    assert(signature.len == code_signature_size(code_limit));
+    assert(code_limit <= std.math.maxInt(u32));
+    assert(text_segment_size <= code_limit);
 
-    const page_count = code_signature_page_count(signed_bytes.len);
+    const page_count = code_signature_page_count(code_limit);
     const blob_size: u32 = @intCast(code_signature_header_size + page_count * hash_size);
     const identifier_offset: u32 = @sizeOf(macho.CodeDirectory);
     const super_blob: macho.SuperBlob = .{
@@ -140,7 +144,7 @@ pub fn write_code_signature(
         .identOffset = identifier_offset,
         .nSpecialSlots = 0,
         .nCodeSlots = @intCast(page_count),
-        .codeLimit = @intCast(signed_bytes.len),
+        .codeLimit = @intCast(code_limit),
         .hashSize = hash_size,
         .hashType = macho.CS_HASHTYPE_SHA256,
         .platform = 0,
@@ -172,7 +176,7 @@ pub fn write_code_signature(
     assert(offset == code_directory_offset + code_directory.hashOffset);
 
     const hashes = signature[offset..][0 .. page_count * hash_size];
-    __write_code_signature_hashes(io, hashes, signed_bytes);
+    __write_code_signature_hashes(io, hashes, executable, code_limit);
     offset += hashes.len;
     assert(offset == blob_size);
     @memset(signature[offset..], 0);
@@ -195,13 +199,19 @@ pub fn code_signature_task_count(page_count: u64) u64 {
 }
 
 //
-// Writes the hash of every page of `signed_bytes` into `hashes`, one after another. The pages are
+// Writes the hash of every page of the first `code_limit` bytes of `executable` into `hashes`, one
+// after another. The pages are
 // split into code_signature_task_count runs of the same length but the last. Each run but the first
 // is hashed by a task `io` runs at the same time as the calling thread, which hashes the first run,
 // or by the calling thread when `io` cannot start another task.
 //
-pub fn __write_code_signature_hashes(io: std.Io, hashes: []u8, signed_bytes: []const u8) void {
-    const page_count = code_signature_page_count(signed_bytes.len);
+pub fn __write_code_signature_hashes(
+    io: std.Io,
+    hashes: []u8,
+    executable: *const Executable,
+    code_limit: u64,
+) void {
+    const page_count = code_signature_page_count(code_limit);
     assert(hashes.len == page_count * hash_size);
 
     const task_count = code_signature_task_count(page_count);
@@ -214,10 +224,10 @@ pub fn __write_code_signature_hashes(io: std.Io, hashes: []u8, signed_bytes: []c
     while (task_index < task_count) : (task_index += 1) {
         const first_page = task_index * task_page_count;
         const end_page = @min(first_page + task_page_count, page_count);
-        const arguments = .{ hashes, signed_bytes, first_page, end_page };
+        const arguments = .{ hashes, executable, code_limit, first_page, end_page };
         group.concurrent(io, hash_pages, arguments) catch @call(.auto, hash_pages, arguments);
     }
-    hash_pages(hashes, signed_bytes, 0, @min(task_page_count, page_count));
+    hash_pages(hashes, executable, code_limit, 0, @min(task_page_count, page_count));
 
     //
     // Hashing reaches no cancelation point, so a cancel only reaches the await, once every task is
@@ -227,29 +237,31 @@ pub fn __write_code_signature_hashes(io: std.Io, hashes: []u8, signed_bytes: []c
 }
 
 //
-// Writes the hashes of the pages from `first_page` up to `end_page` of `signed_bytes` into their
-// places in `hashes`. Each page hash covers 4 KiB of the file, and the last page covers what is
-// left before the signature.
+// Writes the hashes of the pages from `first_page` up to `end_page` of the first `code_limit`
+// bytes of `executable` into their places in `hashes`. Each page hash covers 4 KiB of the file,
+// and the last page covers what is left before the signature. Each page is copied out of the
+// executable's parts into a buffer first, with zeros where no part is.
 //
 pub fn __write_code_signature_hash_pages(
     hashes: []u8,
-    signed_bytes: []const u8,
+    executable: *const Executable,
+    code_limit: u64,
     first_page: u64,
     end_page: u64,
 ) void {
     assert(first_page < end_page);
     assert(end_page * hash_size <= hashes.len);
 
+    var page: [code_signature_page_size]u8 = undefined;
+    var part_index: usize = 0;
     var page_index = first_page;
     while (page_index < end_page) : (page_index += 1) {
         const page_start = page_index * code_signature_page_size;
-        const page_end = @min(page_start + code_signature_page_size, signed_bytes.len);
+        const page_end = @min(page_start + code_signature_page_size, code_limit);
         assert(page_start < page_end);
-        Sha256.hash(
-            signed_bytes[page_start..page_end],
-            hashes[page_index * hash_size ..][0..hash_size],
-            .{},
-        );
+        const bytes = page[0 .. page_end - page_start];
+        part_index = executable_module.read_range(executable, part_index, page_start, bytes);
+        Sha256.hash(bytes, hashes[page_index * hash_size ..][0..hash_size], .{});
     }
 }
 

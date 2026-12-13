@@ -1,0 +1,12 @@
+red green
+skipped two: blue
+red [ 'green', 'blue', 'yellow' ]
+one fallback undefined
+1 2 3
+swapped: right left
+swapped elements: 1,3,8,5
+j [ 's', 'n' ]
+from a set: a b
+from a map: key value
+from an endless generator: 1 2 3
+defaults run only when needed: 10 1 1

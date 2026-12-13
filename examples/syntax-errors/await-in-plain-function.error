@@ -1,0 +1,1 @@
+examples/syntax-errors/await-in-plain-function.js:2:16: `await` is a reserved word in a module.

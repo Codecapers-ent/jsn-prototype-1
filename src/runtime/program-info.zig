@@ -1,0 +1,256 @@
+//
+// Reads the ProgramInfo record the linker writes and passes to jsn_runtime_start: the program's
+// writable global cells, the relocations to slide, and one ModuleInfo per module with its
+// functions, path, requested modules, environment cell and exports. Every address in these
+// records is a link-time address; apply_relocations adds the load slide to each before anything
+// else reads them.
+//
+
+const std = @import("std");
+const function_info = @import("function-info.zig");
+
+const assert = std.debug.assert;
+const FunctionInfo = function_info.FunctionInfo;
+
+//
+// The fixed part of the record. module_count ModuleInfo records follow it.
+//
+pub const ProgramInfo = extern struct {
+    //
+    // How many modules the program has.
+    //
+    module_count: u64,
+
+    //
+    // The address of the program's 8-byte global cells, zero at start and GC roots.
+    //
+    globals_address: u64,
+
+    //
+    // How many global cells there are.
+    //
+    globals_count: u64,
+
+    //
+    // The link-time address of the relocation table: link-time addresses of 8-byte slots,
+    // anywhere in the executable, that hold link-time addresses.
+    //
+    relocations_address: u64,
+
+    //
+    // How many relocations the table has.
+    //
+    relocation_count: u64,
+
+    //
+    // The address the linker placed the runtime image at; the slide is the actual image base
+    // minus this.
+    //
+    linked_image_base: u64,
+};
+
+//
+// The ModuleInfo flag bit of a module with top-level await, whose body is an async module body.
+//
+pub const module_flag_async: u64 = 1 << 0;
+
+//
+// One module of the program, in load order, the entry module first.
+//
+pub const ModuleInfo = extern struct {
+    //
+    // The FunctionInfo of the function that creates the module's environment, stores its pointer
+    // in the environment cell, initializes hoisted function declarations and sets lexical
+    // bindings to empty.
+    //
+    instantiate_info: u64,
+
+    //
+    // The FunctionInfo of the module's body.
+    //
+    body_info: u64,
+
+    //
+    // The module_flag bits.
+    //
+    flags: u64,
+
+    //
+    // The address of the module's path, WTF-8 bytes, for import.meta.url and error messages.
+    //
+    path_address: u64,
+
+    //
+    // The byte length of the path.
+    //
+    path_length: u64,
+
+    //
+    // The address of the u64 indexes of the modules it imports statically, in source order.
+    //
+    requested_modules_address: u64,
+
+    //
+    // How many modules it imports statically.
+    //
+    requested_module_count: u64,
+
+    //
+    // The address of the global cell its instantiate function stores the module environment
+    // pointer in, so exports and namespaces can read its bindings.
+    //
+    environment_cell_address: u64,
+
+    //
+    // The address of its ExportInfo records, one per exported name.
+    //
+    exports_address: u64,
+
+    //
+    // How many names it exports.
+    //
+    export_count: u64,
+};
+
+//
+// The ExportInfo kind of a name bound to a module environment slot.
+//
+pub const export_kind_binding: u64 = 0;
+
+//
+// The ExportInfo kind of a name bound to another module's namespace object (`export * as ns`).
+//
+pub const export_kind_namespace: u64 = 1;
+
+//
+// One exported name, resolved by the linker through re-exports and `export *` to the binding
+// that holds its value.
+//
+pub const ExportInfo = extern struct {
+    //
+    // The address of the exported name's WTF-8 bytes.
+    //
+    name_address: u64,
+
+    //
+    // The byte length of the name.
+    //
+    name_length: u64,
+
+    //
+    // export_kind_binding or export_kind_namespace.
+    //
+    kind: u64,
+
+    //
+    // The module whose environment holds the binding, or whose namespace the name is.
+    //
+    module_index: u64,
+
+    //
+    // The binding's slot in that module's environment.
+    //
+    slot: u64,
+};
+
+comptime {
+    assert(@sizeOf(ProgramInfo) == 6 * 8);
+    assert(@sizeOf(ModuleInfo) == 10 * 8);
+    assert(@sizeOf(ExportInfo) == 5 * 8);
+}
+
+//
+// Adds the slide between the actual image base and the linked one to every relocated slot, so
+// the image's and the program's absolute addresses point where they were loaded. The slide is 0
+// on Linux and Windows, where executables load at their linked base.
+//
+pub fn apply_relocations(program: *const ProgramInfo, image_base: u64) void {
+    const slide = image_base -% program.linked_image_base;
+    if (slide == 0) {
+        return;
+    }
+    assert(program.relocations_address != 0);
+    const table: [*]const u64 = @ptrFromInt(program.relocations_address +% slide);
+    for (table[0..program.relocation_count]) |link_address| {
+        const slot: *u64 = @ptrFromInt(link_address +% slide);
+        slot.* +%= slide;
+    }
+}
+
+//
+// Returns the ModuleInfo records that follow the program record.
+//
+pub fn modules_of(program: *const ProgramInfo) []const ModuleInfo {
+    const first: [*]const ModuleInfo = @ptrCast(@as([*]const ProgramInfo, @ptrCast(program)) + 1);
+    assert(program.module_count > 0);
+    return first[0..program.module_count];
+}
+
+//
+// Returns the program's global cells.
+//
+pub fn globals_of(program: *const ProgramInfo) []u64 {
+    if (program.globals_count == 0) {
+        return &.{};
+    }
+    const cells: [*]u64 = @ptrFromInt(program.globals_address);
+    return cells[0..program.globals_count];
+}
+
+//
+// Returns a module's path bytes.
+//
+pub fn path_of(module: *const ModuleInfo) []const u8 {
+    if (module.path_length == 0) {
+        return "";
+    }
+    const bytes: [*]const u8 = @ptrFromInt(module.path_address);
+    return bytes[0..module.path_length];
+}
+
+//
+// Returns the indexes of the modules a module imports statically.
+//
+pub fn requested_modules_of(module: *const ModuleInfo) []const u64 {
+    if (module.requested_module_count == 0) {
+        return &.{};
+    }
+    const indexes: [*]const u64 = @ptrFromInt(module.requested_modules_address);
+    return indexes[0..module.requested_module_count];
+}
+
+//
+// Returns a module's export records.
+//
+pub fn exports_of(module: *const ModuleInfo) []const ExportInfo {
+    if (module.export_count == 0) {
+        return &.{};
+    }
+    const records: [*]const ExportInfo = @ptrFromInt(module.exports_address);
+    return records[0..module.export_count];
+}
+
+//
+// Returns an exported name's bytes.
+//
+pub fn export_name_of(record: *const ExportInfo) []const u8 {
+    assert(record.kind <= export_kind_namespace);
+    if (record.name_length == 0) {
+        return "";
+    }
+    const bytes: [*]const u8 = @ptrFromInt(record.name_address);
+    return bytes[0..record.name_length];
+}
+
+//
+// Returns the FunctionInfo at an address in a ModuleInfo.
+//
+pub fn function_info_at(address: u64) *const FunctionInfo {
+    assert(address != 0);
+    assert(address % 8 == 0);
+    return @ptrFromInt(address);
+}
+
+test {
+    _ = @import("program-info.test.zig");
+}

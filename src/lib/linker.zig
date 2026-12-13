@@ -1,0 +1,1661 @@
+//
+// Links a program into an executable. A load worker calls compile_module_code once per module,
+// in parallel with the other workers: it runs the target's backend on each of the module's IR
+// functions, finds each runtime function its code calls in the runtime image, and gathers the
+// module's data blobs into one read-only and one writable buffer. Once every module is loaded,
+// link_program runs on the calling thread: it links the modules to one another, lays the
+// executable out, patches every reference in the code and data, writes the ProgramInfo record the
+// runtime starts from and the startup stub, and makes the executable's parts, which borrow the
+// module buffers and the runtime image's bytes wherever they need no change.
+//
+// Every executable has the same layout, from its base address, whatever the format:
+//
+//   text     The format's headers, the startup stub, each module's code in load order, the
+//            linker's read-only data (paths, export names, requested module lists), each
+//            module's read-only data, and then, on the next page, the runtime image's read-only
+//            and executable segments at the distance from each other the image gives them.
+//   runtime  The runtime image's writable segments, with their relocated slots patched for the
+//            address the image lands at.
+//   data     The import table of the format (__got on macOS, the import data and the table the
+//            stub copies the import address tables into on Windows), the ProgramInfo record with
+//            its module and export records, the relocation table on macOS, each module's
+//            writable data, and the program's global cells, which take no room in the file.
+//
+// A file offset in the three segments is the same as the distance from the base address, so the
+// file reads like memory.
+//
+
+const std = @import("std");
+const aarch64_backend = @import("aarch64-backend.zig");
+const diagnostic_module = @import("diagnostic.zig");
+const elf_header = @import("elf-header.zig");
+const executable_module = @import("executable.zig");
+const ir = @import("ir.zig");
+const lower_module = @import("lower-module.zig");
+const machine_code = @import("machine-code.zig");
+const macho_code_signature = @import("macho-code-signature.zig");
+const macho_file = @import("macho-file.zig");
+const module_linker = @import("module-linker.zig");
+const os_imports = @import("os-imports.zig");
+const pe_file = @import("pe-file.zig");
+const runtime_image = @import("runtime-image.zig");
+const startup_stub = @import("startup-stub.zig");
+const target_module = @import("target.zig");
+const x86_64_backend = @import("x86-64-backend.zig");
+
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Executable = executable_module.Executable;
+const LoweredModule = lower_module.LoweredModule;
+const ModuleDiagnostic = diagnostic_module.ModuleDiagnostic;
+const ModuleLink = module_linker.ModuleLink;
+const OperatingSystem = target_module.OperatingSystem;
+const Processor = target_module.Processor;
+const RelocationKind = machine_code.RelocationKind;
+const RuntimeImage = runtime_image.RuntimeImage;
+const Segment = executable_module.Segment;
+const Target = target_module.Target;
+
+//
+// The name of the runtime function the startup stub calls.
+//
+pub const runtime_start_symbol = "jsn_runtime_start";
+
+//
+// The size of the ProgramInfo record before its module records, as src/runtime/program-info.zig
+// reads it.
+//
+pub const program_info_size: u32 = 6 * 8;
+
+//
+// The size of one ModuleInfo record.
+//
+pub const module_info_size: u32 = 10 * 8;
+
+//
+// The size of one ExportInfo record.
+//
+pub const export_info_size: u32 = 5 * 8;
+
+//
+// The ModuleInfo flag of a module with top-level await.
+//
+pub const module_flag_async: u64 = 1 << 0;
+
+//
+// How the startup stub and each module's code and data are aligned.
+//
+pub const block_alignment: u64 = 16;
+
+//
+// The size limit of an x86_64 executable: every call and every reference is a 32-bit signed
+// displacement, so the whole image must fit in an i32.
+//
+pub const x86_64_size_limit: u64 = std.math.maxInt(i32);
+
+//
+// The message of a program past x86_64_size_limit.
+//
+pub const x86_64_size_message = std.fmt.comptimePrint(
+    "The executable would grow past its limit of {d} bytes here, because its calls and jumps " ++
+        "are 32-bit.",
+    .{x86_64_size_limit},
+);
+
+//
+// The size limit of the code of an aarch64 executable: `bl` reaches 128 MiB either way, so the
+// code from the first module to the end of the runtime's code must fit in 128 MiB.
+//
+pub const aarch64_code_size_limit: u64 = (1 << 27) - 1;
+
+//
+// The message of a program past aarch64_code_size_limit.
+//
+pub const aarch64_code_size_message = std.fmt.comptimePrint(
+    "The executable would grow past its limit of {d} bytes here, because its calls and jumps " ++
+        "reach 128 MiB.",
+    .{aarch64_code_size_limit},
+);
+
+//
+// The size limit of a whole aarch64 executable: `adrp` reaches 4 GiB either way.
+//
+pub const aarch64_size_limit: u64 = std.math.maxInt(u32);
+
+//
+// The message of a program past aarch64_size_limit.
+//
+pub const aarch64_size_message = std.fmt.comptimePrint(
+    "The executable would grow past its limit of {d} bytes here, because its addresses reach " ++
+        "4 GiB.",
+    .{aarch64_size_limit},
+);
+
+//
+// The message when the runtime image has no jsn_runtime_start.
+//
+pub const missing_start_message = "The runtime has no function named " ++ runtime_start_symbol ++
+    ", so the program cannot start.";
+
+//
+// What a reference in a module's code points at, with module-local ids, or the runtime function
+// at an address of the runtime image.
+//
+pub const CodeTarget = union(enum) {
+    //
+    // A module-local function.
+    //
+    function: ir.FunctionId,
+
+    //
+    // A module-local data blob.
+    //
+    data: ir.DataId,
+
+    //
+    // A module-local global id.
+    //
+    global: ir.GlobalId,
+
+    //
+    // An address in the runtime image, counted from its base.
+    //
+    runtime: u64,
+};
+
+//
+// One place in a module's code the linker patches.
+//
+pub const CodeRelocation = struct {
+    //
+    // The byte offset of the field or instruction in the module's code.
+    //
+    offset: u32,
+
+    //
+    // How to patch it.
+    //
+    kind: RelocationKind,
+
+    //
+    // What it points at.
+    //
+    target: CodeTarget,
+};
+
+//
+// What a 64-bit address in a module's writable data points at.
+//
+pub const DataTarget = union(enum) {
+    //
+    // A module-local function.
+    //
+    function: ir.FunctionId,
+
+    //
+    // A module-local data blob.
+    //
+    data: ir.DataId,
+};
+
+//
+// One 64-bit slot in a module's writable data that holds an address.
+//
+pub const DataRelocation = struct {
+    //
+    // The byte offset of the slot in the module's writable data.
+    //
+    offset: u32,
+
+    //
+    // What it points at.
+    //
+    target: DataTarget,
+};
+
+//
+// Where a data blob went: the module's read-only data or its writable data. A blob that holds an
+// address is writable, so the runtime can slide it on macOS.
+//
+pub const BlobPlace = struct {
+    //
+    // Whether the blob is in the writable data.
+    //
+    is_writable: bool,
+
+    //
+    // Its offset there.
+    //
+    offset: u32,
+};
+
+//
+// Everything compile_module_code makes of one module. free_module_code frees it.
+//
+pub const ModuleCode = struct {
+    //
+    // The lowered module, whose functions are freed and whose blobs keep only their count.
+    //
+    lowered: LoweredModule,
+
+    //
+    // The machine code of every function, one after another.
+    //
+    code: []u8,
+
+    //
+    // The offset of each function in `code`, by module-local id.
+    //
+    function_offsets: []u32,
+
+    //
+    // The places in `code` the linker patches.
+    //
+    code_relocations: []CodeRelocation,
+
+    //
+    // The blobs that hold no address.
+    //
+    rodata: []u8,
+
+    //
+    // The blobs that hold an address.
+    //
+    data: []u8,
+
+    //
+    // Where each blob went, by module-local id.
+    //
+    blob_places: []BlobPlace,
+
+    //
+    // The slots in `data` that hold an address.
+    //
+    data_relocations: []DataRelocation,
+};
+
+//
+// The errors of compile_module_code beyond running out of memory.
+//
+pub const CodeError = error{
+    //
+    // The module's code calls a function the runtime image does not export.
+    //
+    MissingRuntimeSymbol,
+};
+
+//
+// Makes `module_code` from `lowered`, for `processor`, on a load worker. It takes `lowered` over
+// on success, freeing its IR and the bytes of its blobs. When the code calls a function
+// `runtime` does not export, it sets `missing_symbol` to the name, which borrows the IR, and
+// returns error.MissingRuntimeSymbol, leaving `lowered` with the caller.
+//
+pub fn compile_module_code(
+    gpa: Allocator,
+    processor: Processor,
+    runtime: *const RuntimeImage,
+    lowered: *LoweredModule,
+    module_code: *ModuleCode,
+    missing_symbol: *[]const u8,
+) (Allocator.Error || CodeError)!void {
+    assert(runtime.processor == processor);
+    assert(lowered.functions.len > 0);
+
+    module_code.* = .{
+        .lowered = undefined,
+        .code = &.{},
+        .function_offsets = &.{},
+        .code_relocations = &.{},
+        .rodata = &.{},
+        .data = &.{},
+        .blob_places = &.{},
+        .data_relocations = &.{},
+    };
+    errdefer __compile_module_code_free_buffers(gpa, module_code);
+
+    switch (processor) {
+        .x86_64 => {
+            try __compile_module_code_functions(
+                x86_64_backend,
+                gpa,
+                runtime,
+                lowered,
+                module_code,
+                missing_symbol,
+            );
+        },
+        .aarch64 => {
+            try __compile_module_code_functions(
+                aarch64_backend,
+                gpa,
+                runtime,
+                lowered,
+                module_code,
+                missing_symbol,
+            );
+        },
+    }
+    try __compile_module_code_blobs(gpa, lowered, module_code);
+    lower_module.free_lowered_functions(gpa, lowered);
+    for (lowered.data_blobs) |*blob| {
+        gpa.free(blob.bytes);
+        gpa.free(blob.function_references);
+        gpa.free(blob.data_references);
+        blob.bytes = &.{};
+        blob.function_references = &.{};
+        blob.data_references = &.{};
+    }
+    module_code.lowered = lowered.*;
+    lowered.* = undefined;
+}
+
+//
+// Frees what compile_module_code made, the lowered module included.
+//
+pub fn free_module_code(gpa: Allocator, module_code: *ModuleCode) void {
+    assert(module_code.function_offsets.len == module_code.lowered.functions.len or
+        module_code.lowered.functions.len == 0);
+
+    lower_module.free_lowered_module(gpa, &module_code.lowered);
+    __compile_module_code_free_buffers(gpa, module_code);
+    module_code.* = undefined;
+}
+
+//
+// Frees the buffers of `module_code`, but not its lowered module.
+//
+pub fn __compile_module_code_free_buffers(gpa: Allocator, module_code: *ModuleCode) void {
+    assert(module_code.blob_places.len <= std.math.maxInt(u32));
+
+    gpa.free(module_code.code);
+    gpa.free(module_code.function_offsets);
+    gpa.free(module_code.code_relocations);
+    gpa.free(module_code.rodata);
+    gpa.free(module_code.data);
+    gpa.free(module_code.blob_places);
+    gpa.free(module_code.data_relocations);
+}
+
+//
+// Runs `backend` on each function of `lowered`, one after another in one buffer, and records
+// each function's offset and every relocation, with each runtime symbol found in `runtime`.
+//
+pub fn __compile_module_code_functions(
+    comptime backend: type,
+    gpa: Allocator,
+    runtime: *const RuntimeImage,
+    lowered: *const LoweredModule,
+    module_code: *ModuleCode,
+    missing_symbol: *[]const u8,
+) (Allocator.Error || CodeError)!void {
+    assert(module_code.code.len == 0);
+
+    var buffers: backend.CodeBuffers = .{};
+    defer backend.free_code_buffers(gpa, &buffers);
+
+    const function_offsets = try gpa.alloc(u32, lowered.functions.len);
+    module_code.function_offsets = function_offsets;
+    for (lowered.functions, 0..) |*lowered_function, index| {
+        assert(lowered_function.function.id == index);
+        if (backend == x86_64_backend) {
+            //
+            // `int3` pads each x86_64 function to 16 bytes, where the processor fetches it best.
+            //
+            const padding = std.mem.alignForward(usize, buffers.code.items.len, 16) -
+                buffers.code.items.len;
+            try buffers.code.appendNTimes(gpa, 0xCC, padding);
+        }
+        function_offsets[index] = @intCast(buffers.code.items.len);
+        try backend.append_function(gpa, &buffers, &lowered_function.function);
+    }
+    assert(buffers.code.items.len < std.math.maxInt(u32));
+
+    const relocations = try gpa.alloc(CodeRelocation, buffers.relocations.items.len);
+    module_code.code_relocations = relocations;
+    for (buffers.relocations.items, relocations) |relocation, *converted| {
+        var code_target: CodeTarget = undefined;
+        switch (relocation.target) {
+            .function => |id| {
+                code_target = .{ .function = id };
+            },
+            .data => |id| {
+                code_target = .{ .data = id };
+            },
+            .global => |id| {
+                code_target = .{ .global = id };
+            },
+            .runtime_symbol => |name| {
+                const address = runtime_image.find_symbol(runtime, name) orelse {
+                    missing_symbol.* = name;
+                    return error.MissingRuntimeSymbol;
+                };
+                code_target = .{ .runtime = address };
+            },
+        }
+        converted.* = .{
+            .offset = relocation.offset,
+            .kind = relocation.kind,
+            .target = code_target,
+        };
+    }
+    module_code.code = try buffers.code.toOwnedSlice(gpa);
+}
+
+//
+// Copies each data blob of `lowered` into the module's read-only or writable data, aligned as
+// the blob asks, and records where each went and each address slot in the writable data.
+//
+pub fn __compile_module_code_blobs(
+    gpa: Allocator,
+    lowered: *const LoweredModule,
+    module_code: *ModuleCode,
+) Allocator.Error!void {
+    assert(module_code.rodata.len == 0);
+
+    const places = try gpa.alloc(BlobPlace, lowered.data_blobs.len);
+    module_code.blob_places = places;
+    var rodata_size: u64 = 0;
+    var data_size: u64 = 0;
+    var relocation_count: usize = 0;
+    for (lowered.data_blobs, places, 0..) |blob, *place, index| {
+        assert(blob.id == index);
+        assert(std.math.isPowerOfTwo(blob.alignment) and blob.alignment <= block_alignment);
+        const reference_count = blob.function_references.len + blob.data_references.len;
+        if (reference_count > 0) {
+            data_size = std.mem.alignForward(u64, data_size, blob.alignment);
+            place.* = .{
+                .is_writable = true,
+                .offset = @intCast(data_size),
+            };
+            data_size += blob.bytes.len;
+            relocation_count += reference_count;
+        } else {
+            rodata_size = std.mem.alignForward(u64, rodata_size, blob.alignment);
+            place.* = .{
+                .is_writable = false,
+                .offset = @intCast(rodata_size),
+            };
+            rodata_size += blob.bytes.len;
+        }
+    }
+    module_code.rodata = try gpa.alloc(u8, rodata_size);
+    @memset(module_code.rodata, 0);
+    module_code.data = try gpa.alloc(u8, data_size);
+    @memset(module_code.data, 0);
+    const relocations = try gpa.alloc(DataRelocation, relocation_count);
+    module_code.data_relocations = relocations;
+    var relocation_index: usize = 0;
+    for (lowered.data_blobs, places) |blob, place| {
+        var buffer = module_code.rodata;
+        if (place.is_writable) {
+            buffer = module_code.data;
+        }
+        @memcpy(buffer[place.offset..][0..blob.bytes.len], blob.bytes);
+        for (blob.function_references) |reference| {
+            assert(reference.offset % 8 == 0 and reference.offset + 8 <= blob.bytes.len);
+            relocations[relocation_index] = .{
+                .offset = place.offset + reference.offset,
+                .target = .{ .function = reference.function },
+            };
+            relocation_index += 1;
+        }
+        for (blob.data_references) |reference| {
+            assert(reference.offset % 8 == 0 and reference.offset + 8 <= blob.bytes.len);
+            relocations[relocation_index] = .{
+                .offset = place.offset + reference.offset,
+                .target = .{ .data = reference.data },
+            };
+            relocation_index += 1;
+        }
+    }
+    assert(relocation_index == relocation_count);
+}
+
+//
+// One module as link_program reads it, in load order with the entry module first.
+//
+pub const LinkModule = struct {
+    //
+    // The module's path, for ProgramInfo and for errors.
+    //
+    path: []const u8,
+
+    //
+    // What compile_module_code made of it. link_program patches its buffers in place, and the
+    // executable borrows them.
+    //
+    module_code: *const ModuleCode,
+
+    //
+    // The index in load order of the module each of its requests names.
+    //
+    request_modules: []const u32,
+};
+
+//
+// What link_program links for.
+//
+pub const LinkOptions = struct {
+    //
+    // The platform the executable runs on.
+    //
+    target: Target,
+
+    //
+    // The runtime image for the target's processor.
+    //
+    runtime: *const RuntimeImage,
+
+    //
+    // Runs the tasks that hash the code signature on macOS.
+    //
+    io: std.Io,
+};
+
+//
+// Where everything goes, as distances from the base address, which are also file offsets in the
+// text, runtime and data segments.
+//
+pub const Layout = struct {
+    //
+    // The operating system the executable runs on.
+    //
+    operating_system: OperatingSystem,
+
+    //
+    // The processor the executable runs on.
+    //
+    processor: Processor,
+
+    //
+    // The base address the executable loads at.
+    //
+    base: u64,
+
+    //
+    // The page size the segments start on.
+    //
+    page_size: u64,
+
+    //
+    // The size of the format's headers at the start of the file.
+    //
+    headers_size: u64,
+
+    //
+    // How many of the text, runtime and data segments there are: two when the runtime image has
+    // no writable segment.
+    //
+    segment_count: u32,
+
+    //
+    // The startup stub.
+    //
+    stub_offset: u64,
+
+    //
+    // The start of each module's code.
+    //
+    code_offsets: []u64,
+
+    //
+    // The linker's read-only data.
+    //
+    rodata_offset: u64,
+
+    //
+    // The start of each module's read-only data.
+    //
+    module_rodata_offsets: []u64,
+
+    //
+    // The end of the generated read-only data.
+    //
+    generated_end: u64,
+
+    //
+    // Where the runtime image starts.
+    //
+    runtime_offset: u64,
+
+    //
+    // The end of the runtime image's last segment that is not writable.
+    //
+    runtime_code_end: u64,
+
+    //
+    // The end of the text segment, on a page.
+    //
+    text_end: u64,
+
+    //
+    // The start of the runtime's writable segment, on a page.
+    //
+    runtime_data_offset: u64,
+
+    //
+    // The end of the runtime's writable segment's file bytes.
+    //
+    runtime_data_file_end: u64,
+
+    //
+    // The start of the data segment, on a page after the runtime image.
+    //
+    data_offset: u64,
+
+    //
+    // The size of the linker's writable data at the start of the data segment.
+    //
+    linker_data_size: u64,
+
+    //
+    // The import table the stub passes, from the start of the linker's data.
+    //
+    imports_table_offset: u64,
+
+    //
+    // The ProgramInfo record, from the start of the linker's data.
+    //
+    program_info_offset: u64,
+
+    //
+    // The relocation table, from the start of the linker's data.
+    //
+    relocation_table_offset: u64,
+
+    //
+    // How many relocations the table lists: none but on macOS.
+    //
+    relocation_count: u64,
+
+    //
+    // The start of each module's writable data.
+    //
+    module_data_offsets: []u64,
+
+    //
+    // The end of the data segment's file bytes.
+    //
+    data_file_end: u64,
+
+    //
+    // The program's global cells.
+    //
+    globals_offset: u64,
+
+    //
+    // The end of the global cells, the end of the image in memory.
+    //
+    image_end: u64,
+};
+
+//
+// Links `modules` into `executable` for `options.target`, which the caller frees with
+// executable_module.free_executable. The executable borrows the module buffers, which
+// link_program patches, and the runtime image's bytes. On an import that does not resolve or a
+// program past the size limit, it points `module_diagnostic` at the error and returns
+// error.InvalidProgram.
+//
+pub fn link_program(
+    gpa: Allocator,
+    modules: []const LinkModule,
+    options: LinkOptions,
+    executable: *Executable,
+    module_diagnostic: *ModuleDiagnostic,
+) (Allocator.Error || diagnostic_module.ProgramError)!void {
+    assert(modules.len >= 1);
+    assert(options.runtime.processor == target_module.target_processor(options.target));
+
+    const inputs = try gpa.alloc(module_linker.ModuleInput, modules.len);
+    defer gpa.free(inputs);
+    for (modules, inputs) |module, *input| {
+        input.* = .{
+            .lowered = &module.module_code.lowered,
+            .request_modules = module.request_modules,
+        };
+    }
+    var link: ModuleLink = undefined;
+    try module_linker.link_modules(gpa, inputs, &link, module_diagnostic);
+    defer module_linker.free_module_link(gpa, &link);
+
+    const runtime_start = runtime_image.find_symbol(options.runtime, runtime_start_symbol) orelse {
+        module_diagnostic.* = .{
+            .module_index = 0,
+            .diagnostic = .{
+                .location = .{
+                    .line = 1,
+                    .column = 1,
+                },
+                .message = missing_start_message,
+            },
+        };
+        return error.InvalidProgram;
+    };
+
+    var layout: Layout = undefined;
+    try plan_layout(gpa, modules, &link, options, &layout);
+    defer free_layout(gpa, &layout);
+    try check_size_limits(modules, &link, &layout, module_diagnostic);
+
+    executable.* = .{};
+    errdefer executable_module.free_executable(gpa, executable);
+    var writer: LinkWriter = .{
+        .gpa = gpa,
+        .modules = modules,
+        .link = &link,
+        .options = options,
+        .layout = &layout,
+        .executable = executable,
+        .runtime_start = runtime_start,
+    };
+    try write_program(&writer);
+}
+
+//
+// Works out `layout` for `modules`. free_layout frees its lists.
+//
+pub fn plan_layout(
+    gpa: Allocator,
+    modules: []const LinkModule,
+    link: *const ModuleLink,
+    options: LinkOptions,
+    layout: *Layout,
+) Allocator.Error!void {
+    const runtime = options.runtime;
+    assert(runtime.segments.len > 0);
+
+    const operating_system = target_module.target_operating_system(options.target);
+    const processor = target_module.target_processor(options.target);
+    var writable_count: u32 = 0;
+    var runtime_code_end: u64 = 0;
+    for (runtime.segments) |segment| {
+        if (segment.is_writable) {
+            writable_count += 1;
+        } else {
+            assert(writable_count == 0);
+            runtime_code_end = segment.address + segment.memory_size;
+        }
+    }
+    layout.* = .{
+        .operating_system = operating_system,
+        .processor = processor,
+        .base = 0,
+        .page_size = runtime.page_size,
+        .headers_size = 0,
+        .segment_count = 2,
+        .stub_offset = 0,
+        .code_offsets = &.{},
+        .rodata_offset = 0,
+        .module_rodata_offsets = &.{},
+        .generated_end = 0,
+        .runtime_offset = 0,
+        .runtime_code_end = runtime_code_end,
+        .text_end = 0,
+        .runtime_data_offset = 0,
+        .runtime_data_file_end = 0,
+        .data_offset = 0,
+        .linker_data_size = 0,
+        .imports_table_offset = 0,
+        .program_info_offset = 0,
+        .relocation_table_offset = 0,
+        .relocation_count = 0,
+        .module_data_offsets = &.{},
+        .data_file_end = 0,
+        .globals_offset = 0,
+        .image_end = 0,
+    };
+    errdefer free_layout(gpa, layout);
+    if (writable_count > 0) {
+        layout.segment_count = 3;
+    }
+    __plan_layout_format(layout);
+
+    layout.code_offsets = try gpa.alloc(u64, modules.len);
+    layout.module_rodata_offsets = try gpa.alloc(u64, modules.len);
+    layout.module_data_offsets = try gpa.alloc(u64, modules.len);
+
+    const stub = startup_stub.encode_stub(options.target);
+    layout.stub_offset = std.mem.alignForward(u64, layout.headers_size, block_alignment);
+    var offset = layout.stub_offset + stub.length;
+    for (modules, layout.code_offsets) |module, *code_offset| {
+        offset = std.mem.alignForward(u64, offset, block_alignment);
+        code_offset.* = offset;
+        offset += module.module_code.code.len;
+    }
+    layout.rodata_offset = std.mem.alignForward(u64, offset, block_alignment);
+    offset = layout.rodata_offset + linker_rodata_size(modules, link);
+    for (modules, layout.module_rodata_offsets) |module, *rodata_offset| {
+        offset = std.mem.alignForward(u64, offset, block_alignment);
+        rodata_offset.* = offset;
+        offset += module.module_code.rodata.len;
+    }
+    layout.generated_end = offset;
+    layout.runtime_offset = std.mem.alignForward(u64, offset, layout.page_size);
+    layout.text_end = std.mem.alignForward(
+        u64,
+        layout.runtime_offset + runtime_code_end,
+        layout.page_size,
+    );
+    layout.runtime_data_offset = layout.text_end;
+    layout.runtime_data_file_end = layout.text_end;
+    for (runtime.segments) |segment| {
+        if (segment.is_writable) {
+            if (layout.runtime_data_file_end == layout.text_end) {
+                layout.runtime_data_offset = layout.runtime_offset +
+                    std.mem.alignBackward(u64, segment.address, layout.page_size);
+            }
+            layout.runtime_data_file_end = layout.runtime_offset + segment.address +
+                segment.file_size;
+        }
+    }
+    assert(layout.runtime_data_offset >= layout.text_end);
+    layout.data_offset = std.mem.alignForward(
+        u64,
+        layout.runtime_offset + runtime.end_address,
+        layout.page_size,
+    );
+    __plan_layout_data(modules, link, runtime.relocations.len, layout);
+}
+
+//
+// Fills in the base address and the size of the headers of the target's format. The runtime
+// image's segments are aligned to at least the format's page size, so the runtime's page size is
+// the executable's: its segments keep their pages apart in the executable too.
+//
+pub fn __plan_layout_format(layout: *Layout) void {
+    assert(layout.page_size >= runtime_image.page_size_min);
+
+    var format_page_size: u64 = 0;
+    switch (layout.operating_system) {
+        .linux => {
+            layout.base = elf_header.base_address;
+            format_page_size = elf_header.page_size(layout.processor);
+            layout.headers_size = elf_header.headers_size(layout.segment_count);
+        },
+        .macos => {
+            layout.base = macho_file.base_address;
+            format_page_size = macho_file.page_size(layout.processor);
+            layout.headers_size = macho_file.headers_size(layout.segment_count);
+        },
+        .windows => {
+            layout.base = pe_file.base_address;
+            format_page_size = pe_file.page_size;
+            layout.headers_size = pe_file.page_size;
+        },
+    }
+    assert(layout.page_size >= format_page_size);
+    assert(layout.base % layout.page_size == 0);
+}
+
+//
+// Lays out the data segment: the imports, the ProgramInfo records, the relocation table, each
+// module's writable data and the global cells.
+//
+pub fn __plan_layout_data(
+    modules: []const LinkModule,
+    link: *const ModuleLink,
+    runtime_relocation_count: u64,
+    layout: *Layout,
+) void {
+    assert(layout.data_offset % layout.page_size == 0);
+
+    var offset: u64 = 0;
+    switch (layout.operating_system) {
+        .linux => {},
+        .macos => {
+            offset = macho_file.got_size;
+        },
+        .windows => {
+            layout.imports_table_offset = pe_file.imports_size;
+            offset = pe_file.imports_size + os_imports.windows_imports.len * 8;
+        },
+    }
+    layout.program_info_offset = std.mem.alignForward(u64, offset, 8);
+    const export_count = link.export_starts[modules.len];
+    offset = layout.program_info_offset + program_info_size + modules.len * module_info_size +
+        export_count * export_info_size;
+    layout.relocation_table_offset = offset;
+    if (layout.operating_system == .macos) {
+        var count: u64 = 2 + 6 * modules.len + export_count + runtime_relocation_count;
+        for (modules) |module| {
+            count += module.module_code.data_relocations.len;
+        }
+        layout.relocation_count = count;
+    }
+    offset += layout.relocation_count * 8;
+    layout.linker_data_size = offset;
+    offset += layout.data_offset;
+    for (modules, layout.module_data_offsets) |module, *data_offset| {
+        offset = std.mem.alignForward(u64, offset, block_alignment);
+        data_offset.* = offset;
+        offset += module.module_code.data.len;
+    }
+    layout.data_file_end = offset;
+    layout.globals_offset = std.mem.alignForward(u64, offset, 8);
+    layout.image_end = layout.globals_offset + @as(u64, link.global_bases[modules.len]) * 8;
+    assert(layout.image_end >= layout.data_file_end);
+}
+
+//
+// Frees the lists of `layout`.
+//
+pub fn free_layout(gpa: Allocator, layout: *Layout) void {
+    assert(layout.code_offsets.len == layout.module_rodata_offsets.len or
+        layout.module_rodata_offsets.len == 0);
+
+    gpa.free(layout.code_offsets);
+    gpa.free(layout.module_rodata_offsets);
+    gpa.free(layout.module_data_offsets);
+    layout.* = undefined;
+}
+
+//
+// Returns the size of the linker's read-only data: each module's list of the modules it imports
+// statically, 8 bytes an entry, then each module's path, then the name of each module's every
+// export.
+//
+pub fn linker_rodata_size(modules: []const LinkModule, link: *const ModuleLink) u64 {
+    assert(link.export_starts.len == modules.len + 1);
+
+    var size: u64 = 0;
+    for (modules) |module| {
+        for (module.module_code.lowered.requested_modules) |request| {
+            if (request.is_static) {
+                size += 8;
+            }
+        }
+    }
+    for (modules) |module| {
+        size += module.path.len;
+    }
+    for (link.exports) |entry| {
+        size += entry.name.len;
+    }
+    return size;
+}
+
+//
+// Checks the program fits the target's size limits, and otherwise points `module_diagnostic` at
+// the start of the module that takes it past and returns error.InvalidProgram.
+//
+pub fn check_size_limits(
+    modules: []const LinkModule,
+    link: *const ModuleLink,
+    layout: *const Layout,
+    module_diagnostic: *ModuleDiagnostic,
+) diagnostic_module.ProgramError!void {
+    assert(layout.image_end >= layout.text_end);
+
+    var limit: u64 = 0;
+    var message: []const u8 = "";
+    switch (layout.processor) {
+        .x86_64 => {
+            if (layout.image_end > x86_64_size_limit) {
+                limit = x86_64_size_limit;
+                message = x86_64_size_message;
+            }
+        },
+        .aarch64 => {
+            if (layout.runtime_offset + layout.runtime_code_end > aarch64_code_size_limit) {
+                limit = aarch64_code_size_limit;
+                message = aarch64_code_size_message;
+            } else if (layout.image_end > aarch64_size_limit) {
+                limit = aarch64_size_limit;
+                message = aarch64_size_message;
+            }
+        },
+    }
+    if (limit == 0) {
+        return;
+    }
+    module_diagnostic.* = .{
+        .module_index = __check_size_limits_module(modules, link, layout, limit),
+        .diagnostic = .{
+            .location = .{
+                .line = 1,
+                .column = 1,
+            },
+            .message = message,
+        },
+    };
+    return error.InvalidProgram;
+}
+
+//
+// Returns the first module whose code, read-only data, writable data or global cells end past
+// `limit`, in the order the layout places them, or the entry module when only the runtime image
+// or the linker's own data go past it.
+//
+pub fn __check_size_limits_module(
+    modules: []const LinkModule,
+    link: *const ModuleLink,
+    layout: *const Layout,
+    limit: u64,
+) u32 {
+    assert(limit > 0);
+
+    for (modules, layout.code_offsets, 0..) |module, offset, index| {
+        if (offset + module.module_code.code.len > limit) {
+            return @intCast(index);
+        }
+    }
+    for (modules, layout.module_rodata_offsets, 0..) |module, offset, index| {
+        if (offset + module.module_code.rodata.len > limit) {
+            return @intCast(index);
+        }
+    }
+    for (modules, layout.module_data_offsets, 0..) |module, offset, index| {
+        if (offset + module.module_code.data.len > limit) {
+            return @intCast(index);
+        }
+    }
+    for (0..modules.len) |index| {
+        if (layout.globals_offset + @as(u64, link.global_bases[index + 1]) * 8 > limit) {
+            return @intCast(index);
+        }
+    }
+    return 0;
+}
+
+//
+// What write_program reads and the buffers it fills.
+//
+pub const LinkWriter = struct {
+    //
+    // The allocator of the executable's buffers.
+    //
+    gpa: Allocator,
+
+    //
+    // The modules.
+    //
+    modules: []const LinkModule,
+
+    //
+    // How the modules link to one another.
+    //
+    link: *const ModuleLink,
+
+    //
+    // The target and the runtime image.
+    //
+    options: LinkOptions,
+
+    //
+    // Where everything goes.
+    //
+    layout: *const Layout,
+
+    //
+    // The executable being made.
+    //
+    executable: *Executable,
+
+    //
+    // The address of jsn_runtime_start in the runtime image.
+    //
+    runtime_start: u64,
+
+    //
+    // The linker's writable data at the start of the data segment.
+    //
+    linker_data: []u8 = &.{},
+
+    //
+    // How many relocation table entries are written.
+    //
+    relocation_cursor: u64 = 0,
+};
+
+//
+// Makes the executable's parts and fills in everything the layout leaves to the linker.
+//
+pub fn write_program(writer: *LinkWriter) Allocator.Error!void {
+    const gpa = writer.gpa;
+    const layout = writer.layout;
+    const executable = writer.executable;
+    assert(executable.parts.items.len == 0);
+
+    var headers_size = layout.headers_size;
+    if (layout.operating_system == .windows) {
+        headers_size = pe_file.headers_size;
+    }
+    const headers = try gpa.alloc(u8, headers_size);
+    @memset(headers, 0);
+    try executable_module.add_owned_part(gpa, executable, 0, headers);
+
+    const stub = startup_stub.encode_stub(writer.options.target);
+    const stub_code = try gpa.dupe(u8, stub.code[0..stub.length]);
+    try executable_module.add_owned_part(gpa, executable, layout.stub_offset, stub_code);
+    for (writer.modules, layout.code_offsets) |module, offset| {
+        try executable_module.add_part(gpa, executable, offset, module.module_code.code);
+    }
+    const linker_rodata = try gpa.alloc(u8, linker_rodata_size(writer.modules, writer.link));
+    try executable_module.add_owned_part(gpa, executable, layout.rodata_offset, linker_rodata);
+    for (writer.modules, layout.module_rodata_offsets) |module, offset| {
+        try executable_module.add_part(gpa, executable, offset, module.module_code.rodata);
+    }
+    try __write_program_runtime(writer);
+    writer.linker_data = try gpa.alloc(u8, layout.linker_data_size);
+    @memset(writer.linker_data, 0);
+    try executable_module.add_owned_part(gpa, executable, layout.data_offset, writer.linker_data);
+    for (writer.modules, layout.module_data_offsets) |module, offset| {
+        try executable_module.add_part(gpa, executable, offset, module.module_code.data);
+    }
+    executable_module.extend_executable(executable, layout.data_file_end);
+
+    __write_program_program_info(writer, linker_rodata);
+    __write_program_runtime_table(writer);
+    for (writer.modules, 0..) |module, index| {
+        __write_program_module(writer, @intCast(index), module.module_code);
+    }
+    assert(writer.relocation_cursor == layout.relocation_count);
+    __write_program_stub(writer, &stub, stub_code);
+    try __write_program_format(writer, headers);
+}
+
+//
+// Adds the runtime image's segments: the segments that are not writable, and the writable ones
+// with no relocated slot, borrowed from the image, and a patched copy of each other one.
+//
+pub fn __write_program_runtime(writer: *LinkWriter) Allocator.Error!void {
+    const runtime = writer.options.runtime;
+    const layout = writer.layout;
+    assert(layout.runtime_offset % runtime.page_size == 0);
+
+    const runtime_base = layout.base + layout.runtime_offset;
+    for (runtime.segments) |*segment| {
+        const offset = layout.runtime_offset + segment.address;
+        if (runtime_image.segment_relocations(runtime, segment).len == 0) {
+            const bytes = runtime_image.segment_file_bytes(runtime, segment);
+            try executable_module.add_part(writer.gpa, writer.executable, offset, bytes);
+        } else {
+            const copy = try runtime_image.relocate_segment(
+                writer.gpa,
+                runtime,
+                segment,
+                runtime_base,
+            );
+            try executable_module.add_owned_part(writer.gpa, writer.executable, offset, copy);
+        }
+    }
+}
+
+//
+// Lists each relocated slot of the runtime image in the relocation table.
+//
+pub fn __write_program_runtime_table(writer: *LinkWriter) void {
+    const layout = writer.layout;
+    assert(writer.relocation_cursor <= layout.relocation_count);
+
+    for (writer.options.runtime.relocations) |relocation| {
+        const address = layout.base + layout.runtime_offset + relocation.address;
+        __write_program_table_entry(writer, address);
+    }
+}
+
+//
+// Adds `address`, the address of a slot that holds an address, to the relocation table on macOS,
+// where the runtime adds the slide to it.
+//
+pub fn __write_program_table_entry(writer: *LinkWriter, address: u64) void {
+    const layout = writer.layout;
+    assert(address >= layout.base);
+
+    if (layout.operating_system != .macos) {
+        return;
+    }
+    assert(writer.relocation_cursor < layout.relocation_count);
+    const offset = layout.relocation_table_offset + writer.relocation_cursor * 8;
+    std.mem.writeInt(u64, writer.linker_data[offset..][0..8], address, .little);
+    writer.relocation_cursor += 1;
+}
+
+//
+// Returns the address of the module-local function `local` of module `module_index`.
+//
+pub fn function_address(writer: *const LinkWriter, module_index: u32, local: ir.FunctionId) u64 {
+    const module_code = writer.modules[module_index].module_code;
+    assert(local < module_code.function_offsets.len);
+    return writer.layout.base + writer.layout.code_offsets[module_index] +
+        module_code.function_offsets[local];
+}
+
+//
+// Returns the address of the module-local blob `local` of module `module_index`.
+//
+pub fn data_address(writer: *const LinkWriter, module_index: u32, local: ir.DataId) u64 {
+    const place = writer.modules[module_index].module_code.blob_places[local];
+    var offset = writer.layout.module_rodata_offsets[module_index];
+    if (place.is_writable) {
+        offset = writer.layout.module_data_offsets[module_index];
+    }
+    assert(offset > 0);
+    return writer.layout.base + offset + place.offset;
+}
+
+//
+// Returns the address of the program global cell the module-local id `local` of module
+// `module_index` maps to.
+//
+pub fn global_address(writer: *const LinkWriter, module_index: u32, local: ir.GlobalId) u64 {
+    const global = module_linker.program_global(writer.link, module_index, local);
+    assert(global < writer.link.global_bases[writer.modules.len]);
+    return writer.layout.base + writer.layout.globals_offset + @as(u64, global) * 8;
+}
+
+//
+// Patches module `module_index`'s code and data: every code relocation, every address slot in its
+// writable data, which it lists in the relocation table, and every module index word.
+//
+pub fn __write_program_module(
+    writer: *LinkWriter,
+    module_index: u32,
+    module_code: *const ModuleCode,
+) void {
+    const layout = writer.layout;
+    assert(module_index < writer.modules.len);
+
+    const code_address = layout.base + layout.code_offsets[module_index];
+    for (module_code.code_relocations) |relocation| {
+        var target: u64 = 0;
+        switch (relocation.target) {
+            .function => |local| {
+                target = function_address(writer, module_index, local);
+            },
+            .data => |local| {
+                target = data_address(writer, module_index, local);
+            },
+            .global => |local| {
+                target = global_address(writer, module_index, local);
+            },
+            .runtime => |address| {
+                target = layout.base + layout.runtime_offset + address;
+            },
+        }
+        patch_relocation(
+            module_code.code,
+            relocation.offset,
+            relocation.kind,
+            code_address + relocation.offset,
+            target,
+        );
+    }
+    const data_offset = layout.module_data_offsets[module_index];
+    for (module_code.data_relocations) |relocation| {
+        var target: u64 = 0;
+        switch (relocation.target) {
+            .function => |local| {
+                target = function_address(writer, module_index, local);
+            },
+            .data => |local| {
+                target = data_address(writer, module_index, local);
+            },
+        }
+        std.mem.writeInt(u64, module_code.data[relocation.offset..][0..8], target, .little);
+        __write_program_table_entry(writer, layout.base + data_offset + relocation.offset);
+    }
+    for (module_code.lowered.data_patches) |patch| {
+        const place = module_code.blob_places[patch.data];
+        var buffer = module_code.rodata;
+        if (place.is_writable) {
+            buffer = module_code.data;
+        }
+        const target = __write_program_patch_module(writer, module_index, patch.module);
+        std.mem.writeInt(u64, buffer[place.offset + patch.offset ..][0..8], target, .little);
+    }
+}
+
+//
+// Returns the load order index a data patch of module `module_index` writes.
+//
+pub fn __write_program_patch_module(
+    writer: *const LinkWriter,
+    module_index: u32,
+    patch: lower_module.PatchModule,
+) u64 {
+    assert(module_index < writer.modules.len);
+
+    switch (patch) {
+        .own => {
+            return module_index;
+        },
+        .request => |request| {
+            const target = writer.modules[module_index].request_modules[request];
+            assert(target < writer.modules.len);
+            return target;
+        },
+    }
+}
+
+//
+// Writes the linker's read-only data into `linker_rodata` and the ProgramInfo record with its
+// module and export records into the linker's writable data, listing each address field in the
+// relocation table.
+//
+pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) void {
+    const layout = writer.layout;
+    const modules = writer.modules;
+    const link = writer.link;
+    const base = layout.base;
+    assert(linker_rodata.len == linker_rodata_size(modules, link));
+
+    const info_offset = layout.program_info_offset;
+    const info = writer.linker_data[info_offset..];
+    const info_address = base + layout.data_offset + info_offset;
+    const table_address = base + layout.data_offset + layout.relocation_table_offset;
+    __write_program_words(info, 0, &.{
+        modules.len,
+        base + layout.globals_offset,
+        link.global_bases[modules.len],
+        table_address,
+        layout.relocation_count,
+        base + layout.runtime_offset,
+    });
+    __write_program_table_entry(writer, info_address + 8);
+    __write_program_table_entry(writer, info_address + 24);
+
+    var rodata_cursor: u64 = 0;
+    const exports_start = program_info_size + modules.len * module_info_size;
+    for (modules, 0..) |module, index| {
+        const lowered = &module.module_code.lowered;
+        const requests_address = base + layout.rodata_offset + rodata_cursor;
+        var request_count: u64 = 0;
+        for (lowered.requested_modules, module.request_modules) |request, target| {
+            if (request.is_static) {
+                std.mem.writeInt(u64, linker_rodata[rodata_cursor..][0..8], target, .little);
+                rodata_cursor += 8;
+                request_count += 1;
+            }
+        }
+        var flags: u64 = 0;
+        if (lowered.has_top_level_await) {
+            flags = module_flag_async;
+        }
+        const module_index: u32 = @intCast(index);
+        const record_offset = program_info_size + index * module_info_size;
+        const export_start = link.export_starts[index];
+        __write_program_words(info, record_offset, &.{
+            data_address(writer, module_index, lowered.instantiate_info),
+            data_address(writer, module_index, lowered.body_info),
+            flags,
+            0,
+            module.path.len,
+            requests_address,
+            request_count,
+            global_address(writer, module_index, lowered.namespace_global),
+            info_address + exports_start + export_start * export_info_size,
+            link.export_starts[index + 1] - export_start,
+        });
+        for ([_]u64{ 0, 8, 24, 40, 56, 64 }) |field| {
+            __write_program_table_entry(writer, info_address + record_offset + field);
+        }
+    }
+    for (modules, 0..) |module, index| {
+        const path_address = base + layout.rodata_offset + rodata_cursor;
+        @memcpy(linker_rodata[rodata_cursor..][0..module.path.len], module.path);
+        rodata_cursor += module.path.len;
+        const record_offset = program_info_size + index * module_info_size;
+        std.mem.writeInt(u64, info[record_offset + 24 ..][0..8], path_address, .little);
+    }
+    for (link.exports, 0..) |entry, index| {
+        const name_address = base + layout.rodata_offset + rodata_cursor;
+        @memcpy(linker_rodata[rodata_cursor..][0..entry.name.len], entry.name);
+        rodata_cursor += entry.name.len;
+        var kind: u64 = 0;
+        if (entry.kind == .namespace) {
+            kind = 1;
+        }
+        const record_offset = exports_start + index * export_info_size;
+        __write_program_words(info, record_offset, &.{
+            name_address,
+            entry.name.len,
+            kind,
+            entry.module,
+            entry.global,
+        });
+        __write_program_table_entry(writer, info_address + record_offset);
+    }
+    assert(rodata_cursor == linker_rodata.len);
+}
+
+//
+// Writes `words` little-endian into `bytes` from `offset`.
+//
+pub fn __write_program_words(bytes: []u8, offset: u64, words: []const u64) void {
+    assert(offset + words.len * 8 <= bytes.len);
+
+    for (words, 0..) |word, index| {
+        std.mem.writeInt(u64, bytes[offset + index * 8 ..][0..8], word, .little);
+    }
+}
+
+//
+// Patches the stub's fixups into `stub_code`.
+//
+pub fn __write_program_stub(
+    writer: *const LinkWriter,
+    stub: *const startup_stub.Stub,
+    stub_code: []u8,
+) void {
+    const layout = writer.layout;
+    assert(stub_code.len == stub.length);
+
+    const data_address_base = layout.base + layout.data_offset;
+    for (stub.fixups[0..stub.fixup_count]) |fixup| {
+        var target: u64 = 0;
+        switch (fixup.target) {
+            .runtime_start => {
+                target = layout.base + layout.runtime_offset + writer.runtime_start;
+            },
+            .runtime_base => {
+                target = layout.base + layout.runtime_offset;
+            },
+            .program_info => {
+                target = data_address_base + layout.program_info_offset;
+            },
+            .imports_table => {
+                target = data_address_base + layout.imports_table_offset;
+            },
+            .import_library => |library| {
+                target = data_address_base + pe_file.library_address_table_offset(library);
+            },
+        }
+        patch_relocation(
+            stub_code,
+            fixup.offset,
+            fixup.kind,
+            layout.base + layout.stub_offset + fixup.offset,
+            target,
+        );
+    }
+}
+
+//
+// Writes the format's headers into `headers`, and on macOS the link-edit data and the code
+// signature after the data segment.
+//
+pub fn __write_program_format(writer: *LinkWriter, headers: []u8) Allocator.Error!void {
+    const layout = writer.layout;
+    const executable = writer.executable;
+    assert(headers.len > 0);
+
+    var segments: [3]Segment = undefined;
+    const segment_list = __write_program_format_segments(layout, &segments);
+    switch (layout.operating_system) {
+        .linux => {
+            elf_header.write_headers(
+                headers,
+                layout.processor,
+                segment_list,
+                layout.base + layout.stub_offset,
+            );
+        },
+        .windows => {
+            pe_file.write_imports(
+                writer.linker_data[0..pe_file.imports_size],
+                @intCast(layout.data_offset),
+            );
+            pe_file.write_headers(headers, segment_list, .{
+                .entry_rva = @intCast(layout.stub_offset),
+                .imports_rva = @intCast(layout.data_offset),
+            });
+            executable_module.extend_executable(
+                executable,
+                layout.data_offset + pe_file.raw_size(layout.data_file_end - layout.data_offset),
+            );
+        },
+        .macos => {
+            try __write_program_macho(writer, headers, segment_list);
+        },
+    }
+}
+
+//
+// Fills in `segments` with the text, runtime and data segments the format writers describe, and
+// returns the ones the layout has.
+//
+pub fn __write_program_format_segments(layout: *const Layout, segments: *[3]Segment) []Segment {
+    assert(layout.segment_count == 2 or layout.segment_count == 3);
+
+    var names = [3][]const u8{ "text", "rtdata", "data" };
+    switch (layout.operating_system) {
+        .linux => {},
+        .macos => {
+            names = .{ "__TEXT", "__RTDATA", "__DATA" };
+        },
+        .windows => {
+            names = .{ ".text", ".rtdata", ".data" };
+        },
+    }
+    var count: usize = 0;
+    segments[count] = .{
+        .name = names[0],
+        .file_offset = 0,
+        .file_size = layout.text_end,
+        .address = layout.base,
+        .memory_size = layout.text_end,
+        .is_writable = false,
+        .is_executable = true,
+    };
+    count += 1;
+    if (layout.segment_count == 3) {
+        segments[count] = .{
+            .name = names[1],
+            .file_offset = layout.runtime_data_offset,
+            .file_size = layout.runtime_data_file_end - layout.runtime_data_offset,
+            .address = layout.base + layout.runtime_data_offset,
+            .memory_size = layout.data_offset - layout.runtime_data_offset,
+            .is_writable = true,
+            .is_executable = false,
+        };
+        count += 1;
+    }
+    segments[count] = .{
+        .name = names[2],
+        .file_offset = layout.data_offset,
+        .file_size = layout.data_file_end - layout.data_offset,
+        .address = layout.base + layout.data_offset,
+        .memory_size = std.mem.alignForward(u64, layout.image_end, layout.page_size) -
+            layout.data_offset,
+        .is_writable = true,
+        .is_executable = false,
+    };
+    count += 1;
+    assert(count == layout.segment_count);
+    return segments[0..count];
+}
+
+//
+// Writes the Mach-O headers, the link-edit data and the code signature, which hashes every byte
+// before it.
+//
+pub fn __write_program_macho(
+    writer: *LinkWriter,
+    headers: []u8,
+    segments: []const Segment,
+) Allocator.Error!void {
+    const layout = writer.layout;
+    const executable = writer.executable;
+    const gpa = writer.gpa;
+    assert(layout.operating_system == .macos);
+
+    const uuid = macho_file.compute_uuid(executable);
+    const got_segment: u32 = @intCast(segments.len - 1);
+    const linkedit_offset = std.mem.alignForward(u64, layout.data_file_end, layout.page_size);
+    const linkedit = try gpa.alloc(u8, macho_file.linkedit_size);
+    try executable_module.add_owned_part(gpa, executable, linkedit_offset, linkedit);
+    macho_file.write_linkedit(linkedit, @intCast(got_segment + 1));
+    const signature_offset = linkedit_offset + macho_file.linkedit_size;
+    const signature_size = macho_code_signature.code_signature_size(signature_offset);
+    macho_file.write_headers(headers, segments, .{
+        .processor = layout.processor,
+        .entry_offset = layout.stub_offset,
+        .code_end = layout.runtime_offset + layout.runtime_code_end,
+        .got_segment = got_segment,
+        .linkedit_offset = linkedit_offset,
+        .linkedit_address = layout.base + std.mem.alignForward(
+            u64,
+            layout.image_end,
+            layout.page_size,
+        ),
+        .signature_offset = signature_offset,
+        .signature_size = signature_size,
+        .uuid = uuid,
+    });
+    const signature = try gpa.alloc(u8, signature_size);
+    try executable_module.add_owned_part(gpa, executable, signature_offset, signature);
+    macho_code_signature.write_code_signature(
+        writer.options.io,
+        signature,
+        executable,
+        signature_offset,
+        layout.text_end,
+    );
+}
+
+//
+// Writes the address `target` into the field or instruction at `offset` of `code`, which the
+// executable places at `place`, as `kind` encodes it.
+//
+pub fn patch_relocation(
+    code: []u8,
+    offset: u32,
+    kind: RelocationKind,
+    place: u64,
+    target: u64,
+) void {
+    assert(offset + 4 <= code.len);
+
+    const field = code[offset..][0..4];
+    const word = std.mem.readInt(u32, field, .little);
+    switch (kind) {
+        .x86_64_pc_relative_32 => {
+            const displacement: i64 = @as(i64, @bitCast(target)) - @as(i64, @bitCast(place + 4));
+            std.mem.writeInt(i32, field, @intCast(displacement), .little);
+        },
+        .aarch64_branch_26 => {
+            const displacement: i64 = @as(i64, @bitCast(target)) - @as(i64, @bitCast(place));
+            assert(displacement % 4 == 0);
+            const immediate: u32 = @as(u26, @truncate(@as(u64, @bitCast(displacement >> 2))));
+            std.mem.writeInt(u32, field, (word & 0xFC00_0000) | immediate, .little);
+        },
+        .aarch64_page_21 => {
+            const pages: i64 = @as(i64, @bitCast(target >> 12)) - @as(i64, @bitCast(place >> 12));
+            const immediate: u32 = @as(u21, @truncate(@as(u64, @bitCast(pages))));
+            const low = immediate & 0x3;
+            const high = immediate >> 2;
+            const cleared = word & ~@as(u32, (0x3 << 29) | (0x7FFFF << 5));
+            std.mem.writeInt(u32, field, cleared | (low << 29) | (high << 5), .little);
+        },
+        .aarch64_page_offset_12 => {
+            const immediate: u32 = @intCast(target & 0xFFF);
+            const cleared = word & ~@as(u32, 0xFFF << 10);
+            std.mem.writeInt(u32, field, cleared | (immediate << 10), .little);
+        },
+    }
+}
+
+test {
+    _ = @import("linker.test.zig");
+}

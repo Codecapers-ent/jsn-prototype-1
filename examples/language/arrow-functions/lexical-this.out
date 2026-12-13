@@ -1,0 +1,7 @@
+arrow timer: 3
+this is undefined
+2
+an arrow at the top of a module sees this as undefined
+arrow reads outer arguments: 2
+call cannot change an arrow's this: bound object
+I am Ravi

@@ -1,0 +1,1 @@
+examples/syntax-errors/unterminated-comment.js:2:7: This comment has no closing `*/`.

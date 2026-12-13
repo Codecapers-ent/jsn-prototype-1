@@ -1,0 +1,1 @@
+examples/syntax-errors/arguments-assignment.js:2:1: A module cannot assign to or declare `eval` or `arguments`.

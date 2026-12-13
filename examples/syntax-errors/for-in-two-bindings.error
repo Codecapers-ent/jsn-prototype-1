@@ -1,0 +1,1 @@
+examples/syntax-errors/for-in-two-bindings.js:2:13: A for-in or for-of statement can declare only one binding.

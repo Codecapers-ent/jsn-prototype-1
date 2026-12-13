@@ -1,0 +1,97 @@
+Program
+  body:
+    ExpressionStatement
+      expression: TaggedTemplateExpression
+        tag: Identifier tag
+        quasi: TemplateLiteral
+          quasis:
+            TemplateElement cooked="" raw="" tail
+    ExpressionStatement
+      expression: TaggedTemplateExpression
+        tag: Identifier tag
+        quasi: TemplateLiteral
+          quasis:
+            TemplateElement cooked="plain" raw="plain" tail
+    ExpressionStatement
+      expression: TaggedTemplateExpression
+        tag: Identifier tag
+        quasi: TemplateLiteral
+          expressions:
+            Identifier b
+            Identifier d
+          quasis:
+            TemplateElement cooked="a" raw="a"
+            TemplateElement cooked="c" raw="c"
+            TemplateElement cooked="e" raw="e" tail
+    ExpressionStatement
+      expression: TaggedTemplateExpression
+        tag: MemberExpression
+          object: Identifier a
+          property: Identifier b
+        quasi: TemplateLiteral
+          quasis:
+            TemplateElement cooked="member tag" raw="member tag" tail
+    ExpressionStatement
+      expression: TaggedTemplateExpression
+        tag: MemberExpression computed
+          object: Identifier a
+          property: Literal 0
+        quasi: TemplateLiteral
+          quasis:
+            TemplateElement cooked="computed tag" raw="computed tag" tail
+    ExpressionStatement
+      expression: TaggedTemplateExpression
+        tag: CallExpression
+          callee: Identifier f
+        quasi: TemplateLiteral
+          quasis:
+            TemplateElement cooked="call tag" raw="call tag" tail
+    ExpressionStatement
+      expression: TaggedTemplateExpression
+        tag: Identifier tag
+        quasi: TemplateLiteral
+          quasis:
+            TemplateElement raw="\\unicode and \\u{FFFFFFFF} and \\xZ and \\01" tail
+    ExpressionStatement
+      expression: BinaryExpression operator=+
+        left: BinaryExpression operator=+
+          left: TaggedTemplateExpression
+            tag: Identifier tag
+            quasi: TemplateLiteral
+              quasis:
+                TemplateElement raw="\\u{" tail
+          right: TaggedTemplateExpression
+            tag: Identifier tag
+            quasi: TemplateLiteral
+              quasis:
+                TemplateElement raw="\\u00" tail
+        right: TaggedTemplateExpression
+          tag: Identifier tag
+          quasi: TemplateLiteral
+            quasis:
+              TemplateElement raw="\\x" tail
+    ExpressionStatement
+      expression: TaggedTemplateExpression
+        tag: TaggedTemplateExpression
+          tag: Identifier tag
+          quasi: TemplateLiteral
+            quasis:
+              TemplateElement cooked="first" raw="first" tail
+        quasi: TemplateLiteral
+          quasis:
+            TemplateElement cooked="second" raw="second" tail
+    ExpressionStatement
+      expression: NewExpression
+        callee: TaggedTemplateExpression
+          tag: Identifier Tag
+          quasi: TemplateLiteral
+            quasis:
+              TemplateElement cooked="x" raw="x" tail
+    ExpressionStatement
+      expression: TaggedTemplateExpression
+        tag: MemberExpression
+          object: Identifier String
+          property: Identifier raw
+        quasi: TemplateLiteral
+          quasis:
+            TemplateElement cooked="C:path\to\file" raw="C:\\path\\to\\file" tail

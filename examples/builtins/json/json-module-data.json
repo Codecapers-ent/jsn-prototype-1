@@ -1,0 +1,8 @@
+{
+  "name": "builtins",
+  "version": 3,
+  "features": ["parse", "stringify", "modules"],
+  "limits": { "maximum": 100, "ratio": 0.25 },
+  "enabled": true,
+  "missing": null
+}

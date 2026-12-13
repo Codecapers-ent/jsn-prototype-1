@@ -1,0 +1,8 @@
+Untitled 10 kept
+true 10
+yes, and now a string false
+||= on a truthy value only reads: get
+&&= on a truthy value reads then writes: get,set changed
+{ a: 3, b: 1, c: 1 }
+{ fruit: [ 'apple', 'fig' ], veg: [ 'leek' ] }
+no assignment happens, so no error: fixed

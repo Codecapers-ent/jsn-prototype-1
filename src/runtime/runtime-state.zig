@@ -1,0 +1,487 @@
+//
+// Defines the Runtime: the one state of a running program, which jsn_runtime_start allocates and
+// passes as the first argument of every runtime function and compiled function. The runtime has
+// no global variables, so everything that lives as long as the program lives here: the platform,
+// the heap, the pending exception, the realm's intrinsic objects, interned names, the job queue,
+// timers and module records. Also defines the error set internal runtime functions use to say a
+// JavaScript exception is pending.
+//
+
+const std = @import("std");
+const heap_module = @import("heap.zig");
+const platform_module = @import("platform.zig");
+const program_info = @import("program-info.zig");
+const system_memory = @import("system-memory.zig");
+const value_module = @import("value.zig");
+
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Value = value_module.Value;
+
+//
+// The error an internal runtime function returns when it throws: the thrown value is in
+// Runtime.pending_exception. Export wrappers turn it into the exception marker.
+//
+pub const Thrown = error{Thrown};
+
+//
+// The realm's intrinsic objects, by index into Runtime.intrinsics. Each built-in area adds the
+// intrinsics it defines here and fills them in its install function.
+//
+pub const Intrinsic = enum(u32) {
+    global_object,
+    object_prototype,
+    object_constructor,
+    function_prototype,
+    function_constructor,
+    array_prototype,
+    array_constructor,
+    array_prototype_values,
+    iterator_prototype,
+    array_iterator_prototype,
+    array_iterator_prototype_next,
+    async_iterator_prototype,
+    async_from_sync_iterator_prototype,
+    generator_function_prototype,
+    generator_prototype,
+    async_function_prototype,
+    async_generator_function_prototype,
+    async_generator_prototype,
+    error_prototype,
+    error_constructor,
+    type_error_prototype,
+    type_error_constructor,
+    range_error_prototype,
+    range_error_constructor,
+    reference_error_prototype,
+    reference_error_constructor,
+    syntax_error_prototype,
+    syntax_error_constructor,
+    eval_error_prototype,
+    eval_error_constructor,
+    uri_error_prototype,
+    uri_error_constructor,
+    aggregate_error_prototype,
+    aggregate_error_constructor,
+    promise_prototype,
+    promise_constructor,
+    symbol_prototype,
+    symbol_constructor,
+    string_prototype,
+    number_prototype,
+    boolean_prototype,
+    bigint_prototype,
+    regexp_prototype,
+    throw_type_error,
+    console_log,
+    object_prototype_to_string,
+    module_namespace_prototype,
+};
+
+//
+// How many intrinsics there are.
+//
+pub const intrinsic_count = @typeInfo(Intrinsic).@"enum".fields.len;
+
+//
+// The well-known symbols, by index into Runtime.symbols.
+//
+pub const WellKnownSymbol = enum(u32) {
+    async_iterator,
+    has_instance,
+    is_concat_spreadable,
+    iterator,
+    match,
+    match_all,
+    replace,
+    search,
+    species,
+    split,
+    to_primitive,
+    to_string_tag,
+    unscopables,
+};
+
+//
+// How many well-known symbols there are.
+//
+pub const well_known_symbol_count = @typeInfo(WellKnownSymbol).@"enum".fields.len;
+
+//
+// Property names and strings the runtime uses often, interned once at startup, by index into
+// Runtime.names. The text of each is its tag name, except where name_text gives another.
+//
+pub const Name = enum(u32) {
+    length,
+    name,
+    prototype,
+    constructor,
+    message,
+    stack,
+    cause,
+    errors,
+    next,
+    done,
+    value,
+    then,
+    @"return",
+    throw,
+    get,
+    set,
+    toString,
+    valueOf,
+    writable,
+    enumerable,
+    configurable,
+    callee,
+    default,
+    url,
+    log,
+    @"error",
+    warn,
+    info,
+    debug,
+    console,
+    globalThis,
+    __proto__,
+    empty,
+    @"undefined",
+    @"null",
+    @"true",
+    @"false",
+    NaN,
+    Infinity,
+    object,
+    function,
+    string,
+    number,
+    boolean,
+    symbol,
+    bigint,
+    anonymous,
+    Error,
+    resolve,
+    reject,
+    status,
+    reason,
+    fulfilled,
+    rejected,
+};
+
+//
+// How many names there are.
+//
+pub const name_count = @typeInfo(Name).@"enum".fields.len;
+
+//
+// Returns the text of a name: its tag name, or the empty string for `empty`.
+//
+pub fn name_text(name: Name) []const u8 {
+    if (name == .empty) {
+        return "";
+    }
+    return @tagName(name);
+}
+
+//
+// A job on the job queue: a promise reaction or another job a built-in enqueues, run in order
+// after the current script and before timers. The words are values or raw heap pointers; the
+// collector scans every queued job.
+//
+pub const Job = struct {
+    //
+    // Which job it is: one of job_kind.
+    //
+    kind: u64,
+
+    //
+    // The job's operands.
+    //
+    first: Value,
+    second: Value,
+    third: Value,
+};
+
+//
+// The kinds of job.
+//
+pub const job_kind = struct {
+    //
+    // A promise reaction: first is the reaction record, second the settled value.
+    //
+    pub const promise_reaction: u64 = 0;
+
+    //
+    // A thenable resolution: first the promise, second the thenable, third its then function.
+    //
+    pub const promise_resolve_thenable: u64 = 1;
+
+    //
+    // A plain callback: first the function, second `this`, third an argument.
+    //
+    pub const callback: u64 = 2;
+};
+
+//
+// A pending timer of setTimeout or setInterval.
+//
+pub const Timer = struct {
+    //
+    // The id setTimeout returned, for clearTimeout.
+    //
+    id: u64,
+
+    //
+    // When it is due, on the monotonic clock.
+    //
+    due_nanoseconds: u64,
+
+    //
+    // The repeat interval of setInterval, or 0.
+    //
+    interval_nanoseconds: u64,
+
+    //
+    // The function to call.
+    //
+    callback: Value,
+
+    //
+    // The extra arguments to pass, as an array, or undefined.
+    //
+    arguments: Value,
+
+    //
+    // The order the timer was created in, so timers due at the same time run in that order.
+    //
+    sequence: u64,
+};
+
+//
+// The state of a running program.
+//
+pub const Runtime = struct {
+    //
+    // How the runtime reaches the operating system.
+    //
+    platform: platform_module.Platform,
+
+    //
+    // The allocator of the runtime's own tables.
+    //
+    system_memory: system_memory.SystemMemory,
+
+    //
+    // The garbage-collected heap.
+    //
+    heap: heap_module.Heap,
+
+    //
+    // The thrown value while an exception propagates, or undefined.
+    //
+    pending_exception: Value,
+
+    //
+    // 1 while the pending completion is a generator's return() rather than a throw, so catch
+    // blocks pass it along and finally blocks see it; 0 otherwise.
+    //
+    pending_is_return: u64,
+
+    //
+    // The highest address of the native stack the collector scans, recorded at startup.
+    //
+    stack_base: u64,
+
+    //
+    // The coroutine running now, or 0 on the native stack. A *coroutine.Coroutine.
+    //
+    current_coroutine: u64,
+
+    //
+    // Stacks of finished coroutines kept for the next one, linked through their first word.
+    //
+    free_coroutine_stacks: u64,
+
+    //
+    // The realm's intrinsic objects.
+    //
+    intrinsics: [intrinsic_count]Value,
+
+    //
+    // The well-known symbols.
+    //
+    symbols: [well_known_symbol_count]Value,
+
+    //
+    // The interned common names.
+    //
+    names: [name_count]Value,
+
+    //
+    // The interned strings: an open-addressing set of string cell addresses, 0 for an empty
+    // entry and 1 for a removed one. The collector removes strings no one else holds.
+    //
+    intern_table: []u64,
+
+    //
+    // How many entries of intern_table hold a string.
+    //
+    intern_count: u64,
+
+    //
+    // How many entries of intern_table are removed markers.
+    //
+    intern_removed_count: u64,
+
+    //
+    // The symbols of Symbol.for, as key string and symbol value pairs.
+    //
+    symbol_registry: std.ArrayList(Value),
+
+    //
+    // The job queue, run from job_queue_head on.
+    //
+    jobs: std.ArrayList(Job),
+
+    //
+    // The index of the next job to run.
+    //
+    job_queue_head: u64,
+
+    //
+    // The pending timers.
+    //
+    timers: std.ArrayList(Timer),
+
+    //
+    // The id of the next timer.
+    //
+    next_timer_id: u64,
+
+    //
+    // How many timers have been created, for their order.
+    //
+    timer_sequence: u64,
+
+    //
+    // Promises rejected with no handler, reported when the job queue empties unless a handler
+    // is added before then.
+    //
+    unhandled_rejections: std.ArrayList(Value),
+
+    //
+    // The program the linker described, or null in unit tests.
+    //
+    program: ?*const program_info.ProgramInfo,
+
+    //
+    // The module records, one per module of the program. A *module_records.ModuleRecord array.
+    //
+    module_records: u64,
+
+    //
+    // The state of Math.random's xorshift128+ generator.
+    //
+    random_state: [2]u64,
+
+    //
+    // The next symbol's hash code.
+    //
+    symbol_hash_seed: u64,
+
+    //
+    // How deep property gets and calls of the runtime itself are nested, to throw a RangeError
+    // instead of overflowing on a runaway proxy or getter chain.
+    //
+    native_depth: u64,
+
+    //
+    // How deep console.log's formatting is nested, to stop circular structures.
+    //
+    inspect_depth: u64,
+};
+
+//
+// Returns the std.mem.Allocator of the runtime's own tables.
+//
+pub fn system_allocator(rt: *Runtime) Allocator {
+    assert(@intFromPtr(rt.system_memory.platform) == @intFromPtr(&rt.platform));
+    return system_memory.allocator_of(&rt.system_memory);
+}
+
+//
+// Writes a message and a line feed to standard error and ends the process with exit code 1. The
+// runtime calls it when it runs out of memory, which leaves no way to go on.
+//
+pub fn fatal(rt: *Runtime, message: []const u8) noreturn {
+    assert(message.len > 0);
+    _ = platform_module.write_bytes(&rt.platform, .standard_error, message);
+    _ = platform_module.write_bytes(&rt.platform, .standard_error, "\n");
+    platform_module.exit_process(&rt.platform, 1);
+}
+
+//
+// Returns an intrinsic.
+//
+pub fn intrinsic(rt: *const Runtime, which: Intrinsic) Value {
+    const value = rt.intrinsics[@intFromEnum(which)];
+    assert(value != 0);
+    return value;
+}
+
+//
+// Returns a well-known symbol.
+//
+pub fn well_known_symbol(rt: *const Runtime, which: WellKnownSymbol) Value {
+    const value = rt.symbols[@intFromEnum(which)];
+    assert(value_module.is_symbol(value));
+    return value;
+}
+
+//
+// Returns an interned common name.
+//
+pub fn name_value(rt: *const Runtime, which: Name) Value {
+    const value = rt.names[@intFromEnum(which)];
+    assert(value_module.is_string(value));
+    return value;
+}
+
+//
+// Stores a thrown value as the pending exception and returns the error that says one is
+// pending.
+//
+pub fn throw_value(rt: *Runtime, thrown: Value) Thrown {
+    assert(thrown != value_module.exception_value);
+    assert(thrown != value_module.empty_value);
+    rt.pending_exception = thrown;
+    rt.pending_is_return = 0;
+    return error.Thrown;
+}
+
+//
+// Turns an internal result into the value an exported function returns: the value, or the
+// exception marker when one was thrown.
+//
+pub fn result_of(result: Thrown!Value) Value {
+    const value = result catch {
+        return value_module.exception_value;
+    };
+    assert(value != value_module.exception_value);
+    return value;
+}
+
+//
+// Turns the value a compiled or native function returned into an internal result: the value,
+// or error.Thrown for the exception marker.
+//
+pub fn checked(value: Value) Thrown!Value {
+    if (value == value_module.exception_value) {
+        return error.Thrown;
+    }
+    return value;
+}
+
+test {
+    _ = @import("runtime-state.test.zig");
+}

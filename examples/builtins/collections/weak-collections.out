@@ -1,0 +1,15 @@
+value true symbol value false
+true false false
+WeakMap key 1: TypeError
+WeakMap key string: TypeError
+WeakMap key Symbol(registered): TypeError
+WeakMap key null: TypeError
+true true true
+true false
+WeakSet value: TypeError
+true target
+WeakRef target: TypeError
+true false
+same target and held value: TypeError
+[object WeakRef] [object FinalizationRegistry]
+undefined undefined

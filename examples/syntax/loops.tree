@@ -1,0 +1,211 @@
+Program
+  body:
+    ForStatement
+      body: BreakStatement
+    ForStatement
+      init: VariableDeclaration kind=var
+        declarations:
+          VariableDeclarator
+            id: Identifier i
+            init: Literal 0
+      test: BinaryExpression operator=<
+        left: Identifier i
+        right: Literal 10
+      update: UpdateExpression operator=++
+        argument: Identifier i
+      body: BlockStatement
+    ForStatement
+      init: VariableDeclaration kind=let
+        declarations:
+          VariableDeclarator
+            id: Identifier i
+            init: Literal 0
+          VariableDeclarator
+            id: Identifier j
+            init: Literal 10
+      test: BinaryExpression operator=<
+        left: Identifier i
+        right: Identifier j
+      update: SequenceExpression
+        expressions:
+          UpdateExpression operator=++
+            argument: Identifier i
+          UpdateExpression operator=--
+            argument: Identifier j
+      body: BlockStatement
+    ForStatement
+      init: VariableDeclaration kind=const
+        declarations:
+          VariableDeclarator
+            id: Identifier x
+            init: Literal 1
+      body: BreakStatement
+    ForStatement
+      init: AssignmentExpression operator==
+        left: Identifier i
+        right: Literal 0
+      test: BinaryExpression operator=<
+        left: Identifier i
+        right: Literal 10
+      update: AssignmentExpression operator=+=
+        left: Identifier i
+        right: Literal 1
+      body: ContinueStatement
+    ForStatement
+      test: BinaryExpression operator=<
+        left: Identifier i
+        right: Literal 10
+      body: BlockStatement
+    ForStatement
+      init: Identifier i
+      update: UpdateExpression operator=++
+        argument: Identifier i
+      body: BlockStatement
+    ForStatement
+      init: BinaryExpression operator=in
+        left: Identifier a
+        right: Identifier b
+      body: BlockStatement
+    ForStatement
+      init: AssignmentExpression operator==
+        left: Identifier x
+        right: BinaryExpression operator=in
+          left: Identifier a
+          right: Identifier b
+      body: BreakStatement
+    ForInStatement
+      left: VariableDeclaration kind=var
+        declarations:
+          VariableDeclarator
+            id: Identifier key
+      right: Identifier object
+      body: BlockStatement
+    ForInStatement
+      left: VariableDeclaration kind=let
+        declarations:
+          VariableDeclarator
+            id: Identifier key
+      right: Identifier object
+      body: BlockStatement
+    ForInStatement
+      left: VariableDeclaration kind=const
+        declarations:
+          VariableDeclarator
+            id: Identifier key
+      right: Identifier object
+      body: BlockStatement
+    ForInStatement
+      left: Identifier key
+      right: Identifier object
+      body: BlockStatement
+    ForInStatement
+      left: MemberExpression
+        object: Identifier a
+        property: Identifier b
+      right: Identifier object
+      body: BlockStatement
+    ForOfStatement
+      left: VariableDeclaration kind=var
+        declarations:
+          VariableDeclarator
+            id: Identifier item
+      right: Identifier list
+      body: BlockStatement
+    ForOfStatement
+      left: VariableDeclaration kind=let
+        declarations:
+          VariableDeclarator
+            id: Identifier item
+      right: Identifier list
+      body: BlockStatement
+    ForOfStatement
+      left: VariableDeclaration kind=const
+        declarations:
+          VariableDeclarator
+            id: Identifier item
+      right: Identifier list
+      body: BlockStatement
+    ForOfStatement
+      left: Identifier item
+      right: Identifier list
+      body: BlockStatement
+    ForOfStatement
+      left: MemberExpression computed
+        object: Identifier a
+        property: Literal 0
+      right: Identifier list
+      body: BlockStatement
+    ForOfStatement
+      left: VariableDeclaration kind=const
+        declarations:
+          VariableDeclarator
+            id: Identifier x
+      right: ArrayExpression
+        elements:
+          Literal 1
+          Literal 2
+          Literal 3
+      body: BlockStatement
+    WhileStatement
+      test: Identifier a
+      body: BlockStatement
+    WhileStatement
+      test: Identifier a
+      body: ExpressionStatement
+        expression: Identifier b
+    WhileStatement
+      test: Literal true
+      body: BlockStatement
+        body:
+          IfStatement
+            test: Identifier a
+            consequent: BreakStatement
+            alternate: ContinueStatement
+    DoWhileStatement
+      body: BlockStatement
+      test: Identifier a
+    DoWhileStatement
+      body: ExpressionStatement
+        expression: Identifier a
+      test: Identifier b
+    DoWhileStatement
+      body: BlockStatement
+        body:
+          ContinueStatement
+      test: Literal false
+    DoWhileStatement
+      body: ExpressionStatement
+        expression: Identifier x
+      test: Identifier y
+    ExpressionStatement
+      expression: Identifier z
+    ForOfStatement
+      left: VariableDeclaration kind=let
+        declarations:
+          VariableDeclarator
+            id: Identifier of
+      right: Identifier list
+      body: BlockStatement
+    ForStatement
+      init: ArrowFunctionExpression expression async
+        params:
+          Identifier of
+        body: Literal 1
+      body: BreakStatement
+    ForInStatement
+      left: VariableDeclaration kind=let
+        declarations:
+          VariableDeclarator
+            id: Identifier in_
+      right: Identifier object
+      body: BlockStatement
+    ForOfStatement
+      left: VariableDeclaration kind=const
+        declarations:
+          VariableDeclarator
+            id: ArrayPattern
+              elements:
+                Identifier a
+                Identifier b
+      right: Identifier map
+      body: BlockStatement

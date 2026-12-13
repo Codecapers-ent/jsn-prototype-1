@@ -1,0 +1,8 @@
+executor check: TypeError
+call without new: TypeError
+resolved with first
+rejected with failure
+took one
+took two
+self resolution: TypeError
+thrown in executor

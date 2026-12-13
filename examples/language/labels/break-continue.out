@@ -1,0 +1,7 @@
+found 5 at [ 1, 1 ]
+pairs before the diagonal: 21 31 32
+inside the labelled block
+after the block
+left the while from inside a switch after 3 iterations
+do-while with a labelled continue: 5
+two labels on one loop, value 1

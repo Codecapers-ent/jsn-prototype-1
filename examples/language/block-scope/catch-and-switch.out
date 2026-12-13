@@ -1,0 +1,8 @@
+the catch parameter shadows: inner
+outside the catch: outer error variable
+caught scoped
+detail outside the catch: undefined
+positive not positive short text long text other
+the outer total is untouched: 0
+10 11 after inner 0 10 11 after inner 1
+blocks can change outer variables: 12

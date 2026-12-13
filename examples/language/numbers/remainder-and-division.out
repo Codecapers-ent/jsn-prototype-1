@@ -1,0 +1,13 @@
+17 % 5 = 2
+-17 % 5 = -2
+17 % -5 = 2
+-17 % -5 = -2
+5.5 % 2 = 1.5
+-5.5 % 2 = -1.5
+1 % 0 = NaN
+0 % 3 = 0
+negative zero remainder: -0
+Infinity % 3: NaN and 3 % Infinity: 3
+even: 0, 2, 10, -8
+wrapped: 6 1 6
+integer division: 3 -4 -3

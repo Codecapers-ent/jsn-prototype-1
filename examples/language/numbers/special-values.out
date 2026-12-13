@@ -1,0 +1,18 @@
+0 / 0 is NaN
+NaN === NaN: false
+Number.isNaN: true false
+isNaN coerces: true
+NaN + 1: NaN
+1 / 0: Infinity and -1 / 0: -Infinity
+Infinity - Infinity: NaN
+Infinity * 0: NaN
+Infinity > 1e308: true
+overflow: Infinity
+negative zero prints as -0
+String(-0) is 0 and template gives 0
+-0 === 0: true
+Object.is(-0, 0): false
+1 / -0: -Infinity
+0 * -5: -0
+Math.round(-0.4): -0
+Object.is(NaN, NaN): true

@@ -1,0 +1,40 @@
+{}
+{ a: 1, b: 'two', c: [ 3 ], d: { e: null } }
+{ level1: { level2: { level3: [Object] } }, list: [ [ [Array] ] ] }
+{
+  '42': 'number key',
+  'needs-quotes': 1,
+  valid_name: 2,
+  '$dollar': 3,
+  '': 'empty',
+  'with space': 4
+}
+{ readOnly: [Getter], writeOnly: [Setter], both: [Getter/Setter] }
+[Object: null prototype] {} [Object: null prototype] { a: 1 }
+{
+  undefinedValue: undefined,
+  nullValue: null,
+  nan: NaN,
+  negativeZero: -0,
+  big: 123n
+}
+{
+  string: "it's",
+  other: 'say "hi"',
+  both: `it's "both"`,
+  newline: 'a\nb',
+  backslash: 'a\\b'
+}
+[ { a: 1, b: { c: 2 } }, [ 1, { d: [Array] } ] ]
+{
+  fn: [Function: fn],
+  arrow: [Function: arrow],
+  named: [Function: named],
+  anonymous: [Function (anonymous)]
+}
+{ visible: 1 }
+{ nested: { a: 1, b: 2, c: 3, d: 4 }, shortArray: [ 1, 2, 3 ] }
+{
+  longer: 'a value that makes this object longer than the width of one line, so it breaks'
+}
+{ a: { b: { c: {} } } } { a: { b: { c: [] } } } { a: { b: { c: [Object] } } }

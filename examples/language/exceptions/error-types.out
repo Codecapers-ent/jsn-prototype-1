@@ -1,0 +1,17 @@
+ReferenceError true true ReferenceError
+TypeError true true TypeError
+TypeError true true TypeError
+TypeError true true TypeError
+RangeError true true RangeError
+RangeError true true RangeError
+SyntaxError true true SyntaxError
+URIError true true URIError
+TypeError true true TypeError
+TypeError true true TypeError
+Error: e true true
+TypeError: t true true
+RangeError: r true true
+EvalError: v true true
+AggregateError: many true true
+aggregate holds 1 error
+Error.prototype.name: Error TypeError

@@ -1,0 +1,99 @@
+Program
+  body:
+    BlockStatement
+    BlockStatement
+      body:
+        ExpressionStatement
+          expression: Identifier a
+        ExpressionStatement
+          expression: Identifier b
+    BlockStatement
+      body:
+        BlockStatement
+          body:
+            ExpressionStatement
+              expression: Identifier nested
+    EmptyStatement
+    EmptyStatement
+    EmptyStatement
+    ExpressionStatement
+      expression: Identifier a
+    ExpressionStatement
+      expression: Identifier a
+    ExpressionStatement
+      expression: Identifier b
+    IfStatement
+      test: Identifier a
+      consequent: ExpressionStatement
+        expression: Identifier b
+    IfStatement
+      test: Identifier a
+      consequent: ExpressionStatement
+        expression: Identifier b
+      alternate: ExpressionStatement
+        expression: Identifier c
+    IfStatement
+      test: Identifier a
+      consequent: BlockStatement
+        body:
+          ExpressionStatement
+            expression: Identifier b
+      alternate: BlockStatement
+        body:
+          ExpressionStatement
+            expression: Identifier c
+    IfStatement
+      test: Identifier a
+      consequent: ExpressionStatement
+        expression: Identifier b
+      alternate: IfStatement
+        test: Identifier c
+        consequent: ExpressionStatement
+          expression: Identifier d
+        alternate: ExpressionStatement
+          expression: Identifier e
+    IfStatement
+      test: Identifier a
+      consequent: IfStatement
+        test: Identifier b
+        consequent: ExpressionStatement
+          expression: Identifier c
+        alternate: ExpressionStatement
+          expression: Identifier d
+    IfStatement
+      test: Identifier a
+      consequent: BlockStatement
+      alternate: IfStatement
+        test: Identifier b
+        consequent: BlockStatement
+        alternate: BlockStatement
+    IfStatement
+      test: Identifier a
+      consequent: EmptyStatement
+      alternate: EmptyStatement
+    ThrowStatement
+      argument: Identifier error
+    ThrowStatement
+      argument: NewExpression
+        callee: Identifier Error
+        arguments:
+          Literal "message"
+    DebuggerStatement
+    DebuggerStatement
+    FunctionDeclaration
+      id: Identifier returns
+      body: BlockStatement
+        body:
+          ReturnStatement
+          ReturnStatement
+          ReturnStatement
+            argument: Identifier a
+          ReturnStatement
+            argument: SequenceExpression
+              expressions:
+                Identifier a
+                Identifier b
+          ReturnStatement
+            argument: Identifier a
+          ReturnStatement
+            argument: ObjectExpression

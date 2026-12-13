@@ -1,0 +1,799 @@
+//
+// Tests parse-modules.zig. Each test sets up a parser over a short module, calls one function
+// of parse-modules.zig at the first token and compares the tree it returns, printed as `jsn
+// --parse` prints it, with the tree acorn builds for the same source, or checks the syntax error
+// and where it points. The functions of the other parse files that these call are the real ones,
+// so a test also checks that imports and exports hand the right tokens to them. The module request
+// listener notes each specifier, so the tests check which ones the parser passes on and where.
+//
+
+const std = @import("std");
+const diagnostic_module = @import("diagnostic.zig");
+const parse_modules = @import("parse-modules.zig");
+const parse_scopes = @import("parse-scopes.zig");
+const parser_module = @import("parser.zig");
+const printer = @import("syntax-tree-printer.zig");
+const syntax_tree = @import("syntax-tree.zig");
+const tokenizer_module = @import("tokenizer.zig");
+
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const expectError = std.testing.expectError;
+const Allocator = std.mem.Allocator;
+const Diagnostic = diagnostic_module.Diagnostic;
+const SourceLocation = diagnostic_module.SourceLocation;
+const NodeIndex = syntax_tree.NodeIndex;
+const Parser = parser_module.Parser;
+
+//
+// A parser over a source held in memory, with the tree it builds, so a test can call one parse
+// function at the current token and print the node it returns.
+//
+const Fixture = struct {
+    reader: std.Io.Reader,
+    tokenizer: tokenizer_module.Tokenizer,
+    tree: syntax_tree.Tree,
+    diagnostic: Diagnostic,
+    parser: Parser,
+    requests: std.ArrayList(u8),
+};
+
+//
+// Notes a module specifier in the fixture's requests as `specifier@line:column` and a line feed,
+// so a test can check which specifiers the parser passed on, where, and in what order.
+//
+fn note_module_request(
+    context: *anyopaque,
+    gpa: Allocator,
+    specifier: []const u8,
+    location: SourceLocation,
+) Allocator.Error!void {
+    const requests: *std.ArrayList(u8) = @ptrCast(@alignCast(context));
+    try requests.print(gpa, "{s}@{d}:{d}\n", .{
+        specifier,
+        location.line,
+        location.column,
+    });
+}
+
+//
+// Sets up `fixture` to parse `source`, which is at least 4 bytes long, as the tokenizer's reader
+// needs, with the parser at its first token.
+//
+fn init_fixture(gpa: Allocator, fixture: *Fixture, source: []const u8) !void {
+    fixture.reader = std.Io.Reader.fixed(source);
+    tokenizer_module.init_tokenizer(&fixture.tokenizer, &fixture.reader);
+    errdefer tokenizer_module.deinit_tokenizer(gpa, &fixture.tokenizer);
+    syntax_tree.init_tree(&fixture.tree);
+    errdefer syntax_tree.deinit_tree(gpa, &fixture.tree);
+    fixture.diagnostic = .{
+        .location = .{
+            .line = 1,
+            .column = 1,
+        },
+        .message = "no error",
+    };
+    fixture.requests = .empty;
+    errdefer fixture.requests.deinit(gpa);
+    try parser_module.init_parser(
+        gpa,
+        &fixture.parser,
+        &fixture.tokenizer,
+        &fixture.tree,
+        &fixture.diagnostic,
+        .{
+            .context = &fixture.requests,
+            .on_module_request = note_module_request,
+        },
+    );
+}
+
+//
+// Frees the memory of `fixture`.
+//
+fn deinit_fixture(gpa: Allocator, fixture: *Fixture) void {
+    parser_module.deinit_parser(gpa, &fixture.parser);
+    syntax_tree.deinit_tree(gpa, &fixture.tree);
+    tokenizer_module.deinit_tokenizer(gpa, &fixture.tokenizer);
+    fixture.requests.deinit(gpa);
+}
+
+//
+// Prints the node at `index` as `jsn --parse` would at the top level, with no indentation, and
+// returns the text, which the caller frees.
+//
+fn print_tree(gpa: Allocator, fixture: *Fixture, index: NodeIndex) ![]u8 {
+    var writer: std.Io.Writer.Allocating = .init(gpa);
+    defer writer.deinit();
+    var tasks: std.ArrayList(printer.PrintTask) = .empty;
+    defer tasks.deinit(gpa);
+    printer.print_node(gpa, &writer.writer, &fixture.tree, &tasks, index, 0) catch |err| {
+        switch (err) {
+            error.WriteFailed => return error.OutOfMemory,
+            error.OutOfMemory => return error.OutOfMemory,
+        }
+    };
+    return writer.toOwnedSlice();
+}
+
+//
+// Checks that the node at `index` prints as `expected`, which is acorn's tree for the same source.
+//
+fn expect_tree(fixture: *Fixture, index: NodeIndex, expected: []const u8) !void {
+    const gpa = std.testing.allocator;
+    const text = try print_tree(gpa, fixture, index);
+    defer gpa.free(text);
+    try expectEqualStrings(expected, text);
+}
+
+//
+// Checks that the parser reported `message` at `line` and `column`.
+//
+fn expect_diagnostic(fixture: *Fixture, line: u64, column: u64, message: []const u8) !void {
+    try expectEqualStrings(message, fixture.diagnostic.message);
+    try expectEqual(line, fixture.diagnostic.location.line);
+    try expectEqual(column, fixture.diagnostic.location.column);
+}
+
+//
+// Parses `source` with `function`, called as function(gpa, parser), and checks the tree it returns
+// against `expected` and that the parser read the whole source.
+//
+fn expect_parse(source: []const u8, comptime function: anytype, expected: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    const node = try function(gpa, &fixture.parser);
+    try expect_tree(&fixture, node, expected);
+    try expectEqual(tokenizer_module.Token.Kind.end_of_file, fixture.parser.current.kind);
+}
+
+//
+// Parses `source` with `function` and checks that it fails with `message` at `line` and `column`.
+//
+fn expect_parse_error(
+    source: []const u8,
+    comptime function: anytype,
+    line: u64,
+    column: u64,
+    message: []const u8,
+) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    try expectError(error.InvalidSyntax, function(gpa, &fixture.parser));
+    try expect_diagnostic(&fixture, line, column, message);
+}
+
+//
+// Parses the module items of `source` up to its end, so a test can check the errors that need
+// earlier items, and returns the error the last item gives, if any.
+//
+fn parse_all_items(gpa: Allocator, fixture: *Fixture) !void {
+    while (try parser_module.parse_module_item(gpa, &fixture.parser)) |_| {
+        syntax_tree.clear_tree(&fixture.tree);
+    }
+}
+
+//
+// Parses all of `source` and checks that it fails with `message` at `line` and `column`.
+//
+fn expect_module_error(source: []const u8, line: u64, column: u64, message: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    try expectError(error.InvalidSyntax, parse_all_items(gpa, &fixture));
+    try expect_diagnostic(&fixture, line, column, message);
+}
+
+//
+// Parses all of `source` and checks that it has no error.
+//
+fn expect_module_ok(source: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    try parse_all_items(gpa, &fixture);
+}
+
+test "parse_import_declaration parses every kind of import clause" {
+    const import = parse_modules.parse_import_declaration;
+    try expect_parse("import a, * as b from \"m\";", import,
+        \\ImportDeclaration
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier a
+        \\    ImportNamespaceSpecifier
+        \\      local: Identifier b
+        \\  source: Literal "m"
+        \\
+    );
+    try expect_parse(
+        "import c, { d, e as f, \"g h\" as i, as, as as j, } from \"n\" " ++
+            "with { type: \"json\", \"x\": \"y\" };",
+        import,
+        \\ImportDeclaration
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier c
+        \\    ImportSpecifier
+        \\      imported: Identifier d
+        \\      local: Identifier d
+        \\    ImportSpecifier
+        \\      imported: Identifier e
+        \\      local: Identifier f
+        \\    ImportSpecifier
+        \\      imported: Literal "g h"
+        \\      local: Identifier i
+        \\    ImportSpecifier
+        \\      imported: Identifier as
+        \\      local: Identifier as
+        \\    ImportSpecifier
+        \\      imported: Identifier as
+        \\      local: Identifier j
+        \\  source: Literal "n"
+        \\  attributes:
+        \\    ImportAttribute
+        \\      key: Identifier type
+        \\      value: Literal "json"
+        \\    ImportAttribute
+        \\      key: Literal "x"
+        \\      value: Literal "y"
+        \\
+    );
+    try expect_parse("import \"o\"", import,
+        \\ImportDeclaration
+        \\  source: Literal "o"
+        \\
+    );
+    try expect_parse("import {} from \"p\";", import,
+        \\ImportDeclaration
+        \\  source: Literal "p"
+        \\
+    );
+}
+
+test "parse_import_declaration passes each specifier to the listener before reading on" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "import \"a\";\nimport b from \"c\" d");
+    defer deinit_fixture(gpa, &fixture);
+    _ = try parse_modules.parse_import_declaration(gpa, &fixture.parser);
+    try expectError(
+        error.InvalidSyntax,
+        parse_modules.parse_import_declaration(gpa, &fixture.parser),
+    );
+    try expectEqualStrings("a@1:8\nc@2:15\n", fixture.requests.items);
+    try expect_diagnostic(&fixture, 2, 19, "Expected `;` or a new line here.");
+}
+
+test "parse_import_declaration refuses a broken clause" {
+    const import = parse_modules.parse_import_declaration;
+    try expect_parse_error("import a \"m\";", import, 1, 10, "Expected `from` here.");
+    try expect_parse_error(
+        "import a from b;",
+        import,
+        1,
+        15,
+        "Expected the module's path as a string here.",
+    );
+    try expect_parse_error(
+        "import a, b from \"m\";",
+        import,
+        1,
+        11,
+        "Expected a name, `*` or `{` here.",
+    );
+    try expect_parse_error("import * from \"m\";", import, 1, 10, "Expected `as` here.");
+    try expect_parse_error(
+        "import { a b } from \"m\";",
+        import,
+        1,
+        12,
+        "Expected `,` or `}` here.",
+    );
+    try expect_parse_error("import { \"a\" } from \"m\";", import, 1, 14, "Expected `as` here.");
+    try expect_parse_error(
+        "import { if } from \"m\";",
+        import,
+        1,
+        10,
+        "This reserved word cannot be a name.",
+    );
+    try expect_parse_error(
+        "import { a as if } from \"m\";",
+        import,
+        1,
+        15,
+        "This reserved word cannot be a name.",
+    );
+    try expect_parse_error(
+        "import { 1 } from \"m\";",
+        import,
+        1,
+        10,
+        "Expected a name or a string here.",
+    );
+    try expect_parse_error(
+        "import eval from \"m\";",
+        import,
+        1,
+        8,
+        "A module cannot declare `eval` or `arguments`.",
+    );
+    try expect_parse_error(
+        "import a, { a } from \"m\";",
+        import,
+        1,
+        13,
+        "This name is already declared in this scope.",
+    );
+}
+
+test "__parse_import_declaration_clause pushes the specifiers on the scratch stack" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a, { b } from");
+    defer deinit_fixture(gpa, &fixture);
+    try parse_modules.__parse_import_declaration_clause(gpa, &fixture.parser);
+    try expectEqual(@as(usize, 2), fixture.parser.scratch.items.len);
+    try expect(parser_module.is_keyword(&fixture.parser, .from));
+    try expect(parse_scopes.is_module_name(&fixture.parser, "a"));
+    try expect(parse_scopes.is_module_name(&fixture.parser, "b"));
+}
+
+test "parse_imported_binding declares the name it parses" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "name ");
+    defer deinit_fixture(gpa, &fixture);
+    const node = try parse_modules.parse_imported_binding(gpa, &fixture.parser);
+    try expect_tree(&fixture, node, "Identifier name\n");
+    try expect(parse_scopes.is_module_name(&fixture.parser, "name"));
+    try expect_parse_error(
+        "await ",
+        parse_modules.parse_imported_binding,
+        1,
+        1,
+        "`await` is a reserved word in a module.",
+    );
+}
+
+test "parse_import_specifier parses a name, a renamed name and a string" {
+    const specifier = parse_modules.parse_import_specifier;
+    try expect_parse("as as b", specifier,
+        \\ImportSpecifier
+        \\  imported: Identifier as
+        \\  local: Identifier b
+        \\
+    );
+    try expect_parse("default as c", specifier,
+        \\ImportSpecifier
+        \\  imported: Identifier default
+        \\  local: Identifier c
+        \\
+    );
+    try expect_parse("\"x y\" as d", specifier,
+        \\ImportSpecifier
+        \\  imported: Literal "x y"
+        \\  local: Identifier d
+        \\
+    );
+    try expect_parse("e   ", specifier,
+        \\ImportSpecifier
+        \\  imported: Identifier e
+        \\  local: Identifier e
+        \\
+    );
+    try expect_module_error(
+        "import { f \\u0061s g } from \"m\";",
+        1,
+        12,
+        "Expected `,` or `}` here.",
+    );
+}
+
+test "parse_module_specifier needs a string" {
+    try expect_parse("\"./a.js\"", parse_modules.parse_module_specifier,
+        \\Literal "./a.js"
+        \\
+    );
+    try expect_parse_error(
+        "a.js",
+        parse_modules.parse_module_specifier,
+        1,
+        1,
+        "Expected the module's path as a string here.",
+    );
+}
+
+test "parse_import_attributes parses keys and string values once each" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "with { if: \"a\", \"b\": \"c\", }");
+    defer deinit_fixture(gpa, &fixture);
+    const list = try parse_modules.parse_import_attributes(gpa, &fixture.parser);
+    try expectEqual(@as(u32, 2), list.count);
+    const items = syntax_tree.node_list_items(&fixture.tree, list);
+    try expect_tree(&fixture, items[0],
+        \\ImportAttribute
+        \\  key: Identifier if
+        \\  value: Literal "a"
+        \\
+    );
+
+    var empty: Fixture = undefined;
+    try init_fixture(gpa, &empty, "; with");
+    defer deinit_fixture(gpa, &empty);
+    const none = try parse_modules.parse_import_attributes(gpa, &empty.parser);
+    try expectEqual(@as(u32, 0), none.count);
+
+    const attributes = parse_modules.parse_import_attributes;
+    try expect_parse_error(
+        "with { type: \"a\", \"type\": \"b\" }",
+        attributes,
+        1,
+        19,
+        "An import cannot give the same attribute twice.",
+    );
+    try expect_parse_error("with { type: json }", attributes, 1, 14, "Expected a string here.");
+    try expect_parse_error("with { type \"json\" }", attributes, 1, 13, "Expected `:` here.");
+    try expect_parse_error("with { a: \"b\" c }", attributes, 1, 15, "Expected `,` or `}` here.");
+    try expect_parse_error("with type", attributes, 1, 6, "Expected `{` here.");
+}
+
+test "parse_module_export_name parses a name or a string without a lone surrogate" {
+    try expect_parse("default", parse_modules.parse_module_export_name, "Identifier default\n");
+    try expect_parse(
+        "\"a\\uD83D\\uDE00\"",
+        parse_modules.parse_module_export_name,
+        "Literal \"a\xf0\x9f\x98\x80\"\n",
+    );
+    try expect_parse_error(
+        "\"\\uD83D\"",
+        parse_modules.parse_module_export_name,
+        1,
+        1,
+        "An export name cannot hold a lone surrogate.",
+    );
+    try expect_parse_error(
+        "1234",
+        parse_modules.parse_module_export_name,
+        1,
+        1,
+        "Expected a name or a string here.",
+    );
+}
+
+test "has_lone_surrogate finds a surrogate that WTF-8 writes alone" {
+    try expect(!parse_modules.has_lone_surrogate(""));
+    try expect(!parse_modules.has_lone_surrogate("plain"));
+    try expect(!parse_modules.has_lone_surrogate("\xf0\x9f\x98\x80"));
+    try expect(!parse_modules.has_lone_surrogate("\xed\x9f\xbf"));
+    try expect(!parse_modules.has_lone_surrogate("\xed"));
+    try expect(parse_modules.has_lone_surrogate("\xed\xa0\x80"));
+    try expect(parse_modules.has_lone_surrogate("a\xed\xbf\xbf"));
+}
+
+test "module_export_name_text reads an Identifier or a string Literal" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a \"b c\"");
+    defer deinit_fixture(gpa, &fixture);
+    const name = try parse_modules.parse_module_export_name(gpa, &fixture.parser);
+    const string = try parse_modules.parse_module_export_name(gpa, &fixture.parser);
+    try expectEqualStrings("a", parse_modules.module_export_name_text(&fixture.parser, name));
+    try expectEqualStrings("b c", parse_modules.module_export_name_text(&fixture.parser, string));
+}
+
+test "parse_export_declaration parses exported declarations" {
+    const export_declaration = parse_modules.parse_export_declaration;
+    try expect_parse("export var v = 1;", export_declaration,
+        \\ExportNamedDeclaration
+        \\  declaration: VariableDeclaration kind=var
+        \\    declarations:
+        \\      VariableDeclarator
+        \\        id: Identifier v
+        \\        init: Literal 1
+        \\
+    );
+    try expect_parse("export async function af() {}", export_declaration,
+        \\ExportNamedDeclaration
+        \\  declaration: FunctionDeclaration async
+        \\    id: Identifier af
+        \\    body: BlockStatement
+        \\
+    );
+    try expect_parse("export class K {}", export_declaration,
+        \\ExportNamedDeclaration
+        \\  declaration: ClassDeclaration
+        \\    id: Identifier K
+        \\    body: ClassBody
+        \\
+    );
+    try expect_parse("export const [p, {q}] = r;", export_declaration,
+        \\ExportNamedDeclaration
+        \\  declaration: VariableDeclaration kind=const
+        \\    declarations:
+        \\      VariableDeclarator
+        \\        id: ArrayPattern
+        \\          elements:
+        \\            Identifier p
+        \\            ObjectPattern
+        \\              properties:
+        \\                Property shorthand kind=init
+        \\                  key: Identifier q
+        \\                  value: Identifier q
+        \\        init: Identifier r
+        \\
+    );
+    try expect_parse("export * from \"a\";", export_declaration,
+        \\ExportAllDeclaration
+        \\  source: Literal "a"
+        \\
+    );
+    try expect_parse("export default 1;", export_declaration,
+        \\ExportDefaultDeclaration
+        \\  declaration: Literal 1
+        \\
+    );
+    try expect_parse("export { } from \"a\"", export_declaration,
+        \\ExportNamedDeclaration
+        \\  source: Literal "a"
+        \\
+    );
+}
+
+test "parse_export_declaration exports each name a declaration binds" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "export let [a, b = function () { var c; }] = d;");
+    defer deinit_fixture(gpa, &fixture);
+    _ = try parse_modules.parse_export_declaration(gpa, &fixture.parser);
+    try expect(!fixture.parser.scope_state.is_exporting);
+    try expectEqual(@as(u32, 2), fixture.parser.scope_state.export_names.count());
+    try expect_module_error(
+        "export function f() {} export { f };",
+        1,
+        33,
+        "The module already exports this name.",
+    );
+    try expect_module_error(
+        "export class C {} export let C2, C;",
+        1,
+        34,
+        "This name is already declared in this scope.",
+    );
+    try expect_module_error(
+        "export var a; export { b as a };",
+        1,
+        29,
+        "The module already exports this name.",
+    );
+}
+
+test "parse_export_declaration refuses anything else after `export`" {
+    const export_declaration = parse_modules.parse_export_declaration;
+    try expect_parse_error(
+        "export a;",
+        export_declaration,
+        1,
+        8,
+        "Expected a declaration, `default`, `{` or `*` after `export`.",
+    );
+    try expect_parse_error(
+        "export async () => {};",
+        export_declaration,
+        1,
+        8,
+        "Expected a declaration, `default`, `{` or `*` after `export`.",
+    );
+    try expect_parse_error(
+        "export function () {}",
+        export_declaration,
+        1,
+        17,
+        "A function declaration needs a name.",
+    );
+}
+
+test "parse_export_all_declaration parses `*` with or without a name" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "export * as b from \"c\" with { type: \"json\" };");
+    defer deinit_fixture(gpa, &fixture);
+    const node = try parse_modules.parse_export_declaration(gpa, &fixture.parser);
+    try expect_tree(&fixture, node,
+        \\ExportAllDeclaration
+        \\  exported: Identifier b
+        \\  source: Literal "c"
+        \\  attributes:
+        \\    ImportAttribute
+        \\      key: Identifier type
+        \\      value: Literal "json"
+        \\
+    );
+    try expectEqualStrings("c@1:20\n", fixture.requests.items);
+    try expect_parse("export * as \"d e\" from \"f\"", parse_modules.parse_export_declaration,
+        \\ExportAllDeclaration
+        \\  exported: Literal "d e"
+        \\  source: Literal "f"
+        \\
+    );
+    try expect_module_error(
+        "export * as a from \"b\"; export * as a from \"c\";",
+        1,
+        37,
+        "The module already exports this name.",
+    );
+    try expect_module_error("export * a from \"b\";", 1, 10, "Expected `from` here.");
+    try expect_module_ok("export * from \"b\"; export * from \"b\";");
+}
+
+test "parse_export_default_declaration parses a declaration or an expression" {
+    const export_declaration = parse_modules.parse_export_declaration;
+    try expect_parse("export default function () {}", export_declaration,
+        \\ExportDefaultDeclaration
+        \\  declaration: FunctionDeclaration
+        \\    body: BlockStatement
+        \\
+    );
+    try expect_parse("export default async function g() {}", export_declaration,
+        \\ExportDefaultDeclaration
+        \\  declaration: FunctionDeclaration async
+        \\    id: Identifier g
+        \\    body: BlockStatement
+        \\
+    );
+    try expect_parse("export default class {}", export_declaration,
+        \\ExportDefaultDeclaration
+        \\  declaration: ClassDeclaration
+        \\    body: ClassBody
+        \\
+    );
+    try expect_parse("export default (1, 2);", export_declaration,
+        \\ExportDefaultDeclaration
+        \\  declaration: SequenceExpression
+        \\    expressions:
+        \\      Literal 1
+        \\      Literal 2
+        \\
+    );
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "export default async\nfunction h() {}");
+    defer deinit_fixture(gpa, &fixture);
+    const node = try export_declaration(gpa, &fixture.parser);
+    try expect_tree(&fixture, node,
+        \\ExportDefaultDeclaration
+        \\  declaration: Identifier async
+        \\
+    );
+    try expect(parser_module.is_keyword(&fixture.parser, .function));
+    try expect_module_error(
+        "export default 1; export default 2;",
+        1,
+        26,
+        "The module already exports this name.",
+    );
+    try expect_module_error(
+        "export default 1; export { a as default }; var a;",
+        1,
+        33,
+        "The module already exports this name.",
+    );
+    try expect_module_error(
+        "export default function f() {} let f;",
+        1,
+        36,
+        "This name is already declared in this scope.",
+    );
+    try expect_module_error("export default 1 2", 1, 18, "Expected `;` or a new line here.");
+}
+
+test "parse_export_named_specifiers parses local and re-exported names" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "export { a, b as c, a as \"d e\", };");
+    defer deinit_fixture(gpa, &fixture);
+    const node = try parse_modules.parse_export_declaration(gpa, &fixture.parser);
+    try expect_tree(&fixture, node,
+        \\ExportNamedDeclaration
+        \\  specifiers:
+        \\    ExportSpecifier
+        \\      local: Identifier a
+        \\      exported: Identifier a
+        \\    ExportSpecifier
+        \\      local: Identifier b
+        \\      exported: Identifier c
+        \\    ExportSpecifier
+        \\      local: Identifier a
+        \\      exported: Literal "d e"
+        \\
+    );
+    try expectEqual(@as(usize, 3), fixture.parser.scope_state.pending_exports.items.len);
+    try expect_parse(
+        "export { if as x, \"a b\" as default } from \"m\";",
+        parse_modules.parse_export_declaration,
+        \\ExportNamedDeclaration
+        \\  specifiers:
+        \\    ExportSpecifier
+        \\      local: Identifier if
+        \\      exported: Identifier x
+        \\    ExportSpecifier
+        \\      local: Literal "a b"
+        \\      exported: Identifier default
+        \\  source: Literal "m"
+        \\
+    );
+    try expect_module_error("export { a b };", 1, 12, "Expected `,` or `}` here.");
+    try expect_module_error("export { a, a };", 1, 13, "The module already exports this name.");
+    try expect_module_error(
+        "export { a } from \"m\" with { x: \"y\" } z",
+        1,
+        39,
+        "Expected `;` or a new line here.",
+    );
+}
+
+test "check_local_exports needs names the module declares" {
+    try expect_module_ok("export { a, b as c }; let a; function b() {}");
+    try expect_module_ok("import a from \"m\"; export { a };");
+    try expect_module_ok("{ var a; } export { a };");
+    try expect_module_error("export { a };", 1, 10, "The module exports a name it never declares.");
+    try expect_module_error(
+        "{ let a; } export { a };",
+        1,
+        21,
+        "The module exports a name it never declares.",
+    );
+    try expect_module_error(
+        "export { if };",
+        1,
+        10,
+        "A reserved word cannot name a binding to export.",
+    );
+    try expect_module_error(
+        "export { \\u0069f as x };",
+        1,
+        10,
+        "A reserved word cannot name a binding to export.",
+    );
+    try expect_module_error(
+        "export { \"a\" as b };",
+        1,
+        10,
+        "A string can name an export's binding only in `export { } from`.",
+    );
+}
+
+//
+// Parses every module item of `source`, so checkAllAllocationFailures can fail each allocation
+// the imports and exports make in turn.
+//
+fn parse_module_items(gpa: Allocator, source: []const u8) !void {
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    try parse_all_items(gpa, &fixture);
+}
+
+test "imports and exports free everything when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, parse_module_items, .{
+        \\import a, { b as c, "d" as e } from "f" with { type: "json" };
+        \\import * as g from "h";
+        \\export * as i from "j";
+        \\export * from "k";
+        \\export { a as l, m };
+        \\export { n as "o" } from "p" with { q: "r" };
+        \\export default class {}
+        \\export let [s, t] = u;
+        \\export function v() {}
+        \\var m;
+    });
+}

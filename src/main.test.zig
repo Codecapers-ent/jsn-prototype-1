@@ -30,13 +30,23 @@ const hello_source =
 ;
 
 //
-// What one call to run gave: its exit code and what it wrote to standard error.
+// What one call to run gave: its exit code and what it wrote to standard output and standard
+// error.
 //
 const RunResult = struct {
     exit_code: u8,
+    stdout_buffer: [1024]u8,
+    stdout_length: u32,
     stderr_buffer: [512]u8,
     stderr_length: u32,
 };
+
+//
+// Returns the part of the buffer run wrote to standard output.
+//
+fn stdout_text(run_result: *const RunResult) []const u8 {
+    return run_result.stdout_buffer[0..run_result.stdout_length];
+}
 
 //
 // Returns the part of the buffer run wrote to standard error.
@@ -46,18 +56,21 @@ fn stderr_text(run_result: *const RunResult) []const u8 {
 }
 
 //
-// Calls run with `arguments` in `directory`, capturing standard error.
+// Calls run with `arguments` in `directory`, capturing standard output and standard error.
 //
 fn run_in(directory: std.Io.Dir, arguments: []const [:0]const u8) !RunResult {
     var result: RunResult = undefined;
+    var stdout: std.Io.Writer = .fixed(&result.stdout_buffer);
     var stderr: std.Io.Writer = .fixed(&result.stderr_buffer);
     result.exit_code = try main_module.run(
         std.testing.io,
         std.testing.allocator,
         directory,
         arguments,
+        &stdout,
         &stderr,
     );
+    result.stdout_length = @intCast(stdout.end);
     result.stderr_length = @intCast(stderr.end);
     return result;
 }
@@ -249,12 +262,22 @@ test "run prints the usage for the wrong arguments" {
     try expectEqual(2, too_few.exit_code);
     try expectEqualStrings(
         "Usage: jsn [--parallel <count>] [--target <target>] <source.js> <executable>\n" ++
-            "Compiles the jsn program <source.js> into the executable <executable>.\n" ++
+            "       jsn --parse <source.js>\n" ++
+            "Compiles the JavaScript program whose entry module is <source.js> into the " ++
+            "executable\n<executable>, or with --parse prints the syntax tree of " ++
+            "<source.js>.\n" ++
             "<target> is the platform to write it for: x86_64-linux, aarch64-linux, " ++
-            "x86_64-macos,\naarch64-macos, x86_64-windows or aarch64-windows. The default is " ++
+            "x86_64-macos,\naarch64-macos or x86_64-windows. The default is " ++
             "the platform jsn runs on.\n",
         stderr_text(&too_few),
     );
+    try expectEqualStrings("", stdout_text(&too_few));
+
+    const parse_with_options = try run_in(
+        temporary.dir,
+        &.{ "jsn", "--parse", "a.js", "--parallel", "2" },
+    );
+    try expectEqual(2, parse_with_options.exit_code);
 
     const too_many = try run_in(temporary.dir, &.{ "jsn", "a", "b", "c" });
     try expectEqual(2, too_many.exit_code);
@@ -383,11 +406,172 @@ test "run reports an executable it cannot write" {
 }
 
 //
+// Checks run with --parse prints the syntax tree of the file to standard output, prints a syntax
+// error with its file, line and column, and reports a file it cannot find.
+//
+test "run prints the syntax tree with --parse" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "a.js",
+        .data = "let a = 1;\n",
+    });
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "bad.js",
+        .data = "let a = 1;\nlet = ;\n",
+    });
+
+    const result = try run_in(temporary.dir, &.{ "jsn", "--parse", "a.js" });
+    try expectEqual(0, result.exit_code);
+    try expectEqualStrings(a_tree, stdout_text(&result));
+    try expectEqualStrings("", stderr_text(&result));
+
+    const bad = try run_in(temporary.dir, &.{ "jsn", "--parse", "bad.js" });
+    try expectEqual(1, bad.exit_code);
+    try expectEqualStrings(bad_error, stderr_text(&bad));
+
+    const missing = try run_in(temporary.dir, &.{ "jsn", "--parse", "missing.js" });
+    try expectEqual(1, missing.exit_code);
+    try expectEqualStrings(
+        "jsn: Cannot read 'missing.js': FileNotFound. " ++
+            "Check that the file exists and can be read.\n",
+        stderr_text(&missing),
+    );
+}
+
+//
+// The tree jsn --parse prints for `let a = 1;`, in the format acorn's tree gives too.
+//
+const a_tree =
+    \\Program
+    \\  body:
+    \\    VariableDeclaration kind=let
+    \\      declarations:
+    \\        VariableDeclarator
+    \\          id: Identifier a
+    \\          init: Literal 1
+    \\
+;
+
+//
+// The error jsn --parse prints for bad.js, whose second line breaks the grammar.
+//
+const bad_error = "bad.js:2:5: Expected a binding name.\n";
+
+//
+// Calls __run_print_syntax_tree on `path` in `directory`, writing the tree to `stdout`, and
+// returns its exit code and what it wrote to standard error in `stderr_buffer`.
+//
+fn print_syntax_tree(
+    gpa: Allocator,
+    directory: std.Io.Dir,
+    path: []const u8,
+    stdout: *std.Io.Writer,
+    stderr: *std.Io.Writer,
+) !u8 {
+    const disk_file_opener: main_module.RunDiskFileOpener = .{
+        .io = std.testing.io,
+        .directory = directory,
+    };
+    return main_module.__run_print_syntax_tree(gpa, &disk_file_opener, path, stdout, stderr);
+}
+
+//
+// Checks __run_print_syntax_tree prints the tree, reports each way the file can fail to open or
+// read, reports a syntax error, and returns error.WriteFailed when standard output fails.
+//
+test "__run_print_syntax_tree prints the tree or reports why it cannot" {
+    const gpa = std.testing.allocator;
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "a.js",
+        .data = "let a = 1;\n",
+    });
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "bad.js",
+        .data = "let a = 1;\nlet = ;\n",
+    });
+
+    var stdout_buffer: [1024]u8 = undefined;
+    var stdout: std.Io.Writer = .fixed(&stdout_buffer);
+    var stderr_buffer: [512]u8 = undefined;
+    var stderr: std.Io.Writer = .fixed(&stderr_buffer);
+    try expectEqual(0, try print_syntax_tree(gpa, temporary.dir, "a.js", &stdout, &stderr));
+    try expectEqualStrings(a_tree, stdout.buffered());
+
+    stdout = .fixed(&stdout_buffer);
+    try expectEqual(1, try print_syntax_tree(gpa, temporary.dir, "bad.js", &stdout, &stderr));
+    try expectEqualStrings(bad_error, stderr.buffered());
+
+    stderr = .fixed(&stderr_buffer);
+    try expectEqual(1, try print_syntax_tree(gpa, temporary.dir, "x\x00.js", &stdout, &stderr));
+    try expectEqualStrings(
+        "jsn: Cannot read 'x\x00.js': FileUnreadable. " ++
+            "Check that the file exists and can be read.\n",
+        stderr.buffered(),
+    );
+
+    //
+    // Linux opens /proc/self/mem, and its first page is never mapped, so the first read fails.
+    //
+    if (builtin.os.tag == .linux) {
+        stderr = .fixed(&stderr_buffer);
+        const path = "/proc/self/mem";
+        try expectEqual(1, try print_syntax_tree(gpa, temporary.dir, path, &stdout, &stderr));
+        try expectEqualStrings(
+            "jsn: Cannot read '/proc/self/mem': FileUnreadable. " ++
+                "Check that the file exists and can be read.\n",
+            stderr.buffered(),
+        );
+    }
+
+    var small_buffer: [4]u8 = undefined;
+    var small_stdout: std.Io.Writer = .fixed(&small_buffer);
+    try expectError(
+        error.WriteFailed,
+        print_syntax_tree(gpa, temporary.dir, "a.js", &small_stdout, &stderr),
+    );
+}
+
+//
+// Calls __run_print_syntax_tree on a.js in `directory` with the allocator
+// checkAllAllocationFailures gives.
+//
+fn print_syntax_tree_example(gpa: Allocator, directory: std.Io.Dir) !void {
+    var stdout_buffer: [1024]u8 = undefined;
+    var stdout: std.Io.Writer = .fixed(&stdout_buffer);
+    var stderr_buffer: [512]u8 = undefined;
+    var stderr: std.Io.Writer = .fixed(&stderr_buffer);
+    const exit_code = try print_syntax_tree(gpa, directory, "a.js", &stdout, &stderr);
+    try expectEqual(0, exit_code);
+}
+
+//
+// Checks __run_print_syntax_tree returns OutOfMemory and leaks nothing when an allocation fails.
+//
+test "__run_print_syntax_tree frees everything when an allocation fails" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "a.js",
+        .data = "let a = [1, 2];\n",
+    });
+    try std.testing.checkAllAllocationFailures(
+        std.testing.allocator,
+        print_syntax_tree_example,
+        .{temporary.dir},
+    );
+}
+
+//
 // Calls run on the program in app/main.js with one worker and the allocator
 // checkAllAllocationFailures gives. One worker runs no task, because that allocator is not safe
 // to share between threads.
 //
 fn run_example(gpa: Allocator, directory: std.Io.Dir) !void {
+    var stdout_buffer: [16]u8 = undefined;
+    var stdout: std.Io.Writer = .fixed(&stdout_buffer);
     var stderr_buffer: [512]u8 = undefined;
     var stderr: std.Io.Writer = .fixed(&stderr_buffer);
     const exit_code = try main_module.run(
@@ -395,6 +579,7 @@ fn run_example(gpa: Allocator, directory: std.Io.Dir) !void {
         gpa,
         directory,
         &.{ "jsn", "--parallel", "1", "app/main.js", "greet" },
+        &stdout,
         &stderr,
     );
     try expectEqual(0, exit_code);
@@ -470,6 +655,11 @@ test "__run_parse_arguments reads the paths and the count" {
     try expectEqualStrings("d", both.executable_path);
     try expectEqual(3, both.parallel);
     try expectEqual(.x86_64_windows, both.target);
+    try expect(!both.is_parse);
+
+    const parse = try parse_arguments(&.{ "jsn", "--parse", "e.js" });
+    try expectEqualStrings("e.js", parse.source_path);
+    try expect(parse.is_parse);
 }
 
 //

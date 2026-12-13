@@ -1,0 +1,203 @@
+Program
+  body:
+    FunctionDeclaration
+      id: Identifier empty
+      body: BlockStatement
+    FunctionDeclaration
+      id: Identifier one
+      params:
+        Identifier a
+      body: BlockStatement
+        body:
+          ReturnStatement
+            argument: Identifier a
+    FunctionDeclaration
+      id: Identifier many
+      params:
+        Identifier a
+        Identifier b
+        Identifier c
+      body: BlockStatement
+        body:
+          ReturnStatement
+            argument: BinaryExpression operator=+
+              left: BinaryExpression operator=+
+                left: Identifier a
+                right: Identifier b
+              right: Identifier c
+    FunctionDeclaration
+      id: Identifier defaults
+      params:
+        AssignmentPattern
+          left: Identifier a
+          right: Literal 1
+        AssignmentPattern
+          left: Identifier b
+          right: BinaryExpression operator=+
+            left: Identifier a
+            right: Literal 1
+        AssignmentPattern
+          left: ObjectPattern
+            properties:
+              Property shorthand kind=init
+                key: Identifier c
+                value: Identifier c
+          right: ObjectExpression
+        AssignmentPattern
+          left: ArrayPattern
+            elements:
+              Identifier d
+          right: ArrayExpression
+      body: BlockStatement
+    FunctionDeclaration
+      id: Identifier rest
+      params:
+        Identifier a
+        RestElement
+          argument: Identifier others
+      body: BlockStatement
+    FunctionDeclaration
+      id: Identifier nested
+      body: BlockStatement
+        body:
+          FunctionDeclaration
+            id: Identifier inner
+            body: BlockStatement
+              body:
+                ReturnStatement
+                  argument: FunctionExpression
+                    body: BlockStatement
+          ReturnStatement
+            argument: Identifier inner
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier expression
+          init: FunctionExpression
+            body: BlockStatement
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier named
+          init: FunctionExpression
+            id: Identifier name
+            body: BlockStatement
+              body:
+                ReturnStatement
+                  argument: Identifier name
+    FunctionDeclaration async
+      id: Identifier asynchronous
+      body: BlockStatement
+        body:
+          ExpressionStatement
+            expression: AwaitExpression
+              argument: Identifier promise
+    FunctionDeclaration generator
+      id: Identifier generator
+      body: BlockStatement
+        body:
+          ExpressionStatement
+            expression: YieldExpression
+              argument: Literal 1
+          ExpressionStatement
+            expression: YieldExpression delegate
+              argument: CallExpression
+                callee: Identifier other
+    FunctionDeclaration generator async
+      id: Identifier asyncGenerator
+      body: BlockStatement
+        body:
+          ForOfStatement await
+            left: VariableDeclaration kind=const
+              declarations:
+                VariableDeclarator
+                  id: Identifier x
+            right: Identifier source
+            body: ExpressionStatement
+              expression: YieldExpression
+                argument: Identifier x
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier asyncExpression
+          init: FunctionExpression async
+            body: BlockStatement
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier generatorExpression
+          init: FunctionExpression generator
+            body: BlockStatement
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier asyncGeneratorExpression
+          init: FunctionExpression generator async
+            id: Identifier named
+            body: BlockStatement
+    FunctionDeclaration
+      id: Identifier arguments_
+      body: BlockStatement
+        body:
+          ReturnStatement
+            argument: MemberExpression
+              object: Identifier arguments
+              property: Identifier length
+    FunctionDeclaration
+      id: Identifier hoisted
+      body: BlockStatement
+        body:
+          ReturnStatement
+            argument: CallExpression
+              callee: Identifier later
+          FunctionDeclaration
+            id: Identifier later
+            body: BlockStatement
+              body:
+                ReturnStatement
+                  argument: Literal 1
+    FunctionDeclaration
+      id: Identifier withDirective
+      body: BlockStatement
+        body:
+          ExpressionStatement
+            expression: Literal "use strict"
+          ReturnStatement
+            argument: ThisExpression
+    FunctionDeclaration
+      id: Identifier withDirectives
+      body: BlockStatement
+        body:
+          ExpressionStatement
+            expression: Literal "use strict"
+          ExpressionStatement
+            expression: Literal "another directive"
+          ReturnStatement
+            argument: Literal 1
+    FunctionDeclaration
+      id: Identifier notDirective
+      body: BlockStatement
+        body:
+          ExpressionStatement
+            expression: Literal "in parentheses"
+          ExpressionStatement
+            expression: Literal "after a statement"
+    EmptyStatement
+    ExpressionStatement
+      expression: CallExpression
+        callee: FunctionExpression
+          id: Identifier iife
+          body: BlockStatement
+    ExpressionStatement
+      expression: CallExpression
+        callee: ArrowFunctionExpression async
+          body: BlockStatement
+    ExpressionStatement
+      expression: UnaryExpression operator=! prefix
+        argument: CallExpression
+          callee: FunctionExpression
+            body: BlockStatement
+    ExpressionStatement
+      expression: NewExpression
+        callee: FunctionExpression
+          body: BlockStatement

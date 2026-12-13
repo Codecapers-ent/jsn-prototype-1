@@ -1,0 +1,9 @@
+1 2 kim
+[ 'pen' ] [ 'pen', 'ink' ]
+{ retries: 3, timeout: 50, verbose: false }
+{ retries: 3, timeout: 1000, verbose: false }
+value from a getter
+only enumerable own properties: { shown: 1 }
+symbols are copied too: symbol value
+2 { user: 'kim', items: [ 'pen' ] }
+later keys keep their first position: { b: 20, a: 1, c: 3 }

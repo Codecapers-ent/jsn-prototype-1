@@ -1,0 +1,1 @@
+examples/syntax-errors/super-property-outside-method.js:2:23: `super` can only stand in a method or a class.

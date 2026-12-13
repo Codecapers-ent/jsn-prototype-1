@@ -1,0 +1,1 @@
+examples/syntax-errors/private-constructor.js:2:11: A class element cannot be named `#constructor`.

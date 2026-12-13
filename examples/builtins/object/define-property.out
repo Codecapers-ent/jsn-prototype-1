@@ -1,0 +1,14 @@
+3 6
+{"value":3,"writable":false,"enumerable":true,"configurable":false}
+function undefined false true
+undefined
+write: TypeError
+redefine: TypeError
+same value accepted
+x,z 9 point
+a,b
+1 true true true
+function undefined
+getter kept
+mixed: TypeError
+1 undefined

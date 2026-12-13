@@ -1,27 +1,38 @@
 //
-// The jsn command: compiles a jsn program, from its entry file and the files it imports, into an
-// executable for the platform it runs on or the one --target names, reporting each problem on
-// standard error with a nonzero exit code.
+// The jsn command: compiles a JavaScript program, from its entry module and the modules it
+// imports, into an executable for the platform it runs on or the one --target names, or prints
+// the syntax tree of one module with --parse, reporting each problem on standard error with a
+// nonzero exit code.
 //
 
 const std = @import("std");
-const aarch64_code = @import("lib/aarch64-code.zig");
 const aarch64_encoder = @import("lib/aarch64-encoder.zig");
-const ast = @import("lib/ast.zig");
-const code_generator = @import("lib/code-generator.zig");
-const code_place = @import("lib/code-place.zig");
+const chunked_reader = @import("lib/chunked-reader.zig");
 const compiler = @import("lib/compiler.zig");
 const diagnostic_module = @import("lib/diagnostic.zig");
 const elf_header = @import("lib/elf-header.zig");
+const ir = @import("lib/ir.zig");
+const machine_code = @import("lib/machine-code.zig");
 const macho_code_signature = @import("lib/macho-code-signature.zig");
 const macho_file = @import("lib/macho-file.zig");
 const measure = @import("measure.zig");
+const parse_classes = @import("lib/parse-classes.zig");
+const parse_control_flow = @import("lib/parse-control-flow.zig");
+const parse_functions = @import("lib/parse-functions.zig");
+const parse_member_call = @import("lib/parse-member-call.zig");
+const parse_modules = @import("lib/parse-modules.zig");
+const parse_operators = @import("lib/parse-operators.zig");
+const parse_patterns = @import("lib/parse-patterns.zig");
+const parse_primary = @import("lib/parse-primary.zig");
+const parse_scopes = @import("lib/parse-scopes.zig");
+const parse_statements = @import("lib/parse-statements.zig");
 const parser = @import("lib/parser.zig");
 const pe_file = @import("lib/pe-file.zig");
-const resolver = @import("lib/resolver.zig");
+const syntax_tree = @import("lib/syntax-tree.zig");
+const syntax_tree_printer = @import("lib/syntax-tree-printer.zig");
 const target_module = @import("lib/target.zig");
 const tokenizer = @import("lib/tokenizer.zig");
-const x86_64_code = @import("lib/x86-64-code.zig");
+const worker_allocator = @import("lib/worker-allocator.zig");
 const x86_64_encoder = @import("lib/x86-64-encoder.zig");
 
 const assert = std.debug.assert;
@@ -29,19 +40,35 @@ const Allocator = std.mem.Allocator;
 
 //
 // Runs the jsn command with the process's arguments in the current directory, then exits with the
-// code run returns. All the work is in run, so the unit tests can call it.
+// code run returns. All the work is in run, so the unit tests can call it. Standard output has a
+// large buffer, because --parse writes a line for every node of the syntax tree.
 //
 pub fn main(init: std.process.Init) !void {
     const arguments = try init.minimal.args.toSlice(init.arena.allocator());
     var stderr_buffer: [1024]u8 = undefined;
     var stderr_writer = std.Io.File.stderr().writer(init.io, &stderr_buffer);
-    const exit_code = try run(
+    var stdout_buffer: [64 * 1024]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writer(init.io, &stdout_buffer);
+    const exit_code = run(
         init.io,
         init.gpa,
         std.Io.Dir.cwd(),
         arguments,
+        &stdout_writer.interface,
         &stderr_writer.interface,
-    );
+    ) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.WriteFailed => {
+            stderr_writer.interface.writeAll("jsn: Cannot write the output.\n") catch {};
+            stderr_writer.interface.flush() catch {};
+            std.process.exit(1);
+        },
+    };
+    stdout_writer.interface.flush() catch {
+        stderr_writer.interface.writeAll("jsn: Cannot write the output.\n") catch {};
+        stderr_writer.interface.flush() catch {};
+        std.process.exit(1);
+    };
     try stderr_writer.interface.flush();
     std.process.exit(exit_code);
 }
@@ -51,24 +78,28 @@ pub fn main(init: std.process.Init) !void {
 //
 pub const usage_text =
     \\Usage: jsn [--parallel <count>] [--target <target>] <source.js> <executable>
-    \\Compiles the jsn program <source.js> into the executable <executable>.
+    \\       jsn --parse <source.js>
+    \\Compiles the JavaScript program whose entry module is <source.js> into the executable
+    \\<executable>, or with --parse prints the syntax tree of <source.js>.
     \\<target> is the platform to write it for: x86_64-linux, aarch64-linux, x86_64-macos,
-    \\aarch64-macos, x86_64-windows or aarch64-windows. The default is the platform jsn runs on.
+    \\aarch64-macos or x86_64-windows. The default is the platform jsn runs on.
     \\
 ;
 
 //
 // Compiles the program whose entry file the arguments name into the executable they name, both
-// relative to `directory`, reading the files it imports from `directory` too. `gpa` must be safe
-// to use from several threads, because the compiler loads files in parallel. Returns the exit
-// code for the process: 0 on success, 1 when a file cannot be read or written or the program has
-// an error, and 2 when the arguments are wrong. Each problem is reported on `stderr`.
+// relative to `directory`, reading the files it imports from `directory` too, or with --parse
+// prints the syntax tree of the file they name to `stdout`. `gpa` must be safe to use from
+// several threads, because the compiler loads files in parallel. Returns the exit code for the
+// process: 0 on success, 1 when a file cannot be read or written or the program has an error, and
+// 2 when the arguments are wrong. Each problem is reported on `stderr`.
 //
 pub fn run(
     io: std.Io,
     gpa: Allocator,
     directory: std.Io.Dir,
     arguments: []const [:0]const u8,
+    stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
 ) (Allocator.Error || std.Io.Writer.Error)!u8 {
     var run_arguments: RunArguments = undefined;
@@ -92,6 +123,10 @@ pub fn run(
         .io = io,
         .directory = directory,
     };
+    if (run_arguments.is_parse) {
+        const source_path = run_arguments.source_path;
+        return __run_print_syntax_tree(gpa, &disk_file_opener, source_path, stdout, stderr);
+    }
     var error_report: compiler.ErrorReport = undefined;
     const executable = compiler.compile(
         gpa,
@@ -172,6 +207,59 @@ pub fn __run_report_entry_file(
 }
 
 //
+// Prints the syntax tree of the file at `source_path` to `stdout`, opening it through
+// `disk_file_opener`, for `jsn --parse`. Returns the exit code: 0 when the file parses, and 1
+// when it cannot be read or breaks the grammar, which it reports on `stderr` as
+// `<file>:<line>:<column>: <message>`.
+//
+pub fn __run_print_syntax_tree(
+    gpa: Allocator,
+    disk_file_opener: *const RunDiskFileOpener,
+    source_path: []const u8,
+    stdout: *std.Io.Writer,
+    stderr: *std.Io.Writer,
+) (Allocator.Error || std.Io.Writer.Error)!u8 {
+    assert(source_path.len > 0);
+
+    var buffer: [compiler.read_buffer_size]u8 = undefined;
+    const context: *const anyopaque = disk_file_opener;
+    const reader = __run_open_file_callback(context, gpa, source_path, &buffer) catch |err| {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.FileNotFound => {
+                try __run_report_entry_file(stderr, source_path, "FileNotFound");
+            },
+            error.FileUnreadable => {
+                try __run_report_entry_file(stderr, source_path, "FileUnreadable");
+            },
+        }
+        return 1;
+    };
+    defer __run_close_file_callback(disk_file_opener, gpa, reader);
+
+    var diagnostic: diagnostic_module.Diagnostic = undefined;
+    syntax_tree_printer.print_module(gpa, reader, stdout, &diagnostic) catch |err| {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.WriteFailed => return error.WriteFailed,
+            error.ReadFailed => {
+                try __run_report_entry_file(stderr, source_path, "FileUnreadable");
+            },
+            error.InvalidSyntax => {
+                try stderr.print("{s}:{d}:{d}: {s}\n", .{
+                    source_path,
+                    diagnostic.location.line,
+                    diagnostic.location.column,
+                    diagnostic.message,
+                });
+            },
+        }
+        return 1;
+    };
+    return 0;
+}
+
+//
 // What the command line asks run to do.
 //
 pub const RunArguments = struct {
@@ -194,6 +282,12 @@ pub const RunArguments = struct {
     // The platform to write the executable for.
     //
     target: target_module.Target,
+
+    //
+    // Whether the command line is `--parse <source.js>`, which prints the syntax tree of the file
+    // instead of compiling it.
+    //
+    is_parse: bool,
 };
 
 //
@@ -218,13 +312,25 @@ pub const ArgumentError = error{
 
 //
 // Reads `arguments`, the program name then `[--parallel <count>] [--target <target>] <source.js>
-// <executable>`, with the options in either order, into `run_arguments`, so run knows what to
-// compile, or returns why the command line is wrong.
+// <executable>`, with the options in either order, or `--parse <source.js>`, into
+// `run_arguments`, so run knows what to do, or returns why the command line is wrong.
 //
 pub fn __run_parse_arguments(
     arguments: []const [:0]const u8,
     run_arguments: *RunArguments,
 ) ArgumentError!void {
+    assert(arguments.len >= 1);
+
+    if (arguments.len == 3 and std.mem.eql(u8, arguments[1], "--parse")) {
+        run_arguments.* = .{
+            .source_path = arguments[2],
+            .executable_path = "",
+            .parallel = 1,
+            .target = target_module.host_target,
+            .is_parse = true,
+        };
+        return;
+    }
     var parallel: ?u32 = null;
     var target: ?target_module.Target = null;
 
@@ -260,6 +366,7 @@ pub fn __run_parse_arguments(
         .executable_path = arguments[index + 1],
         .parallel = parallel orelse compiler.parallel_default,
         .target = target orelse target_module.host_target,
+        .is_parse = false,
     };
     assert(run_arguments.parallel >= 1);
     assert(run_arguments.parallel <= compiler.parallel_max);
@@ -372,22 +479,32 @@ test {
     // Zig runs only the tests of files the test binary refers to, so this block refers to every
     // module of the compiler.
     //
-    _ = aarch64_code;
     _ = aarch64_encoder;
-    _ = ast;
-    _ = code_generator;
-    _ = code_place;
+    _ = chunked_reader;
     _ = compiler;
     _ = diagnostic_module;
     _ = elf_header;
+    _ = ir;
+    _ = machine_code;
     _ = macho_code_signature;
     _ = macho_file;
     _ = measure;
+    _ = parse_classes;
+    _ = parse_control_flow;
+    _ = parse_functions;
+    _ = parse_member_call;
+    _ = parse_modules;
+    _ = parse_operators;
+    _ = parse_patterns;
+    _ = parse_primary;
+    _ = parse_scopes;
+    _ = parse_statements;
     _ = parser;
     _ = pe_file;
-    _ = resolver;
+    _ = syntax_tree;
+    _ = syntax_tree_printer;
     _ = target_module;
     _ = tokenizer;
-    _ = x86_64_code;
+    _ = worker_allocator;
     _ = x86_64_encoder;
 }

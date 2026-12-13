@@ -1,0 +1,225 @@
+Program
+  body:
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: BinaryExpression operator=+
+          left: BinaryExpression operator=+
+            left: BinaryExpression operator=+
+              left: BinaryExpression operator=+
+                left: BinaryExpression operator=+
+                  left: BinaryExpression operator=+
+                    left: BinaryExpression operator=+
+                      left: MemberExpression
+                        object: Identifier a
+                        property: Identifier if
+                      right: MemberExpression
+                        object: Identifier a
+                        property: Identifier class
+                    right: MemberExpression
+                      object: Identifier a
+                      property: Identifier function
+                  right: MemberExpression
+                    object: Identifier a
+                    property: Identifier new
+                right: MemberExpression
+                  object: Identifier a
+                  property: Identifier typeof
+              right: MemberExpression
+                object: Identifier a
+                property: Identifier default
+            right: MemberExpression
+              object: Identifier a
+              property: Identifier import
+          right: MemberExpression
+            object: Identifier a
+            property: Identifier export
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: BinaryExpression operator=+
+          left: BinaryExpression operator=+
+            left: BinaryExpression operator=+
+              left: BinaryExpression operator=+
+                left: BinaryExpression operator=+
+                  left: BinaryExpression operator=+
+                    left: BinaryExpression operator=+
+                      left: BinaryExpression operator=+
+                        left: MemberExpression
+                          object: Identifier a
+                          property: Identifier await
+                        right: MemberExpression
+                          object: Identifier a
+                          property: Identifier yield
+                      right: MemberExpression
+                        object: Identifier a
+                        property: Identifier let
+                    right: MemberExpression
+                      object: Identifier a
+                      property: Identifier static
+                  right: MemberExpression
+                    object: Identifier a
+                    property: Identifier enum
+                right: MemberExpression
+                  object: Identifier a
+                  property: Identifier null
+              right: MemberExpression
+                object: Identifier a
+                property: Identifier true
+            right: MemberExpression
+              object: Identifier a
+              property: Identifier this
+          right: MemberExpression
+            object: Identifier a
+            property: Identifier super
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            Property kind=init
+              key: Identifier break
+              value: Literal 1
+            Property kind=init
+              key: Identifier case
+              value: Literal 2
+            Property kind=init
+              key: Identifier catch
+              value: Literal 3
+            Property kind=init
+              key: Identifier continue
+              value: Literal 4
+            Property kind=init
+              key: Identifier debugger
+              value: Literal 5
+            Property kind=init
+              key: Identifier delete
+              value: Literal 6
+            Property kind=init
+              key: Identifier do
+              value: Literal 7
+            Property kind=init
+              key: Identifier else
+              value: Literal 8
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            Property kind=init
+              key: Identifier finally
+              value: Literal 1
+            Property kind=init
+              key: Identifier for
+              value: Literal 2
+            Property kind=init
+              key: Identifier in
+              value: Literal 3
+            Property kind=init
+              key: Identifier instanceof
+              value: Literal 4
+            Property kind=init
+              key: Identifier return
+              value: Literal 5
+            Property kind=init
+              key: Identifier switch
+              value: Literal 6
+            Property kind=init
+              key: Identifier throw
+              value: Literal 7
+            Property kind=init
+              key: Identifier try
+              value: Literal 8
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            Property kind=init
+              key: Identifier var
+              value: Literal 1
+            Property kind=init
+              key: Identifier void
+              value: Literal 2
+            Property kind=init
+              key: Identifier while
+              value: Literal 3
+            Property kind=init
+              key: Identifier with
+              value: Literal 4
+            Property kind=init
+              key: Identifier implements
+              value: Literal 5
+            Property kind=init
+              key: Identifier interface
+              value: Literal 6
+            Property kind=init
+              key: Identifier package
+              value: Literal 7
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            Property kind=init
+              key: Identifier private
+              value: Literal 1
+            Property kind=init
+              key: Identifier protected
+              value: Literal 2
+            Property kind=init
+              key: Identifier public
+              value: Literal 3
+            Property kind=init
+              key: Identifier extends
+              value: Literal 4
+            Property kind=init
+              key: Identifier const
+              value: Literal 5
+    ExpressionStatement
+      expression: CallExpression
+        callee: MemberExpression
+          object: Identifier a
+          property: Identifier if
+    ExpressionStatement
+      expression: ChainExpression
+        expression: MemberExpression optional
+          object: Identifier a
+          property: Identifier class
+    ClassDeclaration
+      id: Identifier C
+      body: ClassBody
+        body:
+          MethodDefinition kind=method
+            key: Identifier if
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition static kind=method
+            key: Identifier class
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=get
+            key: Identifier function
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=set
+            key: Identifier new
+            value: FunctionExpression
+              params:
+                Identifier v
+              body: BlockStatement
+          PropertyDefinition
+            key: PrivateIdentifier if
+            value: Literal 1
+          PropertyDefinition
+            key: PrivateIdentifier await
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier exported
+          init: Literal 1
+    ExportNamedDeclaration
+      specifiers:
+        ExportSpecifier
+          local: Identifier exported
+          exported: Identifier if

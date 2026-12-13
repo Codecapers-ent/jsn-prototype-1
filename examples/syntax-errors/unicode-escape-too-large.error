@@ -1,0 +1,1 @@
+examples/syntax-errors/unicode-escape-too-large.js:2:6: A `\u` escape needs four hex digits, or hex digits up to `10FFFF` in braces.

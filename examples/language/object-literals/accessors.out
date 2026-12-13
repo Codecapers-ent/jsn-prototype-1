@@ -1,0 +1,8 @@
+12 4x3
+20 10 2
+assigning to a property with only a getter throws TypeError and area stays 20
+212
+0
+TypeError: celsius must be a number
+function undefined true true
+7 read, write 6, read, write 7, read

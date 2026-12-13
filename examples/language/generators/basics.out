@@ -1,0 +1,19 @@
+created, nothing has run yet
+  started
+{ value: 'first', done: false }
+  resumed once
+{ value: 'second', done: false }
+  resumed twice
+{ value: 'done', done: true }
+{ value: undefined, done: true }
+  started
+  resumed once
+  resumed twice
+for-of skips the return value: [ 'first', 'second' ]
+[ 0, 3, 6, 9 ] [ 5, 6, 7 ]
+what is your name?
+hello Sol, how old are you?
+Sol is 33
+method generator
+tree in depth-first order: 1 2 3 4
+true [object Generator]

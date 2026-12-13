@@ -332,3 +332,244 @@ test "encode_je_relative32 encodes the displacement" {
     // je +0x171
     try expectEqualSlices(u8, "\x0f\x84\x71\x01\x00\x00", &encoder.encode_je_relative32(0x171));
 }
+
+//
+// Checks the `push rbp`, `leave`, `or qword [rsp], 0` and `dec rax` bytes.
+//
+test "push_rbp, leave, probe_rsp and dec_rax are the assembler's bytes" {
+    // push rbp
+    try expectEqualSlices(u8, "\x55", &encoder.push_rbp);
+    // leave
+    try expectEqualSlices(u8, "\xc9", &encoder.leave);
+    // or qword ptr [rsp], 0
+    try expectEqualSlices(u8, "\x48\x83\x0c\x24\x00", &encoder.probe_rsp);
+    // dec rax
+    try expectEqualSlices(u8, "\x48\xff\xc8", &encoder.dec_rax);
+}
+
+//
+// Checks `sub rsp, imm32` with a page and a larger frame.
+//
+test "encode_sub_rsp_immediate32 encodes the immediate" {
+    // sub rsp, 0x1000
+    try expectEqualSlices(
+        u8,
+        "\x48\x81\xec\x00\x10\x00\x00",
+        &encoder.encode_sub_rsp_immediate32(0x1000),
+    );
+    // sub rsp, 0x12340
+    try expectEqualSlices(
+        u8,
+        "\x48\x81\xec\x40\x23\x01\x00",
+        &encoder.encode_sub_rsp_immediate32(0x12340),
+    );
+}
+
+//
+// Checks `jne rel8` with the backward displacement of the stack probe loop and a forward one.
+//
+test "encode_jne_relative8 encodes the displacement" {
+    // jne -17
+    try expectEqualSlices(u8, "\x75\xef", &encoder.encode_jne_relative8(-17));
+    // jne +0x7f
+    try expectEqualSlices(u8, "\x75\x7f", &encoder.encode_jne_relative8(0x7f));
+}
+
+//
+// Checks `jmp rel32` with a forward and a backward displacement.
+//
+test "encode_jmp_relative32 encodes the displacement" {
+    // jmp +0x12345678
+    try expectEqualSlices(u8, "\xe9\x78\x56\x34\x12", &encoder.encode_jmp_relative32(0x12345678));
+    // jmp -5
+    try expectEqualSlices(u8, "\xe9\xfb\xff\xff\xff", &encoder.encode_jmp_relative32(-5));
+}
+
+//
+// Checks the shared disp8 memory operand encoder with a low and an extended register.
+//
+test "__encode_memory_displacement8 places the registers and the displacement" {
+    // mov rax, qword ptr [rbp - 8]
+    try expectEqualSlices(
+        u8,
+        "\x48\x8b\x45\xf8",
+        &encoder.__encode_memory_displacement8(0x8b, .rax, .rbp, -8),
+    );
+    // lea rdx, [r11 + 100]
+    try expectEqualSlices(
+        u8,
+        "\x49\x8d\x53\x64",
+        &encoder.__encode_memory_displacement8(0x8d, .rdx, .r11, 100),
+    );
+}
+
+//
+// Checks the shared disp32 memory operand encoder with a low and an extended register.
+//
+test "__encode_memory_displacement32 places the registers and the displacement" {
+    // mov rdi, qword ptr [rbp - 0x1000]
+    try expectEqualSlices(
+        u8,
+        "\x48\x8b\xbd\x00\xf0\xff\xff",
+        &encoder.__encode_memory_displacement32(0x8b, .rdi, .rbp, -0x1000),
+    );
+    // mov qword ptr [r11 + 256], r9
+    try expectEqualSlices(
+        u8,
+        "\x4d\x89\x8b\x00\x01\x00\x00",
+        &encoder.__encode_memory_displacement32(0x89, .r9, .r11, 256),
+    );
+}
+
+//
+// Checks `mov r64, [base + disp8]` with the lowest displacement, an extended register and a zero
+// displacement, which the assembler writes in this form when asked with {disp8}.
+//
+test "encode_load64_displacement8 encodes each operand" {
+    // mov r9, qword ptr [rbp - 128]
+    try expectEqualSlices(
+        u8,
+        "\x4c\x8b\x4d\x80",
+        &encoder.encode_load64_displacement8(.r9, .rbp, -128),
+    );
+    // {disp8} mov rax, qword ptr [rax]
+    try expectEqualSlices(
+        u8,
+        "\x48\x8b\x40\x00",
+        &encoder.encode_load64_displacement8(.rax, .rax, 0),
+    );
+}
+
+//
+// Checks `mov r64, [base + disp32]` with a negative and the largest displacement.
+//
+test "encode_load64_displacement32 encodes each operand" {
+    // mov rdi, qword ptr [rbp - 4096]
+    try expectEqualSlices(
+        u8,
+        "\x48\x8b\xbd\x00\xf0\xff\xff",
+        &encoder.encode_load64_displacement32(.rdi, .rbp, -4096),
+    );
+    // mov r11, qword ptr [r11 + 2147483647]
+    try expectEqualSlices(
+        u8,
+        "\x4d\x8b\x9b\xff\xff\xff\x7f",
+        &encoder.encode_load64_displacement32(.r11, .r11, 0x7fffffff),
+    );
+}
+
+//
+// Checks `mov [base + disp8], r64` with the frame pointer and a pointer in rax.
+//
+test "encode_store64_displacement8 encodes each operand" {
+    // mov qword ptr [rbp - 16], rax
+    try expectEqualSlices(
+        u8,
+        "\x48\x89\x45\xf0",
+        &encoder.encode_store64_displacement8(.rbp, -16, .rax),
+    );
+    // mov qword ptr [rax + 8], rcx
+    try expectEqualSlices(
+        u8,
+        "\x48\x89\x48\x08",
+        &encoder.encode_store64_displacement8(.rax, 8, .rcx),
+    );
+}
+
+//
+// Checks `mov [base + disp32], r64` with an extended source and an extended base.
+//
+test "encode_store64_displacement32 encodes each operand" {
+    // mov qword ptr [rbp - 8192], r8
+    try expectEqualSlices(
+        u8,
+        "\x4c\x89\x85\x00\xe0\xff\xff",
+        &encoder.encode_store64_displacement32(.rbp, -8192, .r8),
+    );
+    // mov qword ptr [r11 + 256], r9
+    try expectEqualSlices(
+        u8,
+        "\x4d\x89\x8b\x00\x01\x00\x00",
+        &encoder.encode_store64_displacement32(.r11, 256, .r9),
+    );
+}
+
+//
+// Checks `lea r64, [base + disp8]` with the frame pointer and an extended base.
+//
+test "encode_lea_displacement8 encodes each operand" {
+    // lea rax, [rbp - 8]
+    try expectEqualSlices(
+        u8,
+        "\x48\x8d\x45\xf8",
+        &encoder.encode_lea_displacement8(.rax, .rbp, -8),
+    );
+    // lea rdx, [r11 + 100]
+    try expectEqualSlices(
+        u8,
+        "\x49\x8d\x53\x64",
+        &encoder.encode_lea_displacement8(.rdx, .r11, 100),
+    );
+}
+
+//
+// Checks `lea r64, [base + disp32]` with an extended destination.
+//
+test "encode_lea_displacement32 encodes each operand" {
+    // lea r11, [rbp - 65536]
+    try expectEqualSlices(
+        u8,
+        "\x4c\x8d\x9d\x00\x00\xff\xff",
+        &encoder.encode_lea_displacement32(.r11, .rbp, -65536),
+    );
+}
+
+//
+// Checks the shared register-register encoder with the cmp and add opcodes.
+//
+test "__encode_register64_register64 places both registers" {
+    // cmp rax, rcx
+    try expectEqualSlices(
+        u8,
+        "\x48\x39\xc8",
+        &encoder.__encode_register64_register64(0x39, .rax, .rcx),
+    );
+    // add r11, rdx
+    try expectEqualSlices(
+        u8,
+        "\x49\x01\xd3",
+        &encoder.__encode_register64_register64(0x01, .r11, .rdx),
+    );
+}
+
+//
+// Checks `cmp r64, r64` with low and extended registers.
+//
+test "encode_cmp_register64_register64 encodes both registers" {
+    // cmp rax, rcx
+    try expectEqualSlices(
+        u8,
+        "\x48\x39\xc8",
+        &encoder.encode_cmp_register64_register64(.rax, .rcx),
+    );
+    // cmp r11, r9
+    try expectEqualSlices(u8, "\x4d\x39\xcb", &encoder.encode_cmp_register64_register64(.r11, .r9));
+}
+
+//
+// Checks `add r64, r64` with low and extended registers.
+//
+test "encode_add_register64_register64 encodes both registers" {
+    // add rax, rcx
+    try expectEqualSlices(
+        u8,
+        "\x48\x01\xc8",
+        &encoder.encode_add_register64_register64(.rax, .rcx),
+    );
+    // add r11, rdx
+    try expectEqualSlices(
+        u8,
+        "\x49\x01\xd3",
+        &encoder.encode_add_register64_register64(.r11, .rdx),
+    );
+}

@@ -1,0 +1,9 @@
+start
+timer A
+resumed after A
+timer C
+timer B
+resumed after B and C
+interval ran 4 times
+end of module
+the program waits for this timer

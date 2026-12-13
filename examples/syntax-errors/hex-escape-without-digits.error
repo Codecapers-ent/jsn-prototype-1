@@ -1,0 +1,1 @@
+examples/syntax-errors/hex-escape-without-digits.js:2:6: A `\x` escape needs two hex digits.

@@ -1,0 +1,19 @@
+1,9,25,49,81
+11,12,13
+1,-1,2,-2,3,-3,4,-4
+15 106
+true true 7
+forEach 1 0
+forEach 2 1
+forEach 3 2
+0:1 1:2 2:3
+0
+1,2
+1,2,3
+AB
+k1
+bc
+take(-1): RangeError
+flatMap to a number: TypeError
+reduce of nothing: TypeError
+0 function

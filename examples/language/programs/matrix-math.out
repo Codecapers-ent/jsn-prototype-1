@@ -1,0 +1,22 @@
+product:
+|  58  64 |
+| 139 154 |
+transpose:
+| 1 4 |
+| 2 5 |
+| 3 6 |
+RangeError: cannot multiply 2x3 by 2x3
+determinant: 4
+inverse:
+| 0.75  0.5 0.25 |
+|  0.5    1  0.5 |
+| 0.25  0.5 0.75 |
+check:
+| 1 0 0 |
+| 0 1 0 |
+| 0 0 1 |
+solution x, y, z:
+|  1 |
+| -2 |
+| -2 |
+the matrix is singular

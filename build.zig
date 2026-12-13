@@ -41,6 +41,9 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(measure);
 
+    const runtime_images = add_runtime_images(b);
+    install_runtime_images(b, runtime_images);
+
     const unit_tests = b.addTest(.{
         .name = "jsn-tests",
         .root_module = b.createModule(.{
@@ -53,4 +56,93 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(unit_tests);
     const test_step = b.step("test", "Run every unit test.");
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
+}
+
+//
+// The two runtime images jsn embeds and places in every executable it writes: one for x86_64
+// targets and one for aarch64 targets.
+//
+pub const RuntimeImages = struct {
+    //
+    // The x86_64 image, for x86_64-linux, x86_64-macos and x86_64-windows.
+    //
+    x86_64: std.Build.LazyPath,
+
+    //
+    // The aarch64 image, for aarch64-linux and aarch64-macos.
+    //
+    aarch64: std.Build.LazyPath,
+};
+
+//
+// Compiles the runtime in src/runtime/ into the two runtime images and returns their paths. Each
+// image is a freestanding, position-independent static ELF executable with every jsn_ function
+// exported and its symbol table kept, so jsn's linker can place it in an executable for any
+// operating system and find the functions by name. The images are always optimized, whatever
+// -Doptimize says, because every compiled program runs them. The options keep the code free of
+// anything an operating system would have to supply: no thread-local storage (single-threaded),
+// no stack protector (it reads a canary from thread-local storage), no red zone (the runtime
+// switches stacks), x18 left alone on aarch64 (macOS owns it) and the baseline x86_64 processor.
+// The image's entry address is jsn_runtime_start, the function the executable's startup code
+// calls.
+//
+pub fn add_runtime_images(b: *std.Build) RuntimeImages {
+    return .{
+        .x86_64 = __add_runtime_images_image(b, .x86_64),
+        .aarch64 = __add_runtime_images_image(b, .aarch64),
+    };
+}
+
+//
+// Compiles the runtime image for one processor and returns the path of the emitted file.
+//
+pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) std.Build.LazyPath {
+    var query: std.Target.Query = .{
+        .cpu_arch = cpu_arch,
+        .os_tag = .freestanding,
+        .abi = .none,
+    };
+    switch (cpu_arch) {
+        .x86_64 => {
+            query.cpu_model = .baseline;
+        },
+        .aarch64 => {
+            query.cpu_model = .{ .explicit = &std.Target.aarch64.cpu.generic };
+            query.cpu_features_add = std.Target.aarch64.featureSet(&.{.reserve_x18});
+        },
+        else => {
+            @panic("The runtime images are built for x86_64 and aarch64.");
+        },
+    }
+    const image = b.addExecutable(.{
+        .name = b.fmt("jsn-runtime-{s}", .{@tagName(cpu_arch)}),
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/runtime/runtime.zig"),
+            .target = b.resolveTargetQuery(query),
+            .optimize = .ReleaseFast,
+            .single_threaded = true,
+            .stack_protector = false,
+            .red_zone = false,
+            .strip = false,
+            .pic = true,
+            .unwind_tables = .none,
+        }),
+        .linkage = .static,
+        .use_llvm = true,
+    });
+    image.pie = true;
+    image.entry = .{ .symbol_name = "jsn_runtime_start" };
+    image.rdynamic = true;
+    return image.getEmittedBin();
+}
+
+//
+// Installs the runtime images as zig-out/lib/jsn-runtime-x86_64 and jsn-runtime-aarch64, so
+// `zig build` builds them and they can be inspected with readelf.
+//
+pub fn install_runtime_images(b: *std.Build, runtime_images: RuntimeImages) void {
+    const install_x86_64 = b.addInstallFile(runtime_images.x86_64, "lib/jsn-runtime-x86_64");
+    const install_aarch64 = b.addInstallFile(runtime_images.aarch64, "lib/jsn-runtime-aarch64");
+    b.getInstallStep().dependOn(&install_x86_64.step);
+    b.getInstallStep().dependOn(&install_aarch64.step);
 }

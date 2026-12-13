@@ -1,0 +1,237 @@
+Program
+  body:
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        params:
+          Identifier a
+        body: Identifier a
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        params:
+          Identifier a
+        body: Identifier a
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        body: Literal 1
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        params:
+          Identifier a
+          Identifier b
+        body: BinaryExpression operator=+
+          left: Identifier a
+          right: Identifier b
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        params:
+          Identifier a
+          Identifier b
+        body: Identifier a
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        params:
+          AssignmentPattern
+            left: Identifier a
+            right: Literal 1
+          ObjectPattern
+            properties:
+              Property shorthand kind=init
+                key: Identifier b
+                value: Identifier b
+          ArrayPattern
+            elements:
+              Identifier c
+          RestElement
+            argument: Identifier d
+        body: Identifier d
+    ExpressionStatement
+      expression: ArrowFunctionExpression
+        params:
+          Identifier a
+        body: BlockStatement
+          body:
+            ReturnStatement
+              argument: Identifier a
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        params:
+          Identifier a
+        body: ObjectExpression
+          properties:
+            Property kind=init
+              key: Identifier object
+              value: Literal true
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        params:
+          Identifier a
+        body: ArrowFunctionExpression expression
+          params:
+            Identifier b
+          body: ArrowFunctionExpression expression
+            params:
+              Identifier c
+            body: BinaryExpression operator=+
+              left: BinaryExpression operator=+
+                left: Identifier a
+                right: Identifier b
+              right: Identifier c
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression async
+        params:
+          Identifier a
+        body: AwaitExpression
+          argument: Identifier a
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression async
+        params:
+          Identifier a
+          Identifier b
+        body: AwaitExpression
+          argument: Identifier a
+    ExpressionStatement
+      expression: ArrowFunctionExpression async
+        body: BlockStatement
+    ExpressionStatement
+      expression: ArrowFunctionExpression async
+        params:
+          Identifier x
+        body: BlockStatement
+          body:
+            ForOfStatement await
+              left: VariableDeclaration kind=const
+                declarations:
+                  VariableDeclarator
+                    id: Identifier y
+              right: Identifier x
+              body: BlockStatement
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        body: ArrowFunctionExpression
+          body: BlockStatement
+    ExpressionStatement
+      expression: CallExpression
+        callee: Identifier f
+        arguments:
+          ArrowFunctionExpression expression
+            params:
+              Identifier a
+            body: Identifier a
+          ArrowFunctionExpression expression
+            params:
+              Identifier b
+            body: Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrowFunctionExpression expression
+          params:
+            Identifier y
+          body: ConditionalExpression
+            test: Identifier y
+            consequent: Literal 1
+            alternate: Literal 2
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrowFunctionExpression expression
+          params:
+            Identifier y
+          body: ArrowFunctionExpression expression
+            params:
+              Identifier z
+            body: Identifier z
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrowFunctionExpression expression
+          params:
+            Identifier async
+          body: Identifier async
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrowFunctionExpression expression
+          params:
+            Identifier async
+          body: Identifier async
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrowFunctionExpression expression async
+          params:
+            Identifier async
+          body: Identifier async
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrowFunctionExpression
+          body: BlockStatement
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        params:
+          ObjectPattern
+            properties:
+              Property shorthand kind=init
+                key: Identifier a
+                value: AssignmentPattern
+                  left: Identifier a
+                  right: Literal 1
+              Property kind=init
+                key: Identifier b
+                value: ObjectPattern
+                  properties:
+                    Property shorthand kind=init
+                      key: Identifier c
+                      value: Identifier c
+        body: BinaryExpression operator=+
+          left: Identifier a
+          right: Identifier c
+    ExpressionStatement
+      expression: ArrowFunctionExpression expression
+        params:
+          ArrayPattern
+            elements:
+              Identifier a
+              null
+              Identifier b
+          ObjectPattern
+            properties:
+              Property shorthand kind=init
+                key: Identifier length
+                value: Identifier length
+        body: Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrowFunctionExpression expression async
+          params:
+            ObjectPattern
+              properties:
+                Property shorthand kind=init
+                  key: Identifier a
+                  value: Identifier a
+            AssignmentPattern
+              left: ArrayPattern
+                elements:
+                  Identifier b
+              right: ArrayExpression
+          body: Identifier a
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrowFunctionExpression expression
+          params:
+            Identifier a
+            AssignmentPattern
+              left: ObjectPattern
+                properties:
+                  Property shorthand kind=init
+                    key: Identifier b
+                    value: Identifier b
+              right: ObjectExpression
+            RestElement
+              argument: ArrayPattern
+                elements:
+                  Identifier c
+          body: Identifier c

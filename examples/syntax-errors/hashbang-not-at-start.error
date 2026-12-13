@@ -1,0 +1,1 @@
+examples/syntax-errors/hashbang-not-at-start.js:3:1: Expected a name after `#`.

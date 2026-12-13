@@ -1,0 +1,10 @@
+valid
+missing: name
+MissingFieldError: name is required true MissingFieldError
+invalid: age: age must not be negative
+ValidationError: age must not be negative true ValidationError
+finally runs before the return
+try
+finally wins
+object true
+caught without a binding

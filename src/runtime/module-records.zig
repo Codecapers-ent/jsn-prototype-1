@@ -1,0 +1,574 @@
+//
+// The module graph at run time: one record per module of the program, linking (running every
+// module's instantiate function) and the spec's Evaluate with InnerModuleEvaluation, cycles and
+// asynchronous modules (top-level await), plus dynamic import(), namespaces and import.meta.
+//
+
+const std = @import("std");
+const errors = @import("errors.zig");
+const function = @import("function.zig");
+const gc = @import("gc.zig");
+const module_namespace = @import("module-namespace.zig");
+const object = @import("object.zig");
+const program_info = @import("program-info.zig");
+const promise = @import("promise.zig");
+const property_table = @import("property-table.zig");
+const runtime_state = @import("runtime-state.zig");
+const string = @import("string.zig");
+const value_module = @import("value.zig");
+
+const assert = std.debug.assert;
+const Runtime = runtime_state.Runtime;
+const Thrown = runtime_state.Thrown;
+const Value = value_module.Value;
+const empty_value = value_module.empty_value;
+const undefined_value = value_module.undefined_value;
+
+//
+// The index dynamic import() passes for a specifier that names no compiled-in module.
+//
+pub const missing_module: u64 = std.math.maxInt(u64);
+
+//
+// A module's evaluation status.
+//
+pub const Status = enum(u8) {
+    linked,
+    evaluating,
+    evaluating_async,
+    evaluated,
+};
+
+//
+// The run-time state of one module (a Cyclic Module Record's fields).
+//
+pub const ModuleRecord = struct {
+    //
+    // Its evaluation status.
+    //
+    status: Status = .linked,
+
+    //
+    // [[DFSIndex]] and [[DFSAncestorIndex]] of InnerModuleEvaluation.
+    //
+    dfs_index: u64 = 0,
+    dfs_ancestor_index: u64 = 0,
+
+    //
+    // The index of the root of its strongly connected component.
+    //
+    cycle_root: u64 = 0,
+
+    //
+    // Whether its body has top-level await.
+    //
+    has_top_level_await: bool = false,
+
+    //
+    // [[AsyncEvaluation]] and its order number.
+    //
+    async_evaluation: bool = false,
+    async_evaluation_order: u64 = 0,
+
+    //
+    // [[PendingAsyncDependencies]].
+    //
+    pending_async_dependencies: u64 = 0,
+
+    //
+    // [[AsyncParentModules]]: indexes of modules waiting for this one.
+    //
+    async_parent_modules: std.ArrayList(u64) = .empty,
+
+    //
+    // The promise of [[TopLevelCapability]], or UNDEFINED.
+    //
+    top_level_promise: Value = undefined_value,
+
+    //
+    // [[EvaluationError]]'s thrown value, or EMPTY.
+    //
+    evaluation_error: Value = empty_value,
+
+    //
+    // Its namespace object, or UNDEFINED until made.
+    //
+    namespace: Value = undefined_value,
+
+    //
+    // Its import.meta object, or UNDEFINED until made.
+    //
+    import_meta: Value = undefined_value,
+};
+
+//
+// The module records with the counter of asynchronous evaluation order.
+//
+pub const ModuleTable = struct {
+    //
+    // One record per module, in program order.
+    //
+    records: []ModuleRecord,
+
+    //
+    // The next [[AsyncEvaluationOrder]].
+    //
+    next_async_order: u64 = 1,
+};
+
+//
+// Returns the module table of the runtime.
+//
+pub fn table_of(rt: *Runtime) *ModuleTable {
+    assert(rt.module_records != 0);
+    return @ptrFromInt(rt.module_records);
+}
+
+//
+// Returns the record of module `index`.
+//
+pub fn record_of(rt: *Runtime, index: u64) *ModuleRecord {
+    const table = table_of(rt);
+    assert(index < table.records.len);
+    return &table.records[index];
+}
+
+//
+// Makes the module records for the program.
+//
+pub fn init_module_records(rt: *Runtime) void {
+    const program = rt.program.?;
+    const gpa = runtime_state.system_allocator(rt);
+    const table = gpa.create(ModuleTable) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    table.* = .{ .records = gpa.alloc(ModuleRecord, program.module_count) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    } };
+    for (table.records, program_info.modules_of(program)) |*record, *module| {
+        record.* = .{ .has_top_level_await = module.flags & program_info.module_flag_async != 0 };
+    }
+    rt.module_records = @intFromPtr(table);
+}
+
+//
+// Frees the module records.
+//
+pub fn deinit_module_records(rt: *Runtime) void {
+    if (rt.module_records == 0) {
+        return;
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    const table = table_of(rt);
+    for (table.records) |*record| {
+        record.async_parent_modules.deinit(gpa);
+    }
+    gpa.free(table.records);
+    gpa.destroy(table);
+    rt.module_records = 0;
+}
+
+//
+// Marks the values module records hold, as GC roots.
+//
+pub fn mark_module_records(rt: *Runtime, mark_stack: *gc.MarkStack) void {
+    if (rt.module_records == 0) {
+        return;
+    }
+    for (table_of(rt).records) |*record| {
+        gc.mark_word(rt, mark_stack, record.top_level_promise);
+        gc.mark_word(rt, mark_stack, record.evaluation_error);
+        gc.mark_word(rt, mark_stack, record.namespace);
+        gc.mark_word(rt, mark_stack, record.import_meta);
+    }
+}
+
+//
+// Returns the ModuleInfo of module `index`.
+//
+pub fn info_of(rt: *Runtime, index: u64) *const program_info.ModuleInfo {
+    const modules = program_info.modules_of(rt.program.?);
+    assert(index < modules.len);
+    return &modules[index];
+}
+
+//
+// Calls a module's compiled function (instantiate or body) by its FunctionInfo: a plain call
+// for a synchronous one, a started async function (returning its promise) for an async body.
+//
+pub fn call_module_function(rt: *Runtime, info_address: u64) Thrown!Value {
+    const info = program_info.function_info_at(info_address);
+    const callee = function.create_function(rt, info, 0, undefined_value);
+    return function.call_function(rt, callee, undefined_value, &.{});
+}
+
+//
+// Links the program: runs every module's instantiate function in order, which creates the
+// module environments and their hoisted functions.
+//
+pub fn link_modules(rt: *Runtime) Thrown!void {
+    const program = rt.program.?;
+    for (program_info.modules_of(program)) |*module| {
+        _ = try call_module_function(rt, module.instantiate_info);
+    }
+}
+
+//
+// Evaluate(): evaluates a module and what it imports, returning the promise of its top-level
+// capability, which settles when it and every asynchronous dependency has run.
+//
+pub fn evaluate(rt: *Runtime, start: u64) Value {
+    var index = start;
+    var record = record_of(rt, index);
+    if (record.status == .evaluating_async or record.status == .evaluated) {
+        index = record.cycle_root;
+        record = record_of(rt, index);
+    }
+    if (record.top_level_promise != undefined_value) {
+        return record.top_level_promise;
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    var stack: std.ArrayList(u64) = .empty;
+    defer stack.deinit(gpa);
+    const capability = promise.create_intrinsic_promise(rt);
+    record.top_level_promise = capability;
+    if (inner_module_evaluation(rt, index, &stack, 0)) |_| {
+        if (!record_of(rt, index).async_evaluation) {
+            promise.fulfill_promise(rt, capability, undefined_value);
+        }
+    } else |_| {
+        const thrown = promise.take_exception(rt);
+        for (stack.items) |member| {
+            const failed = record_of(rt, member);
+            failed.status = .evaluated;
+            failed.evaluation_error = thrown;
+        }
+        promise.reject_promise(rt, capability, thrown);
+    }
+    return capability;
+}
+
+//
+// InnerModuleEvaluation: depth-first evaluation that finds strongly connected components, runs
+// synchronous bodies in post order and starts asynchronous ones once their dependencies finish.
+//
+pub fn inner_module_evaluation(rt: *Runtime, index: u64, stack: *std.ArrayList(u64), dfs_index: u64) Thrown!u64 {
+    const gpa = runtime_state.system_allocator(rt);
+    const record = record_of(rt, index);
+    if (record.status == .evaluating_async or record.status == .evaluated) {
+        if (record.evaluation_error != empty_value) {
+            return runtime_state.throw_value(rt, record.evaluation_error);
+        }
+        return dfs_index;
+    }
+    if (record.status == .evaluating) {
+        return dfs_index;
+    }
+    record.status = .evaluating;
+    record.dfs_index = dfs_index;
+    record.dfs_ancestor_index = dfs_index;
+    record.pending_async_dependencies = 0;
+    var next_index = dfs_index + 1;
+    stack.append(gpa, index) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    for (program_info.requested_modules_of(info_of(rt, index))) |required_index| {
+        next_index = try inner_module_evaluation(rt, required_index, stack, next_index);
+        var required = record_of(rt, required_index);
+        if (required.status == .evaluating) {
+            record.dfs_ancestor_index = @min(record.dfs_ancestor_index, required.dfs_ancestor_index);
+        } else {
+            required = record_of(rt, required.cycle_root);
+            if (required.evaluation_error != empty_value) {
+                return runtime_state.throw_value(rt, required.evaluation_error);
+            }
+        }
+        if (required.async_evaluation) {
+            record.pending_async_dependencies += 1;
+            required.async_parent_modules.append(gpa, index) catch {
+                runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+            };
+        }
+    }
+    if (record.pending_async_dependencies > 0 or record.has_top_level_await) {
+        const table = table_of(rt);
+        record.async_evaluation = true;
+        record.async_evaluation_order = table.next_async_order;
+        table.next_async_order += 1;
+        if (record.pending_async_dependencies == 0) {
+            try execute_async_module(rt, index);
+        }
+    } else {
+        _ = try call_module_function(rt, info_of(rt, index).body_info);
+    }
+    assert(record.dfs_ancestor_index <= record.dfs_index);
+    if (record.dfs_ancestor_index == record.dfs_index) {
+        while (stack.pop()) |member_index| {
+            const member = record_of(rt, member_index);
+            member.status = .evaluated;
+            if (member.async_evaluation) {
+                member.status = .evaluating_async;
+            }
+            member.cycle_root = index;
+            if (member_index == index) {
+                break;
+            }
+        }
+    }
+    return next_index;
+}
+
+//
+// ExecuteAsyncModule: runs a module body that has top-level await (or waits for asynchronous
+// dependencies) and continues the graph when its promise settles.
+//
+pub fn execute_async_module(rt: *Runtime, index: u64) Thrown!void {
+    const body = try call_module_function(rt, info_of(rt, index).body_info);
+    var settled = body;
+    if (!promise.is_promise(body)) {
+        settled = promise.create_intrinsic_promise(rt);
+        promise.fulfill_promise(rt, settled, undefined_value);
+    }
+    const empty = runtime_state.name_value(rt, .empty);
+    const on_fulfilled = function.create_native_function(rt, &__execute_async_module_fulfilled, empty, 1, .{});
+    const on_rejected = function.create_native_function(rt, &__execute_async_module_rejected, empty, 1, .{});
+    const number = value_module.from_number(@floatFromInt(index));
+    function.function_of(on_fulfilled).slots[0] = number;
+    function.function_of(on_rejected).slots[0] = number;
+    promise.perform_then(rt, settled, on_fulfilled, on_rejected, null, undefined_value);
+}
+
+//
+// Returns the module index a module reaction function keeps in its first slot.
+//
+pub fn __module_index_of(callee: Value) u64 {
+    const number = value_module.to_number_unchecked(function.function_of(callee).slots[0]);
+    return @intFromFloat(number);
+}
+
+//
+// The fulfill reaction of an asynchronous module's body.
+//
+pub fn __execute_async_module_fulfilled(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = argument_count;
+    _ = arguments;
+    _ = new_target;
+    async_module_fulfilled(rt, __module_index_of(callee));
+    return undefined_value;
+}
+
+//
+// The reject reaction of an asynchronous module's body.
+//
+pub fn __execute_async_module_rejected(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = new_target;
+    const reason = function.argument_at(function.arguments_slice(argument_count, arguments), 0);
+    async_module_rejected(rt, __module_index_of(callee), reason);
+    return undefined_value;
+}
+
+//
+// AsyncModuleExecutionFulfilled: marks the module evaluated, resolves its capability and runs
+// the waiting ancestors whose dependencies are now all done, in asynchronous evaluation order.
+//
+pub fn async_module_fulfilled(rt: *Runtime, index: u64) void {
+    const gpa = runtime_state.system_allocator(rt);
+    const record = record_of(rt, index);
+    if (record.status == .evaluated) {
+        assert(record.evaluation_error != empty_value);
+        return;
+    }
+    record.async_evaluation = false;
+    record.status = .evaluated;
+    if (record.top_level_promise != undefined_value) {
+        promise.fulfill_promise(rt, record.top_level_promise, undefined_value);
+    }
+    var ready: std.ArrayList(u64) = .empty;
+    defer ready.deinit(gpa);
+    gather_available_ancestors(rt, index, &ready);
+    std.mem.sort(u64, ready.items, rt, __async_module_fulfilled_less);
+    for (ready.items) |ready_index| {
+        const ancestor = record_of(rt, ready_index);
+        if (ancestor.status == .evaluated) {
+            continue;
+        }
+        if (ancestor.has_top_level_await) {
+            execute_async_module(rt, ready_index) catch {
+                async_module_rejected(rt, ready_index, promise.take_exception(rt));
+            };
+            continue;
+        }
+        if (call_module_function(rt, info_of(rt, ready_index).body_info)) |_| {
+            ancestor.async_evaluation = false;
+            ancestor.status = .evaluated;
+            if (ancestor.top_level_promise != undefined_value) {
+                promise.fulfill_promise(rt, ancestor.top_level_promise, undefined_value);
+            }
+        } else |_| {
+            async_module_rejected(rt, ready_index, promise.take_exception(rt));
+        }
+    }
+}
+
+//
+// Orders modules by their asynchronous evaluation order.
+//
+pub fn __async_module_fulfilled_less(rt: *Runtime, left: u64, right: u64) bool {
+    return record_of(rt, left).async_evaluation_order < record_of(rt, right).async_evaluation_order;
+}
+
+//
+// GatherAvailableAncestors: the waiting parents whose last pending dependency this was, and
+// (for synchronous ones) their parents in turn.
+//
+pub fn gather_available_ancestors(rt: *Runtime, index: u64, ready: *std.ArrayList(u64)) void {
+    const gpa = runtime_state.system_allocator(rt);
+    const parents = record_of(rt, index).async_parent_modules.items;
+    for (parents) |parent_index| {
+        if (std.mem.indexOfScalar(u64, ready.items, parent_index) != null) {
+            continue;
+        }
+        const parent = record_of(rt, parent_index);
+        if (record_of(rt, parent.cycle_root).evaluation_error != empty_value) {
+            continue;
+        }
+        assert(parent.pending_async_dependencies > 0);
+        parent.pending_async_dependencies -= 1;
+        if (parent.pending_async_dependencies == 0) {
+            ready.append(gpa, parent_index) catch {
+                runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+            };
+            if (!parent.has_top_level_await) {
+                gather_available_ancestors(rt, parent_index, ready);
+            }
+        }
+    }
+}
+
+//
+// AsyncModuleExecutionRejected: records the error on the module and every waiting ancestor and
+// rejects their capabilities.
+//
+pub fn async_module_rejected(rt: *Runtime, index: u64, reason: Value) void {
+    const record = record_of(rt, index);
+    if (record.status == .evaluated) {
+        return;
+    }
+    record.evaluation_error = reason;
+    record.status = .evaluated;
+    for (record.async_parent_modules.items) |parent_index| {
+        async_module_rejected(rt, parent_index, reason);
+    }
+    if (record.top_level_promise != undefined_value) {
+        promise.reject_promise(rt, record.top_level_promise, reason);
+    }
+}
+
+//
+// Returns module `index`'s namespace object, making it on first use.
+//
+pub fn namespace_of(rt: *Runtime, index: u64) Value {
+    const record = record_of(rt, index);
+    if (record.namespace == undefined_value) {
+        record.namespace = module_namespace.create_namespace(rt, index);
+    }
+    return record.namespace;
+}
+
+//
+// import(): a promise for the namespace of a compiled-in module, after evaluating it; a rejected
+// promise for a specifier that names no compiled-in module.
+//
+pub fn dynamic_import(rt: *Runtime, index: u64, specifier: Value) Thrown!Value {
+    const result = promise.create_intrinsic_promise(rt);
+    if (index == missing_module) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Cannot find module '");
+        if (value_module.is_string(specifier)) {
+            errors.append_string(rt, &message, specifier);
+        }
+        errors.append_text(rt, &message, "'");
+        const gpa = runtime_state.system_allocator(rt);
+        const reason = errors.create_error(rt, .type_error, message.items);
+        message.deinit(gpa);
+        promise.reject_promise(rt, result, reason);
+        return result;
+    }
+    const record = record_of(rt, index);
+    if (record.status == .evaluating) {
+        promise.fulfill_promise(rt, result, namespace_of(rt, index));
+        return result;
+    }
+    const evaluated = evaluate(rt, index);
+    const empty = runtime_state.name_value(rt, .empty);
+    const on_fulfilled = function.create_native_function(rt, &__dynamic_import_fulfilled, empty, 1, .{});
+    function.function_of(on_fulfilled).slots[0] = value_module.from_number(@floatFromInt(index));
+    promise.perform_then(rt, evaluated, on_fulfilled, undefined_value, .{ .promise = result }, undefined_value);
+    return result;
+}
+
+//
+// The fulfill reaction of import(): returns the module's namespace.
+//
+pub fn __dynamic_import_fulfilled(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = argument_count;
+    _ = arguments;
+    _ = new_target;
+    return namespace_of(rt, __module_index_of(callee));
+}
+
+//
+// Returns module `index`'s import.meta object: null prototype, `url` the file URL of its path.
+//
+pub fn import_meta_of(rt: *Runtime, index: u64) Value {
+    const record = record_of(rt, index);
+    if (record.import_meta != undefined_value) {
+        return record.import_meta;
+    }
+    const meta = object.create_object(rt, value_module.null_value);
+    const gpa = runtime_state.system_allocator(rt);
+    var url: std.ArrayList(u8) = .empty;
+    defer url.deinit(gpa);
+    append_file_url(rt, &url, program_info.path_of(info_of(rt, index)));
+    const url_value = string.string_from_wtf8(rt, url.items);
+    object.add_property(rt, meta, runtime_state.name_value(rt, .url), url_value, undefined_value, property_table.attribute.default_data);
+    record.import_meta = meta;
+    return meta;
+}
+
+//
+// Appends the file URL of a path: `file://`, a slash before a drive letter, forward slashes,
+// and percent escapes for bytes outside the characters URLs keep as they are.
+//
+pub fn append_file_url(rt: *Runtime, url: *std.ArrayList(u8), path: []const u8) void {
+    const gpa = runtime_state.system_allocator(rt);
+    const kept = "-._~!$&'()*+,;=:@/";
+    url.appendSlice(gpa, "file://") catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    if (path.len == 0 or (path[0] != '/' and path[0] != '\\')) {
+        url.append(gpa, '/') catch {
+            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        };
+    }
+    for (path) |byte| {
+        var buffer: [3]u8 = undefined;
+        buffer[0] = byte;
+        var piece: []const u8 = buffer[0..1];
+        if (byte == '\\') {
+            piece = "/";
+        } else if (!std.ascii.isAlphanumeric(byte) and std.mem.indexOfScalar(u8, kept, byte) == null) {
+            piece = std.fmt.bufPrint(&buffer, "%{X:0>2}", .{byte}) catch unreachable;
+        }
+        url.appendSlice(gpa, piece) catch {
+            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        };
+    }
+}
+
+test {
+    _ = @import("module-records.test.zig");
+}

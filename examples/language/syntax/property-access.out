@@ -1,0 +1,10 @@
+Ada one one 30
+10 3
+1 | first name | nested | added | with space
+6 [ 1, 2, 3, <2 empty items>, 6 ] false
+truncated: [ 1, 2 ]
+3 b 5.0 5 5 true
+missing property: undefined missing deeper throws: TypeError
+a decimal key an exponent key [ '1000', '1.5' ]
+keyed by toString
+true object

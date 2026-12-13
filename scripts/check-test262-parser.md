@@ -1,0 +1,34 @@
+# check-test262-parser.sh
+
+Checks the parser against Test262 with `<compiler> --parse`, parsing every file as a module, and writes the results to a directory. It is for local runs, to measure how much of the language the parser accepts and how often its tree matches acorn's.
+
+It checks two sets of tests:
+
+- The [test262-parser-tests](https://github.com/tc39/test262-parser-tests) package. Each `pass` and `pass-explicit` file that acorn accepts as a module must print acorn's exact tree, and each `fail` and `early` file that acorn rejects as a module must be rejected.
+- The `test/language` and `test/built-ins` folders of [Test262](https://github.com/tc39/test262). A file whose frontmatter has `negative: phase: parse` must be rejected, and every other file must be accepted. A file whose flags hold `noStrict` or `raw` runs only as a script, and a file whose features come after ECMAScript 2025 tests syntax that jsn leaves out, so both are skipped. A file without the `module` flag is a script test, so it is skipped when acorn, parsing it as a module, disagrees with its expected result, such as a script that names a variable `await`.
+
+```sh
+mkdir -p /tmp/acorncheck && npm install --prefix /tmp/acorncheck acorn test262-parser-tests
+git clone --depth 1 https://github.com/tc39/test262 /tmp/test262
+zig build -Doptimize=ReleaseFast --prefix tmp/release
+scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser
+```
+
+| Argument | Required | What it does |
+| --- | --- | --- |
+| `<compiler>` | Yes | The path of the jsn compiler to check. |
+| `<result-directory>` | Yes | The directory to write the results to. It is made if it does not exist. |
+| `<acorn-directory>` | No | The directory whose `node_modules` holds `acorn` and `test262-parser-tests`, with `tree.mjs`, which prints acorn's tree of a file in the format of `--parse`. The default is `/tmp/acorncheck`. |
+| `<test262-directory>` | No | A clone of Test262. The default is `/tmp/test262`. |
+
+It needs `node`. It lists the tests with one node process, then checks the files in parallel with `xargs -P`, as many at once as there are CPUs, and gives each parse 20 s where the `timeout` command is there. When a tree differs from acorn's, both trees stay in `<result-directory>/output`, named by a checksum of the file's path, and the failure's line in `results.tsv` gives the `diff` command that compares them.
+
+It prints the passed, failed and skipped count of each group, then the failure count of each area, the first three folders under `test/` for Test262 and the group for the parser tests. It writes these files to the result directory:
+
+| File | What it holds |
+| --- | --- |
+| `results.tsv` | One line for each file checked: `PASS` or `FAIL`, the group, the path and, for a failure, the reason, separated by tabs. |
+| `failures.txt` | The group, path and reason of each failed file, sorted by path. |
+| `skipped.txt` | One line for each file left out, with the reason. |
+
+It exits with code 0 and prints `PASS` when every file checked gave the expected result, and exits with code 1 and prints `FAIL` with the number of failed files otherwise.

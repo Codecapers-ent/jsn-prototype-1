@@ -1,0 +1,14 @@
+1 + 2 * 3                            (1 + (2 * 3))                            = 7
+(1 + 2) * 3                          ((1 + 2) * 3)                            = 9
+2 ^ 3 ^ 2                            (2 ^ (3 ^ 2))                            = 512
+-2 ^ 2                               (-(2 ^ 2))                               = -4
+radius = 10                          radius := 10                             = 10
+area = pi * radius ^ 2               area := (pi * (radius ^ 2))              = 314.159
+max(1, area / 100, 7) - min(4, 2)    (max(1, (area / 100), 7) - min(4, 2))    = 5
+sqrt(16) + -(-3)                     (sqrt(16) + (-(-3)))                     = 7
+10 / (5 - 5)                         RangeError: division by zero
+unknown + 1                          ReferenceError: unknown variable unknown
+3 + * 4                              SyntaxError: unexpected "*"
+2 $ 3                                SyntaxError: unexpected character "$" at 2
+(1 + 2                               SyntaxError: expected ")" but found "end"
+variables: pi, radius, area

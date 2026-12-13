@@ -1,0 +1,13 @@
+loaded record 1
+finished id 1
+caught RangeError: no record has the id -2
+finished id -2
+loaded record 3
+finished id 3
+the inner finally runs before the outer catch
+caught "saving failed" caused by "the disk is full"
+finally runs while the function returns
+returned value from try
+with catch on each promise: fallback for RangeError and record 7
+an async function that throws returns a Promise
+the throw became a rejection: no record has the id -5

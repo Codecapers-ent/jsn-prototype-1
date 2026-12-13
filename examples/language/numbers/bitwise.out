@@ -1,0 +1,15 @@
+permissions: 3
+can write: true
+can execute: false
+after change: 5
+after toggle: 4
+not: -6 0 -1
+xor swap: 5 6
+left shift: -2147483648 1 20
+signed right shift: -4 4 -1
+unsigned right shift: 1073741820 4294967295 15
+truncation to 32 bits: 5 3 -3
+NaN and Infinity become 0: 0 0
+bits set in 255, 1023, -1: 8 10 32
+compound shifts: 8
+binary of 37: 00100101 and of 200: 11001000

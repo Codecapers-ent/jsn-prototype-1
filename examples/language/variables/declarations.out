@@ -1,0 +1,8 @@
+2 12 100
+assigning to a const throws TypeError
+limit is still 100
+a const object can still change inside: light 14
+1 2 undefined
+a let without a value is undefined
+var can be declared twice: two
+chained assignment: 5 5

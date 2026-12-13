@@ -1,0 +1,10 @@
+1,2,3,4,5,6,7
+depth: 3
+project/
+  README.md (120)
+  src/
+    main.js (300)
+    lib/
+      math.js (80)
+  empty/
+total size: 500

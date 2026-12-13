@@ -1,0 +1,1 @@
+examples/syntax-errors/regular-expression-u-and-v.js:2:8: A regular expression cannot have both the `u` and `v` flags.

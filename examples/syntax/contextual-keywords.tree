@@ -1,0 +1,127 @@
+Program
+  body:
+    VariableDeclaration kind=let
+      declarations:
+        VariableDeclarator
+          id: Identifier async
+          init: Literal 1
+        VariableDeclarator
+          id: Identifier of
+          init: Literal 2
+        VariableDeclarator
+          id: Identifier get
+          init: Literal 3
+        VariableDeclarator
+          id: Identifier set
+          init: Literal 4
+        VariableDeclarator
+          id: Identifier from
+          init: Literal 5
+        VariableDeclarator
+          id: Identifier as
+          init: Literal 6
+        VariableDeclarator
+          id: Identifier target
+          init: Literal 7
+        VariableDeclarator
+          id: Identifier meta
+          init: Literal 8
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier async
+        right: BinaryExpression operator=+
+          left: Identifier async
+          right: Identifier of
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: BinaryExpression operator=+
+          left: BinaryExpression operator=+
+            left: BinaryExpression operator=+
+              left: BinaryExpression operator=+
+                left: BinaryExpression operator=+
+                  left: Identifier get
+                  right: Identifier set
+                right: Identifier from
+              right: Identifier as
+            right: Identifier target
+          right: Identifier meta
+    ExpressionStatement
+      expression: CallExpression
+        callee: Identifier async
+    ExpressionStatement
+      expression: CallExpression
+        callee: Identifier async
+        arguments:
+          Identifier a
+          Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: Identifier async
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: MemberExpression
+          object: Identifier async
+          property: Identifier of
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            Property shorthand kind=init
+              key: Identifier of
+              value: Identifier of
+            Property shorthand kind=init
+              key: Identifier as
+              value: Identifier as
+    FunctionDeclaration
+      id: Identifier f
+      params:
+        Identifier async
+        Identifier of
+      body: BlockStatement
+        body:
+          ReturnStatement
+            argument: BinaryExpression operator=+
+              left: Identifier async
+              right: Identifier of
+    ForOfStatement
+      left: Identifier of
+      right: ArrayExpression
+      body: BlockStatement
+    ForOfStatement
+      left: MemberExpression
+        object: Identifier async
+        property: Identifier x
+      right: ArrayExpression
+      body: BlockStatement
+    ForOfStatement
+      left: VariableDeclaration kind=const
+        declarations:
+          VariableDeclarator
+            id: Identifier from
+      right: ArrayExpression
+      body: BlockStatement
+    LabeledStatement
+      body: ForStatement
+        body: BreakStatement
+          label: Identifier of
+      label: Identifier of
+    ClassDeclaration
+      id: Identifier C
+      body: ClassBody
+        body:
+          PropertyDefinition static
+            key: Identifier async
+          PropertyDefinition
+            key: Identifier get
+          PropertyDefinition
+            key: Identifier set
+          PropertyDefinition
+            key: Identifier static
+          MethodDefinition kind=method
+            key: Identifier of
+            value: FunctionExpression
+              body: BlockStatement

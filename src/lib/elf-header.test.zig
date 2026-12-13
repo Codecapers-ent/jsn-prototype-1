@@ -1,55 +1,72 @@
 //
-// Tests encode_headers by reading its bytes back with std.elf's own reader, which checks the magic
-// bytes, class, byte order and version, and then checking every field the kernel uses to load the
-// executable.
+// Tests write_headers by reading its bytes back with std.elf's own structs and checking every
+// field the kernel uses to load the executable.
 //
 
 const std = @import("std");
 const elf_header = @import("elf-header.zig");
-const target = @import("target.zig");
+const executable_module = @import("executable.zig");
 
 const elf = std.elf;
-const expectEqual = std.testing.expectEqual;
+const testing = std.testing;
+const Segment = executable_module.Segment;
 
 //
-// Checks the file header names a static executable for each processor with one program header,
-// and the program header maps the whole file readable and executable at base_address, aligned to
-// 64 KiB.
+// A text segment and a writable segment with zeros after its file bytes.
 //
-test "encode_headers gives headers std.elf reads back" {
-    try expect_headers(.x86_64, elf.EM.X86_64);
-    try expect_headers(.aarch64, elf.EM.AARCH64);
+const segments = [_]Segment{
+    .{
+        .name = "text",
+        .file_offset = 0,
+        .file_size = 0x10000,
+        .address = elf_header.base_address,
+        .memory_size = 0x10000,
+        .is_writable = false,
+        .is_executable = true,
+    },
+    .{
+        .name = "data",
+        .file_offset = 0x10000,
+        .file_size = 0x20,
+        .address = elf_header.base_address + 0x10000,
+        .memory_size = 0x10000,
+        .is_writable = true,
+        .is_executable = false,
+    },
+};
+
+test "page_size is 4 KiB on x86_64 and 64 KiB on aarch64" {
+    try testing.expectEqual(@as(u64, 0x1000), elf_header.page_size(.x86_64));
+    try testing.expectEqual(@as(u64, 0x10000), elf_header.page_size(.aarch64));
 }
 
-//
-// Encodes the headers for `processor` and checks every field the kernel reads, with `machine` the
-// machine the file header must name.
-//
-fn expect_headers(processor: target.Processor, machine: elf.EM) !void {
-    const file_size = 300;
-    const entry_address = elf_header.base_address + elf_header.headers_size + 12;
-    const bytes = elf_header.encode_headers(processor, file_size, entry_address);
+test "headers_size counts a program header per segment and the stack header" {
+    try testing.expectEqual(@as(u32, 64 + 3 * 56), elf_header.headers_size(2));
+}
 
-    var reader: std.Io.Reader = .fixed(&bytes);
-    const header = try elf.Header.read(&reader);
-    try expectEqual(true, header.is_64);
-    try expectEqual(std.builtin.Endian.little, header.endian);
-    try expectEqual(elf.ET.EXEC, header.type);
-    try expectEqual(machine, header.machine);
-    try expectEqual(entry_address, header.entry);
-    try expectEqual(64, header.phoff);
-    try expectEqual(56, header.phentsize);
-    try expectEqual(1, header.phnum);
-    try expectEqual(0, header.shnum);
-
-    var program_headers = header.iterateProgramHeadersBuffer(&bytes);
-    const program_header = (try program_headers.next()).?;
-    try expectEqual(elf.PT_LOAD, program_header.p_type);
-    try expectEqual(elf.PF_R | elf.PF_X, program_header.p_flags);
-    try expectEqual(0, program_header.p_offset);
-    try expectEqual(elf_header.base_address, program_header.p_vaddr);
-    try expectEqual(file_size, program_header.p_filesz);
-    try expectEqual(file_size, program_header.p_memsz);
-    try expectEqual(0x10000, program_header.p_align);
-    try expectEqual(null, try program_headers.next());
+test "write_headers maps each segment and starts at the entry address" {
+    var buffer: [64 + 3 * 56]u8 = undefined;
+    inline for (.{ .x86_64, .aarch64 }, .{ elf.EM.X86_64, elf.EM.AARCH64 }) |processor, machine| {
+        elf_header.write_headers(&buffer, processor, &segments, elf_header.base_address + 0x100);
+        const file_header = std.mem.bytesToValue(elf.Elf64.Ehdr, buffer[0..64]);
+        try testing.expectEqualSlices(u8, elf.MAGIC, file_header.ident[0..4]);
+        try testing.expectEqual(elf.ET.EXEC, file_header.type);
+        try testing.expectEqual(machine, file_header.machine);
+        try testing.expectEqual(elf_header.base_address + 0x100, file_header.entry);
+        try testing.expectEqual(@as(u16, 3), file_header.phnum);
+        const text = std.mem.bytesToValue(elf.Elf64.Phdr, buffer[64..][0..56]);
+        try testing.expectEqual(elf.PT.LOAD, text.type);
+        try testing.expect(text.flags.X);
+        try testing.expect(!text.flags.W);
+        try testing.expectEqual(elf_header.page_size(processor), text.@"align");
+        const data = std.mem.bytesToValue(elf.Elf64.Phdr, buffer[120..][0..56]);
+        try testing.expect(data.flags.W);
+        try testing.expect(!data.flags.X);
+        try testing.expectEqual(@as(u64, 0x20), data.filesz);
+        try testing.expectEqual(@as(u64, 0x10000), data.memsz);
+        try testing.expectEqual(elf_header.base_address + 0x10000, data.vaddr);
+        const stack = std.mem.bytesToValue(elf.Elf64.Phdr, buffer[176..][0..56]);
+        try testing.expectEqual(elf.PT.GNU_STACK, stack.type);
+        try testing.expect(!stack.flags.X);
+    }
 }

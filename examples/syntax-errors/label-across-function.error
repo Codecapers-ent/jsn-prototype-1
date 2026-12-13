@@ -1,0 +1,1 @@
+examples/syntax-errors/label-across-function.js:2:40: No statement around this one in the same function has this label.

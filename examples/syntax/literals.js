@@ -1,0 +1,32 @@
+// Numeric, BigInt, string, boolean and null literals.
+0
+42
+3.14
+.5
+5.
+6.02e23
+1E-7
+2e+10
+0x1F
+0XaBcDeF
+0o17
+0O777
+0b101
+0B11
+1_000_000
+1_0.0_1e1_0
+10n
+0n
+0x1Fn
+0o17n
+0b101n
+1_000n
+"double"
+'single'
+""
+''
+true
+false
+null
+1..toString()
+1 .toString()

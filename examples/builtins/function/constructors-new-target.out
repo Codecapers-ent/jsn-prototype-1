@@ -1,0 +1,8 @@
+1 2 true
+Base Derived
+TypeError
+{"replaced":true} {"kept":true}
+arrow: TypeError
+method: TypeError
+Derived true
+true

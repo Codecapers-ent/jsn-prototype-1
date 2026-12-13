@@ -1,0 +1,14 @@
+1,2,b,a
+one,two,1,2
+1 => one
+2 => two
+b => 1
+a => 2
+0,1,2
+h,e,y
+0:7 1:8
+0
+own
+for-in sees own
+for-in sees fromPrototype
+true

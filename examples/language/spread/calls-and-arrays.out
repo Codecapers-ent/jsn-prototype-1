@@ -1,0 +1,16 @@
+24
+17 0
+10
+spread into new: (1, 2, 0) (4, 5, 6)
+[ 'a', 'b', 'middle', 'y', 'z' ]
+5 6
+[ 'h', 'e', 'l', 'l', 'o' ]
+[ 3, 1, 2 ]
+[ 'k' ]
+[ 5, 4, 3, 2, 1, 'liftoff' ]
+spread copies only the outer array: [ 1, 2, 99 ]
+[log] started
+[log] running
+[log] stopped
+holes become undefined: [ 1, undefined, 3 ]
+spreading a number throws TypeError

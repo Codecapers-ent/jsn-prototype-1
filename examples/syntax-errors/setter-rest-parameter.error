@@ -1,0 +1,1 @@
+examples/syntax-errors/setter-rest-parameter.js:2:12: A setter cannot have a rest parameter.

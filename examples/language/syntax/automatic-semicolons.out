@@ -1,0 +1,11 @@
+a line starting with + continues the previous one: 3
+a line break after return ends the statement: undefined
+++ on the next line applies to the next line: 5 11
+method chains can start lines: A-B
+a leading semicolon guards a line that starts with [: 7
+and one that starts with a template literal
+1
+semicolons can still separate statements on one line
+loop body without braces 0
+loop body without braces 1
+if body without braces

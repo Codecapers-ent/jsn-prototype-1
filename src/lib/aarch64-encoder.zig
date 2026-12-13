@@ -13,9 +13,11 @@ const assert = std.debug.assert;
 // The general purpose registers the code generator uses, by their number in the instruction
 // encoding. The Linux system call convention puts the call number in x8 and the arguments in x0
 // to x5, and the procedure call standard keeps the frame pointer in x29 and the return address in
-// x30. Register number 31 is the stack pointer in the fields of add and sub (immediate) and in the
-// base of a load, and the zero register everywhere else, so the functions whose field reads 31 as
-// the zero register assert their register is a numbered one.
+// x30. The backend of compiled JavaScript functions passes runtime arguments in x0 to x5 and uses
+// x9, x10, x16 and x17 as scratch registers, which no call keeps. Register number 31 is the stack
+// pointer in the fields of add and sub (immediate) and in the base of a load, and the zero
+// register everywhere else, so the functions whose field reads 31 as the zero register assert
+// their register is a numbered one.
 //
 pub const Register = enum(u5) {
     x0 = 0,
@@ -23,10 +25,12 @@ pub const Register = enum(u5) {
     x2 = 2,
     x3 = 3,
     x4 = 4,
+    x5 = 5,
     x8 = 8,
     x9 = 9,
     x10 = 10,
     x16 = 16,
+    x17 = 17,
     x19 = 19,
     x29 = 29,
     x30 = 30,
@@ -375,6 +379,135 @@ pub const pop_frame = [4]u8{
     0xc1,
     0xa8,
 };
+
+//
+// Encodes `sub Xd|SP, Xn|SP, #immediate, lsl #12` (C6.2.357 SUB (immediate) with the sh bit set),
+// which subtracts the immediate times 4096, so a compiled function with a large frame can move
+// the stack pointer down one page at a time.
+//
+pub fn encode_sub_immediate_shifted12(
+    destination: Register,
+    source: Register,
+    immediate: u12,
+) [4]u8 {
+    const bytes = __encode_add_subtract_immediate(0xd1400000, destination, source, immediate);
+    assert(bytes[3] == 0xd1);
+    assert(bytes[2] & 0xc0 == 0x40);
+    return bytes;
+}
+
+//
+// Encodes `subs Xd, Xn|SP, #immediate` (C6.2.362 SUBS (immediate)), which subtracts and sets the
+// condition flags, so the stack probe loop of a large frame can count down its pages and branch
+// while any are left. The destination reads 31 as the zero register, so it may not be .sp.
+//
+pub fn encode_subs_immediate(destination: Register, source: Register, immediate: u12) [4]u8 {
+    assert(destination != .sp);
+    const bytes = __encode_add_subtract_immediate(0xf1000000, destination, source, immediate);
+    assert(bytes[3] == 0xf1);
+    assert(bytes[2] & 0xc0 == 0x00);
+    return bytes;
+}
+
+//
+// Encodes `cmp Xn, #immediate`, which assemblers write as `subs xzr, Xn, #immediate` (C6.2.362
+// SUBS (immediate)), so compiled code can compare a slot with a constant below 4096 without
+// loading the constant into a register.
+//
+pub fn encode_cmp_immediate(register: Register, immediate: u12) [4]u8 {
+    assert(register != .sp);
+    const instruction = 0xf100001f |
+        (@as(u32, immediate) << 10) |
+        (@as(u32, @intFromEnum(register)) << 5);
+    var bytes: [4]u8 = undefined;
+    std.mem.writeInt(u32, &bytes, instruction, .little);
+    assert(instruction & 0x1f == 31);
+    assert((instruction >> 10) & 0xfff == immediate);
+    return bytes;
+}
+
+//
+// Encodes `b.ne label` (C6.2.26 B.cond with the condition NE, 0b0001), which jumps `displacement`
+// bytes from this instruction when the zero flag is clear, so compiled code can skip the long
+// branch that follows a compare and close the stack probe loop.
+//
+pub fn encode_branch_not_equal(displacement: i21) [4]u8 {
+    const instruction = 0x54000001 | __encode_branch_immediate19(displacement);
+    var bytes: [4]u8 = undefined;
+    std.mem.writeInt(u32, &bytes, instruction, .little);
+    assert(instruction & 0xff000010 == 0x54000000);
+    assert(instruction & 0xf == 1);
+    return bytes;
+}
+
+//
+// Encodes `str Xt, [Xn|SP, #offset]` (C6.2.322 STR (immediate), unsigned offset form), which
+// stores 8 bytes at the base register plus `offset`. Like encode_ldr64_unsigned_offset, `offset`
+// is a multiple of 8 up to 32760 and only the base may be .sp.
+//
+pub fn encode_str64_unsigned_offset(source: Register, base: Register, offset: u15) [4]u8 {
+    assert(source != .sp);
+    assert(@rem(offset, 8) == 0);
+    const scaled_offset: u32 = @divExact(offset, 8);
+    assert(scaled_offset <= 0xfff);
+    const instruction = 0xf9000000 |
+        (scaled_offset << 10) |
+        (@as(u32, @intFromEnum(base)) << 5) |
+        @intFromEnum(source);
+    var bytes: [4]u8 = undefined;
+    std.mem.writeInt(u32, &bytes, instruction, .little);
+    assert(instruction & 0xffc00000 == 0xf9000000);
+    return bytes;
+}
+
+//
+// The `str xzr, [sp]` instruction (C6.2.322 STR (immediate) with Rt the zero register), which
+// writes zero to the word at the stack pointer, so a compiled function with a large frame touches
+// each new page of its stack in order and a guard page below the stack faults.
+//
+pub const probe_sp = [4]u8{
+    0xff,
+    0x03,
+    0x00,
+    0xf9,
+};
+
+//
+// Encodes `add Xd, Xn, Xm` (C6.2.5 ADD (shifted register) with no shift), so compiled code can
+// add an offset past the reach of an immediate to a pointer. Every field reads 31 as the zero
+// register, so no register may be .sp.
+//
+pub fn encode_add_register(destination: Register, left: Register, right: Register) [4]u8 {
+    assert(destination != .sp);
+    assert(left != .sp);
+    assert(right != .sp);
+    const instruction = 0x8b000000 |
+        (@as(u32, @intFromEnum(right)) << 16) |
+        (@as(u32, @intFromEnum(left)) << 5) |
+        @intFromEnum(destination);
+    var bytes: [4]u8 = undefined;
+    std.mem.writeInt(u32, &bytes, instruction, .little);
+    assert(instruction & 0xff200000 == 0x8b000000);
+    return bytes;
+}
+
+//
+// Encodes `add Xd, sp, Xm` (C6.2.3 ADD (extended register) with the UXTX extension and no shift),
+// which adds a register to the stack pointer, so compiled code can reach a frame slot past the
+// reach of an immediate. The destination is a numbered register, so it reads as Xd.
+//
+pub fn encode_add_stack_pointer_register(destination: Register, offset: Register) [4]u8 {
+    assert(destination != .sp);
+    assert(offset != .sp);
+    const instruction = 0x8b2063e0 |
+        (@as(u32, @intFromEnum(offset)) << 16) |
+        @intFromEnum(destination);
+    var bytes: [4]u8 = undefined;
+    std.mem.writeInt(u32, &bytes, instruction, .little);
+    assert((instruction >> 5) & 0x1f == 31);
+    assert(instruction & 0xffe0fc00 == 0x8b206000);
+    return bytes;
+}
 
 test {
     _ = @import("aarch64-encoder.test.zig");

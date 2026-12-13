@@ -1,0 +1,130 @@
+Program
+  body:
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: Identifier a
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: Identifier a
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: BinaryExpression operator=*
+          left: BinaryExpression operator=+
+            left: Identifier a
+            right: Identifier b
+          right: Identifier c
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: SequenceExpression
+          expressions:
+            Identifier a
+            Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: FunctionExpression
+          body: BlockStatement
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ClassExpression
+          body: ClassBody
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrayExpression
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: AssignmentExpression operator==
+          left: Identifier a
+          right: Literal 1
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrowFunctionExpression expression
+          params:
+            Identifier a
+          body: Identifier a
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: MemberExpression
+          object: Identifier a
+          property: Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: CallExpression
+          callee: Identifier a
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: MemberExpression computed
+          object: Identifier a
+          property: Literal 0
+    ExpressionStatement
+      expression: Identifier a
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: ObjectPattern
+          properties:
+            Property shorthand kind=init
+              key: Identifier a
+              value: Identifier a
+        right: Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: ArrayPattern
+          elements:
+            Identifier a
+        right: Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: CallExpression
+          callee: ArrowFunctionExpression
+            body: BlockStatement
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ChainExpression
+          expression: MemberExpression optional
+            object: Identifier a
+            property: Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: LogicalExpression operator=||
+          left: LogicalExpression operator=??
+            left: Identifier a
+            right: Identifier b
+          right: Identifier c
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: LogicalExpression operator=??
+          left: Identifier a
+          right: LogicalExpression operator=||
+            left: Identifier b
+            right: Identifier c
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: BinaryExpression operator=**
+          left: UnaryExpression operator=- prefix
+            argument: Identifier a
+          right: Literal 2
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: AwaitExpression
+          argument: Identifier a

@@ -1,0 +1,1 @@
+examples/syntax-errors/duplicate-lexical-declaration.js:3:5: This name is already declared in this scope.

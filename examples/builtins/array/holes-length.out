@@ -1,0 +1,14 @@
+7 false undefined
+1.2.3....7
+0,1,2,6
+[2,4,6,null,null,null,14]
+4
+7 0,1,2,6
+2 1,2 false
+4 [1,2,null,null]
+3 -1 0
+4294967295
+4294967295 2
+RangeError
+4 false
+2

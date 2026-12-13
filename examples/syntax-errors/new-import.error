@@ -1,0 +1,1 @@
+examples/syntax-errors/new-import.js:2:5: `import()` cannot follow `new`.

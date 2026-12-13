@@ -1,0 +1,313 @@
+Program
+  body:
+    ClassDeclaration
+      id: Identifier Empty
+      body: ClassBody
+    ClassDeclaration
+      id: Identifier Point
+      body: ClassBody
+        body:
+          MethodDefinition kind=constructor
+            key: Identifier constructor
+            value: FunctionExpression
+              params:
+                Identifier x
+                Identifier y
+              body: BlockStatement
+                body:
+                  ExpressionStatement
+                    expression: AssignmentExpression operator==
+                      left: MemberExpression
+                        object: ThisExpression
+                        property: Identifier x
+                      right: Identifier x
+                  ExpressionStatement
+                    expression: AssignmentExpression operator==
+                      left: MemberExpression
+                        object: ThisExpression
+                        property: Identifier y
+                      right: Identifier y
+          MethodDefinition kind=method
+            key: Identifier length
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: CallExpression
+                      callee: MemberExpression
+                        object: Identifier Math
+                        property: Identifier sqrt
+                      arguments:
+                        BinaryExpression operator=+
+                          left: BinaryExpression operator=*
+                            left: MemberExpression
+                              object: ThisExpression
+                              property: Identifier x
+                            right: MemberExpression
+                              object: ThisExpression
+                              property: Identifier x
+                          right: BinaryExpression operator=*
+                            left: MemberExpression
+                              object: ThisExpression
+                              property: Identifier y
+                            right: MemberExpression
+                              object: ThisExpression
+                              property: Identifier y
+          MethodDefinition kind=get
+            key: Identifier sum
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: BinaryExpression operator=+
+                      left: MemberExpression
+                        object: ThisExpression
+                        property: Identifier x
+                      right: MemberExpression
+                        object: ThisExpression
+                        property: Identifier y
+          MethodDefinition kind=set
+            key: Identifier sum
+            value: FunctionExpression
+              params:
+                Identifier value
+              body: BlockStatement
+                body:
+                  ExpressionStatement
+                    expression: AssignmentExpression operator==
+                      left: MemberExpression
+                        object: ThisExpression
+                        property: Identifier x
+                      right: BinaryExpression operator=-
+                        left: Identifier value
+                        right: MemberExpression
+                          object: ThisExpression
+                          property: Identifier y
+          MethodDefinition static kind=method
+            key: Identifier origin
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: NewExpression
+                      callee: Identifier Point
+                      arguments:
+                        Literal 0
+                        Literal 0
+          MethodDefinition static kind=get
+            key: Identifier zero
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: Literal 0
+          MethodDefinition static kind=set
+            key: Identifier zero
+            value: FunctionExpression
+              params:
+                Identifier value
+              body: BlockStatement
+          MethodDefinition computed kind=method
+            key: MemberExpression
+              object: Identifier Symbol
+              property: Identifier iterator
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition computed kind=method
+            key: BinaryExpression operator=+
+              left: Literal "computed"
+              right: Literal "Name"
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition static computed kind=method
+            key: Identifier key
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: Literal "string name"
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: Literal 42
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: Identifier generator
+            value: FunctionExpression generator
+              body: BlockStatement
+                body:
+                  ExpressionStatement
+                    expression: YieldExpression
+                      argument: Literal 1
+          MethodDefinition kind=method
+            key: Identifier asyncMethod
+            value: FunctionExpression async
+              body: BlockStatement
+                body:
+                  ExpressionStatement
+                    expression: AwaitExpression
+                      argument: Literal 1
+          MethodDefinition kind=method
+            key: Identifier asyncGenerator
+            value: FunctionExpression generator async
+              body: BlockStatement
+                body:
+                  ExpressionStatement
+                    expression: YieldExpression
+                      argument: AwaitExpression
+                        argument: Literal 1
+          MethodDefinition static kind=method
+            key: Identifier staticAsyncGenerator
+            value: FunctionExpression generator async
+              body: BlockStatement
+    ClassDeclaration
+      id: Identifier Child
+      superClass: Identifier Point
+      body: ClassBody
+        body:
+          MethodDefinition kind=constructor
+            key: Identifier constructor
+            value: FunctionExpression
+              params:
+                RestElement
+                  argument: Identifier args
+              body: BlockStatement
+                body:
+                  ExpressionStatement
+                    expression: CallExpression
+                      callee: Super
+                      arguments:
+                        SpreadElement
+                          argument: Identifier args
+                  ExpressionStatement
+                    expression: CallExpression
+                      callee: MemberExpression
+                        object: Super
+                        property: Identifier length
+                  ExpressionStatement
+                    expression: CallExpression
+                      callee: MemberExpression computed
+                        object: Super
+                        property: Literal "length"
+          MethodDefinition kind=method
+            key: Identifier length
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: BinaryExpression operator=*
+                      left: CallExpression
+                        callee: MemberExpression
+                          object: Super
+                          property: Identifier length
+                      right: Literal 2
+          MethodDefinition static kind=method
+            key: Identifier origin
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: CallExpression
+                      callee: MemberExpression
+                        object: Super
+                        property: Identifier origin
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier Anonymous
+          init: ClassExpression
+            body: ClassBody
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier Named
+          init: ClassExpression
+            id: Identifier Inner
+            superClass: Identifier Base
+            body: ClassBody
+    ClassDeclaration
+      id: Identifier FromCall
+      superClass: CallExpression
+        callee: Identifier mixin
+        arguments:
+          Identifier A
+          Identifier B
+      body: ClassBody
+    ClassDeclaration
+      id: Identifier FromMember
+      superClass: MemberExpression
+        object: MemberExpression
+          object: Identifier a
+          property: Identifier b
+        property: Identifier C
+      body: ClassBody
+    ClassDeclaration
+      id: Identifier FromParens
+      superClass: ConditionalExpression
+        test: Identifier condition
+        consequent: Identifier A
+        alternate: Identifier B
+      body: ClassBody
+    ClassDeclaration
+      id: Identifier KeywordNames
+      body: ClassBody
+        body:
+          MethodDefinition kind=method
+            key: Identifier get
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: Identifier set
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: Identifier static
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: Identifier async
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition static kind=method
+            key: Identifier static
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=get
+            key: Identifier get
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=set
+            key: Identifier set
+            value: FunctionExpression
+              params:
+                Identifier v
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: Identifier if
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: Identifier class
+            value: FunctionExpression
+              body: BlockStatement
+          MethodDefinition kind=constructor
+            key: Identifier constructor
+            value: FunctionExpression
+              body: BlockStatement
+    ClassDeclaration
+      id: Identifier EmptyMembers
+      body: ClassBody
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ClassExpression
+          body: ClassBody
+            body:
+              StaticBlock
+    ExportNamedDeclaration
+      declaration: ClassDeclaration
+        id: Identifier Exported
+        body: ClassBody
+    ExportDefaultDeclaration
+      declaration: ClassDeclaration
+        body: ClassBody

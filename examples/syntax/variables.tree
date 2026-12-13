@@ -1,0 +1,121 @@
+Program
+  body:
+    VariableDeclaration kind=var
+      declarations:
+        VariableDeclarator
+          id: Identifier a
+    VariableDeclaration kind=var
+      declarations:
+        VariableDeclarator
+          id: Identifier b
+          init: Literal 1
+    VariableDeclaration kind=var
+      declarations:
+        VariableDeclarator
+          id: Identifier c
+        VariableDeclarator
+          id: Identifier d
+          init: Literal 2
+        VariableDeclarator
+          id: Identifier e
+    VariableDeclaration kind=let
+      declarations:
+        VariableDeclarator
+          id: Identifier f
+    VariableDeclaration kind=let
+      declarations:
+        VariableDeclarator
+          id: Identifier g
+          init: Literal 1
+        VariableDeclarator
+          id: Identifier h
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier i
+          init: Literal 1
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier j
+          init: Literal 1
+        VariableDeclarator
+          id: Identifier k
+          init: Literal 2
+    VariableDeclaration kind=let
+      declarations:
+        VariableDeclarator
+          id: Identifier l
+          init: AssignmentExpression operator==
+            left: Identifier m
+            right: Identifier n
+    VariableDeclaration kind=var
+      declarations:
+        VariableDeclarator
+          id: Identifier o
+          init: SequenceExpression
+            expressions:
+              Identifier p
+              Identifier q
+    VariableDeclaration kind=let
+      declarations:
+        VariableDeclarator
+          id: ArrayPattern
+            elements:
+              Identifier r
+          init: Identifier s
+        VariableDeclarator
+          id: ObjectPattern
+            properties:
+              Property shorthand kind=init
+                key: Identifier t
+                value: Identifier t
+          init: Identifier u
+    VariableDeclaration kind=var
+      declarations:
+        VariableDeclarator
+          id: Identifier v
+          init: FunctionExpression
+            body: BlockStatement
+        VariableDeclarator
+          id: Identifier w
+          init: ClassExpression
+            body: ClassBody
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier x
+          init: ArrowFunctionExpression expression
+            params:
+              Identifier y
+            body: Identifier y
+        VariableDeclarator
+          id: Identifier z
+          init: ArrowFunctionExpression async
+            body: BlockStatement
+    VariableDeclaration kind=let
+      declarations:
+        VariableDeclarator
+          id: Identifier wrapped
+          init: Literal 1
+        VariableDeclarator
+          id: Identifier lines
+          init: Literal 2
+    VariableDeclaration kind=var
+      declarations:
+        VariableDeclarator
+          id: Identifier async
+        VariableDeclarator
+          id: Identifier of
+        VariableDeclarator
+          id: Identifier get
+        VariableDeclarator
+          id: Identifier set
+        VariableDeclarator
+          id: Identifier from
+        VariableDeclarator
+          id: Identifier as
+        VariableDeclarator
+          id: Identifier target
+        VariableDeclarator
+          id: Identifier meta

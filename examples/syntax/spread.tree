@@ -1,0 +1,132 @@
+Program
+  body:
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrayExpression
+          elements:
+            SpreadElement
+              argument: Identifier a
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrayExpression
+          elements:
+            SpreadElement
+              argument: Identifier a
+            SpreadElement
+              argument: Identifier b
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrayExpression
+          elements:
+            Literal 1
+            SpreadElement
+              argument: Identifier a
+            Literal 2
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrayExpression
+          elements:
+            SpreadElement
+              argument: Identifier a
+            null
+            SpreadElement
+              argument: Identifier b
+    ExpressionStatement
+      expression: CallExpression
+        callee: Identifier f
+        arguments:
+          SpreadElement
+            argument: Identifier a
+    ExpressionStatement
+      expression: CallExpression
+        callee: Identifier f
+        arguments:
+          Identifier a
+          SpreadElement
+            argument: Identifier b
+          Identifier c
+    ExpressionStatement
+      expression: CallExpression
+        callee: Identifier f
+        arguments:
+          SpreadElement
+            argument: Identifier a
+          SpreadElement
+            argument: Identifier b
+    ExpressionStatement
+      expression: NewExpression
+        callee: Identifier C
+        arguments:
+          SpreadElement
+            argument: Identifier args
+    ExpressionStatement
+      expression: CallExpression
+        callee: MemberExpression
+          object: Identifier o
+          property: Identifier m
+        arguments:
+          SpreadElement
+            argument: ArrayExpression
+              elements:
+                Literal 1
+                Literal 2
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            SpreadElement
+              argument: Identifier a
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            SpreadElement
+              argument: Identifier a
+            Property kind=init
+              key: Identifier b
+              value: Literal 1
+            SpreadElement
+              argument: Identifier c
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ObjectExpression
+          properties:
+            SpreadElement
+              argument: ObjectExpression
+                properties:
+                  Property kind=init
+                    key: Identifier nested
+                    value: Literal true
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier x
+        right: ArrayExpression
+          elements:
+            SpreadElement
+              argument: CallExpression
+                callee: Identifier f
+            SpreadElement
+              argument: CallExpression
+                callee: Identifier g
+    FunctionDeclaration
+      id: Identifier h
+      params:
+        RestElement
+          argument: Identifier args
+      body: BlockStatement
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier k
+          init: ArrowFunctionExpression expression
+            params:
+              RestElement
+                argument: Identifier args
+            body: Identifier args

@@ -1,0 +1,19 @@
+{"value":"What is your name?","done":false}
+{"value":"Hello Ada, favourite colour?","done":false}
+{"value":"Ada likes green","done":true}
+{"done":true}
+cleanup runs
+{"value":"stopped","done":true}
+{"done":true}
+cleanup runs
+thrown into generator
+caught inside: problem
+{"value":"waiting","done":false}
+a,b,inner result,1,2,x,y
+loop got 1
+cleanup runs
+cleanup runs
+1 2
+true [object Generator]
+function GeneratorFunction
+generator already running: TypeError

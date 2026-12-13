@@ -1,0 +1,13 @@
+// Array literals with elements, holes and a trailing comma.
+x = []
+x = [1]
+x = [1, 2, 3]
+x = [1, 2, 3,]
+x = [,]
+x = [, ,]
+x = [1, , 3]
+x = [, 1]
+x = [1, ,]
+x = [[], [[]], [1, [2, [3]]]]
+x = [a, ...b, , c]
+x = [function () {}, class {}, () => {}, {}]

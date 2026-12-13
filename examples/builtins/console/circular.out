@@ -1,0 +1,22 @@
+<ref *1> {
+  name: 'root',
+  children: [ { name: 'child', parent: [Circular *1] } ],
+  self: [Circular *1]
+}
+<ref *1> [ 1, 2, [Circular *1] ]
+<ref *1> {
+  name: 'first',
+  second: { name: 'second', first: [Circular *1] }
+}
+[
+  <ref *1> {
+    name: 'first',
+    second: { name: 'second', first: [Circular *1] }
+  },
+  <ref *2> {
+    name: 'second',
+    first: <ref *1> { name: 'first', second: [Circular *2] }
+  }
+]
+<ref *1> Map(1) { 'me' => [Circular *1] }
+{ a: { value: 1 }, b: { value: 1 } }

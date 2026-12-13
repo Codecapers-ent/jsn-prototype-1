@@ -1,0 +1,13 @@
+dgimsuy a.b true true true true true true true
+true v true gy
+/a\/b/ a\/b (?:) /\n/
+gi m true
+true false false true
+true true false true
+new RegExp("a", "gg"): SyntaxError
+new RegExp("a", "x"): SyntaxError
+new RegExp("(", ""): SyntaxError
+new RegExp("a", "uv"): SyntaxError
+[[1,3],[1,3],null] {"word":[1,3]}
+true [object RegExp] undefined
+[/] /\d/ 0

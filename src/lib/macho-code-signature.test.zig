@@ -6,12 +6,32 @@
 
 const std = @import("std");
 const code_signature = @import("macho-code-signature.zig");
+const executable_module = @import("executable.zig");
 
 const macho = std.macho;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectEqualStrings = std.testing.expectEqualStrings;
+const Executable = executable_module.Executable;
+const Part = executable_module.Part;
 const Sha256 = std.crypto.hash.sha2.Sha256;
+
+//
+// Returns an executable of one part, `bytes`, with `storage` holding the part.
+//
+fn executable_of(storage: *[1]Part, bytes: []const u8) Executable {
+    storage[0] = .{
+        .offset = 0,
+        .bytes = bytes,
+    };
+    return .{
+        .parts = .{
+            .items = storage[0..1],
+            .capacity = 1,
+        },
+        .size = bytes.len,
+    };
+}
 
 //
 // Reads the big-endian u32 at `offset` of `bytes`, the way the kernel reads a signature field.
@@ -64,7 +84,15 @@ test "write_code_signature writes a signature the kernel reads back" {
     var signature: [224]u8 = undefined;
     @memset(&signature, 0xaa);
     try expectEqual(signature.len, code_signature.code_signature_size(signed_bytes.len));
-    code_signature.write_code_signature(std.testing.io, &signature, &signed_bytes, 0x2000);
+    var storage: [1]Part = undefined;
+    const executable = executable_of(&storage, &signed_bytes);
+    code_signature.write_code_signature(
+        std.testing.io,
+        &signature,
+        &executable,
+        signed_bytes.len,
+        0x2000,
+    );
 
     const blob_size = 123 + 3 * 32;
     try expectEqual(macho.CSMAGIC_EMBEDDED_SIGNATURE, read_big_u32(&signature, 0));
@@ -120,11 +148,13 @@ test "write_code_signature writes a signature the kernel reads back" {
 //
 test "write_code_signature hashes every signed byte" {
     var signed_bytes = [_]u8{0x11} ** 100;
+    var storage: [1]Part = undefined;
+    const executable = executable_of(&storage, &signed_bytes);
     var first_signature: [160]u8 = undefined;
-    code_signature.write_code_signature(std.testing.io, &first_signature, &signed_bytes, 100);
+    code_signature.write_code_signature(std.testing.io, &first_signature, &executable, 100, 100);
     signed_bytes[99] = 0x12;
     var second_signature: [160]u8 = undefined;
-    code_signature.write_code_signature(std.testing.io, &second_signature, &signed_bytes, 100);
+    code_signature.write_code_signature(std.testing.io, &second_signature, &executable, 100, 100);
 
     try expectEqual(1, read_big_u32(&first_signature, 20 + 28));
     try expectEqualSlices(u8, first_signature[0..123], second_signature[0..123]);
@@ -182,7 +212,14 @@ test "__write_code_signature_hashes hashes every page on several tasks" {
     @memset(hashes, 0xaa);
 
     try expectEqual(3, code_signature.code_signature_task_count(1001));
-    code_signature.__write_code_signature_hashes(std.testing.io, hashes, signed_bytes);
+    var storage: [1]Part = undefined;
+    const executable = executable_of(&storage, signed_bytes);
+    code_signature.__write_code_signature_hashes(
+        std.testing.io,
+        hashes,
+        &executable,
+        signed_bytes.len,
+    );
     try expect_page_hashes(hashes, signed_bytes, 1001);
 }
 
@@ -200,7 +237,14 @@ test "__write_code_signature_hashes hashes on the calling thread when no task st
     @memset(hashes, 0xaa);
 
     var single_threaded: std.Io.Threaded = .init_single_threaded;
-    code_signature.__write_code_signature_hashes(single_threaded.io(), hashes, signed_bytes);
+    var storage: [1]Part = undefined;
+    const executable = executable_of(&storage, signed_bytes);
+    code_signature.__write_code_signature_hashes(
+        single_threaded.io(),
+        hashes,
+        &executable,
+        signed_bytes.len,
+    );
     try expect_page_hashes(hashes, signed_bytes, 600);
 }
 
@@ -213,15 +257,48 @@ test "__write_code_signature_hash_pages hashes only the pages asked for" {
     fill_pattern(&signed_bytes);
     var hashes = [_]u8{0xaa} ** (4 * 32);
 
-    code_signature.__write_code_signature_hash_pages(&hashes, &signed_bytes, 1, 3);
+    var storage: [1]Part = undefined;
+    const executable = executable_of(&storage, &signed_bytes);
+    const limit = signed_bytes.len;
+    code_signature.__write_code_signature_hash_pages(&hashes, &executable, limit, 1, 3);
     try expectEqualSlices(u8, &([_]u8{0xaa} ** 32), hashes[0..32]);
     try expect_page_hashes(hashes[32..96], signed_bytes[4096 .. 3 * 4096], 2);
     try expectEqualSlices(u8, &([_]u8{0xaa} ** 32), hashes[96..128]);
 
-    code_signature.__write_code_signature_hash_pages(&hashes, &signed_bytes, 3, 4);
+    code_signature.__write_code_signature_hash_pages(&hashes, &executable, limit, 3, 4);
     var last_hash: [32]u8 = undefined;
     Sha256.hash(signed_bytes[3 * 4096 ..], &last_hash, .{});
     try expectEqualSlices(u8, &last_hash, hashes[96..128]);
+}
+
+//
+// Hashes a file of two parts with a gap of zeros between them and after them, and checks each
+// page hash is the hash of the whole file's bytes, zeros included.
+//
+test "__write_code_signature_hash_pages hashes the zeros between parts" {
+    var whole = [_]u8{0} ** (2 * 4096 + 50);
+    @memset(whole[10..20], 0x5a);
+    @memset(whole[5000..6000], 0xa5);
+    var parts = [_]Part{
+        .{
+            .offset = 10,
+            .bytes = whole[10..20],
+        },
+        .{
+            .offset = 5000,
+            .bytes = whole[5000..6000],
+        },
+    };
+    const executable: Executable = .{
+        .parts = .{
+            .items = &parts,
+            .capacity = parts.len,
+        },
+        .size = whole.len,
+    };
+    var hashes: [3 * 32]u8 = undefined;
+    code_signature.__write_code_signature_hash_pages(&hashes, &executable, whole.len, 0, 3);
+    try expect_page_hashes(&hashes, &whole, 3);
 }
 
 //

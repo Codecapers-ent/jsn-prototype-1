@@ -1,0 +1,11 @@
+bike has 2 wheels
+car has 4 wheels
+true true
+own: false inherited: true
+a method added later is found: car honks
+sports car has 4 wheels | sports car honks
+chain: sports car -> car -> vehicle -> Object.prototype
+a dictionary with no prototype: just a key null
+after deleting the own property the inherited one shows: 4
+an inherited getter without a setter blocks assignment: TypeError
+own value

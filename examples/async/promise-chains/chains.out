@@ -1,0 +1,17 @@
+the synchronous code ends before any callback runs
+first then got 1
+left step 1
+right step 1
+first subscriber sees shared value
+second subscriber sees shared value
+withResolvers resolved with the first value
+second then got 2
+left step 2
+right step 2
+left step 3
+right step 3
+a then without a function passes the value on: kept
+a promise resolved with a promise takes its value: inner value
+third then got 20 after a timer
+thenable called with a function
+fourth then got 25 from a thenable

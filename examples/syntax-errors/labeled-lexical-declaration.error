@@ -1,0 +1,1 @@
+examples/syntax-errors/labeled-lexical-declaration.js:2:8: A `let` or `const` declaration cannot be the body of a statement. Put it in a block.

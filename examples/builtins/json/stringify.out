@@ -1,0 +1,16 @@
+{"a":1,"b":"two","c":[true,null],"d":{"e":1.5}}
+[null,null,null,null,null,0]
+{"keep":0}
+undefined undefined undefined
+"quote \" backslash \\ newline \n tab \t control \u0001 unicode é 😀"
+"\ud800 lone \udfff" "  "
+"2026-01-02T03:04:05.006Z"
+[3,"s",false]
+{"map":{},"set":{},"regexp":{},"error":{}}
+{"1":"a","2":"b","z":1,"y":2}
+null "text" 42 true
+{} [null,1]
+{"0":1,"1":2} 1e+21 1e-7
+TypeError
+TypeError
+{"big":"10n"}

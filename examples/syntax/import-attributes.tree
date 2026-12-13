@@ -1,0 +1,89 @@
+Program
+  body:
+    ImportDeclaration
+      specifiers:
+        ImportDefaultSpecifier
+          local: Identifier data
+      source: Literal "./data.json"
+      attributes:
+        ImportAttribute
+          key: Identifier type
+          value: Literal "json"
+    ImportDeclaration
+      specifiers:
+        ImportDefaultSpecifier
+          local: Identifier config
+      source: Literal "./config.json"
+      attributes:
+        ImportAttribute
+          key: Literal "type"
+          value: Literal "json"
+    ImportDeclaration
+      source: Literal "./style.css"
+      attributes:
+        ImportAttribute
+          key: Identifier type
+          value: Literal "css"
+    ImportDeclaration
+      specifiers:
+        ImportNamespaceSpecifier
+          local: Identifier all
+      source: Literal "./all.json"
+      attributes:
+        ImportAttribute
+          key: Identifier type
+          value: Literal "json"
+        ImportAttribute
+          key: Identifier other
+          value: Literal "value"
+    ImportDeclaration
+      specifiers:
+        ImportSpecifier
+          imported: Identifier named
+          local: Identifier named
+      source: Literal "./named.js"
+    ExportNamedDeclaration
+      specifiers:
+        ExportSpecifier
+          local: Identifier item
+          exported: Identifier item
+      source: Literal "./item.json"
+      attributes:
+        ImportAttribute
+          key: Identifier type
+          value: Literal "json"
+    ExportAllDeclaration
+      source: Literal "./star.js"
+      attributes:
+        ImportAttribute
+          key: Identifier type
+          value: Literal "json"
+    ExportAllDeclaration
+      exported: Identifier starNamed
+      source: Literal "./star-named.js"
+      attributes:
+        ImportAttribute
+          key: Identifier type
+          value: Literal "json"
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier dynamic
+          init: ImportExpression
+            source: Literal "./dynamic.json"
+            options: ObjectExpression
+              properties:
+                Property kind=init
+                  key: Identifier with
+                  value: ObjectExpression
+                    properties:
+                      Property kind=init
+                        key: Identifier type
+                        value: Literal "json"
+    VariableDeclaration kind=const
+      declarations:
+        VariableDeclarator
+          id: Identifier options
+          init: ImportExpression
+            source: Literal "./options.js"
+            options: Identifier options

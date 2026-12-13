@@ -1,0 +1,1 @@
+examples/syntax-errors/async-constructor.js:2:17: A class constructor cannot be async.

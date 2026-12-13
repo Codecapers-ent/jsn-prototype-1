@@ -1,0 +1,1 @@
+examples/syntax-errors/await-in-static-block.js:2:20: A class static block cannot use `await`.

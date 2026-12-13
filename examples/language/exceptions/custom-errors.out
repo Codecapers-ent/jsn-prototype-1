@@ -1,0 +1,8 @@
+ok: valid
+ValidationError on email: email needs an @
+ValidationError on age: age cannot be negative
+ok: 1
+NotFoundError: user 9 was not found (resource user 9)
+DatabaseError: connection lost, caused by timeout
+true true ValidationError: too short
+[object Error] string

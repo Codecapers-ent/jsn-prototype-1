@@ -1,0 +1,185 @@
+Program
+  body:
+    ClassDeclaration
+      id: Identifier Counter
+      body: ClassBody
+        body:
+          PropertyDefinition
+            key: Identifier count
+            value: Literal 0
+          PropertyDefinition
+            key: Identifier label
+          PropertyDefinition
+            key: Literal "quoted field"
+            value: Literal 1
+          PropertyDefinition
+            key: Literal 42
+            value: AssignmentExpression operator==
+              left: MemberExpression computed
+                object: Literal "number name"
+                property: Identifier computed
+              right: Literal 2
+          PropertyDefinition static
+            key: Identifier instances
+            value: Literal 0
+          PropertyDefinition static
+            key: PrivateIdentifier secret
+            value: Literal "hidden"
+          PropertyDefinition
+            key: PrivateIdentifier value
+            value: Literal 1
+          PropertyDefinition
+            key: PrivateIdentifier other
+          StaticBlock
+            body:
+              ExpressionStatement
+                expression: AssignmentExpression operator==
+                  left: MemberExpression
+                    object: Identifier Counter
+                    property: Identifier instances
+                  right: Literal 0
+          StaticBlock
+          MethodDefinition kind=method
+            key: PrivateIdentifier increment
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ExpressionStatement
+                    expression: UpdateExpression operator=++
+                      argument: MemberExpression
+                        object: ThisExpression
+                        property: PrivateIdentifier value
+          MethodDefinition kind=get
+            key: PrivateIdentifier current
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: MemberExpression
+                      object: ThisExpression
+                      property: PrivateIdentifier value
+          MethodDefinition kind=set
+            key: PrivateIdentifier current
+            value: FunctionExpression
+              params:
+                Identifier value
+              body: BlockStatement
+                body:
+                  ExpressionStatement
+                    expression: AssignmentExpression operator==
+                      left: MemberExpression
+                        object: ThisExpression
+                        property: PrivateIdentifier value
+                      right: Identifier value
+          MethodDefinition static kind=method
+            key: PrivateIdentifier make
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: NewExpression
+                      callee: Identifier Counter
+          MethodDefinition kind=method
+            key: PrivateIdentifier steps
+            value: FunctionExpression generator
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: PrivateIdentifier load
+            value: FunctionExpression async
+              body: BlockStatement
+          MethodDefinition kind=method
+            key: PrivateIdentifier stream
+            value: FunctionExpression generator async
+              body: BlockStatement
+          MethodDefinition static kind=get
+            key: PrivateIdentifier config
+            value: FunctionExpression
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: MemberExpression
+                      object: Identifier Counter
+                      property: PrivateIdentifier secret
+          MethodDefinition kind=method
+            key: Identifier has
+            value: FunctionExpression
+              params:
+                Identifier object
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: BinaryExpression operator=in
+                      left: PrivateIdentifier value
+                      right: Identifier object
+          MethodDefinition kind=method
+            key: Identifier read
+            value: FunctionExpression
+              params:
+                Identifier other
+              body: BlockStatement
+                body:
+                  ReturnStatement
+                    argument: BinaryExpression operator=+
+                      left: MemberExpression
+                        object: Identifier other
+                        property: PrivateIdentifier value
+                      right: MemberExpression
+                        object: ThisExpression
+                        property: PrivateIdentifier current
+          PropertyDefinition
+            key: Identifier arrow
+            value: ArrowFunctionExpression expression
+              body: MemberExpression
+                object: ThisExpression
+                property: PrivateIdentifier value
+          PropertyDefinition
+            key: Identifier self
+            value: ThisExpression
+          PropertyDefinition
+            key: Identifier fieldWithNewTarget
+            value: AssignmentExpression operator==
+              left: MemberExpression computed
+                object: MetaProperty
+                  meta: Identifier new
+                  property: Identifier target
+                property: MemberExpression
+                  object: Identifier Symbol
+                  property: Identifier toStringTag
+              right: Literal "Counter"
+          PropertyDefinition static
+            key: Identifier async
+            value: Literal 1
+          PropertyDefinition
+            key: Identifier get
+            value: Literal 2
+          PropertyDefinition
+            key: Identifier set
+            value: Literal 3
+          PropertyDefinition
+            key: Identifier static
+            value: Literal 4
+          PropertyDefinition
+            key: Identifier accessor
+            value: Literal 5
+    ClassDeclaration
+      id: Identifier Ordering
+      body: ClassBody
+        body:
+          PropertyDefinition
+            key: Identifier a
+            value: Literal 1
+          PropertyDefinition
+            key: Identifier b
+            value: AssignmentExpression operator==
+              left: MemberExpression computed
+                object: Literal 2
+                property: Literal "c"
+              right: Literal 3
+          MethodDefinition kind=method
+            key: Identifier d
+            value: FunctionExpression generator
+              body: BlockStatement
+          PropertyDefinition
+            key: Identifier e
+          PropertyDefinition static
+            key: Identifier f

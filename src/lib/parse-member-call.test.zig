@@ -1,0 +1,1317 @@
+//
+// Tests parse-member-call.zig, with the helpers of parse-operators.test.zig: each function is
+// called on a parser reading a short source and its tree is compared with the tree acorn builds
+// for the same source, under checkAllAllocationFailures.
+//
+
+const std = @import("std");
+const operators_test = @import("parse-operators.test.zig");
+const parser_module = @import("parser.zig");
+const parse_member_call = @import("parse-member-call.zig");
+const syntax_tree = @import("syntax-tree.zig");
+
+const expect = std.testing.expect;
+const Allocator = std.mem.Allocator;
+const NodeIndex = syntax_tree.NodeIndex;
+const ParseError = parser_module.ParseError;
+const Parser = parser_module.Parser;
+const expect_parse = operators_test.expect_parse;
+const expect_parse_error = operators_test.expect_parse_error;
+const setup_module = operators_test.setup_module;
+const setup_function = operators_test.setup_function;
+const setup_generator = operators_test.setup_generator;
+const setup_async_function = operators_test.setup_async_function;
+const setup_method = operators_test.setup_method;
+const setup_constructor = operators_test.setup_constructor;
+
+//
+// The functions under test that take only the allocator and the parser.
+//
+pub const parse_left_hand_side_expression = parse_member_call.parse_left_hand_side_expression;
+pub const parse_new_expression = parse_member_call.parse_new_expression;
+pub const parse_super = parse_member_call.parse_super;
+pub const parse_import_expression = parse_member_call.parse_import_expression;
+
+//
+// Calls parse_member_call.parse_left_hand_side_or_arrow where an arrow function can start.
+//
+pub fn parse_left_hand_side_or_arrow_with_arrow(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    return parse_member_call.parse_left_hand_side_or_arrow(gpa, parser, true);
+}
+
+//
+// Calls parse_member_call.parse_left_hand_side_or_arrow where no arrow function can start.
+//
+pub fn parse_left_hand_side_or_arrow_without_arrow(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    return parse_member_call.parse_left_hand_side_or_arrow(gpa, parser, false);
+}
+
+//
+// Parses `super` with parse_member_call.parse_super, then the subscripts after it with
+// parse_member_call.parse_subscripts.
+//
+pub fn parse_subscripts_after_super(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const base = try parse_member_call.parse_super(gpa, parser);
+    return parse_member_call.parse_subscripts(gpa, parser, base, location, .{
+        .maybe_async_arrow = false,
+        .is_new_callee = false,
+    });
+}
+
+//
+// Calls parse_member_call.parse_arguments with each argument checked, and returns an
+// ArrayExpression of the arguments, so the test can print them.
+//
+pub fn parse_arguments_checked(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const arguments = try parse_member_call.parse_arguments(gpa, parser, false);
+    return parser_module.add_node(gpa, parser, location, .{ .array_expression = arguments });
+}
+
+//
+// Calls parse_member_call.parse_arguments with the arguments left as a cover, and returns an
+// ArrayExpression of the arguments, so the test can print them.
+//
+pub fn parse_arguments_cover(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const arguments = try parse_member_call.parse_arguments(gpa, parser, true);
+    return parser_module.add_node(gpa, parser, location, .{ .array_expression = arguments });
+}
+
+//
+// Calls parse_member_call.parse_template_literal for a template with no tag.
+//
+pub fn parse_template_literal_untagged(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    return parse_member_call.parse_template_literal(gpa, parser, false);
+}
+
+//
+// Calls parse_member_call.parse_template_literal for a tagged template.
+//
+pub fn parse_template_literal_tagged(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    return parse_member_call.parse_template_literal(gpa, parser, true);
+}
+
+test "__parse_subscripts_is_subscript" {
+    try expect(parse_member_call.__parse_subscripts_is_subscript(.period, false));
+    try expect(parse_member_call.__parse_subscripts_is_subscript(.template_head, true));
+    try expect(parse_member_call.__parse_subscripts_is_subscript(.left_parenthesis, false));
+    try expect(!parse_member_call.__parse_subscripts_is_subscript(.left_parenthesis, true));
+    try expect(!parse_member_call.__parse_subscripts_is_subscript(.plus, false));
+}
+
+//
+// The cases below run the functions under test on short sources.
+//
+
+test "parse_left_hand_side_expression" {
+    try expect_parse(
+        "a.b[c](d)",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\CallExpression
+        \\  callee: MemberExpression computed
+        \\    object: MemberExpression
+        \\      object: Identifier a
+        \\      property: Identifier b
+        \\    property: Identifier c
+        \\  arguments:
+        \\    Identifier d
+    );
+    try expect_parse(
+        "new a",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\NewExpression
+        \\  callee: Identifier a
+    );
+    try expect_parse_error(
+        "{a = 1}",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        4,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse_error(
+        "{a = 1}.b",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        4,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse(
+        "async",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\Identifier async
+    );
+    try expect_parse(
+        "async(a)",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    Identifier a
+    );
+}
+
+test "parse_left_hand_side_or_arrow" {
+    try expect_parse(
+        "{a = 1}",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\ObjectExpression
+        \\  properties:
+        \\    Property shorthand kind=init
+        \\      key: Identifier a
+        \\      value: AssignmentPattern
+        \\        left: Identifier a
+        \\        right: Literal 1
+    );
+    try expect_parse(
+        "a => b",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: Identifier b
+    );
+    try expect_parse(
+        "(a => b)(c)",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: ArrowFunctionExpression expression
+        \\    params:
+        \\      Identifier a
+        \\    body: Identifier b
+        \\  arguments:
+        \\    Identifier c
+    );
+    try expect_parse(
+        "async (a, b) => a",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    Identifier a
+        \\    Identifier b
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "async (a)",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    Identifier a
+    );
+    try expect_parse(
+        "async (a)(b)",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: CallExpression
+        \\    callee: Identifier async
+        \\    arguments:
+        \\      Identifier a
+        \\  arguments:
+        \\    Identifier b
+    );
+    try expect_parse(
+        "async\n(a)",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    Identifier a
+    );
+    try expect_parse(
+        "async.x(a)",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: MemberExpression
+        \\    object: Identifier async
+        \\    property: Identifier x
+        \\  arguments:
+        \\    Identifier a
+    );
+    try expect_parse(
+        "\\u0061sync (a)",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    Identifier a
+    );
+    try expect_parse(
+        "async ({a = 1}) => a",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    ObjectPattern
+        \\      properties:
+        \\        Property shorthand kind=init
+        \\          key: Identifier a
+        \\          value: AssignmentPattern
+        \\            left: Identifier a
+        \\            right: Literal 1
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "async (...a) => a",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    RestElement
+        \\      argument: Identifier a
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "async ({a = 1}) => async (b) => b",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    ObjectPattern
+        \\      properties:
+        \\        Property shorthand kind=init
+        \\          key: Identifier a
+        \\          value: AssignmentPattern
+        \\            left: Identifier a
+        \\            right: Literal 1
+        \\  body: ArrowFunctionExpression expression async
+        \\    params:
+        \\      Identifier b
+        \\    body: Identifier b
+    );
+    try expect_parse_error(
+        "async ({a = 1})",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        1,
+        11,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse_error(
+        "async (await a) => a",
+        setup_async_function,
+        parse_left_hand_side_or_arrow_with_arrow,
+        1,
+        8,
+        "The parameters of an arrow function cannot hold `await` or `yield`.",
+    );
+    try expect_parse_error(
+        "async (x = yield) => a",
+        setup_generator,
+        parse_left_hand_side_or_arrow_with_arrow,
+        1,
+        12,
+        "The parameters of an arrow function cannot hold `await` or `yield`.",
+    );
+    try expect_parse(
+        "async (await a)",
+        setup_async_function,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    AwaitExpression
+        \\      argument: Identifier a
+    );
+    try expect_parse(
+        "f(async (a) => a)",
+        setup_async_function,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: Identifier f
+        \\  arguments:
+        \\    ArrowFunctionExpression expression async
+        \\      params:
+        \\        Identifier a
+        \\      body: Identifier a
+    );
+    try expect_parse_error(
+        "async (yield) => 1",
+        setup_generator,
+        parse_left_hand_side_or_arrow_with_arrow,
+        1,
+        8,
+        "The parameters of an arrow function cannot hold `await` or `yield`.",
+    );
+    try expect_parse(
+        "async (a)",
+        setup_module,
+        parse_left_hand_side_or_arrow_without_arrow,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    Identifier a
+    );
+    try expect_parse(
+        "super.a",
+        setup_method,
+        parse_left_hand_side_or_arrow_without_arrow,
+        \\MemberExpression
+        \\  object: Super
+        \\  property: Identifier a
+    );
+    try expect_parse(
+        "import.meta",
+        setup_module,
+        parse_left_hand_side_or_arrow_without_arrow,
+        \\MetaProperty
+        \\  meta: Identifier import
+        \\  property: Identifier meta
+    );
+    try expect_parse(
+        "import(a)",
+        setup_module,
+        parse_left_hand_side_or_arrow_without_arrow,
+        \\ImportExpression
+        \\  source: Identifier a
+    );
+}
+
+test "parse_subscripts" {
+    try expect_parse(
+        "a.b.c",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\MemberExpression
+        \\  object: MemberExpression
+        \\    object: Identifier a
+        \\    property: Identifier b
+        \\  property: Identifier c
+    );
+    try expect_parse(
+        "a[b, c][d]",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\MemberExpression computed
+        \\  object: MemberExpression computed
+        \\    object: Identifier a
+        \\    property: SequenceExpression
+        \\      expressions:
+        \\        Identifier b
+        \\        Identifier c
+        \\  property: Identifier d
+    );
+    try expect_parse(
+        "a()()",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\CallExpression
+        \\  callee: CallExpression
+        \\    callee: Identifier a
+    );
+    try expect_parse(
+        "a.if.class",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\MemberExpression
+        \\  object: MemberExpression
+        \\    object: Identifier a
+        \\    property: Identifier if
+        \\  property: Identifier class
+    );
+    try expect_parse(
+        "a?.b",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\ChainExpression
+        \\  expression: MemberExpression optional
+        \\    object: Identifier a
+        \\    property: Identifier b
+    );
+    try expect_parse(
+        "a?.b.c",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\ChainExpression
+        \\  expression: MemberExpression
+        \\    object: MemberExpression optional
+        \\      object: Identifier a
+        \\      property: Identifier b
+        \\    property: Identifier c
+    );
+    try expect_parse(
+        "a?.[b]",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\ChainExpression
+        \\  expression: MemberExpression computed optional
+        \\    object: Identifier a
+        \\    property: Identifier b
+    );
+    try expect_parse(
+        "a?.(b)",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\ChainExpression
+        \\  expression: CallExpression optional
+        \\    callee: Identifier a
+        \\    arguments:
+        \\      Identifier b
+    );
+    try expect_parse(
+        "a?.b?.c(d)[e]",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\ChainExpression
+        \\  expression: MemberExpression computed
+        \\    object: CallExpression
+        \\      callee: MemberExpression optional
+        \\        object: MemberExpression optional
+        \\          object: Identifier a
+        \\          property: Identifier b
+        \\        property: Identifier c
+        \\      arguments:
+        \\        Identifier d
+        \\    property: Identifier e
+    );
+    try expect_parse(
+        "(a?.b).c",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\MemberExpression
+        \\  object: ChainExpression
+        \\    expression: MemberExpression optional
+        \\      object: Identifier a
+        \\      property: Identifier b
+        \\  property: Identifier c
+    );
+    try expect_parse(
+        "a`b`",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\TaggedTemplateExpression
+        \\  tag: Identifier a
+        \\  quasi: TemplateLiteral
+        \\    quasis:
+        \\      TemplateElement cooked="b" raw="b" tail
+    );
+    try expect_parse(
+        "a.b`c${d}e`",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\TaggedTemplateExpression
+        \\  tag: MemberExpression
+        \\    object: Identifier a
+        \\    property: Identifier b
+        \\  quasi: TemplateLiteral
+        \\    expressions:
+        \\      Identifier d
+        \\    quasis:
+        \\      TemplateElement cooked="c" raw="c"
+        \\      TemplateElement cooked="e" raw="e" tail
+    );
+    try expect_parse(
+        "a`\\unicode`",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\TaggedTemplateExpression
+        \\  tag: Identifier a
+        \\  quasi: TemplateLiteral
+        \\    quasis:
+        \\      TemplateElement raw="\\unicode" tail
+    );
+    try expect_parse(
+        "this.#x",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\MemberExpression
+        \\  object: ThisExpression
+        \\  property: PrivateIdentifier x
+    );
+    try expect_parse(
+        "a?.#x",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\ChainExpression
+        \\  expression: MemberExpression optional
+        \\    object: Identifier a
+        \\    property: PrivateIdentifier x
+    );
+    try expect_parse(
+        "a?.b.#x",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\ChainExpression
+        \\  expression: MemberExpression
+        \\    object: MemberExpression optional
+        \\      object: Identifier a
+        \\      property: Identifier b
+        \\    property: PrivateIdentifier x
+    );
+    try expect_parse(
+        "this.#y()",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\CallExpression
+        \\  callee: MemberExpression
+        \\    object: ThisExpression
+        \\    property: PrivateIdentifier y
+    );
+    try expect_parse_error(
+        "a?.b`c`",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        5,
+        "A template cannot follow an optional chain.",
+    );
+    try expect_parse_error(
+        "a?.`c`",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        4,
+        "A template cannot follow an optional chain.",
+    );
+    try expect_parse_error(
+        "a?.b.c`d`",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        7,
+        "A template cannot follow an optional chain.",
+    );
+    try expect_parse_error(
+        "a.!",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        3,
+        "Expected a name here.",
+    );
+    try expect_parse(
+        "async(a)`b`.c",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\MemberExpression
+        \\  object: TaggedTemplateExpression
+        \\    tag: CallExpression
+        \\      callee: Identifier async
+        \\      arguments:
+        \\        Identifier a
+        \\    quasi: TemplateLiteral
+        \\      quasis:
+        \\        TemplateElement cooked="b" raw="b" tail
+        \\  property: Identifier c
+    );
+    try expect_parse_error(
+        "a[b",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        4,
+        "Expected `]` here.",
+    );
+    try expect_parse_error(
+        "a[{b = 1}]",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        6,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse_error(
+        "a(b",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        4,
+        "Expected `,` or `)` here.",
+    );
+    try expect_parse_error(
+        "a(b c)",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        5,
+        "Expected `,` or `)` here.",
+    );
+    try expect_parse_error(
+        "a?.(...{b = 1})",
+        setup_module,
+        parse_left_hand_side_expression,
+        1,
+        11,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse(
+        "super.a",
+        setup_method,
+        parse_subscripts_after_super,
+        \\MemberExpression
+        \\  object: Super
+        \\  property: Identifier a
+    );
+    try expect_parse(
+        "super[a]",
+        setup_method,
+        parse_subscripts_after_super,
+        \\MemberExpression computed
+        \\  object: Super
+        \\  property: Identifier a
+    );
+    try expect_parse(
+        "super.a()",
+        setup_method,
+        parse_subscripts_after_super,
+        \\CallExpression
+        \\  callee: MemberExpression
+        \\    object: Super
+        \\    property: Identifier a
+    );
+    try expect_parse(
+        "super(a)",
+        setup_constructor,
+        parse_subscripts_after_super,
+        \\CallExpression
+        \\  callee: Super
+        \\  arguments:
+        \\    Identifier a
+    );
+    try expect_parse_error(
+        "super.#x",
+        setup_method,
+        parse_subscripts_after_super,
+        1,
+        7,
+        "`super` has no private names.",
+    );
+}
+
+test "parse_new_expression" {
+    try expect_parse(
+        "new a",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: Identifier a
+    );
+    try expect_parse(
+        "new a()",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: Identifier a
+    );
+    try expect_parse(
+        "new a.b(c, d)",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: MemberExpression
+        \\    object: Identifier a
+        \\    property: Identifier b
+        \\  arguments:
+        \\    Identifier c
+        \\    Identifier d
+    );
+    try expect_parse(
+        "new a[b]()",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: MemberExpression computed
+        \\    object: Identifier a
+        \\    property: Identifier b
+    );
+    try expect_parse(
+        "new a`b`",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: TaggedTemplateExpression
+        \\    tag: Identifier a
+        \\    quasi: TemplateLiteral
+        \\      quasis:
+        \\        TemplateElement cooked="b" raw="b" tail
+    );
+    try expect_parse(
+        "new new a()()",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: NewExpression
+        \\    callee: Identifier a
+    );
+    try expect_parse(
+        "new new a",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: NewExpression
+        \\    callee: Identifier a
+    );
+    try expect_parse(
+        "new (a())",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: CallExpression
+        \\    callee: Identifier a
+    );
+    try expect_parse(
+        "new (a?.b)()",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: ChainExpression
+        \\    expression: MemberExpression optional
+        \\      object: Identifier a
+        \\      property: Identifier b
+    );
+    try expect_parse(
+        "new super.a()",
+        setup_method,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: MemberExpression
+        \\    object: Super
+        \\    property: Identifier a
+    );
+    try expect_parse(
+        "new import.meta.a",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: MemberExpression
+        \\    object: MetaProperty
+        \\      meta: Identifier import
+        \\      property: Identifier meta
+        \\    property: Identifier a
+    );
+    try expect_parse(
+        "new.target",
+        setup_function,
+        parse_new_expression,
+        \\MetaProperty
+        \\  meta: Identifier new
+        \\  property: Identifier target
+    );
+    try expect_parse(
+        "new class {}",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: ClassExpression
+        \\    body: ClassBody
+    );
+    try expect_parse(
+        "new function() {}",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: FunctionExpression
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "new (a => b)",
+        setup_module,
+        parse_new_expression,
+        \\NewExpression
+        \\  callee: ArrowFunctionExpression expression
+        \\    params:
+        \\      Identifier a
+        \\    body: Identifier b
+    );
+    try expect_parse_error(
+        "new.target",
+        setup_module,
+        parse_new_expression,
+        1,
+        1,
+        "`new.target` is only valid in a function or a class.",
+    );
+    try expect_parse_error(
+        "new.tar",
+        setup_function,
+        parse_new_expression,
+        1,
+        5,
+        "Expected `target` after `new.`.",
+    );
+    try expect_parse_error(
+        "new.\\u0074arget",
+        setup_function,
+        parse_new_expression,
+        1,
+        5,
+        "Expected `target` after `new.`.",
+    );
+    try expect_parse_error(
+        "new a?.b",
+        setup_module,
+        parse_new_expression,
+        1,
+        6,
+        "An optional chain cannot be the callee of `new`.",
+    );
+    try expect_parse_error(
+        "new a?.()",
+        setup_module,
+        parse_new_expression,
+        1,
+        6,
+        "An optional chain cannot be the callee of `new`.",
+    );
+    try expect_parse_error(
+        "new import(a)",
+        setup_module,
+        parse_new_expression,
+        1,
+        5,
+        "`import()` cannot follow `new`.",
+    );
+    try expect_parse_error(
+        "new super()",
+        setup_constructor,
+        parse_new_expression,
+        1,
+        5,
+        "`super(...)` cannot follow `new`.",
+    );
+    try expect_parse_error(
+        "new super",
+        setup_constructor,
+        parse_new_expression,
+        1,
+        10,
+        "Expected `.`, `[` or `(` after `super`.",
+    );
+    try expect_parse_error(
+        "new {a = 1}",
+        setup_module,
+        parse_new_expression,
+        1,
+        8,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse_error(
+        "new {a = 1}.b",
+        setup_module,
+        parse_new_expression,
+        1,
+        8,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse_error(
+        "new a({b = 1})",
+        setup_module,
+        parse_new_expression,
+        1,
+        10,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+}
+
+test "parse_super" {
+    try expect_parse(
+        "super.a",
+        setup_method,
+        parse_subscripts_after_super,
+        \\MemberExpression
+        \\  object: Super
+        \\  property: Identifier a
+    );
+    try expect_parse(
+        "super(a)",
+        setup_constructor,
+        parse_subscripts_after_super,
+        \\CallExpression
+        \\  callee: Super
+        \\  arguments:
+        \\    Identifier a
+    );
+    try expect_parse_error(
+        "super(a)",
+        setup_method,
+        parse_super,
+        1,
+        1,
+        "`super(...)` is only valid in the constructor of a class with `extends`.",
+    );
+    try expect_parse_error(
+        "super.a",
+        setup_function,
+        parse_super,
+        1,
+        1,
+        "`super` is only valid in a method or a class.",
+    );
+    try expect_parse_error(
+        "super[a]",
+        setup_module,
+        parse_super,
+        1,
+        1,
+        "`super` is only valid in a method or a class.",
+    );
+    try expect_parse_error(
+        "super",
+        setup_method,
+        parse_super,
+        1,
+        6,
+        "Expected `.`, `[` or `(` after `super`.",
+    );
+    try expect_parse_error(
+        "super?.a",
+        setup_method,
+        parse_super,
+        1,
+        6,
+        "Expected `.`, `[` or `(` after `super`.",
+    );
+}
+
+test "parse_import_expression" {
+    try expect_parse(
+        "import.meta",
+        setup_module,
+        parse_import_expression,
+        \\MetaProperty
+        \\  meta: Identifier import
+        \\  property: Identifier meta
+    );
+    try expect_parse(
+        "import(a)",
+        setup_module,
+        parse_import_expression,
+        \\ImportExpression
+        \\  source: Identifier a
+    );
+    try expect_parse(
+        "import(a,)",
+        setup_module,
+        parse_import_expression,
+        \\ImportExpression
+        \\  source: Identifier a
+    );
+    try expect_parse(
+        "import(a, b)",
+        setup_module,
+        parse_import_expression,
+        \\ImportExpression
+        \\  source: Identifier a
+        \\  options: Identifier b
+    );
+    try expect_parse(
+        "import(a, b,)",
+        setup_module,
+        parse_import_expression,
+        \\ImportExpression
+        \\  source: Identifier a
+        \\  options: Identifier b
+    );
+    try expect_parse(
+        "import(a = b, c ? d : e)",
+        setup_module,
+        parse_import_expression,
+        \\ImportExpression
+        \\  source: AssignmentExpression operator==
+        \\    left: Identifier a
+        \\    right: Identifier b
+        \\  options: ConditionalExpression
+        \\    test: Identifier c
+        \\    consequent: Identifier d
+        \\    alternate: Identifier e
+    );
+    try expect_parse_error(
+        "import.met",
+        setup_module,
+        parse_import_expression,
+        1,
+        8,
+        "Expected `meta` after `import.`.",
+    );
+    try expect_parse_error(
+        "import.m\\u0065ta",
+        setup_module,
+        parse_import_expression,
+        1,
+        8,
+        "Expected `meta` after `import.`.",
+    );
+    try expect_parse_error(
+        "import",
+        setup_module,
+        parse_import_expression,
+        1,
+        7,
+        "Expected `(` or `.` after `import`.",
+    );
+    try expect_parse_error(
+        "import()",
+        setup_module,
+        parse_import_expression,
+        1,
+        8,
+        "Expected an expression here.",
+    );
+    try expect_parse_error(
+        "import(...a)",
+        setup_module,
+        parse_import_expression,
+        1,
+        8,
+        "Expected an expression here.",
+    );
+    try expect_parse_error(
+        "import(a, b, c)",
+        setup_module,
+        parse_import_expression,
+        1,
+        14,
+        "Expected `)` here.",
+    );
+    try expect_parse_error(
+        "import(a b)",
+        setup_module,
+        parse_import_expression,
+        1,
+        10,
+        "Expected `)` here.",
+    );
+    try expect_parse_error(
+        "import({a = 1})",
+        setup_module,
+        parse_import_expression,
+        1,
+        11,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+}
+
+test "parse_arguments" {
+    try expect_parse(
+        "()",
+        setup_module,
+        parse_arguments_checked,
+        \\ArrayExpression
+    );
+    try expect_parse(
+        "(a, ...b, c,)",
+        setup_module,
+        parse_arguments_checked,
+        \\ArrayExpression
+        \\  elements:
+        \\    Identifier a
+        \\    SpreadElement
+        \\      argument: Identifier b
+        \\    Identifier c
+    );
+    try expect_parse(
+        "(...a,)",
+        setup_module,
+        parse_arguments_checked,
+        \\ArrayExpression
+        \\  elements:
+        \\    SpreadElement
+        \\      argument: Identifier a
+    );
+    try expect_parse_error(
+        "({a = 1})",
+        setup_module,
+        parse_arguments_checked,
+        1,
+        5,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse_error(
+        "(...{a = 1})",
+        setup_module,
+        parse_arguments_checked,
+        1,
+        8,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse_error(
+        "(a,,)",
+        setup_module,
+        parse_arguments_checked,
+        1,
+        4,
+        "Expected an expression here.",
+    );
+    try expect_parse_error(
+        "(a",
+        setup_module,
+        parse_arguments_checked,
+        1,
+        3,
+        "Expected `,` or `)` here.",
+    );
+    try expect_parse(
+        "({a = 1}, ...{b = 2})",
+        setup_module,
+        parse_arguments_cover,
+        \\ArrayExpression
+        \\  elements:
+        \\    ObjectExpression
+        \\      properties:
+        \\        Property shorthand kind=init
+        \\          key: Identifier a
+        \\          value: AssignmentPattern
+        \\            left: Identifier a
+        \\            right: Literal 1
+        \\    SpreadElement
+        \\      argument: ObjectExpression
+        \\        properties:
+        \\          Property shorthand kind=init
+        \\            key: Identifier b
+        \\            value: AssignmentPattern
+        \\              left: Identifier b
+        \\              right: Literal 2
+    );
+}
+
+test "parse_template_literal" {
+    try expect_parse(
+        "`a`",
+        setup_module,
+        parse_template_literal_untagged,
+        \\TemplateLiteral
+        \\  quasis:
+        \\    TemplateElement cooked="a" raw="a" tail
+    );
+    try expect_parse(
+        "``",
+        setup_module,
+        parse_template_literal_untagged,
+        \\TemplateLiteral
+        \\  quasis:
+        \\    TemplateElement cooked="" raw="" tail
+    );
+    try expect_parse(
+        "`a${b}c`",
+        setup_module,
+        parse_template_literal_untagged,
+        \\TemplateLiteral
+        \\  expressions:
+        \\    Identifier b
+        \\  quasis:
+        \\    TemplateElement cooked="a" raw="a"
+        \\    TemplateElement cooked="c" raw="c" tail
+    );
+    try expect_parse(
+        "`${a}${b, c}${`d${e}`}`",
+        setup_module,
+        parse_template_literal_untagged,
+        \\TemplateLiteral
+        \\  expressions:
+        \\    Identifier a
+        \\    SequenceExpression
+        \\      expressions:
+        \\        Identifier b
+        \\        Identifier c
+        \\    TemplateLiteral
+        \\      expressions:
+        \\        Identifier e
+        \\      quasis:
+        \\        TemplateElement cooked="d" raw="d"
+        \\        TemplateElement cooked="" raw="" tail
+        \\  quasis:
+        \\    TemplateElement cooked="" raw=""
+        \\    TemplateElement cooked="" raw=""
+        \\    TemplateElement cooked="" raw=""
+        \\    TemplateElement cooked="" raw="" tail
+    );
+    try expect_parse(
+        "`a\\nb\\u{41}\\\nc`",
+        setup_module,
+        parse_template_literal_untagged,
+        \\TemplateLiteral
+        \\  quasis:
+        \\    TemplateElement cooked="a\nbAc" raw="a\\nb\\u{41}\\\nc" tail
+    );
+    try expect_parse(
+        "`${{a: 1}}`",
+        setup_module,
+        parse_template_literal_untagged,
+        \\TemplateLiteral
+        \\  expressions:
+        \\    ObjectExpression
+        \\      properties:
+        \\        Property kind=init
+        \\          key: Identifier a
+        \\          value: Literal 1
+        \\  quasis:
+        \\    TemplateElement cooked="" raw=""
+        \\    TemplateElement cooked="" raw="" tail
+    );
+    try expect_parse(
+        "`\\unicode`",
+        setup_module,
+        parse_template_literal_tagged,
+        \\TemplateLiteral
+        \\  quasis:
+        \\    TemplateElement raw="\\unicode" tail
+    );
+    try expect_parse(
+        "`a${b}\\xg${c}\\u{`",
+        setup_module,
+        parse_template_literal_tagged,
+        \\TemplateLiteral
+        \\  expressions:
+        \\    Identifier b
+        \\    Identifier c
+        \\  quasis:
+        \\    TemplateElement cooked="a" raw="a"
+        \\    TemplateElement raw="\\xg"
+        \\    TemplateElement raw="\\u{" tail
+    );
+    try expect_parse_error(
+        "`\\unicode`",
+        setup_module,
+        parse_template_literal_untagged,
+        1,
+        1,
+        "This template has an invalid escape, which only a tagged template can hold.",
+    );
+    try expect_parse_error(
+        "`a${b}\\xg`",
+        setup_module,
+        parse_template_literal_untagged,
+        1,
+        6,
+        "This template has an invalid escape, which only a tagged template can hold.",
+    );
+    try expect_parse_error(
+        "`a${b c}`",
+        setup_module,
+        parse_template_literal_untagged,
+        1,
+        7,
+        "Expected `}` here.",
+    );
+    try expect_parse_error(
+        "`a${{b = 1}}`",
+        setup_module,
+        parse_template_literal_untagged,
+        1,
+        8,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+}

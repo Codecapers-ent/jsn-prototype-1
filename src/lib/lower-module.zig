@@ -1,0 +1,842 @@
+//
+// Lowers the syntax tree of one whole module to IR and describes the result for the linker: the
+// module's compiled functions and data, the program cells it needs, its module record (the
+// instantiate and body functions, top-level await, the modules it requests) and its imports and
+// exports. A load worker calls lower_module once per module, in parallel with the other workers,
+// so everything here is module-local; module-linker.zig resolves the imports and exports of every
+// module on the calling thread and maps the module-local ids to program-wide ids.
+//
+// Module-local ids. Every FunctionId, DataId and GlobalId in a LoweredModule, in its IR, in its
+// data blobs and in the machine code a backend makes of it, counts from 0 within the module. The
+// linker gives each module a base for each kind of id and maps them:
+//
+//   function id  program id = function base + local id
+//   data id      program id = data base + local id
+//   global id    local id < import_bindings.len: the import binding at that index, whose
+//                program id is the cell of the binding it resolves to in another module
+//                otherwise: program id = global base + (local id - import_bindings.len)
+//
+// Module bindings live in program cells. A module is instantiated once per program, so every
+// binding at the top level of a module (var, let, const, class, function, the hidden binding of
+// `export default <expression>`) is a program global cell of its module, not a slot of a heap
+// environment. Code anywhere in the module, nested functions included, reads and writes such a
+// binding with load_global_address and load_field/store_field at offset 0. An imported binding is
+// the exporter's cell itself: the importer's IR names it with a placeholder global id (one of the
+// first import_bindings.len ids) and the linker maps that id to the exporter's cell, so a read
+// always sees the exporter's current value (live bindings) and a read before the exporter
+// initialized it finds EMPTY and throws a ReferenceError. `import * as ns` and `export * as ns`
+// name the namespace cell of the requested module, a cell of that module that its instantiate
+// function fills with jsn_module_namespace, before any module body runs.
+//
+// Module indexes. The index of a module in the program's load order is known only once every
+// module has loaded, so lowering never writes one into code. Code that needs a module index
+// (import.meta, import()) loads it from an 8-byte data blob, and every FunctionInfo record has one
+// at its offset 24. The linker writes those words from the module's data_patches.
+//
+
+const std = @import("std");
+const ir = @import("ir.zig");
+const diagnostic_module = @import("diagnostic.zig");
+const syntax_tree = @import("syntax-tree.zig");
+const scope_analysis = @import("scope-analysis.zig");
+const lower_builder = @import("lower-builder.zig");
+const lower_context = @import("lower-context.zig");
+const lower_functions = @import("lower-functions.zig");
+const lower_statements = @import("lower-statements.zig");
+
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const SourceLocation = diagnostic_module.SourceLocation;
+const NodeIndex = syntax_tree.NodeIndex;
+const Tree = syntax_tree.Tree;
+const FunctionLowering = lower_context.FunctionLowering;
+const ModuleLowering = lower_context.ModuleLowering;
+const no_index = scope_analysis.no_index;
+const values = ir.values;
+
+//
+// One compiled function: the IR the backend reads, and the buffer that holds the argument slots
+// of every call_runtime instruction in it, which the instructions' `arguments` slices point into.
+//
+pub const LoweredFunction = struct {
+    //
+    // The IR. Its id is module-local. The module owns `instructions` and `argument_slots`.
+    //
+    function: ir.Function,
+
+    //
+    // The argument slots of the function's runtime calls, one call after another in the order of
+    // the instructions.
+    //
+    argument_slots: []ir.Slot,
+};
+
+//
+// A word in a data blob that the linker sets to a module index once the load order is known.
+//
+pub const DataPatch = struct {
+    //
+    // The module-local blob.
+    //
+    data: ir.DataId,
+
+    //
+    // The byte offset of the 64-bit word in the blob, a multiple of 8.
+    //
+    offset: u32,
+
+    //
+    // Which module's index goes there.
+    //
+    module: PatchModule,
+};
+
+//
+// The module whose index a DataPatch writes.
+//
+pub const PatchModule = union(enum) {
+    //
+    // The module being lowered.
+    //
+    own,
+
+    //
+    // The module of the request at this index in LoweredModule.requested_modules.
+    //
+    request: u32,
+};
+
+//
+// A module the module imports from or re-exports from, `import ... from "specifier"`,
+// `export ... from "specifier"` or a literal `import("specifier")`.
+//
+pub const ModuleRequest = struct {
+    //
+    // The specifier as the source writes it, owned by the LoweredModule.
+    //
+    specifier: []u8,
+
+    //
+    // Where the first request for it stands, so an error about it points there.
+    //
+    location: SourceLocation,
+
+    //
+    // Whether a static import or export names it, so it is part of the module graph the runtime
+    // links and evaluates. A request only `import()` makes is compiled in but evaluated on demand.
+    //
+    is_static: bool,
+};
+
+//
+// A name the module exports from one of its own bindings: `export let a`, `export { a as b }`,
+// `export default ...`, or `export { ns }` of an `import * as ns`.
+//
+pub const LocalExport = struct {
+    //
+    // The exported name, owned by the LoweredModule.
+    //
+    export_name: []u8,
+
+    //
+    // The module-local cell of the binding: one of the module's own cells, or the placeholder id
+    // of a namespace import.
+    //
+    global: ir.GlobalId,
+
+    //
+    // Where the export stands.
+    //
+    location: SourceLocation,
+};
+
+//
+// A name the module exports from another module: `export { a as b } from "m"`,
+// `export * as ns from "m"`, or `export { a }` of an `import { a } from "m"`.
+//
+pub const IndirectExport = struct {
+    //
+    // The exported name, owned by the LoweredModule.
+    //
+    export_name: []u8,
+
+    //
+    // The index of the module in requested_modules.
+    //
+    request: u32,
+
+    //
+    // The name to look up in that module, owned by the LoweredModule, or null for the module's
+    // namespace object (`export * as ns from "m"`).
+    //
+    import_name: ?[]u8,
+
+    //
+    // Where the export stands.
+    //
+    location: SourceLocation,
+};
+
+//
+// `export * from "m"`: every name m exports but `default`.
+//
+pub const StarExport = struct {
+    //
+    // The index of the module in requested_modules.
+    //
+    request: u32,
+
+    //
+    // Where the export stands.
+    //
+    location: SourceLocation,
+};
+
+//
+// A binding the module imports, which the linker resolves to a cell of another module.
+//
+pub const ImportBinding = struct {
+    //
+    // The index of the module in requested_modules.
+    //
+    request: u32,
+
+    //
+    // The name imported, owned by the LoweredModule, or null for `import * as ns`.
+    //
+    import_name: ?[]u8,
+
+    //
+    // Where the import specifier stands, where a missing or ambiguous export is reported.
+    //
+    location: SourceLocation,
+};
+
+//
+// Everything lowering makes of one module. lower_module fills it in, free_lowered_functions frees
+// the IR once the backend has made machine code of it, and free_lowered_module frees the rest.
+//
+pub const LoweredModule = struct {
+    //
+    // The compiled functions, where functions[i].function.id is i.
+    //
+    functions: []LoweredFunction,
+
+    //
+    // The read-only data, where data_blobs[i].id is i. The module owns each blob's bytes and
+    // reference lists.
+    //
+    data_blobs: []ir.DataBlob,
+
+    //
+    // How many module-local global ids the module uses: the placeholders of its imports, then its
+    // own cells (its namespace cell, its top-level bindings and the caches of its constants), so
+    // the module needs global_count - import_bindings.len cells of its own.
+    //
+    global_count: u32,
+
+    //
+    // The imported bindings, where import_bindings[i] has the local global id i.
+    //
+    import_bindings: []ImportBinding,
+
+    //
+    // The words in data blobs the linker sets to module indexes.
+    //
+    data_patches: []DataPatch,
+
+    //
+    // The FunctionInfo blob of the instantiate function, which the runtime calls before evaluating
+    // any module: it sets the module's cells to their first values (EMPTY for lexical bindings,
+    // UNDEFINED for var bindings), creates its hoisted functions and its namespace object.
+    //
+    instantiate_info: ir.DataId,
+
+    //
+    // The FunctionInfo blob of the body function, which runs the module's statements, async (kind
+    // 16) when the module has top-level await.
+    //
+    body_info: ir.DataId,
+
+    //
+    // Whether the module uses `await` at its top level.
+    //
+    has_top_level_await: bool,
+
+    //
+    // The cell the instantiate function fills with the module's namespace object.
+    //
+    namespace_global: ir.GlobalId,
+
+    //
+    // The modules the module requests, each specifier once, in source order.
+    //
+    requested_modules: []ModuleRequest,
+
+    //
+    // The exports of the module's own bindings, in source order.
+    //
+    local_exports: []LocalExport,
+
+    //
+    // The exports of other modules' bindings, in source order.
+    //
+    indirect_exports: []IndirectExport,
+
+    //
+    // The `export * from` entries, in source order.
+    //
+    star_exports: []StarExport,
+};
+
+//
+// Frees the IR of `module`'s functions, so a worker can give back their memory as soon as the
+// backend has made machine code of them. The rest of the module stays for the linker.
+//
+pub fn free_lowered_functions(gpa: Allocator, module: *LoweredModule) void {
+    for (module.functions) |*lowered| {
+        assert(lowered.function.slot_count >= ir.parameter_slot_count);
+        gpa.free(lowered.function.instructions);
+        gpa.free(lowered.argument_slots);
+    }
+    gpa.free(module.functions);
+    module.functions = &.{};
+    assert(module.functions.len == 0);
+}
+
+//
+// Frees everything `module` owns, its functions included when free_lowered_functions has not
+// freed them yet.
+//
+pub fn free_lowered_module(gpa: Allocator, module: *LoweredModule) void {
+    free_lowered_functions(gpa, module);
+    for (module.data_blobs) |blob| {
+        assert(blob.alignment >= 1);
+        gpa.free(blob.bytes);
+        gpa.free(blob.function_references);
+        gpa.free(blob.data_references);
+    }
+    gpa.free(module.data_blobs);
+    for (module.import_bindings) |binding| {
+        if (binding.import_name) |name| {
+            gpa.free(name);
+        }
+    }
+    gpa.free(module.import_bindings);
+    gpa.free(module.data_patches);
+    for (module.requested_modules) |request| {
+        gpa.free(request.specifier);
+    }
+    gpa.free(module.requested_modules);
+    for (module.local_exports) |entry| {
+        gpa.free(entry.export_name);
+    }
+    gpa.free(module.local_exports);
+    for (module.indirect_exports) |entry| {
+        gpa.free(entry.export_name);
+        if (entry.import_name) |name| {
+            gpa.free(name);
+        }
+    }
+    gpa.free(module.indirect_exports);
+    gpa.free(module.star_exports);
+    module.* = undefined;
+}
+
+//
+// The import and export records of a module as lower_module gathers them.
+//
+pub const ModuleRecords = struct {
+    import_bindings: std.ArrayList(ImportBinding),
+    local_exports: std.ArrayList(LocalExport),
+    indirect_exports: std.ArrayList(IndirectExport),
+    star_exports: std.ArrayList(StarExport),
+};
+
+//
+// Frees what `records` holds.
+//
+pub fn deinit_module_records(gpa: Allocator, records: *ModuleRecords) void {
+    assert(records.star_exports.items.len <= records.star_exports.capacity);
+
+    for (records.import_bindings.items) |binding| {
+        if (binding.import_name) |name| {
+            gpa.free(name);
+        }
+    }
+    records.import_bindings.deinit(gpa);
+    for (records.local_exports.items) |entry| {
+        gpa.free(entry.export_name);
+    }
+    records.local_exports.deinit(gpa);
+    for (records.indirect_exports.items) |entry| {
+        gpa.free(entry.export_name);
+        if (entry.import_name) |name| {
+            gpa.free(name);
+        }
+    }
+    records.indirect_exports.deinit(gpa);
+    records.star_exports.deinit(gpa);
+    records.* = undefined;
+}
+
+//
+// Lowers the module whose top-level items are `items` in `tree` (the whole module's tree, which
+// it only reads) into `lowered`, which the caller frees with free_lowered_module.
+//
+pub fn lower_module(
+    gpa: Allocator,
+    tree: *const Tree,
+    items: []const NodeIndex,
+    lowered: *LoweredModule,
+) Allocator.Error!void {
+    assert(tree.nodes.items.len < no_index);
+
+    var analysis: scope_analysis.Analysis = undefined;
+    try scope_analysis.analyse_module(gpa, tree, items, &analysis);
+    defer scope_analysis.deinit_analysis(gpa, &analysis);
+    var module: ModuleLowering = undefined;
+    try lower_context.init_module_lowering(gpa, &module, tree, &analysis);
+    defer lower_context.deinit_module_lowering(gpa, &module);
+    var records: ModuleRecords = .{
+        .import_bindings = .empty,
+        .local_exports = .empty,
+        .indirect_exports = .empty,
+        .star_exports = .empty,
+    };
+    defer deinit_module_records(gpa, &records);
+
+    for (items) |item| {
+        try gather_records(gpa, &module, item, &records);
+    }
+    assert(records.import_bindings.items.len == analysis.import_count);
+    const instantiate_info = try compile_module_function(gpa, &module, items, true);
+    const body_info = try compile_module_function(gpa, &module, items, false);
+    try finish_lowered_module(gpa, &module, &records, lowered);
+    lowered.instantiate_info = instantiate_info;
+    lowered.body_info = body_info;
+}
+
+//
+// Moves the finished functions, blobs, patches, requests and records of `module` and `records`
+// into `lowered`, leaving both empty.
+//
+pub fn finish_lowered_module(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    records: *ModuleRecords,
+    lowered: *LoweredModule,
+) Allocator.Error!void {
+    lowered.* = .{
+        .functions = &.{},
+        .data_blobs = &.{},
+        .global_count = module.global_count,
+        .import_bindings = &.{},
+        .data_patches = &.{},
+        .instantiate_info = 0,
+        .body_info = 0,
+        .has_top_level_await = module.analysis.has_top_level_await,
+        .namespace_global = module.analysis.namespace_global,
+        .requested_modules = &.{},
+        .local_exports = &.{},
+        .indirect_exports = &.{},
+        .star_exports = &.{},
+    };
+    errdefer free_lowered_module(gpa, lowered);
+    lowered.functions = try module.functions.toOwnedSlice(gpa);
+    lowered.data_blobs = try module.data_blobs.toOwnedSlice(gpa);
+    lowered.import_bindings = try records.import_bindings.toOwnedSlice(gpa);
+    lowered.data_patches = try module.data_patches.toOwnedSlice(gpa);
+    lowered.requested_modules = try module.requests.toOwnedSlice(gpa);
+    lowered.local_exports = try records.local_exports.toOwnedSlice(gpa);
+    lowered.indirect_exports = try records.indirect_exports.toOwnedSlice(gpa);
+    lowered.star_exports = try records.star_exports.toOwnedSlice(gpa);
+    assert(module.functions.items.len == 0);
+}
+
+//
+// Returns the text of a module export or import name: an Identifier or a string Literal.
+//
+pub fn module_name_text(tree: *const Tree, node: NodeIndex) []const u8 {
+    const data = syntax_tree.node_at(tree, node).data;
+    switch (data) {
+        .identifier => |text| return syntax_tree.string_bytes(tree, text),
+        .string_literal => |text| return syntax_tree.string_bytes(tree, text),
+        else => unreachable,
+    }
+}
+
+//
+// Adds the request of the module specifier string Literal `source`, static, and returns its index.
+//
+pub fn add_static_request(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    source: NodeIndex,
+) Allocator.Error!u32 {
+    const node = syntax_tree.node_at(module.tree, source);
+    const specifier = syntax_tree.string_bytes(module.tree, node.data.string_literal);
+    return lower_context.add_module_request(gpa, module, specifier, node.location, true);
+}
+
+//
+// Adds the requests, import bindings and exports of the top-level item `item` to `records`, as
+// ECMA-262's ParseModule gathers ImportEntries and ExportEntries.
+//
+pub fn gather_records(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    item: NodeIndex,
+    records: *ModuleRecords,
+) Allocator.Error!void {
+    const tree = module.tree;
+    const node = syntax_tree.node_at(tree, item);
+    switch (node.data) {
+        .import_declaration => |fields| {
+            const request = try add_static_request(gpa, module, fields.source);
+            for (syntax_tree.node_list_items(tree, fields.specifiers)) |specifier| {
+                try gather_import(gpa, module, specifier, request, records);
+            }
+        },
+        .export_named_declaration => |fields| {
+            if (fields.declaration) |declaration| {
+                try gather_declaration_exports(gpa, module, declaration, records);
+                return;
+            }
+            var request: ?u32 = null;
+            if (fields.source) |source| {
+                request = try add_static_request(gpa, module, source);
+            }
+            for (syntax_tree.node_list_items(tree, fields.specifiers)) |specifier| {
+                try gather_export_specifier(gpa, module, specifier, request, records);
+            }
+        },
+        .export_all_declaration => |fields| {
+            const request = try add_static_request(gpa, module, fields.source);
+            if (fields.exported) |exported| {
+                try add_indirect_export(
+                    gpa,
+                    records,
+                    module_name_text(tree, exported),
+                    request,
+                    null,
+                    node.location,
+                );
+            } else {
+                try records.star_exports.append(gpa, .{
+                    .request = request,
+                    .location = node.location,
+                });
+            }
+        },
+        .export_default_declaration => |inner| {
+            var binding = module.analysis.node_map[item];
+            if (binding == no_index) {
+                const inner_data = syntax_tree.node_at(tree, inner).data;
+                switch (inner_data) {
+                    .function_declaration => |function| {
+                        binding = module.analysis.node_map[function.id.?];
+                    },
+                    .class_declaration => |class| binding = module.analysis.node_map[class.id.?],
+                    else => unreachable,
+                }
+            }
+            try add_local_export(gpa, module, records, "default", binding, node.location);
+        },
+        else => {},
+    }
+}
+
+//
+// Adds the import binding of the import specifier `specifier` of request `request`.
+//
+pub fn gather_import(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    specifier: NodeIndex,
+    request: u32,
+    records: *ModuleRecords,
+) Allocator.Error!void {
+    const tree = module.tree;
+    const node = syntax_tree.node_at(tree, specifier);
+    var name: ?[]const u8 = null;
+    switch (node.data) {
+        .import_specifier => |fields| name = module_name_text(tree, fields.imported),
+        .import_default_specifier => name = "default",
+        .import_namespace_specifier => {},
+        else => unreachable,
+    }
+    try records.import_bindings.ensureUnusedCapacity(gpa, 1);
+    var copy: ?[]u8 = null;
+    if (name) |text| {
+        copy = try gpa.dupe(u8, text);
+    }
+    records.import_bindings.appendAssumeCapacity(.{
+        .request = request,
+        .import_name = copy,
+        .location = node.location,
+    });
+}
+
+//
+// Adds the local export of `binding`, a module binding, under `name`.
+//
+pub fn add_local_export(
+    gpa: Allocator,
+    module: *const ModuleLowering,
+    records: *ModuleRecords,
+    name: []const u8,
+    binding: u32,
+    location: SourceLocation,
+) Allocator.Error!void {
+    const global = module.analysis.bindings.items[binding].global;
+    assert(global != no_index);
+    try records.local_exports.ensureUnusedCapacity(gpa, 1);
+    const copy = try gpa.dupe(u8, name);
+    records.local_exports.appendAssumeCapacity(.{
+        .export_name = copy,
+        .global = global,
+        .location = location,
+    });
+}
+
+//
+// Adds the indirect export of `import_name` (null for the namespace) of request `request` under
+// `name`.
+//
+pub fn add_indirect_export(
+    gpa: Allocator,
+    records: *ModuleRecords,
+    name: []const u8,
+    request: u32,
+    import_name: ?[]const u8,
+    location: SourceLocation,
+) Allocator.Error!void {
+    try records.indirect_exports.ensureUnusedCapacity(gpa, 1);
+    const name_copy = try gpa.dupe(u8, name);
+    errdefer gpa.free(name_copy);
+    var import_copy: ?[]u8 = null;
+    if (import_name) |text| {
+        import_copy = try gpa.dupe(u8, text);
+    }
+    records.indirect_exports.appendAssumeCapacity(.{
+        .export_name = name_copy,
+        .request = request,
+        .import_name = import_copy,
+        .location = location,
+    });
+}
+
+//
+// Adds the export of one `export { local as exported }` specifier: from request `request` when
+// the export has `from`, else of the module binding `local` names, which for an imported binding
+// re-exports what the import names.
+//
+pub fn gather_export_specifier(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    specifier: NodeIndex,
+    request: ?u32,
+    records: *ModuleRecords,
+) Allocator.Error!void {
+    const tree = module.tree;
+    const node = syntax_tree.node_at(tree, specifier);
+    const fields = node.data.export_specifier;
+    const exported = module_name_text(tree, fields.exported);
+    if (request) |index| {
+        const local = module_name_text(tree, fields.local);
+        try add_indirect_export(gpa, records, exported, index, local, node.location);
+        return;
+    }
+    const binding = module.analysis.node_map[fields.local];
+    assert(binding != no_index);
+    const record = &module.analysis.bindings.items[binding];
+    if (record.kind == .import_binding) {
+        const import = records.import_bindings.items[record.global];
+        if (import.import_name) |import_name| {
+            try add_indirect_export(
+                gpa,
+                records,
+                exported,
+                import.request,
+                import_name,
+                node.location,
+            );
+            return;
+        }
+    }
+    try add_local_export(gpa, module, records, exported, binding, node.location);
+}
+
+//
+// Adds a local export for every name the exported declaration `declaration` binds.
+//
+pub fn gather_declaration_exports(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    declaration: NodeIndex,
+    records: *ModuleRecords,
+) Allocator.Error!void {
+    const tree = module.tree;
+    const node = syntax_tree.node_at(tree, declaration);
+    switch (node.data) {
+        .variable_declaration => |fields| {
+            for (syntax_tree.node_list_items(tree, fields.declarations)) |declarator| {
+                const target = syntax_tree.node_at(tree, declarator).data.variable_declarator.id;
+                try gather_pattern_exports(gpa, module, target, records);
+            }
+        },
+        .function_declaration => |function| try gather_pattern_exports(
+            gpa,
+            module,
+            function.id.?,
+            records,
+        ),
+        .class_declaration => |class| try gather_pattern_exports(gpa, module, class.id.?, records),
+        else => unreachable,
+    }
+}
+
+//
+// Adds a local export for every name the binding pattern `pattern` binds, under its own name.
+//
+pub fn gather_pattern_exports(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    pattern: NodeIndex,
+    records: *ModuleRecords,
+) Allocator.Error!void {
+    const tree = module.tree;
+    const node = syntax_tree.node_at(tree, pattern);
+    switch (node.data) {
+        .identifier => |text| {
+            const binding = module.analysis.node_map[pattern];
+            const name = syntax_tree.string_bytes(tree, text);
+            try add_local_export(gpa, module, records, name, binding, node.location);
+        },
+        .object_pattern => |properties| {
+            for (syntax_tree.node_list_items(tree, properties)) |property| {
+                const entry = syntax_tree.node_at(tree, property).data;
+                switch (entry) {
+                    .property => |fields| try gather_pattern_exports(
+                        gpa,
+                        module,
+                        fields.value,
+                        records,
+                    ),
+                    .rest_element => |target| try gather_pattern_exports(
+                        gpa,
+                        module,
+                        target,
+                        records,
+                    ),
+                    else => unreachable,
+                }
+            }
+        },
+        .array_pattern => |elements| {
+            for (syntax_tree.node_list_items(tree, elements)) |element| {
+                try gather_pattern_exports(gpa, module, element, records);
+            }
+        },
+        .rest_element => |target| try gather_pattern_exports(gpa, module, target, records),
+        .assignment_pattern => |fields| try gather_pattern_exports(
+            gpa,
+            module,
+            fields.left,
+            records,
+        ),
+        .array_hole => {},
+        else => unreachable,
+    }
+}
+
+//
+// Compiles the module's instantiate function when `is_instantiate`, else its body function, and
+// returns the blob of its FunctionInfo record. The instantiate function gives each of the
+// module's own cells its first value, creates the hoisted functions and fills the namespace cell;
+// the body runs the items.
+//
+pub fn compile_module_function(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    items: []const NodeIndex,
+    is_instantiate: bool,
+) Allocator.Error!ir.DataId {
+    var kind: lower_context.FunctionKind = .normal;
+    if (!is_instantiate) {
+        kind = .module_body;
+        if (module.analysis.has_top_level_await) {
+            kind = .async_module_body;
+        }
+    }
+    const id = try lower_context.reserve_function(gpa, module);
+    var function: FunctionLowering = undefined;
+    lower_context.init_function_lowering(&function, module, 0, kind);
+    defer lower_context.deinit_function_lowering(gpa, &function);
+    var is_built = false;
+    errdefer if (!is_built) lower_builder.deinit_builder(gpa, &function.builder);
+
+    if (is_instantiate) {
+        try emit_module_instantiation(gpa, &function);
+    } else {
+        for (items) |item| {
+            try lower_statements.lower_statement(gpa, &function, item);
+        }
+    }
+    const result = lower_context.new_slot(&function);
+    try lower_context.constant(gpa, &function, result, values.undefined_value);
+    try lower_functions.emit_function_return(gpa, &function, result);
+    try lower_context.finish_function(gpa, &function, id);
+    is_built = true;
+    return lower_context.function_info_blob(gpa, module, id, kind, 0, 0, "");
+}
+
+//
+// Appends the body of the instantiate function: EMPTY in each lexical cell, UNDEFINED in each var
+// cell, the module's namespace object in its namespace cell, then the hoisted functions.
+//
+pub fn emit_module_instantiation(gpa: Allocator, function: *FunctionLowering) Allocator.Error!void {
+    assert(function.function_scope == 0);
+
+    const mark = lower_context.slot_mark(function);
+    const empty = lower_context.new_slot(function);
+    const undefined_slot = lower_context.new_slot(function);
+    try lower_context.constant(gpa, function, empty, values.empty_value);
+    try lower_context.constant(gpa, function, undefined_slot, values.undefined_value);
+    var binding = lower_context.scope_at(function, 0).first_binding;
+    while (binding != no_index) {
+        const record = lower_context.binding_at(function, binding);
+        switch (record.kind) {
+            .let_binding, .const_binding, .class_binding, .default_export => {
+                try lower_context.initialize_binding(gpa, function, binding, empty);
+            },
+            .var_binding => try lower_context.initialize_binding(
+                gpa,
+                function,
+                binding,
+                undefined_slot,
+            ),
+            else => {},
+        }
+        binding = record.next_in_scope;
+    }
+    const index = lower_context.new_slot(function);
+    const namespace = lower_context.new_slot(function);
+    const data = try lower_context.module_index_blob(gpa, function.module);
+    try lower_context.load_blob_word(gpa, function, index, data);
+    try lower_context.call(gpa, function, namespace, "jsn_module_namespace", &.{index});
+    try lower_context.load_global_address(
+        gpa,
+        function,
+        index,
+        function.module.analysis.namespace_global,
+    );
+    try lower_builder.emit_store_field(gpa, &function.builder, index, 0, namespace);
+    try lower_statements.instantiate_functions(gpa, function, 0);
+    lower_context.release_slots(function, mark);
+}
+
+test {
+    _ = @import("lower-module.test.zig");
+}

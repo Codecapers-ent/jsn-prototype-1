@@ -1,0 +1,3 @@
+//
+// Tests lower-patterns.zig.
+//

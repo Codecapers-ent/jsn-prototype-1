@@ -1,0 +1,1 @@
+examples/syntax-errors/lexical-and-var-declaration.js:3:7: This name is already declared with `let`, `const`, `class`, `function` or `import`.

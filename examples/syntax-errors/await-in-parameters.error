@@ -1,0 +1,1 @@
+examples/syntax-errors/await-in-parameters.js:2:22: An async function's parameters cannot hold an `await` expression.

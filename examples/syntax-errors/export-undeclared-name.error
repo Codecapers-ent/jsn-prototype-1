@@ -1,0 +1,1 @@
+examples/syntax-errors/export-undeclared-name.js:2:10: The module exports a name it never declares.

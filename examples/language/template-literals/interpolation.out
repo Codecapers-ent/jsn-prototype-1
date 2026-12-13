@@ -1,0 +1,14 @@
+3 x coffee costs 10.5
+nested: inner COFFEE done
+conditional: bulk order
+values: null undefined true 1,2,3 [object Object]
+escaped: ${not interpolated} and a backtick `
+first line
+  second line, indented
+third line
+3
+| apples   |   3 |
+| pears    |  12 |
+| plums    |   7 |
+object with toString: custom text
+empty: [] 123

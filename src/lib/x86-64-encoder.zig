@@ -14,7 +14,9 @@ const assert = std.debug.assert;
 // rdi, rsi and rdx. The System V calling convention of macOS passes the first arguments in rdi,
 // rsi and rdx, and the Microsoft x64 convention passes them in rcx, rdx, r8 and r9. Both keep rbx
 // and r12 across a call, so the code keeps the stack pointer rsp in rbx and the Windows handle of
-// standard output in r12. A register numbered 8 or above needs bit 3 of its number in a REX
+// standard output in r12. The backend of compiled JavaScript functions keeps its frame pointer in
+// rbp, passes runtime arguments in rdi, rsi, rdx, rcx, r8 and r9 and uses rax, rcx and r11 as
+// scratch registers. A register numbered 8 or above needs bit 3 of its number in a REX
 // prefix, so the functions that take one put it there or assert it is below 8.
 //
 pub const Register = enum(u4) {
@@ -23,10 +25,12 @@ pub const Register = enum(u4) {
     rdx = 2,
     rbx = 3,
     rsp = 4,
+    rbp = 5,
     rsi = 6,
     rdi = 7,
     r8 = 8,
     r9 = 9,
+    r11 = 11,
     r12 = 12,
 };
 
@@ -343,6 +347,255 @@ pub fn encode_je_relative32(displacement: i32) [6]u8 {
     std.mem.writeInt(i32, bytes[2..6], displacement, .little);
     assert(bytes[0] == 0x0f);
     assert(bytes[1] == 0x84);
+    return bytes;
+}
+
+//
+// The `push rbp` instruction (the "o" form: opcode 0x50 plus the register number), which starts a
+// compiled function's frame by saving the caller's frame pointer, so the chain of saved frame
+// pointers stays walkable.
+//
+pub const push_rbp = [1]u8{
+    0x55,
+};
+
+//
+// The `leave` instruction (the "zo" form: opcode 0xc9), which sets rsp to rbp and pops the saved
+// frame pointer, so a compiled function ends its frame in one instruction before `ret`.
+//
+pub const leave = [1]u8{
+    0xc9,
+};
+
+//
+// The `or qword [rsp], 0` instruction (the "mi" form with an imm8s operand: REX.W, 0x83 /1, a
+// ModRM byte with mod 00 and rm 100, the SIB byte 0x24, then the immediate 0). It reads and writes
+// the word at the stack pointer without changing it, so a compiled function with a large frame
+// touches each new page of its stack in order and a guard page below the stack faults.
+//
+pub const probe_rsp = [5]u8{
+    0x48,
+    0x83,
+    0x0c,
+    0x24,
+    0x00,
+};
+
+//
+// The `dec rax` instruction (REX.W, 0xff /1 with rax in the rm field), which counts down the pages
+// left in the stack probe loop of a large frame and sets the zero flag when none are left.
+//
+pub const dec_rax = [3]u8{
+    0x48,
+    0xff,
+    0xc8,
+};
+
+//
+// Encodes `sub rsp, imm32` (the "mi" form: REX.W, 0x81 /5, a ModRM byte with rsp in its rm field,
+// then the immediate, which the processor sign-extends to 64 bits), so a compiled function can
+// reserve a frame of any size up to 2 GiB.
+//
+pub fn encode_sub_rsp_immediate32(immediate: i32) [7]u8 {
+    assert(immediate > 0);
+
+    var bytes: [7]u8 = undefined;
+    bytes[0] = 0x48;
+    bytes[1] = 0x81;
+    bytes[2] = 0xec;
+    std.mem.writeInt(i32, bytes[3..7], immediate, .little);
+    assert(std.mem.readInt(i32, bytes[3..7], .little) == immediate);
+    return bytes;
+}
+
+//
+// Encodes `jne rel8` (the "d" form: 0x75, then the displacement), so the stack probe loop can jump
+// back to its start in two bytes. `displacement` counts from the end of these 2 bytes.
+//
+pub fn encode_jne_relative8(displacement: i8) [2]u8 {
+    var bytes: [2]u8 = undefined;
+    bytes[0] = 0x75;
+    bytes[1] = @bitCast(displacement);
+    assert(bytes[0] == 0x75);
+    assert(@as(i8, @bitCast(bytes[1])) == displacement);
+    return bytes;
+}
+
+//
+// Encodes `jmp rel32` (the "d" form: 0xe9, then the displacement), so a compiled function can jump
+// to any of its labels. `displacement` counts from the end of these 5 bytes.
+//
+pub fn encode_jmp_relative32(displacement: i32) [5]u8 {
+    var bytes: [5]u8 = undefined;
+    bytes[0] = 0xe9;
+    std.mem.writeInt(i32, bytes[1..5], displacement, .little);
+    assert(bytes[0] == 0xe9);
+    assert(std.mem.readInt(i32, bytes[1..5], .little) == displacement);
+    return bytes;
+}
+
+//
+// Encodes an instruction with a 64-bit register and the memory operand [base + disp8]: REX.W with
+// the R and B bits, `opcode`, a ModRM byte with mod 01, the register in its reg field and the base
+// in its rm field, then the displacement. A base whose low three bits are 100 (rsp, r12) needs a
+// SIB byte, so the base is any other register. encode_load64_displacement8,
+// encode_store64_displacement8 and encode_lea_displacement8 share it, because the three differ
+// only in the opcode.
+//
+pub fn __encode_memory_displacement8(
+    opcode: u8,
+    register: Register,
+    base: Register,
+    displacement: i8,
+) [4]u8 {
+    assert(@intFromEnum(base) & 0x07 != 4);
+
+    var bytes: [4]u8 = undefined;
+    bytes[0] = __encode_rex_w(register, base);
+    bytes[1] = opcode;
+    bytes[2] = 0x40 |
+        ((@as(u8, @intFromEnum(register)) & 0x07) << 3) |
+        (@as(u8, @intFromEnum(base)) & 0x07);
+    bytes[3] = @bitCast(displacement);
+    assert(bytes[2] >> 6 == 1);
+    return bytes;
+}
+
+//
+// Encodes an instruction with a 64-bit register and the memory operand [base + disp32], like
+// __encode_memory_displacement8 with mod 10 and a 4-byte displacement, for offsets past -128 to
+// 127. encode_load64_displacement32, encode_store64_displacement32 and encode_lea_displacement32
+// share it.
+//
+pub fn __encode_memory_displacement32(
+    opcode: u8,
+    register: Register,
+    base: Register,
+    displacement: i32,
+) [7]u8 {
+    assert(@intFromEnum(base) & 0x07 != 4);
+
+    var bytes: [7]u8 = undefined;
+    bytes[0] = __encode_rex_w(register, base);
+    bytes[1] = opcode;
+    bytes[2] = 0x80 |
+        ((@as(u8, @intFromEnum(register)) & 0x07) << 3) |
+        (@as(u8, @intFromEnum(base)) & 0x07);
+    std.mem.writeInt(i32, bytes[3..7], displacement, .little);
+    assert(bytes[2] >> 6 == 2);
+    return bytes;
+}
+
+//
+// Encodes `mov r64, qword [base + disp8]` (the "rm" form: 0x8b), so compiled code can load a frame
+// slot near the frame pointer or a field of an environment.
+//
+pub fn encode_load64_displacement8(destination: Register, base: Register, displacement: i8) [4]u8 {
+    const bytes = __encode_memory_displacement8(0x8b, destination, base, displacement);
+    assert(bytes[1] == 0x8b);
+    assert(bytes[3] == @as(u8, @bitCast(displacement)));
+    return bytes;
+}
+
+//
+// Encodes `mov r64, qword [base + disp32]` (the "rm" form: 0x8b), so compiled code can load a frame
+// slot or a field further away.
+//
+pub fn encode_load64_displacement32(
+    destination: Register,
+    base: Register,
+    displacement: i32,
+) [7]u8 {
+    const bytes = __encode_memory_displacement32(0x8b, destination, base, displacement);
+    assert(bytes[1] == 0x8b);
+    assert(std.mem.readInt(i32, bytes[3..7], .little) == displacement);
+    return bytes;
+}
+
+//
+// Encodes `mov qword [base + disp8], r64` (the "mr" form: 0x89), so compiled code can store a frame
+// slot near the frame pointer or a field of an environment.
+//
+pub fn encode_store64_displacement8(base: Register, displacement: i8, source: Register) [4]u8 {
+    const bytes = __encode_memory_displacement8(0x89, source, base, displacement);
+    assert(bytes[1] == 0x89);
+    assert(bytes[3] == @as(u8, @bitCast(displacement)));
+    return bytes;
+}
+
+//
+// Encodes `mov qword [base + disp32], r64` (the "mr" form: 0x89), so compiled code can store a
+// frame slot or a field further away.
+//
+pub fn encode_store64_displacement32(base: Register, displacement: i32, source: Register) [7]u8 {
+    const bytes = __encode_memory_displacement32(0x89, source, base, displacement);
+    assert(bytes[1] == 0x89);
+    assert(std.mem.readInt(i32, bytes[3..7], .little) == displacement);
+    return bytes;
+}
+
+//
+// Encodes `lea r64, [base + disp8]` (the "rm" form: 0x8d), so compiled code can take the address
+// of a frame slot near the frame pointer.
+//
+pub fn encode_lea_displacement8(destination: Register, base: Register, displacement: i8) [4]u8 {
+    const bytes = __encode_memory_displacement8(0x8d, destination, base, displacement);
+    assert(bytes[1] == 0x8d);
+    assert(bytes[3] == @as(u8, @bitCast(displacement)));
+    return bytes;
+}
+
+//
+// Encodes `lea r64, [base + disp32]` (the "rm" form: 0x8d), so compiled code can take the address
+// of a frame slot further away.
+//
+pub fn encode_lea_displacement32(destination: Register, base: Register, displacement: i32) [7]u8 {
+    const bytes = __encode_memory_displacement32(0x8d, destination, base, displacement);
+    assert(bytes[1] == 0x8d);
+    assert(std.mem.readInt(i32, bytes[3..7], .little) == displacement);
+    return bytes;
+}
+
+//
+// Encodes the 64-bit form of an arithmetic instruction between two registers (the "mr" form:
+// REX.W, `opcode`, then a ModRM byte with mod 11, `source` in its reg field and `destination` in
+// its rm field). encode_cmp_register64_register64 and encode_add_register64_register64 share it.
+//
+pub fn __encode_register64_register64(
+    opcode: u8,
+    destination: Register,
+    source: Register,
+) [3]u8 {
+    var bytes: [3]u8 = undefined;
+    bytes[0] = __encode_rex_w(source, destination);
+    bytes[1] = opcode;
+    bytes[2] = 0xc0 |
+        ((@as(u8, @intFromEnum(source)) & 0x07) << 3) |
+        (@as(u8, @intFromEnum(destination)) & 0x07);
+    assert(bytes[1] == opcode);
+    assert(bytes[2] >> 6 == 3);
+    return bytes;
+}
+
+//
+// Encodes `cmp r64, r64` (0x39), which sets the flags from `left` minus `right`, so compiled code
+// can compare a slot with a 64-bit constant held in a register.
+//
+pub fn encode_cmp_register64_register64(left: Register, right: Register) [3]u8 {
+    const bytes = __encode_register64_register64(0x39, left, right);
+    assert(bytes[1] == 0x39);
+    assert(bytes[0] & 0xf8 == 0x48);
+    return bytes;
+}
+
+//
+// Encodes `add r64, r64` (0x01), which adds `source` to `destination`, so compiled code can reach
+// a field at an offset past the 32-bit displacement of a memory operand.
+//
+pub fn encode_add_register64_register64(destination: Register, source: Register) [3]u8 {
+    const bytes = __encode_register64_register64(0x01, destination, source);
+    assert(bytes[1] == 0x01);
+    assert(bytes[0] & 0xf8 == 0x48);
     return bytes;
 }
 

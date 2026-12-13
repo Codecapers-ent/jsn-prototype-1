@@ -1,0 +1,17 @@
+Program
+  body:
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier a
+        right: Literal 1
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier b
+        right: ArrayExpression
+          elements:
+            Literal 1
+            Literal 2
+    ExpressionStatement
+      expression: AssignmentExpression operator==
+        left: Identifier c
+        right: Literal 3

@@ -1,0 +1,1 @@
+examples/syntax-errors/duplicate-arrow-parameters.js:2:9: A function cannot have two parameters of the same name.

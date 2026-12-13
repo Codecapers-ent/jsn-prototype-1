@@ -1,0 +1,86 @@
+Program
+  body:
+    SwitchStatement
+      discriminant: Identifier a
+    SwitchStatement
+      discriminant: Identifier a
+      cases:
+        SwitchCase
+          test: Literal 1
+    SwitchStatement
+      discriminant: Identifier a
+      cases:
+        SwitchCase
+          test: Literal 1
+        SwitchCase
+          consequent:
+            ExpressionStatement
+              expression: CallExpression
+                callee: Identifier b
+            BreakStatement
+          test: Literal 2
+        SwitchCase
+          consequent:
+            BlockStatement
+              body:
+                ExpressionStatement
+                  expression: CallExpression
+                    callee: Identifier c
+                BreakStatement
+          test: Literal "three"
+        SwitchCase
+          consequent:
+            ExpressionStatement
+              expression: CallExpression
+                callee: Identifier d
+        SwitchCase
+          consequent:
+            ExpressionStatement
+              expression: CallExpression
+                callee: Identifier e
+          test: Literal 4
+    SwitchStatement
+      discriminant: Identifier a
+      cases:
+        SwitchCase
+    SwitchStatement
+      discriminant: BinaryExpression operator=+
+        left: Identifier a
+        right: Identifier b
+      cases:
+        SwitchCase
+          consequent:
+            ExpressionStatement
+              expression: Identifier f
+          test: ConditionalExpression
+            test: Identifier c
+            consequent: Identifier d
+            alternate: Identifier e
+        SwitchCase
+          consequent:
+            ExpressionStatement
+              expression: Identifier i
+          test: SequenceExpression
+            expressions:
+              Identifier g
+              Identifier h
+    SwitchStatement
+      discriminant: Identifier x
+      cases:
+        SwitchCase
+          consequent:
+            VariableDeclaration kind=let
+              declarations:
+                VariableDeclarator
+                  id: Identifier y
+                  init: Literal 1
+            BreakStatement
+          test: Literal 1
+        SwitchCase
+          consequent:
+            VariableDeclaration kind=const
+              declarations:
+                VariableDeclarator
+                  id: Identifier z
+                  init: Literal 2
+          test: Literal 2

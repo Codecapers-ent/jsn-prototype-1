@@ -1,0 +1,10 @@
+49 5 42
+{ x: 1, y: 2 }
+5
+guest [] ann [admin,editor]
+Film (2000) first
+[ 10, 20, 30 ]
+2
+6
+arrows have no prototype: undefined
+calling an arrow with new throws TypeError
