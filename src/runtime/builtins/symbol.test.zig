@@ -1,0 +1,3 @@
+//
+// Tests for symbol.zig.
+//

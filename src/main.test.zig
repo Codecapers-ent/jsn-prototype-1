@@ -8,6 +8,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const main_module = @import("main.zig");
 const compiler = @import("lib/compiler.zig");
+const executable_module = @import("lib/executable.zig");
+const runtime_image = @import("lib/runtime-image.zig");
 const target_module = @import("lib/target.zig");
 
 const expect = std.testing.expect;
@@ -66,6 +68,7 @@ fn run_in(directory: std.Io.Dir, arguments: []const [:0]const u8) !RunResult {
         std.testing.io,
         std.testing.allocator,
         directory,
+        &main_module.embedded_runtime_images,
         arguments,
         &stdout,
         &stderr,
@@ -94,6 +97,20 @@ fn read_file(directory: std.Io.Dir, path: []const u8) ![]u8 {
 }
 
 //
+// Writes `executable` into the Allocating writer `context` points at, as the ExecutableOutput of
+// a compile whose bytes a test compares.
+//
+fn write_to_memory(
+    context: *anyopaque,
+    executable: *const executable_module.Executable,
+) compiler.OutputError!void {
+    const memory: *std.Io.Writer.Allocating = @ptrCast(@alignCast(context));
+    executable_module.write_executable(executable, &memory.writer) catch {
+        return error.OutputFailed;
+    };
+}
+
+//
 // Checks run compiles the example into an executable file with the bytes compile gives.
 //
 test "run writes the executable" {
@@ -114,17 +131,31 @@ test "run writes the executable" {
         .io = std.testing.io,
         .directory = temporary.dir,
     };
+    var image: runtime_image.RuntimeImage = undefined;
+    var image_bytes = main_module.embedded_runtime_images.x86_64;
+    if (target_module.target_processor(target_module.host_target) == .aarch64) {
+        image_bytes = main_module.embedded_runtime_images.aarch64;
+    }
+    try runtime_image.read_runtime_image(std.testing.allocator, image_bytes, &image);
+    defer runtime_image.free_runtime_image(std.testing.allocator, &image);
+    var expected: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer expected.deinit();
     var error_report: compiler.ErrorReport = undefined;
-    const expected = try compiler.compile(
+    try compiler.compile(
         std.testing.allocator,
         std.testing.io,
         "hello.js",
         disk_file_opener_of(&disk_file_opener),
-        .{},
+        .{
+            .runtime = &image,
+        },
+        .{
+            .context = &expected,
+            .write_executable = write_to_memory,
+        },
         &error_report,
     );
-    defer std.testing.allocator.free(expected);
-    try expectEqualSlices(u8, expected, written);
+    try expectEqualSlices(u8, expected.written(), written);
 
     //
     // Windows has no permission to execute a file: it runs a file by its name.
@@ -166,7 +197,7 @@ test "run compiles a program with an imported module" {
     try expectEqualStrings("", stderr_text(&result));
     const written = try read_file(temporary.dir, "greet");
     defer std.testing.allocator.free(written);
-    try expect(std.mem.indexOf(u8, written, "Hello\n") != null);
+    try expect(std.mem.indexOf(u8, written, "Hello") != null);
 
     const counts = [_][:0]const u8{ "1", "256" };
     for (counts) |count| {
@@ -203,7 +234,7 @@ test "run compiles a source file larger than its read buffer" {
     try expectEqual(0, result.exit_code);
     const written = try read_file(temporary.dir, "large");
     defer gpa.free(written);
-    try expect(std.mem.indexOf(u8, written, "Hello, world!\n") != null);
+    try expect(std.mem.indexOf(u8, written, "Hello, world!") != null);
 }
 
 //
@@ -225,8 +256,7 @@ test "run reports an error in an imported module" {
     const result = try run_in(temporary.dir, &.{ "jsn", "app/main.js", "out" });
     try expectEqual(1, result.exit_code);
     try expectEqualStrings(
-        "app/main.js:1:10: The imported module declares this function without 'export'. " ++
-            "Add 'export' to its declaration to import it.\n",
+        "app/main.js:1:10: The requested module does not provide an export with this name.\n",
         stderr_text(&result),
     );
 }
@@ -373,7 +403,7 @@ test "run reports a syntax error with its line and column" {
     defer temporary.cleanup();
     try temporary.dir.writeFile(std.testing.io, .{
         .sub_path = "bad.js",
-        .data = "function main() {\n  console.log('x')\n}\nmain()\n",
+        .data = "function main() {\n  console.log(@)\n}\nmain()\n",
     });
 
     const result = try run_in(temporary.dir, &.{ "jsn", "bad.js", "out" });
@@ -456,7 +486,7 @@ const a_tree =
 //
 // The error jsn --parse prints for bad.js, whose second line breaks the grammar.
 //
-const bad_error = "bad.js:2:5: Expected a binding name.\n";
+const bad_error = "bad.js:2:5: Expected a name here.\n";
 
 //
 // Calls __run_print_syntax_tree on `path` in `directory`, writing the tree to `stdout`, and
@@ -578,6 +608,7 @@ fn run_example(gpa: Allocator, directory: std.Io.Dir) !void {
         std.testing.io,
         gpa,
         directory,
+        &main_module.embedded_runtime_images,
         &.{ "jsn", "--parallel", "1", "app/main.js", "greet" },
         &stdout,
         &stderr,

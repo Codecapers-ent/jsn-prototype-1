@@ -10,6 +10,9 @@ const std = @import("std");
 const chunked_reader_module = @import("chunked-reader.zig");
 const compiler = @import("compiler.zig");
 const diagnostic_module = @import("diagnostic.zig");
+const executable_module = @import("executable.zig");
+const linker = @import("linker.zig");
+const runtime_image_module = @import("runtime-image.zig");
 const target_module = @import("target.zig");
 
 const expect = std.testing.expect;
@@ -283,6 +286,64 @@ fn memory_file_opener(memory_files: *const MemoryFiles) compiler.FileOpener {
 }
 
 //
+// The runtime image of the processor the tests run on, read once from the image build.zig embeds
+// and kept until the tests end.
+//
+var test_runtime_storage: runtime_image_module.RuntimeImage = undefined;
+var test_runtime_loaded = false;
+
+//
+// Returns the runtime image of the processor the tests run on, reading it the first time.
+//
+fn test_runtime() *const runtime_image_module.RuntimeImage {
+    if (!test_runtime_loaded) {
+        var bytes: []const u8 = @embedFile("jsn-runtime-x86_64");
+        if (target_module.target_processor(target_module.host_target) == .aarch64) {
+            bytes = @embedFile("jsn-runtime-aarch64");
+        }
+        runtime_image_module.read_runtime_image(
+            std.heap.page_allocator,
+            bytes,
+            &test_runtime_storage,
+        ) catch unreachable;
+        test_runtime_loaded = true;
+    }
+    return &test_runtime_storage;
+}
+
+//
+// Returns the worker settings that open files from `memory_files` and use the test runtime.
+//
+fn memory_worker_settings(memory_files: *const MemoryFiles) compiler.WorkerSettings {
+    return .{
+        .file_opener = memory_file_opener(memory_files),
+        .runtime = test_runtime(),
+    };
+}
+
+//
+// Counts the executables compile hands over, without writing them anywhere.
+//
+fn count_executable(
+    context: *anyopaque,
+    executable: *const executable_module.Executable,
+) compiler.OutputError!void {
+    _ = executable;
+    const count: *u32 = @ptrCast(@alignCast(context));
+    count.* += 1;
+}
+
+//
+// Returns an ExecutableOutput that counts the executables in `count`.
+//
+fn counting_output(count: *u32) compiler.ExecutableOutput {
+    return .{
+        .context = count,
+        .write_executable = count_executable,
+    };
+}
+
+//
 // The module path, line, column and message an error report should have.
 //
 const ExpectedReport = struct {
@@ -313,6 +374,7 @@ fn expect_compile_error(
         .timeout_milliseconds = timeout_milliseconds,
     };
     var error_report: compiler.ErrorReport = undefined;
+    var output_count: u32 = 0;
     const result = compiler.compile(
         gpa,
         std.testing.io,
@@ -320,11 +382,13 @@ fn expect_compile_error(
         memory_file_opener(&memory_files),
         .{
             .parallel = parallel,
+            .runtime = test_runtime(),
         },
+        counting_output(&output_count),
         &error_report,
     );
     try expectError(expected_error, result);
-    defer gpa.free(error_report.module_path);
+    defer compiler.free_error_report(gpa, &error_report);
     try expectEqualStrings(expected_report.module_path, error_report.module_path);
     try expectEqual(expected_report.line, error_report.location.line);
     try expectEqual(expected_report.column, error_report.location.column);
@@ -349,6 +413,7 @@ fn expect_compile_loads(
         .open_count = &open_count,
     };
     var error_report: compiler.ErrorReport = undefined;
+    var output_count: u32 = 0;
     const result = compiler.compile(
         gpa,
         io,
@@ -356,13 +421,13 @@ fn expect_compile_loads(
         memory_file_opener(&memory_files),
         .{
             .parallel = parallel,
+            .runtime = test_runtime(),
         },
+        counting_output(&output_count),
         &error_report,
     );
-    try expectError(error.InvalidProgram, result);
-    defer gpa.free(error_report.module_path);
-    try expectEqualStrings(compiler.lowering_missing_message, error_report.message);
-    try expectEqual(1, error_report.location.line);
+    try result;
+    try expectEqual(1, output_count);
     return open_count.load(.monotonic);
 }
 
@@ -478,13 +543,13 @@ test "compile reports a tokenizer error" {
     const files = [_]MemoryFile{
         .{
             .path = "main.js",
-            .source = "function main() {}\nmain();\n",
+            .source = "function main() {}\nmain(@)\n",
         },
     };
     try expect_compile_error("main.js", &files, 1, long_wait, error.InvalidSyntax, .{
         .module_path = "main.js",
         .line = 2,
-        .column = 7,
+        .column = 6,
         .message = "This character starts no token of the language.",
     });
 }
@@ -501,15 +566,14 @@ test "compile reports a parser error in an imported module" {
         },
         .{
             .path = "dir/b.js",
-            .source = "export function b() {\n  console.log(\"b\")\n}\nb()\n",
+            .source = "export function b() {\n  console.log(\"b\")\n}\nb(\n",
         },
     };
     try expect_compile_error("dir/main.js", &files, 3, long_wait, error.InvalidSyntax, .{
         .module_path = "dir/b.js",
-        .line = 4,
+        .line = 5,
         .column = 1,
-        .message = "Expected an import or a function. " ++
-            "Only the entry module has a call outside a function.",
+        .message = "Expected an expression here.",
     });
 }
 
@@ -641,6 +705,7 @@ test "compile reports an entry file it cannot load" {
     const gpa = std.testing.allocator;
     var open_count: std.atomic.Value(u32) = .init(0);
     var error_report: compiler.ErrorReport = undefined;
+    var output_count: u32 = 0;
 
     const missing: MemoryFiles = .{
         .files = &.{},
@@ -651,7 +716,10 @@ test "compile reports an entry file it cannot load" {
         std.testing.io,
         "main.js",
         memory_file_opener(&missing),
-        .{},
+        .{
+            .runtime = test_runtime(),
+        },
+        counting_output(&output_count),
         &error_report,
     ));
 
@@ -669,7 +737,10 @@ test "compile reports an entry file it cannot load" {
         std.testing.io,
         "main.js",
         memory_file_opener(&cannot_open),
-        .{},
+        .{
+            .runtime = test_runtime(),
+        },
+        counting_output(&output_count),
         &error_report,
     ));
 
@@ -688,7 +759,10 @@ test "compile reports an entry file it cannot load" {
         std.testing.io,
         "main.js",
         memory_file_opener(&fails_partway),
-        .{},
+        .{
+            .runtime = test_runtime(),
+        },
+        counting_output(&output_count),
         &error_report,
     ));
     try expectEqual(3, open_count.load(.monotonic));
@@ -706,6 +780,7 @@ fn compile_example(gpa: Allocator) !void {
         .open_count = &open_count,
     };
     var error_report: compiler.ErrorReport = undefined;
+    var output_count: u32 = 0;
     _ = compiler.compile(
         gpa,
         std.testing.io,
@@ -713,17 +788,18 @@ fn compile_example(gpa: Allocator) !void {
         memory_file_opener(&memory_files),
         .{
             .parallel = 1,
+            .runtime = test_runtime(),
         },
+        counting_output(&output_count),
         &error_report,
     ) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidProgram => {
-            gpa.free(error_report.module_path);
+            compiler.free_error_report(gpa, &error_report);
             return;
         },
         else => unreachable,
     };
-    unreachable;
 }
 
 //
@@ -744,6 +820,7 @@ fn compile_error_example(gpa: Allocator, files: []const MemoryFile) !void {
         .open_count = &open_count,
     };
     var error_report: compiler.ErrorReport = undefined;
+    var output_count: u32 = 0;
     _ = compiler.compile(
         gpa,
         std.testing.io,
@@ -751,17 +828,18 @@ fn compile_error_example(gpa: Allocator, files: []const MemoryFile) !void {
         memory_file_opener(&memory_files),
         .{
             .parallel = 1,
+            .runtime = test_runtime(),
         },
+        counting_output(&output_count),
         &error_report,
     ) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidSyntax, error.InvalidProgram => {
-            gpa.free(error_report.module_path);
+            compiler.free_error_report(gpa, &error_report);
             return;
         },
-        error.EntryFileNotFound, error.EntryFileUnreadable => unreachable,
+        error.EntryFileNotFound, error.EntryFileUnreadable, error.OutputFailed => unreachable,
     };
-    unreachable;
 }
 
 //
@@ -848,7 +926,7 @@ fn load_files(
         0,
         &test_load.own_results,
         entry_path,
-        memory_file_opener(&memory_files),
+        &memory_worker_settings(&memory_files),
     );
 }
 
@@ -908,25 +986,25 @@ test "__compile_free_load_results frees every result" {
         .files = &files,
         .open_count = &open_count,
     };
-    const file_opener = memory_file_opener(&memory_files);
+    const worker_settings = memory_worker_settings(&memory_files);
     var buffer: [8]u8 = undefined;
     const jobs = [_]compiler.LoadJob{
         job_for("bad.js"),
         job_for("missing.js"),
     };
     for (jobs) |load_job| {
-        _ = compiler.__compile_load_job(gpa, &load_results, load_job, file_opener, &buffer);
+        _ = compiler.__compile_load_job(gpa, &load_results, load_job, &worker_settings, &buffer);
     }
-    const imports_opener = memory_file_opener(&.{
+    const imports_settings = memory_worker_settings(&.{
         .files = &imports_files,
         .open_count = &open_count,
     });
     const main_job = job_for("imports/main.js");
-    _ = compiler.__compile_load_job(gpa, &load_results, main_job, imports_opener, &buffer);
+    _ = compiler.__compile_load_job(gpa, &load_results, main_job, &imports_settings, &buffer);
     try expectEqual(3, load_results.items.len);
     try expectEqual(.invalid_syntax, load_results.items[0].outcome);
     try expectEqual(.not_found, load_results.items[1].outcome);
-    try expectEqual(.parsed, load_results.items[2].outcome);
+    try expectEqual(.compiled, load_results.items[2].outcome);
     compiler.__compile_free_load_results(gpa, &load_results);
 
     var empty_results: std.ArrayList(*compiler.LoadResult) = .empty;
@@ -964,25 +1042,22 @@ test "__compile_start_workers starts the workers" {
         .files = &imports_files,
         .open_count = &open_count,
     };
-    const file_opener = memory_file_opener(&memory_files);
+    const worker_settings = memory_worker_settings(&memory_files);
 
     var test_channels: TestChannels = undefined;
     init_test_channels(&test_channels, 3);
     var group: std.Io.Group = .init;
-    const options: compiler.CompileOptions = .{
-        .parallel = 3,
-    };
     const count = compiler.__compile_start_workers(
         io,
         &group,
         &test_channels.channels,
-        file_opener,
-        options,
+        &worker_settings,
+        3,
     );
     try expectEqual(3, count);
     try test_channels.channels.jobs.putOne(io, job_for("imports/greetings.js"));
     const load_report = try test_channels.channels.reports.getOne(io);
-    try expectEqual(.parsed, load_report.result.?.outcome);
+    try expectEqual(.compiled, load_report.result.?.outcome);
     compiler.__compile_stop_workers(io, &group, &test_channels.channels);
 
     var threaded: std.Io.Threaded = .init(gpa, .{
@@ -996,8 +1071,8 @@ test "__compile_start_workers starts the workers" {
         threaded.io(),
         &limited_group,
         &limited_channels.channels,
-        file_opener,
-        options,
+        &worker_settings,
+        3,
     );
     try expectEqual(0, limited_count);
     compiler.__compile_stop_workers(threaded.io(), &limited_group, &limited_channels.channels);
@@ -1021,10 +1096,8 @@ test "__compile_stop_workers stops every worker" {
         io,
         &group,
         &test_channels.channels,
-        memory_file_opener(&memory_files),
-        .{
-            .parallel = 2,
-        },
+        &memory_worker_settings(&memory_files),
+        2,
     );
     try expectEqual(2, count);
     compiler.__compile_stop_workers(io, &group, &test_channels.channels);
@@ -1035,8 +1108,11 @@ test "__compile_stop_workers stops every worker" {
 //
 // Runs __compile_load_worker, so a test can run it as a task.
 //
-fn worker_task(channels: *compiler.LoadChannels, file_opener: compiler.FileOpener) void {
-    compiler.__compile_load_worker(std.testing.io, channels, file_opener);
+fn worker_task(
+    channels: *compiler.LoadChannels,
+    worker_settings: *const compiler.WorkerSettings,
+) void {
+    compiler.__compile_load_worker(std.testing.io, channels, worker_settings);
 }
 
 //
@@ -1053,14 +1129,15 @@ test "__compile_load_worker loads jobs until the queue closes" {
     var test_channels: TestChannels = undefined;
     init_test_channels(&test_channels, 2);
     const channels = &test_channels.channels;
+    const worker_settings = memory_worker_settings(&memory_files);
     var worker_future = try io.concurrent(worker_task, .{
         channels,
-        memory_file_opener(&memory_files),
+        &worker_settings,
     });
 
     try channels.jobs.putOne(io, job_for("imports/main.js"));
     const main_report = try channels.reports.getOne(io);
-    try expectEqual(.parsed, main_report.result.?.outcome);
+    try expectEqual(.compiled, main_report.result.?.outcome);
     try expectEqual(2, main_report.result.?.imports.items.len);
     try channels.jobs.putOne(io, job_for("imports/missing.js"));
     const missing_report = try channels.reports.getOne(io);
@@ -1085,7 +1162,7 @@ test "__compile_load_next_job loads one job" {
         .files = &imports_files,
         .open_count = &open_count,
     };
-    const file_opener = memory_file_opener(&memory_files);
+    const worker_settings = memory_worker_settings(&memory_files);
     var test_channels: TestChannels = undefined;
     init_test_channels(&test_channels, 1);
     const channels = &test_channels.channels;
@@ -1099,13 +1176,13 @@ test "__compile_load_next_job loads one job" {
         io,
         channels,
         &load_results,
-        file_opener,
+        &worker_settings,
         &buffer,
     ));
     const load_report = try channels.reports.getOne(io);
     try expectEqual(7, load_report.file_index);
     try expectEqual(load_results.items[0], load_report.result.?);
-    try expectEqual(.parsed, load_report.result.?.outcome);
+    try expectEqual(.compiled, load_report.result.?.outcome);
 
     channels.jobs.close(io);
     try expect(!compiler.__compile_load_next_job(
@@ -1113,7 +1190,7 @@ test "__compile_load_next_job loads one job" {
         io,
         channels,
         &load_results,
-        file_opener,
+        &worker_settings,
         &buffer,
     ));
     try expectEqual(1, load_results.items.len);
@@ -1139,13 +1216,13 @@ test "__compile_load_job reports the file it loaded" {
         gpa,
         &load_results,
         load_job,
-        memory_file_opener(&memory_files),
+        &memory_worker_settings(&memory_files),
         &buffer,
     );
     try expectEqual(2, load_report.file_index);
     try expectEqual(1, load_results.items.len);
     try expectEqual(load_results.items[0], load_report.result.?);
-    try expectEqual(.parsed, load_report.result.?.outcome);
+    try expectEqual(.compiled, load_report.result.?.outcome);
     try expectEqualStrings("imports/greetings.js", load_report.result.?.imports.items[0].path);
 }
 
@@ -1166,7 +1243,7 @@ fn load_job_example(gpa: Allocator) !void {
         gpa,
         &load_results,
         job_for("imports/main.js"),
-        memory_file_opener(&memory_files),
+        &memory_worker_settings(&memory_files),
         &buffer,
     );
     if (load_report.result == null) {
@@ -1195,6 +1272,8 @@ fn load_one_file(
         .outcome = .waiting,
         .diagnostic = undefined,
         .imports = .empty,
+        .module_code = undefined,
+        .message = &.{},
     };
     var open_count: std.atomic.Value(u32) = .init(0);
     const memory_files: MemoryFiles = .{
@@ -1206,7 +1285,7 @@ fn load_one_file(
         gpa,
         load_result,
         job_for(path),
-        memory_file_opener(&memory_files),
+        &memory_worker_settings(&memory_files),
         &buffer,
     );
 }
@@ -1219,6 +1298,15 @@ fn free_one_file(gpa: Allocator, load_result: *compiler.LoadResult) void {
         gpa.free(found_import.path);
     }
     load_result.imports.deinit(gpa);
+    switch (load_result.outcome) {
+        .compiled => {
+            linker.free_module_code(gpa, &load_result.module_code);
+        },
+        .missing_runtime_function => {
+            gpa.free(load_result.message);
+        },
+        else => {},
+    }
 }
 
 //
@@ -1229,7 +1317,7 @@ test "__compile_load_file parses a file and records its imports" {
     var load_result: compiler.LoadResult = undefined;
     try load_one_file(gpa, &load_result, "imports/main.js", &imports_files);
     defer free_one_file(gpa, &load_result);
-    try expectEqual(.parsed, load_result.outcome);
+    try expectEqual(.compiled, load_result.outcome);
     try expectEqual(2, load_result.imports.items.len);
     try expectEqualStrings("imports/greetings.js", load_result.imports.items[0].path);
     try expectEqualStrings("imports/parting/farewells.js", load_result.imports.items[1].path);
@@ -1330,6 +1418,8 @@ fn empty_result() compiler.LoadResult {
         .outcome = .waiting,
         .diagnostic = undefined,
         .imports = .empty,
+        .module_code = undefined,
+        .message = &.{},
     };
 }
 
@@ -1388,7 +1478,7 @@ test "__compile_load_files loads every file into the queue" {
     try expectEqualStrings("imports/greetings.js", files[1].path);
     try expectEqualStrings("imports/parting/farewells.js", files[2].path);
     for (files) |file| {
-        try expectEqual(.parsed, file.outcome);
+        try expectEqual(.compiled, file.outcome);
     }
     try expectEqual(2, files[0].imports.items.len);
     try expectEqual(1, files[0].imports.items[0].file_index);
@@ -1405,7 +1495,7 @@ test "__compile_load_files loads every file into the queue" {
         .files = &imports_files,
         .open_count = &open_count,
     };
-    const file_opener = memory_file_opener(&memory_files);
+    const worker_settings = memory_worker_settings(&memory_files);
     var test_channels: TestChannels = undefined;
     init_test_channels(&test_channels, 2);
     var group: std.Io.Group = .init;
@@ -1413,10 +1503,8 @@ test "__compile_load_files loads every file into the queue" {
         io,
         &group,
         &test_channels.channels,
-        file_opener,
-        .{
-            .parallel = 2,
-        },
+        &worker_settings,
+        2,
     );
     defer compiler.__compile_stop_workers(io, &group, &test_channels.channels);
     var worker_load: TestLoad = .empty;
@@ -1429,13 +1517,13 @@ test "__compile_load_files loads every file into the queue" {
         count,
         &worker_load.own_results,
         "imports/main.js",
-        file_opener,
+        &worker_settings,
     );
     try expectEqual(3, worker_load.load_state.files.items.len);
     try expectEqual(0, worker_load.own_results.items.len);
     try expectEqual(3, open_count.load(.monotonic));
     for (worker_load.load_state.files.items) |file| {
-        try expectEqual(.parsed, file.outcome);
+        try expectEqual(.compiled, file.outcome);
     }
 }
 
@@ -1498,7 +1586,7 @@ test "__compile_record_report records a loaded file" {
     const files = load_state.files.items;
     try expectEqual(3, files.len);
     try expectEqualStrings("imports/parting/farewells.js", files[2].path);
-    try expectEqual(.parsed, files[0].outcome);
+    try expectEqual(.compiled, files[0].outcome);
     try expectEqual(2, files[0].imports.items.len);
     try expectEqual(1, files[0].imports.items[0].file_index);
     try expectEqual(2, files[0].imports.items[1].file_index);
@@ -1751,7 +1839,7 @@ test "__compile_fill_error_report fills in the path, line and column" {
     };
     var error_report: compiler.ErrorReport = undefined;
     try compiler.__compile_fill_error_report(gpa, "dir/b.js", &module_diagnostic, &error_report);
-    defer gpa.free(error_report.module_path);
+    defer compiler.free_error_report(gpa, &error_report);
     try expectEqualStrings("dir/b.js", error_report.module_path);
     try expectEqual(3, error_report.location.line);
     try expectEqual(5, error_report.location.column);

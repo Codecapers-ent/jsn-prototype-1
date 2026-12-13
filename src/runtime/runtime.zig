@@ -5,9 +5,21 @@
 //
 
 const std = @import("std");
+const event_loop = @import("event-loop.zig");
+const inspect = @import("inspect.zig");
+const module_records = @import("module-records.zig");
 const platform_module = @import("platform.zig");
+const program_info = @import("program-info.zig");
+const object_layout = @import("object-layout.zig");
+const promise = @import("promise.zig");
+const realm = @import("realm.zig");
+const runtime_state = @import("runtime-state.zig");
+const value_module = @import("value.zig");
 
 const assert = std.debug.assert;
+
+const Runtime = runtime_state.Runtime;
+const Value = value_module.Value;
 
 //
 // Starts the program: the executable's startup code calls it with the operating system, the
@@ -24,5 +36,61 @@ pub export fn jsn_runtime_start(os: u64, imports: u64, image_base: u64, program:
         table = @ptrFromInt(imports);
     }
     platform_module.init_platform(&platform, @enumFromInt(os), table);
-    platform_module.exit_process(&platform, 0);
+    const info: *const program_info.ProgramInfo = @ptrFromInt(program);
+    program_info.apply_relocations(info, image_base);
+    const rt = realm.create_runtime(&platform, @frameAddress());
+    rt.program = info;
+    module_records.init_module_records(rt);
+    const status = run_program(rt);
+    platform_module.exit_process(&rt.platform, status);
+}
+
+//
+// Links and evaluates the module graph, then runs the event loop. Returns the exit status: 0,
+// or 1 after an uncaught exception or an unhandled rejection, which it reports.
+//
+pub fn run_program(rt: *Runtime) u8 {
+    module_records.link_modules(rt) catch {
+        return report_uncaught(rt, promise.take_exception(rt));
+    };
+    const evaluation = module_records.evaluate(rt, 0);
+    const outcome = event_loop.run_event_loop(rt);
+    switch (outcome) {
+        .completed => {},
+        .uncaught => |thrown| {
+            return report_uncaught(rt, thrown);
+        },
+        .unhandled_rejection => |reason| {
+            return report_uncaught(rt, reason);
+        },
+    }
+    const evaluated = promise.promise_of(evaluation);
+    if (evaluated.state == object_layout.promise_state.rejected) {
+        return report_uncaught(rt, evaluated.result);
+    }
+    return 0;
+}
+
+//
+// Writes `Uncaught <inspect of the value>` to standard error and returns exit status 1.
+//
+pub fn report_uncaught(rt: *Runtime, thrown: Value) u8 {
+    var text: inspect.Text = .empty;
+    inspect.append_bytes(rt, &text, "Uncaught ");
+    inspect.inspect(rt, &text, thrown) catch {
+        _ = promise.take_exception(rt);
+        inspect.append_bytes(rt, &text, "exception");
+    };
+    inspect.append_bytes(rt, &text, "\n");
+    _ = platform_module.write_bytes(&rt.platform, .standard_error, text.items);
+    text.deinit(runtime_state.system_allocator(rt));
+    return 1;
+}
+
+comptime {
+    _ = @import("exports.zig");
+}
+
+test {
+    _ = @import("runtime.test.zig");
 }

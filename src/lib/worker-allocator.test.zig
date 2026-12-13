@@ -159,6 +159,11 @@ fn alloc_example(backing_allocator: Allocator) !void {
     defer _ = worker_allocator_module.deinit_worker_allocator(&worker_allocator);
     const gpa = worker_allocator_module.allocator_of(&worker_allocator);
 
+    //
+    // Freeing the large block caches it, and a cache that cannot grow frees the block instead of
+    // failing, so the cache has its room before the allocations under test.
+    //
+    try worker_allocator.large_cache.ensureTotalCapacity(backing_allocator, 1);
     const small = try gpa.alloc(u8, 10);
     defer gpa.free(small);
     const large = try gpa.alloc(u8, large_length);

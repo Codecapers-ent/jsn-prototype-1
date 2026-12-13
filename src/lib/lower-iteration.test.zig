@@ -40,18 +40,70 @@ fn expect_loop_text(source: []const u8, expected: []const u8) !void {
 
 test "lower_for_in steps the keys of an object into a var target" {
     try expect_loop_text("var k; for (k in {}) ;\n",
+        \\  s10 = jsn_object_create(s0)
+        \\  s7 = s10
+        \\  s8 = jsn_for_in_create(s0, s7) except L0
+        \\L2:
+        \\  s9 = jsn_for_in_step(s0, s8) except L0
+        \\  if s9 == 0xfffa000000000004 goto L3
+        \\  s10 = global 1
+        \\  [s10+0] = s9
+        \\  jump L2
+        \\L3:
         \\
     );
 }
 
 test "lower_for_of closes the iterator on break and on a throw" {
     try expect_loop_text("let a; for (const x of a) { if (x) break; continue; }\n",
+        \\  s8 = 0xfffa000000000004
+        \\  s7 = s8
+        \\  s8 = global 1
+        \\  s8 = [s8+0]
+        \\  s9 = jsn_get_iterator(s0, s8) except L0
+        \\L2:
+        \\  s10 = jsn_iterator_step(s0, s9) except L1
+        \\  if s10 == 0xfffa000000000004 goto L3
+        \\  s7 = s10
+        \\  s11 = s7
+        \\  s11 = jsn_to_boolean(s0, s11)
+        \\  if s11 == 0xfffa000000000002 goto L5
+        \\  jump L4
+        \\L5:
+        \\  jump L2
+        \\  jump L2
+        \\L4:
+        \\  jsn_iterator_close(s0, s9) except L0
+        \\  jump L3
+        \\L1:
+        \\  s11 = jsn_catch_completion(s0)
+        \\  jsn_iterator_close_on_throw(s0, s9)
+        \\  jsn_rethrow(s0, s11) except L0
+        \\L3:
         \\
     );
 }
 
 test "lower_for_of awaits each step of a for await loop" {
     try expect_loop_text("for await (let x of []) ;\n",
+        \\  s8 = 0xfffa000000000004
+        \\  s7 = s8
+        \\  s11 = jsn_array_create(s0)
+        \\  s8 = s11
+        \\  s9 = jsn_get_async_iterator(s0, s8) except L0
+        \\L2:
+        \\  s10 = jsn_iterator_step(s0, s9) except L1
+        \\  if s10 == 0xfffa000000000004 goto L3
+        \\  s7 = s10
+        \\  jump L2
+        \\L4:
+        \\  jsn_iterator_close(s0, s9) except L0
+        \\  jump L3
+        \\L1:
+        \\  s11 = jsn_catch_completion(s0)
+        \\  jsn_iterator_close_on_throw(s0, s9)
+        \\  jsn_rethrow(s0, s11) except L0
+        \\L3:
         \\
     );
 }
@@ -75,12 +127,80 @@ test "for_each_target gives a declaration's pattern and the mode its kind binds 
 
 test "lower_for_each makes an environment for each iteration whose binding a closure keeps" {
     try expect_loop_text("for (const x of []) { () => x; }\n",
+        \\  s8 = 0x0
+        \\  s9 = 0x1
+        \\  s7 = jsn_environment_create(s0, s8, s9)
+        \\  s8 = 0xfffa000000000004
+        \\  [s7+16] = s8
+        \\  s11 = jsn_array_create(s0)
+        \\  s8 = s11
+        \\  s9 = jsn_get_iterator(s0, s8) except L0
+        \\L2:
+        \\  s10 = jsn_iterator_step(s0, s9) except L1
+        \\  if s10 == 0xfffa000000000004 goto L3
+        \\  s11 = 0x0
+        \\  s12 = 0x1
+        \\  s7 = jsn_environment_create(s0, s11, s12)
+        \\  s11 = 0xfffa000000000004
+        \\  [s7+16] = s11
+        \\  [s7+16] = s10
+        \\  s12 = data 1
+        \\  s13 = 0xfffa000000000000
+        \\  s11 = jsn_function_create(s0, s12, s7, s13)
+        \\  jump L2
+        \\L4:
+        \\  jsn_iterator_close(s0, s9) except L0
+        \\  jump L3
+        \\L1:
+        \\  s11 = jsn_catch_completion(s0)
+        \\  jsn_iterator_close_on_throw(s0, s9)
+        \\  jsn_rethrow(s0, s11) except L0
+        \\L3:
         \\
     );
 }
 
 test "lower_for_each initializes the scope before a pattern target" {
     try expect_loop_text("for (const [a, b] of []) ;\n",
+        \\  s9 = 0xfffa000000000004
+        \\  s7 = s9
+        \\  s8 = s9
+        \\  s12 = jsn_array_create(s0)
+        \\  s9 = s12
+        \\  s10 = jsn_get_iterator(s0, s9) except L0
+        \\L2:
+        \\  s11 = jsn_iterator_step(s0, s10) except L1
+        \\  if s11 == 0xfffa000000000004 goto L3
+        \\  s12 = 0xfffa000000000004
+        \\  s7 = s12
+        \\  s8 = s12
+        \\  s12 = jsn_get_iterator(s0, s11) except L1
+        \\  s13 = jsn_iterator_step(s0, s12) except L5
+        \\  if s13 != 0xfffa000000000004 goto L6
+        \\  s13 = 0xfffa000000000000
+        \\L6:
+        \\  s8 = s13
+        \\  s13 = jsn_iterator_step(s0, s12) except L5
+        \\  if s13 != 0xfffa000000000004 goto L7
+        \\  s13 = 0xfffa000000000000
+        \\L7:
+        \\  s7 = s13
+        \\  jsn_iterator_close(s0, s12) except L1
+        \\  jump L8
+        \\L5:
+        \\  s14 = jsn_catch_completion(s0)
+        \\  jsn_iterator_close_on_throw(s0, s12)
+        \\  jsn_rethrow(s0, s14) except L1
+        \\L8:
+        \\  jump L2
+        \\L4:
+        \\  jsn_iterator_close(s0, s10) except L0
+        \\  jump L3
+        \\L1:
+        \\  s12 = jsn_catch_completion(s0)
+        \\  jsn_iterator_close_on_throw(s0, s10)
+        \\  jsn_rethrow(s0, s12) except L0
+        \\L3:
         \\
     );
 }
@@ -99,6 +219,8 @@ test "__lower_for_each_iteration_scope does nothing for a plain name kept in a s
     try lower_iteration.__lower_for_each_iteration_scope(gpa, function, scope, target.pattern);
     lower_statements.close_scope(function, scope, scope_mark);
     try fixture_module.expect_text(&fixture,
+        \\  s8 = 0xfffa000000000004
+        \\  s7 = s8
         \\
     );
 }
