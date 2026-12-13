@@ -478,6 +478,77 @@ test "__run_report_entry_file prints the path and the reason" {
 }
 
 //
+// Checks __run_write_executable writes every byte when the executable is a whole number of chunks,
+// is not, and is shorter than one chunk, and that the file it writes can be executed.
+//
+test "__run_write_executable writes the executable a chunk at a time" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    const executable = "0123456789abcdef";
+    const chunk_lengths = [_]usize{ 1, 4, 5, 16, 100 };
+    for (chunk_lengths) |chunk_length| {
+        try main_module.__run_write_executable(
+            std.testing.io,
+            temporary.dir,
+            "program",
+            executable,
+            chunk_length,
+        );
+        const written = try read_file(temporary.dir, "program");
+        defer std.testing.allocator.free(written);
+        try expectEqualStrings(executable, written);
+    }
+
+    //
+    // Windows has no permission to execute a file: it runs a file by its name.
+    //
+    if (builtin.os.tag != .windows) {
+        const stat = try temporary.dir.statFile(std.testing.io, "program", .{});
+        const owner_execute = 0o100;
+        try expectEqual(owner_execute, stat.permissions.toMode() & owner_execute);
+    }
+}
+
+//
+// Checks __run_write_executable replaces a longer file that is already there, so none of the old
+// file's bytes are left after the executable.
+//
+test "__run_write_executable replaces the file that is there" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "program",
+        .data = "an older and longer executable",
+    });
+    try main_module.__run_write_executable(
+        std.testing.io,
+        temporary.dir,
+        "program",
+        "new",
+        2,
+    );
+    const written = try read_file(temporary.dir, "program");
+    defer std.testing.allocator.free(written);
+    try expectEqualStrings("new", written);
+}
+
+//
+// Checks __run_write_executable reports a file it cannot create, here one in a directory that does
+// not exist.
+//
+test "__run_write_executable reports a file it cannot create" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try expectError(error.FileNotFound, main_module.__run_write_executable(
+        std.testing.io,
+        temporary.dir,
+        "missing/program",
+        "bytes",
+        4,
+    ));
+}
+
+//
 // Calls __run_parse_arguments on `arguments`.
 //
 fn parse_arguments(

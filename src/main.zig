@@ -147,13 +147,13 @@ pub fn run(
     defer gpa.free(executable);
     stage_clock_module.mark_stage_done(used_stage_clock, .free);
 
-    directory.writeFile(io, .{
-        .sub_path = run_arguments.executable_path,
-        .data = executable,
-        .flags = .{
-            .permissions = .executable_file,
-        },
-    }) catch |err| {
+    __run_write_executable(
+        io,
+        directory,
+        run_arguments.executable_path,
+        executable,
+        executable_write_chunk_length,
+    ) catch |err| {
         try stderr.print(
             "jsn: Cannot write '{s}': {t}. Check that its directory exists and can be written.\n",
             .{
@@ -169,6 +169,37 @@ pub fn run(
         try stage_clock_module.write_stage_timings(&stage_clock, run_arguments.target, stderr);
     }
     return 0;
+}
+
+//
+// Is the most bytes of the executable that one write to its file carries. A single write of a
+// whole 100 MiB executable takes about 0.66 s on the Windows runner, while the same bytes written
+// 8 MiB at a time take about 0.03 s, and the smaller writes cost nothing on the other platforms.
+//
+pub const executable_write_chunk_length: usize = 8 * 1024 * 1024;
+
+//
+// Writes `executable` to a new executable file at `sub_path` in `directory`, replacing any file
+// there, `chunk_length` bytes at a time, so no single write is large enough to be slow.
+//
+pub fn __run_write_executable(
+    io: std.Io,
+    directory: std.Io.Dir,
+    sub_path: []const u8,
+    executable: []const u8,
+    chunk_length: usize,
+) !void {
+    assert(chunk_length > 0);
+    var file = try directory.createFile(io, sub_path, .{
+        .permissions = .executable_file,
+    });
+    defer file.close(io);
+    var written: usize = 0;
+    while (written < executable.len) {
+        const chunk_end = @min(written + chunk_length, executable.len);
+        try file.writeStreamingAll(io, executable[written..chunk_end]);
+        written = chunk_end;
+    }
 }
 
 //
