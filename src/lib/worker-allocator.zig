@@ -17,7 +17,7 @@ const Allocator = std.mem.Allocator;
 //
 // The length of each slab, and its alignment, so the end of a slab is found by the address alone.
 //
-pub const slab_length: usize = @max(std.heap.page_size_max, 64 * 1024);
+pub const slab_length: usize = @max(std.heap.page_size_max, 4 * 1024 * 1024);
 
 //
 // The power of two of the smallest block, which must hold the free list's link to the next block.

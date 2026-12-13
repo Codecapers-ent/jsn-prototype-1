@@ -39,9 +39,9 @@ pub const parallel_max: u32 = 256;
 
 //
 // The size of each worker's read buffer. The tokenizer reads every file through one, so this is
-// the most of any file in memory at once.
+// the most of any file in memory at once. It is large enough that a file takes few reads.
 //
-pub const read_buffer_size: u32 = 4096;
+pub const read_buffer_size: u32 = 64 * 1024;
 
 comptime {
     assert(parallel_default >= 1);
