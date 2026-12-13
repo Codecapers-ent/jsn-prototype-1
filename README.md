@@ -1,6 +1,6 @@
 # jsn-prototype-1
 
-jsn is a compiler, written in Zig, that turns a small subset of JavaScript into a native executable for Linux, macOS or Windows, on x86_64 or aarch64 (64-bit Arm). It encodes the machine code and writes the ELF, Mach-O or PE file itself. A program can span several files: functions call each other, in the same file or across files with `import` and `export`. The language covers what the programs in `examples/` use and is defined in [docs/language.md](docs/language.md).
+jsn is a compiler, written in Zig, that parses JavaScript and turns a subset of it into a native executable for Linux, macOS or Windows, on x86_64 or aarch64 (64-bit Arm). Its parser reads the whole grammar of an ECMAScript 2025 module, and it encodes the machine code and writes the ELF, Mach-O or PE file itself. A program can span several files: functions call each other, in the same file or across files with `import` and `export`. [docs/language.md](docs/language.md) defines the grammar the parser reads and the part of it the compiler compiles.
 
 ## Requirements
 
@@ -52,16 +52,24 @@ zig-out/bin/jsn --parallel 4 examples/many-modules/main.js zig-out/many-modules
 zig-out/bin/jsn --target aarch64-macos examples/hello.js zig-out/hello-mac
 ```
 
+`--parse` prints the syntax tree of one file instead, in the format [docs/language.md](docs/language.md#printing-the-syntax-tree) describes, so any JavaScript module can be checked against the parser's grammar:
+
+```sh
+zig-out/bin/jsn --parse examples/syntax/classes.js
+```
+
 ```
 jsn [--parallel <count>] [--target <target>] <source.js> <executable>
+jsn --parse <source.js>
 ```
 
 | Argument | Required | What it does |
 | --- | --- | --- |
 | `--parallel <count>` | No | The most files to load at once, a whole number from 1 to 256. The default is 10. The executable is the same whatever the count. |
 | `--target <target>` | No | The platform to write the executable for, one of the targets in [Platforms](#platforms). The default is the platform jsn runs on. |
-| `<source.js>` | Yes | The entry module of the jsn program to compile. |
-| `<executable>` | Yes | The file to write the executable to. jsn sets its executable permission on Linux and macOS. On Windows, give the name an `.exe` ending to run it from the Command Prompt or PowerShell. Git Bash runs it without one. |
+| `--parse` | No | Parses `<source.js>` alone and prints its syntax tree to standard output, instead of compiling. It takes no other option and no `<executable>`. |
+| `<source.js>` | Yes | The entry module of the jsn program to compile, or the file to parse with `--parse`. |
+| `<executable>` | Yes, without `--parse` | The file to write the executable to. jsn sets its executable permission on Linux and macOS. On Windows, give the name an `.exe` ending to run it from the Command Prompt or PowerShell. Git Bash runs it without one. |
 
 jsn streams each source file and never holds a whole file in memory, so a file can be any size. It exits with code 0 when it writes the executable, 1 when a file cannot be read or written or the program has an error, and 2 when the arguments are wrong, including a `--parallel` count that is not a whole number from 1 to 256 or a `--target` that is not in [Platforms](#platforms). An error in the program is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the module the error is in.
 
@@ -94,6 +102,9 @@ The compiler tokenizes and parses the entry module and every module it imports i
 | `scripts/test-shared-module.sh zig-out/bin/jsn` | The smoke test for `examples/shared-module/main.js`, where three modules import the same one. Run `zig build` first. |
 | `scripts/test-recursion.sh zig-out/bin/jsn` | The smoke test for `examples/recursion.js`, whose functions call each other until the stack runs out. Run `zig build` first. |
 | `scripts/test-many-modules.sh zig-out/bin/jsn` | The smoke test for `examples/many-modules/main.js`, which imports many modules. It compiles it with several `--parallel` counts and checks every executable is the same. Run `zig build` first. |
+| `scripts/test-syntax.sh zig-out/bin/jsn` | The smoke test for `examples/syntax/`: parses each example with `--parse` and checks that it prints exactly the tree in the `.tree` file beside it. Run `zig build` first. |
+| `scripts/test-syntax-errors.sh zig-out/bin/jsn` | The smoke test for `examples/syntax-errors/`: parses each example with `--parse` and checks that it prints exactly the error in the `.error` file beside it and exits with code 1. Run `zig build` first. |
+| `scripts/test-compiled-syntax.sh zig-out/bin/jsn` | The smoke test for `examples/compiled-syntax/main.js`, which uses comments, semicolons and escapes, and for a module with an item outside the compiled grammar. Run `zig build` first. |
 | `scripts/test-large-file.sh zig-out/bin/jsn` | Compiles a generated program whose files are far larger than the memory the compiler may use, and checks the output and the compiler's peak memory. Run `zig build` first. |
 | `scripts/test-targets.sh zig-out/bin/jsn` | Compiles `examples/hello.js` for every target in [Platforms](#platforms) and checks that each executable has the file format and processor of its target. It runs only by hand, before a push: the workflows build and test each platform on its own runner. Run `zig build` first. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
@@ -122,7 +133,10 @@ Each script has a `.md` file beside it with its arguments. Every test runs on ev
 │   ├── import-cycle/main.js    Calls back and forth between two modules that import each other.
 │   ├── call-chain/main.js      Calls through three imported modules and back.
 │   ├── shared-module/main.js   Calls one module that three others import.
-│   └── many-modules/main.js    Imports many modules that share one more, for parallel loading.
+│   ├── many-modules/main.js    Imports many modules that share one more, for parallel loading.
+│   ├── compiled-syntax/main.js Uses comments, semicolons and escapes in a program that compiles.
+│   ├── syntax/                 Holds modules that cover the parser's grammar, each with its tree.
+│   └── syntax-errors/          Holds modules that each break one rule, each with its error.
 ├── scripts/                    Holds the test scripts, their shared steps and the coverage check.
 └── src/                        Holds the compiler's source.
     ├── main.zig                Is the entry point: reads the arguments, opens files and writes the executable.
@@ -131,7 +145,12 @@ Each script has a `.md` file beside it with its arguments. Every test runs on ev
         ├── compiler.zig        Loads the modules in parallel from a queue, then resolves and generates.
         ├── worker-allocator.zig Gives each loading worker an allocator of its own, with no lock.
         ├── tokenizer.zig       Reads a source stream one token at a time.
-        ├── parser.zig          Parses the tokens into the tree in ast.zig.
+        ├── syntax-tree.zig     Defines the ESTree nodes of one top-level item.
+        ├── parser.zig          Parses one top-level item at a time and holds the parser's shared steps.
+        ├── parse-statements.zig Parses statements. Each parse-<area>.zig file parses one area of the grammar.
+        ├── syntax-tree-printer.zig Prints a syntax tree for --parse.
+        ├── module-builder.zig  Builds the tree in ast.zig from the items the compiled grammar covers.
+        ├── ast.zig             Defines the tree of imports, functions and calls the later stages read.
         ├── resolver.zig        Resolves each import and call to the function it names.
         ├── target.zig          Names the platforms jsn writes executables for.
         ├── code-generator.zig  Lays out the executable for a target and writes its parts in order.
