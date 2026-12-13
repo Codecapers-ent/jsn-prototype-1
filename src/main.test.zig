@@ -124,6 +124,53 @@ test "run writes the executable" {
 }
 
 //
+// Checks run with --timings writes the executable, then prints the time of every stage and the
+// total on standard error.
+//
+test "run prints the time of each stage with --timings" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "hello.js",
+        .data = hello_source,
+    });
+
+    const result = try run_in(temporary.dir, &.{ "jsn", "--timings", "hello.js", "hello" });
+    try expectEqual(0, result.exit_code);
+    const written = try read_file(temporary.dir, "hello");
+    defer std.testing.allocator.free(written);
+    try expect(written.len > 0);
+
+    var lines = std.mem.splitScalar(u8, stderr_text(&result), '\n');
+    const first_line = try std.fmt.allocPrint(
+        std.testing.allocator,
+        "Timings in seconds, compiling for {s}:",
+        .{target_module.target_name(target_module.host_target)},
+    );
+    defer std.testing.allocator.free(first_line);
+    try expectEqualStrings(first_line, lines.next().?);
+    const names = [_][]const u8{
+        "load",
+        "resolve",
+        "layout",
+        "generate",
+        "free",
+        "write",
+        "total",
+    };
+    for (names) |name| {
+        const line = lines.next().?;
+        var words = std.mem.splitScalar(u8, line, ' ');
+        try expectEqualStrings(name, words.next().?);
+        const seconds = try std.fmt.parseFloat(f64, words.next().?);
+        try expect(seconds >= 0);
+        try expectEqual(null, words.next());
+    }
+    try expectEqualStrings("", lines.next().?);
+    try expectEqual(null, lines.next());
+}
+
+//
 // Writes a program of two modules into `directory`: app/main.js imports greet from
 // app/lib/greet.js, so run has to open an imported file from a subdirectory.
 //
@@ -248,11 +295,13 @@ test "run prints the usage for the wrong arguments" {
     const too_few = try run_in(temporary.dir, &.{"jsn"});
     try expectEqual(2, too_few.exit_code);
     try expectEqualStrings(
-        "Usage: jsn [--parallel <count>] [--target <target>] <source.js> <executable>\n" ++
+        "Usage: jsn [--parallel <count>] [--target <target>] [--timings] <source.js> " ++
+            "<executable>\n" ++
             "Compiles the jsn program <source.js> into the executable <executable>.\n" ++
             "<target> is the platform to write it for: x86_64-linux, aarch64-linux, " ++
             "x86_64-macos,\naarch64-macos, x86_64-windows or aarch64-windows. The default is " ++
-            "the platform jsn runs on.\n",
+            "the platform jsn runs on.\n" ++
+            "--timings prints how long each stage of the compile took on standard error.\n",
         stderr_text(&too_few),
     );
 
@@ -470,6 +519,29 @@ test "__run_parse_arguments reads the paths and the count" {
     try expectEqualStrings("d", both.executable_path);
     try expectEqual(3, both.parallel);
     try expectEqual(.x86_64_windows, both.target);
+    try expect(!both.timings);
+
+    const timings = try parse_arguments(&.{ "jsn", "--timings", "e.js", "e" });
+    try expectEqualStrings("e.js", timings.source_path);
+    try expectEqualStrings("e", timings.executable_path);
+    try expect(timings.timings);
+    try expectEqual(compiler.parallel_default, timings.parallel);
+
+    const all = try parse_arguments(&.{
+        "jsn",
+        "--parallel",
+        "5",
+        "--timings",
+        "--target",
+        "aarch64-linux",
+        "f.js",
+        "f",
+    });
+    try expectEqualStrings("f.js", all.source_path);
+    try expectEqualStrings("f", all.executable_path);
+    try expectEqual(5, all.parallel);
+    try expectEqual(.aarch64_linux, all.target);
+    try expect(all.timings);
 }
 
 //
@@ -501,6 +573,10 @@ test "__run_parse_arguments reports a wrong command line" {
     try expectError(
         error.WrongArgumentCount,
         parse_arguments(&.{ "jsn", "--parallel", "2", "--parallel", "2", "a.js", "a" }),
+    );
+    try expectError(
+        error.WrongArgumentCount,
+        parse_arguments(&.{ "jsn", "--timings", "--timings", "a.js", "a" }),
     );
 }
 

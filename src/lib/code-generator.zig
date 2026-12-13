@@ -32,6 +32,7 @@ const elf_header = @import("elf-header.zig");
 const macho_file = @import("macho-file.zig");
 const pe_file = @import("pe-file.zig");
 const resolver = @import("resolver.zig");
+const stage_clock_module = @import("stage-clock.zig");
 const target_module = @import("target.zig");
 const x86_64_code = @import("x86-64-code.zig");
 
@@ -42,6 +43,7 @@ const CodeSizes = code_place.CodeSizes;
 const ModuleDiagnostic = diagnostic_module.ModuleDiagnostic;
 const ProgramError = diagnostic_module.ProgramError;
 const SourceLocation = diagnostic_module.SourceLocation;
+const StageClock = stage_clock_module.StageClock;
 const OperatingSystem = target_module.OperatingSystem;
 const Processor = target_module.Processor;
 const Target = target_module.Target;
@@ -168,10 +170,11 @@ pub fn executable_code_sizes(target: Target) CodeSizes {
 
 //
 // Builds the executable for `target` from `modules`, in load order, whose calls `resolution`
-// resolves, so the compiler can write it to a file. Returns the bytes of the whole file, owned by
-// the caller. When the code region would be larger than the target's size limit, it points
-// `module_diagnostic` at the statement that takes it past and returns error.InvalidProgram. `io`
-// runs the tasks that hash the pages of a macOS executable's code signature.
+// resolves, so the compiler can write it to a file. Marks the layout and generate stages done on
+// `stage_clock` when there is one. Returns the bytes of the whole file, owned by the caller. When
+// the code region would be larger than the target's size limit, it points `module_diagnostic` at
+// the statement that takes it past and returns error.InvalidProgram. `io` runs the tasks that hash
+// the pages of a macOS executable's code signature.
 //
 pub fn generate_executable(
     gpa: Allocator,
@@ -179,6 +182,7 @@ pub fn generate_executable(
     modules: []const ast.Module,
     resolution: *const resolver.Resolution,
     target: Target,
+    stage_clock: ?*StageClock,
     module_diagnostic: *ModuleDiagnostic,
 ) (Allocator.Error || ProgramError)![]u8 {
     assert(modules.len >= 1);
@@ -197,6 +201,7 @@ pub fn generate_executable(
     var file_layout: FileLayout = undefined;
     __generate_executable_file_layout(target, layout.region_end, &file_layout);
     const buffer = try gpa.alloc(u8, __generate_executable_file_size(&file_layout));
+    stage_clock_module.mark_stage_done(stage_clock, .layout);
 
     //
     // The headers are written last, once the code is there to hash or point at, so the code
@@ -238,6 +243,7 @@ pub fn generate_executable(
         .entry_offset = headers_size + exit_size,
         .strings_offset = layout.strings_offset,
     });
+    stage_clock_module.mark_stage_done(stage_clock, .generate);
     return buffer;
 }
 

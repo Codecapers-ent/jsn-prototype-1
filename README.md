@@ -53,13 +53,14 @@ zig-out/bin/jsn --target aarch64-macos examples/hello.js zig-out/hello-mac
 ```
 
 ```
-jsn [--parallel <count>] [--target <target>] <source.js> <executable>
+jsn [--parallel <count>] [--target <target>] [--timings] <source.js> <executable>
 ```
 
 | Argument | Required | What it does |
 | --- | --- | --- |
 | `--parallel <count>` | No | The most files to load at once, a whole number from 1 to 256. The default is 10. The executable is the same whatever the count. |
 | `--target <target>` | No | The platform to write the executable for, one of the targets in [Platforms](#platforms). The default is the platform jsn runs on. |
+| `--timings` | No | Prints how long each stage of the compile took on standard error once the executable is written: loading, resolving, laying out, generating, freeing and writing, then the total. |
 | `<source.js>` | Yes | The entry module of the jsn program to compile. |
 | `<executable>` | Yes | The file to write the executable to. jsn sets its executable permission on Linux and macOS. On Windows, give the name an `.exe` ending to run it from the Command Prompt or PowerShell. Git Bash runs it without one. |
 
@@ -130,6 +131,7 @@ Each script has a `.md` file beside it with its arguments. Every test runs on ev
     └── lib/                    Holds the compiler library that main.zig calls.
         ├── compiler.zig        Loads the modules in parallel from a queue, then resolves and generates.
         ├── worker-allocator.zig Gives each loading worker an allocator of its own, with no lock.
+        ├── stage-clock.zig     Times each stage of a compile for --timings.
         ├── tokenizer.zig       Reads a source stream one token at a time.
         ├── parser.zig          Parses the tokens into the tree in ast.zig.
         ├── resolver.zig        Resolves each import and call to the function it names.
