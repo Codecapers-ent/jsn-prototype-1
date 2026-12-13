@@ -78,6 +78,14 @@ jobs:
         with:
           version: 2026.12.7
 
+      #
+      # The large-file smoke test measures the compiler's peak memory with GNU time.
+      #
+      - name: Install GNU time
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes time
+
       - name: Build the compiler
         run: zig build
 
