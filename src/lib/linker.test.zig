@@ -1699,3 +1699,308 @@ test "__write_program_macho adds the link-edit data and the code signature" {
         }
     }
 }
+
+//
+// The source of the entry module of the two-module tests: a static import and a namespace export
+// of the second module, and a top-level await, so the module is async.
+//
+const entry_source =
+    \\import { x } from "./b.js";
+    \\export * as ns from "./b.js";
+    \\await null;
+    \\export const y = x + 1;
+;
+
+//
+// The source of the second module of the two-module tests: an exported binding and an exported
+// function that reads it.
+//
+const dependency_source =
+    \\export const x = 41;
+    \\export function read() { return x; }
+;
+
+//
+// The entry module and the module it imports, lowered, compiled, linked and laid out for a
+// target, for the tests of the request lists, the async flag, namespace exports and aarch64 code
+// relocations.
+//
+const TwoModuleProgram = struct {
+    runtime: TestRuntime,
+    lowered: [2]LoweredModule,
+    module_code: [2]ModuleCode,
+    request_modules: [8]u32,
+    modules: [2]LinkModule,
+    link: ModuleLink,
+    layout: Layout,
+    diagnostic: ModuleDiagnostic,
+};
+
+//
+// Lowers and compiles entry_source and dependency_source for `target`, points every request of
+// the entry module at the second module, links them and plans their layout, in place.
+// deinit_two_module_program frees it all.
+//
+fn init_two_module_program(program: *TwoModuleProgram, target: Target) !void {
+    const gpa = testing.allocator;
+    const processor = target_module.target_processor(target);
+    try init_test_runtime(&program.runtime, processor, true);
+    errdefer deinit_test_runtime(&program.runtime);
+
+    try lower_fixture.lower_source(gpa, entry_source, &program.lowered[0]);
+    try compile_with_runtime(&program.runtime, &program.lowered[0], &program.module_code[0]);
+    errdefer linker.free_module_code(gpa, &program.module_code[0]);
+
+    try lower_fixture.lower_source(gpa, dependency_source, &program.lowered[1]);
+    try compile_with_runtime(&program.runtime, &program.lowered[1], &program.module_code[1]);
+    errdefer linker.free_module_code(gpa, &program.module_code[1]);
+
+    const request_count = program.module_code[0].lowered.requested_modules.len;
+    try testing.expect(request_count >= 1);
+    try testing.expect(request_count <= program.request_modules.len);
+    @memset(&program.request_modules, 1);
+    const entry_requests = program.request_modules[0..request_count];
+    program.modules = .{
+        .{
+            .path = "main.js",
+            .module_code = &program.module_code[0],
+            .request_modules = entry_requests,
+        },
+        .{ .path = "b.js", .module_code = &program.module_code[1], .request_modules = &.{} },
+    };
+    const inputs = [_]module_linker.ModuleInput{
+        .{ .lowered = &program.module_code[0].lowered, .request_modules = entry_requests },
+        .{ .lowered = &program.module_code[1].lowered, .request_modules = &.{} },
+    };
+    try module_linker.link_modules(gpa, &inputs, &program.link, &program.diagnostic);
+    errdefer module_linker.free_module_link(gpa, &program.link);
+
+    try linker.plan_layout(
+        gpa,
+        &program.modules,
+        &program.link,
+        .{ .target = target, .runtime = &program.runtime.image, .io = testing.io },
+        &program.layout,
+    );
+}
+
+//
+// Frees what init_two_module_program made.
+//
+fn deinit_two_module_program(program: *TwoModuleProgram) void {
+    const gpa = testing.allocator;
+    linker.free_layout(gpa, &program.layout);
+    module_linker.free_module_link(gpa, &program.link);
+    linker.free_module_code(gpa, &program.module_code[1]);
+    linker.free_module_code(gpa, &program.module_code[0]);
+    deinit_test_runtime(&program.runtime);
+}
+
+//
+// Returns a writer over `program` for `target` that writes into `executable`.
+//
+fn two_module_writer(
+    program: *TwoModuleProgram,
+    target: Target,
+    executable: *executable_module.Executable,
+) LinkWriter {
+    return .{
+        .gpa = testing.allocator,
+        .modules = &program.modules,
+        .link = &program.link,
+        .options = .{ .target = target, .runtime = &program.runtime.image, .io = testing.io },
+        .layout = &program.layout,
+        .executable = executable,
+        .runtime_start = test_runtime_start,
+    };
+}
+
+//
+// Checks that __write_program_program_info marks the entry module async and the other not, lists
+// each static request of the entry module, with the load order index of the module it names, in
+// the linker's read-only data and none for the second module, and writes the namespace export
+// kind for `export * as ns` and the global kind for every other export. Runs on one target of
+// each processor and on macOS, whose relocation table lists the address fields too.
+//
+test "__write_program_program_info writes async flags, request lists and namespace exports" {
+    const gpa = testing.allocator;
+    for ([_]Target{ .x86_64_linux, .aarch64_linux, .aarch64_macos }) |target| {
+        var program: TwoModuleProgram = undefined;
+        try init_two_module_program(&program, target);
+        defer deinit_two_module_program(&program);
+
+        var executable: executable_module.Executable = .{};
+        var writer = two_module_writer(&program, target, &executable);
+        const layout = &program.layout;
+        const linker_data = try gpa.alloc(u8, layout.linker_data_size);
+        defer gpa.free(linker_data);
+        @memset(linker_data, 0);
+        writer.linker_data = linker_data;
+        const rodata_size = linker.linker_rodata_size(&program.modules, &program.link);
+        const linker_rodata = try gpa.alloc(u8, rodata_size);
+        defer gpa.free(linker_rodata);
+        linker.__write_program_program_info(&writer, linker_rodata);
+
+        const info = linker_data[layout.program_info_offset..];
+        const base = layout.base;
+        try testing.expectEqual(@as(u64, 2), std.mem.readInt(u64, info[0..8], .little));
+
+        var static_count: u64 = 0;
+        for (program.module_code[0].lowered.requested_modules) |request| {
+            if (request.is_static) {
+                static_count += 1;
+            }
+        }
+        try testing.expect(static_count >= 1);
+        const entry_record = info[linker.program_info_size..];
+        const entry_flags = std.mem.readInt(u64, entry_record[16..24], .little);
+        try testing.expectEqual(linker.module_flag_async, entry_flags);
+        const requests_address = std.mem.readInt(u64, entry_record[40..48], .little);
+        const request_count = std.mem.readInt(u64, entry_record[48..56], .little);
+        try testing.expectEqual(static_count, request_count);
+        try testing.expectEqual(base + layout.rodata_offset, requests_address);
+        for (0..request_count) |index| {
+            const word = std.mem.readInt(u64, linker_rodata[index * 8 ..][0..8], .little);
+            try testing.expectEqual(@as(u64, 1), word);
+        }
+
+        const dependency_record = entry_record[linker.module_info_size..];
+        try testing.expectEqual(
+            @as(u64, 0),
+            std.mem.readInt(u64, dependency_record[16..24], .little),
+        );
+        try testing.expectEqual(
+            @as(u64, 0),
+            std.mem.readInt(u64, dependency_record[48..56], .little),
+        );
+        const dependency_requests = std.mem.readInt(u64, dependency_record[40..48], .little);
+        try testing.expectEqual(requests_address + 8 * request_count, dependency_requests);
+        const path_address = std.mem.readInt(u64, dependency_record[24..32], .little);
+        const path_offset = path_address - base - layout.rodata_offset;
+        try testing.expectEqualStrings("b.js", linker_rodata[path_offset..][0..4]);
+
+        const exports = info[linker.program_info_size + 2 * linker.module_info_size ..];
+        var namespace_count: u32 = 0;
+        for (program.link.exports, 0..) |entry, index| {
+            const export_record = exports[index * linker.export_info_size ..];
+            const kind = std.mem.readInt(u64, export_record[16..24], .little);
+            if (std.mem.eql(u8, entry.name, "ns")) {
+                try testing.expectEqual(module_linker.ExportKind.namespace, entry.kind);
+                try testing.expectEqual(linker.export_kind_namespace, kind);
+                namespace_count += 1;
+            } else {
+                try testing.expectEqual(linker.export_kind_global, kind);
+            }
+            const module = std.mem.readInt(u64, export_record[24..32], .little);
+            try testing.expectEqual(@as(u64, entry.module), module);
+        }
+        try testing.expectEqual(@as(u32, 1), namespace_count);
+
+        var expected_cursor: u64 = 0;
+        if (target == .aarch64_macos) {
+            expected_cursor = 2 + 2 * 5 + program.link.exports.len;
+        }
+        try testing.expectEqual(expected_cursor, writer.relocation_cursor);
+    }
+}
+
+//
+// Returns the address a relocation of `writer`'s module `module_index` points at, as
+// __write_program_module works it out.
+//
+fn relocation_target(
+    writer: *const LinkWriter,
+    module_index: u32,
+    relocation: linker.CodeRelocation,
+) u64 {
+    const layout = writer.layout;
+    return switch (relocation.target_kind) {
+        .function => linker.function_address(writer, module_index, relocation.target),
+        .data => linker.data_address(writer, module_index, relocation.target),
+        .global => linker.global_address(writer, module_index, relocation.target),
+        .runtime => layout.base + layout.runtime_offset + relocation.target,
+    };
+}
+
+//
+// Returns the 21-bit page count of an adrp instruction, sign-extended.
+//
+fn adrp_pages(word: u32) i64 {
+    const low = (word >> 29) & 0x3;
+    const high = (word >> 5) & 0x7FFFF;
+    const immediate: u21 = @intCast((high << 2) | low);
+    return @as(i21, @bitCast(immediate));
+}
+
+//
+// Checks that __write_program_module patches each aarch64 code relocation of both modules, on
+// Linux and macOS: a `bl` reaches its target in words, an `adrp` names the target's page counted
+// from the instruction's page, and an `add` holds the low 12 bits of the target; the bits of each
+// instruction outside its immediate are left as the backend wrote them. Each of the three kinds
+// must appear at least once.
+//
+test "__write_program_module patches aarch64 branches, pages and page offsets" {
+    const gpa = testing.allocator;
+    for ([_]Target{ .aarch64_linux, .aarch64_macos }) |target| {
+        var program: TwoModuleProgram = undefined;
+        try init_two_module_program(&program, target);
+        defer deinit_two_module_program(&program);
+
+        var executable: executable_module.Executable = .{};
+        var writer = two_module_writer(&program, target, &executable);
+        const linker_data = try gpa.alloc(u8, program.layout.linker_data_size);
+        defer gpa.free(linker_data);
+        @memset(linker_data, 0);
+        writer.linker_data = linker_data;
+
+        var kind_counts = [_]u32{0} ** 4;
+        for (&program.module_code, 0..) |*module_code, index| {
+            const module_index: u32 = @intCast(index);
+            const original = try gpa.dupe(u8, module_code.code);
+            defer gpa.free(original);
+
+            linker.__write_program_module(&writer, module_index, module_code);
+            const layout = &program.layout;
+            const code_address = layout.base + layout.code_offsets[module_index];
+            for (module_code.code_relocations) |relocation| {
+                const target_address = relocation_target(&writer, module_index, relocation);
+                const place = code_address + relocation.offset;
+                const before = std.mem.readInt(u32, original[relocation.offset..][0..4], .little);
+                const field = module_code.code[relocation.offset..][0..4];
+                const word = std.mem.readInt(u32, field, .little);
+                const kind: machine_code.RelocationKind = @enumFromInt(relocation.kind);
+                kind_counts[@intFromEnum(kind)] += 1;
+                switch (kind) {
+                    .x86_64_pc_relative_32 => {
+                        return error.TestUnexpectedResult;
+                    },
+                    .aarch64_branch_26 => {
+                        try testing.expectEqual(before & 0xFC00_0000, word & 0xFC00_0000);
+                        const words: i64 = @as(i26, @bitCast(@as(u26, @truncate(word))));
+                        const reached: u64 = @bitCast(@as(i64, @bitCast(place)) + words * 4);
+                        try testing.expectEqual(target_address, reached);
+                    },
+                    .aarch64_page_21 => {
+                        const mask: u32 = (0x3 << 29) | (0x7FFFF << 5);
+                        try testing.expectEqual(before & ~mask, word & ~mask);
+                        const page: i64 = @as(i64, @bitCast(place >> 12)) + adrp_pages(word);
+                        try testing.expectEqual(target_address >> 12, @as(u64, @bitCast(page)));
+                    },
+                    .aarch64_page_offset_12 => {
+                        const mask: u32 = 0xFFF << 10;
+                        try testing.expectEqual(before & ~mask, word & ~mask);
+                        try testing.expectEqual(target_address & 0xFFF, (word >> 10) & 0xFFF);
+                    },
+                }
+            }
+        }
+        const required = [_]machine_code.RelocationKind{
+            .aarch64_branch_26,
+            .aarch64_page_21,
+            .aarch64_page_offset_12,
+        };
+        for (required) |kind| {
+            try testing.expect(kind_counts[@intFromEnum(kind)] > 0);
+        }
+    }
+}
