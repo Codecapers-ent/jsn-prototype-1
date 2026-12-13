@@ -4,7 +4,8 @@
 # compiler given as the first argument, saves each one's output to a log and writes the overview
 # of the results with scripts/write-test-overview.sh. The performance tests are the
 # scripts/perf-*.sh scripts other than perf-test-lib.sh. Exits with code 1, after printing the log
-# of each failed test, when any test misses a target or fails.
+# of each failed test, when any test misses a target or fails. Any further arguments name tests to
+# leave out, such as perf-parallel-scaling, which CI leaves out.
 #
 # Build the compiler with -Doptimize=ReleaseFast for these tests, because their targets are for
 # the optimized compiler.
@@ -12,9 +13,10 @@
 
 set -euo pipefail
 
-if [ "$#" -ne 2 ]; then
-  echo "Usage: scripts/test-performance.sh <compiler> <log-directory>" >&2
-  echo "Runs every performance test with <compiler> and writes the logs to <log-directory>." >&2
+if [ "$#" -lt 2 ]; then
+  echo "Usage: scripts/test-performance.sh <compiler> <log-directory> [<test-to-skip>...]" >&2
+  echo "Runs every performance test with <compiler> and writes the logs to <log-directory>," >&2
+  echo "leaving out each <test-to-skip>, such as perf-parallel-scaling." >&2
   exit 2
 fi
 repository_root=$(cd "$(dirname "$0")/.." && pwd)
@@ -22,12 +24,18 @@ compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 mkdir -p "$2"
 log_directory=$(cd "$2" && pwd)
 results_file="$log_directory/performance.results"
+shift 2
+skipped_tests=" $* "
 
 : > "$results_file"
 failed=0
 for script in "$repository_root"/scripts/perf-*.sh; do
   name=$(basename "$script" .sh)
   if [ "$name" = perf-test-lib ]; then
+    continue
+  fi
+  if [[ "$skipped_tests" == *" $name "* ]]; then
+    echo "--- $name skipped"
     continue
   fi
   if "$script" "$compiler" > "$log_directory/$name.log" 2>&1; then

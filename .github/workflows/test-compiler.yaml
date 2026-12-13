@@ -171,7 +171,8 @@ jobs:
         run: zig build -Doptimize=ReleaseFast --prefix tmp/release
 
       #
-      # Runs every performance test and writes the overview to the run summary.
+      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
+      # summary. The runner's 2 CPUs are two threads of one core, which cannot show scaling.
       #
       - name: Run the performance tests
-        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
+        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance perf-parallel-scaling
