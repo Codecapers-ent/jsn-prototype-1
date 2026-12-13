@@ -211,6 +211,31 @@ pub fn array_create(rt: *Runtime, length: f64) Thrown!Value {
 }
 
 //
+// ArraySpeciesCreate(originalArray, length): an array made by originalArray's
+// constructor[Symbol.species], or a plain array.
+//
+pub fn array_species_create(rt: *Runtime, original: Value, length: f64) Thrown!Value {
+    if (!object.is_array(original)) {
+        return array_create(rt, length);
+    }
+    var constructor = try object.get_named(rt, original, .constructor);
+    if (value_module.is_object(constructor)) {
+        constructor = try object.get(rt, constructor, runtime_state.well_known_symbol(rt, .species), constructor);
+        if (constructor == value_module.null_value) {
+            constructor = undefined_value;
+        }
+    }
+    if (constructor == undefined_value or constructor == runtime_state.intrinsic(rt, .array_constructor)) {
+        return array_create(rt, length);
+    }
+    if (!object.is_constructor(constructor)) {
+        return errors.throw_type_error(rt, "object.constructor[Symbol.species] is not a constructor");
+    }
+    const arguments = [_]Value{value_module.from_number(length)};
+    return function.construct(rt, constructor, &arguments, constructor);
+}
+
+//
 // Array(...items) and new Array(length).
 //
 pub fn array_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
@@ -245,7 +270,26 @@ pub fn is_array(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // Array.of(...items).
 //
 pub fn array_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return array.create_array_from(rt, call.arguments);
+    return adopt_into_constructor(rt, call.this, array.create_array_from(rt, call.arguments), true);
+}
+
+//
+// For Array.of and Array.from called on another constructor C (a subclass): new C(length) (or
+// new C() for an iterable), then each element of `plain` defined on it and its length set.
+//
+pub fn adopt_into_constructor(rt: *Runtime, constructor: Value, plain: Value, pass_length: bool) Thrown!Value {
+    if (!object.is_constructor(constructor) or constructor == runtime_state.intrinsic(rt, .array_constructor)) {
+        return plain;
+    }
+    const length = try conversions.length_of_array_like(rt, plain);
+    const arguments = [_]Value{value_module.from_number(length)};
+    const made = try function.construct(rt, constructor, if (pass_length) &arguments else &.{}, constructor);
+    var index: f64 = 0;
+    while (index < length) : (index += 1) {
+        _ = try object.create_data_property(rt, made, key_at(rt, index), try get_at(rt, plain, index));
+    }
+    try set_length(rt, made, length);
+    return made;
 }
 
 //
@@ -260,6 +304,14 @@ pub fn species_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // Array.from(items, mapFn, thisArg): from an iterable, else from an array-like.
 //
 pub fn array_from(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const plain = try array_from_plain(rt, call);
+    const items = argument(call, 0);
+    const iterable = !value_module.is_nullish(items) and
+        try conversions.get_method(rt, items, runtime_state.well_known_symbol(rt, .iterator)) != undefined_value;
+    return adopt_into_constructor(rt, call.this, plain, !iterable);
+}
+
+pub fn array_from_plain(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const items = argument(call, 0);
     const map_function = argument(call, 1);
     const this_argument = argument(call, 2);
@@ -855,9 +907,9 @@ pub fn each_element(rt: *Runtime, call: *const NativeCall, each: Each) Thrown!Va
     try require_callable(rt, callback);
     var result = undefined_value;
     if (each == .map) {
-        result = try array_create(rt, receiver.length);
+        result = try array_species_create(rt, receiver.target, receiver.length);
     } else if (each == .filter) {
-        result = array.create_array(rt, 0);
+        result = try array_species_create(rt, receiver.target, 0);
     }
     var written: f64 = 0;
     var index: f64 = 0;

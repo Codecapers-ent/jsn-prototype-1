@@ -293,25 +293,34 @@ pub fn to_property_descriptor(rt: *Runtime, source: Value) Thrown!PropertyDescri
 }
 
 //
-// FromPropertyDescriptor: a descriptor object with value and writable, or get and set, then
-// enumerable and configurable.
+// FromPropertyDescriptor: a descriptor object with the fields the descriptor has, in the order
+// value, writable, get, set, enumerable, configurable.
 //
 pub fn from_property_descriptor(rt: *Runtime, descriptor: *const PropertyDescriptor) Value {
     const made = object.create_plain_object(rt);
     const fields = descriptor.fields;
     const data = attribute.default_data;
-    if (object.is_accessor_descriptor(descriptor)) {
-        object.add_property(rt, made, runtime_state.name_value(rt, .get), descriptor.getter, undefined_value, data);
-        object.add_property(rt, made, runtime_state.name_value(rt, .set), descriptor.setter, undefined_value, data);
-    } else {
+    if (fields & descriptor_field.has_value != 0) {
         object.add_property(rt, made, runtime_state.name_value(rt, .value), descriptor.value, undefined_value, data);
+    }
+    if (fields & descriptor_field.has_writable != 0) {
         const writable = value_module.from_boolean(fields & descriptor_field.writable != 0);
         object.add_property(rt, made, runtime_state.name_value(rt, .writable), writable, undefined_value, data);
     }
-    const enumerable = value_module.from_boolean(fields & descriptor_field.enumerable != 0);
-    object.add_property(rt, made, runtime_state.name_value(rt, .enumerable), enumerable, undefined_value, data);
-    const configurable = value_module.from_boolean(fields & descriptor_field.configurable != 0);
-    object.add_property(rt, made, runtime_state.name_value(rt, .configurable), configurable, undefined_value, data);
+    if (fields & descriptor_field.has_get != 0) {
+        object.add_property(rt, made, runtime_state.name_value(rt, .get), descriptor.getter, undefined_value, data);
+    }
+    if (fields & descriptor_field.has_set != 0) {
+        object.add_property(rt, made, runtime_state.name_value(rt, .set), descriptor.setter, undefined_value, data);
+    }
+    if (fields & descriptor_field.has_enumerable != 0) {
+        const enumerable = value_module.from_boolean(fields & descriptor_field.enumerable != 0);
+        object.add_property(rt, made, runtime_state.name_value(rt, .enumerable), enumerable, undefined_value, data);
+    }
+    if (fields & descriptor_field.has_configurable != 0) {
+        const configurable = value_module.from_boolean(fields & descriptor_field.configurable != 0);
+        object.add_property(rt, made, runtime_state.name_value(rt, .configurable), configurable, undefined_value, data);
+    }
     return made;
 }
 

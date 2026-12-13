@@ -1,0 +1,69 @@
+# Testing jsn
+
+jsn's tests are unit tests of every function in `src/`, smoke tests that compile the examples and compare their output with Node's, performance tests of the compiler, and checks against Test262 and acorn that run locally. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
+
+Build the compiler first. Every smoke test runs `zig-out/bin/jsn`:
+
+```sh
+zig build
+```
+
+## Unit tests
+
+Every function in `src/`, in the compiler and in the runtime, has direct unit tests in the test file beside its source file: `x.zig` has its tests in `x.test.zig`. Tests that allocate use `std.testing.allocator`, which fails a test that leaks, and functions that allocate are also tested with every allocation failing in turn. The runtime's tests run on the host against a test platform, so they need no target machine.
+
+| Command | What it runs |
+| --- | --- |
+| `zig build test` | Every unit test, of the compiler and of the runtime. |
+| `zig test -fllvm src/runtime/runtime.zig` | The runtime's unit tests alone. |
+| `scripts/test-unit.sh tmp/unit-tests` | Every unit test, with an overview of the results by test file. |
+| `scripts/test-coverage.sh tmp/coverage` | Every unit test and one compile under kcov. It fails unless every line of `src/` ran. |
+
+The coverage check holds every non-test file in `src/` to 100% line coverage. It runs on Linux x86_64 and needs `kcov` and `jq`.
+
+## Smoke tests
+
+Each example in `examples/` is a program, or a folder of modules with an entry module, with the output Node v22 prints for it in a `.out` file beside it. Its smoke test compiles it for the platform the test runs on, runs the executable from the example's folder, and checks that standard output matches the `.out` file line by line and that the exit code is the one Node gives. Examples that end with an uncaught error check exit code 1. `examples/recursion.js` checks the exit code the operating system gives a program that runs out of stack.
+
+The examples are grouped by area:
+
+| Folder | What its examples cover |
+| --- | --- |
+| `examples/language/` | Each area of the language: classes, closures, destructuring, generators, iterators, exceptions, regular expressions, template literals and more. |
+| `examples/builtins/` | Each area of the built-ins, such as `Array`, `Map` and `Set`, `JSON`, `Date`, `RegExp`, `Proxy` and `Reflect`, typed arrays, timers and `eval`. |
+| `examples/async/` | Promises, async functions, async iteration, top-level `await` and the order of jobs and timers. |
+| `examples/modules/` | Imports and exports in every form, cycles, live bindings, namespaces, dynamic `import()`, JSON modules and `import.meta`. |
+| `examples/programs/` | Larger programs that use many features together, such as a calculator and a Markdown converter. |
+| `examples/syntax/` and `examples/syntax-errors/` | The parser alone: each module in `syntax/` must print the tree in its `.tree` file, which acorn's tree gives, and each module in `syntax-errors/` must print the error in its `.error` file and exit with code 1. |
+
+| Command | What it runs |
+| --- | --- |
+| `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test at once, with an overview of the results. |
+| `scripts/test-<name>.sh zig-out/bin/jsn` | One smoke test, such as `scripts/test-hello-world.sh` or `scripts/test-language-classes.sh`. |
+| `scripts/test-targets.sh zig-out/bin/jsn` | Compiles `examples/hello.js` for every target and checks each executable's file format and processor. Run it before a push: the workflows build and test each platform on its own runner. |
+
+To add an example, write the program, run it with Node v22 and save its standard output as the `.out` file, then add its smoke test script with its `.md` file. `scripts/smoke-test-lib.sh` holds the steps every smoke test shares.
+
+## Performance tests
+
+The performance tests hold the compiler to targets for compile time and peak memory, among them perf-parse for the parser alone. [performance.md](performance.md) lists the targets and explains how the tests measure.
+
+```sh
+zig build -Doptimize=ReleaseFast --prefix tmp/release
+scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
+```
+
+## Test262 and acorn checks
+
+Two scripts measure jsn against the published references. They run locally, because they need Test262 and acorn installed in `/tmp`, and each reports a pass rate.
+
+| Command | What it checks |
+| --- | --- |
+| `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | The parser, with `jsn --parse`, against the Test262 parser tests and the syntax tests of Test262. Each file that must parse must print acorn's exact tree, and each file that must fail must be rejected. |
+| `scripts/check-test262.sh tmp/release/bin/jsn tmp/test262` | The compiler and the runtime, against the runtime tests of Test262. It compiles each test with the Test262 harness, runs the executable and counts the tests that finish without an uncaught error. |
+
+Each script's `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. Node v22 gives the expected output of every example, and acorn gives the expected tree of every syntax example, so a difference from either is a bug in jsn.
+
+## Continuous integration
+
+The [Test Compiler workflow](workflows/test-compiler.md) runs the unit tests, the smoke tests and the performance tests on every platform, and the coverage check on Linux x86_64, on every push to `main` and on pull requests, and shows an overview of each on the run page.

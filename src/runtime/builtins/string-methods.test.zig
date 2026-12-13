@@ -73,3 +73,49 @@ test "is_cased_letter covers Latin, Greek and Cyrillic letters" {
     try testing.expect(string_methods.is_cased_letter(0x416));
     try testing.expect(!string_methods.is_cased_letter(' '));
 }
+
+fn expect_normalized(input: []const u16, compatibility: bool, compose: bool, expected: []const u16) !void {
+    const result = try string_methods.normalize_units(testing.allocator, input, compatibility, compose);
+    defer testing.allocator.free(result);
+    try testing.expectEqualSlices(u16, expected, result);
+}
+
+test "normalize_units decomposes, orders and composes" {
+    // é and e + U+0301.
+    try expect_normalized(&.{0xE9}, false, false, &.{ 'e', 0x301 });
+    try expect_normalized(&.{ 'e', 0x301 }, false, true, &.{0xE9});
+    // Canonical ordering: dot below (220) moves before acute (230); then ḍ composes and keeps the acute.
+    try expect_normalized(&.{ 'd', 0x301, 0x323 }, false, false, &.{ 'd', 0x323, 0x301 });
+    try expect_normalized(&.{ 'd', 0x301, 0x323 }, false, true, &.{ 0x1E0D, 0x301 });
+    // Compatibility: ﬁ -> fi, ① -> 1; canonical forms keep them.
+    try expect_normalized(&.{ 0xFB01, 0x2460 }, true, true, &.{ 'f', 'i', '1' });
+    try expect_normalized(&.{0xFB01}, false, true, &.{0xFB01});
+    // Exclusion: U+0958 stays decomposed under NFC.
+    try expect_normalized(&.{0x958}, false, true, &.{ 0x915, 0x93C });
+    // Singleton: Ohm sign becomes omega.
+    try expect_normalized(&.{0x2126}, false, true, &.{0x3A9});
+    // Lone surrogates and astral code points pass through.
+    try expect_normalized(&.{ 0xD800, 0xD83D, 0xDE00 }, true, true, &.{ 0xD800, 0xD83D, 0xDE00 });
+    try expect_normalized(&.{}, false, true, &.{});
+    // Astral decomposition: U+1D15E musical half note.
+    try expect_normalized(&.{ 0xD834, 0xDD5E }, false, false, &.{ 0xD834, 0xDD57, 0xD834, 0xDD65 });
+}
+
+test "normalize_units handles Hangul algorithmically" {
+    try expect_normalized(&.{0xD55C}, false, false, &.{ 0x1112, 0x1161, 0x11AB });
+    try expect_normalized(&.{0xAC00}, false, false, &.{ 0x1100, 0x1161 });
+    try expect_normalized(&.{ 0x1112, 0x1161, 0x11AB }, false, true, &.{0xD55C});
+    // A trailing jamo after an LVT syllable does not combine.
+    try expect_normalized(&.{ 0xD55C, 0x11AB }, false, true, &.{ 0xD55C, 0x11AB });
+}
+
+test "compose_canonically blocks and skips leading non-starters" {
+    // A starter between blocks: a + b + U+0301 keeps the acute on b? b has no acute composite.
+    try expect_normalized(&.{ 0x301, 'a' }, false, true, &.{ 0x301, 'a' });
+    // Same class blocks the second mark: a + U+0301 + U+0300 -> á + U+0300.
+    try expect_normalized(&.{ 'a', 0x301, 0x300 }, false, true, &.{ 0xE1, 0x300 });
+    try testing.expectEqual(@as(usize, 0), string_methods.compose_canonically(&.{}));
+    try testing.expectEqual(@as(u8, 0), string_methods.combining_class('a'));
+    try testing.expect(string_methods.combining_class(0x301) > string_methods.combining_class(0x323));
+    try testing.expectEqual(@as(?u21, null), string_methods.compose_pair('q', 0x301));
+}

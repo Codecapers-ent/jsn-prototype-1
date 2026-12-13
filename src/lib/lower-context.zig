@@ -70,7 +70,10 @@ pub const function_info_offsets = struct {
     pub const length: u32 = 16;
     pub const name_length: u32 = 20;
     pub const module_index: u32 = 24;
-    pub const name: u32 = 32;
+    pub const source_address: u32 = 32;
+    pub const source_start: u32 = 40;
+    pub const source_length: u32 = 44;
+    pub const name: u32 = 48;
 };
 
 //

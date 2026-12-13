@@ -56,8 +56,22 @@ pub fn build(b: *std.Build) void {
     });
     embed_runtime_images(unit_tests.root_module, runtime_images);
     b.installArtifact(unit_tests);
-    const test_step = b.step("test", "Run every unit test.");
+    // The runtime's own tests, built for the host from src/runtime/runtime.zig with the LLVM
+    // backend, as `zig test -fllvm src/runtime/runtime.zig` does. scripts/test-unit.sh and
+    // scripts/test-coverage.sh run the installed zig-out/bin/jsn-runtime-tests beside jsn-tests.
+    const runtime_tests = b.addTest(.{
+        .name = "jsn-runtime-tests",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/runtime/runtime.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+        .use_llvm = true,
+    });
+    b.installArtifact(runtime_tests);
+    const test_step = b.step("test", "Run every unit test of the compiler and the runtime.");
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
+    test_step.dependOn(&b.addRunArtifact(runtime_tests).step);
 }
 
 //

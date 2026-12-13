@@ -1,0 +1,46 @@
+# check-test262.sh
+
+Runs the run-time tests of [Test262](https://github.com/tc39/test262), the `test/language` and `test/built-ins` folders, through jsn and writes the results to a directory. It is for local runs, to measure how much of ECMAScript 2025 the compiled programs get right. The parser has its own check, [check-test262-parser.sh](check-test262-parser.md).
+
+```sh
+git clone --depth 1 https://github.com/tc39/test262 /tmp/test262
+zig build install
+scripts/check-test262.sh zig-out/bin/jsn tmp/test262-runtime built-ins/Array language/statements/for-of
+```
+
+| Argument | Required | What it does |
+| --- | --- | --- |
+| `<compiler>` | Yes | The path of the jsn compiler to check. |
+| `<result-directory>` | Yes | The directory to write the results to. It is made if it does not exist, and its `cache` folder is kept between runs. |
+| `<directory>...` | No | Paths under Test262's `test/`, such as `built-ins/JSON`, that limit the run to the tests in them. The default is `language` and `built-ins`. |
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `TEST262_DIRECTORY` | `/tmp/test262` | The clone of Test262. |
+| `TEST262_TIMEOUT` | `10` | The seconds each compile and each run of a test may take. A test that takes longer fails. |
+
+For each test it writes one module: a `print` function and a `$262` object, the harness files `assert.js` and `sta.js`, `doneprintHandle.js` for an `async` test, the files the test's `includes:` lists, then the test. `$262` has `global` and `detachArrayBuffer`, which detaches the buffer by calling `ArrayBuffer.prototype.transfer` on it. It compiles the module with `<compiler> <module> <program>`, runs the program and classifies the result:
+
+- A test passes when the program exits with code 0. An `async` test must also print `Test262:AsyncTestComplete`.
+- A test with `negative:` and `phase: runtime` passes when the program fails and its error output names the expected error type. With `phase: resolution` it also passes when the compiler rejects the module.
+- A test with `flags: [module]` is compiled from a copy of its folder, so the files it imports are beside it.
+
+Every test runs as a module, so in strict mode. It skips:
+
+- tests with `negative: phase: parse`, which the parser check covers;
+- tests whose flags hold `noStrict` or `raw`, which run only as scripts, or `CanBlockIsFalse`;
+- tests whose `features:` come after ECMAScript 2025 (such as `Temporal`, `decorators`, `explicit-resource-management`, `Math.sumPrecise`, `RegExp.escape`, `Array.fromAsync`) or need a second realm or host hooks (`cross-realm`, `IsHTMLDDA`, `host-gc-required`);
+- tests whose source or harness files use a `$262` hook the module does not provide: `createRealm`, `evalScript`, `agent`, `IsHTMLDDA`, `gc` and `AbstractModuleSource`.
+
+Each test becomes its own program, so it runs the tests in parallel with `xargs -P`, as many at once as there are CPUs. It caches each result in `<result-directory>/cache` under a hash of the module, the files beside a module test and the compiler binary, so a second run with the same compiler takes seconds, and a new compiler reruns everything.
+
+It prints the passed, failed and skipped counts of each folder under `language` and `built-ins`, such as `built-ins/Array`, with the total and the run time. It writes these files to the result directory:
+
+| File | What it holds |
+| --- | --- |
+| `results.tsv` | One line for each test run: `PASS` or `FAIL`, the path and, for a failure, the reason, separated by tabs. |
+| `failures.txt` | The failures grouped by the folder that holds them, with the reason of each. |
+| `skipped.txt` | One line for each test left out, with the reason. |
+| `jobs.tsv` | The tests run, with the expected result of each. |
+
+It exits with code 0 and prints `PASS` when every test run gave the expected result, and exits with code 1 and prints `FAIL` with the number of failed tests otherwise. It needs `node`, which lists the tests and writes the modules, and `timeout`.

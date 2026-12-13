@@ -15,7 +15,8 @@
 #
 # It prints the passed, failed and skipped counts of each group and the failures of each area of
 # Test262, and writes every failure and every skipped file to lists in the result directory. It
-# runs the files in parallel. It is for local runs: it needs node, acorn and the
+# runs the files in parallel, as many at a time as the processors or the PARALLEL_COUNT
+# environment variable says. It is for local runs: it needs node, acorn and the
 # test262-parser-tests package installed in one directory, and a clone of Test262 in another.
 #
 
@@ -233,7 +234,7 @@ export -f check_one_file
 export compiler acorn_directory output_directory timeout_command
 
 job_count=$(wc -l < "$jobs_file")
-parallel_count=$(getconf _NPROCESSORS_ONLN)
+parallel_count=${PARALLEL_COUNT:-$(getconf _NPROCESSORS_ONLN)}
 echo "Parsing $job_count files, $parallel_count at a time..."
 tr '\n' '\0' < "$jobs_file" |
   xargs -0 -n 1 -P "$parallel_count" bash -c 'check_one_file "$1"' _ > "$results_file"

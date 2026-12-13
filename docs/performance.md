@@ -18,6 +18,8 @@ scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
 | [perf-parse](../scripts/perf-parse.md) | A generated module that uses every area of the parser's grammar, repeated to about 32 MiB, printed with `--parse` to `/dev/null`. | Parse time at most 2.0 s. Peak memory at most 16 MiB, whatever the size of the file. |
 | [perf-streaming](../scripts/perf-streaming.md) | One 256 MiB entry module, almost all of it lines of spaces. | Compile time at most 1.0 s, at least 256 MiB a second. Peak memory at most 8 MiB, whatever the size of the file. |
 
+perf-parse measures the parser alone, through `jsn --parse`, so a change that slows the tokenizer or the parser shows on its own, apart from lowering, code generation and linking. Its memory target holds the parser to one top-level item at a time.
+
 Each target is about twice what the compiler needs on a healthy 4-CPU machine, so a busy CI runner does not fail a test, while a change that doubles a cost does. A time is the middle of three compiles, and a peak memory is the largest of the three.
 
 CI runs every test but perf-parallel-scaling. The CI runners' 2 CPUs are two threads of one core, and two threads on one core run little faster than one, so the default count takes 0.83 to 1.00 of the one-worker time there whatever the compiler does. On a machine with 2 separate cores it takes about 0.64, and on 4 cores about 0.48. Run it locally after a change to loading:
@@ -32,7 +34,7 @@ scripts/perf-parallel-scaling.sh tmp/release/bin/jsn
 - **The same measure on every platform.** `measure` gets the peak memory from the operating system when the compile ends, the way Zig's own build runner does: the peak resident set size on Linux and macOS and the peak working set on Windows. So the memory targets mean the same on every platform, and the tests need no other tool.
 - **Optimized build.** The targets are for the compiler built with `-Doptimize=ReleaseFast`, the build a person would use. A debug build is many times slower and is not held to them.
 - **One at a time.** `scripts/test-performance.sh` runs the tests one after another, never at once, so one test does not slow another down.
-- **The whole compile.** `measure`, which `zig build` builds beside the compiler, runs each compile and measures it from start to exit: reading the arguments, loading and parsing every file, resolving, generating and writing the executable. The generated files are written before the timing starts.
+- **The whole compile.** `measure`, which `zig build` builds beside the compiler, runs each compile and measures it from start to exit: reading the arguments, loading and parsing every file, lowering it, generating its machine code, linking it with the runtime image and writing the executable. The generated files are written before the timing starts.
 
 ## Adding a test
 
