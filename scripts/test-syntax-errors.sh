@@ -43,8 +43,8 @@ for source in examples/syntax-errors/*.js; do
     continue
   fi
   if ! cmp -s "$expected" "$errors"; then
-    echo "FAIL: '--parse $source' printed this error instead of the one in $expected:" >&2
-    cat "$errors" >&2
+    echo "FAIL: '--parse $source' printed an error other than the one in $expected. The differences:" >&2
+    diff "$expected" "$errors" >&2 || true
     failed_count=$((failed_count + 1))
     continue
   fi

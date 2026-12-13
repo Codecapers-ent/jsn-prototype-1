@@ -1,1 +1,1 @@
-examples/syntax-errors/new-target-outside-function.js:2:5: `new.target` can only stand in a function or a class.
+examples/syntax-errors/new-target-outside-function.js:2:5: `new.target` is only valid in a function or a class.

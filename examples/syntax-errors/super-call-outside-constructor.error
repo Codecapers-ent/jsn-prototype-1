@@ -1,1 +1,1 @@
-examples/syntax-errors/super-call-outside-constructor.js:2:27: `super(...)` can only stand in the constructor of a class with `extends`.
+examples/syntax-errors/super-call-outside-constructor.js:2:27: `super(...)` is only valid in the constructor of a class with `extends`.

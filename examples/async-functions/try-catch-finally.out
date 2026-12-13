@@ -1,0 +1,14 @@
+catch:
+  caught: lost connection
+  result: recovered
+return through finally:
+  finally runs before the caller sees the value
+  result: value from try
+await in finally:
+  cleanup starts
+  cleanup ends
+  the caller sees: write failed
+return from finally: finally wins
+rethrow: save failed caused by disk full
+nested: inner catch, inner finally, outer catch TypeError, outer finally
+loop: 1, finally 1, 2, finally 2, finally 3

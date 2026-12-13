@@ -32,16 +32,17 @@ pub const Intrinsic = enum(u32) {
     global_object,
     object_prototype,
     object_constructor,
+    object_prototype_to_string,
     function_prototype,
     function_constructor,
+    throw_type_error,
     array_prototype,
     array_constructor,
     array_prototype_values,
     iterator_prototype,
+    async_iterator_prototype,
     array_iterator_prototype,
     array_iterator_prototype_next,
-    async_iterator_prototype,
-    async_from_sync_iterator_prototype,
     generator_function_prototype,
     generator_prototype,
     async_function_prototype,
@@ -49,6 +50,8 @@ pub const Intrinsic = enum(u32) {
     async_generator_prototype,
     error_prototype,
     error_constructor,
+    error_stack_getter,
+    error_stack_setter,
     type_error_prototype,
     type_error_constructor,
     range_error_prototype,
@@ -68,14 +71,20 @@ pub const Intrinsic = enum(u32) {
     symbol_prototype,
     symbol_constructor,
     string_prototype,
+    string_constructor,
     number_prototype,
+    number_constructor,
     boolean_prototype,
+    boolean_constructor,
     bigint_prototype,
+    bigint_constructor,
     regexp_prototype,
-    throw_type_error,
+    regexp_constructor,
+    string_iterator_prototype,
+    timeout_prototype,
+    immediate_prototype,
+    console_object,
     console_log,
-    object_prototype_to_string,
-    module_namespace_prototype,
 };
 
 //
@@ -223,26 +232,22 @@ pub const job_kind = struct {
 };
 
 //
-// A pending timer of setTimeout or setInterval.
+// A timer of setTimeout or setInterval, in a slot of Runtime.timer_slots. A slot whose timer
+// ran out or was cleared is free (callback EMPTY) and reused for the next timer.
 //
 pub const Timer = struct {
     //
-    // The id setTimeout returned, for clearTimeout.
+    // The timer's id, the number its Timeout object converts to.
     //
     id: u64,
 
     //
-    // When it is due, on the monotonic clock.
+    // The Timeout object setTimeout returned.
     //
-    due_nanoseconds: u64,
+    object: Value,
 
     //
-    // The repeat interval of setInterval, or 0.
-    //
-    interval_nanoseconds: u64,
-
-    //
-    // The function to call.
+    // The function to call, or EMPTY for a free slot.
     //
     callback: Value,
 
@@ -252,9 +257,92 @@ pub const Timer = struct {
     arguments: Value,
 
     //
-    // The order the timer was created in, so timers due at the same time run in that order.
+    // The loop time, in milliseconds, the timer was started at.
     //
-    sequence: u64,
+    start_milliseconds: f64,
+
+    //
+    // How long after its start the timer is due, in milliseconds.
+    //
+    duration_milliseconds: f64,
+
+    //
+    // 1 for setInterval, which starts again after each call.
+    //
+    repeat: u64,
+
+    //
+    // 1 while the timer keeps the event loop alive (Timeout.prototype.ref and unref).
+    //
+    referenced: u64,
+
+    //
+    // The index in Runtime.timer_lists of the list the timer waits in, or no_index.
+    //
+    list: u32,
+
+    //
+    // The previous and next timer of the list, or no_index.
+    //
+    previous: u32,
+    next: u32,
+};
+
+//
+// The index meaning "none" in timer slots and lists.
+//
+pub const no_index: u32 = std.math.maxInt(u32);
+
+//
+// The timers of one duration, in the order they were started, as Node keeps them: the list is
+// due when its first timer is, and lists due at the same time run in the order of their ids.
+//
+pub const TimerList = struct {
+    //
+    // The duration every timer of the list has, in milliseconds.
+    //
+    duration_milliseconds: f64,
+
+    //
+    // When the list is due next, in loop milliseconds.
+    //
+    expiry_milliseconds: f64,
+
+    //
+    // The list's id, renewed each time the list is put back after running.
+    //
+    id: u64,
+
+    //
+    // The first and last timer slot of the list, or no_index when the list is free.
+    //
+    head: u32,
+    tail: u32,
+
+    //
+    // The list's position in Runtime.timer_queue.
+    //
+    queue_position: u32,
+};
+
+//
+// A callback of setImmediate.
+//
+pub const Immediate = struct {
+    //
+    // The Immediate object setImmediate returned.
+    //
+    object: Value,
+
+    //
+    // The function to call, or EMPTY once cleared.
+    //
+    callback: Value,
+
+    //
+    // The extra arguments to pass, as an array, or undefined.
+    //
+    arguments: Value,
 };
 
 //
@@ -349,9 +437,19 @@ pub const Runtime = struct {
     job_queue_head: u64,
 
     //
-    // The pending timers.
+    // The timer slots, used and free.
     //
-    timers: std.ArrayList(Timer),
+    timer_slots: std.ArrayList(Timer),
+
+    //
+    // The timer lists, one per duration in use; a list with head no_index is free.
+    //
+    timer_lists: std.ArrayList(TimerList),
+
+    //
+    // The timer lists in use as a binary min-heap keyed by expiry, then id.
+    //
+    timer_queue: std.ArrayList(u32),
 
     //
     // The id of the next timer.
@@ -359,9 +457,51 @@ pub const Runtime = struct {
     next_timer_id: u64,
 
     //
-    // How many timers have been created, for their order.
+    // The id of the next timer list.
     //
-    timer_sequence: u64,
+    next_timer_list_id: u64,
+
+    //
+    // How many timers wait and keep the event loop alive.
+    //
+    referenced_timer_count: u64,
+
+    //
+    // The setImmediate callbacks queued, run from immediate_head on.
+    //
+    immediates: std.ArrayList(Immediate),
+
+    //
+    // The index of the next immediate to run.
+    //
+    immediate_head: u64,
+
+    //
+    // The event loop's clock: whole milliseconds since the loop's start, read at the points Node
+    // reads it (before running timers and after waiting).
+    //
+    loop_milliseconds: f64,
+
+    //
+    // The monotonic clock reading the loop's milliseconds count from.
+    //
+    loop_start_nanoseconds: u64,
+
+    //
+    // How many spaces console.group indents the console's output by.
+    //
+    console_indentation: u64,
+
+    //
+    // The arrays Array.prototype.join is joining now, so a cycle joins as "". Each is also on
+    // the native stack of its join call.
+    //
+    join_stack: std.ArrayList(Value),
+
+    //
+    // The counters of console.count, an object with a null prototype keyed by label.
+    //
+    console_counts: Value,
 
     //
     // Promises rejected with no handler, reported when the job queue empties unless a handler
@@ -425,7 +565,7 @@ pub fn fatal(rt: *Runtime, message: []const u8) noreturn {
 //
 pub fn intrinsic(rt: *const Runtime, which: Intrinsic) Value {
     const value = rt.intrinsics[@intFromEnum(which)];
-    assert(value != 0);
+    assert(value_module.is_object(value));
     return value;
 }
 

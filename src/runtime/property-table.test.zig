@@ -1,0 +1,3 @@
+//
+// Tests property-table.zig.
+//

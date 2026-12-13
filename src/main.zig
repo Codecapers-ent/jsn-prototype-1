@@ -6,16 +6,31 @@
 //
 
 const std = @import("std");
+const aarch64_backend = @import("lib/aarch64-backend.zig");
 const aarch64_encoder = @import("lib/aarch64-encoder.zig");
 const chunked_reader = @import("lib/chunked-reader.zig");
 const compiler = @import("lib/compiler.zig");
 const diagnostic_module = @import("lib/diagnostic.zig");
 const elf_header = @import("lib/elf-header.zig");
+const executable_module = @import("lib/executable.zig");
 const ir = @import("lib/ir.zig");
+const linker = @import("lib/linker.zig");
+const lower_builder = @import("lib/lower-builder.zig");
+const lower_classes = @import("lib/lower-classes.zig");
+const lower_context = @import("lib/lower-context.zig");
+const lower_expressions = @import("lib/lower-expressions.zig");
+const lower_functions = @import("lib/lower-functions.zig");
+const lower_iteration = @import("lib/lower-iteration.zig");
+const lower_module = @import("lib/lower-module.zig");
+const lower_patterns = @import("lib/lower-patterns.zig");
+const lower_references = @import("lib/lower-references.zig");
+const lower_statements = @import("lib/lower-statements.zig");
 const machine_code = @import("lib/machine-code.zig");
 const macho_code_signature = @import("lib/macho-code-signature.zig");
 const macho_file = @import("lib/macho-file.zig");
 const measure = @import("measure.zig");
+const module_linker = @import("lib/module-linker.zig");
+const os_imports = @import("lib/os-imports.zig");
 const parse_classes = @import("lib/parse-classes.zig");
 const parse_control_flow = @import("lib/parse-control-flow.zig");
 const parse_functions = @import("lib/parse-functions.zig");
@@ -28,15 +43,46 @@ const parse_scopes = @import("lib/parse-scopes.zig");
 const parse_statements = @import("lib/parse-statements.zig");
 const parser = @import("lib/parser.zig");
 const pe_file = @import("lib/pe-file.zig");
+const runtime_image = @import("lib/runtime-image.zig");
+const scope_analysis = @import("lib/scope-analysis.zig");
+const startup_stub = @import("lib/startup-stub.zig");
 const syntax_tree = @import("lib/syntax-tree.zig");
 const syntax_tree_printer = @import("lib/syntax-tree-printer.zig");
 const target_module = @import("lib/target.zig");
 const tokenizer = @import("lib/tokenizer.zig");
 const worker_allocator = @import("lib/worker-allocator.zig");
+const x86_64_backend = @import("lib/x86-64-backend.zig");
 const x86_64_encoder = @import("lib/x86-64-encoder.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const Executable = executable_module.Executable;
+const RuntimeImage = runtime_image.RuntimeImage;
+
+//
+// The runtime images build.zig compiles from src/runtime, built into jsn so it needs no file
+// beside it: one for the x86_64 targets and one for the aarch64 targets.
+//
+pub const embedded_runtime_images: RuntimeImageBytes = .{
+    .x86_64 = @embedFile("jsn-runtime-x86_64"),
+    .aarch64 = @embedFile("jsn-runtime-aarch64"),
+};
+
+//
+// The bytes of the two runtime images run can link into an executable, so the unit tests can
+// give run images of their own.
+//
+pub const RuntimeImageBytes = struct {
+    //
+    // The image for x86_64-linux, x86_64-macos and x86_64-windows.
+    //
+    x86_64: []const u8,
+
+    //
+    // The image for aarch64-linux and aarch64-macos.
+    //
+    aarch64: []const u8,
+};
 
 //
 // Runs the jsn command with the process's arguments in the current directory, then exits with the
@@ -53,6 +99,7 @@ pub fn main(init: std.process.Init) !void {
         init.io,
         init.gpa,
         std.Io.Dir.cwd(),
+        &embedded_runtime_images,
         arguments,
         &stdout_writer.interface,
         &stderr_writer.interface,
@@ -88,16 +135,18 @@ pub const usage_text =
 
 //
 // Compiles the program whose entry file the arguments name into the executable they name, both
-// relative to `directory`, reading the files it imports from `directory` too, or with --parse
-// prints the syntax tree of the file they name to `stdout`. `gpa` must be safe to use from
-// several threads, because the compiler loads files in parallel. Returns the exit code for the
-// process: 0 on success, 1 when a file cannot be read or written or the program has an error, and
-// 2 when the arguments are wrong. Each problem is reported on `stderr`.
+// relative to `directory`, reading the files it imports from `directory` too and linking in the
+// runtime image of `runtime_images` for the target's processor, or with --parse prints the
+// syntax tree of the file they name to `stdout`. `gpa` must be safe to use from several threads,
+// because the compiler loads files in parallel. Returns the exit code for the process: 0 on
+// success, 1 when a file cannot be read or written or the program has an error, and 2 when the
+// arguments are wrong. Each problem is reported on `stderr`.
 //
 pub fn run(
     io: std.Io,
     gpa: Allocator,
     directory: std.Io.Dir,
+    runtime_images: *const RuntimeImageBytes,
     arguments: []const [:0]const u8,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
@@ -127,8 +176,33 @@ pub fn run(
         const source_path = run_arguments.source_path;
         return __run_print_syntax_tree(gpa, &disk_file_opener, source_path, stdout, stderr);
     }
+
+    var image_bytes = runtime_images.x86_64;
+    if (target_module.target_processor(run_arguments.target) == .aarch64) {
+        image_bytes = runtime_images.aarch64;
+    }
+    var image: RuntimeImage = undefined;
+    runtime_image.read_runtime_image(gpa, image_bytes, &image) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidRuntimeImage => {
+            try stderr.writeAll(invalid_runtime_image_text);
+            return 1;
+        },
+    };
+    defer runtime_image.free_runtime_image(gpa, &image);
+    if (image.processor != target_module.target_processor(run_arguments.target)) {
+        try stderr.writeAll(invalid_runtime_image_text);
+        return 1;
+    }
+
+    var executable_file: RunExecutableFile = .{
+        .io = io,
+        .directory = directory,
+        .path = run_arguments.executable_path,
+        .failure = null,
+    };
     var error_report: compiler.ErrorReport = undefined;
-    const executable = compiler.compile(
+    compiler.compile(
         gpa,
         io,
         run_arguments.source_path,
@@ -140,6 +214,11 @@ pub fn run(
         .{
             .parallel = run_arguments.parallel,
             .target = run_arguments.target,
+            .runtime = &image,
+        },
+        .{
+            .context = &executable_file,
+            .write_executable = __run_write_executable_callback,
         },
         &error_report,
     ) catch |err| switch (err) {
@@ -153,7 +232,7 @@ pub fn run(
             return 1;
         },
         error.InvalidSyntax, error.InvalidProgram => {
-            defer gpa.free(error_report.module_path);
+            defer compiler.free_error_report(gpa, &error_report);
             try stderr.print("{s}:{d}:{d}: {s}\n", .{
                 error_report.module_path,
                 error_report.location.line,
@@ -162,27 +241,94 @@ pub fn run(
             });
             return 1;
         },
-    };
-    defer gpa.free(executable);
-
-    directory.writeFile(io, .{
-        .sub_path = run_arguments.executable_path,
-        .data = executable,
-        .flags = .{
-            .permissions = .executable_file,
+        error.OutputFailed => {
+            const failure = executable_file.failure orelse unreachable;
+            try stderr.print(
+                "jsn: Cannot write '{s}': {s}. Check that its directory exists and can be " ++
+                    "written.\n",
+                .{
+                    run_arguments.executable_path,
+                    @errorName(failure),
+                },
+            );
+            return 1;
         },
-    }) catch |err| {
-        try stderr.print(
-            "jsn: Cannot write '{s}': {t}. Check that its directory exists and can be written.\n",
-            .{
-                run_arguments.executable_path,
-                err,
-            },
-        );
-        return 1;
     };
-    assert(executable.len > 0);
     return 0;
+}
+
+//
+// The text run prints when the runtime image built into jsn cannot be read, which only a broken
+// build of jsn gives.
+//
+pub const invalid_runtime_image_text = "jsn: The runtime built into jsn cannot be read. " ++
+    "Rebuild jsn with zig build.\n";
+
+//
+// The executable file run writes, which __run_write_executable_callback creates once the program
+// has compiled, so a failed compile leaves no file behind.
+//
+pub const RunExecutableFile = struct {
+    //
+    // The Io run was given, which every file access needs.
+    //
+    io: std.Io,
+
+    //
+    // The directory the path is relative to.
+    //
+    directory: std.Io.Dir,
+
+    //
+    // The path of the executable.
+    //
+    path: []const u8,
+
+    //
+    // Why the file could not be written, once __run_write_executable_callback has failed.
+    //
+    failure: ?anyerror,
+};
+
+//
+// The size of the buffer __run_write_executable_callback streams the executable through: large
+// enough that writing the file takes few system calls.
+//
+pub const write_buffer_size: u32 = 64 * 1024;
+
+//
+// Creates the file the RunExecutableFile `context` points at, executable by its owner and the
+// others who may read it, and streams the parts of `executable` into it, as the ExecutableOutput
+// run gives the compiler. On a failure it records the reason in the RunExecutableFile and returns
+// error.OutputFailed.
+//
+pub fn __run_write_executable_callback(
+    context: *anyopaque,
+    executable: *const Executable,
+) compiler.OutputError!void {
+    assert(executable.size > 0);
+
+    const executable_file: *RunExecutableFile = @ptrCast(@alignCast(context));
+    const io = executable_file.io;
+    assert(executable_file.failure == null);
+    const file = executable_file.directory.createFile(io, executable_file.path, .{
+        .permissions = .executable_file,
+    }) catch |err| {
+        executable_file.failure = err;
+        return error.OutputFailed;
+    };
+    defer file.close(io);
+
+    var buffer: [write_buffer_size]u8 = undefined;
+    var file_writer = file.writer(io, &buffer);
+    executable_module.write_executable(executable, &file_writer.interface) catch {
+        executable_file.failure = file_writer.err orelse error.WriteFailed;
+        return error.OutputFailed;
+    };
+    file_writer.interface.flush() catch {
+        executable_file.failure = file_writer.err orelse error.WriteFailed;
+        return error.OutputFailed;
+    };
 }
 
 //
@@ -479,16 +625,31 @@ test {
     // Zig runs only the tests of files the test binary refers to, so this block refers to every
     // module of the compiler.
     //
+    _ = aarch64_backend;
     _ = aarch64_encoder;
     _ = chunked_reader;
     _ = compiler;
     _ = diagnostic_module;
     _ = elf_header;
+    _ = executable_module;
     _ = ir;
+    _ = linker;
+    _ = lower_builder;
+    _ = lower_classes;
+    _ = lower_context;
+    _ = lower_expressions;
+    _ = lower_functions;
+    _ = lower_iteration;
+    _ = lower_module;
+    _ = lower_patterns;
+    _ = lower_references;
+    _ = lower_statements;
     _ = machine_code;
     _ = macho_code_signature;
     _ = macho_file;
     _ = measure;
+    _ = module_linker;
+    _ = os_imports;
     _ = parse_classes;
     _ = parse_control_flow;
     _ = parse_functions;
@@ -501,10 +662,14 @@ test {
     _ = parse_statements;
     _ = parser;
     _ = pe_file;
+    _ = runtime_image;
+    _ = scope_analysis;
+    _ = startup_stub;
     _ = syntax_tree;
     _ = syntax_tree_printer;
     _ = target_module;
     _ = tokenizer;
     _ = worker_allocator;
+    _ = x86_64_backend;
     _ = x86_64_encoder;
 }

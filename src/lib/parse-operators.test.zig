@@ -13,6 +13,7 @@ const std = @import("std");
 const chunked_reader_module = @import("chunked-reader.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("parser.zig");
+const parse_member_call = @import("parse-member-call.zig");
 const parse_operators = @import("parse-operators.zig");
 const parse_scopes = @import("parse-scopes.zig");
 const syntax_tree = @import("syntax-tree.zig");
@@ -660,6 +661,168 @@ pub fn parse_private_name_before_in_without_in(
     parser: *Parser,
 ) ParseError!NodeIndex {
     return parse_operators.parse_private_name_before_in(gpa, parser, false);
+}
+
+//
+// Parses a binary expression that stops before `??`, `||` and `&&`, then the logical operator
+// after it and its right operand, and calls parse_operators.__parse_binary_operators_check_mixing
+// on the logical expression they make. The operators after it are parsed with
+// parse_operators.parse_binary_operators, so the whole source is read.
+//
+pub fn check_mixing_after_logical(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const left = try parse_operators.parse_binary_expression(gpa, parser, 2, .{
+        .allow_in = true,
+        .can_be_arrow = false,
+    });
+    const operation = parse_operators.binary_operation_of(parser, true).?;
+    try parser_module.advance(gpa, parser);
+    const right = try parse_operators.parse_binary_expression(gpa, parser, 2, .{
+        .allow_in = true,
+        .can_be_arrow = false,
+    });
+    const logical = try parser_module.add_node(gpa, parser, location, .{
+        .logical_expression = .{
+            .operator = operation.logical,
+            .left = left,
+            .right = right,
+        },
+    });
+    try parse_operators.__parse_binary_operators_check_mixing(parser, operation.logical, true);
+    return parse_operators.parse_binary_operators(gpa, parser, logical, location, 0, true);
+}
+
+//
+// Parses an assignment expression with `in` allowed and calls
+// parse_operators.check_arrow_body_without_in on it, as the head of a `for` statement would.
+//
+pub fn check_arrow_body_without_in_after_assignment(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const node = try parse_operators.parse_assignment_expression(gpa, parser, true);
+    try parse_operators.check_arrow_body_without_in(parser, node);
+    return node;
+}
+
+//
+// Parses a left-hand-side expression and calls parse_operators.__parse_unary_expression_postfix
+// after it.
+//
+pub fn parse_postfix_after_left_hand_side(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const argument = try parse_member_call.parse_left_hand_side_expression(gpa, parser);
+    return parse_operators.__parse_unary_expression_postfix(gpa, parser, argument, location);
+}
+
+//
+// Parses a unary expression as the operand of `delete` and calls
+// parse_operators.check_delete_operand on it.
+//
+pub fn check_delete_operand_after_unary(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const argument = try parse_operators.parse_unary_expression(gpa, parser, .{
+        .allow_in = true,
+        .can_be_arrow = false,
+        .saw_unary = true,
+        .is_update_operand = false,
+    });
+    try parse_operators.check_delete_operand(parser, argument, location);
+    return argument;
+}
+
+//
+// Parses an assignment expression from `source` at the top of a module and returns whether
+// parse_operators.is_bare_arrow says it is an arrow function outside parentheses.
+//
+pub fn is_bare_arrow_of(gpa: Allocator, source: []const u8) !bool {
+    var test_parser: TestParser = undefined;
+    defer deinit_test_parser(gpa, &test_parser);
+    try init_test_parser(gpa, &test_parser, source, setup_module);
+    const node = try parse_operators.parse_assignment_expression(gpa, &test_parser.parser, true);
+    return parse_operators.is_bare_arrow(&test_parser.parser, node);
+}
+
+//
+// Returns what parse_operators.binary_operation_of says the first token of `source` is, with `in`
+// allowed or not as `allow_in` says.
+//
+pub fn binary_operation_of_source(
+    gpa: Allocator,
+    source: []const u8,
+    allow_in: bool,
+) !?parse_operators.BinaryOperation {
+    var test_parser: TestParser = undefined;
+    defer deinit_test_parser(gpa, &test_parser);
+    try init_test_parser(gpa, &test_parser, source, setup_module);
+    return parse_operators.binary_operation_of(&test_parser.parser, allow_in);
+}
+
+//
+// Returns what parse_operators.unary_operator_of says the first token of `source` is.
+//
+pub fn unary_operator_of_source(
+    gpa: Allocator,
+    source: []const u8,
+) !?syntax_tree.UnaryOperator {
+    var test_parser: TestParser = undefined;
+    defer deinit_test_parser(gpa, &test_parser);
+    try init_test_parser(gpa, &test_parser, source, setup_module);
+    return parse_operators.unary_operator_of(&test_parser.parser);
+}
+
+test "is_bare_arrow" {
+    const gpa = std.testing.allocator;
+    try expect(try is_bare_arrow_of(gpa, "a => b"));
+    try expect(try is_bare_arrow_of(gpa, "async (a) => b"));
+    try expect(!try is_bare_arrow_of(gpa, "(a => b)"));
+    try expect(!try is_bare_arrow_of(gpa, "a"));
+    try expect(!try is_bare_arrow_of(gpa, "a = b => c"));
+}
+
+test "binary_operation_of" {
+    const gpa = std.testing.allocator;
+    const plus = (try binary_operation_of_source(gpa, "+", true)).?;
+    try expectEqual(syntax_tree.BinaryOperator.@"+", plus.binary);
+    const coalesce = (try binary_operation_of_source(gpa, "??", true)).?;
+    try expectEqual(syntax_tree.LogicalOperator.@"??", coalesce.logical);
+    const in_operator = (try binary_operation_of_source(gpa, "in", true)).?;
+    try expectEqual(syntax_tree.BinaryOperator.in, in_operator.binary);
+    const instanceof = (try binary_operation_of_source(gpa, "instanceof", false)).?;
+    try expectEqual(syntax_tree.BinaryOperator.instanceof, instanceof.binary);
+    try expectEqual(null, try binary_operation_of_source(gpa, "in", false));
+    try expectEqual(null, try binary_operation_of_source(gpa, "\\u0069n", true));
+    try expectEqual(null, try binary_operation_of_source(gpa, "a", true));
+    try expectEqual(null, try binary_operation_of_source(gpa, "**", true));
+    try expectEqual(null, try binary_operation_of_source(gpa, ")", true));
+}
+
+test "unary_operator_of" {
+    const gpa = std.testing.allocator;
+    try expectEqual(syntax_tree.UnaryOperator.@"-", (try unary_operator_of_source(gpa, "-")).?);
+    try expectEqual(syntax_tree.UnaryOperator.@"~", (try unary_operator_of_source(gpa, "~")).?);
+    try expectEqual(
+        syntax_tree.UnaryOperator.typeof,
+        (try unary_operator_of_source(gpa, "typeof")).?,
+    );
+    try expectEqual(syntax_tree.UnaryOperator.void, (try unary_operator_of_source(gpa, "void")).?);
+    try expectEqual(
+        syntax_tree.UnaryOperator.delete,
+        (try unary_operator_of_source(gpa, "delete")).?,
+    );
+    try expectEqual(null, try unary_operator_of_source(gpa, "t\\u0079peof"));
+    try expectEqual(null, try unary_operator_of_source(gpa, "a"));
+    try expectEqual(null, try unary_operator_of_source(gpa, "++"));
+}
+
+test "__parse_unary_expression_postfix leaves a `++` on the next line" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    defer deinit_test_parser(gpa, &test_parser);
+    try init_test_parser(gpa, &test_parser, "a\n++", setup_module);
+    const node = try parse_postfix_after_left_hand_side(gpa, &test_parser.parser);
+    try expect(syntax_tree.node_at(&test_parser.tree, node).data == .identifier);
+    try expectEqual(Token.Kind.plus_plus, test_parser.parser.current.kind);
 }
 
 test "assignment_operator_of" {
@@ -2033,5 +2196,444 @@ test "parse_private_name_before_in" {
         1,
         1,
         "A private name can only stand before `in`.",
+    );
+}
+
+test "__parse_binary_operators_check_mixing" {
+    try expect_parse(
+        "a ?? b",
+        setup_module,
+        check_mixing_after_logical,
+        \\LogicalExpression operator=??
+        \\  left: Identifier a
+        \\  right: Identifier b
+    );
+    try expect_parse(
+        "a ?? b ?? c",
+        setup_module,
+        check_mixing_after_logical,
+        \\LogicalExpression operator=??
+        \\  left: LogicalExpression operator=??
+        \\    left: Identifier a
+        \\    right: Identifier b
+        \\  right: Identifier c
+    );
+    try expect_parse(
+        "a || b || c",
+        setup_module,
+        check_mixing_after_logical,
+        \\LogicalExpression operator=||
+        \\  left: LogicalExpression operator=||
+        \\    left: Identifier a
+        \\    right: Identifier b
+        \\  right: Identifier c
+    );
+    try expect_parse(
+        "a && b || c",
+        setup_module,
+        check_mixing_after_logical,
+        \\LogicalExpression operator=||
+        \\  left: LogicalExpression operator=&&
+        \\    left: Identifier a
+        \\    right: Identifier b
+        \\  right: Identifier c
+    );
+    try expect_parse_error(
+        "a ?? b || c",
+        setup_module,
+        check_mixing_after_logical,
+        1,
+        8,
+        "`??` cannot mix with `||` or `&&` without parentheses.",
+    );
+    try expect_parse_error(
+        "a || b ?? c",
+        setup_module,
+        check_mixing_after_logical,
+        1,
+        8,
+        "`??` cannot mix with `||` or `&&` without parentheses.",
+    );
+    try expect_parse_error(
+        "a && b ?? c",
+        setup_module,
+        check_mixing_after_logical,
+        1,
+        8,
+        "`??` cannot mix with `||` or `&&` without parentheses.",
+    );
+}
+
+test "check_arrow_body_without_in" {
+    try expect_parse(
+        "a",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        \\Identifier a
+    );
+    try expect_parse(
+        "a => b",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: Identifier b
+    );
+    try expect_parse(
+        "a => {b in c}",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        \\ArrowFunctionExpression
+        \\  params:
+        \\    Identifier a
+        \\  body: BlockStatement
+        \\    body:
+        \\      ExpressionStatement
+        \\        expression: BinaryExpression operator=in
+        \\          left: Identifier b
+        \\          right: Identifier c
+    );
+    try expect_parse(
+        "a => (b in c)",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: BinaryExpression operator=in
+        \\    left: Identifier b
+        \\    right: Identifier c
+    );
+    try expect_parse(
+        "a => b ? c in d : e",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: ConditionalExpression
+        \\    test: Identifier b
+        \\    consequent: BinaryExpression operator=in
+        \\      left: Identifier c
+        \\      right: Identifier d
+        \\    alternate: Identifier e
+    );
+    try expect_parse(
+        "a => b + (c in d)",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: BinaryExpression operator=+
+        \\    left: Identifier b
+        \\    right: BinaryExpression operator=in
+        \\      left: Identifier c
+        \\      right: Identifier d
+    );
+    try expect_parse(
+        "x = a => b",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        \\AssignmentExpression operator==
+        \\  left: Identifier x
+        \\  right: ArrowFunctionExpression expression
+        \\    params:
+        \\      Identifier a
+        \\    body: Identifier b
+    );
+    try expect_parse(
+        "(a => b in c)",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: BinaryExpression operator=in
+        \\    left: Identifier b
+        \\    right: Identifier c
+    );
+    try expect_parse(
+        "a => b = (c in d)",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: AssignmentExpression operator==
+        \\    left: Identifier b
+        \\    right: BinaryExpression operator=in
+        \\      left: Identifier c
+        \\      right: Identifier d
+    );
+    try expect_parse_error(
+        "a => b in c",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        6,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => b in c in d",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        6,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => b + c in d",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        6,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => (b) in c",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        6,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => b in c + d",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        6,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => b || c in d",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        11,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => b in c || d",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        6,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => b in c ? d : e",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        6,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => b ? c : d in e",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        14,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => b = c in d",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        10,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+    try expect_parse_error(
+        "a => b => c in d",
+        setup_module,
+        check_arrow_body_without_in_after_assignment,
+        1,
+        11,
+        "An arrow function here cannot hold `in` outside parentheses.",
+    );
+}
+
+test "__parse_unary_expression_postfix" {
+    try expect_parse(
+        "a",
+        setup_module,
+        parse_postfix_after_left_hand_side,
+        \\Identifier a
+    );
+    try expect_parse(
+        "a++",
+        setup_module,
+        parse_postfix_after_left_hand_side,
+        \\UpdateExpression operator=++
+        \\  argument: Identifier a
+    );
+    try expect_parse(
+        "a.b--",
+        setup_module,
+        parse_postfix_after_left_hand_side,
+        \\UpdateExpression operator=--
+        \\  argument: MemberExpression
+        \\    object: Identifier a
+        \\    property: Identifier b
+    );
+    try expect_parse(
+        "a[b]++",
+        setup_module,
+        parse_postfix_after_left_hand_side,
+        \\UpdateExpression operator=++
+        \\  argument: MemberExpression computed
+        \\    object: Identifier a
+        \\    property: Identifier b
+    );
+    try expect_parse(
+        "(a)++",
+        setup_module,
+        parse_postfix_after_left_hand_side,
+        \\UpdateExpression operator=++
+        \\  argument: Identifier a
+    );
+    try expect_parse_error(
+        "a()++",
+        setup_module,
+        parse_postfix_after_left_hand_side,
+        1,
+        1,
+        "This expression cannot be assigned to.",
+    );
+    try expect_parse_error(
+        "eval++",
+        setup_module,
+        parse_postfix_after_left_hand_side,
+        1,
+        1,
+        "A module cannot assign to or declare `eval` or `arguments`.",
+    );
+    try expect_parse_error(
+        "(a, b)--",
+        setup_module,
+        parse_postfix_after_left_hand_side,
+        1,
+        2,
+        "This expression cannot be assigned to.",
+    );
+}
+
+test "check_delete_operand" {
+    try expect_parse(
+        "a.b",
+        setup_module,
+        check_delete_operand_after_unary,
+        \\MemberExpression
+        \\  object: Identifier a
+        \\  property: Identifier b
+    );
+    try expect_parse(
+        "a[b]",
+        setup_module,
+        check_delete_operand_after_unary,
+        \\MemberExpression computed
+        \\  object: Identifier a
+        \\  property: Identifier b
+    );
+    try expect_parse(
+        "a()",
+        setup_module,
+        check_delete_operand_after_unary,
+        \\CallExpression
+        \\  callee: Identifier a
+    );
+    try expect_parse(
+        "a?.b",
+        setup_module,
+        check_delete_operand_after_unary,
+        \\ChainExpression
+        \\  expression: MemberExpression optional
+        \\    object: Identifier a
+        \\    property: Identifier b
+    );
+    try expect_parse(
+        "(a, b)",
+        setup_module,
+        check_delete_operand_after_unary,
+        \\SequenceExpression
+        \\  expressions:
+        \\    Identifier a
+        \\    Identifier b
+    );
+    try expect_parse(
+        "1",
+        setup_module,
+        check_delete_operand_after_unary,
+        \\Literal 1
+    );
+    try expect_parse_error(
+        "a",
+        setup_module,
+        check_delete_operand_after_unary,
+        1,
+        1,
+        "A module cannot delete a name.",
+    );
+    try expect_parse_error(
+        "(a)",
+        setup_module,
+        check_delete_operand_after_unary,
+        1,
+        1,
+        "A module cannot delete a name.",
+    );
+    try expect_parse_error(
+        "((a))",
+        setup_module,
+        check_delete_operand_after_unary,
+        1,
+        1,
+        "A module cannot delete a name.",
+    );
+    try expect_parse_error(
+        "this.#x",
+        setup_module,
+        check_delete_operand_after_unary,
+        1,
+        1,
+        "A private member cannot be deleted.",
+    );
+    try expect_parse_error(
+        "(this.#x)",
+        setup_module,
+        check_delete_operand_after_unary,
+        1,
+        1,
+        "A private member cannot be deleted.",
+    );
+    try expect_parse_error(
+        "this?.#x",
+        setup_module,
+        check_delete_operand_after_unary,
+        1,
+        1,
+        "A private member cannot be deleted.",
+    );
+    try expect_parse_error(
+        "this?.a.#x",
+        setup_module,
+        check_delete_operand_after_unary,
+        1,
+        1,
+        "A private member cannot be deleted.",
+    );
+    try expect_parse(
+        "this.#x.y",
+        setup_module,
+        check_delete_operand_after_unary,
+        \\MemberExpression
+        \\  object: MemberExpression
+        \\    object: ThisExpression
+        \\    property: PrivateIdentifier x
+        \\  property: Identifier y
     );
 }

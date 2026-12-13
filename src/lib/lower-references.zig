@@ -105,48 +105,39 @@ pub fn evaluate_reference(
     convert_key: bool,
 ) Allocator.Error!Reference {
     const data = lower_context.node_of(function, node).data;
-    switch (data) {
-        .identifier => |text| {
-            const binding = function.module.analysis.node_map[node];
-            if (binding == no_index) {
-                return .{ .global = lower_context.string_of(function, text) };
-            }
-            return .{
-                .binding = .{
-                    .binding = binding,
-                    .node = node,
-                },
-            };
-        },
-        .member_expression => |fields| {
-            const object = new_slot(function);
-            const key = new_slot(function);
-            const is_super = try lower_expressions.lower_member_parts(
-                gpa,
-                function,
-                fields,
-                object,
-                key,
-            );
-            var kind: MemberKind = .ordinary;
-            if (is_super) {
-                kind = .super;
-            } else if (lower_expressions.is_private_member(function, fields)) {
-                kind = .private;
-            }
-            if (convert_key and fields.is_computed) {
-                try call(gpa, function, key, "jsn_to_property_key", &.{key});
-            }
-            return .{
-                .member = .{
-                    .object = object,
-                    .key = key,
-                    .kind = kind,
-                },
-            };
-        },
-        else => unreachable,
+    if (data == .identifier) {
+        const binding = function.module.analysis.node_map[node];
+        if (binding == no_index) {
+            return .{ .global = lower_context.string_of(function, data.identifier) };
+        }
+        return .{
+            .binding = .{
+                .binding = binding,
+                .node = node,
+            },
+        };
     }
+    const fields = data.member_expression;
+    const object = new_slot(function);
+    const key = new_slot(function);
+    const is_super = try lower_expressions.lower_member_parts(gpa, function, fields, object, key);
+    var kind: MemberKind = .ordinary;
+    if (is_super) {
+        kind = .super;
+    } else if (lower_expressions.is_private_member(function, fields)) {
+        kind = .private;
+    }
+    if (convert_key and fields.is_computed) {
+        try call(gpa, function, key, "jsn_to_property_key", &.{key});
+    }
+    assert(object != key);
+    return .{
+        .member = .{
+            .object = object,
+            .key = key,
+            .kind = kind,
+        },
+    };
 }
 
 //
@@ -258,6 +249,9 @@ pub fn target_name(
 // Returns the runtime function of a compound assignment operator, such as jsn_add for `+=`.
 //
 pub fn compound_operator_function(operator: syntax_tree.AssignmentOperator) []const u8 {
+    assert(operator != .@"=");
+    assert(operator != .@"||=" and operator != .@"&&=" and operator != .@"??=");
+
     return switch (operator) {
         .@"+=" => "jsn_add",
         .@"-=" => "jsn_subtract",
@@ -270,8 +264,7 @@ pub fn compound_operator_function(operator: syntax_tree.AssignmentOperator) []co
         .@">>>=" => "jsn_shift_right_unsigned",
         .@"|=" => "jsn_bitwise_or",
         .@"^=" => "jsn_bitwise_xor",
-        .@"&=" => "jsn_bitwise_and",
-        .@"=", .@"||=", .@"&&=", .@"??=" => unreachable,
+        else => "jsn_bitwise_and",
     };
 }
 

@@ -1151,8 +1151,8 @@ pub fn clear_tree(tree: *Tree) void {
 }
 
 //
-// Adds `node` to `tree` and returns its index. Returns error.OutOfMemory when the tree holds as many
-// nodes as a NodeIndex can count, which no item reaches before memory runs out.
+// Adds `node` to `tree` and returns its index. Returns error.OutOfMemory when the tree holds as
+// many nodes as a NodeIndex can count, which no item reaches before memory runs out.
 //
 pub fn add_node(gpa: Allocator, tree: *Tree, node: Node) Allocator.Error!NodeIndex {
     assert(node.location.line >= 1);

@@ -1,0 +1,10 @@
+plain call: this is undefined, arguments are 1,2
+method call: this is robot, arguments are a
+call: this is called, arguments are x,y
+apply: this is applied, arguments are 3,4,5
+bind: this is bound, arguments are first,second
+bound name: bound describeCall
+arrow: robot ran sweep with 2 arguments
+arrow: robot ran dust with 2 arguments
+async function expression callback has undefined this: true
+this of a top-level async arrow in a module: undefined

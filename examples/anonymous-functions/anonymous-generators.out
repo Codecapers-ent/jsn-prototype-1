@@ -1,0 +1,10 @@
+generator expression: 0 2 4 6 8 name: evens
+passed as an argument: 0 1 1 2 3 5 8 13 21 34
+as Symbol.iterator: 3 4 5 6 name: [Symbol.iterator]
+returned from an arrow: ababab
+called at once: x y z
+the return value: {"value":"done","done":true}
+a generator made by an arrow: 2 4 6
+what is your name?
+hello Ada, what is your favourite colour?
+Ada likes green

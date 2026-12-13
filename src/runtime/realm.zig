@@ -78,9 +78,19 @@ pub fn create_runtime(platform: *const Platform, stack_base: u64) *Runtime {
         .symbol_registry = .empty,
         .jobs = .empty,
         .job_queue_head = 0,
-        .timers = .empty,
+        .timer_slots = .empty,
+        .timer_lists = .empty,
+        .timer_queue = .empty,
         .next_timer_id = 1,
-        .timer_sequence = 0,
+        .next_timer_list_id = 1,
+        .referenced_timer_count = 0,
+        .immediates = .empty,
+        .immediate_head = 0,
+        .loop_milliseconds = 0,
+        .loop_start_nanoseconds = 0,
+        .console_indentation = 0,
+        .console_counts = value_module.undefined_value,
+        .join_stack = .empty,
         .unhandled_rejections = .empty,
         .program = null,
         .module_records = 0,
@@ -89,6 +99,7 @@ pub fn create_runtime(platform: *const Platform, stack_base: u64) *Runtime {
         .native_depth = 0,
         .inspect_depth = 0,
     };
+    rt.loop_start_nanoseconds = platform_module.monotonic_nanoseconds(&rt.platform);
     system_memory.init_system_memory(&rt.system_memory, &rt.platform);
     heap.init_heap(&rt.heap);
     __create_runtime_seed(rt);
@@ -121,7 +132,11 @@ pub fn destroy_runtime(rt: *Runtime) u64 {
     module_records.deinit_module_records(rt);
     rt.symbol_registry.deinit(gpa);
     rt.jobs.deinit(gpa);
-    rt.timers.deinit(gpa);
+    rt.timer_slots.deinit(gpa);
+    rt.timer_lists.deinit(gpa);
+    rt.timer_queue.deinit(gpa);
+    rt.immediates.deinit(gpa);
+    rt.join_stack.deinit(gpa);
     rt.unhandled_rejections.deinit(gpa);
     heap.deinit_heap(rt);
     intern.deinit_intern_table(rt);

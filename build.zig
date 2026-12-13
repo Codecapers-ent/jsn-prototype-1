@@ -1,6 +1,6 @@
 //
-// Builds the jsn compiler, the measure command the performance tests time compiles with, and their
-// unit tests.
+// Builds the jsn compiler, the runtime images it links into every executable, the measure command
+// the performance tests time compiles with, and their unit tests.
 //
 //   zig build          builds the compiler into zig-out/bin/jsn and measure beside it
 //   zig build test     runs every unit test
@@ -19,6 +19,9 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    const runtime_images = add_runtime_images(b);
+    install_runtime_images(b, runtime_images);
+
     const compiler = b.addExecutable(.{
         .name = "jsn",
         .root_module = b.createModule(.{
@@ -28,6 +31,7 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
+    embed_runtime_images(compiler.root_module, runtime_images);
     b.installArtifact(compiler);
 
     const measure = b.addExecutable(.{
@@ -41,9 +45,6 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(measure);
 
-    const runtime_images = add_runtime_images(b);
-    install_runtime_images(b, runtime_images);
-
     const unit_tests = b.addTest(.{
         .name = "jsn-tests",
         .root_module = b.createModule(.{
@@ -53,9 +54,23 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
+    embed_runtime_images(unit_tests.root_module, runtime_images);
     b.installArtifact(unit_tests);
     const test_step = b.step("test", "Run every unit test.");
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
+}
+
+//
+// Makes the runtime images importable in `module` as "jsn-runtime-x86_64" and
+// "jsn-runtime-aarch64", so src/main.zig builds them into jsn with @embedFile.
+//
+pub fn embed_runtime_images(module: *std.Build.Module, runtime_images: RuntimeImages) void {
+    module.addAnonymousImport("jsn-runtime-x86_64", .{
+        .root_source_file = runtime_images.x86_64,
+    });
+    module.addAnonymousImport("jsn-runtime-aarch64", .{
+        .root_source_file = runtime_images.aarch64,
+    });
 }
 
 //

@@ -58,6 +58,9 @@ pub const ObjectClass = enum(u8) {
     array_buffer,
     typed_array,
     data_view,
+    timeout,
+    immediate,
+    string_iterator,
 };
 
 //
@@ -526,6 +529,41 @@ pub const ReturnCompletionObject = extern struct {
     // The value returned.
     //
     value: Value,
+};
+
+//
+// A RegExp object: its pattern and flags as strings (lastIndex is an own property).
+//
+pub const RegExpObject = extern struct {
+    object: Object,
+
+    //
+    // The pattern's source text.
+    //
+    source: Value,
+
+    //
+    // The flags, as their letters.
+    //
+    flags: Value,
+};
+
+//
+// A Timeout object of setTimeout and setInterval, or an Immediate of setImmediate.
+//
+pub const TimerObject = extern struct {
+    object: Object,
+
+    //
+    // The timer's id as a number, what the object converts to.
+    //
+    id: Value,
+
+    //
+    // The index of the timer's slot in Runtime.timer_slots, or of the immediate in
+    // Runtime.immediates.
+    //
+    slot: u64,
 };
 
 //

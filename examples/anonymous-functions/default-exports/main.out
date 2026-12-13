@@ -1,0 +1,14 @@
+function: "default"
+arrow: "default"
+generator: "default"
+async function: "default"
+class: "default"
+named function: "report"
+through the namespace: "default"
+hello, module
+42
+1 2 3
+9
+a named default export keeps its own name
+the same function through both imports: true
+fetched data

@@ -1,0 +1,15 @@
+countdown: 5 4 3 2 1 0
+tree:
+root
+  docs
+    guide.md
+  src
+    lib
+      math.js
+      text.js
+    main.js
+total size: 265
+node count: 8
+depth reached: 1000
+fibonacci 50: 12586269025
+promises kept: 51

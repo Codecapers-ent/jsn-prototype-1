@@ -1,19 +1,24 @@
 //
 // Runs the compiler's stages in order on a JavaScript program: load every module, then link the
 // executable. Loading works from a queue of files seeded with the entry file, which only the
-// calling thread touches. It sends each file to one of up to `parallel`
-// workers as a message, and each worker opens the file through a file opener the caller gives,
-// streams it through the tokenizer and the parser with an allocator of its own and sends back a
-// message with the module and the paths of the files it imports, which join the back of the
-// queue. The workers share no memory with each other and take no locks. When loading is over, the
-// modules are put in load order, breadth first from the entry module, so the result is the same
+// calling thread touches. It sends each file to one of up to `parallel` workers as a message, and
+// each worker opens the file through a file opener the caller gives, streams it through the
+// tokenizer and the parser with an allocator of its own, lowers the module to IR, makes the
+// machine code of its functions and sends back a message with the code and the paths of the files
+// it imports, which join the back of the queue. The workers share no memory with each other and
+// take no locks. When loading is over, the modules are put in load order, breadth first from the
+// entry module, and linked in that order on the calling thread, so the executable is the same
 // whatever order the workers finished in. main.zig handles the files on disk and the messages;
 // this file handles only streams and the paths it asks the file opener for.
 //
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const executable_module = @import("executable.zig");
+const linker = @import("linker.zig");
+const lower_module = @import("lower-module.zig");
 const parser_module = @import("parser.zig");
+const runtime_image = @import("runtime-image.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const target_module = @import("target.zig");
 const tokenizer_module = @import("tokenizer.zig");
@@ -22,7 +27,10 @@ const worker_allocator_module = @import("worker-allocator.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Diagnostic = diagnostic_module.Diagnostic;
+const Executable = executable_module.Executable;
+const ModuleCode = linker.ModuleCode;
 const ModuleDiagnostic = diagnostic_module.ModuleDiagnostic;
+const RuntimeImage = runtime_image.RuntimeImage;
 const SourceLocation = diagnostic_module.SourceLocation;
 
 //
@@ -138,13 +146,55 @@ pub const ErrorReport = struct {
     location: SourceLocation,
 
     //
-    // What is wrong, as a sentence for the person who wrote the program.
+    // What is wrong, as a sentence for the person who wrote the program. compile allocates it
+    // with the allocator it was given and the caller owns it.
     //
-    message: []const u8,
+    message: []u8,
 };
 
 //
-// How compile loads the program.
+// Frees the path and the message of `error_report`, which compile allocated with `gpa`.
+//
+pub fn free_error_report(gpa: Allocator, error_report: *ErrorReport) void {
+    assert(error_report.module_path.len > 0);
+    assert(error_report.message.len > 0);
+
+    gpa.free(error_report.module_path);
+    gpa.free(error_report.message);
+    error_report.* = undefined;
+}
+
+//
+// The error compile returns when the ExecutableOutput cannot take the executable.
+//
+pub const OutputError = error{
+    //
+    // The output failed. The ExecutableOutput keeps the reason for its caller.
+    //
+    OutputFailed,
+};
+
+//
+// Takes the finished executable from compile, so main.zig can stream its parts to a file while
+// they still point into the module buffers the workers own, which compile frees when it returns.
+//
+pub const ExecutableOutput = struct {
+    //
+    // The state write_executable needs, such as the path to write, passed back to it.
+    //
+    context: *anyopaque,
+
+    //
+    // Writes `executable` out, or returns error.OutputFailed and keeps the reason in `context`.
+    //
+    write_executable: *const fn (
+        context: *anyopaque,
+        executable: *const Executable,
+    ) OutputError!void,
+};
+
+//
+// How compile loads and links the program.
 //
 pub const CompileOptions = struct {
     //
@@ -156,16 +206,22 @@ pub const CompileOptions = struct {
     // The platform to write the executable for. The default is the platform the compiler runs on.
     //
     target: target_module.Target = target_module.host_target,
+
+    //
+    // The runtime image for the target's processor, which every worker reads to find the runtime
+    // functions the generated code calls and the linker places in the executable.
+    //
+    runtime: *const RuntimeImage,
 };
 
 //
-// Compiles the program whose entry module is at `entry_path` into the bytes of an executable for
-// `options.target` for main.zig to write to a file. It opens every file with `file_opener`, up to
+// Compiles the program whose entry module is at `entry_path` into an executable for
+// `options.target` and gives it to `output`. It opens every file with `file_opener`, up to
 // `options.parallel` at once, using `io` to run the workers. Only the calling thread uses `gpa`;
-// each worker makes its own allocator. Returns the bytes, owned by the caller. When the program
-// has an error, it fills in `error_report`, whose module path the caller then owns, and returns
+// each worker makes its own allocator. When the program has an error, it fills in
+// `error_report`, which the caller then frees with free_error_report, and returns
 // error.InvalidSyntax or error.InvalidProgram. When the entry file cannot be loaded, it returns an
-// EntryFileError.
+// EntryFileError, and when `output` fails, error.OutputFailed.
 //
 pub fn compile(
     gpa: Allocator,
@@ -173,11 +229,13 @@ pub fn compile(
     entry_path: []const u8,
     file_opener: FileOpener,
     options: CompileOptions,
+    output: ExecutableOutput,
     error_report: *ErrorReport,
-) (Allocator.Error || CompileError || EntryFileError)![]u8 {
+) (Allocator.Error || CompileError || EntryFileError || OutputError)!void {
     assert(entry_path.len > 0);
     assert(options.parallel >= 1);
     assert(options.parallel <= parallel_max);
+    assert(options.runtime.processor == target_module.target_processor(options.target));
 
     const job_buffer = try gpa.alloc(LoadJob, options.parallel);
     defer gpa.free(job_buffer);
@@ -188,8 +246,18 @@ pub fn compile(
         .jobs = .init(job_buffer),
         .reports = .init(report_buffer),
     };
+    const worker_settings: WorkerSettings = .{
+        .file_opener = file_opener,
+        .runtime = options.runtime,
+    };
     var group: std.Io.Group = .init;
-    const worker_count = __compile_start_workers(io, &group, &channels, file_opener, options);
+    const worker_count = __compile_start_workers(
+        io,
+        &group,
+        &channels,
+        &worker_settings,
+        options.parallel,
+    );
     defer __compile_stop_workers(io, &group, &channels);
 
     var own_results: std.ArrayList(*LoadResult) = .empty;
@@ -206,7 +274,7 @@ pub fn compile(
         worker_count,
         &own_results,
         entry_path,
-        file_opener,
+        &worker_settings,
     );
     const files = load_state.files.items;
     switch (files[0].outcome) {
@@ -228,23 +296,165 @@ pub fn compile(
     };
     defer gpa.free(load_order);
 
-    __compile_load_order_report(&module_diagnostic, 0, .{
-        .location = .{
-            .line = 1,
-            .column = 1,
-        },
-        .message = lowering_missing_message,
-    });
-    try __compile_fill_error_report(gpa, files[0].path, &module_diagnostic, error_report);
-    return error.InvalidProgram;
+    var executable: Executable = undefined;
+    const link_result = __compile_link(
+        gpa,
+        io,
+        &load_state,
+        load_order,
+        options,
+        &executable,
+        &module_diagnostic,
+    );
+    link_result catch |err| {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidProgram => {
+                const path = files[load_order[module_diagnostic.module_index]].path;
+                try __compile_fill_error_report(gpa, path, &module_diagnostic, error_report);
+                return error.InvalidProgram;
+            },
+        }
+    };
+    defer executable_module.free_executable(gpa, &executable);
+
+    try output.write_executable(output.context, &executable);
 }
 
 //
-// The message compile reports once every module parses, until the stage that lowers a syntax
-// tree to the intermediate representation is part of the compiler.
+// What every worker needs besides its messages: the file opener it opens files with, and the
+// runtime image it finds the runtime functions in. The calling thread keeps it until the workers
+// stop, and the workers only read it.
 //
-pub const lowering_missing_message = "This program parses, and the stage that compiles a " ++
-    "syntax tree to machine code is still being built.";
+pub const WorkerSettings = struct {
+    //
+    // Opens the files of the program.
+    //
+    file_opener: FileOpener,
+
+    //
+    // The runtime image of the target's processor, whose processor is the one the workers make
+    // machine code for.
+    //
+    runtime: *const RuntimeImage,
+};
+
+//
+// Links the compiled modules of `load_state`, in the order `load_order` gives, into `executable`
+// for `options.target`, which the caller frees with executable_module.free_executable. It works
+// out the module each request of each module names, by resolving its specifier against the
+// module's path, the way the workers found the files. On an error it points `module_diagnostic`
+// at it, with the module's index in load order, and returns error.InvalidProgram.
+//
+pub fn __compile_link(
+    gpa: Allocator,
+    io: std.Io,
+    load_state: *const LoadState,
+    load_order: []const u32,
+    options: CompileOptions,
+    executable: *Executable,
+    module_diagnostic: *ModuleDiagnostic,
+) (Allocator.Error || diagnostic_module.ProgramError)!void {
+    assert(load_order.len >= 1);
+    assert(load_order.len <= load_state.files.items.len);
+
+    const files = load_state.files.items;
+    const positions = try gpa.alloc(u32, files.len);
+    defer gpa.free(positions);
+
+    @memset(positions, linker.missing_module);
+    for (load_order, 0..) |file_index, position| {
+        positions[file_index] = @intCast(position);
+    }
+
+    var request_modules: std.ArrayList(u32) = .empty;
+    defer request_modules.deinit(gpa);
+
+    for (load_order) |file_index| {
+        const module_code = files[file_index].module_code orelse unreachable;
+        for (module_code.lowered.requested_modules) |request| {
+            const position = try __compile_link_request(
+                gpa,
+                load_state,
+                positions,
+                files[file_index].path,
+                request.specifier,
+            );
+            try request_modules.append(gpa, position);
+        }
+    }
+
+    const link_modules = try gpa.alloc(linker.LinkModule, load_order.len);
+    defer gpa.free(link_modules);
+
+    var request_start: usize = 0;
+    for (load_order, link_modules) |file_index, *link_module| {
+        const file = files[file_index];
+        const module_code = file.module_code orelse unreachable;
+        const request_count = module_code.lowered.requested_modules.len;
+        link_module.* = .{
+            .path = file.path,
+            .module_code = module_code,
+            .request_modules = request_modules.items[request_start..][0..request_count],
+        };
+        request_start += request_count;
+    }
+    assert(request_start == request_modules.items.len);
+
+    try linker.link_program(
+        gpa,
+        link_modules,
+        .{
+            .target = options.target,
+            .runtime = options.runtime,
+            .io = io,
+        },
+        executable,
+        module_diagnostic,
+    );
+}
+
+//
+// Returns the load order index of the module that `specifier`, requested by the module at
+// `importer_path`, names, or linker.missing_module when that file is not part of the program: a
+// file only `import()` names that could not be loaded, whose import rejects when it runs.
+// `positions` holds the load order index of each file in `load_state`.
+//
+pub fn __compile_link_request(
+    gpa: Allocator,
+    load_state: *const LoadState,
+    positions: []const u32,
+    importer_path: []const u8,
+    specifier: []const u8,
+) Allocator.Error!u32 {
+    assert(importer_path.len > 0);
+    assert(positions.len == load_state.files.items.len);
+
+    const path = try __compile_resolve_specifier(gpa, importer_path, specifier);
+    defer gpa.free(path);
+
+    const file_index = load_state.file_indexes.get(path) orelse return linker.missing_module;
+    return positions[file_index];
+}
+
+//
+// Returns the path of the file `specifier` names when the module at `importer_path` requests it:
+// resolved against the directory of the importer and normalized, so two paths to the same file
+// are equal. A path with no directory part is in the directory the entry path is relative to.
+// The caller owns the result.
+//
+pub fn __compile_resolve_specifier(
+    gpa: Allocator,
+    importer_path: []const u8,
+    specifier: []const u8,
+) Allocator.Error![]u8 {
+    assert(importer_path.len > 0);
+
+    const directory = std.fs.path.dirnamePosix(importer_path) orelse "";
+    const path = try std.fs.path.resolvePosix(gpa, &.{ directory, specifier });
+    assert(path.len > 0);
+    return path;
+}
 
 //
 // What became of a file in the queue.
@@ -256,14 +466,20 @@ pub const FileOutcome = enum {
     waiting,
 
     //
-    // The file was parsed, and the module is ready.
+    // The file was parsed, lowered and turned into machine code, and the module is ready to link.
     //
-    parsed,
+    compiled,
 
     //
     // The file breaks the grammar, and the Diagnostic says where.
     //
     invalid_syntax,
+
+    //
+    // The module's code calls a runtime function the runtime image does not have, and the
+    // LoadResult's message names it.
+    //
+    missing_runtime_function,
 
     //
     // No file exists at the path.
@@ -291,6 +507,12 @@ pub const FoundImport = struct {
     // The location of the module path in the importing file.
     //
     location: SourceLocation,
+
+    //
+    // Whether only `import()` names the file, so it is compiled in for the import to load, and
+    // a file that cannot be loaded makes the import reject when it runs instead of being an error.
+    //
+    is_dynamic: bool,
 };
 
 //
@@ -311,9 +533,20 @@ pub const LoadResult = struct {
 
     //
     // Each module request the parser read, in order, even when a later part of the file broke
-    // the grammar.
+    // the grammar, then each file only `import()` names, in the order the module requests them.
     //
     imports: std.ArrayList(FoundImport),
+
+    //
+    // The module's machine code and data, when the outcome is compiled.
+    //
+    module_code: ModuleCode,
+
+    //
+    // The message naming the missing runtime function, when the outcome is
+    // missing_runtime_function.
+    //
+    message: []u8,
 };
 
 //
@@ -378,6 +611,11 @@ pub const LoadedImport = struct {
     // The location of the module path in the importing file.
     //
     location: SourceLocation,
+
+    //
+    // Whether only `import()` names the file.
+    //
+    is_dynamic: bool,
 };
 
 //
@@ -400,10 +638,16 @@ pub const LoadedFile = struct {
     diagnostic: Diagnostic,
 
     //
-    // Each import the parser read, in order, even when a later part of the file broke the
+    // Each import the worker found, in order, even when a later part of the file broke the
     // grammar. Owned.
     //
     imports: std.ArrayList(LoadedImport),
+
+    //
+    // The module's machine code and data when the outcome is compiled, borrowed from the
+    // worker's LoadResult, which outlives linking.
+    //
+    module_code: ?*const ModuleCode,
 };
 
 //
@@ -467,32 +711,41 @@ pub fn __compile_free_load_results(
             gpa.free(found_import.path);
         }
         load_result.imports.deinit(gpa);
+        switch (load_result.outcome) {
+            .compiled => {
+                linker.free_module_code(gpa, &load_result.module_code);
+            },
+            .missing_runtime_function => {
+                gpa.free(load_result.message);
+            },
+            else => {},
+        }
         gpa.destroy(load_result);
     }
     load_results.deinit(gpa);
 }
 
 //
-// Starts up to `options.parallel` workers as tasks of `group`, each taking jobs from and putting
-// reports to `channels`. Returns how many it started, which is fewer when the system cannot start
-// as many tasks as asked, and can be 0.
+// Starts up to `parallel` workers as tasks of `group`, each taking jobs from and putting reports
+// to `channels` and reading `worker_settings`. Returns how many it started, which is fewer when
+// the system cannot start as many tasks as asked, and can be 0.
 //
 pub fn __compile_start_workers(
     io: std.Io,
     group: *std.Io.Group,
     channels: *LoadChannels,
-    file_opener: FileOpener,
-    options: CompileOptions,
+    worker_settings: *const WorkerSettings,
+    parallel: u32,
 ) u32 {
-    assert(options.parallel >= 1);
+    assert(parallel >= 1);
 
     var worker_count: u32 = 0;
-    while (worker_count < options.parallel) {
-        const arguments = .{ io, channels, file_opener };
+    while (worker_count < parallel) {
+        const arguments = .{ io, channels, worker_settings };
         group.concurrent(io, __compile_load_worker, arguments) catch break;
         worker_count += 1;
     }
-    assert(worker_count <= options.parallel);
+    assert(worker_count <= parallel);
     return worker_count;
 }
 
@@ -522,7 +775,7 @@ pub fn __compile_stop_workers(
 pub fn __compile_load_worker(
     io: std.Io,
     channels: *LoadChannels,
-    file_opener: FileOpener,
+    worker_settings: *const WorkerSettings,
 ) void {
     var worker_allocator: worker_allocator_module.WorkerAllocator = undefined;
     worker_allocator_module.init_worker_allocator(&worker_allocator, std.heap.page_allocator);
@@ -541,7 +794,7 @@ pub fn __compile_load_worker(
         io,
         channels,
         &load_results,
-        file_opener,
+        worker_settings,
         &buffer,
     )) {}
 }
@@ -556,7 +809,7 @@ pub fn __compile_load_next_job(
     io: std.Io,
     channels: *LoadChannels,
     load_results: *std.ArrayList(*LoadResult),
-    file_opener: FileOpener,
+    worker_settings: *const WorkerSettings,
     buffer: []u8,
 ) bool {
     assert(buffer.len > 0);
@@ -566,7 +819,7 @@ pub fn __compile_load_next_job(
             error.Closed => return false,
         }
     };
-    const load_report = __compile_load_job(gpa, load_results, load_job, file_opener, buffer);
+    const load_report = __compile_load_job(gpa, load_results, load_job, worker_settings, buffer);
 
     //
     // Only the jobs queue is ever closed, so putting a report cannot fail.
@@ -584,7 +837,7 @@ pub fn __compile_load_job(
     gpa: Allocator,
     load_results: *std.ArrayList(*LoadResult),
     load_job: LoadJob,
-    file_opener: FileOpener,
+    worker_settings: *const WorkerSettings,
     buffer: []u8,
 ) LoadReport {
     assert(load_job.path.len > 0);
@@ -599,10 +852,12 @@ pub fn __compile_load_job(
         .outcome = .waiting,
         .diagnostic = undefined,
         .imports = .empty,
+        .module_code = undefined,
+        .message = &.{},
     };
     load_results.appendAssumeCapacity(load_result);
 
-    __compile_load_file(gpa, load_result, load_job, file_opener, buffer) catch {
+    __compile_load_file(gpa, load_result, load_job, worker_settings, buffer) catch {
         return no_memory_report;
     };
     assert(load_result.outcome != .waiting);
@@ -613,19 +868,94 @@ pub fn __compile_load_job(
 }
 
 //
-// Opens the file `load_job` names with `file_opener`, streams it through the tokenizer and the
-// parser with `buffer`, one top-level item at a time, and records the outcome in `load_result`.
-// Everything it allocates is allocated with `gpa`.
+// Opens the file `load_job` names with the settings' file opener, streams it through the
+// tokenizer and the parser with `buffer`, lowers the module, makes the machine code of its
+// functions for the settings' runtime image, and records the outcome in `load_result`.
+// Everything it allocates is allocated with `gpa`, and on error.OutOfMemory everything it made
+// for the module is freed.
 //
 pub fn __compile_load_file(
     gpa: Allocator,
     load_result: *LoadResult,
     load_job: LoadJob,
-    file_opener: FileOpener,
+    worker_settings: *const WorkerSettings,
     buffer: []u8,
 ) Allocator.Error!void {
     assert(load_result.outcome == .waiting);
     assert(buffer.len > 0);
+
+    var lowered: lower_module.LoweredModule = undefined;
+    const is_parsed = try __compile_load_file_lower(
+        gpa,
+        load_result,
+        load_job,
+        worker_settings.file_opener,
+        buffer,
+        &lowered,
+    );
+    if (!is_parsed) {
+        assert(load_result.outcome != .waiting);
+        return;
+    }
+    var is_lowered_owned = true;
+    defer {
+        if (is_lowered_owned) {
+            lower_module.free_lowered_module(gpa, &lowered);
+        }
+    }
+    try __compile_load_file_dynamic_imports(gpa, load_result, load_job.path, &lowered);
+
+    const runtime = worker_settings.runtime;
+    var missing_symbol: []const u8 = undefined;
+    linker.compile_module_code(
+        gpa,
+        runtime.processor,
+        runtime,
+        &lowered,
+        &load_result.module_code,
+        &missing_symbol,
+    ) catch |err| {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.MissingRuntimeSymbol => {
+                load_result.message = try std.fmt.allocPrint(
+                    gpa,
+                    missing_runtime_function_message,
+                    .{missing_symbol},
+                );
+                load_result.outcome = .missing_runtime_function;
+                return;
+            },
+        }
+    };
+    is_lowered_owned = false;
+    load_result.outcome = .compiled;
+}
+
+//
+// The message of a module whose code calls a runtime function the runtime image does not have,
+// with the function's name in place of the {s}.
+//
+pub const missing_runtime_function_message = "The runtime has no function named {s}, which " ++
+    "this module's code calls, so the program cannot be linked.";
+
+//
+// Opens and parses the file `load_job` names with `file_opener` and `buffer`, keeping the whole
+// module's syntax tree, and lowers it into `lowered`. Returns true when `lowered` holds the
+// module, which the caller then frees, and false when the file did not load or parse, with the
+// outcome recorded in `load_result`. The syntax tree is freed before it returns, so only the
+// lowered module stays while the backend runs.
+//
+pub fn __compile_load_file_lower(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    load_job: LoadJob,
+    file_opener: FileOpener,
+    buffer: []u8,
+    lowered: *lower_module.LoweredModule,
+) Allocator.Error!bool {
+    assert(load_result.outcome == .waiting);
+    assert(load_job.path.len > 0);
 
     const context = file_opener.context;
     const reader = file_opener.open_file(context, gpa, load_job.path, buffer) catch |err| {
@@ -638,7 +968,7 @@ pub fn __compile_load_file(
                 load_result.outcome = .unreadable;
             },
         }
-        return;
+        return false;
     };
     defer file_opener.close_file(context, gpa, reader);
 
@@ -650,11 +980,14 @@ pub fn __compile_load_file(
     syntax_tree.init_tree(&tree);
     defer syntax_tree.deinit_tree(gpa, &tree);
 
+    var items: std.ArrayList(syntax_tree.NodeIndex) = .empty;
+    defer items.deinit(gpa);
+
     var import_context: ImportContext = .{
         .importer_path = load_job.path,
         .load_result = load_result,
     };
-    __compile_load_file_parse(gpa, &tokenizer, &tree, &import_context) catch |err| {
+    __compile_load_file_parse(gpa, &tokenizer, &tree, &items, &import_context) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidSyntax => {
@@ -664,25 +997,27 @@ pub fn __compile_load_file(
                 load_result.outcome = .unreadable;
             },
         }
-        return;
+        return false;
     };
-    load_result.outcome = .parsed;
-    assert(tree.nodes.items.len == 0);
+    try lower_module.lower_module(gpa, &tree, items.items, lowered);
+    return true;
 }
 
 //
-// Parses the module `tokenizer` reads, one top-level item at a time into `tree`, which it clears
-// after each item, so __compile_load_file holds one item in memory at a time. It passes each
-// module request to __compile_load_file_on_import with `import_context`, and fills in the
+// Parses the module `tokenizer` reads, one top-level item at a time into `tree`, keeping every
+// item and adding each one's node to `items`, because lowering needs the whole module. It passes
+// each module request to __compile_load_file_on_import with `import_context`, and fills in the
 // LoadResult's diagnostic on a syntax error.
 //
 pub fn __compile_load_file_parse(
     gpa: Allocator,
     tokenizer: *tokenizer_module.Tokenizer,
     tree: *syntax_tree.Tree,
+    items: *std.ArrayList(syntax_tree.NodeIndex),
     import_context: *ImportContext,
 ) parser_module.ParseError!void {
     assert(tree.nodes.items.len == 0);
+    assert(items.items.len == 0);
 
     var parser: parser_module.Parser = undefined;
     try parser_module.init_parser(
@@ -700,9 +1035,35 @@ pub fn __compile_load_file_parse(
 
     while (try parser_module.parse_module_item(gpa, &parser)) |item| {
         assert(item < tree.nodes.items.len);
-        syntax_tree.clear_tree(tree);
+        try items.append(gpa, item);
     }
-    assert(tree.nodes.items.len == 0);
+}
+
+//
+// Adds each file that only `import("...")` with a string literal names in `lowered`, the module
+// at `importer_path`, to the imports of `load_result`, so it is loaded and compiled in for the
+// import to find when it runs.
+//
+pub fn __compile_load_file_dynamic_imports(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    importer_path: []const u8,
+    lowered: *const lower_module.LoweredModule,
+) Allocator.Error!void {
+    assert(importer_path.len > 0);
+
+    for (lowered.requested_modules) |request| {
+        if (request.is_static) {
+            continue;
+        }
+        try load_result.imports.ensureUnusedCapacity(gpa, 1);
+        const path = try __compile_resolve_specifier(gpa, importer_path, request.specifier);
+        load_result.imports.appendAssumeCapacity(.{
+            .path = path,
+            .location = request.location,
+            .is_dynamic = true,
+        });
+    }
 }
 
 //
@@ -738,14 +1099,11 @@ pub fn __compile_load_file_on_import(
     const imports = &import_context.load_result.imports;
     try imports.ensureUnusedCapacity(gpa, 1);
 
-    //
-    // A path with no directory part is in the directory the entry path is relative to.
-    //
-    const directory = std.fs.path.dirnamePosix(import_context.importer_path) orelse "";
-    const path = try std.fs.path.resolvePosix(gpa, &.{ directory, specifier });
+    const path = try __compile_resolve_specifier(gpa, import_context.importer_path, specifier);
     imports.appendAssumeCapacity(.{
         .path = path,
         .location = location,
+        .is_dynamic = false,
     });
 }
 
@@ -753,9 +1111,9 @@ pub fn __compile_load_file_on_import(
 // Loads the entry file and every file it imports, directly or through other imports, into
 // `load_state`. It sends each file in the queue to the `worker_count` workers through `channels`,
 // one job for each worker at a time, and adds the files each report names to the queue. When
-// there are no workers, it loads each file itself with `gpa`, keeping the LoadResults in
-// `own_results`. It returns once every file is loaded and no job is left with a worker. Returns
-// error.OutOfMemory when it or any worker ran out of memory.
+// there are no workers, it loads each file itself with `gpa` and `worker_settings`, keeping the
+// LoadResults in `own_results`. It returns once every file is loaded and no job is left with a
+// worker. Returns error.OutOfMemory when it or any worker ran out of memory.
 //
 pub fn __compile_load_files(
     gpa: Allocator,
@@ -765,7 +1123,7 @@ pub fn __compile_load_files(
     worker_count: u32,
     own_results: *std.ArrayList(*LoadResult),
     entry_path: []const u8,
-    file_opener: FileOpener,
+    worker_settings: *const WorkerSettings,
 ) Allocator.Error!void {
     assert(load_state.files.items.len == 0);
     assert(channels.jobs.capacity() >= @max(worker_count, 1));
@@ -796,7 +1154,7 @@ pub fn __compile_load_files(
                 io,
                 channels,
                 own_results,
-                file_opener,
+                worker_settings,
                 &buffer,
             );
             assert(loaded);
@@ -849,10 +1207,28 @@ pub fn __compile_record_report(
         file.imports.appendAssumeCapacity(.{
             .file_index = file_index,
             .location = found_import.location,
+            .is_dynamic = found_import.is_dynamic,
         });
     }
     file.outcome = load_result.outcome;
-    file.diagnostic = load_result.diagnostic;
+    switch (load_result.outcome) {
+        .compiled => {
+            file.module_code = &load_result.module_code;
+        },
+        .invalid_syntax => {
+            file.diagnostic = load_result.diagnostic;
+        },
+        .missing_runtime_function => {
+            file.diagnostic = .{
+                .location = .{
+                    .line = 1,
+                    .column = 1,
+                },
+                .message = load_result.message,
+            };
+        },
+        else => {},
+    }
 }
 
 //
@@ -880,6 +1256,7 @@ pub fn __compile_queue_file(
         .outcome = .waiting,
         .diagnostic = undefined,
         .imports = .empty,
+        .module_code = null,
     };
     const file_index: u32 = @intCast(load_state.files.items.len);
     load_state.files.appendAssumeCapacity(file);
@@ -902,11 +1279,15 @@ pub const file_unreadable_message = "The file at this module path cannot be read
 
 //
 // Puts the loaded files in load order: the entry file first, then breadth first through the
-// imports, in the order each file declares them. Returns the index in `files` of each file in load
-// order, owned by the caller. On the way it reports the first error in load order, pointing
-// `module_diagnostic` at it with the module's index in `files`: an import of a file that could not
-// be opened or read, in error.InvalidProgram, or a syntax error, in error.InvalidSyntax. Within a
-// file, each import it read comes before its syntax error, so the imports are checked first.
+// imports, in the order each file declares them, with the static imports of a file before the
+// files its `import()` calls name. Returns
+// the index in `files` of each file in load order, owned by the caller. A file only `import()`
+// names that could not be opened or read is left out, because its import rejects when it runs.
+// On the way it reports the first error in load order, pointing `module_diagnostic` at it with
+// the module's index in `files`: an import of a file that could not be opened or read, or a call
+// of a runtime function the runtime image does not have, in error.InvalidProgram, or a syntax
+// error, in error.InvalidSyntax. Within a file, each import it read comes before its syntax error,
+// so the imports are checked first.
 //
 pub fn __compile_load_order(
     gpa: Allocator,
@@ -930,17 +1311,20 @@ pub fn __compile_load_order(
         const file = files[file_index];
         for (file.imports.items) |import| {
             const imported_file = files[import.file_index];
+            var message: ?[]const u8 = null;
             if (imported_file.outcome == .not_found) {
-                __compile_load_order_report(module_diagnostic, file_index, .{
-                    .location = import.location,
-                    .message = file_not_found_message,
-                });
-                return error.InvalidProgram;
+                message = file_not_found_message;
             }
             if (imported_file.outcome == .unreadable) {
+                message = file_unreadable_message;
+            }
+            if (message) |import_message| {
+                if (import.is_dynamic) {
+                    continue;
+                }
                 __compile_load_order_report(module_diagnostic, file_index, .{
                     .location = import.location,
-                    .message = file_unreadable_message,
+                    .message = import_message,
                 });
                 return error.InvalidProgram;
             }
@@ -949,14 +1333,21 @@ pub fn __compile_load_order(
                 load_order.appendAssumeCapacity(import.file_index);
             }
         }
-        if (file.outcome == .invalid_syntax) {
-            __compile_load_order_report(module_diagnostic, file_index, file.diagnostic);
-            return error.InvalidSyntax;
+        switch (file.outcome) {
+            .invalid_syntax => {
+                __compile_load_order_report(module_diagnostic, file_index, file.diagnostic);
+                return error.InvalidSyntax;
+            },
+            .missing_runtime_function => {
+                __compile_load_order_report(module_diagnostic, file_index, file.diagnostic);
+                return error.InvalidProgram;
+            },
+            else => {},
         }
-        assert(file.outcome == .parsed);
+        assert(file.outcome == .compiled);
         position += 1;
     }
-    assert(load_order.items.len == files.len);
+    assert(load_order.items.len <= files.len);
     return load_order.toOwnedSlice(gpa);
 }
 
@@ -980,7 +1371,8 @@ pub fn __compile_load_order_report(
 
 //
 // Fills in `error_report` from `module_diagnostic` and `module_path`, the path of the module it is
-// in, copying the path, so main.zig can print the error after compile has freed the modules.
+// in, copying the path and the message, so main.zig can print the error after compile has freed
+// the modules.
 //
 pub fn __compile_fill_error_report(
     gpa: Allocator,
@@ -991,10 +1383,13 @@ pub fn __compile_fill_error_report(
     assert(module_path.len > 0);
     assert(module_diagnostic.diagnostic.message.len > 0);
 
+    const owned_path = try gpa.dupe(u8, module_path);
+    errdefer gpa.free(owned_path);
+    const owned_message = try gpa.dupe(u8, module_diagnostic.diagnostic.message);
     error_report.* = .{
-        .module_path = try gpa.dupe(u8, module_path),
+        .module_path = owned_path,
         .location = module_diagnostic.diagnostic.location,
-        .message = module_diagnostic.diagnostic.message,
+        .message = owned_message,
     };
 }
 

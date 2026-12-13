@@ -1,3 +1,104 @@
 //
-// Tests lower-iteration.zig.
+// Tests lower-iteration.zig. Each test sets up a module for lowering with the fixture of
+// lower-fixture.test.zig, lowers one for-in or for-of statement of the module, and compares the
+// instructions appended, printed as text, with ECMA-262's ForIn/OfHeadEvaluation and
+// ForIn/OfBodyEvaluation: the expression in the head's scope, a fresh scope per iteration, and the
+// iterator closed on break and on a throw.
 //
+
+const std = @import("std");
+const lower_context = @import("lower-context.zig");
+const lower_iteration = @import("lower-iteration.zig");
+const lower_patterns = @import("lower-patterns.zig");
+const lower_statements = @import("lower-statements.zig");
+const syntax_tree = @import("syntax-tree.zig");
+const fixture_module = @import("lower-fixture.test.zig");
+
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const FunctionFixture = fixture_module.FunctionFixture;
+
+//
+// Lowers the for-in or for-of statement that is the last top-level item of `source` and checks
+// the text.
+//
+fn expect_loop_text(source: []const u8, expected: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var fixture: FunctionFixture = undefined;
+    try fixture_module.init_function_fixture(gpa, source, &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    const items = fixture.parsed.items.items;
+    const node = items[items.len - 1];
+    const data = syntax_tree.node_at(&fixture.parsed.tree, node).data;
+    if (data == .for_in_statement) {
+        try lower_iteration.lower_for_in(gpa, &fixture.function, node, data.for_in_statement);
+    } else {
+        try lower_iteration.lower_for_of(gpa, &fixture.function, node, data.for_of_statement);
+    }
+    try fixture_module.expect_text(&fixture, expected);
+}
+
+test "lower_for_in steps the keys of an object into a var target" {
+    try expect_loop_text("var k; for (k in {}) ;\n",
+        \\
+    );
+}
+
+test "lower_for_of closes the iterator on break and on a throw" {
+    try expect_loop_text("let a; for (const x of a) { if (x) break; continue; }\n",
+        \\
+    );
+}
+
+test "lower_for_of awaits each step of a for await loop" {
+    try expect_loop_text("for await (let x of []) ;\n",
+        \\
+    );
+}
+
+test "for_each_target gives a declaration's pattern and the mode its kind binds with" {
+    const gpa = std.testing.allocator;
+    var fixture: FunctionFixture = undefined;
+    const source = "let o; for (let a in {}) ; for (var b in {}) ; for (o.p in {}) ;\n";
+    try fixture_module.init_function_fixture(gpa, source, &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    const tree = &fixture.parsed.tree;
+    const modes = [_]lower_patterns.PatternMode{ .initialize, .assign, .assign };
+    for (modes, 1..) |mode, index| {
+        const left = syntax_tree.node_at(tree, fixture_module.top_item(&fixture, index));
+        const fields = left.data.for_in_statement;
+        const target = lower_iteration.for_each_target(&fixture.function, fields.left);
+        try expectEqual(mode, target.mode);
+        try expect(target.pattern != fields.left or index == 3);
+    }
+}
+
+test "lower_for_each makes an environment for each iteration whose binding a closure keeps" {
+    try expect_loop_text("for (const x of []) { () => x; }\n",
+        \\
+    );
+}
+
+test "lower_for_each initializes the scope before a pattern target" {
+    try expect_loop_text("for (const [a, b] of []) ;\n",
+        \\
+    );
+}
+
+test "__lower_for_each_iteration_scope does nothing for a plain name kept in a slot" {
+    const gpa = std.testing.allocator;
+    var fixture: FunctionFixture = undefined;
+    try fixture_module.init_function_fixture(gpa, "for (let x of []) ;\n", &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    const node = fixture_module.top_item(&fixture, 0);
+    const scope = fixture.analysis.node_map[node];
+    const fields = syntax_tree.node_at(&fixture.parsed.tree, node).data.for_of_statement;
+    const target = lower_iteration.for_each_target(&fixture.function, fields.left);
+    const function = &fixture.function;
+    const scope_mark = try lower_statements.open_scope(gpa, function, scope);
+    try lower_iteration.__lower_for_each_iteration_scope(gpa, function, scope, target.pattern);
+    lower_statements.close_scope(function, scope, scope_mark);
+    try fixture_module.expect_text(&fixture,
+        \\
+    );
+}

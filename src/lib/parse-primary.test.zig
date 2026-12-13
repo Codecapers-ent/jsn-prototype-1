@@ -7,9 +7,12 @@
 const std = @import("std");
 const operators_test = @import("parse-operators.test.zig");
 const parser_module = @import("parser.zig");
+const parse_operators = @import("parse-operators.zig");
 const parse_primary = @import("parse-primary.zig");
 const syntax_tree = @import("syntax-tree.zig");
+const tokenizer_module = @import("tokenizer.zig");
 
+const expect = std.testing.expect;
 const Allocator = std.mem.Allocator;
 const NodeIndex = syntax_tree.NodeIndex;
 const ParseError = parser_module.ParseError;
@@ -87,6 +90,186 @@ pub fn parse_parenthesized_or_arrow_without_arrow(
     parser: *Parser,
 ) ParseError!NodeIndex {
     return parse_primary.parse_parenthesized_or_arrow(gpa, parser, false);
+}
+
+//
+// Calls parse_primary.__parse_primary_or_arrow_word where an arrow function can start.
+//
+pub fn parse_primary_or_arrow_word_with_arrow(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    return parse_primary.__parse_primary_or_arrow_word(gpa, parser, true);
+}
+
+//
+// Calls parse_primary.__parse_primary_or_arrow_word where no arrow function can start.
+//
+pub fn parse_primary_or_arrow_word_without_arrow(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    return parse_primary.__parse_primary_or_arrow_word(gpa, parser, false);
+}
+
+//
+// Calls parse_primary.__parse_primary_or_arrow_name_arrow for an arrow function that is not
+// async.
+//
+pub fn parse_name_arrow_plain(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    return parse_primary.__parse_primary_or_arrow_name_arrow(gpa, parser, false, location);
+}
+
+//
+// Calls parse_primary.__parse_primary_or_arrow_name_arrow for an async arrow function, as after
+// the `async` the caller has moved past.
+//
+pub fn parse_name_arrow_async(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    return parse_primary.__parse_primary_or_arrow_name_arrow(gpa, parser, true, location);
+}
+
+//
+// Calls parse_primary.__parse_property_definition_modified at the `get`, `set` or `async` that
+// starts an entry of an object literal.
+//
+pub fn parse_property_definition_modified_at_word(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    return parse_primary.__parse_property_definition_modified(gpa, parser, location);
+}
+
+//
+// Parses a property name and calls parse_primary.__parse_property_definition_method for a method
+// that is neither async nor a generator.
+//
+pub fn parse_property_definition_method_plain(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const name = try parse_primary.parse_property_name(gpa, parser);
+    return parse_primary.__parse_property_definition_method(gpa, parser, name, .{
+        .kind = .object_method,
+        .is_async = false,
+        .is_generator = false,
+    }, location);
+}
+
+//
+// Parses a property name and calls parse_primary.__parse_property_definition_method for a
+// generator method.
+//
+pub fn parse_property_definition_method_generator(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const name = try parse_primary.parse_property_name(gpa, parser);
+    return parse_primary.__parse_property_definition_method(gpa, parser, name, .{
+        .kind = .object_method,
+        .is_async = false,
+        .is_generator = true,
+    }, location);
+}
+
+//
+// Parses a property name and calls parse_primary.__parse_property_definition_method for a
+// setter.
+//
+pub fn parse_property_definition_method_setter(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const name = try parse_primary.parse_property_name(gpa, parser);
+    return parse_primary.__parse_property_definition_method(gpa, parser, name, .{
+        .kind = .object_set,
+        .is_async = false,
+        .is_generator = false,
+    }, location);
+}
+
+//
+// Calls parse_primary.__parse_property_definition_shorthand at the name of an entry of an object
+// literal.
+//
+pub fn parse_property_definition_shorthand_at_name(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    return parse_primary.__parse_property_definition_shorthand(gpa, parser, location);
+}
+
+//
+// Parses assignment expressions separated by commas onto the scratch stack, as the expressions in
+// parentheses, and calls parse_primary.__parse_parenthesized_or_arrow_finish on them.
+//
+pub fn parse_parenthesized_or_arrow_finish_of_list(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const start = parser_module.begin_list(parser);
+    while (true) {
+        const element = try parse_operators.parse_assignment_expression(gpa, parser, true);
+        try parser_module.push_list_item(gpa, parser, element);
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            break;
+        }
+    }
+    return parse_primary.__parse_parenthesized_or_arrow_finish(gpa, parser, start);
+}
+
+//
+// Returns what parse_primary.__is_unescaped_keyword says of the first token of `source` and
+// `keyword`.
+//
+pub fn is_unescaped_keyword_of(
+    gpa: Allocator,
+    source: []const u8,
+    keyword: tokenizer_module.Keyword,
+) !bool {
+    var test_parser: operators_test.TestParser = undefined;
+    defer operators_test.deinit_test_parser(gpa, &test_parser);
+    try operators_test.init_test_parser(gpa, &test_parser, source, setup_module);
+    return parse_primary.__is_unescaped_keyword(&test_parser.parser.current, keyword);
+}
+
+//
+// Parses the property name `source` and returns what parse_primary.__is_proto_key says of its
+// key.
+//
+pub fn is_proto_key_of(gpa: Allocator, source: []const u8) !bool {
+    var test_parser: operators_test.TestParser = undefined;
+    defer operators_test.deinit_test_parser(gpa, &test_parser);
+    try operators_test.init_test_parser(gpa, &test_parser, source, setup_module);
+    const name = try parse_primary.parse_property_name(gpa, &test_parser.parser);
+    return parse_primary.__is_proto_key(&test_parser.parser, name.key);
+}
+
+test "__is_unescaped_keyword" {
+    const gpa = std.testing.allocator;
+    try expect(try is_unescaped_keyword_of(gpa, "function", .function));
+    try expect(try is_unescaped_keyword_of(gpa, "async", .@"async"));
+    try expect(!try is_unescaped_keyword_of(gpa, "f\\u0075nction", .function));
+    try expect(!try is_unescaped_keyword_of(gpa, "class", .function));
+    try expect(!try is_unescaped_keyword_of(gpa, "functions", .function));
+    try expect(!try is_unescaped_keyword_of(gpa, "'function'", .function));
+}
+
+test "__is_proto_key" {
+    const gpa = std.testing.allocator;
+    try expect(try is_proto_key_of(gpa, "__proto__"));
+    try expect(try is_proto_key_of(gpa, "'__proto__'"));
+    try expect(try is_proto_key_of(gpa, "__prot\\u006f__"));
+    try expect(try is_proto_key_of(gpa, "'__prot\\x6f__'"));
+    try expect(!try is_proto_key_of(gpa, "__proto"));
+    try expect(!try is_proto_key_of(gpa, "1"));
+    try expect(!try is_proto_key_of(gpa, "'__proto__ '"));
 }
 
 //
@@ -1536,5 +1719,530 @@ test "parse_parenthesized_or_arrow" {
         1,
         2,
         "A module cannot assign to or declare `eval` or `arguments`.",
+    );
+}
+
+test "__parse_primary_or_arrow_word" {
+    try expect_parse(
+        "this",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\ThisExpression
+    );
+    try expect_parse(
+        "null",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\Literal null
+    );
+    try expect_parse(
+        "true",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\Literal true
+    );
+    try expect_parse(
+        "false",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\Literal false
+    );
+    try expect_parse(
+        "a",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\Identifier a
+    );
+    try expect_parse(
+        "function f() {}",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\FunctionExpression
+        \\  id: Identifier f
+        \\  body: BlockStatement
+    );
+    try expect_parse(
+        "class A {}",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\ClassExpression
+        \\  id: Identifier A
+        \\  body: ClassBody
+    );
+    try expect_parse(
+        "async function () {}",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\FunctionExpression async
+        \\  body: BlockStatement
+    );
+    try expect_parse(
+        "async a => a",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    Identifier a
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "async => 1",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier async
+        \\  body: Literal 1
+    );
+    try expect_parse(
+        "async",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\Identifier async
+    );
+    try expect_parse(
+        "a => a",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "yi\\u0065ld2 => 1",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier yield2
+        \\  body: Literal 1
+    );
+    try expect_parse(
+        "async",
+        setup_module,
+        parse_primary_or_arrow_word_without_arrow,
+        \\Identifier async
+    );
+    try expect_parse(
+        "a",
+        setup_module,
+        parse_primary_or_arrow_word_without_arrow,
+        \\Identifier a
+    );
+    try expect_parse_error(
+        "async a",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        1,
+        8,
+        "Expected `=>` on the same line after the parameter.",
+    );
+    try expect_parse_error(
+        "if",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        1,
+        1,
+        "This reserved word cannot be a name.",
+    );
+    try expect_parse_error(
+        "n\\u0075ll",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        1,
+        1,
+        "This reserved word cannot be a name.",
+    );
+    try expect_parse_error(
+        "yield => 1",
+        setup_module,
+        parse_primary_or_arrow_word_with_arrow,
+        1,
+        1,
+        "This reserved word cannot be a name.",
+    );
+}
+
+test "__parse_primary_or_arrow_name_arrow" {
+    try expect_parse(
+        "a => a",
+        setup_module,
+        parse_name_arrow_plain,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "a => { return a; }",
+        setup_module,
+        parse_name_arrow_plain,
+        \\ArrowFunctionExpression
+        \\  params:
+        \\    Identifier a
+        \\  body: BlockStatement
+        \\    body:
+        \\      ReturnStatement
+        \\        argument: Identifier a
+    );
+    try expect_parse(
+        "a => await a",
+        setup_module,
+        parse_name_arrow_async,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    Identifier a
+        \\  body: AwaitExpression
+        \\    argument: Identifier a
+    );
+    try expect_parse_error(
+        "a\n=> a",
+        setup_module,
+        parse_name_arrow_plain,
+        2,
+        1,
+        "Expected `=>` on the same line after the parameter.",
+    );
+    try expect_parse_error(
+        "a + 1",
+        setup_module,
+        parse_name_arrow_plain,
+        1,
+        3,
+        "Expected `=>` on the same line after the parameter.",
+    );
+    try expect_parse_error(
+        "eval => 1",
+        setup_module,
+        parse_name_arrow_plain,
+        1,
+        1,
+        "A module cannot assign to or declare `eval` or `arguments`.",
+    );
+    try expect_parse_error(
+        "await => 1",
+        setup_module,
+        parse_name_arrow_async,
+        1,
+        1,
+        "`await` is a reserved word in a module.",
+    );
+}
+
+test "__parse_property_definition_modified" {
+    try expect_parse(
+        "get a() {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        \\Property kind=get
+        \\  key: Identifier a
+        \\  value: FunctionExpression
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "set a(b) {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        \\Property kind=set
+        \\  key: Identifier a
+        \\  value: FunctionExpression
+        \\    params:
+        \\      Identifier b
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "get [a]() {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        \\Property computed kind=get
+        \\  key: Identifier a
+        \\  value: FunctionExpression
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "set 'a'(b) {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        \\Property kind=set
+        \\  key: Literal "a"
+        \\  value: FunctionExpression
+        \\    params:
+        \\      Identifier b
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "async a() {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        \\Property method kind=init
+        \\  key: Identifier a
+        \\  value: FunctionExpression async
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "async *a() {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        \\Property method kind=init
+        \\  key: Identifier a
+        \\  value: FunctionExpression generator async
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "async 1() { await b; }",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        \\Property method kind=init
+        \\  key: Literal 1
+        \\  value: FunctionExpression async
+        \\    body: BlockStatement
+        \\      body:
+        \\        ExpressionStatement
+        \\          expression: AwaitExpression
+        \\            argument: Identifier b
+    );
+    try expect_parse(
+        "get if() {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        \\Property kind=get
+        \\  key: Identifier if
+        \\  value: FunctionExpression
+        \\    body: BlockStatement
+    );
+    try expect_parse_error(
+        "get a",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        1,
+        6,
+        "Expected `(` here.",
+    );
+    try expect_parse_error(
+        "set a() {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        1,
+        6,
+        "A setter needs exactly one parameter.",
+    );
+    try expect_parse_error(
+        "get a(b) {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        1,
+        6,
+        "A getter cannot have parameters.",
+    );
+    try expect_parse_error(
+        "async *() {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        1,
+        8,
+        "Expected a property name here.",
+    );
+    try expect_parse_error(
+        "get *a() {}",
+        setup_module,
+        parse_property_definition_modified_at_word,
+        1,
+        5,
+        "Expected a property name here.",
+    );
+}
+
+test "__parse_property_definition_method" {
+    try expect_parse(
+        "a() {}",
+        setup_module,
+        parse_property_definition_method_plain,
+        \\Property method kind=init
+        \\  key: Identifier a
+        \\  value: FunctionExpression
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "[a](b, c) { return b; }",
+        setup_module,
+        parse_property_definition_method_plain,
+        \\Property method computed kind=init
+        \\  key: Identifier a
+        \\  value: FunctionExpression
+        \\    params:
+        \\      Identifier b
+        \\      Identifier c
+        \\    body: BlockStatement
+        \\      body:
+        \\        ReturnStatement
+        \\          argument: Identifier b
+    );
+    try expect_parse(
+        "'a'() { super.b; }",
+        setup_module,
+        parse_property_definition_method_plain,
+        \\Property method kind=init
+        \\  key: Literal "a"
+        \\  value: FunctionExpression
+        \\    body: BlockStatement
+        \\      body:
+        \\        ExpressionStatement
+        \\          expression: MemberExpression
+        \\            object: Super
+        \\            property: Identifier b
+    );
+    try expect_parse(
+        "a() { yield; }",
+        setup_module,
+        parse_property_definition_method_generator,
+        \\Property method kind=init
+        \\  key: Identifier a
+        \\  value: FunctionExpression generator
+        \\    body: BlockStatement
+        \\      body:
+        \\        ExpressionStatement
+        \\          expression: YieldExpression
+    );
+    try expect_parse(
+        "a(b) {}",
+        setup_module,
+        parse_property_definition_method_setter,
+        \\Property kind=set
+        \\  key: Identifier a
+        \\  value: FunctionExpression
+        \\    params:
+        \\      Identifier b
+        \\    body: BlockStatement
+    );
+    try expect_parse_error(
+        "a {}",
+        setup_module,
+        parse_property_definition_method_plain,
+        1,
+        3,
+        "Expected `(` here.",
+    );
+    try expect_parse_error(
+        "a() { super(); }",
+        setup_module,
+        parse_property_definition_method_plain,
+        1,
+        7,
+        "`super(...)` is only valid in the constructor of a class with `extends`.",
+    );
+    try expect_parse_error(
+        "a(...b) {}",
+        setup_module,
+        parse_property_definition_method_setter,
+        1,
+        2,
+        "A setter cannot have a rest parameter.",
+    );
+}
+
+test "__parse_property_definition_shorthand" {
+    try expect_parse(
+        "a",
+        setup_module,
+        parse_property_definition_shorthand_at_name,
+        \\Property shorthand kind=init
+        \\  key: Identifier a
+        \\  value: Identifier a
+    );
+    try expect_parse(
+        "a = 1",
+        setup_module,
+        parse_property_definition_shorthand_at_name,
+        \\Property shorthand kind=init
+        \\  key: Identifier a
+        \\  value: AssignmentPattern
+        \\    left: Identifier a
+        \\    right: Literal 1
+    );
+    try expect_parse(
+        "eval",
+        setup_module,
+        parse_property_definition_shorthand_at_name,
+        \\Property shorthand kind=init
+        \\  key: Identifier eval
+        \\  value: Identifier eval
+    );
+    try expect_parse(
+        "a = b = c",
+        setup_module,
+        parse_property_definition_shorthand_at_name,
+        \\Property shorthand kind=init
+        \\  key: Identifier a
+        \\  value: AssignmentPattern
+        \\    left: Identifier a
+        \\    right: AssignmentExpression operator==
+        \\      left: Identifier b
+        \\      right: Identifier c
+    );
+    try expect_parse_error(
+        "if",
+        setup_module,
+        parse_property_definition_shorthand_at_name,
+        1,
+        1,
+        "This reserved word cannot be a name.",
+    );
+    try expect_parse_error(
+        "await",
+        setup_module,
+        parse_property_definition_shorthand_at_name,
+        1,
+        1,
+        "`await` is a reserved word in a module.",
+    );
+    try expect_parse_error(
+        "arguments",
+        setup_field,
+        parse_property_definition_shorthand_at_name,
+        1,
+        1,
+        "A class field cannot use `arguments`.",
+    );
+    try expect_parse_error(
+        "a = {b = 1}",
+        setup_module,
+        parse_property_definition_shorthand_at_name,
+        1,
+        8,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+}
+
+test "__parse_parenthesized_or_arrow_finish" {
+    try expect_parse(
+        "a",
+        setup_module,
+        parse_parenthesized_or_arrow_finish_of_list,
+        \\Identifier a
+    );
+    try expect_parse(
+        "a, b",
+        setup_module,
+        parse_parenthesized_or_arrow_finish_of_list,
+        \\SequenceExpression
+        \\  expressions:
+        \\    Identifier a
+        \\    Identifier b
+    );
+    try expect_parse(
+        "a = 1, b, c => d",
+        setup_module,
+        parse_parenthesized_or_arrow_finish_of_list,
+        \\SequenceExpression
+        \\  expressions:
+        \\    AssignmentExpression operator==
+        \\      left: Identifier a
+        \\      right: Literal 1
+        \\    Identifier b
+        \\    ArrowFunctionExpression expression
+        \\      params:
+        \\        Identifier c
+        \\      body: Identifier d
     );
 }

@@ -44,6 +44,31 @@ pub fn create_symbol(rt: *Runtime, description: Value) Value {
 }
 
 //
+// The bit of a symbol's hash word that marks a private name (#x), which property keys lists
+// and proxies never show.
+//
+pub const private_bit: u64 = 1 << 63;
+
+//
+// Makes a private name: a symbol with the private bit, described by its source text "#x".
+//
+pub fn create_private_name(rt: *Runtime, description: Value) Value {
+    const made = create_symbol(rt, description);
+    const cell: *SymbolCell = @ptrFromInt(value_module.pointer_of(made));
+    cell.hash |= private_bit;
+    return made;
+}
+
+//
+// Returns whether a symbol is a private name.
+//
+pub fn is_private(value: Value) bool {
+    assert(value_module.is_symbol(value));
+    const cell: *const SymbolCell = @ptrFromInt(value_module.pointer_of(value));
+    return cell.hash & private_bit != 0;
+}
+
+//
 // Returns a symbol's description.
 //
 pub fn description_of(value: Value) Value {

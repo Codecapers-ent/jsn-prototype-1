@@ -1,0 +1,265 @@
+//
+// Error, the native error types (TypeError, RangeError, ReferenceError, SyntaxError, EvalError,
+// URIError) and AggregateError: constructors with the `cause` option, Error.prototype.toString,
+// the prototypes' name and message, V8's Error.captureStackTrace and the lazy `stack` accessor
+// every error starts with.
+//
+
+const std = @import("std");
+const array = @import("../array.zig");
+const conversions = @import("../conversions.zig");
+const define = @import("define.zig");
+const errors = @import("../errors.zig");
+const function = @import("../function.zig");
+const iteration = @import("../iteration.zig");
+const object = @import("../object.zig");
+const object_layout = @import("../object-layout.zig");
+const property_table = @import("../property-table.zig");
+const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const value_module = @import("../value.zig");
+
+const assert = std.debug.assert;
+const ErrorKind = errors.ErrorKind;
+const NativeCall = define.NativeCall;
+const NativeBody = define.NativeBody;
+const Runtime = runtime_state.Runtime;
+const Thrown = runtime_state.Thrown;
+const Value = value_module.Value;
+const argument = define.argument;
+const attribute = property_table.attribute;
+const undefined_value = value_module.undefined_value;
+
+//
+// One native error type: its kind, its name and its constructor body.
+//
+pub const NativeErrorType = struct {
+    kind: ErrorKind,
+    name: []const u8,
+    body: NativeBody,
+};
+
+//
+// The native error types besides Error and AggregateError, which inherit from Error.
+//
+pub const native_error_types = [_]NativeErrorType{
+    .{
+        .kind = .type_error,
+        .name = "TypeError",
+        .body = native_error_body(.type_error),
+    },
+    .{
+        .kind = .range_error,
+        .name = "RangeError",
+        .body = native_error_body(.range_error),
+    },
+    .{
+        .kind = .reference_error,
+        .name = "ReferenceError",
+        .body = native_error_body(.reference_error),
+    },
+    .{
+        .kind = .syntax_error,
+        .name = "SyntaxError",
+        .body = native_error_body(.syntax_error),
+    },
+    .{
+        .kind = .eval_error,
+        .name = "EvalError",
+        .body = native_error_body(.eval_error),
+    },
+    .{
+        .kind = .uri_error,
+        .name = "URIError",
+        .body = native_error_body(.uri_error),
+    },
+};
+
+//
+// Installs the error constructors and prototypes and the stack accessor functions.
+//
+pub fn install(rt: *Runtime) void {
+    const empty_name = runtime_state.name_value(rt, .empty);
+    const getter = define.create_function(rt, stack_getter, empty_name, 0);
+    define.set_intrinsic(rt, .error_stack_getter, getter);
+    const setter = define.create_function(rt, stack_setter, empty_name, 1);
+    define.set_intrinsic(rt, .error_stack_setter, setter);
+    const error_prototype = make_prototype(rt, runtime_state.intrinsic(rt, .object_prototype), "Error");
+    const error_constructor = define.create_constructor(rt, error_constructor_body, "Error", 1, error_prototype, 0);
+    define.set_intrinsic(rt, .error_prototype, error_prototype);
+    define.set_intrinsic(rt, .error_constructor, error_constructor);
+    _ = define.define_method(rt, error_prototype, "toString", to_string, 0);
+    _ = define.define_method(rt, error_constructor, "captureStackTrace", capture_stack_trace, 2);
+    define.define_value(rt, error_constructor, "stackTraceLimit", value_module.from_number(10), attribute.default_data);
+    inline for (native_error_types) |error_type| {
+        const prototype = make_prototype(rt, error_prototype, error_type.name);
+        const constructor = define.create_constructor(rt, error_type.body, error_type.name, 1, prototype, error_constructor);
+        define.set_intrinsic(rt, errors.prototype_of_kind(error_type.kind), prototype);
+        define.set_intrinsic(rt, constructor_of_kind(error_type.kind), constructor);
+    }
+    const aggregate_prototype = make_prototype(rt, error_prototype, "AggregateError");
+    const aggregate_constructor = define.create_constructor(
+        rt,
+        aggregate_error_body,
+        "AggregateError",
+        2,
+        aggregate_prototype,
+        error_constructor,
+    );
+    define.set_intrinsic(rt, .aggregate_error_prototype, aggregate_prototype);
+    define.set_intrinsic(rt, .aggregate_error_constructor, aggregate_constructor);
+}
+
+//
+// Makes an error prototype with its name and an empty message.
+//
+pub fn make_prototype(rt: *Runtime, parent: Value, name: []const u8) Value {
+    const prototype = object.create_object(rt, parent);
+    const name_key = runtime_state.name_value(rt, .name);
+    object.define_builtin_property(rt, prototype, name_key, string.string_from_latin1(rt, name));
+    const message_key = runtime_state.name_value(rt, .message);
+    object.define_builtin_property(rt, prototype, message_key, runtime_state.name_value(rt, .empty));
+    return prototype;
+}
+
+//
+// Returns the constructor intrinsic of an error kind.
+//
+pub fn constructor_of_kind(kind: ErrorKind) runtime_state.Intrinsic {
+    const prototype = errors.prototype_of_kind(kind);
+    return @enumFromInt(@intFromEnum(prototype) + 1);
+}
+
+comptime {
+    for (std.enums.values(ErrorKind)) |kind| {
+        const prototype = errors.prototype_of_kind(kind);
+        const constructor: runtime_state.Intrinsic = @enumFromInt(@intFromEnum(prototype) + 1);
+        const expected = @tagName(prototype)[0 .. @tagName(prototype).len - "prototype".len];
+        assert(std.mem.startsWith(u8, @tagName(constructor), expected));
+    }
+}
+
+//
+// Makes the error object of a constructor call: from new.target's prototype (the active
+// function's when called without new), with the message and the cause option.
+//
+pub fn create_from_call(rt: *Runtime, call: *const NativeCall, kind: ErrorKind, message_index: usize) Thrown!Value {
+    var new_target = call.new_target;
+    if (new_target == undefined_value) {
+        new_target = call.callee;
+    }
+    const prototype = try function.prototype_from_constructor(rt, new_target, errors.prototype_of_kind(kind));
+    const made = object.allocate_object(rt, object_layout.Object, .@"error", prototype);
+    const error_value = object_layout.value_of_object(made);
+    try errors.install_stack(rt, error_value);
+    const message = argument(call, message_index);
+    if (message != undefined_value) {
+        const text = try conversions.to_string(rt, message);
+        object.define_builtin_property(rt, error_value, runtime_state.name_value(rt, .message), text);
+    }
+    const options = argument(call, message_index + 1);
+    if (value_module.is_object(options)) {
+        const cause_key = runtime_state.name_value(rt, .cause);
+        if (try object.has_property(rt, options, cause_key)) {
+            const cause = try object.get(rt, options, cause_key, options);
+            object.define_builtin_property(rt, error_value, cause_key, cause);
+        }
+    }
+    return error_value;
+}
+
+//
+// Error(message, options).
+//
+pub fn error_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return create_from_call(rt, call, .@"error", 0);
+}
+
+//
+// Returns the constructor body of a native error type.
+//
+pub fn native_error_body(comptime kind: ErrorKind) NativeBody {
+    const Body = struct {
+        //
+        // NativeError(message, options).
+        //
+        pub fn body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+            return create_from_call(rt, call, kind, 0);
+        }
+    };
+    return Body.body;
+}
+
+//
+// AggregateError(errors, message, options): also defines `errors`, an array of the iterable's
+// values.
+//
+pub fn aggregate_error_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const error_value = try create_from_call(rt, call, .aggregate_error, 1);
+    const list = try iterable_to_array(rt, argument(call, 0));
+    object.define_builtin_property(rt, error_value, runtime_state.name_value(rt, .errors), list);
+    return error_value;
+}
+
+//
+// IteratorToList of an iterable, as an array.
+//
+pub fn iterable_to_array(rt: *Runtime, iterable: Value) Thrown!Value {
+    const record = try iteration.get_iterator(rt, iterable, false);
+    const result = array.create_array(rt, 0);
+    while (true) {
+        const next = try iteration.step(rt, record);
+        if (next == value_module.empty_value) {
+            return result;
+        }
+        array.append(rt, result, next);
+    }
+}
+
+//
+// Error.prototype.toString(): "name: message" with the defaults "Error" and "".
+//
+pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (!value_module.is_object(call.this)) {
+        return errors.throw_type_error(rt, "Error.prototype.toString requires that 'this' be an Object");
+    }
+    return errors.error_header_text(rt, call.this);
+}
+
+//
+// Error.captureStackTrace(target): gives an object a `stack` the way errors have one.
+//
+pub fn capture_stack_trace(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const target = argument(call, 0);
+    if (!value_module.is_object(target)) {
+        return errors.throw_invalid_argument_type(rt, "targetObject", "object", target);
+    }
+    try errors.install_stack(rt, target);
+    return undefined_value;
+}
+
+//
+// The getter of an error's `stack`: builds the text and keeps it as a data property.
+//
+pub fn stack_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (!value_module.is_object(call.this)) {
+        return undefined_value;
+    }
+    const stack = try errors.stack_text(rt, call.this);
+    errors.set_stack_value(rt, call.this, stack);
+    return stack;
+}
+
+//
+// The setter of an error's `stack`: keeps the value assigned as a data property.
+//
+pub fn stack_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (value_module.is_object(call.this)) {
+        errors.set_stack_value(rt, call.this, argument(call, 0));
+    }
+    return undefined_value;
+}
+
+test {
+    _ = @import("error.test.zig");
+}
