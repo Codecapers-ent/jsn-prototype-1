@@ -129,6 +129,7 @@ Each script has a `.md` file beside it with its arguments. Every test runs on ev
     ├── measure.zig             Runs a command and writes its wall time and peak memory, for the tests.
     └── lib/                    Holds the compiler library that main.zig calls.
         ├── compiler.zig        Loads the modules in parallel from a queue, then resolves and generates.
+        ├── worker-allocator.zig Gives each loading worker an allocator of its own, with no lock.
         ├── tokenizer.zig       Reads a source stream one token at a time.
         ├── parser.zig          Parses the tokens into the tree in ast.zig.
         ├── resolver.zig        Resolves each import and call to the function it names.
