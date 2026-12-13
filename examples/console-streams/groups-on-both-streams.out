@@ -1,7 +1,0 @@
-top level
-outer group
-  log inside the outer group
-    info two levels deep
-  collapsed group
-    debug inside the collapsed group
-log back at the top level

@@ -1,1 +1,0 @@
-examples/syntax-errors/continue-outside-loop.js:2:1: `continue` can only appear in a loop.

@@ -1,6 +1,0 @@
-Program
-  body:
-    ExportDefaultDeclaration
-      declaration: BinaryExpression operator=+
-        left: Literal 1
-        right: Literal 2

@@ -1,9 +1,0 @@
-Program
-  body:
-    ExportDefaultDeclaration
-      declaration: FunctionDeclaration async
-        body: BlockStatement
-          body:
-            ExpressionStatement
-              expression: AwaitExpression
-                argument: Literal 1

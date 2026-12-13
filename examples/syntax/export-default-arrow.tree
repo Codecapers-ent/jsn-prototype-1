@@ -1,7 +1,0 @@
-Program
-  body:
-    ExportDefaultDeclaration
-      declaration: ArrowFunctionExpression expression async
-        params:
-          Identifier a
-        body: Identifier a

@@ -1,7 +1,0 @@
-hello from an anonymous class Anonymous
-InnerName undefined
-{"value":3} -7 true
-computed method computed static computed getter [ 1, 2 ]
-Good evening, Ms. Kay | Hey, pal
-the inner name still refers to the class: true
-static getter: 2

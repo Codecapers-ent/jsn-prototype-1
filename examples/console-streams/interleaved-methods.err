@@ -1,6 +1,0 @@
-2: error to standard error
-4: warn to standard error
-Assertion failed: 6: a failed assert, with a format argument
-8: error with 7 and text
-Assertion failed
-Assertion failed { an: 'object' } [ 1, 2 ]

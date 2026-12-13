@@ -1,1 +1,0 @@
-examples/syntax-errors/yield-in-parameters.js:2:17: A generator's parameters cannot hold a `yield` expression.

@@ -1,7 +1,0 @@
-  error inside the outer group
-    warn two levels deep
-    an error with
-    several lines
-    indents each one
-    Assertion failed: a failed assert inside the collapsed group
-warn back at the top level

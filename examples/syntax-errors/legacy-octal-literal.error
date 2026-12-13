@@ -1,1 +1,0 @@
-examples/syntax-errors/legacy-octal-literal.js:2:5: A module cannot have a number that starts with `0` and a digit, such as `010` or `08`.

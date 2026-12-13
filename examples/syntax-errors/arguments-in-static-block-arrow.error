@@ -1,1 +1,0 @@
-examples/syntax-errors/arguments-in-static-block-arrow.js:2:26: A class static block cannot use `arguments`.

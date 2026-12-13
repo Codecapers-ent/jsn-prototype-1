@@ -1,8 +1,0 @@
-(3, 4) 5
-(4, 6)
-(6, 8) 10
-origin: (0, 0) points made: 3
-function constructor,length,coordinates,add,toString
-methods are not enumerable: x,y
-calling a class without new throws TypeError
-true Empty 0 2

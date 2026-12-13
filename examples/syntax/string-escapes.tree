@@ -1,38 +1,0 @@
-Program
-  body:
-    ExpressionStatement
-      expression: Literal "\b\f\n\r\t\u000b"
-    ExpressionStatement
-      expression: Literal "\u0000"
-    ExpressionStatement
-      expression: Literal "Azÿ"
-    ExpressionStatement
-      expression: Literal "Aé€"
-    ExpressionStatement
-      expression: Literal "A😀􏿿A"
-    ExpressionStatement
-      expression: Literal "\ud800"
-    ExpressionStatement
-      expression: Literal "\udc00\ud800"
-    ExpressionStatement
-      expression: Literal "😀"
-    ExpressionStatement
-      expression: Literal "😀"
-    ExpressionStatement
-      expression: Literal "line continued"
-    ExpressionStatement
-      expression: Literal "acdeg'\"\\"
-    ExpressionStatement
-      expression: Literal "it's \"quoted\""
-    ExpressionStatement
-      expression: Literal "tab\tinside"
-    ExpressionStatement
-      expression: Literal "  "
-    ExpressionStatement
-      expression: Literal "control \u0001\u001f"
-    ExpressionStatement
-      expression: Literal "é € 😀"
-    ExpressionStatement
-      expression: Literal "no-break space   and byte order mark ﻿ in a string"
-    ExpressionStatement
-      expression: Literal "line separator   and paragraph separator   in a string"

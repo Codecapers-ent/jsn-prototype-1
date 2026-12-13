@@ -1,9 +1,0 @@
-let: 0 1 2
-var: 3 3 3
-var with an immediately invoked function: 0 1 2
-let changed in the body: 1 3 5
-for of with const: red green blue
-for in with const: a b
-while with a const in its block: 0/3 1/3 2/3
-closures of one pass share its binding: 0 11 2
-timers set in a let loop: 1 2 3

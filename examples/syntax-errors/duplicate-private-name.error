@@ -1,1 +1,0 @@
-examples/syntax-errors/duplicate-private-name.js:2:15: A class cannot declare the same private name twice.

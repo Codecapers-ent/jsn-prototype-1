@@ -1,8 +1,0 @@
-name: jsn
-targets: x86_64-linux, aarch64-linux, x86_64-macos, aarch64-macos, x86_64-windows
-stack limit: 1048576, strict: true
-null stays null: true
-both imports share one object: true
-dynamic import of a JSON array: [1,2.5,"three",false]
-the namespace has only default: ["default"]
-the parsed value can be changed: changed

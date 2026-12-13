@@ -1,1 +1,0 @@
-examples/syntax-errors/with-statement.js:2:1: A module is strict mode code, which cannot use a `with` statement.

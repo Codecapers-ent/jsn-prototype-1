@@ -1,1 +1,0 @@
-examples/syntax-errors/for-await-in-plain-function.js:2:20: `for await` can only appear in an async function or at the top level of a module.

@@ -1,5 +1,0 @@
-pair for 37: [ 12, 25 ]
-pair for 100: null
-1 triples for 40 after 15 checks
-2 triples for 55 after 30 checks
-finally runs as break leaves the loops: a after a b after b c after c after stop

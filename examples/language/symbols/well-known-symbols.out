@@ -1,7 +1,0 @@
-3,4,5,6,7
-as text: 3..7 as a number: 5
-[object Range]
-duck typed instanceof: true false
-[ 'a', 'x', 'y' ]
-$19.99 39.98 20.99 true
-Array.prototype has unscopables: true

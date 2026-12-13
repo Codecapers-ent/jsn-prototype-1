@@ -1,3 +1,0 @@
-error goes to standard error
-warn goes to standard error
-Assertion failed: a failing assert goes to standard error

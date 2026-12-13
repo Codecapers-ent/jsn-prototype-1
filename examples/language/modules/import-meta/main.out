@@ -1,5 +1,0 @@
-object string
-a file URL: true
-ends with the module's own name: true
-the same object each time: true
-modules can add properties

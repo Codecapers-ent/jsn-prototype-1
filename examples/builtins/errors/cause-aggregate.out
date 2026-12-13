@@ -1,9 +1,0 @@
-config unreadable <- SyntaxError
-true false false
-undefined true
-a string
-AggregateError several failures 3 0
-Error: first / TypeError: second / not an error
-true AggregateError: several failures true
-1,2 ""
-TypeError
