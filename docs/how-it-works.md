@@ -37,6 +37,32 @@ The calling thread and the workers share no data structures and take no locks of
 
 A worker opens its file only while it reads it, and reads it through a buffer of its own, so at most `--parallel` files are open and at most `--parallel` buffers are in use at any time.
 
+### Stage timings
+
+`--timings` prints how long each stage of a compile took, so a person can see where the time goes and the performance tests can hold each stage to a target of its own. `main.zig` starts a stage clock from `stage-clock.zig` once it has read the arguments and passes it to `compile` in its options. Each stage is marked done as it ends, on the calling thread, and its time runs from the end of the stage before it, so the times add up to the whole compile:
+
+| Stage | Ends when | Marked by |
+| --- | --- | --- |
+| `load` | Every file is loaded and parsed and the modules are in load order. | `compile` |
+| `resolve` | Every call points at the function it calls. | `compile` |
+| `layout` | The place of every function and string is known and the executable's buffer is allocated. | The code generator |
+| `generate` | The code, the strings, the headers and, on macOS, the code signature are in the buffer. | The code generator |
+| `free` | The syntax trees and the compiler's tables are freed and the workers have stopped. | `main.zig` |
+| `write` | The executable is written to its file. | `main.zig` |
+
+Without `--timings` the compiler gets no clock, and marking a stage does nothing. The clock is the monotonic clock `std.Io` gives, which does not jump when the system time is changed. `main.zig` prints the times on standard error after writing the executable, one line a stage, after a first line that names the target the compile was for:
+
+```
+Timings in seconds, compiling for x86_64-linux:
+load 0.1112
+resolve 0.0174
+layout 0.0080
+generate 0.0579
+free 0.0105
+write 0.0469
+total 0.2519
+```
+
 ## Memory
 
 ```mermaid
@@ -153,5 +179,6 @@ The design choices that keep the code generator simple:
 - **Every target.** `scripts/test-targets.sh` compiles `examples/hello.js` for every target from one machine and checks the file format and processor in each executable's headers. It runs only by hand, before a push, because the workflows never write an executable for another platform: each workflow job builds jsn on its own platform's runner and runs the unit, smoke and performance tests there.
 - **Every function directly.** Every function but `main`, the private helpers included, has tests of its own that call it directly, as well as running under the tests of the functions that call it.
 - **Coverage.** `scripts/test-coverage.sh` runs the unit tests and one compile and one measure under kcov and fails unless every line of `src/` ran. The compile covers `main`, which a unit test cannot call because it ends the process. `build.zig` builds both binaries with the LLVM backend, because kcov reads the line tables LLVM writes.
-- **Performance.** Each `scripts/perf-*.sh` test compiles a generated program, or an example, with the optimized compiler and fails when the compile time or peak memory is above its target. [performance.md](performance.md) lists the targets. `scripts/test-performance.sh` runs them one at a time.
+- **Stage clock.** Its unit tests move the clock's last mark back a second and check that the second lands in the stage marked next, so they pass on a machine of any speed. The tests of `compile`, `__compile_generate` and `generate_executable` check each marks its own stages and no others, and a test of `run` checks `--timings` prints every stage.
+- **Performance.** Each `scripts/perf-*.sh` test compiles a generated program, or an example, with the optimized compiler and fails when the compile time or peak memory is above its target. The two stage tests, one with a million `console.log` statements and one with a million calls between modules, compile with `--timings` and hold each stage, code generation included, to a target of its own for the platform they run on. [performance.md](performance.md) lists the targets. `scripts/test-performance.sh` runs them one at a time.
 - **CI.** The [Test Compiler workflow](workflows/test-compiler.md) runs the unit tests, the smoke tests and the performance tests on every platform, each suite on each platform in its own job, and the coverage check on Linux x86_64, on every push to `main` and on pull requests. The scripts it calls write an overview of each suite to the run page, the same overview they print in a local run.

@@ -17,6 +17,7 @@ const code_generator = @import("code-generator.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const parser = @import("parser.zig");
 const resolver = @import("resolver.zig");
+const stage_clock_module = @import("stage-clock.zig");
 const target_module = @import("target.zig");
 const tokenizer_module = @import("tokenizer.zig");
 const worker_allocator_module = @import("worker-allocator.zig");
@@ -158,6 +159,12 @@ pub const CompileOptions = struct {
     // The platform to write the executable for. The default is the platform the compiler runs on.
     //
     target: target_module.Target = target_module.host_target,
+
+    //
+    // The clock to mark each stage done on, when the caller times the compile. compile marks the
+    // load, resolve, layout and generate stages, and the caller marks the rest.
+    //
+    stage_clock: ?*stage_clock_module.StageClock = null,
 };
 
 //
@@ -232,12 +239,14 @@ pub fn compile(
 
     const ordered_modules = try __compile_order_modules(gpa, files, load_order);
     defer __compile_free_ordered_modules(gpa, &ordered_modules);
+    stage_clock_module.mark_stage_done(options.stage_clock, .load);
 
     const executable = __compile_generate(
         gpa,
         io,
         &ordered_modules,
         options.target,
+        options.stage_clock,
         &module_diagnostic,
     ) catch |err| {
         switch (err) {
@@ -1060,8 +1069,9 @@ pub fn __compile_free_ordered_modules(gpa: Allocator, ordered_modules: *const Or
 
 //
 // Resolves every call of `ordered_modules` and builds the executable for `target`, so compile has
-// one place to report an error from either stage. Returns the bytes, owned by the caller. When
-// the program breaks a rule of either stage, it points `module_diagnostic` at the error, with the
+// one place to report an error from either stage. Marks the resolve, layout and generate stages
+// done on `stage_clock` when there is one. Returns the bytes, owned by the caller. When the
+// program breaks a rule of either stage, it points `module_diagnostic` at the error, with the
 // module's position in load order, and returns error.InvalidProgram. `io` runs the tasks that
 // hash the pages of a macOS executable's code signature.
 //
@@ -1070,6 +1080,7 @@ pub fn __compile_generate(
     io: std.Io,
     ordered_modules: *const OrderedModules,
     target: target_module.Target,
+    stage_clock: ?*stage_clock_module.StageClock,
     module_diagnostic: *ModuleDiagnostic,
 ) (Allocator.Error || diagnostic_module.ProgramError)![]u8 {
     assert(ordered_modules.modules.len >= 1);
@@ -1082,6 +1093,7 @@ pub fn __compile_generate(
         module_diagnostic,
     );
     defer gpa.free(resolution.call_targets);
+    stage_clock_module.mark_stage_done(stage_clock, .resolve);
 
     return code_generator.generate_executable(
         gpa,
@@ -1089,6 +1101,7 @@ pub fn __compile_generate(
         ordered_modules.modules,
         &resolution,
         target,
+        stage_clock,
         module_diagnostic,
     );
 }

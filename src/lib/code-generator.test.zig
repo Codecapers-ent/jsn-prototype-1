@@ -15,6 +15,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const macho_file = @import("macho-file.zig");
 const pe_file = @import("pe-file.zig");
 const resolver = @import("resolver.zig");
+const stage_clock_module = @import("stage-clock.zig");
 const target_module = @import("target.zig");
 const x86_64_code = @import("x86-64-code.zig");
 
@@ -160,6 +161,7 @@ test "generate_executable lays out headers, code and strings" {
         &two_module_program,
         &two_module_resolution,
         .x86_64_linux,
+        null,
         &module_diagnostic,
     );
     defer gpa.free(executable);
@@ -180,6 +182,34 @@ test "generate_executable lays out headers, code and strings" {
 }
 
 //
+// Checks generate_executable marks the layout and generate stages done on its clock: moving the
+// clock's last mark back a second puts that second in the layout stage, the first it marks.
+//
+test "generate_executable marks the layout and generate stages done" {
+    const gpa = std.testing.allocator;
+    var clock: stage_clock_module.StageClock = undefined;
+    stage_clock_module.init_stage_clock(&clock, std.testing.io);
+    clock.last_mark.nanoseconds -= std.time.ns_per_s;
+    const before_generate = std.Io.Clock.awake.now(std.testing.io);
+    var module_diagnostic: ModuleDiagnostic = undefined;
+    const executable = try code_generator.generate_executable(
+        gpa,
+        std.testing.io,
+        &two_module_program,
+        &two_module_resolution,
+        .x86_64_linux,
+        &clock,
+        &module_diagnostic,
+    );
+    defer gpa.free(executable);
+    const Stage = stage_clock_module.Stage;
+    try expect(clock.stage_nanoseconds[@intFromEnum(Stage.layout)] >= std.time.ns_per_s);
+    try expect(clock.stage_nanoseconds[@intFromEnum(Stage.generate)] < std.time.ns_per_s);
+    try expect(clock.last_mark.nanoseconds >= before_generate.nanoseconds);
+    try expectEqual(@as(u64, 0), clock.stage_nanoseconds[@intFromEnum(Stage.resolve)]);
+}
+
+//
 // Checks the executable for every target has its file format and processor in its headers, the
 // size its layout gives and the strings at the end of its code region.
 //
@@ -193,6 +223,7 @@ test "generate_executable writes the file format of every target" {
             &two_module_program,
             &two_module_resolution,
             target,
+            null,
             &module_diagnostic,
         );
         defer gpa.free(executable);
@@ -324,6 +355,7 @@ test "generate_executable handles an empty function" {
         &modules,
         &resolution,
         .x86_64_linux,
+        null,
         &module_diagnostic,
     );
     defer gpa.free(executable);
@@ -346,6 +378,7 @@ fn generate_example(gpa: Allocator) !void {
             &two_module_program,
             &two_module_resolution,
             target,
+            null,
             &module_diagnostic,
         );
         gpa.free(executable);
@@ -658,6 +691,7 @@ test "generate_executable reports an executable past the size limit" {
                 .entry_function_index = 0,
             },
             target,
+            null,
             &module_diagnostic,
         ));
         try expectEqual(0, module_diagnostic.module_index);

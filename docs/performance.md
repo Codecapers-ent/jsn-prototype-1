@@ -1,6 +1,6 @@
 # Performance
 
-The performance tests hold the compiler to targets for compile time and peak memory. Each test generates a program, or uses an example, compiles it with the optimized compiler and fails when a measurement is above its target. They run in a Performance tests job for each platform in the [Test Compiler workflow](workflows/test-compiler.md) on every push to `main`, so a change that makes the compiler slower or larger than a target on any platform turns the run red. Every platform has the same targets.
+The performance tests hold the compiler to targets for compile time and peak memory. Each test generates a program, or uses an example, compiles it with the optimized compiler and fails when a measurement is above its target. They run in a Performance tests job for each platform in the [Test Compiler workflow](workflows/test-compiler.md) on every push to `main`, so a change that makes the compiler slower or larger than a target on any platform turns the run red. Every platform has the same targets, except the stage targets, which are set for each platform.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix tmp/release
@@ -15,6 +15,8 @@ scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
 | [perf-many-modules](../scripts/perf-many-modules.md) | An entry module that imports 5,000 small modules. | Compile time at most 0.25 s. Peak memory at most 32 MiB. |
 | [perf-large-program](../scripts/perf-large-program.md) | 1,000 modules of 100 functions with 10 `console.log` lines each: about 50 MiB of source and a million statements. | Compile time at most 1.0 s at the default `--parallel` count. Peak memory at most 256 MiB. |
 | [perf-parallel-scaling](../scripts/perf-parallel-scaling.md) | 500 modules of 100 functions with 10 `console.log` lines each. | The default `--parallel` count takes at most 0.80 of the time `--parallel 1` takes, on a machine with 2 CPUs or more. Local runs only: CI leaves it out. |
+| [perf-stages-statements](../scripts/perf-stages-statements.md) | The program of perf-large-program: a million `console.log` statements. | Each stage of the compile at most its target for the platform, in [Stage targets](#stage-targets). Peak memory at most 256 MiB. |
+| [perf-stages-calls](../scripts/perf-stages-calls.md) | 1,000 modules of 100 exported functions with 10 calls each to functions of the next module: a million calls between modules. | Each stage of the compile at most its target for the platform, in [Stage targets](#stage-targets). Peak memory at most 256 MiB. |
 | [perf-streaming](../scripts/perf-streaming.md) | One 256 MiB entry module, almost all of it lines of spaces. | Compile time at most 1.0 s, at least 256 MiB a second. Peak memory at most 8 MiB, whatever the size of the file. |
 
 Each target is about twice what the compiler needs on a healthy 4-CPU machine, so a busy CI runner does not fail a test, while a change that doubles a cost does. A time is the middle of three compiles, and a peak memory is the largest of the three.
@@ -25,12 +27,28 @@ CI runs every test but perf-parallel-scaling. The CI runners' 2 CPUs are two thr
 scripts/perf-parallel-scaling.sh tmp/release/bin/jsn
 ```
 
+## Stage targets
+
+The two stage tests compile with `--timings`, which prints the time of each stage of the compile, and check each stage against its target for the platform the test runs on. So a change that slows code generation, or any other single stage, fails the test even when the total still meets its target, and every platform's own code generator is held to a target on its own runner. [how-it-works.md](how-it-works.md#stage-timings) says where each stage starts and ends. The runners differ, so each platform has its own targets, in seconds:
+
+| Platform | load | resolve | layout | generate | free | write |
+| --- | --- | --- | --- | --- | --- | --- |
+| x86_64-linux | 0.60 | 0.20 | 0.10 | 0.30 | 0.20 | 0.30 |
+| aarch64-linux | 0.60 | 0.20 | 0.10 | 0.30 | 0.20 | 0.30 |
+| x86_64-macos | 1.50 | 0.50 | 0.25 | 0.75 | 0.50 | 1.00 |
+| aarch64-macos | 0.60 | 0.20 | 0.10 | 0.30 | 0.20 | 0.30 |
+| x86_64-windows | 1.50 | 0.50 | 0.25 | 0.75 | 0.50 | 1.00 |
+| aarch64-windows | 1.50 | 0.50 | 0.25 | 0.75 | 0.50 | 1.00 |
+
+Both stage tests share these targets. A stage's time is the middle of three compiles.
+
 ## How the tests are measured
 
 - **The `measure` command.** `measure <output-file> <command> [<argument>...]` runs the command, waits for it and writes its wall time in seconds and its peak memory in KiB to the output file, on one line: `0.42 10240`. It exits with the command's exit code, or 1 when the command could not run or a signal ended it.
 - **The same measure on every platform.** `measure` gets the peak memory from the operating system when the compile ends, the way Zig's own build runner does: the peak resident set size on Linux and macOS and the peak working set on Windows. So the memory targets mean the same on every platform, and the tests need no other tool.
 - **Optimized build.** The targets are for the compiler built with `-Doptimize=ReleaseFast`, the build a person would use. A debug build is many times slower and is not held to them.
 - **One at a time.** `scripts/test-performance.sh` runs the tests one after another, never at once, so one test does not slow another down.
+- **Each stage.** `jsn --timings` times each stage on the compiler's own monotonic clock, from the end of the stage before it, and prints the times on standard error. The stage tests read them from there.
 - **The whole compile.** `measure`, which `zig build` builds beside the compiler, runs each compile and measures it from start to exit: reading the arguments, loading and parsing every file, resolving, generating and writing the executable. The generated files are written before the timing starts.
 
 ## Adding a test

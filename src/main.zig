@@ -1,7 +1,8 @@
 //
 // The jsn command: compiles a jsn program, from its entry file and the files it imports, into an
 // executable for the platform it runs on or the one --target names, reporting each problem on
-// standard error with a nonzero exit code.
+// standard error with a nonzero exit code. With --timings it also prints how long each stage of
+// the compile took.
 //
 
 const std = @import("std");
@@ -19,6 +20,7 @@ const measure = @import("measure.zig");
 const parser = @import("lib/parser.zig");
 const pe_file = @import("lib/pe-file.zig");
 const resolver = @import("lib/resolver.zig");
+const stage_clock_module = @import("lib/stage-clock.zig");
 const target_module = @import("lib/target.zig");
 const tokenizer = @import("lib/tokenizer.zig");
 const x86_64_code = @import("lib/x86-64-code.zig");
@@ -50,19 +52,21 @@ pub fn main(init: std.process.Init) !void {
 // The text run prints when the arguments are wrong.
 //
 pub const usage_text =
-    \\Usage: jsn [--parallel <count>] [--target <target>] <source.js> <executable>
+    \\Usage: jsn [--parallel <count>] [--target <target>] [--timings] <source.js> <executable>
     \\Compiles the jsn program <source.js> into the executable <executable>.
     \\<target> is the platform to write it for: x86_64-linux, aarch64-linux, x86_64-macos,
     \\aarch64-macos, x86_64-windows or aarch64-windows. The default is the platform jsn runs on.
+    \\--timings prints how long each stage of the compile took on standard error.
     \\
 ;
 
 //
 // Compiles the program whose entry file the arguments name into the executable they name, both
-// relative to `directory`, reading the files it imports from `directory` too. `gpa` must be safe
-// to use from several threads, because the compiler loads files in parallel. Returns the exit
-// code for the process: 0 on success, 1 when a file cannot be read or written or the program has
-// an error, and 2 when the arguments are wrong. Each problem is reported on `stderr`.
+// relative to `directory`, reading the files it imports from `directory` too. When they ask for
+// timings, it prints the time of each stage on `stderr` after writing the executable. `gpa` must
+// be safe to use from several threads, because the compiler loads files in parallel. Returns the
+// exit code for the process: 0 on success, 1 when a file cannot be read or written or the program
+// has an error, and 2 when the arguments are wrong. Each problem is reported on `stderr`.
 //
 pub fn run(
     io: std.Io,
@@ -92,6 +96,17 @@ pub fn run(
         .io = io,
         .directory = directory,
     };
+    //
+    // The clock starts after the arguments are read, so the load stage covers the compile from its
+    // first step.
+    //
+    var stage_clock: stage_clock_module.StageClock = undefined;
+    stage_clock_module.init_stage_clock(&stage_clock, io);
+    const used_stage_clock: ?*stage_clock_module.StageClock = if (run_arguments.timings)
+        &stage_clock
+    else
+        null;
+
     var error_report: compiler.ErrorReport = undefined;
     const executable = compiler.compile(
         gpa,
@@ -105,6 +120,7 @@ pub fn run(
         .{
             .parallel = run_arguments.parallel,
             .target = run_arguments.target,
+            .stage_clock = used_stage_clock,
         },
         &error_report,
     ) catch |err| switch (err) {
@@ -129,6 +145,7 @@ pub fn run(
         },
     };
     defer gpa.free(executable);
+    stage_clock_module.mark_stage_done(used_stage_clock, .free);
 
     directory.writeFile(io, .{
         .sub_path = run_arguments.executable_path,
@@ -147,6 +164,10 @@ pub fn run(
         return 1;
     };
     assert(executable.len > 0);
+    stage_clock_module.mark_stage_done(used_stage_clock, .write);
+    if (run_arguments.timings) {
+        try stage_clock_module.write_stage_timings(&stage_clock, run_arguments.target, stderr);
+    }
     return 0;
 }
 
@@ -194,6 +215,11 @@ pub const RunArguments = struct {
     // The platform to write the executable for.
     //
     target: target_module.Target,
+
+    //
+    // Whether to print the time of each stage of the compile.
+    //
+    timings: bool,
 };
 
 //
@@ -217,9 +243,9 @@ pub const ArgumentError = error{
 };
 
 //
-// Reads `arguments`, the program name then `[--parallel <count>] [--target <target>] <source.js>
-// <executable>`, with the options in either order, into `run_arguments`, so run knows what to
-// compile, or returns why the command line is wrong.
+// Reads `arguments`, the program name then `[--parallel <count>] [--target <target>] [--timings]
+// <source.js> <executable>`, with the options in any order, into `run_arguments`, so run knows
+// what to compile, or returns why the command line is wrong.
 //
 pub fn __run_parse_arguments(
     arguments: []const [:0]const u8,
@@ -227,15 +253,21 @@ pub fn __run_parse_arguments(
 ) ArgumentError!void {
     var parallel: ?u32 = null;
     var target: ?target_module.Target = null;
+    var timings = false;
 
     //
-    // Each option takes two arguments and there are two options, so the loop runs at most twice
-    // and stops with two arguments left for the paths.
+    // There are three options, each at most once, so the loop runs at most three times and stops
+    // with two arguments left for the paths. --timings takes one argument and the others take two.
     //
     var index: u32 = 1;
     while (arguments.len - index > 2) {
-        assert(index <= 3);
+        assert(index <= 5);
         const option = arguments[index];
+        if (std.mem.eql(u8, option, "--timings") and !timings) {
+            timings = true;
+            index += 1;
+            continue;
+        }
         const value = arguments[index + 1];
         if (std.mem.eql(u8, option, "--parallel") and parallel == null) {
             parallel = __run_parse_arguments_count(value) orelse {
@@ -260,6 +292,7 @@ pub fn __run_parse_arguments(
         .executable_path = arguments[index + 1],
         .parallel = parallel orelse compiler.parallel_default,
         .target = target orelse target_module.host_target,
+        .timings = timings,
     };
     assert(run_arguments.parallel >= 1);
     assert(run_arguments.parallel <= compiler.parallel_max);
@@ -386,6 +419,7 @@ test {
     _ = parser;
     _ = pe_file;
     _ = resolver;
+    _ = stage_clock_module;
     _ = target_module;
     _ = tokenizer;
     _ = x86_64_code;
