@@ -1,0 +1,31 @@
+Program
+  body:
+    ForInStatement
+      left: Identifier async
+      right: ObjectExpression
+      body: EmptyStatement
+    ForInStatement
+      left: MemberExpression
+        object: Identifier async
+        property: Identifier x
+      right: Identifier o
+      body: EmptyStatement
+    ForOfStatement
+      left: MemberExpression
+        object: Identifier async
+        property: Identifier x
+      right: Identifier o
+      body: EmptyStatement
+    ForOfStatement
+      left: Identifier async
+      right: Identifier x
+      body: EmptyStatement
+    ForStatement
+      init: ArrowFunctionExpression async
+        params:
+          Identifier of
+        body: BlockStatement
+      body: EmptyStatement
+    ForStatement
+      init: Identifier async
+      body: EmptyStatement

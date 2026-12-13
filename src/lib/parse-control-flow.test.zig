@@ -489,6 +489,22 @@ test "parse_for_statement parses every form of for loop" {
         \\  body: EmptyStatement
         \\
     );
+    try expect_parse("for (async in b) ;", statement,
+        \\ForInStatement
+        \\  left: Identifier async
+        \\  right: Identifier b
+        \\  body: EmptyStatement
+        \\
+    );
+    try expect_parse("for (async.x in b) ;", statement,
+        \\ForInStatement
+        \\  left: MemberExpression
+        \\    object: Identifier async
+        \\    property: Identifier x
+        \\  right: Identifier b
+        \\  body: EmptyStatement
+        \\
+    );
     try expect_parse("for ((async) of b) ;", statement,
         \\ForOfStatement
         \\  left: Identifier async
@@ -579,6 +595,34 @@ test "__parse_for_statement_after_parenthesis checks the left side of for-in and
     try init_fixture(gpa, &fixture, "for (async of b) ;");
     defer deinit_fixture(gpa, &fixture);
     try expectError(error.InvalidSyntax, statement(gpa, &fixture.parser));
+}
+
+//
+// A bare `async` before `in` is the left side of a for-in statement, not an arrow function with
+// the parameter `in`; with `for await` the head must still be a for-of statement.
+//
+test "__parse_for_statement_after_parenthesis reads `async in` as a for-in head" {
+    const statement = parse_control_flow.parse_for_statement;
+    try expect_parse("for (async in {}) ;", statement,
+        \\ForInStatement
+        \\  left: Identifier async
+        \\  right: ObjectExpression
+        \\  body: EmptyStatement
+        \\
+    );
+    try expect_parse("for (async; ;) ;", statement,
+        \\ForStatement
+        \\  init: Identifier async
+        \\  body: EmptyStatement
+        \\
+    );
+    try expect_parse_error(
+        "for (async \\u0069n b) ;",
+        statement,
+        1,
+        12,
+        "This reserved word cannot be a name.",
+    );
 }
 
 test "__parse_for_statement_check_async_of refuses a bare `async` before `of`" {

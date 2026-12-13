@@ -662,6 +662,8 @@ test "check_identifier refuses reserved words and the names a context forbids" {
     static_block.in_static_block = true;
     var class_field = module;
     class_field.forbids_arguments = true;
+    var static_block_arguments = static_block;
+    static_block_arguments.forbids_arguments = true;
     try expect_check_identifier("name", module, true, null);
     try expect_check_identifier("eval", module, false, null);
     try expect_check_identifier("arguments", module, false, null);
@@ -686,9 +688,46 @@ test "check_identifier refuses reserved words and the names a context forbids" {
         false,
         "A class field cannot use `arguments`.",
     );
+    try expect_check_identifier(
+        "arguments",
+        static_block_arguments,
+        false,
+        "A class static block cannot use `arguments`.",
+    );
     const declare_message = "A module cannot declare `eval` or `arguments`.";
     try expect_check_identifier("eval", module, true, declare_message);
     try expect_check_identifier("arguments", module, true, declare_message);
+}
+
+//
+// check_label_identifier lets `arguments` name a label where class fields and static blocks
+// forbid it as a reference, restores that rule afterwards, and still refuses reserved words.
+//
+test "check_label_identifier allows `arguments` where a reference cannot use it" {
+    const gpa = std.testing.allocator;
+    var static_block = parser_module.module_context;
+    static_block.forbids_arguments = true;
+    static_block.in_static_block = true;
+    {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, "arguments");
+        defer deinit_fixture(gpa, &fixture);
+        fixture.parser.context = static_block;
+        try parser_module.check_label_identifier(&fixture.parser);
+        try expect(fixture.parser.context.forbids_arguments);
+    }
+    {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, "yield");
+        defer deinit_fixture(gpa, &fixture);
+        fixture.parser.context = static_block;
+        try expectError(
+            error.InvalidSyntax,
+            parser_module.check_label_identifier(&fixture.parser),
+        );
+        try expect_diagnostic(&fixture, 1, 1, "This reserved word cannot be a name.");
+        try expect(fixture.parser.context.forbids_arguments);
+    }
 }
 
 test "parse_binding_identifier parses a name a module can declare" {
