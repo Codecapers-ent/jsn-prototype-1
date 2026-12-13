@@ -41,7 +41,7 @@ A worker opens its file only while it reads it, and reads it through a buffer of
 
 ```mermaid
 flowchart TB
-    buffer["Read buffer per worker<br>a few KiB, reused for each file the worker loads"]
+    buffer["Read buffer per worker<br>64 KiB, reused for each file the worker loads"]
     token["Current and next token per worker<br>overwritten as the parser moves on"]
     tree["Syntax tree per module<br>owns copies of its names, paths and messages, freed after code generation"]
     executable["Executable buffer<br>owned by main.zig after code generation"]
@@ -54,7 +54,7 @@ flowchart TB
 - The tokenizer and parser keep only the current token and the next one. There is no list of tokens.
 - Each module's tree owns copies of the names, module paths and messages it holds, with the line and column of each, and its lists of imports, functions and statements. It is freed once the code generator is done. So the memory a compile needs grows with the names and messages in the program, not with the size of its files: whitespace takes no memory at all.
 - Each thread has an allocator of its own, and each allocation is freed with the allocator that made it, on the thread that made it. The calling thread uses the allocator `compile` is given, for the queue, the set of files and everything after loading. Each worker makes its own worker allocator in `worker-allocator.zig` when it starts, and allocates its syntax trees, its tokenizer's text and its import paths with it. The calling thread only reads a worker's trees, after the report that hands them over, and the worker frees them when compiling is over.
-- A worker allocator never waits on a lock, because only its own thread uses it. It cuts slabs of 64 KiB into blocks of one size each, a power of two, keeps freed blocks for the next allocation of the same size and gives every slab back to the system when its worker stops. Blocks larger than half a slab come straight from the system. This matters for speed: with one allocator shared by every worker, workers waited on each other to allocate, and ten workers on two CPUs compiled a large program more slowly than one worker did.
+- A worker allocator never waits on a lock, because only its own thread uses it. It cuts slabs of 4 MiB into blocks of one size each, a power of two, keeps freed blocks for the next allocation of the same size and gives every slab back to the system when its worker stops. Blocks larger than half a slab come straight from the system. This matters for speed in two ways. With one allocator shared by every worker, workers waited on each other to allocate, and ten workers on two CPUs compiled a large program more slowly than one worker did. And an allocator that gives memory back to the system after each file makes the system stop every CPU the process runs on to forget the old pages, which costs most on the virtual machines CI runs on. Slabs this size hold all but the largest lists of a syntax tree, so a worker reuses the same memory for file after file.
 - The queue, the set of files and the list of modules belong to the calling thread and are freed at the end of the compile.
 - The resolver's tables, the set of names per module and the function each call names, belong to the compiler and are freed once the code generator is done.
 - The code generator works out the file size before it writes anything, makes one allocation of exactly that size and returns it. `main.zig` frees it after writing the file.
