@@ -1,0 +1,30 @@
+# Performance
+
+The performance tests hold the compiler to targets for compile time and peak memory. Each test generates a program, or uses an example, compiles it with the optimized compiler and fails when a measurement is above its target. They run in the Performance tests job of the [Test Compiler workflow](workflows/test-compiler.md) on every push to `main`, so a change that makes the compiler slower or larger than a target turns the run red.
+
+```sh
+zig build -Doptimize=ReleaseFast --prefix tmp/release
+scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
+```
+
+## Targets
+
+| Test | Program | Target |
+| --- | --- | --- |
+| [perf-hello](../scripts/perf-hello.md) | `examples/hello.js` | Compile time at most 0.05 s. Peak memory at most 8 MiB. |
+| [perf-many-modules](../scripts/perf-many-modules.md) | An entry module that imports 5,000 small modules. | Compile time at most 0.25 s. Peak memory at most 32 MiB. |
+| [perf-large-program](../scripts/perf-large-program.md) | 1,000 modules of 100 functions with 10 `console.log` lines each: about 50 MiB of source and a million statements. | Compile time at most 1.0 s at the default `--parallel` count. Peak memory at most 256 MiB. |
+| [perf-parallel-scaling](../scripts/perf-parallel-scaling.md) | 500 modules of 100 functions with 10 `console.log` lines each. | The default `--parallel` count takes at most 0.80 of the time `--parallel 1` takes, on a machine with 2 CPUs or more. |
+| [perf-streaming](../scripts/perf-streaming.md) | One 256 MiB entry module, almost all of it lines of spaces. | Compile time at most 1.0 s, at least 256 MiB a second. Peak memory at most 8 MiB, whatever the size of the file. |
+
+Each target is about twice what the compiler needs on a healthy 4-CPU machine, so a busy CI runner does not fail a test, while a change that doubles a cost does. A time is the middle of three compiles, and a peak memory is the largest of the three.
+
+## How the tests are measured
+
+- **Optimized build.** The targets are for the compiler built with `-Doptimize=ReleaseFast`, the build a person would use. A debug build is many times slower and is not held to them.
+- **One at a time.** `scripts/test-performance.sh` runs the tests one after another, never at once, so one test does not slow another down.
+- **The whole compile.** GNU `time` measures the compiler from start to exit: reading the arguments, loading and parsing every file, resolving, generating and writing the executable. The generated files are written before the timing starts.
+
+## Adding a test
+
+A new performance test is a script `scripts/perf-<name>.sh` that takes the compiler as its one argument, sources `scripts/perf-test-lib.sh` and checks each measurement with `perf_check`. `scripts/test-performance.sh` runs every `perf-*.sh` script it finds, so a new test needs no other change. Each new language feature that adds work to a compile gets a test or a bigger program in an existing test, and its target goes in the table above.

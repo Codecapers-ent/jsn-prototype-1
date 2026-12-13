@@ -1,0 +1,14 @@
+# perf-hello.sh
+
+A performance test of the cost of starting the compiler and its workers. It compiles `examples/hello.js` three times with the given compiler and checks that the compile takes at most 0.05 s and the peak memory is at most 8 MiB.
+
+```sh
+zig build -Doptimize=ReleaseFast --prefix tmp/release
+scripts/perf-hello.sh tmp/release/bin/jsn
+```
+
+| Argument | Required | What it does |
+| --- | --- | --- |
+| `<compiler>` | Yes | The path of the jsn compiler to test, built with `-Doptimize=ReleaseFast`. |
+
+It needs GNU `time` at `/usr/bin/time`. It prints `MET` or `MISSED` for each target, then exits with code 0 and prints `PASS` when every target was met, and exits with code 1 and prints `FAIL` otherwise. [docs/performance.md](../docs/performance.md) lists every target.

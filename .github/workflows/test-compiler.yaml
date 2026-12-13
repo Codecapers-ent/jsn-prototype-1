@@ -1,6 +1,7 @@
 #
-# Tests the jsn compiler: runs every unit test, runs the smoke test of every example and checks
-# that the unit tests and a compile run every line of src/. It only reads the repository and
+# Tests the jsn compiler: runs every unit test, runs the smoke test of every example, checks
+# that the unit tests and a compile run every line of src/ and checks the optimized compiler
+# against its performance targets. It only reads the repository and
 # changes nothing. It runs on every push to main, on pull requests that change the compiler, its
 # examples or its tests, and by hand from the Actions tab. docs/workflows/test-compiler.md
 # describes it.
@@ -135,3 +136,42 @@ jobs:
       #
       - name: Check the coverage
         run: scripts/test-coverage.sh tmp/coverage
+
+  #
+  # Builds the optimized compiler and runs every performance test, one at a time, against its
+  # time and memory targets. It needs no other job.
+  #
+  performance-tests:
+    name: Performance tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # The performance tests measure each compile's time and peak memory with GNU time.
+      #
+      - name: Install GNU time
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes time
+
+      #
+      # The targets are for the optimized compiler, so this builds it into tmp/release.
+      #
+      - name: Build the optimized compiler
+        run: zig build -Doptimize=ReleaseFast --prefix tmp/release
+
+      #
+      # Runs every performance test and writes the overview to the run summary.
+      #
+      - name: Run the performance tests
+        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance

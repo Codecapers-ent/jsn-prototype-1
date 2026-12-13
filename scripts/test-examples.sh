@@ -3,7 +3,7 @@
 # Runs the smoke test of every example, all at once, with the jsn compiler given as the first
 # argument, saves each one's output to a log and writes the overview of the results with
 # scripts/write-test-overview.sh. The smoke tests are the scripts/test-*.sh scripts other than
-# this one, test-unit.sh and test-coverage.sh. Exits with code 1, after printing the log of each
+# this one, test-unit.sh, test-coverage.sh and test-performance.sh. Exits with code 1, after printing the log of each
 # failed smoke test, when any smoke test fails.
 #
 
@@ -23,7 +23,7 @@ results_file="$log_directory/examples.results"
 smoke_tests=()
 for script in "$repository_root"/scripts/test-*.sh; do
   case "$(basename "$script")" in
-    test-examples.sh | test-unit.sh | test-coverage.sh) ;;
+    test-examples.sh | test-unit.sh | test-coverage.sh | test-performance.sh) ;;
     *) smoke_tests+=("$script") ;;
   esac
 done
