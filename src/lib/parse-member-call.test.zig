@@ -1932,3 +1932,26 @@ test "parse_left_hand_side_or_arrow leaves a `=>` on the next line after `async(
     try expect(syntax_tree.node_at(&test_parser.tree, node).data == .call_expression);
     try expect(test_parser.parser.current.kind == .arrow);
 }
+
+//
+// Checks that parse_left_hand_side_or_arrow refuses `async`, a line break, then parameters and
+// `=>` on their line, at the `async`, the line node reports, and still reads `async\n(a)` with no
+// `=>` after it as a call.
+//
+test "parse_left_hand_side_or_arrow refuses a line break between `async` and arrow parameters" {
+    try expect_parse_error(
+        "async\n(a) => a",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        1,
+        1,
+        "No line break can come between `async` and an arrow function's parameters.",
+    );
+    const gpa = std.testing.allocator;
+    var test_parser: operators_test.TestParser = undefined;
+    defer operators_test.deinit_test_parser(gpa, &test_parser);
+    try operators_test.init_test_parser(gpa, &test_parser, "async\n(a);", setup_module);
+    const node = try parse_left_hand_side_or_arrow_with_arrow(gpa, &test_parser.parser);
+    try expect(syntax_tree.node_at(&test_parser.tree, node).data == .call_expression);
+    try expect(test_parser.parser.current.kind == .semicolon);
+}

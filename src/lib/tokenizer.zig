@@ -1488,8 +1488,8 @@ pub fn __read_escape(
 // raw text in `raw`, both with a carriage return and line feed pair or a lone carriage return read
 // as a line feed, and `token` gets both and invalid_escape, with an empty `text` when an escape is
 // invalid. Returns template_middle when it ended at `${` and template_tail at the backtick. A
-// template with no closing backtick or bytes that are not UTF-8 fill in `diagnostic` and return
-// error.InvalidSyntax.
+// template with no closing backtick (reported at the end of the input) or bytes that are not UTF-8
+// fill in `diagnostic` and return error.InvalidSyntax.
 //
 pub fn __read_template_part(
     gpa: Allocator,
@@ -1506,7 +1506,8 @@ pub fn __read_template_part(
     part: while (true) {
         try __take_run(gpa, tokenizer, __is_template_byte, text, raw);
         const byte = try __peek_byte(tokenizer, 0) orelse {
-            return __fail(diagnostic, token.location, "This template has no closing backtick.");
+            // At the end of the input, where node reports it, since the backtick could go there.
+            return __fail(diagnostic, tokenizer.location, "This template has no closing backtick.");
         };
         switch (byte) {
             '`' => {

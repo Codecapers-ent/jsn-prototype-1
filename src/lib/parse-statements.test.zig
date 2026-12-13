@@ -779,28 +779,28 @@ test "parse_variable_declaration refuses a missing initializer and a bad name" {
         "const a;",
         parse_declaration,
         1,
-        8,
+        7,
         "A `const` declaration needs an initializer, `= value`.",
     );
     try expect_parse_error(
         "let [a];",
         parse_declaration,
         1,
-        8,
+        5,
         "A declaration with a pattern needs an initializer, `= value`.",
     );
     try expect_parse_error(
         "var {a}, b",
         parse_declaration,
         1,
-        8,
+        5,
         "A declaration with a pattern needs an initializer, `= value`.",
     );
     try expect_parse_error(
         "const a, b of c",
         parse_for_declaration,
         1,
-        8,
+        7,
         "A `const` declaration needs an initializer, `= value`.",
     );
     try expect_parse_error(
@@ -822,7 +822,28 @@ test "__parse_variable_declaration_check_missing_initializer allows var and let 
     try check(&fixture.parser, .@"var", name, false);
     try check(&fixture.parser, .let, name, true);
     try expectError(error.InvalidSyntax, check(&fixture.parser, .@"const", name, true));
-    try expect_diagnostic(&fixture, 1, 3, "A `const` declaration needs an initializer, `= value`.");
+    try expect_diagnostic(&fixture, 1, 1, "A `const` declaration needs an initializer, `= value`.");
+}
+
+//
+// A declaration whose binding ends its line points the missing-initializer error at the binding,
+// not at the token on the next line, the line node reports.
+//
+test "parse_variable_declaration points a missing initializer at the binding's line" {
+    try expect_parse_error(
+        "const a\n;",
+        parse_declaration,
+        1,
+        7,
+        "A `const` declaration needs an initializer, `= value`.",
+    );
+    try expect_parse_error(
+        "let { a }\nf();",
+        parse_declaration,
+        1,
+        5,
+        "A declaration with a pattern needs an initializer, `= value`.",
+    );
 }
 
 //

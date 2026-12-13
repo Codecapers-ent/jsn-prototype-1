@@ -1,2 +1,2 @@
 // `++` takes only a name or a member.
-++f()
+++(a + b);
