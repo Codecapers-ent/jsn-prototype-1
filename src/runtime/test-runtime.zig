@@ -28,9 +28,10 @@ pub const TestRuntime = struct {
     rt: *Runtime,
 
     //
-    // Makes the runtime and installs every built-in of its realm.
+    // Makes the runtime and installs every built-in of its realm. Inline, so @frameAddress() is
+    // the calling test's frame: the GC's conservative stack scan then covers the test's locals.
     //
-    pub fn init(self: *TestRuntime) void {
+    pub inline fn init(self: *TestRuntime) void {
         platform_module.init_platform(&self.platform, .linux, &imports_none);
         self.rt = realm.create_runtime(&self.platform, @frameAddress());
     }

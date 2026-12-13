@@ -1,11 +1,11 @@
 //
-// Compiles source text at run time to native code, for indirect eval and the Function
-// constructors (ECMA-262 PerformEval and CreateDynamicFunction). Never an interpreter: the text is
+// Compiles source text at run time to native code, for the Function constructors (ECMA-262
+// CreateDynamicFunction); eval is not supported (builtins/eval.zig). Never an interpreter: the text is
 // parsed as a script (parser.parse_script_item), lowered with lower-script.zig, given to the
 // backend, laid out and patched by jit-link.zig in memory from jit-memory.zig, then called.
 //
 // Done so far: the source text CreateDynamicFunction builds. The steps after it (parse, lower,
-// backend, link, run) are the next worker's; see the eval progress notes.
+// backend, link, run) are the next worker's.
 //
 
 const std = @import("std");

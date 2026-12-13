@@ -50,3 +50,57 @@ test "normalize folds dot segments" {
     try testing.expectEqualStrings("a/c", elements.normalize(&buffer, "./a/./c").?);
     try testing.expectEqualStrings("../x", elements.normalize(&buffer, "../x").?);
 }
+
+test "normalize folds a leading parent and refuses a path that does not fit" {
+    var buffer: [4]u8 = undefined;
+    try testing.expectEqualStrings("b", elements.normalize(&buffer, "a/../b").?);
+    try testing.expect(elements.normalize(&buffer, "abcdef") == null);
+}
+
+test "super property get and set use the home object's prototype" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const base = object.create_plain_object(rt);
+    const home = object.create_plain_object(rt);
+    _ = try object.set_prototype_of(rt, home, base);
+    const this = object.create_plain_object(rt);
+    const key = object.key_from_bytes(rt, "p");
+    const one = value_module.from_number(1);
+    try testing.expectEqual(one, elements.jsn_set_super_property(rt, home, this, key, one));
+    // The write lands on the receiver, so the base still has no `p`.
+    try testing.expectEqual(one, try object.get(rt, this, key, this));
+    try testing.expectEqual(value_module.undefined_value, elements.jsn_get_super_property(rt, home, this, key));
+    _ = try object.set_prototype_of(rt, home, value_module.null_value);
+    try testing.expectEqual(value_module.exception_value, elements.jsn_get_super_property(rt, home, this, key));
+    _ = promise.take_exception(rt);
+    // A frozen receiver refuses the write, which a strict super assignment throws.
+    _ = try object.set_prototype_of(rt, home, base);
+    _ = try object.set_integrity_level(rt, this, true);
+    try testing.expectEqual(value_module.exception_value, elements.jsn_set_super_property(rt, home, this, key, one));
+    _ = promise.take_exception(rt);
+}
+
+test "template objects are made once with cooked, undefined and raw parts" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    // Two parts: cooked "a" raw "a"; cooked undefined raw "\\u".
+    const record = [_]u64{ 2, 1, 1, 'a' | ('a' << 8), std.math.maxInt(u64), 2, '\\' | ('u' << 8) };
+    var cell: value_module.Value = 0;
+    const strings = elements.jsn_template_object(rt, @intFromPtr(&cell), @intFromPtr(&record));
+    try testing.expectEqual(strings, cell);
+    try testing.expectEqual(strings, elements.jsn_template_object(rt, @intFromPtr(&cell), 0));
+    try testing.expectEqual(value_module.undefined_value, try object.get(rt, strings, object.index_key(1), strings));
+}
+
+test "arguments objects hold the values and a length" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const values = [_]value_module.Value{ value_module.from_number(4), value_module.from_number(5) };
+    const arguments = elements.jsn_arguments_create(rt, 2, @intFromPtr(&values), value_module.undefined_value);
+    try testing.expectEqual(values[1], try object.get(rt, arguments, object.index_key(1), arguments));
+    const length = try object.get(rt, arguments, runtime_state.name_value(rt, .length), arguments);
+    try testing.expectEqual(value_module.from_number(2), length);
+}

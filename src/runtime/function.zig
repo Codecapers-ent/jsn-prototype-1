@@ -10,6 +10,7 @@ const std = @import("std");
 const async_function = @import("async-function.zig");
 const conversions = @import("conversions.zig");
 const errors = @import("errors.zig");
+const stack_limit = @import("stack-limit.zig");
 const function_info = @import("function-info.zig");
 const generator = @import("generator.zig");
 const intern = @import("intern.zig");
@@ -257,6 +258,7 @@ pub fn call_function(rt: *Runtime, callee: Value, this: Value, arguments: []cons
 // Runs a function object's machine code with the compiled-function signature.
 //
 pub fn invoke_code(rt: *Runtime, callee: Value, this: Value, arguments: []const Value, new_target: Value) Thrown!Value {
+    try stack_limit.check_stack(rt);
     const layout = function_of(callee);
     const code: CompiledFunction = @ptrFromInt(layout.code);
     const empty: [1]Value = .{value_module.undefined_value};

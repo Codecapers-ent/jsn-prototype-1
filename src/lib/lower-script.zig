@@ -1,5 +1,5 @@
 //
-// Parses a script, the code an indirect eval or a Function constructor runs, and lowers its syntax
+// Parses a script, the code a Function constructor runs, and lowers its syntax
 // tree to IR, reusing the module lowering. The runtime compiles the result at run time
 // (jit-compiler.zig) to native code.
 //
@@ -12,11 +12,10 @@
 // index of its own; the FunctionInfo records of the script's functions still carry a module-index
 // word that data_patches names, and the runtime's linker writes the calling module's index there.
 //
-// Known gaps, for the next worker: the spec makes the top-level var and function declarations of
-// an indirect eval properties of the global object (GlobalDeclarationInstantiation) and its
-// let/const bindings live in a fresh declarative environment; here every top-level binding is a
-// cell of the script, so a later script does not see `var x` as globalThis.x. The completion value
-// counts top-level expression statements only, not those nested in blocks, loops or `if`.
+// eval is not supported (jsn compiles programs ahead of time), so no script here is eval code: a
+// direct eval call is a syntax error in the parser and the global eval function throws an
+// EvalError. The completion value counts top-level expression statements only, not those nested in
+// blocks, loops or `if`.
 //
 
 const std = @import("std");
@@ -60,7 +59,7 @@ pub const ParsedScript = struct {
 };
 
 //
-// Parses `source`, the text of eval code or of a dynamic function, as a Script into `parsed`,
+// Parses `source`, the text of a dynamic function, as a Script into `parsed`,
 // which the caller frees with free_parsed_script once parse_script returns without an error. On
 // error.InvalidSyntax parsed.diagnostic holds the message for the SyntaxError the runtime throws,
 // and everything else is already freed. The source is copied and padded with the 4 spaces the

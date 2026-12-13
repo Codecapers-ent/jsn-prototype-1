@@ -28,3 +28,20 @@ test "Function.prototype returns undefined and %ThrowTypeError% throws" {
     try testing.expect(!(try object.is_extensible(rt, thrower)));
     try testing.expect(fundamental.try_prevent_extensions(rt, object.create_object(rt, value_module.null_value)));
 }
+
+test "Function.prototype.caller and .arguments are %ThrowTypeError% accessors and it is frozen" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const function_prototype = runtime_state.intrinsic(rt, .function_prototype);
+    const thrower = runtime_state.intrinsic(rt, .throw_type_error);
+    try testing.expect(!(try object.is_extensible(rt, thrower)));
+    for ([_][]const u8{ "caller", "arguments" }) |name| {
+        var descriptor: object.PropertyDescriptor = .{};
+        try testing.expect(try object.get_own_property(rt, function_prototype, define.key_of(rt, name), &descriptor));
+        try testing.expectEqual(thrower, descriptor.getter);
+        try testing.expectEqual(thrower, descriptor.setter);
+    }
+    try test_runtime.expect_thrown(rt, test_runtime.call_getter(rt, "Function.prototype.caller", function_prototype), "TypeError");
+}

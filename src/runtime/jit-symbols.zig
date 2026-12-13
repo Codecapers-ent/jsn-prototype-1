@@ -1,7 +1,8 @@
 //
 // The runtime functions that code compiled at run time calls, by symbol name. The ahead-of-time
-// linker resolves a runtime_symbol relocation through the runtime image's export table; eval's
-// compiler resolves the same names here, against the functions of this running image.
+// linker resolves a runtime_symbol relocation through the runtime image's export table; the
+// Function constructors' run-time compiler resolves the same names here, against the functions of
+// this running image.
 //
 
 const std = @import("std");

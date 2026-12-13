@@ -121,6 +121,7 @@ pub const Intrinsic = enum(u32) {
     float64_array_prototype,
     big_int64_array_prototype,
     big_uint64_array_prototype,
+    atomics_waiter_list,
 };
 
 //
@@ -518,6 +519,18 @@ pub const Runtime = struct {
     // reads it (before running timers and after waiting).
     //
     loop_milliseconds: f64,
+
+    //
+    // Whether a write to standard output has failed. Node ignores failed writes while the entry
+    // module runs, and ends the program when one fails in a later task after an earlier one did.
+    //
+    standard_output_failed: bool = false,
+
+    //
+    // Whether the event loop has started running tasks (timers and immediates) after the entry
+    // module and its microtasks.
+    //
+    running_tasks: bool = false,
 
     //
     // The monotonic clock reading the loop's milliseconds count from.

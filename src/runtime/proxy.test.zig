@@ -278,3 +278,37 @@ test "traps that break invariants throw TypeErrors" {
         try expect_type_error(rt, function.construct(rt, bad, &.{}, bad));
     }
 }
+
+
+test "proxy invariants: non-extensible targets and accessors without getter or setter" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const call = test_runtime.call;
+    const text = test_runtime.text;
+    const undef = value_module.undefined_value;
+    const reflect_set = "Reflect.set";
+
+    const target = test_runtime.construct(rt, "Object", &.{}).value;
+    _ = call(rt, reflect_set, undef, &.{ target, text(rt, "a"), test_runtime.number(1) });
+    const accessor = test_runtime.construct(rt, "Object", &.{}).value;
+    _ = call(rt, reflect_set, undef, &.{ accessor, text(rt, "set"), test_runtime.lookup(rt, "Function.prototype") });
+    _ = call(rt, "Object.defineProperty", undef, &.{ target, text(rt, "onlySet"), accessor });
+    const getter_only = test_runtime.construct(rt, "Object", &.{}).value;
+    _ = call(rt, reflect_set, undef, &.{ getter_only, text(rt, "get"), test_runtime.lookup(rt, "Function.prototype") });
+    _ = call(rt, "Object.defineProperty", undef, &.{ target, text(rt, "onlyGet"), getter_only });
+    _ = call(rt, "Object.preventExtensions", undef, &.{target});
+
+    const handler = test_runtime.construct(rt, "Object", &.{}).value;
+    _ = call(rt, reflect_set, undef, &.{ handler, text(rt, "has"), test_runtime.lookup(rt, "Array.isArray") });
+    _ = call(rt, reflect_set, undef, &.{ handler, text(rt, "deleteProperty"), test_runtime.lookup(rt, "Boolean") });
+    _ = call(rt, reflect_set, undef, &.{ handler, text(rt, "get"), test_runtime.lookup(rt, "Boolean") });
+    _ = call(rt, reflect_set, undef, &.{ handler, text(rt, "set"), test_runtime.lookup(rt, "Boolean") });
+    const proxy_value = test_runtime.construct(rt, "Proxy", &.{ target, handler }).value;
+
+    try test_runtime.expect_thrown(rt, call(rt, "Reflect.has", undef, &.{ proxy_value, text(rt, "a") }), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Reflect.deleteProperty", undef, &.{ proxy_value, text(rt, "a") }), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Reflect.get", undef, &.{ proxy_value, text(rt, "onlySet") }), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Reflect.set", undef, &.{ proxy_value, text(rt, "onlyGet"), test_runtime.number(1) }), "TypeError");
+}

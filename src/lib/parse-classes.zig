@@ -198,6 +198,8 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
         .super_class = super_class,
         .body = body,
         .body_location = body_location,
+        .source_start = parser_module.source_offset(parser, location),
+        .source_end = parser.previous_end,
     };
     if (kind == .expression) {
         return parser_module.add_node(gpa, parser, location, .{ .class_expression = class });
@@ -238,6 +240,11 @@ pub fn parse_class_element(
         } else {
             name_word = "static";
         }
+    }
+    // A method's source text starts after `static`, at its first other modifier or its name.
+    var method_start = parser_module.source_offset(parser, location);
+    if (is_static) {
+        method_start = parser.current.start;
     }
     var is_async = false;
     if (name_word == null and parser_module.is_keyword(parser, .async)) {
@@ -294,6 +301,7 @@ pub fn parse_class_element(
         .key = key,
         .is_computed = is_computed,
         .is_static = is_static,
+        .method_start = method_start,
     };
     const is_method = parser.current.kind == .left_parenthesis or kind != .method or
         is_generator or is_async;
@@ -331,6 +339,12 @@ pub const Element = struct {
     // Whether the element is static.
     //
     is_static: bool,
+
+    //
+    // The byte offset in the source where a method's source text starts: its first modifier
+    // after `static`, or its name.
+    //
+    method_start: u32 = 0,
 };
 
 //
@@ -466,6 +480,8 @@ pub fn __parse_class_element_method(
         modifiers.is_generator,
         parser.current.location,
     );
+    parser_module.node_pointer(parser, value).data.function_expression.source_start =
+        element.method_start;
     return parser_module.add_node(gpa, parser, element.location, .{
         .method_definition = .{
             .key = element.key,
@@ -867,7 +883,7 @@ pub fn __check_private_names_push_children(
 // Pushes a visit of every node that `value`, a node's data or one of its fields, refers to: a
 // NodeIndex, an optional one, a NodeList or a struct of them, last first. Names, flags, kinds and
 // locations refer to no node. Every NodeIndex-sized integer in the node types is a NodeIndex, so
-// an integer field is taken as one.
+// an integer field is taken as one, except the source_start and source_end byte offsets.
 //
 pub fn __push_children(
     gpa: Allocator,
@@ -901,7 +917,12 @@ pub fn __push_children(
             comptime var field_index = info.fields.len;
             inline while (field_index > 0) {
                 field_index -= 1;
-                const field = @field(value, info.fields[field_index].name);
+                // The byte offsets of a function's or class's source text are no nodes.
+                const name = info.fields[field_index].name;
+                if (comptime std.mem.startsWith(u8, name, "source_")) {
+                    continue;
+                }
+                const field = @field(value, name);
                 try __push_children(gpa, stack, tree, field);
             }
         },

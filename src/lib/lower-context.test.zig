@@ -816,3 +816,36 @@ test "assign_binding checks the TDZ, refuses a constant and stores into anything
         \\
     );
 }
+
+test "set_function_source points a FunctionInfo record at its source text" {
+    const gpa = std.testing.allocator;
+    var fixture: FunctionFixture = undefined;
+    try fixture_module.init_function_fixture(gpa, "1;\n", &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    var module: lower_context.ModuleLowering = undefined;
+    try lower_context.init_module_lowering(gpa, &module, &fixture.parsed.tree, &fixture.analysis);
+    defer lower_context.deinit_module_lowering(gpa, &module);
+    const offsets = lower_context.function_info_offsets;
+
+    // Without an embedded source, nothing changes.
+    const plain = try lower_context.function_info_blob(gpa, &module, 0, .normal, 0, 0, "f");
+    try lower_context.set_function_source(gpa, &module, plain, 3, 9);
+    const plain_bytes = module.data_blobs.items[plain].bytes;
+    try std.testing.expectEqual(0, std.mem.readInt(u32, plain_bytes[offsets.source_start..][0..4], .little));
+    try std.testing.expectEqual(0, module.data_blobs.items[plain].data_references.len);
+
+    module.source_data = try lower_context.byte_blob(gpa, &module, "x = function f() {};");
+    // A function with no source text keeps zeros.
+    try lower_context.set_function_source(gpa, &module, plain, 0, 0);
+    try std.testing.expectEqual(0, module.data_blobs.items[plain].data_references.len);
+
+    const info = try lower_context.function_info_blob(gpa, &module, 0, .normal, 0, 0, "f");
+    try lower_context.set_function_source(gpa, &module, info, 4, 19);
+    const blob = module.data_blobs.items[info];
+    try std.testing.expectEqual(4, std.mem.readInt(u32, blob.bytes[offsets.source_start..][0..4], .little));
+    try std.testing.expectEqual(15, std.mem.readInt(u32, blob.bytes[offsets.source_length..][0..4], .little));
+    try std.testing.expectEqual(0, std.mem.readInt(u64, blob.bytes[offsets.source_address..][0..8], .little));
+    try std.testing.expectEqual(1, blob.data_references.len);
+    try std.testing.expectEqual(offsets.source_address, blob.data_references[0].offset);
+    try std.testing.expectEqual(module.source_data.?, blob.data_references[0].data);
+}

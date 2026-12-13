@@ -147,3 +147,26 @@ test "all, allSettled, any and race" {
     try expect_settled(rt, race, state.fulfilled, 2);
     try test_runtime.expect_thrown(rt, test_runtime.call(rt, "Promise.race", one, &.{}), "TypeError");
 }
+
+test "Promise[Symbol.species] returns this, and then checks the species constructor" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const constructor = test_runtime.lookup(rt, "Promise");
+    var descriptor: object.PropertyDescriptor = .{};
+    const species_key = runtime_state.well_known_symbol(rt, .species);
+    try testing.expect(try object.get_own_property(rt, constructor, species_key, &descriptor));
+    const marker = test_runtime.number(7);
+    try test_runtime.expect_value(test_runtime.outcome_of(rt, function.call(rt, descriptor.getter, marker, &.{})), marker);
+
+    const promise = test_runtime.call(rt, "Promise.resolve", constructor, &.{test_runtime.number(1)}).value;
+    const holder = test_runtime.construct(rt, "Object", &.{}).value;
+    _ = test_runtime.call(rt, "Reflect.set", undefined_value, &.{ promise, test_runtime.text(rt, "constructor"), holder });
+    _ = test_runtime.call(rt, "Reflect.set", undefined_value, &.{ holder, species_key, test_runtime.number(1) });
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "Promise.prototype.then", promise, &.{}), "TypeError");
+    _ = test_runtime.call(rt, "Reflect.set", undefined_value, &.{ holder, species_key, value_module.null_value });
+    const derived = test_runtime.call(rt, "Promise.prototype.then", promise, &.{});
+    try testing.expect(value_module.is_object(derived.value));
+    _ = promise_core.run_jobs(rt);
+}

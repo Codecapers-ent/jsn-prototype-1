@@ -119,3 +119,106 @@ test "compose_canonically blocks and skips leading non-starters" {
     try testing.expect(string_methods.combining_class(0x301) > string_methods.combining_class(0x323));
     try testing.expectEqual(@as(?u21, null), string_methods.compose_pair('q', 0x301));
 }
+
+const test_runtime = @import("../test-runtime.zig");
+const value_module = @import("../value.zig");
+
+test "String.prototype methods through the runtime" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const t = test_runtime.text;
+    const n = test_runtime.number;
+    const call = test_runtime.call;
+    const s = t(rt, "Hello, World");
+    const P = "String.prototype.";
+    try test_runtime.expect_text(rt, call(rt, P ++ "at", s, &.{n(-1)}), "d");
+    try test_runtime.expect_value(call(rt, P ++ "at", s, &.{n(99)}), value_module.undefined_value);
+    try test_runtime.expect_text(rt, call(rt, P ++ "charAt", s, &.{n(1)}), "e");
+    try test_runtime.expect_text(rt, call(rt, P ++ "charAt", s, &.{n(99)}), "");
+    try test_runtime.expect_number(call(rt, P ++ "charCodeAt", s, &.{n(0)}), 72);
+    try test_runtime.expect_number(call(rt, P ++ "codePointAt", t(rt, "A"), &.{}), 65);
+    try test_runtime.expect_value(call(rt, P ++ "codePointAt", s, &.{n(-1)}), value_module.undefined_value);
+    try test_runtime.expect_text(rt, call(rt, P ++ "concat", s, &.{ t(rt, "!"), n(1) }), "Hello, World!1");
+    try test_runtime.expect_value(call(rt, P ++ "endsWith", s, &.{t(rt, "World")}), value_module.true_value);
+    try test_runtime.expect_value(call(rt, P ++ "endsWith", s, &.{ t(rt, "Hello"), n(5) }), value_module.true_value);
+    try test_runtime.expect_value(call(rt, P ++ "startsWith", s, &.{ t(rt, "World"), n(7) }), value_module.true_value);
+    try test_runtime.expect_value(call(rt, P ++ "includes", s, &.{t(rt, "lo, ")}), value_module.true_value);
+    try test_runtime.expect_number(call(rt, P ++ "indexOf", s, &.{t(rt, "o")}), 4);
+    try test_runtime.expect_number(call(rt, P ++ "indexOf", s, &.{ t(rt, "o"), n(5) }), 8);
+    try test_runtime.expect_number(call(rt, P ++ "lastIndexOf", s, &.{t(rt, "o")}), 8);
+    try test_runtime.expect_number(call(rt, P ++ "lastIndexOf", s, &.{ t(rt, "o"), n(5) }), 4);
+    try test_runtime.expect_number(call(rt, P ++ "lastIndexOf", s, &.{t(rt, "zz")}), -1);
+    try test_runtime.expect_number(call(rt, P ++ "localeCompare", t(rt, "a"), &.{t(rt, "b")}), -1);
+    try test_runtime.expect_number(call(rt, P ++ "localeCompare", t(rt, "b"), &.{t(rt, "a")}), 1);
+    try test_runtime.expect_number(call(rt, P ++ "localeCompare", t(rt, "a"), &.{t(rt, "a")}), 0);
+    try test_runtime.expect_text(rt, call(rt, P ++ "padEnd", t(rt, "ab"), &.{ n(5), t(rt, "xy") }), "abxyx");
+    try test_runtime.expect_text(rt, call(rt, P ++ "padStart", t(rt, "ab"), &.{n(4)}), "  ab");
+    try test_runtime.expect_text(rt, call(rt, P ++ "padStart", t(rt, "ab"), &.{ n(4), t(rt, "") }), "ab");
+    try test_runtime.expect_text(rt, call(rt, P ++ "repeat", t(rt, "ab"), &.{n(3)}), "ababab");
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "repeat", t(rt, "ab"), &.{n(-1)}), "RangeError");
+    try test_runtime.expect_text(rt, call(rt, P ++ "replace", s, &.{ t(rt, "o"), t(rt, "[$&]") }), "Hell[o], World");
+    try test_runtime.expect_text(rt, call(rt, P ++ "replaceAll", s, &.{ t(rt, "o"), t(rt, "0") }), "Hell0, W0rld");
+    try test_runtime.expect_text(rt, call(rt, P ++ "replace", s, &.{ t(rt, "W"), t(rt, "$`|$'|$$") }), "Hello, Hello, |orld|$orld");
+    try test_runtime.expect_text(rt, call(rt, P ++ "slice", s, &.{ n(-5), n(-1) }), "Worl");
+    try test_runtime.expect_text(rt, call(rt, P ++ "substring", s, &.{ n(5), n(0) }), "Hello");
+    try test_runtime.expect_text(rt, call(rt, P ++ "substr", s, &.{ n(-5), n(3) }), "Wor");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toLowerCase", s, &.{}), "hello, world");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toUpperCase", s, &.{}), "HELLO, WORLD");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toLocaleLowerCase", s, &.{}), "hello, world");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toLocaleUpperCase", s, &.{}), "HELLO, WORLD");
+    try test_runtime.expect_text(rt, call(rt, P ++ "trim", t(rt, " \t a \n"), &.{}), "a");
+    try test_runtime.expect_text(rt, call(rt, P ++ "trimStart", t(rt, "  a "), &.{}), "a ");
+    try test_runtime.expect_text(rt, call(rt, P ++ "trimEnd", t(rt, "  a "), &.{}), "  a");
+    try test_runtime.expect_value(call(rt, P ++ "isWellFormed", s, &.{}), value_module.true_value);
+    try test_runtime.expect_text(rt, call(rt, P ++ "toWellFormed", s, &.{}), "Hello, World");
+    try test_runtime.expect_text(rt, call(rt, P ++ "normalize", s, &.{}), "Hello, World");
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "normalize", s, &.{t(rt, "X")}), "RangeError");
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "trim", value_module.undefined_value, &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "includes", s, &.{try test_runtime.call_value(rt, "RegExp", value_module.undefined_value, &.{t(rt, "a")})}), "TypeError");
+    try test_runtime.expect_number(call(rt, P ++ "search", s, &.{t(rt, "W.r")}), 7);
+    try test_runtime.expect_text(rt, call(rt, "String.fromCodePoint", value_module.undefined_value, &.{ n(0x48), n(0x69) }), "Hi");
+    try test_runtime.expect_thrown(rt, call(rt, "String.fromCodePoint", value_module.undefined_value, &.{n(-1)}), "RangeError");
+    try test_runtime.expect_text(rt, call(rt, P ++ "anchor", t(rt, "x"), &.{t(rt, "a\"b")}), "<a name=\"a&quot;b\">x</a>");
+    const html = [_][]const u8{ "big", "blink", "bold", "fixed", "italics", "small", "strike", "sub", "sup" };
+    inline for (html) |name| {
+        switch (call(rt, P ++ name, t(rt, "x"), &.{})) {
+            .value => |value| try testing.expect(value_module.is_string(value)),
+            .thrown => return error.TestUnexpectedThrow,
+        }
+    }
+    try test_runtime.expect_text(rt, call(rt, P ++ "fontcolor", t(rt, "x"), &.{t(rt, "red")}), "<font color=\"red\">x</font>");
+    try test_runtime.expect_text(rt, call(rt, P ++ "fontsize", t(rt, "x"), &.{n(7)}), "<font size=\"7\">x</font>");
+    try test_runtime.expect_text(rt, call(rt, P ++ "link", t(rt, "x"), &.{t(rt, "u")}), "<a href=\"u\">x</a>");
+}
+
+test "String.prototype.split, match, matchAll and String.raw" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const t = test_runtime.text;
+    const n = test_runtime.number;
+    const call = test_runtime.call;
+    const P = "String.prototype.";
+    const parts = try test_runtime.call_value(rt, P ++ "split", t(rt, "a,b,,c"), &.{t(rt, ",")});
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", parts, &.{t(rt, "|")}), "a|b||c");
+    const limited = try test_runtime.call_value(rt, P ++ "split", t(rt, "a,b,c"), &.{ t(rt, ","), n(2) });
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", limited, &.{t(rt, "|")}), "a|b");
+    const letters = try test_runtime.call_value(rt, P ++ "split", t(rt, "abc"), &.{t(rt, "")});
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", letters, &.{t(rt, "|")}), "a|b|c");
+    const whole = try test_runtime.call_value(rt, P ++ "split", t(rt, "abc"), &.{});
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", whole, &.{t(rt, "|")}), "abc");
+    const none = try test_runtime.call_value(rt, P ++ "split", t(rt, "abc"), &.{ t(rt, "b"), n(0) });
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", none, &.{t(rt, "|")}), "");
+    const found = try test_runtime.call_value(rt, P ++ "match", t(rt, "a1b22"), &.{t(rt, "\\d+")});
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", found, &.{t(rt, "|")}), "1");
+    try test_runtime.expect_value(call(rt, P ++ "match", t(rt, "ab"), &.{t(rt, "z")}), value_module.null_value);
+    const pattern = try test_runtime.call_value(rt, "RegExp", value_module.undefined_value, &.{ t(rt, "\\d"), t(rt, "g") });
+    const iterator = try test_runtime.call_value(rt, P ++ "matchAll", t(rt, "a1b2"), &.{pattern});
+    try testing.expect(value_module.is_object(iterator));
+    const plain = try test_runtime.call_value(rt, "RegExp", value_module.undefined_value, &.{t(rt, "\\d")});
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "matchAll", t(rt, "a1"), &.{plain}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "replaceAll", t(rt, "a1"), &.{ plain, t(rt, "") }), "TypeError");
+}

@@ -178,3 +178,92 @@ test "v-flag properties of strings match emoji sequences" {
     try testing.expectError(error.Syntax, engine.compile(testing.allocator, units("\\P{RGI_Emoji}"), v, &message));
     try testing.expectError(error.Syntax, engine.compile(testing.allocator, units("[^\\p{RGI_Emoji}]"), v, &message));
 }
+
+fn rejects(comptime pattern: []const u8, flags: engine.Flags) !void {
+    var message: []const u8 = "";
+    try testing.expectError(error.Syntax, engine.compile(testing.allocator, units(pattern), flags, &message));
+}
+
+test "parse_flags reads every letter and rejects repeats, unknown letters and u with v" {
+    const all = engine.parse_flags(units("dgimsy")).?;
+    try testing.expect(all.has_indices and all.global and all.ignore_case and all.multiline and all.dot_all and all.sticky);
+    try testing.expect(engine.parse_flags(units("u")).?.unicode);
+    try testing.expect(engine.parse_flags(units("v")).?.unicode_sets);
+    try testing.expect(engine.parse_flags(units("gg")) == null);
+    try testing.expect(engine.parse_flags(units("x")) == null);
+    try testing.expect(engine.parse_flags(units("é")) == null);
+    try testing.expect(engine.parse_flags(units("uv")) == null);
+}
+
+test "character escapes, control letters, legacy octal and unicode escapes" {
+    const u: engine.Flags = .{ .unicode = true };
+    try testing.expect(try unicode_match("^\\t\\n\\v\\f\\r$", "\t\n\x0b\x0c\r", .{}));
+    try testing.expect(try unicode_match("^[\\b]$", "\x08", .{}));
+    try testing.expect(try unicode_match("^[\\-]$", "-", u));
+    try testing.expect(try unicode_match("^\\-$", "-", .{}));
+    try testing.expect(try unicode_match("^\\cA\\cz$", "\x01\x1a", .{}));
+    try testing.expect(try unicode_match("^[\\c1\\c_]+$", "\x11\x1f", .{}));
+    try testing.expect(try unicode_match("^\\c$", "\\c", .{}));
+    try testing.expect(try unicode_match("^\\101\\0$", "A\x00", .{}));
+    try testing.expect(try unicode_match("^\\400$", "\x200", .{}));
+    try testing.expect(try unicode_match("^\\u{1F600}$", "😀", u));
+    try testing.expect(try unicode_match("^\\uD83D\\uDE00$", "😀", u));
+    try testing.expect(try unicode_match("^\\u0041\\x42$", "AB", .{}));
+    try testing.expect(try unicode_match("^\\u00$", "u00", .{}));
+    try testing.expect(try unicode_match("^[a\\-z]+$", "a-z", .{}));
+    try testing.expect(try unicode_match("^[\\w-]+$", "a-b", .{}));
+    try rejects("\\-", u);
+    try rejects("\\c", u);
+    try rejects("\\u{110000}", u);
+    try rejects("\\u{}", u);
+    try rejects("\\2(a)", u);
+    try rejects("[\\w-a]", u);
+    try rejects("[z-a]", .{});
+}
+
+test "named groups and named backreferences" {
+    const u: engine.Flags = .{ .unicode = true };
+    try testing.expect(try unicode_match("^(?<x>a)\\k<x>$", "aa", .{}));
+    try testing.expect(try unicode_match("^(?<x>a)\\k<x>$", "aa", u));
+    try testing.expect(try unicode_match("^\\k<x>(?<x>b)$", "b", .{}));
+    try testing.expect(try unicode_match("^\\k$", "k", .{}));
+    try testing.expect(try unicode_match("^(?:(?<d>a)|(?<d>b))\\k<d>$", "aa", .{}));
+    // Spec: \\k<d> should also match "bb" (the group that took part); the engine resolves a
+    // duplicate name to its first group only. Not fixed here (needs a multi-group backref node).
+    try rejects("(?<x>a)\\k", .{});
+    try rejects("(?<x>a)\\k<x", .{});
+    try rejects("(?<x>a)\\k<>", .{});
+    try rejects("(?<x>a)\\k<y>", .{});
+    try rejects("(?<x>a)(?<x>b)", .{});
+    try rejects("\\k<x>", u);
+}
+
+test "modifiers, v-flag set operations and string properties" {
+    const v: engine.Flags = .{ .unicode_sets = true };
+    try testing.expect(try unicode_match("^(?i:a)b$", "Ab", .{}));
+    try testing.expect(!try unicode_match("^(?i:a)b$", "AB", .{}));
+    try testing.expect(try unicode_match("^(?-i:a)$", "a", .{ .ignore_case = true }));
+    try testing.expect(!try unicode_match("^(?-i:a)$", "A", .{ .ignore_case = true }));
+    try testing.expect(try unicode_match("^(?s:.)$", "\n", .{}));
+    try testing.expect(try unicode_match("(?m:^b)", "a\nb", .{}));
+    try rejects("(?ii:a)", .{});
+    try rejects("(?i-i:a)", .{});
+    try rejects("(?-:a)", .{});
+    try rejects("(?x:a)", .{});
+    try testing.expect(try unicode_match("^[\\w--\\d]+$", "ab_", v));
+    try testing.expect(!try unicode_match("^[\\w--\\d]$", "1", v));
+    try testing.expect(try unicode_match("^[\\w&&\\d]$", "7", v));
+    try testing.expect(!try unicode_match("^[\\w&&\\d]$", "a", v));
+    try testing.expect(try unicode_match("^[[a-z][0-9]]+$", "a1", v));
+    try testing.expect(try unicode_match("^[\\q{abc|d}]$", "abc", v));
+    try testing.expect(try unicode_match("^[^\\d]$", "x", v));
+    try testing.expect(try unicode_match("^\\p{RGI_Emoji}$", "😀", v));
+    try testing.expect(try unicode_match("^[\\p{L}--[a-z]]$", "A", v));
+    try rejects("[a-z&&\\d--x]", v);
+    try rejects("[(]", v);
+    try rejects("[^\\q{ab}]", v);
+    try rejects("\\p{RGI_Emoji}", .{ .unicode = true });
+    try rejects("\\p{Nope}", .{ .unicode = true });
+    try rejects("\\p{Script=Nope}", .{ .unicode = true });
+    try rejects("\\p{L", .{ .unicode = true });
+}

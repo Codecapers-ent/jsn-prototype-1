@@ -105,6 +105,9 @@ test "the exact functions give exact results" {
     try expect_same(5.5, math.fround(5.5));
     try expect_same(5.050000190734863, math.fround(5.05));
     try expect_same(inf, math.fround(0x1p128));
+    try expect_same(1.3369140625, math.f16round(1.337));
+    try expect_same(inf, math.f16round(65520));
+    try expect_same(65504, math.f16round(65519));
     try expect_same(0, math.fround(1e-50));
     try expect_same(1, math.exp(0));
     try expect_same(0, math.log(1));
@@ -175,4 +178,47 @@ test "the inverse hyperbolic functions give NaN outside their domains" {
     try expect_same(-0.0, math.asinh(-0.0));
     try expect_same(nan, math.asin(2));
     try expect_same(0, math.acos(1));
+}
+
+const test_runtime = @import("../test-runtime.zig");
+const value_module = @import("../value.zig");
+
+test "the Math natives convert their arguments and throw on a Symbol" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const call = test_runtime.call;
+    const n = test_runtime.number;
+    const undef = value_module.undefined_value;
+    const symbol = test_runtime.lookup(rt, "Symbol.iterator");
+
+    try test_runtime.expect_number(call(rt, "Math.abs", undef, &.{test_runtime.text(rt, "-3")}), 3);
+    try test_runtime.expect_thrown(rt, call(rt, "Math.abs", undef, &.{symbol}), "TypeError");
+    try test_runtime.expect_number(call(rt, "Math.atan2", undef, &.{ n(1), n(1) }), std.math.pi / 4.0);
+    try test_runtime.expect_thrown(rt, call(rt, "Math.atan2", undef, &.{symbol}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Math.atan2", undef, &.{ n(1), symbol }), "TypeError");
+    try test_runtime.expect_number(call(rt, "Math.clz32", undef, &.{n(1)}), 31);
+    try test_runtime.expect_thrown(rt, call(rt, "Math.clz32", undef, &.{symbol}), "TypeError");
+    try test_runtime.expect_number(call(rt, "Math.imul", undef, &.{ n(0xffffffff), n(5) }), -5);
+    try test_runtime.expect_thrown(rt, call(rt, "Math.imul", undef, &.{symbol}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Math.imul", undef, &.{ n(1), symbol }), "TypeError");
+    try test_runtime.expect_number(call(rt, "Math.hypot", undef, &.{ n(3), n(-4) }), 5);
+    try test_runtime.expect_thrown(rt, call(rt, "Math.hypot", undef, &.{ n(3), symbol }), "TypeError");
+    try test_runtime.expect_number(call(rt, "Math.max", undef, &.{ n(3), n(7) }), 7);
+    try test_runtime.expect_thrown(rt, call(rt, "Math.max", undef, &.{symbol}), "TypeError");
+    try test_runtime.expect_number(call(rt, "Math.min", undef, &.{ n(3), n(7) }), 3);
+    try test_runtime.expect_number(call(rt, "Math.min", undef, &.{}), std.math.inf(f64));
+    try test_runtime.expect_thrown(rt, call(rt, "Math.min", undef, &.{symbol}), "TypeError");
+    try test_runtime.expect_number(call(rt, "Math.pow", undef, &.{ n(2), n(10) }), 1024);
+    try test_runtime.expect_thrown(rt, call(rt, "Math.pow", undef, &.{symbol}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Math.pow", undef, &.{ n(2), symbol }), "TypeError");
+    for (0..4) |_| {
+        const outcome = call(rt, "Math.random", undef, &.{});
+        const r = value_module.to_number_unchecked(outcome.value);
+        try testing.expect(r >= 0 and r < 1);
+    }
+    try expect_same(nan, math.exponentiate(nan, 2));
+    try expect_same(1, math.exponentiate(nan, 0));
+    try expect_same(nan, math.exponentiate(-1, inf));
 }

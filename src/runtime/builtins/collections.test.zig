@@ -6,6 +6,7 @@ const std = @import("std");
 const object = @import("../object.zig");
 const test_runtime = @import("../test-runtime.zig");
 const value_module = @import("../value.zig");
+const function = @import("../function.zig");
 
 const testing = std.testing;
 
@@ -172,4 +173,84 @@ test "Set algebra methods combine two sets" {
     const empty = test_runtime.construct(rt, "Set", &.{}).value;
     try test_runtime.expect_value(call(rt, "Set.prototype.isDisjointFrom", left, &.{empty}), true_value);
     try test_runtime.expect_value(call(rt, "Set.prototype.isSubsetOf", empty, &.{left}), true_value);
+}
+
+test "constructors fill from iterables and report bad entries, adders and receivers" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const of = struct {
+        fn array(r: anytype, items: []const value_module.Value) value_module.Value {
+            return call(r, "Array.of", undefined_value, items).value;
+        }
+    };
+    const pair = of.array(rt, &.{ number(1), number(2) });
+    const map = test_runtime.construct(rt, "Map", &.{of.array(rt, &.{pair})}).value;
+    try test_runtime.expect_number(call(rt, "Map.prototype.get", map, &.{number(1)}), 2);
+    try test_runtime.expect_thrown(rt, test_runtime.construct(rt, "Map", &.{of.array(rt, &.{number(1)})}), "TypeError");
+    const set = test_runtime.construct(rt, "Set", &.{of.array(rt, &.{ number(1), number(1), number(3) })}).value;
+    try test_runtime.expect_number(test_runtime.call_getter(rt, "Set.prototype.size", set), 2);
+    const symbol = test_runtime.lookup(rt, "Symbol.iterator");
+    const weak_map = test_runtime.construct(rt, "WeakMap", &.{of.array(rt, &.{of.array(rt, &.{ symbol, number(5) })})}).value;
+    try test_runtime.expect_number(call(rt, "WeakMap.prototype.get", weak_map, &.{symbol}), 5);
+    const registered = call(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "registered")}).value;
+    try test_runtime.expect_thrown(rt, call(rt, "WeakMap.prototype.set", weak_map, &.{ registered, number(1) }), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "WeakSet.prototype.add", test_runtime.construct(rt, "WeakSet", &.{}).value, &.{registered}), "TypeError");
+
+    // the next methods of the iterator prototypes refuse other receivers
+    const map_iterator = call(rt, "Map.prototype.entries", map, &.{}).value;
+    const next = object.get_property(rt, map_iterator, object.key_from_bytes(rt, "next")) catch unreachable;
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, next, map, &.{})), "TypeError");
+    const set_iterator = call(rt, "Set.prototype.values", set, &.{}).value;
+    const set_next = object.get_property(rt, set_iterator, object.key_from_bytes(rt, "next")) catch unreachable;
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, set_next, map_iterator, &.{})), "TypeError");
+
+    // groupBy: nullish items, a callback that is no function, a callback that throws
+    try test_runtime.expect_thrown(rt, call(rt, "Map.groupBy", undefined_value, &.{ value_module.null_value, test_runtime.lookup(rt, "Math.abs") }), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Map.groupBy", undefined_value, &.{ pair, number(1) }), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Map.groupBy", undefined_value, &.{ pair, test_runtime.lookup(rt, "Symbol.prototype.toString") }), "TypeError");
+    const grouped = call(rt, "Map.groupBy", undefined_value, &.{ of.array(rt, &.{ number(-1), number(1), number(2) }), test_runtime.lookup(rt, "Math.abs") }).value;
+    try test_runtime.expect_number(test_runtime.call_getter(rt, "Map.prototype.size", grouped), 2);
+
+    // WeakRef and FinalizationRegistry receivers and arguments
+    try test_runtime.expect_thrown(rt, call(rt, "WeakRef.prototype.deref", map, &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "FinalizationRegistry", undefined_value, &.{test_runtime.lookup(rt, "Math.abs")}), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.construct(rt, "FinalizationRegistry", &.{number(1)}), "TypeError");
+    const registry = test_runtime.construct(rt, "FinalizationRegistry", &.{test_runtime.lookup(rt, "Math.abs")}).value;
+    try test_runtime.expect_thrown(rt, call(rt, "FinalizationRegistry.prototype.register", map, &.{ set, number(1) }), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "FinalizationRegistry.prototype.register", registry, &.{ number(1), number(1) }), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "FinalizationRegistry.prototype.register", registry, &.{ set, set }), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "FinalizationRegistry.prototype.register", registry, &.{ set, number(1), number(2) }), "TypeError");
+    try test_runtime.expect_value(call(rt, "FinalizationRegistry.prototype.register", registry, &.{ set, number(1) }), undefined_value);
+    try test_runtime.expect_value(call(rt, "FinalizationRegistry.prototype.register", registry, &.{ map, number(1), map }), undefined_value);
+    try test_runtime.expect_value(call(rt, "FinalizationRegistry.prototype.unregister", registry, &.{map}), true_value);
+    try test_runtime.expect_value(call(rt, "FinalizationRegistry.prototype.unregister", registry, &.{map}), false_value);
+    try test_runtime.expect_thrown(rt, call(rt, "FinalizationRegistry.prototype.unregister", registry, &.{number(1)}), "TypeError");
+
+    // a non-callable adder
+    _ = call(rt, "Reflect.set", undefined_value, &.{ test_runtime.lookup(rt, "Set.prototype"), test_runtime.text(rt, "add"), number(1) });
+    try test_runtime.expect_thrown(rt, test_runtime.construct(rt, "Set", &.{pair}), "TypeError");
+}
+
+test "Map entries iterate as pairs and a set-like keys() must give an object" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const map = test_runtime.construct(rt, "Map", &.{}).value;
+    _ = call(rt, "Map.prototype.set", map, &.{ number(1), number(2) });
+    const iterator = call(rt, "Map.prototype.entries", map, &.{}).value;
+    const next = object.get_property(rt, iterator, object.key_from_bytes(rt, "next")) catch unreachable;
+    const step = try function.call(rt, next, iterator, &.{});
+    const pair = try object.get_property(rt, step, object.key_from_bytes(rt, "value"));
+    try testing.expect(value_module.is_object(pair));
+
+    const set_like = test_runtime.construct(rt, "Object", &.{}).value;
+    const reflect_set = "Reflect.set";
+    _ = call(rt, reflect_set, undefined_value, &.{ set_like, test_runtime.text(rt, "size"), number(1) });
+    _ = call(rt, reflect_set, undefined_value, &.{ set_like, test_runtime.text(rt, "has"), test_runtime.lookup(rt, "Function.prototype") });
+    _ = call(rt, reflect_set, undefined_value, &.{ set_like, test_runtime.text(rt, "keys"), test_runtime.lookup(rt, "Function.prototype") });
+    const set = test_runtime.construct(rt, "Set", &.{}).value;
+    try test_runtime.expect_thrown(rt, call(rt, "Set.prototype.union", set, &.{set_like}), "TypeError");
 }

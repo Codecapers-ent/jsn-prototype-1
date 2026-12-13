@@ -45,7 +45,7 @@ pub const page_size: u32 = 4096;
 
 //
 // The most bytes one IR instruction's code takes: call_runtime with six 7-byte loads, the 5-byte
-// call, a 7-byte store and the 19-byte exception check is 73. append_function reserves this much
+// call, a 7-byte store and the 13-byte exception check is 67. append_function reserves this much
 // before each instruction, so the instruction's code is written with no allocation.
 //
 pub const instruction_size_max: u32 = 80;
@@ -159,7 +159,8 @@ pub fn append_function(
     assert(function.instructions.len > 0);
 
     buffers.label_offsets.clearRetainingCapacity();
-    try buffers.label_offsets.appendNTimes(gpa, unplaced_label, function.label_count);
+    // One more label than the function has: the place of the exception value constant.
+    try buffers.label_offsets.appendNTimes(gpa, unplaced_label, function.label_count + 1);
     buffers.jumps.clearRetainingCapacity();
 
     const size = frame_size(function.slot_count);
@@ -168,11 +169,13 @@ pub fn append_function(
     for (function.instructions) |*instruction| {
         try buffers.code.ensureUnusedCapacity(gpa, instruction_size_max);
         try buffers.relocations.ensureUnusedCapacity(gpa, 1);
-        try buffers.jumps.ensureUnusedCapacity(gpa, 1);
+        try buffers.jumps.ensureUnusedCapacity(gpa, 2);
         const start = buffers.code.items.len;
         __append_function_instruction(buffers, size, instruction);
         assert(buffers.code.items.len - start <= instruction_size_max);
     }
+    try buffers.code.ensureUnusedCapacity(gpa, 16);
+    __append_exception_constant(buffers);
     __append_function_patch_jumps(buffers);
 }
 
@@ -483,12 +486,37 @@ pub fn __append_call_runtime(buffers: *CodeBuffers, size: u32, call: *const ir.C
         __append_store(code, .rbp, slot_displacement(size, destination), .rax);
     }
     if (call.on_exception) |label| {
-        code.appendSliceAssumeCapacity(
-            &encoder.encode_mov_register64_immediate64(.rcx, ir.values.exception_value),
-        );
-        code.appendSliceAssumeCapacity(&encoder.encode_cmp_register64_register64(.rax, .rcx));
+        // cmp rax, [rip + disp32] with the exception value constant after the function: 7 bytes
+        // in place of a 10-byte movabs and a 3-byte cmp. The displacement ends the instruction
+        // like a jump's, so the constant's place is the function's last label.
+        const constant_label: ir.Label = @intCast(buffers.label_offsets.items.len - 1);
+        __append_jump(buffers, "\x48\x3b\x05\x00\x00\x00\x00", constant_label);
         __append_jump(buffers, &encoder.encode_je_relative32(0), label);
     }
+}
+
+//
+// When a call of the function just appended compares with the exception value, appends that
+// value, 8-byte aligned after int3 padding, and places the function's last label on it.
+//
+pub fn __append_exception_constant(buffers: *CodeBuffers) void {
+    assert(buffers.label_offsets.items.len > 0);
+    assert(buffers.code.unusedCapacitySlice().len >= 16);
+
+    const constant_label: ir.Label = @intCast(buffers.label_offsets.items.len - 1);
+    for (buffers.jumps.items) |jump| {
+        if (jump.label == constant_label) {
+            break;
+        }
+    } else {
+        return;
+    }
+    const code = &buffers.code;
+    code.appendNTimesAssumeCapacity(0xcc, (8 - code.items.len % 8) % 8);
+    buffers.label_offsets.items[constant_label] = @intCast(code.items.len);
+    var bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &bytes, ir.values.exception_value, .little);
+    code.appendSliceAssumeCapacity(&bytes);
 }
 
 //

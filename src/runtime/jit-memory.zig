@@ -1,5 +1,5 @@
 //
-// Executable memory for code that eval and the Function constructors compile at run time. Code
+// Executable memory for code that the Function constructors compile at run time. Code
 // is written into readable and writable pages, then the pages are switched to readable and
 // executable, so no page is ever writable and executable at once (W^X). Linux: mmap, then
 // mprotect to PROT_READ | PROT_EXEC. macOS (MAP_JIT, pthread_jit_write_protect_np,

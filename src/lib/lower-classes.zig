@@ -276,11 +276,20 @@ pub fn create_constructor(
             .name = static_name,
             .params = fields.params,
             .body = .{ .block = fields.body },
+            .source_start = class.source_start,
+            .source_end = class.source_end,
         });
         try lower_context.load_data_address(gpa, function, info, data);
         try move(gpa, function, constructor_info, info);
     } else {
         const data = try class_name_info_blob(gpa, module, kind, static_name);
+        try lower_context.set_function_source(
+            gpa,
+            module,
+            data,
+            class.source_start,
+            class.source_end,
+        );
         try lower_context.load_data_address(gpa, function, info, data);
         try constant(gpa, function, constructor_info, 0);
     }

@@ -53,11 +53,13 @@ pub const slab_reservation_length: usize = 2 * slab_length;
 pub const slab_reservation_alignment: Alignment = .fromByteUnits(std.heap.page_size_min);
 
 //
-// The most bytes of freed large blocks one allocator keeps for reuse. It is about what one worker
-// allocates and frees while it compiles one large module, so a worker that compiles many modules
-// rarely asks the system for fresh pages, and the cache adds little to the compiler's peak memory.
+// The most bytes of freed large blocks one allocator keeps for reuse. It holds the few large
+// buffers a worker frees while it compiles one module, so the next module reuses their pages, but
+// it is small, because every worker keeps its own cache and ten workers' caches add to the
+// compiler's peak memory. A worker gives the whole cache back with trim_worker_allocator when it
+// runs out of work.
 //
-pub const large_cache_limit: usize = 16 * 1024 * 1024;
+pub const large_cache_limit: usize = 4 * 1024 * 1024;
 
 //
 // The alignment the allocator asks the backing allocator for every large block whose own
@@ -158,10 +160,7 @@ pub fn init_worker_allocator(
 //
 pub fn deinit_worker_allocator(worker_allocator: *WorkerAllocator) std.heap.Check {
     const backing_allocator = worker_allocator.backing_allocator;
-    for (worker_allocator.large_cache.items) |large_block| {
-        const block: [*]u8 = @ptrFromInt(large_block.address);
-        backing_allocator.rawFree(block[0..large_block.length], large_alignment, @returnAddress());
-    }
+    trim_worker_allocator(worker_allocator);
     worker_allocator.large_cache.deinit(backing_allocator);
     for (worker_allocator.slab_addresses.items) |reservation_address| {
         const reservation: [*]u8 = @ptrFromInt(reservation_address);
@@ -176,6 +175,22 @@ pub fn deinit_worker_allocator(worker_allocator: *WorkerAllocator) std.heap.Chec
         return .leak;
     }
     return .ok;
+}
+
+//
+// Gives every cached large block back to the backing allocator, for a thread that has no more
+// work for now, so its cache does not add to the peak memory while other threads work. Blocks
+// still allocated and the slabs stay.
+//
+pub fn trim_worker_allocator(worker_allocator: *WorkerAllocator) void {
+    const backing_allocator = worker_allocator.backing_allocator;
+    for (worker_allocator.large_cache.items) |large_block| {
+        const block: [*]u8 = @ptrFromInt(large_block.address);
+        backing_allocator.rawFree(block[0..large_block.length], large_alignment, @returnAddress());
+    }
+    worker_allocator.large_cache.clearRetainingCapacity();
+    worker_allocator.large_cache_length = 0;
+    assert(worker_allocator.large_cache.items.len == 0);
 }
 
 //

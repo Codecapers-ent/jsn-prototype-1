@@ -9,6 +9,7 @@ const array = @import("array.zig");
 const bigint = @import("bigint.zig");
 const collections = @import("builtins/collections.zig");
 const conversions = @import("conversions.zig");
+const data_view = @import("builtins/data-view.zig");
 const date = @import("builtins/date.zig");
 const define = @import("builtins/define.zig");
 const function_info = @import("function-info.zig");
@@ -19,6 +20,9 @@ const property_table = @import("property-table.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
 const symbol = @import("symbol.zig");
+const typed_array_buffer = @import("typed-array-buffer.zig");
+const typed_array_elements = @import("typed-array-elements.zig");
+const typed_array_object = @import("typed-array-object.zig");
 const value_array = @import("value-array.zig");
 const value_module = @import("value.zig");
 
@@ -620,6 +624,32 @@ pub fn __format_raw_frame(
             append_bytes(rt, &frame.open, "{");
             return false;
         },
+        .typed_array => {
+            frame.extras = .array_entries;
+            frame.close = ']';
+            const typed_array = typed_array_object.typed_array_of(value);
+            const length = typed_array_object.length_of(typed_array);
+            const fallback = typed_array_elements.constructor_name(typed_array_object.element_type_of(typed_array));
+            __append_prefix(rt, &frame.open, constructor, tag, fallback, length);
+            append_bytes(rt, &frame.open, "[");
+            if (length == 0 and key_count == 0) {
+                append_bytes(rt, text, frame.open.items);
+                append_bytes(rt, text, "]");
+                return true;
+            }
+            return false;
+        },
+        .array_buffer => {
+            const shared = typed_array_buffer.is_shared(typed_array_buffer.buffer_of(value));
+            __append_prefix(rt, &frame.open, constructor, tag, if (shared) "SharedArrayBuffer" else "ArrayBuffer", null);
+            append_bytes(rt, &frame.open, "{");
+            return false;
+        },
+        .data_view => {
+            __append_prefix(rt, &frame.open, constructor, tag, "DataView", null);
+            append_bytes(rt, &frame.open, "{");
+            return false;
+        },
         .date, .regexp => {
             try __append_date_regexp_base(rt, &frame.base, value, frame.class, constructor, tag);
             append_bytes(rt, &frame.open, "{");
@@ -818,7 +848,7 @@ pub fn string_tag_of(rt: *Runtime, value: Value, constructor: ?Value) Thrown!?Va
 pub fn own_enumerable_keys(rt: *Runtime, value: Value, class: ObjectClass) Thrown!object.KeyList {
     var all = try object.own_property_keys(rt, value);
     var shown: object.KeyList = .{ .cell = 0, .count = 0 };
-    const skip_indexes = class == .array or class == .arguments or class == .string_wrapper;
+    const skip_indexes = class == .array or class == .arguments or class == .string_wrapper or class == .typed_array;
     for (0..2) |pass| {
         for (object.keys_of(all)) |key| {
             if (value_module.is_symbol(key) != (pass == 1)) {
@@ -855,6 +885,24 @@ pub fn format_entries(rt: *Runtime, context: *Context, entries: *std.ArrayList(T
         },
         .map_iterator, .set_iterator => {
             return format_collection_iterator(rt, context, entries, value, class, level);
+        },
+        .typed_array => {
+            format_typed_array_items(rt, entries, value);
+        },
+        .array_buffer => {
+            format_array_buffer_contents(rt, entries, value);
+            const buffer = typed_array_buffer.buffer_of(value);
+            const byte_length: u64 = if (typed_array_buffer.is_detached(buffer)) 0 else buffer.byte_length;
+            try __append_hidden_entry(rt, context, entries, "byteLength", value_module.from_number(@floatFromInt(byte_length)), level);
+        },
+        .data_view => {
+            const view = data_view.data_view_of(value);
+            const out_of_bounds = data_view.is_out_of_bounds(view);
+            const byte_length: u64 = if (out_of_bounds) 0 else data_view.view_byte_length(view);
+            const byte_offset: u64 = if (out_of_bounds) 0 else view.byte_offset;
+            try __append_hidden_entry(rt, context, entries, "byteLength", value_module.from_number(@floatFromInt(byte_length)), level);
+            try __append_hidden_entry(rt, context, entries, "byteOffset", value_module.from_number(@floatFromInt(byte_offset)), level);
+            try __append_hidden_entry(rt, context, entries, "buffer", view.buffer, level);
         },
         .weak_map, .weak_set => {
             var entry: Text = .empty;
@@ -934,6 +982,77 @@ pub fn format_array_items(rt: *Runtime, context: *Context, entries: *std.ArrayLi
     if (index < length) {
         __append_more_items(rt, entries, length - index);
     }
+}
+
+//
+// formatTypedArray: up to 100 elements as numbers (-0 as `-0`) or BigInts with `n`, then
+// `... n more items`.
+//
+pub fn format_typed_array_items(rt: *Runtime, entries: *std.ArrayList(Text), value: Value) void {
+    const typed_array = typed_array_object.typed_array_of(value);
+    const length = typed_array_object.length_of(typed_array);
+    const shown = @min(length, array_items_max);
+    for (0..shown) |index| {
+        var entry: Text = .empty;
+        append_primitive_text(rt, &entry, typed_array_object.get_element(rt, typed_array, @floatFromInt(index)));
+        __append_entry(rt, entries, entry);
+    }
+    if (shown < length) {
+        __append_more_items(rt, entries, length - shown);
+    }
+}
+
+//
+// formatArrayBuffer: `[Uint8Contents]: <00 01 ...>` with at most 100 bytes and then
+// `... n more bytes`, or `(detached)`.
+//
+pub fn format_array_buffer_contents(rt: *Runtime, entries: *std.ArrayList(Text), value: Value) void {
+    const buffer = typed_array_buffer.buffer_of(value);
+    var entry: Text = .empty;
+    if (typed_array_buffer.is_detached(buffer)) {
+        append_bytes(rt, &entry, "(detached)");
+        __append_entry(rt, entries, entry);
+        return;
+    }
+    const bytes = typed_array_buffer.bytes_of(buffer);
+    const shown = @min(bytes.len, array_items_max);
+    append_bytes(rt, &entry, "[Uint8Contents]: <");
+    for (bytes[0..shown], 0..) |byte, index| {
+        if (index > 0) {
+            append_bytes(rt, &entry, " ");
+        }
+        const digits = "0123456789abcdef";
+        append_bytes(rt, &entry, &.{ digits[byte >> 4], digits[byte & 15] });
+    }
+    if (shown < bytes.len) {
+        const remaining = bytes.len - shown;
+        append_bytes(rt, &entry, " ... ");
+        append_integer(rt, &entry, remaining);
+        append_bytes(rt, &entry, " more byte");
+        if (remaining > 1) {
+            append_bytes(rt, &entry, "s");
+        }
+    }
+    append_bytes(rt, &entry, ">");
+    __append_entry(rt, entries, entry);
+}
+
+//
+// Appends a `[name]: value` entry for a property node shows through a getter (byteLength,
+// byteOffset, buffer).
+//
+pub fn __append_hidden_entry(rt: *Runtime, context: *Context, entries: *std.ArrayList(Text), name: []const u8, child: Value, level: u64) Thrown!void {
+    var entry: Text = .empty;
+    append_bytes(rt, &entry, "[");
+    append_bytes(rt, &entry, name);
+    append_bytes(rt, &entry, "]: ");
+    context.indentation += 2;
+    defer context.indentation -= 2;
+    format_value(rt, context, &entry, child, level) catch |failure| {
+        entry.deinit(runtime_state.system_allocator(rt));
+        return failure;
+    };
+    __append_entry(rt, entries, entry);
 }
 
 //
@@ -1269,6 +1388,9 @@ pub fn group_array_elements(rt: *Runtime, context: *Context, entries: *std.Array
 // Returns whether every item shown is a number or a BigInt (padded on the left).
 //
 pub fn __group_array_elements_numeric(rt: *Runtime, value: Value, count: u64) Thrown!bool {
+    if (object_layout.class_of(value) == .typed_array) {
+        return true;
+    }
     if (object_layout.class_of(value) != .array) {
         return false;
     }

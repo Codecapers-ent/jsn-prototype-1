@@ -162,3 +162,27 @@ test "object.zig internal methods treat numeric keys of a typed array as its ele
     const keys = try object.own_property_keys(rt, value);
     try testing.expectEqual(@as(u64, 2), keys.count);
 }
+
+test "define_own_property refuses each non-element attribute and set defers for another receiver" {
+    var platform: platform_module.Platform = undefined;
+    const rt = value_array_test.create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    rt.stack_base = @frameAddress();
+    const buffer = try buffer_module.create_buffer(rt, value_module.null_value, 2, 2, 0);
+    const value = typed_array_module.create_typed_array(rt, value_module.null_value, .uint8, buffer, 0, 2, false);
+    const field = object.descriptor_field;
+    const key = object.index_key(0);
+    var hidden: object.PropertyDescriptor = .{ .fields = field.has_configurable | field.configurable | field.has_enumerable };
+    try testing.expect(!try object.define_own_property(rt, value, key, &hidden));
+    var accessor: object.PropertyDescriptor = .{ .fields = field.has_get };
+    try testing.expect(!try object.define_own_property(rt, value, key, &accessor));
+    var fixed: object.PropertyDescriptor = .{ .fields = field.has_writable };
+    try testing.expect(!try object.define_own_property(rt, value, key, &fixed));
+    var nothing: object.PropertyDescriptor = .{};
+    try testing.expect(try object.define_own_property(rt, value, key, &nothing));
+    // Another receiver: a valid index leaves [[Set]] to the ordinary algorithm, an invalid one is a no-op.
+    const receiver = object.create_plain_object(rt);
+    try testing.expectEqual(@as(?bool, null), try typed_array_module.set(rt, value, key, value_module.from_number(1), receiver));
+    try testing.expectEqual(@as(?bool, true), try typed_array_module.set(rt, value, object.index_key(5), value_module.from_number(1), receiver));
+    try testing.expectEqual(@as(?bool, null), try typed_array_module.set(rt, value, object.key_from_bytes(rt, "name"), value_module.from_number(1), receiver));
+}

@@ -178,6 +178,12 @@ pub const ModuleLowering = struct {
     // needed.
     //
     request_index_data: std.ArrayList(ir.DataId),
+
+    //
+    // The blob holding the module's whole source text, which each FunctionInfo record points at
+    // for Function.prototype.toString, or null when the source is not embedded.
+    //
+    source_data: ?ir.DataId = null,
 };
 
 //
@@ -999,6 +1005,41 @@ pub fn function_info_blob(
         .module = .own,
     });
     return data;
+}
+
+//
+// Points the FunctionInfo record in blob `data` at its source text, the bytes from `start` to
+// `end` of the module's source, so Function.prototype.toString returns them: it writes the start
+// and length and has the linker fill in the address of the module's source blob. It does nothing
+// when the module's source is not embedded or the function has no source text.
+//
+pub fn set_function_source(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    data: ir.DataId,
+    start: u32,
+    end: u32,
+) Allocator.Error!void {
+    assert(start <= end);
+    assert(data < module.data_blobs.items.len);
+
+    const source = module.source_data orelse return;
+    if (start == end) {
+        return;
+    }
+    const offsets = function_info_offsets;
+    const blob = &module.data_blobs.items[data];
+    assert(blob.data_references.len == 0);
+    const bytes: []u8 = @constCast(blob.bytes);
+    assert(bytes.len >= offsets.name);
+    std.mem.writeInt(u32, bytes[offsets.source_start..][0..4], start, .little);
+    std.mem.writeInt(u32, bytes[offsets.source_length..][0..4], end - start, .little);
+    const references = try gpa.alloc(ir.DataReference, 1);
+    references[0] = .{
+        .offset = offsets.source_address,
+        .data = source,
+    };
+    blob.data_references = references;
 }
 
 //

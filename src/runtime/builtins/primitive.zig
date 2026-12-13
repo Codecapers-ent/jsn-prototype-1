@@ -239,7 +239,6 @@ pub fn install_number(rt: *Runtime) void {
     _ = define.define_method(rt, constructor, "isNaN", number_is_nan, 1);
     _ = define.define_method(rt, constructor, "isSafeInteger", number_is_safe_integer, 1);
     _ = define.define_method(rt, prototype, "toString", number_to_string, 1);
-    _ = define.define_method(rt, prototype, "toLocaleString", number_to_string, 0);
     _ = define.define_method(rt, prototype, "valueOf", number_value_of, 0);
 }
 
@@ -392,7 +391,6 @@ pub fn install_bigint(rt: *Runtime) void {
     const constructor = define.create_constructor(rt, bigint_constructor, "BigInt", 1, prototype, 0);
     define.set_intrinsic(rt, .bigint_constructor, constructor);
     _ = define.define_method(rt, prototype, "toString", bigint_to_string, 0);
-    _ = define.define_method(rt, prototype, "toLocaleString", bigint_to_string, 0);
     _ = define.define_method(rt, prototype, "valueOf", bigint_value_of, 0);
     define.define_string_tag(rt, prototype, "BigInt");
 }

@@ -37,6 +37,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, prototype, "toFixed", number_to_fixed, 1);
     _ = define.define_method(rt, prototype, "toExponential", number_to_exponential, 1);
     _ = define.define_method(rt, prototype, "toPrecision", number_to_precision, 1);
+    _ = define.define_method(rt, prototype, "toLocaleString", number_to_locale_string, 0);
     _ = define.define_method(rt, constructor, "parseFloat", global_functions.parse_float, 1);
     _ = define.define_method(rt, constructor, "parseInt", global_functions.parse_int, 2);
 }
@@ -197,6 +198,67 @@ pub fn format_fixed(gpa: Allocator, number: f64, fraction: u32) Allocator.Error!
     try output.appendSlice(gpa, digits[0..point]);
     try output.append(gpa, '.');
     try output.appendSlice(gpa, digits[point..]);
+    return output.toOwnedSlice(gpa);
+}
+
+//
+// Number.prototype.toLocaleString([locales [, options]]). Without ECMA-402 the format is
+// implementation-defined; jsn writes node's en-US form for every locale and ignores the options:
+// integer digits grouped in threes with ",", at most three fraction digits (ties up), "∞", "NaN".
+//
+pub fn number_to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const number = try this_number(rt, call, "Number.prototype.toLocaleString");
+    const gpa = runtime_state.system_allocator(rt);
+    const text = format_locale(gpa, number) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    defer gpa.free(text);
+
+    return string.string_from_wtf8(rt, text);
+}
+
+//
+// Writes `number` in the en-US locale form as UTF-8 (see number_to_locale_string).
+//
+pub fn format_locale(gpa: Allocator, number: f64) Allocator.Error![]u8 {
+    if (std.math.isNan(number)) {
+        return gpa.dupe(u8, "NaN");
+    }
+    if (std.math.isInf(number)) {
+        return gpa.dupe(u8, if (number < 0) "-\u{221E}" else "\u{221E}");
+    }
+    const fixed = try format_fixed(gpa, @abs(number), 3);
+    defer gpa.free(fixed);
+
+    const point = std.mem.indexOfScalar(u8, fixed, '.').?;
+    var fraction = fixed[point + 1 ..];
+    while (fraction.len > 0 and fraction[fraction.len - 1] == '0') {
+        fraction = fraction[0 .. fraction.len - 1];
+    }
+    const negative = std.math.signbit(number);
+    return group_digits(gpa, negative, fixed[0..point], fraction);
+}
+
+//
+// Writes an optional "-", `integer` grouped in threes with ",", and "." `fraction` when it is not
+// empty.
+//
+pub fn group_digits(gpa: Allocator, negative: bool, integer: []const u8, fraction: []const u8) Allocator.Error![]u8 {
+    var output: std.ArrayList(u8) = .empty;
+    errdefer output.deinit(gpa);
+    if (negative) {
+        try output.append(gpa, '-');
+    }
+    for (integer, 0..) |digit, index| {
+        if (index > 0 and (integer.len - index) % 3 == 0) {
+            try output.append(gpa, ',');
+        }
+        try output.append(gpa, digit);
+    }
+    if (fraction.len > 0) {
+        try output.append(gpa, '.');
+        try output.appendSlice(gpa, fraction);
+    }
     return output.toOwnedSlice(gpa);
 }
 

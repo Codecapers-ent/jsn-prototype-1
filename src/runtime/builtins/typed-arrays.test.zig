@@ -12,6 +12,7 @@ const runtime_state = @import("../runtime-state.zig");
 const typed_arrays = @import("typed-arrays.zig");
 const value_array_test = @import("../value-array.test.zig");
 const value_module = @import("../value.zig");
+const test_runtime = @import("../test-runtime.zig");
 
 const testing = std.testing;
 const NativeCall = define.NativeCall;
@@ -183,4 +184,25 @@ test "typed array constructors cover every overload" {
     try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{resizable}, uint8), .uint8));
     try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{tracking}, uint8), .uint8));
     try testing.expectEqual(runtime_state.Intrinsic.big_uint64_array_prototype, typed_arrays.prototype_intrinsic(elements.ElementType.big_uint64));
+}
+
+test "transfer keeps a resizable buffer resizable and checks its maximum" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.stack_base = @frameAddress();
+    const n = test_runtime.number;
+    const options = object.create_plain_object(rt);
+    try object.set_property(rt, options, define.key_of(rt, "maxByteLength"), n(8));
+    const resizable = test_runtime.construct(rt, "ArrayBuffer", &.{ n(4), options }).value;
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "ArrayBuffer.prototype.transfer", resizable, &.{n(9)}), "RangeError");
+    const moved = try test_runtime.call_value(rt, "ArrayBuffer.prototype.transfer", resizable, &.{n(6)});
+    try testing.expect(buffer_module.is_resizable(buffer_module.buffer_of(moved)));
+    try test_runtime.expect_number(test_runtime.call_getter(rt, "ArrayBuffer.prototype.maxByteLength", moved), 8);
+    try test_runtime.expect_number(test_runtime.call_getter(rt, "ArrayBuffer.prototype.byteLength", moved), 6);
+    // A typed array constructor through its installed native body.
+    const view = test_runtime.construct(rt, "Uint8Array", &.{moved}).value;
+    try testing.expectEqual(n(6), try object.get_property(rt, view, define.key_of(rt, "length")));
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "Uint8Array", undefined_value, &.{}), "TypeError");
 }

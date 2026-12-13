@@ -1,8 +1,9 @@
 //
-// The global eval function (ECMA-262 19.2.1). An indirect call returns a value that is not a
-// String as it is; source text is compiled at run time to native code by jit-compiler.zig. Direct
-// eval, a call written `eval(...)`, is lowered by the compiler to jsn_direct_eval, which comes
-// back here only when the callee is not this function.
+// The global eval function (ECMA-262 19.2.1). jsn compiles programs ahead of time and does not
+// support eval: a direct call written `eval(...)` is a compile-time error, and the global eval
+// function, reached by an indirect call such as `(0, eval)(text)` or `globalThis.eval(text)`,
+// throws an EvalError with the same message. The Function constructors are separate
+// (function.zig).
 //
 
 const std = @import("std");
@@ -17,6 +18,11 @@ const Thrown = runtime_state.Thrown;
 const Value = value_module.Value;
 
 //
+// The message of the EvalError, the same as the compiler's error for a direct eval.
+//
+pub const not_supported_message = "eval is not supported: jsn compiles programs ahead of time";
+
+//
 // Installs eval on the global object: writable, configurable, not enumerable, length 1.
 //
 pub fn install(rt: *Runtime) void {
@@ -25,15 +31,11 @@ pub fn install(rt: *Runtime) void {
 }
 
 //
-// eval(x), called indirectly: PerformEval with no caller scope. A value that is not a String is
-// returned as it is.
+// eval(x): throws an EvalError whatever the argument, because jsn has no compiler at run time.
 //
 pub fn eval_function(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const source = define.argument(call, 0);
-    if (!value_module.is_string(source)) {
-        return source;
-    }
-    return errors.throw_error(rt, .eval_error, "eval: run-time compilation of source text is not finished");
+    _ = call;
+    return errors.throw_error(rt, .eval_error, not_supported_message);
 }
 
 test {

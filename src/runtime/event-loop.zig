@@ -581,6 +581,7 @@ pub fn run_event_loop(rt: *Runtime) Outcome {
     if (outcome != .completed) {
         return outcome;
     }
+    rt.running_tasks = true;
     outcome = run_timers(rt, update_loop_time(rt));
     while (outcome == .completed and is_alive(rt)) {
         if (!has_pending_immediates(rt) and rt.timer_queue.items.len > 0) {

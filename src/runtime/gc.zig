@@ -9,8 +9,13 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const collection_table = @import("collection-table.zig");
+const collections = @import("builtins/collections.zig");
 const coroutine = @import("coroutine.zig");
 const heap_module = @import("heap.zig");
+const object_module = @import("object.zig");
+const promise = @import("promise.zig");
+const value_array = @import("value-array.zig");
 const intern = @import("intern.zig");
 const module_records = @import("module-records.zig");
 const object_layout = @import("object-layout.zig");
@@ -21,6 +26,7 @@ const value_module = @import("value.zig");
 const assert = std.debug.assert;
 const CellHeader = heap_module.CellHeader;
 const Runtime = runtime_state.Runtime;
+const Value = value_module.Value;
 
 //
 // The work list of a collection: cells marked whose words are not traced yet.
@@ -35,14 +41,217 @@ pub fn collect_garbage(rt: *Runtime) void {
     rt.heap.collecting = true;
     var mark_stack: MarkStack = .empty;
     const gpa = runtime_state.system_allocator(rt);
+    weak_containers.clearRetainingCapacity();
     mark_roots(rt, &mark_stack);
     scan_native_stacks(rt, &mark_stack);
     drain_mark_stack(rt, &mark_stack);
+    mark_ephemerons(rt, &mark_stack);
     mark_stack.deinit(gpa);
+    const first_cleanup_job = rt.jobs.items.len;
+    clear_weak_containers(rt);
+    const end_cleanup_job = rt.jobs.items.len;
     intern.remove_unmarked_strings(rt);
     heap_module.sweep_heap(rt);
     rt.heap.collection_count += 1;
     rt.heap.collecting = false;
+    bind_cleanup_jobs(rt, first_cleanup_job, end_cleanup_job);
+}
+
+//
+// The live weak containers (WeakMap, WeakSet, WeakRef, FinalizationRegistry cells) the current
+// collection traced, in the order it traced them. Tracing records them; after marking their
+// dead entries are removed before the sweep and the list is freed.
+//
+pub threadlocal var weak_containers: std.ArrayList(u64) = .empty;
+
+//
+// Traces a weak container's strong words and records it: a WeakMap's or WeakSet's entry array
+// and index are marked without tracing their keys and values, a WeakRef's target is left
+// unmarked, a FinalizationRegistry's cleanup callback and held values are marked but not its
+// targets and unregister tokens. Called by object_layout.trace_object for those classes.
+//
+pub fn trace_weak_object(rt: *Runtime, mark_stack: *MarkStack, cell: u64) void {
+    weak_containers.append(runtime_state.system_allocator(rt), cell) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    const object: *const object_layout.Object = @ptrFromInt(cell);
+    const class: object_layout.ObjectClass = @enumFromInt(object.header.class);
+    switch (class) {
+        .weak_map, .weak_set => {
+            const table: *const collection_table.TableObject = @ptrFromInt(cell);
+            mark_without_tracing(table.collection.entries);
+            if (table.collection.index != 0) {
+                mark_cell(rt, mark_stack, table.collection.index);
+            }
+        },
+        .finalization_registry => {
+            const registry: *const collections.RegistryObject = @ptrFromInt(cell);
+            mark_word(rt, mark_stack, registry.cleanup);
+            mark_without_tracing(registry.cells);
+            if (registry.cells != 0) {
+                const triples = value_array.values_of(registry.cells);
+                var position: u64 = 0;
+                while (position < registry.count) : (position += 1) {
+                    mark_word(rt, mark_stack, triples[position * 3 + 1]);
+                }
+            }
+        },
+        else => {
+            assert(class == .weak_ref);
+        },
+    }
+}
+
+//
+// Sets the mark of a cell (a weak container's entry array) without queuing it, so its words
+// are not traced. Does nothing for 0.
+//
+pub fn mark_without_tracing(cell: u64) void {
+    if (cell == 0) {
+        return;
+    }
+    const header: *CellHeader = @ptrFromInt(cell);
+    header.marked = true;
+}
+
+//
+// Returns whether a value survives this collection: a value that is no heap cell always does,
+// a cell when it is marked.
+//
+pub fn is_live(rt: *Runtime, word: u64) bool {
+    if (!value_module.is_heap_value(word)) {
+        return true;
+    }
+    const cell = heap_module.cell_containing(&rt.heap, word & value_module.payload_mask) orelse {
+        return true;
+    };
+    const header: *const CellHeader = @ptrFromInt(cell);
+    return header.marked;
+}
+
+//
+// Ephemeron marking: a WeakMap value is marked only once its key is marked. Repeats over the
+// recorded maps until a pass marks nothing new, since a marked value can make other keys live
+// (and record more weak maps).
+//
+pub fn mark_ephemerons(rt: *Runtime, mark_stack: *MarkStack) void {
+    var changed = true;
+    while (changed) {
+        changed = false;
+        var index: usize = 0;
+        while (index < weak_containers.items.len) : (index += 1) {
+            const cell = weak_containers.items[index];
+            const object: *const object_layout.Object = @ptrFromInt(cell);
+            const class: object_layout.ObjectClass = @enumFromInt(object.header.class);
+            if (class != .weak_map and class != .weak_set) {
+                continue;
+            }
+            const table: *const collection_table.TableObject = @ptrFromInt(cell);
+            const pairs = collection_table.pairs_of(table);
+            var position: usize = 0;
+            while (position < pairs.len) : (position += 2) {
+                const key = pairs[position];
+                if (key == value_module.empty_value or !is_live(rt, key)) {
+                    continue;
+                }
+                mark_word(rt, mark_stack, pairs[position + 1]);
+            }
+            if (mark_stack.items.len > 0) {
+                drain_mark_stack(rt, mark_stack);
+                changed = true;
+            }
+        }
+    }
+}
+
+//
+// Removes what this collection is about to free from the live weak containers: WeakMap and
+// WeakSet entries whose key died, WeakRef targets that died (deref then returns undefined),
+// and FinalizationRegistry cells whose target died, queuing a cleanup job with the held value
+// for each. Dead unregister tokens no longer match anything.
+//
+pub fn clear_weak_containers(rt: *Runtime) void {
+    for (weak_containers.items) |cell| {
+        const object: *const object_layout.Object = @ptrFromInt(cell);
+        const class: object_layout.ObjectClass = @enumFromInt(object.header.class);
+        switch (class) {
+            .weak_map, .weak_set => {
+                const table: *collection_table.TableObject = @ptrFromInt(cell);
+                const pairs = collection_table.pairs_of(table);
+                var position: usize = 0;
+                while (position < pairs.len) : (position += 2) {
+                    const key = pairs[position];
+                    if (key == value_module.empty_value or is_live(rt, key)) {
+                        continue;
+                    }
+                    pairs[position] = value_module.empty_value;
+                    pairs[position + 1] = value_module.undefined_value;
+                    table.collection.size -= 1;
+                }
+            },
+            .weak_ref => {
+                const weak_ref: *collections.WeakRefObject = @ptrFromInt(cell);
+                if (!is_live(rt, weak_ref.target)) {
+                    weak_ref.target = value_module.undefined_value;
+                }
+            },
+            else => {
+                clear_registry(rt, @ptrFromInt(cell));
+            },
+        }
+    }
+    weak_containers.deinit(runtime_state.system_allocator(rt));
+    weak_containers = .empty;
+}
+
+//
+// Drops a FinalizationRegistry's cells whose target died, queuing for each a job that holds the
+// cleanup callback and the held value (bind_cleanup_jobs turns it into a call after the sweep).
+//
+pub fn clear_registry(rt: *Runtime, registry: *collections.RegistryObject) void {
+    if (registry.cells == 0) {
+        return;
+    }
+    const triples = value_array.values_of(registry.cells);
+    var kept: u64 = 0;
+    var position: u64 = 0;
+    while (position < registry.count) : (position += 1) {
+        const triple = triples[position * 3 ..][0..3];
+        if (!is_live(rt, triple[0])) {
+            promise.enqueue_job(rt, .{
+                .kind = runtime_state.job_kind.callback,
+                .first = registry.cleanup,
+                .second = value_module.undefined_value,
+                .third = triple[1],
+            });
+            continue;
+        }
+        var token = triple[2];
+        if (!is_live(rt, token)) {
+            token = value_module.empty_value;
+        }
+        triples[kept * 3] = triple[0];
+        triples[kept * 3 + 1] = triple[1];
+        triples[kept * 3 + 2] = token;
+        kept += 1;
+    }
+    @memset(triples[kept * 3 .. registry.count * 3], value_module.undefined_value);
+    registry.count = kept;
+}
+
+//
+// Turns the cleanup jobs queued by this collection into calls of cleanup(heldValue): each job's
+// function becomes a bound function of the callback with the held value. Runs after the sweep,
+// when allocation is allowed again; the queued jobs keep the callbacks and held values alive.
+//
+pub fn bind_cleanup_jobs(rt: *Runtime, first: usize, end: usize) void {
+    var index = first;
+    while (index < end) : (index += 1) {
+        const job = rt.jobs.items[index];
+        const bound = bound_cleanup_call(rt, job.first, job.third);
+        rt.jobs.items[index].first = bound;
+        rt.jobs.items[index].third = value_module.undefined_value;
+    }
 }
 
 //
@@ -252,6 +461,20 @@ pub fn finalize_cell(rt: *Runtime, cell: u64) void {
         return;
     }
     object_layout.finalize_object(rt, cell);
+}
+
+//
+// An internal bound function that calls `cleanup` with `held` (never seen by the program, so its
+// prototype is null and reading the callback's prototype cannot run a proxy trap).
+//
+pub fn bound_cleanup_call(rt: *Runtime, cleanup: Value, held: Value) Value {
+    const made = object_module.allocate_object(rt, object_layout.BoundFunctionObject, .bound_function, value_module.null_value);
+    made.object.header.flags |= object_layout.object_flag.callable;
+    made.target = cleanup;
+    made.bound_this = value_module.undefined_value;
+    made.bound_argument_count = 1;
+    made.bound_arguments = value_array.value_array_from(rt, &.{held});
+    return object_layout.value_of_object(&made.object);
 }
 
 test {

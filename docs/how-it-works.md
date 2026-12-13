@@ -19,7 +19,7 @@ Each module goes through the same stages, in a load worker of its own:
 
 1. **Tokenizer.** The tokenizer reads the source file as a stream through a fixed buffer and hands the parser one token at a time. It keeps the current token and the next one, so a file of any size takes the same memory.
 2. **Parser.** The parser is a recursive-descent parser for the whole grammar of an ECMAScript 2025 module, which [language.md](language.md) gives. It builds the syntax tree of one top-level item, hands it on and reuses the tree's memory for the next item. The tree has the node types of ESTree, the format acorn uses, so `jsn --parse` can print it and the tests can compare it with acorn's. The parser also makes the early-error checks the specification lists, such as duplicate lexical names, `await` in the wrong context and invalid regular expression patterns.
-3. **Scope analysis.** Scope analysis finds every binding of the module and every reference to it. It decides where each binding lives: in a stack slot of its function when no closure captures it, and otherwise in a slot of a heap environment that the closures share. A function that calls `eval` directly keeps every binding it can see in named environments, so code compiled at run time can find them by name.
+3. **Scope analysis.** Scope analysis finds every binding of the module and every reference to it. It decides where each binding lives: in a stack slot of its function when no closure captures it, and otherwise in a slot of a heap environment that the closures share.
 4. **Lowering.** Lowering turns each function into IR: a list of simple instructions over 8-byte frame slots. Every JavaScript operation that needs more than a compare or a move, such as `+`, a property read or a call, becomes a call to a runtime function by its name, such as `jsn_add`. Each call that can throw names the label it jumps to when the result is the exception value. Because the parser streams one item at a time, lowering compiles each item as it arrives and fixes up the hoisted bindings at the end of the module.
 5. **Backends.** The x86-64 backend and the aarch64 backend each turn IR into machine code with jsn's own instruction encoders, one instruction at a time. A reference to another function, a data blob, a global cell or a runtime function becomes a relocation record that the linker resolves.
 
@@ -51,7 +51,7 @@ Compiled code and the runtime meet at one calling convention, the C ABI of the t
 - **Generators and async functions.** A generator, an async function, an async generator and a module body with top-level `await` each run their ordinary compiled code on a coroutine stack of their own. `yield` and `await` are runtime calls that switch stacks. So lowering compiles these bodies like any other function.
 - **The stack.** Compiled code never checks the stack depth. Unbounded recursion ends the process the way the operating system ends any native program that runs out of stack.
 
-[runtime.md](runtime.md) explains each part of the runtime: the garbage collector, strings, objects and prototypes, environments, exceptions, coroutines, the event loop, the built-ins and `eval`.
+[runtime.md](runtime.md) explains each part of the runtime: the garbage collector, strings, objects and prototypes, environments, exceptions, coroutines, the event loop and the built-ins.
 
 ## The runtime image
 
@@ -59,7 +59,9 @@ The runtime is ordinary Zig, compiled for a freestanding target as a static posi
 
 ## eval and Function
 
-`eval`, `new Function`, `Function(...)` and the generator and async function constructors compile their source at run time with the same tokenizer, parser, scope analysis, lowering and backend, built into the runtime image. The runtime writes the machine code into memory that is writable while it is written and executable after it, and calls it. Code compiled at run time calls runtime functions by the same names as code compiled ahead of time.
+jsn does not support `eval`. It compiles programs ahead of time, and a direct `eval` runs source text in the scope of its caller, which would need a compiler at run time and every binding the caller can see kept by name. So the parser reports a direct call `eval(...)` as a compile-time error, `eval is not supported: jsn compiles programs ahead of time`, with file, line and column, and the global `eval` function, reached by an indirect call, throws an `EvalError` with the same message.
+
+`new Function`, `Function(...)` and the generator and async function constructors compile their source at run time with the same tokenizer, parser, scope analysis, lowering and backend, built into the runtime image. The runtime writes the machine code into memory that is writable while it is written and executable after it, and calls it. Code compiled at run time calls runtime functions by the same names as code compiled ahead of time.
 
 ## Memory
 
