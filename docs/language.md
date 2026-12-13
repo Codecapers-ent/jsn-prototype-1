@@ -1,6 +1,6 @@
 # The jsn language
 
-jsn parses JavaScript and compiles a part of it. A program is one or more files, called modules. The parser reads every module with the whole grammar of an ECMAScript 2025 module. The compiler compiles modules that declare functions that print lines with `console.log` and call other functions, and that import functions other modules export. The file given to the compiler is the entry module, and it ends with one call that starts the program.
+jsn compiles the whole of JavaScript as ECMAScript 2025 defines it for a module. A program is one or more files, called modules. The file given to the compiler is the entry module, and the compiler compiles it and every module it imports, directly, through other imports or through `import()` with a string literal. Every statement, expression, declaration and built-in of ECMAScript 2025 compiles to machine code, and the program behaves as it does in Node v22, the reference for console output and the order of jobs and timers.
 
 The smallest program is `examples/hello.js`:
 
@@ -12,101 +12,29 @@ function main() {
 main()
 ```
 
-A function can call other functions in the same module, in any order of declaration. This is `examples/functions.js`:
+A program can use any part of the language, in one module or across many. This excerpt of `examples/modules/live-bindings/live-bindings.js` imports bindings from another module in several forms and prints them after the other module changes them:
 
 ```js
-function main() {
-  console.log("Start")
-  greet()
-  greet()
-  finish()
+import snapshot, { count, current, increment, reset } from "./lib/counter.js"
+import * as counter from "./lib/counter.js"
+// ...rest of the imports unchanged...
+
+function printCount(label) {
+  const views = [count, current, countByString, counter.count, forwardedCount, snapshot]
+  console.log(`${label}: ${views.join(" ")}`)
 }
 
-function greet() {
-  console.log("Hello")
-  wave()
-}
-
-function wave() {
-  console.log("*waves*")
-}
-
-function finish() {
-  console.log("Done")
-}
-
-main()
+printCount("at the start")
+increment()
+increment()
+printCount("after two increments")
 ```
 
-A module can import functions that another module exports. This is `examples/imports/main.js`, which imports from `examples/imports/greetings.js` and `examples/imports/parting/farewells.js`:
+The folders of `examples/` hold a program for each area of the language and the built-ins, each with the output Node v22 prints for it. [testing.md](testing.md) lists the folders.
 
-```js
-import { greet } from "./greetings.js"
-import { farewell, signOff } from "./parting/farewells.js"
+## The grammar
 
-function main() {
-  greet()
-  farewell()
-  signOff()
-}
-
-main()
-```
-
-A function can call itself, directly or through other functions. This is `examples/recursion.js`, where `ping` and `pong` call each other. The language has no conditions yet, so a function that calls itself never stops on its own: the program prints until the stack runs out (see [Meaning](#meaning)).
-
-```js
-function main() {
-  console.log("ping and pong call each other until the stack runs out")
-  ping()
-}
-
-function ping() {
-  console.log("ping")
-  pong()
-}
-
-function pong() {
-  console.log("pong")
-  ping()
-}
-
-main()
-```
-
-An import can go anywhere at the top level of a module: before, between or after its functions, and after the entry call. This is `examples/imports-anywhere/main.js`:
-
-```js
-import { first } from "./steps.js"
-
-function main() {
-  first()
-  second()
-  third()
-}
-
-import { second } from "./steps.js"
-
-main()
-
-import { third } from "./steps.js"
-```
-
-More examples show the other ways modules fit together, and each has a smoke test in `scripts/` that checks its `console.log` lines come out in order:
-
-| Example | What it shows |
-| --- | --- |
-| `examples/import-cycle/main.js` | Two modules that import each other, with calls going back and forth between them. |
-| `examples/call-chain/main.js` | A chain of calls through three imported modules, printing on the way in and on the way back out. |
-| `examples/shared-module/main.js` | One module imported by three others, each calling the same function. |
-| `examples/many-modules/main.js` | An entry module that imports many modules, each of which imports one more module that they all share. The compiler loads them in parallel, and its smoke test checks that every `--parallel` count gives the same executable. |
-
-## Two grammars
-
-jsn reads each module with two grammars, one inside the other:
-
-- **The parser's grammar** is the whole of JavaScript, as ECMAScript 2025 defines it for a module. The parser accepts every module that a JavaScript engine accepts as an ECMAScript 2025 module, builds its syntax tree and reports a syntax error for the rest. [The parser's grammar](#the-parsers-grammar) gives it.
-- **The compiled grammar** is the part of JavaScript that jsn compiles to machine code: imports of functions, functions that print lines and call other functions, and the call that starts the program. [The compiled grammar](#the-compiled-grammar) gives it. When a module keeps to the parser's grammar but uses a statement, declaration or expression outside the compiled grammar, the compiler reports an error at it.
+The parser reads every module with the whole grammar of an ECMAScript 2025 module. It accepts every module that a JavaScript engine accepts as an ECMAScript 2025 module and reports a syntax error, with its early errors, for the rest. [The parser's grammar](#the-parsers-grammar) gives the grammar, and the compiler compiles every module that keeps to it.
 
 `jsn --parse <source.js>` runs only the parser on one file and prints its syntax tree. [Printing the syntax tree](#printing-the-syntax-tree) describes the output.
 
@@ -388,30 +316,17 @@ Between tokens, the tokenizer skips whitespace and comments. Whitespace is space
 
 Lines are counted from 1 at each line terminator, and columns are counted in bytes from 1, so an error points at the byte where the problem starts.
 
-## The compiled grammar
+## What compiles
 
-The compiler builds an executable from the syntax trees of the entry module and every module it imports. Every item at the top level of each module, and every statement in each function, must keep to this grammar, which is a part of the parser's grammar:
+Every module that keeps to the parser's grammar compiles, and its code runs as ECMAScript 2025 says. That covers:
 
-```ebnf
-entry_module         = { module_item } , entry_call , { import_declaration | ";" } ;
-imported_module      = { module_item } ;
-module_item          = import_declaration | function_declaration | ";" ;
-import_declaration   = "import" , "{" , identifier , { "," , identifier } , [ "," ] , "}" ,
-                       "from" , module_path , [ ";" ] ;
-module_path          = string_literal ;
-function_declaration = [ "export" ] , "function" , identifier , "(" , ")" ,
-                       "{" , { statement } , "}" ;
-statement            = log_call | function_call | ";" ;
-log_call             = "console" , "." , "log" , "(" , string_literal , ")" , [ ";" ] ;
-function_call        = identifier , "(" , ")" , [ ";" ] ;
-entry_call           = function_call ;
-```
+- Every statement and declaration: `var`, `let`, `const`, functions, classes with private and static members, `if`, `switch`, every loop, labels, `try`, `catch` and `finally`. Every module is strict mode code, as the specification makes it.
+- Every expression: the operators, number and BigInt arithmetic, optional chaining, template literals and tagged templates, regular expression literals, destructuring, spread and rest, `new.target`, `super` and `import.meta`.
+- Generators, async functions, async generators, `for await` and top-level `await`.
+- `eval` and the `Function` constructors, which compile their code at run time to machine code.
+- Every built-in object of ECMAScript 2025, and the Node globals `console` and the timer functions.
 
-`console` and `log` are the identifiers with that text. The tokens, comments, line terminators and automatic semicolon insertion are those of the parser's grammar, so a statement that leaves out its `;` ends at a line terminator. A string literal can hold any of the escapes in [Tokens](#tokens). The compiler writes its value as UTF-8, and a `\u` escape that stands for half of a UTF-16 surrogate pair with no other half gives the three bytes that WTF-8 writes for it.
-
-The entry module is parsed as an `entry_module` and every module it imports, directly or through other imports, as an `imported_module`. When a module has an item outside its rule, the compiler reports `jsn compiles only imports, functions and the call that starts the program here.` at that item, or a message that names the part of the item outside the rule, such as an import with a default name or a function with parameters.
-
-Every program that an earlier version of jsn compiled is still an `entry_module` and means the same thing, as long as each statement starts on its own line, which every example does.
+[runtime.md](runtime.md) explains how the runtime gives compiled code its values, objects, built-ins and event loop.
 
 ## Printing the syntax tree
 
@@ -440,31 +355,22 @@ Program
 
 ## Modules
 
-- A module path names another file relative to the directory of the module that imports it. It starts with `./` or `../` and ends with `.js`, for example `"./greetings.js"` or `"../greetings.js"`. The compiler reports an error for any other path.
-- Each file is loaded once, however many modules import it and by whatever path. Two paths name the same file when they are the same after resolving their `.` and `..` segments.
-- Modules may import each other in a cycle. Only calls run, so a cycle of imports is fine.
-- An import can go anywhere at the top level of a module, but not inside a function. Where it stands makes no difference: every name it imports can be called from anywhere in the module, including from functions above it and from the entry call.
-- The compiler reports an error when an imported file cannot be read. The error points at the module path in the first import of that file in load order.
-- Only the entry module ends with a call. An imported module that has a call outside a function is a syntax error.
-- A file can be any size. The compiler reads each file as a stream and never holds a whole file in memory.
-- The executable has a limit of 2 GiB on x86_64, because its calls and jumps are 32-bit, and of 128 MiB on aarch64, because its calls and jumps reach 128 MiB. The compiler reports an error at the statement that would take the executable past it, or at the name of the function whose return at its end would.
+- A module path in a static `import`, an `export ... from` or an `import()` names another file relative to the directory of the module that imports it, for example `"./greetings.js"` or `"../lib/greetings.js"`. The compiler reports an error when the file cannot be read, at the module path in the first import of that file in load order.
+- An import with `with { type: "json" }` imports a JSON file. Its default export is the parsed value.
+- Each file is loaded once and evaluated once, however many modules import it and by whatever path. Two paths name the same file when they are the same after resolving their `.` and `..` segments.
+- Every module that a static import or an `import()` with a string literal names is compiled into the executable. An `import()` with any other specifier returns a rejected promise.
+- Imported bindings are live: an importer sees the exporter's current value. The compiler reports a `SyntaxError` for an import of a name the exporter does not export, or exports ambiguously through `export *`.
+- Modules may import each other in a cycle. The runtime evaluates the module graph in the order the specification gives, and a module with top-level `await` delays the modules that import it until it finishes.
 - The load order of the modules is the entry module first, then breadth first through the imports, in the order each module declares them, with each file in it once. The compiler loads files in parallel and they finish in any order, but the executable and the errors follow the load order, so the same files always give the same executable and the same error.
-
-## Names
-
-- Each module has its own set of names: the functions it declares and the names it imports. A name appears once in that set. The compiler reports an error when two functions, two imported names, or a function and an imported name in the same module share a name.
-- Every call, the entry call included, names a function in its own module's set of names. The compiler reports an error when it names anything else.
-- Every imported name is a function that the imported module declares with `export`. The compiler reports an error when the imported module has no such function, or has it without `export`. A module cannot export a name that it imports.
-- A function can call itself, directly or through other functions, in the same module or across modules.
+- A file can be any size. The compiler reads each file as a stream and never holds a whole file in memory.
 
 ## Meaning
 
-- Running the program runs the entry call.
-- A call runs the body of the function it names, then carries on with the statement after the call.
-- Every call that has not finished yet takes space on the stack. The language has no conditions yet, so a function that calls itself never finishes, and the program runs until the stack runs out. The operating system then ends it: Linux and macOS with the signal `SIGSEGV`, which a shell reports as exit code 139, and Windows with the exception code `STATUS_STACK_OVERFLOW` (`0xC00000FD`). Everything it wrote before that has already gone to standard output. How many calls fit depends on the stack size limit, which `ulimit -s` shows on Linux and macOS. On Windows the executable reserves 1 MiB of stack.
-- Each `log_call` writes its string, then a line feed, to standard output.
-- The program exits with code 0 when every write succeeds. It exits with code 1 as soon as a write fails or writes fewer bytes than asked.
+- Running the program evaluates the entry module and every module it imports, then runs the event loop until no promise job, timer or immediate is left.
+- `console.log` and its relatives write each line to standard output, or standard error for `console.error` and `console.warn`, formatted as Node v22 formats it. A failed or short write ends the program with exit code 1.
+- The program exits with code 0 when it finishes. An exception or a promise rejection that no code handles prints `Uncaught` and the value to standard error, and the program exits with code 1.
+- Every call that has not finished yet takes space on the stack. A program that recurses without end runs until the stack runs out, and the operating system then ends it: Linux and macOS with the signal `SIGSEGV`, which a shell reports as exit code 139, and Windows with the exception code `STATUS_STACK_OVERFLOW` (`0xC00000FD`). Everything it wrote before that has already gone to standard output.
 
 ## Errors
 
-Every error is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the path of the module the error is in, relative to the directory the compiler runs in, with its `.` and `..` segments resolved. The first error stops the compile. When more than one module has an error, the compiler reports the error of the module that comes first in load order, and within that module the error that comes first in the file.
+Every compile error is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the path of the module the error is in, relative to the directory the compiler runs in, with its `.` and `..` segments resolved. The first error stops the compile. When more than one module has an error, the compiler reports the error of the module that comes first in load order, and within that module the error that comes first in the file.

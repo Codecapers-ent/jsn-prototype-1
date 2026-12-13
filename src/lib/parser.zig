@@ -155,6 +155,25 @@ pub const module_context: Context = .{
 };
 
 //
+// The context at the top level of a script, which eval code and the Function constructors parse:
+// unlike a module's top level, `await` cannot stand there.
+//
+pub const script_context: Context = .{
+    .in_function = false,
+    .is_async = false,
+    .is_generator = false,
+    .in_parameters = false,
+    .allow_super_property = false,
+    .allow_super_call = false,
+    .allow_new_target = false,
+    .forbids_arguments = false,
+    .in_static_block = false,
+    .in_iteration = false,
+    .in_switch = false,
+    .label_base = 0,
+};
+
+//
 // A label around the statement being parsed.
 //
 pub const Label = struct {
@@ -304,6 +323,35 @@ pub fn parse_module_item(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex 
     }
     parser.context = module_context;
     const item = try __parse_module_item_tree(gpa, parser);
+    try parse_classes.check_private_names(gpa, parser, item);
+    return item;
+}
+
+//
+// Parses the next top-level item of a script, as parse_module_item does for a module, or returns
+// null at the end of the script. A script holds only statement list items: an import or export
+// declaration is a syntax error there, and so is `import.meta`. The runtime parses eval code and
+// the source the Function constructors build with it.
+//
+pub fn parse_script_item(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex {
+    assert(parser.scratch.items.len == 0);
+    assert(parser.labels.items.len == 0);
+    assert(parser.scope_state.scopes.items.len == 0);
+
+    if (parser.current.kind == .end_of_file) {
+        return null;
+    }
+    parser.context = script_context;
+    if (is_keyword(parser, .import)) {
+        const after = try peek(gpa, parser);
+        if (after.kind != .left_parenthesis) {
+            return fail(parser, parser.current.location, "Cannot use import outside a module.");
+        }
+    }
+    if (is_keyword(parser, .@"export")) {
+        return fail(parser, parser.current.location, "Cannot use export outside a module.");
+    }
+    const item = try parse_statements.parse_statement_list_item(gpa, parser);
     try parse_classes.check_private_names(gpa, parser, item);
     return item;
 }

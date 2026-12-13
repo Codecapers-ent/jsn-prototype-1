@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# Builds the compiler, measure and their unit tests, runs the unit tests, one compile of
-# examples/hello.js and one measure of that compile under kcov, merges the three reports and fails
+# Builds the compiler, measure, the runtime and their unit tests, runs the unit tests of the
+# compiler and of the runtime, one compile of
+# examples/hello.js and one measure of that compile under kcov, merges the four reports and fails
 # unless every line of src/ outside the test files ran. The compile and the measure under kcov
 # cover the main of jsn and of measure, which the unit tests cannot call because each ends the
 # process. It writes the overview of the coverage, one line per file,
@@ -28,13 +29,20 @@ zig build --build-file "$repository_root/build.zig"
 cd "$repository_root"
 kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
   "$report_directory/unit-tests" zig-out/bin/jsn-tests
+#
+# The runtime's own tests cover src/runtime/, which executables run from the embedded runtime
+# image where kcov cannot see it.
+#
+kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
+  "$report_directory/runtime-tests" zig-out/bin/jsn-runtime-tests
 kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
   "$report_directory/compiler" zig-out/bin/jsn examples/hello.js "$report_directory/hello"
 kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
   "$report_directory/measure" zig-out/bin/measure "$report_directory/measurement.txt" \
   zig-out/bin/jsn examples/hello.js "$report_directory/hello-measured"
 kcov --merge "$report_directory/merged" \
-  "$report_directory/unit-tests" "$report_directory/compiler" "$report_directory/measure"
+  "$report_directory/unit-tests" "$report_directory/runtime-tests" "$report_directory/compiler" \
+  "$report_directory/measure"
 
 coverage_file="$report_directory/merged/kcov-merged/coverage.json"
 results_file="$report_directory/coverage.results"
@@ -42,7 +50,7 @@ jq -r '.files[] | [(if .covered_lines == .total_lines then "PASS" else "FAIL" en
   "\(.file | sub(".*/src/"; "src/")): \(.covered_lines) of \(.total_lines) lines ran"] | @tsv' \
   "$coverage_file" | sort -t "$(printf '\t')" -k 3 > "$results_file"
 "$repository_root/scripts/write-test-overview.sh" "Coverage" \
-  "Every line of src/ outside the test files, run by the unit tests, one compile and one measure under kcov." \
+  "Every line of src/ outside the test files, the compiler and the runtime, run by the unit tests, one compile and one measure under kcov." \
   "$results_file"
 echo "Report: $report_directory/merged/index.html"
 if grep -q '^FAIL' "$results_file"; then

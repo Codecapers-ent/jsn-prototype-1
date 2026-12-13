@@ -1,8 +1,6 @@
 //
 // The constructors and prototypes of the primitive types: String (with its iterator), Number
-// (with its constants and predicates), Boolean and BigInt, and the RegExp objects regular
-// expression literals make (source, flags, lastIndex and toString; matching belongs to a later
-// RegExp area).
+// (with its constants and predicates), Boolean and BigInt. RegExp lives in regexp.zig.
 //
 
 const std = @import("std");
@@ -34,14 +32,13 @@ const attribute = property_table.attribute;
 const undefined_value = value_module.undefined_value;
 
 //
-// Installs String, Number, Boolean, BigInt and the RegExp prototype.
+// Installs String, Number, Boolean and BigInt.
 //
 pub fn install(rt: *Runtime) void {
     install_string(rt);
     install_number(rt);
     install_boolean(rt);
     install_bigint(rt);
-    install_regexp(rt);
 }
 
 //
@@ -480,159 +477,6 @@ pub fn bigint_value_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     return this_primitive(call.this, .bigint_wrapper) orelse {
         return throw_incompatible(rt, "BigInt.prototype.valueOf", "BigInt");
     };
-}
-
-//
-// Installs RegExp.prototype: the flags getters, source and toString.
-//
-pub fn install_regexp(rt: *Runtime) void {
-    const prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
-    define.set_intrinsic(rt, .regexp_prototype, prototype);
-    const constructor = define.create_constructor(rt, regexp_constructor, "RegExp", 2, prototype, 0);
-    define.set_intrinsic(rt, .regexp_constructor, constructor);
-    define.define_getter(rt, prototype, define.key_of(rt, "flags"), regexp_flags, null);
-    define.define_getter(rt, prototype, define.key_of(rt, "source"), regexp_source, null);
-    define.define_getter(rt, prototype, define.key_of(rt, "global"), regexp_flag_getter('g'), null);
-    define.define_getter(rt, prototype, define.key_of(rt, "ignoreCase"), regexp_flag_getter('i'), null);
-    define.define_getter(rt, prototype, define.key_of(rt, "multiline"), regexp_flag_getter('m'), null);
-    define.define_getter(rt, prototype, define.key_of(rt, "dotAll"), regexp_flag_getter('s'), null);
-    define.define_getter(rt, prototype, define.key_of(rt, "unicode"), regexp_flag_getter('u'), null);
-    define.define_getter(rt, prototype, define.key_of(rt, "unicodeSets"), regexp_flag_getter('v'), null);
-    define.define_getter(rt, prototype, define.key_of(rt, "sticky"), regexp_flag_getter('y'), null);
-    define.define_getter(rt, prototype, define.key_of(rt, "hasIndices"), regexp_flag_getter('d'), null);
-    _ = define.define_method(rt, prototype, "toString", regexp_to_string, 0);
-}
-
-//
-// Makes a RegExp object of a pattern and flags (both strings) with lastIndex 0, checking the
-// flags.
-//
-pub fn create_regexp(rt: *Runtime, prototype: Value, source: Value, flags: Value) Thrown!Value {
-    assert(value_module.is_string(source) and value_module.is_string(flags));
-    const units = string.units_of(rt, flags);
-    var seen: u32 = 0;
-    for (0..string.units_length(units)) |position| {
-        const unit = string.unit_at(units, position);
-        const bit_index = std.mem.indexOfScalar(u8, "dgimsuvy", @truncate(unit));
-        if (unit > 0x7F or bit_index == null or seen & (@as(u32, 1) << @intCast(bit_index.?)) != 0) {
-            var message: errors.MessageText = .empty;
-            errors.append_text(rt, &message, "Invalid flags supplied to RegExp constructor '");
-            errors.append_string(rt, &message, flags);
-            errors.append_text(rt, &message, "'");
-            return errors.throw_built(rt, .syntax_error, &message);
-        }
-        seen |= @as(u32, 1) << @intCast(bit_index.?);
-    }
-    const made = object.allocate_object(rt, object_layout.RegExpObject, .regexp, prototype);
-    made.source = source;
-    made.flags = flags;
-    const regexp = object_layout.value_of_object(&made.object);
-    const last_index_key = define.key_of(rt, "lastIndex");
-    object.define_property_with_attributes(rt, regexp, last_index_key, value_module.from_number(0), attribute.writable);
-    return regexp;
-}
-
-//
-// RegExp(pattern, flags): a new RegExp of a pattern string or another RegExp's source.
-//
-pub fn regexp_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    var new_target = call.new_target;
-    if (new_target == undefined_value) {
-        new_target = call.callee;
-    }
-    const prototype = try function.prototype_from_constructor(rt, new_target, .regexp_prototype);
-    const pattern = argument(call, 0);
-    var source = string.string_from_latin1(rt, "(?:)");
-    var flags = runtime_state.name_value(rt, .empty);
-    if (value_module.is_object(pattern) and object_layout.class_of(pattern) == .regexp) {
-        source = object_layout.layout_of(object_layout.RegExpObject, pattern).source;
-        flags = object_layout.layout_of(object_layout.RegExpObject, pattern).flags;
-    } else if (pattern != undefined_value) {
-        source = try conversions.to_string(rt, pattern);
-        if (string.length_of(source) == 0) {
-            source = string.string_from_latin1(rt, "(?:)");
-        }
-    }
-    if (argument(call, 1) != undefined_value) {
-        flags = try conversions.to_string(rt, argument(call, 1));
-    }
-    return create_regexp(rt, prototype, source, flags);
-}
-
-//
-// Returns the RegExp object `this` is, or throws naming the accessor.
-//
-pub fn this_regexp(rt: *Runtime, this: Value, name: []const u8) Thrown!*object_layout.RegExpObject {
-    if (value_module.is_object(this) and object_layout.class_of(this) == .regexp) {
-        return object_layout.layout_of(object_layout.RegExpObject, this);
-    }
-    var message: errors.MessageText = .empty;
-    errors.append_text(rt, &message, "RegExp.prototype.");
-    errors.append_text(rt, &message, name);
-    errors.append_text(rt, &message, " getter called on non-object ");
-    errors.append_value(rt, &message, this);
-    return errors.throw_built(rt, .type_error, &message);
-}
-
-//
-// get RegExp.prototype.flags.
-//
-pub fn regexp_flags(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    if (value_module.is_object(call.this) and call.this == runtime_state.intrinsic(rt, .regexp_prototype)) {
-        return runtime_state.name_value(rt, .empty);
-    }
-    return (try this_regexp(rt, call.this, "flags")).flags;
-}
-
-//
-// get RegExp.prototype.source.
-//
-pub fn regexp_source(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    if (call.this == runtime_state.intrinsic(rt, .regexp_prototype)) {
-        return string.string_from_latin1(rt, "(?:)");
-    }
-    return (try this_regexp(rt, call.this, "source")).source;
-}
-
-//
-// Returns the getter of one flag: whether the RegExp's flags hold its letter (undefined on
-// RegExp.prototype itself).
-//
-pub fn regexp_flag_getter(comptime letter: u8) define.NativeBody {
-    const Getter = struct {
-        //
-        // Reads the flag.
-        //
-        pub fn body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-            if (call.this == runtime_state.intrinsic(rt, .regexp_prototype)) {
-                return undefined_value;
-            }
-            const regexp = try this_regexp(rt, call.this, &.{letter});
-            const units = string.units_of(rt, regexp.flags);
-            for (0..string.units_length(units)) |position| {
-                if (string.unit_at(units, position) == letter) {
-                    return value_module.true_value;
-                }
-            }
-            return value_module.false_value;
-        }
-    };
-    return Getter.body;
-}
-
-//
-// RegExp.prototype.toString(): "/source/flags".
-//
-pub fn regexp_to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    if (!value_module.is_object(call.this)) {
-        return errors.throw_type_error(rt, "RegExp.prototype.toString requires that 'this' be an Object");
-    }
-    const source = try conversions.to_string(rt, try object.get_property(rt, call.this, define.key_of(rt, "source")));
-    const flags = try conversions.to_string(rt, try object.get_property(rt, call.this, define.key_of(rt, "flags")));
-    const slash = string.string_from_latin1(rt, "/");
-    const opened = try string.concat(rt, slash, source);
-    const closed = try string.concat(rt, opened, slash);
-    return string.concat(rt, closed, flags);
 }
 
 test {

@@ -75,7 +75,7 @@ test "complete_descriptor fills a generic descriptor as a data descriptor" {
     var descriptor: object.PropertyDescriptor = .{};
     proxy.complete_descriptor(&descriptor);
     try testing.expect(object.is_data_descriptor(&descriptor));
-    try testing.expect(!proxy.is_non_configurable(&descriptor));
+    try testing.expect(proxy.is_non_configurable(&descriptor));
     var accessor: object.PropertyDescriptor = .{ .fields = object.descriptor_field.has_get };
     proxy.complete_descriptor(&accessor);
     try testing.expect(object.is_accessor_descriptor(&accessor));

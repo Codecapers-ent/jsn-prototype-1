@@ -74,12 +74,31 @@ pub const FunctionInfo = extern struct {
     // The index of the module the function is in, in the program's module list.
     //
     module_index: u64,
+
+    //
+    // The address of the module's source text, which the linker fills in, or 0 when the record
+    // carries no source text.
+    //
+    source_address: u64,
+
+    //
+    // The byte offset of the function's source text in the module's source text.
+    //
+    source_start: u32,
+
+    //
+    // The byte length of the function's source text, which Function.prototype.toString returns.
+    //
+    source_length: u32,
 };
 
 comptime {
-    assert(@sizeOf(FunctionInfo) == 32);
+    assert(@sizeOf(FunctionInfo) == 48);
     assert(@offsetOf(FunctionInfo, "code_address") == 0);
     assert(@offsetOf(FunctionInfo, "module_index") == 24);
+    assert(@offsetOf(FunctionInfo, "source_address") == 32);
+    assert(@offsetOf(FunctionInfo, "source_start") == 40);
+    assert(@offsetOf(FunctionInfo, "source_length") == 44);
 }
 
 //
@@ -112,6 +131,20 @@ pub fn name_of(info: *const FunctionInfo) []const u8 {
     const name = bytes[@sizeOf(FunctionInfo)..][0..info.name_length];
     assert(name.len == info.name_length);
     return name;
+}
+
+//
+// Returns the exact source text of a function or class from its record, the WTF-8 bytes
+// Function.prototype.toString returns, or null when the record carries none.
+//
+pub fn source_of(info: *const FunctionInfo) ?[]const u8 {
+    if (info.source_address == 0) {
+        return null;
+    }
+    const module_source: [*]const u8 = @ptrFromInt(info.source_address);
+    const source = module_source[info.source_start..][0..info.source_length];
+    assert(source.len == info.source_length);
+    return source;
 }
 
 //

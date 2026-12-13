@@ -5,7 +5,7 @@
 
 const std = @import("std");
 const exports = @import("exports.zig");
-const primitive = @import("builtins/primitive.zig");
+const regexp_builtins = @import("builtins/regexp.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
 const value_module = @import("value.zig");
@@ -48,7 +48,7 @@ pub fn __regexp_create(rt: *Runtime, text: []const u8) Thrown!Value {
     const pattern = string.string_from_wtf8(rt, parts.pattern);
     const flags = string.string_from_wtf8(rt, parts.flags);
     const prototype = runtime_state.intrinsic(rt, .regexp_prototype);
-    return primitive.create_regexp(rt, prototype, pattern, flags);
+    return regexp_builtins.create_regexp(rt, prototype, pattern, flags);
 }
 
 test {

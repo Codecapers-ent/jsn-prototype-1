@@ -2,9 +2,9 @@
 # Tests the jsn compiler on every platform it supports: runs every unit test, runs the smoke test
 # of every example and checks the optimized compiler against its performance targets, each suite
 # on each platform in its own job, and checks on Linux x86_64 that the unit tests and a compile
-# run every line of src/. It only reads the repository and changes nothing. It runs on every push
-# to main, on pull requests that change the compiler, its examples or its tests, and by hand from
-# the Actions tab. docs/workflows/test-compiler.md describes it.
+# run every line of src/, the compiler and the runtime. It only reads the repository and changes
+# nothing. It runs on every push to main and to claude/project-thread-yrsdjz, on pull requests
+# that change the compiler, its examples or its tests, and by hand from the Actions tab. docs/workflows/test-compiler.md describes it.
 #
 name: Test Compiler
 
@@ -12,6 +12,7 @@ on:
   push:
     branches:
       - main
+      - claude/project-thread-yrsdjz
   pull_request:
     paths:
       - "src/**"

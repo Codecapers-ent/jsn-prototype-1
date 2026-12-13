@@ -481,14 +481,15 @@ test "function_info_blob lays out the record of runtime-abi.md" {
     const flags = lower_context.function_flags.has_simple_parameters;
     const data = try lower_context.function_info_blob(gpa, module, 3, .generator, flags, 2, "gen");
     const blob = module.data_blobs.items[data];
-    try expectEqual(@as(usize, 40), blob.bytes.len);
+    try expectEqual(@as(usize, 56), blob.bytes.len);
     try expectEqual(@as(u32, 8), blob.alignment);
     try expectEqual(@as(u32, 5), std.mem.readInt(u32, blob.bytes[8..12], .little));
     try expectEqual(@as(u32, 3), std.mem.readInt(u32, blob.bytes[12..16], .little));
     try expectEqual(@as(u32, 2), std.mem.readInt(u32, blob.bytes[16..20], .little));
     try expectEqual(@as(u32, 3), std.mem.readInt(u32, blob.bytes[20..24], .little));
-    try expectEqualStrings("gen", blob.bytes[32..35]);
-    try expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0 }, blob.bytes[35..40]);
+    try expectEqualSlices(u8, &(.{0} ** 16), blob.bytes[32..48]);
+    try expectEqualStrings("gen", blob.bytes[48..51]);
+    try expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0 }, blob.bytes[51..56]);
     try expectEqual(@as(u32, 0), blob.function_references[0].offset);
     try expectEqual(@as(ir.FunctionId, 3), blob.function_references[0].function);
     const patch = module.data_patches.items[module.data_patches.items.len - 1];

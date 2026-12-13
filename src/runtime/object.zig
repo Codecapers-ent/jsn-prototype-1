@@ -23,6 +23,7 @@ const property_table = @import("property-table.zig");
 const proxy = @import("proxy.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
+const typed_array_object = @import("typed-array-object.zig");
 const value_array = @import("value-array.zig");
 const value_module = @import("value.zig");
 
@@ -355,6 +356,11 @@ pub fn get_own_property(rt: *Runtime, object: Value, key: Value, descriptor: *Pr
         .module_namespace => {
             return module_namespace.get_own_property(rt, object, key, descriptor);
         },
+        .typed_array => {
+            if (typed_array_object.get_own_property(rt, object, key, descriptor)) |found| {
+                return found;
+            }
+        },
         .proxy => {
             return proxy.get_own_property(rt, object, key, descriptor);
         },
@@ -407,6 +413,11 @@ pub fn define_own_property(rt: *Runtime, object: Value, key: Value, descriptor: 
         },
         .module_namespace => {
             return module_namespace.define_own_property(rt, object, key, descriptor);
+        },
+        .typed_array => {
+            if (try typed_array_object.define_own_property(rt, object, key, descriptor)) |defined| {
+                return defined;
+            }
         },
         .proxy => {
             return proxy.define_own_property(rt, object, key, descriptor);
@@ -573,6 +584,11 @@ pub fn has_property(rt: *Runtime, object: Value, key: Value) Thrown!bool {
         if (object_layout.class_of(current) == .proxy) {
             return proxy.has_property(rt, current, key);
         }
+        if (object_layout.class_of(current) == .typed_array) {
+            if (typed_array_object.has_property(rt, current, key)) |found| {
+                return found;
+            }
+        }
         var descriptor: PropertyDescriptor = .{};
         if (try get_own_property(rt, current, key, &descriptor)) {
             return true;
@@ -608,6 +624,11 @@ pub fn get(rt: *Runtime, object: Value, key: Value, receiver: Value) Thrown!Valu
             }
             if (class == .proxy) {
                 return proxy.get(rt, current, key, receiver);
+            }
+            if (class == .typed_array) {
+                if (typed_array_object.get(rt, current, key)) |element| {
+                    return element;
+                }
             }
             var descriptor: PropertyDescriptor = .{};
             if (try get_own_property(rt, current, key, &descriptor)) {
@@ -662,6 +683,11 @@ pub fn set(rt: *Runtime, object: Value, key: Value, value: Value, receiver: Valu
         }
         if (object_layout.class_of(current) == .proxy) {
             return proxy.set(rt, current, key, value, receiver);
+        }
+        if (object_layout.class_of(current) == .typed_array) {
+            if (try typed_array_object.set(rt, current, key, value, receiver)) |done| {
+                return done;
+            }
         }
         var own: PropertyDescriptor = .{};
         if (try get_own_property(rt, current, key, &own)) {
@@ -753,6 +779,11 @@ pub fn delete(rt: *Runtime, object: Value, key: Value) Thrown!bool {
         .module_namespace => {
             return module_namespace.delete(rt, object, key);
         },
+        .typed_array => {
+            if (typed_array_object.delete(rt, object, key)) |deleted| {
+                return deleted;
+            }
+        },
         .proxy => {
             return proxy.delete(rt, object, key);
         },
@@ -831,6 +862,9 @@ pub fn own_property_keys(rt: *Runtime, object: Value) Thrown!KeyList {
         },
         .module_namespace => {
             return module_namespace.own_property_keys(rt, object);
+        },
+        .typed_array => {
+            typed_array_object.append_element_keys(rt, object, &list);
         },
         .proxy => {
             return proxy.own_property_keys(rt, object);

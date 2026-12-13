@@ -57,3 +57,26 @@ test "check reports invalid UTF-8" {
     const problem = try regexp_validator.check(testing.allocator, "\xFF", "");
     try testing.expect(problem != null);
 }
+
+test "check_literal reads every kind of character and class escape" {
+    const valid = [_][]const u8{
+        "/\\f\\n\\r\\t\\v\\cA\\cz/", "/\\x0A\\xAf\\xFF/",   "/a{01,2}b{1,10}/", "/\\p/",
+        "/\\p{gc=Lu}/u",             "/\\/\\.\\$/u",         "/[\\n\\t]/",       "/[\\n]/v",
+        "/[\\&\\-\\~]/v",            "/[\\b]/v",             "/[a!]/v",
+    };
+    for (valid) |literal| {
+        try expect_valid(literal);
+    }
+    const invalid = [_][]const u8{ "/\\00/u", "/[\\z]/u", "/[!!]/v", "/a{10,2}/" };
+    for (invalid) |literal| {
+        try expect_invalid(literal);
+    }
+}
+
+fn check_named_groups(gpa: std.mem.Allocator) !void {
+    _ = try regexp_validator.check_literal(gpa, "/(?<first>a)|(?<first>b)\\k<first>/u");
+}
+
+test "check_literal returns OutOfMemory when an allocation fails" {
+    try testing.checkAllAllocationFailures(testing.allocator, check_named_groups, .{});
+}

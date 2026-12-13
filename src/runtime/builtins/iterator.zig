@@ -80,7 +80,73 @@ pub fn install(rt: *Runtime) void {
     const async_function_prototype = object.create_object(rt, function_prototype);
     define.set_intrinsic(rt, .async_function_prototype, async_function_prototype);
     define.define_string_tag(rt, async_function_prototype, "AsyncFunction");
+    install_function_constructor(
+        rt,
+        generator_function_constructor,
+        "GeneratorFunction",
+        generator_function_prototype,
+    );
+    install_function_constructor(
+        rt,
+        async_generator_function_constructor,
+        "AsyncGeneratorFunction",
+        async_generator_function_prototype,
+    );
+    install_function_constructor(rt, async_function_constructor, "AsyncFunction", async_function_prototype);
     install_iterator_constructor(rt, iterator_prototype);
+}
+
+//
+// Installs one of %GeneratorFunction%, %AsyncGeneratorFunction% and %AsyncFunction% (ECMA-262
+// 27.3.1, 27.4.1, 27.7.1): a constructor of length 1 whose [[Prototype]] is %Function%, whose
+// `prototype` is fixed, and whose prototype's `constructor` is non-writable and configurable.
+//
+pub fn install_function_constructor(
+    rt: *Runtime,
+    comptime body: define.NativeBody,
+    name: []const u8,
+    prototype: Value,
+) void {
+    const parent = runtime_state.intrinsic(rt, .function_constructor);
+    const code = define.native_code(body);
+    const constructor = function.create_native_function(rt, code, define.key_of(rt, name), 1, .{
+        .constructor = true,
+        .prototype = parent,
+    });
+    const prototype_key = runtime_state.name_value(rt, .prototype);
+    object.define_property_with_attributes(rt, constructor, prototype_key, prototype, 0);
+    const constructor_key = runtime_state.name_value(rt, .constructor);
+    const configurable = attribute.configurable;
+    object.define_property_with_attributes(rt, prototype, constructor_key, constructor, configurable);
+}
+
+//
+// GeneratorFunction(...parameters, body), AsyncGeneratorFunction(...) and AsyncFunction(...):
+// CreateDynamicFunction compiles the source at run time, which the run-time compiler does not
+// do yet, so each throws a TypeError naming the constructor.
+//
+pub fn generator_function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    return errors.throw_type_error(
+        rt,
+        "GeneratorFunction constructor: compiling source at run time is not supported yet",
+    );
+}
+
+pub fn async_generator_function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    return errors.throw_type_error(
+        rt,
+        "AsyncGeneratorFunction constructor: compiling source at run time is not supported yet",
+    );
+}
+
+pub fn async_function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    return errors.throw_type_error(
+        rt,
+        "AsyncFunction constructor: compiling source at run time is not supported yet",
+    );
 }
 
 //
@@ -288,6 +354,12 @@ pub fn install_iterator_constructor(rt: *Runtime, iterator_prototype: Value) voi
     const constructor = define.create_constructor(rt, iterator_constructor, "Iterator", 0, iterator_prototype, 0);
     define.set_intrinsic(rt, .iterator_constructor, constructor);
     _ = define.define_method(rt, constructor, "from", iterator_from, 1);
+    //
+    // create_constructor linked prototype.constructor as a data property; the spec makes it an
+    // accessor, so the data property goes before the getter is defined.
+    //
+    const removed = object.delete(rt, iterator_prototype, runtime_state.name_value(rt, .constructor)) catch false;
+    assert(removed);
     define.define_getter(rt, iterator_prototype, runtime_state.name_value(rt, .constructor), constructor_getter, constructor_setter);
     define.define_getter(rt, iterator_prototype, runtime_state.well_known_symbol(rt, .to_string_tag), string_tag_getter, string_tag_setter);
     _ = define.define_method(rt, iterator_prototype, "map", iterator_map, 1);

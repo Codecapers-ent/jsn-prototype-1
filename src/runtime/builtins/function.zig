@@ -9,6 +9,7 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const function_info = @import("../function-info.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const operators = @import("../operators.zig");
@@ -186,8 +187,9 @@ pub fn bind(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Function.prototype.toString(): `class Name { }` for a class constructor, else
-// `function name() { [native code] }`, since compiled functions keep no source text.
+// Function.prototype.toString(): the exact source text of a compiled function or class whose
+// FunctionInfo carries it (ECMA-262 20.2.3.5 step 2), else `class Name { }` for a class
+// constructor and `function name() { [native code] }` for any other function.
 //
 pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const target = call.this;
@@ -196,6 +198,11 @@ pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     var name = runtime_state.name_value(rt, .empty);
     if (object_layout.class_of(target) == .function) {
+        if (function.info_of(target)) |info| {
+            if (function_info.source_of(info)) |source| {
+                return string.string_from_wtf8(rt, source);
+            }
+        }
         name = try function.name_of(rt, target);
     }
     const flags = object_layout.object_of(target).header.flags;

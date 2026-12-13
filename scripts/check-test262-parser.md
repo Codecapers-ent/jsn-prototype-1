@@ -21,7 +21,7 @@ scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser
 | `<acorn-directory>` | No | The directory whose `node_modules` holds `acorn` and `test262-parser-tests`, with `tree.mjs`, which prints acorn's tree of a file in the format of `--parse`. The default is `/tmp/acorncheck`. |
 | `<test262-directory>` | No | A clone of Test262. The default is `/tmp/test262`. |
 
-It needs `node`. It lists the tests with one node process, then checks the files in parallel with `xargs -P`, as many at once as there are CPUs, and gives each parse 20 s where the `timeout` command is there. When a tree differs from acorn's, both trees stay in `<result-directory>/output`, named by a checksum of the file's path, and the failure's line in `results.tsv` gives the `diff` command that compares them.
+It needs `node`. It lists the tests with one node process, then checks the files in parallel with `xargs -P`, as many at once as there are CPUs or as the `PARALLEL_COUNT` environment variable says, and gives each parse 20 s where the `timeout` command is there. When a tree differs from acorn's, both trees stay in `<result-directory>/output`, named by a checksum of the file's path, and the failure's line in `results.tsv` gives the `diff` command that compares them.
 
 It prints the passed, failed and skipped count of each group, then the failure count of each area, the first three folders under `test/` for Test262 and the group for the parser tests. It writes these files to the result directory:
 

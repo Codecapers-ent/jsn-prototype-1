@@ -395,7 +395,7 @@ pub fn to_length(rt: *Runtime, value: Value) Thrown!f64 {
 // LengthOfArrayLike: ToLength of an object's length.
 //
 pub fn length_of_array_like(rt: *Runtime, target: Value) Thrown!f64 {
-    if (object.is_array(target)) {
+    if (object_layout.is_class(target, .array)) {
         const array_object = object_layout.layout_of(object_layout.ArrayObject, target);
         return @floatFromInt(array_object.length);
     }

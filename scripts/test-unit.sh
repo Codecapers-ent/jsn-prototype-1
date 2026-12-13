@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Builds the compiler and its unit tests, runs every unit test, saves the test runner's output to
+# Builds the compiler, the runtime and their unit tests, runs every unit test, saves the test runner's output to
 # a log and writes the overview of the results with scripts/write-test-overview.sh, one category
 # per test file. Exits with code 1, after printing the log, when any test fails or the test binary
 # fails without saying which test.
@@ -22,34 +22,50 @@ results_file="$log_directory/unit-tests.results"
 zig build --build-file "$repository_root/build.zig"
 
 #
-# The test binary runs from the repository root, because the unit tests make their temporary
+# Each test binary runs from the repository root, because the unit tests make their temporary
 # directories under .zig-cache in the working directory. It prints one line per test to standard
-# error, such as "<index>/<count> lib.parser.test.test.<test name>...OK".
+# error, such as "<index>/<count> lib.parser.test.test.<test name>...OK". jsn-tests holds the
+# compiler's tests (src/main.zig and what it imports) and jsn-runtime-tests the runtime's
+# (src/runtime/runtime.zig and what it imports), so a runtime test file's category is under
+# src/runtime/.
+#
+# Usage: run_tests <binary> <source folder of its root file>
 #
 cd "$repository_root"
-set +e
-zig-out/bin/jsn-tests > "$log_file" 2>&1
-exit_code=$?
-set -e
-
-#
-# "lib.parser.test.test.<name>" is a test in src/lib/parser.test.zig.
-#
-sed -nE 's#^[0-9]+/[0-9]+ (.+)\.test\.test\.(.+)\.\.\.(OK|SKIP|FAIL.*)$#\3\t\1\t\2#p' "$log_file" \
-  | awk -F '\t' 'BEGIN { OFS = "\t" } {
-      status = "FAIL"
-      if ($1 == "OK" || $1 == "SKIP") { status = "PASS" }
-      category = $2
-      gsub(/\./, "/", category)
-      print status, "src/" category ".test.zig", $3
-    }' > "$results_file"
-if [ "$exit_code" -ne 0 ] && ! grep -q '^FAIL' "$results_file"; then
-  printf 'FAIL\t\tThe test binary exited with code %d (see the log)\n' "$exit_code" \
-    >> "$results_file"
-fi
+: > "$log_file"
+: > "$results_file"
+exit_code=0
+run_tests() {
+  local binary=$1 folder=$2 binary_log="$log_directory/$1.log" binary_exit_code
+  set +e
+  "zig-out/bin/$binary" > "$binary_log" 2>&1
+  binary_exit_code=$?
+  set -e
+  cat "$binary_log" >> "$log_file"
+  #
+  # "lib.parser.test.test.<name>" is a test in src/lib/parser.test.zig.
+  #
+  sed -nE 's#^[0-9]+/[0-9]+ (.+)\.test\.test\.(.+)\.\.\.(OK|SKIP|FAIL.*)$#\3\t\1\t\2#p' "$binary_log" \
+    | awk -F '\t' -v folder="$folder" 'BEGIN { OFS = "\t" } {
+        status = "FAIL"
+        if ($1 == "OK" || $1 == "SKIP") { status = "PASS" }
+        category = $2
+        gsub(/\./, "/", category)
+        print status, folder "/" category ".test.zig", $3
+      }' >> "$results_file"
+  if [ "$binary_exit_code" -ne 0 ]; then
+    exit_code=$binary_exit_code
+    if ! grep -q "^FAIL" "$results_file"; then
+      printf 'FAIL\t\t%s exited with code %d (see the log)\n' "$binary" "$binary_exit_code" \
+        >> "$results_file"
+    fi
+  fi
+}
+run_tests jsn-tests src
+run_tests jsn-runtime-tests src/runtime
 
 "$repository_root/scripts/write-test-overview.sh" "Unit tests" \
-  "Every function in src/, each called directly by its own tests." "$results_file"
+  "Every function in src/, the compiler and the runtime, each called directly by its own tests." "$results_file"
 echo "Log: $log_file"
 if [ "$exit_code" -ne 0 ]; then
   cat "$log_file" >&2

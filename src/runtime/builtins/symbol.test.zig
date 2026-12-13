@@ -1,3 +1,41 @@
 //
-// Tests for symbol.zig.
+// Tests of symbol.zig, through the shared test runtime.
 //
+
+const std = @import("std");
+const object = @import("../object.zig");
+const test_runtime = @import("../test-runtime.zig");
+const value_module = @import("../value.zig");
+
+const testing = std.testing;
+
+const call = test_runtime.call;
+const number = test_runtime.number;
+const undefined_value = value_module.undefined_value;
+const true_value = value_module.true_value;
+const false_value = value_module.false_value;
+
+test "Symbol makes symbols, Symbol.for shares them and keyFor finds their keys" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const made = try test_runtime.call_value(rt, "Symbol", undefined_value, &.{test_runtime.text(rt, "d")});
+    try testing.expect(value_module.is_symbol(made));
+    try test_runtime.expect_text(rt, call(rt, "Symbol.prototype.toString", made, &.{}), "Symbol(d)");
+    try test_runtime.expect_value(call(rt, "Symbol.prototype.valueOf", made, &.{}), made);
+    try test_runtime.expect_value(call(rt, "Symbol.keyFor", undefined_value, &.{made}), undefined_value);
+    const shared = try test_runtime.call_value(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "k")});
+    try test_runtime.expect_value(call(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "k")}), shared);
+    try test_runtime.expect_text(rt, call(rt, "Symbol.keyFor", undefined_value, &.{shared}), "k");
+    try test_runtime.expect_thrown(rt, call(rt, "Symbol.keyFor", undefined_value, &.{number(1)}), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.construct(rt, "Symbol", &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Symbol.prototype.toString", number(1), &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Symbol.prototype.valueOf", number(1), &.{}), "TypeError");
+    const plain = try test_runtime.call_value(rt, "Symbol", undefined_value, &.{});
+    try test_runtime.expect_text(rt, call(rt, "Symbol.prototype.toString", plain, &.{}), "Symbol()");
+    try test_runtime.expect_text(rt, test_runtime.call_getter(rt, "Symbol.prototype.description", made), "d");
+    try test_runtime.expect_value(test_runtime.call_getter(rt, "Symbol.prototype.description", plain), undefined_value);
+    const boxed = try test_runtime.call_value(rt, "Object", undefined_value, &.{made});
+    try test_runtime.expect_value(call(rt, "Symbol.prototype.valueOf", boxed, &.{}), made);
+}

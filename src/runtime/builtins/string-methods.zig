@@ -14,6 +14,7 @@ const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const unicode_normalization = @import("../unicode-normalization.zig");
 const value_module = @import("../value.zig");
 
 const Allocator = std.mem.Allocator;
@@ -788,25 +789,241 @@ pub fn split(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// String.prototype.normalize(form): checks the form; only text that every form leaves alone
-// (all code points below U+0300) is handled exactly, other text is returned unchanged.
+// String.prototype.normalize(form): the Unicode normalization forms NFC, NFD, NFKC and NFKD.
 //
 pub fn normalize(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const text = try this_string(rt, call, "normalize");
     const form = argument(call, 0);
+    var compatibility = false;
+    var compose = true;
     if (form != undefined_value) {
         const form_text = try conversions.to_string(rt, form);
-        const known = string.equals_latin1(rt, form_text, "NFC") or
-            string.equals_latin1(rt, form_text, "NFD") or
-            string.equals_latin1(rt, form_text, "NFKC") or
-            string.equals_latin1(rt, form_text, "NFKD");
-        if (!known) {
+        if (string.equals_latin1(rt, form_text, "NFD")) {
+            compose = false;
+        } else if (string.equals_latin1(rt, form_text, "NFKC")) {
+            compatibility = true;
+        } else if (string.equals_latin1(rt, form_text, "NFKD")) {
+            compatibility = true;
+            compose = false;
+        } else if (!string.equals_latin1(rt, form_text, "NFC")) {
             var message: errors.MessageText = .empty;
             errors.append_text(rt, &message, "The normalization form should be one of NFC, NFD, NFKC, NFKD.");
             return errors.throw_built(rt, .range_error, &message);
         }
     }
-    return text;
+    const gpa = runtime_state.system_allocator(rt);
+    const units = copy_units(rt, text);
+    defer gpa.free(units);
+    const normalized = normalize_units(gpa, units, compatibility, compose) catch out_of_memory(rt);
+    defer gpa.free(normalized);
+    if (std.mem.eql(u16, units, normalized)) {
+        return text;
+    }
+    return string.string_from_utf16(rt, normalized);
+}
+
+pub const hangul_syllable_base = 0xAC00;
+pub const hangul_leading_base = 0x1100;
+pub const hangul_vowel_base = 0x1161;
+pub const hangul_trailing_base = 0x11A7;
+pub const hangul_vowel_count = 21;
+pub const hangul_trailing_count = 28;
+pub const hangul_syllable_count = 11172;
+
+//
+// Normalizes UTF-16 units: full decomposition (canonical or compatibility), canonical ordering
+// and, when compose is set, canonical composition. Lone surrogates pass through as starters. The
+// caller frees the result.
+//
+pub fn normalize_units(gpa: Allocator, units: []const u16, compatibility: bool, compose: bool) Allocator.Error![]u16 {
+    var points: std.ArrayList(u21) = .empty;
+    defer points.deinit(gpa);
+    var position: usize = 0;
+    while (position < units.len) {
+        const found = code_point_of(units, position);
+        position += found.count;
+        try decompose(gpa, &points, found.code_point, compatibility);
+    }
+    order_canonically(points.items);
+    var count = points.items.len;
+    if (compose) {
+        count = compose_canonically(points.items);
+    }
+    var result: UnitList = .empty;
+    errdefer result.deinit(gpa);
+    for (points.items[0..count]) |code_point| {
+        if (code_point < 0x10000) {
+            try result.append(gpa, @intCast(code_point));
+        } else {
+            const offset = code_point - 0x10000;
+            try result.append(gpa, @intCast(0xD800 + (offset >> 10)));
+            try result.append(gpa, @intCast(0xDC00 + (offset & 0x3FF)));
+        }
+    }
+    return result.toOwnedSlice(gpa);
+}
+
+//
+// Appends the full decomposition of one code point.
+//
+pub fn decompose(gpa: Allocator, points: *std.ArrayList(u21), code_point: u21, compatibility: bool) Allocator.Error!void {
+    if (code_point >= hangul_syllable_base and code_point < hangul_syllable_base + hangul_syllable_count) {
+        const index = code_point - hangul_syllable_base;
+        const per_leading = hangul_vowel_count * hangul_trailing_count;
+        try points.append(gpa, hangul_leading_base + index / per_leading);
+        try points.append(gpa, hangul_vowel_base + (index % per_leading) / hangul_trailing_count);
+        const trailing = index % hangul_trailing_count;
+        if (trailing != 0) {
+            try points.append(gpa, hangul_trailing_base + trailing);
+        }
+        return;
+    }
+    var mapping: ?[]const u16 = null;
+    if (compatibility) {
+        mapping = find_decomposition(&unicode_normalization.compatibility_entries, &unicode_normalization.compatibility_data, code_point);
+    }
+    if (mapping == null) {
+        mapping = find_decomposition(&unicode_normalization.canonical_entries, &unicode_normalization.canonical_data, code_point);
+    }
+    const units = mapping orelse {
+        try points.append(gpa, code_point);
+        return;
+    };
+    var position: usize = 0;
+    while (position < units.len) {
+        const found = code_point_of(units, position);
+        position += found.count;
+        try points.append(gpa, found.code_point);
+    }
+}
+
+//
+// Looks a code point up in a decomposition table; returns its UTF-16 units.
+//
+pub fn find_decomposition(entries: []const u64, data: []const u16, code_point: u21) ?[]const u16 {
+    var low: usize = 0;
+    var high: usize = entries.len;
+    while (low < high) {
+        const middle = (low + high) / 2;
+        const key: u21 = @intCast(entries[middle] >> 32);
+        if (key == code_point) {
+            const offset: usize = @intCast((entries[middle] >> 8) & 0xFFFFFF);
+            const length: usize = @intCast(entries[middle] & 0xFF);
+            return data[offset .. offset + length];
+        }
+        if (key < code_point) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return null;
+}
+
+//
+// The combining class rank of a code point (0 for starters); ranks keep the order of the classes.
+//
+pub fn combining_class(code_point: u21) u8 {
+    const ranges = &unicode_normalization.class_ranges;
+    var low: usize = 0;
+    var high: usize = ranges.len;
+    while (low < high) {
+        const middle = (low + high) / 2;
+        if (code_point < ranges[middle].first) {
+            high = middle;
+        } else if (code_point > ranges[middle].last) {
+            low = middle + 1;
+        } else {
+            return ranges[middle].rank;
+        }
+    }
+    return 0;
+}
+
+//
+// The canonical ordering algorithm: a stable sort of each run of non-starters by class.
+//
+pub fn order_canonically(points: []u21) void {
+    var index: usize = 1;
+    while (index < points.len) : (index += 1) {
+        const moving = points[index];
+        const class = combining_class(moving);
+        if (class == 0) {
+            continue;
+        }
+        var place = index;
+        while (place > 0 and combining_class(points[place - 1]) > class) {
+            points[place] = points[place - 1];
+            place -= 1;
+        }
+        points[place] = moving;
+    }
+}
+
+//
+// The primary composite of a pair, Hangul included, or null.
+//
+pub fn compose_pair(first: u21, second: u21) ?u21 {
+    if (first >= hangul_leading_base and first < hangul_leading_base + 19 and
+        second >= hangul_vowel_base and second < hangul_vowel_base + hangul_vowel_count)
+    {
+        const leading = first - hangul_leading_base;
+        const vowel = second - hangul_vowel_base;
+        return hangul_syllable_base + (leading * hangul_vowel_count + vowel) * hangul_trailing_count;
+    }
+    if (first >= hangul_syllable_base and first < hangul_syllable_base + hangul_syllable_count and
+        (first - hangul_syllable_base) % hangul_trailing_count == 0 and
+        second > hangul_trailing_base and second < hangul_trailing_base + hangul_trailing_count)
+    {
+        return first + (second - hangul_trailing_base);
+    }
+    const key = (@as(u64, first) << 21) | second;
+    const keys = &unicode_normalization.composition_keys;
+    var low: usize = 0;
+    var high: usize = keys.len;
+    while (low < high) {
+        const middle = (low + high) / 2;
+        if (keys[middle] == key) {
+            return unicode_normalization.composition_values[middle];
+        }
+        if (keys[middle] < key) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return null;
+}
+
+//
+// The canonical composition algorithm, in place; returns the new length.
+//
+pub fn compose_canonically(points: []u21) usize {
+    if (points.len == 0) {
+        return 0;
+    }
+    var starter: ?usize = null;
+    var count: usize = 0;
+    var last_class: u8 = 0;
+    for (points) |code_point| {
+        const class = combining_class(code_point);
+        if (starter) |starter_index| {
+            const blocked = count > starter_index + 1 and (last_class == 0 or last_class >= class);
+            if (!blocked) {
+                if (compose_pair(points[starter_index], code_point)) |composite| {
+                    points[starter_index] = composite;
+                    continue;
+                }
+            }
+        }
+        if (class == 0) {
+            starter = count;
+        }
+        last_class = class;
+        points[count] = code_point;
+        count += 1;
+    }
+    return count;
 }
 
 //

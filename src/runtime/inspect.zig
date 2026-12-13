@@ -8,6 +8,8 @@ const std = @import("std");
 const array = @import("array.zig");
 const bigint = @import("bigint.zig");
 const conversions = @import("conversions.zig");
+const date = @import("builtins/date.zig");
+const define = @import("builtins/define.zig");
 const function_info = @import("function-info.zig");
 const number_format = @import("number-format.zig");
 const object = @import("object.zig");
@@ -604,6 +606,24 @@ pub fn __format_raw_frame(
             append_bytes(rt, &frame.open, "[Module: null prototype] {");
             return false;
         },
+        .weak_map, .weak_set => {
+            if (frame.class == .weak_map) {
+                __append_prefix(rt, &frame.open, constructor, tag, "WeakMap", null);
+            } else {
+                __append_prefix(rt, &frame.open, constructor, tag, "WeakSet", null);
+            }
+            append_bytes(rt, &frame.open, "{");
+            return false;
+        },
+        .date, .regexp => {
+            try __append_date_regexp_base(rt, &frame.base, value, frame.class, constructor, tag);
+            append_bytes(rt, &frame.open, "{");
+            if (key_count == 0) {
+                append_bytes(rt, text, frame.base.items);
+                return true;
+            }
+            return false;
+        },
         else => {},
     }
     append_bytes(rt, &frame.open, "{");
@@ -628,6 +648,31 @@ pub fn __format_raw_frame(
     append_bytes(rt, text, frame.open.items);
     append_bytes(rt, text, "}");
     return true;
+}
+
+//
+// The base text of a Date (its ISO string, or "Invalid Date") or a RegExp (`/source/flags`),
+// after the prefix when the constructor is not the built-in one or there is a tag.
+//
+pub fn __append_date_regexp_base(rt: *Runtime, text: *Text, value: Value, class: ObjectClass, constructor: ?Value, tag: ?Value) Thrown!void {
+    var fallback: []const u8 = "RegExp";
+    if (class == .date) {
+        fallback = "Date";
+    }
+    if (!__is_name(rt, constructor, fallback) or tag != null) {
+        __append_prefix(rt, text, constructor, tag, fallback, null);
+    }
+    if (class == .date) {
+        const time = value_module.to_number_unchecked(object_layout.layout_of(object_layout.WrapperObject, value).primitive);
+        append_string_units(rt, text, date.format_time(rt, time, .iso));
+        return;
+    }
+    const source = try object.get_property(rt, value, define.key_of(rt, "source"));
+    const flags = try object.get_property(rt, value, define.key_of(rt, "flags"));
+    append_bytes(rt, text, "/");
+    append_string_units(rt, text, try conversions.to_string(rt, source));
+    append_bytes(rt, text, "/");
+    append_string_units(rt, text, try conversions.to_string(rt, flags));
 }
 
 //
@@ -802,6 +847,11 @@ pub fn format_entries(rt: *Runtime, context: *Context, entries: *std.ArrayList(T
         },
         .map, .set => {
             return format_collection(rt, context, entries, value, class, level);
+        },
+        .weak_map, .weak_set => {
+            var entry: Text = .empty;
+            append_bytes(rt, &entry, "<items unknown>");
+            __append_entry(rt, entries, entry);
         },
         .promise => {
             const promise = object_layout.layout_of(object_layout.PromiseObject, value);

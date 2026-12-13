@@ -1,0 +1,119 @@
+# The jsn runtime
+
+Every executable jsn writes holds the jsn runtime: the Zig program in `src/runtime` that gives compiled JavaScript its values, memory, objects, built-ins and event loop. [how-it-works.md](how-it-works.md) explains how the compiler builds the executable and links the runtime into it. This doc explains how the runtime works, for someone about to change it.
+
+## State
+
+`jsn_runtime_start`, the function the executable's startup code calls, allocates one runtime state and passes it as the first argument of every runtime function and every compiled function. The runtime has no global variables and no thread-local storage, because the image is placed at an address the linker picks and runs on operating systems with different conventions for both. The state holds the heap, the intern table, the realm's built-ins, the module records, the job queue, the timers and the pending exception.
+
+The runtime keeps two kinds of memory. The heap holds every JavaScript value that needs memory, and the garbage collector frees it. System memory holds the runtime's own tables and queues, such as the intern table, the job queue and the module records, and the runtime frees each block itself. Both take their pages from the platform layer.
+
+## Startup
+
+`jsn_runtime_start` runs the program in order:
+
+1. It adds the load address to every pointer in the image that the linker recorded, because macOS loads executables at a random address.
+2. It creates the realm: every intrinsic object, such as `Object.prototype` and `Array`, and the global object.
+3. It reads the program info table and makes one record per module, then runs each module's `instantiate` function, which creates the module's environment, initializes its function declarations and leaves its `let`, `const` and `class` bindings empty.
+4. It evaluates the module graph with the specification's Evaluate and InnerModuleEvaluation algorithms, so cycles and modules with top-level `await` run in the order the specification gives.
+5. It runs the event loop until no job, timer or immediate is left.
+6. It exits with code 0, or prints `Uncaught` and the value to standard error and exits with code 1 after an uncaught exception or an unhandled rejection.
+
+## Values
+
+Every JavaScript value is a 64-bit word, NaN-boxed. A word whose top 16 bits are one of the tags below is a tagged value with a 48-bit payload. Every other word is an f64, the number. Every NaN a computation makes is stored as the one canonical NaN, so it never looks like a tag.
+
+| Top 16 bits | Value | Payload |
+| --- | --- | --- |
+| `0xFFFA` | A special value. | 0 `undefined`, 1 `null`, 2 `false`, 3 `true`, 4 empty, 5 exception. |
+| `0xFFFB` | A string. | The address of its heap cell. |
+| `0xFFFC` | A symbol. | The address of its heap cell. |
+| `0xFFFD` | A BigInt. | The address of its heap cell. |
+| `0xFFFE` | An object, of any class. | The address of its heap cell. |
+
+Numbers are always f64. The empty value marks a binding before its declaration runs, a hole in an array and a finished iterator. The exception value is what a function returns when it throws, with the thrown value in the runtime state.
+
+## Garbage collector
+
+The collector is a non-moving mark-sweep collector that stops the program while it runs. Because cells never move, compiled code and runtime functions can hold raw pointers into the heap in registers and on the stack.
+
+- **Heap.** Small cells come from blocks of one cell size each. A block's header gives its cell size, so any address inside a cell finds the start of the cell. Large cells are mapped one at a time.
+- **Roots.** The collector marks from the runtime state, every global cell of the program and the native stacks. It scans the stack of the running code from the current stack pointer to the base recorded at startup, after saving the callee-saved registers to it, and the stack of every suspended coroutine.
+- **Conservative stacks, precise cells.** A word on a stack marks a cell when it is a NaN-boxed pointer value or a raw pointer into a cell, interior pointers included. Inside a cell, the collector knows the layout of each kind of cell and traces exactly the words that hold values or pointers.
+- **Sweep.** Every cell left unmarked goes back on its block's free list. Weak tables, such as the intern table and the entries of a `WeakMap`, drop the cells only they reach.
+
+Stores into heap cells are plain stores, because the collector marks the whole heap each time.
+
+## Strings
+
+A string is a sequence of UTF-16 code units. A string cell stores its units one byte each when every unit is below 256, and two bytes each otherwise. Concatenating long strings makes a rope cell that holds the two halves. The runtime flattens a rope into one string cell the first time its units are read, so building a string piece by piece takes linear time. String constants in compiled code are WTF-8 bytes, and the runtime makes each one into a string cell once and caches it in a global cell of the program. Console output is UTF-8.
+
+The intern table keeps one string cell for each distinct property name, so property tables compare keys by address.
+
+## Objects and prototypes
+
+Every object starts with four words: a header, its prototype, its property table and its elements. Each object class, such as an array, a function, a `Map` or a promise, adds words of its own after them.
+
+- **Properties.** A property table stores an object's own properties in insertion order, with the key, the value or getter, the setter and the attributes of each. A table with many properties adds a hash index. Keys are interned strings, symbols or array indexes, so two keys are equal exactly when their words are equal.
+- **Elements.** An array keeps its indexed values in a dense value array, with the empty value for holes, while every element is an ordinary writable, enumerable and configurable data property. An element with other attributes, an accessor element or an index far past the end moves every element into the property table.
+- **Internal methods.** The runtime implements the essential internal methods of the specification, such as `[[Get]]`, `[[Set]]` and `[[DefineOwnProperty]]`, with the ordinary algorithms. Each exotic class, such as arrays, string wrappers, module namespaces, typed arrays, arguments objects and proxies, overrides the methods the specification gives it.
+- **Prototypes.** A property read walks the prototype chain from the object up. The realm creates every intrinsic prototype at startup, and classes and `Object.create` link new objects into the chain.
+
+## Functions, closures and environments
+
+A function object of compiled code holds a pointer to a function info record, its captured environment and its home object. The function info record, which the linker writes, holds the code address, the name, the `length` and the kind: normal, arrow, method, getter, setter, generator, async, async generator, class constructor and so on. Native built-ins are Zig functions with the same signature as compiled functions, so the runtime calls both the same way. Bound functions and proxies are function objects of their own classes.
+
+An environment is a heap cell with a header, a pointer to its parent environment and one slot per captured binding. Compiled code holds environments as raw pointers and reads their slots with plain loads, so a closure's access to a captured variable costs one load per scope level. Arrow functions read `this`, `new.target`, `arguments` and `super` from the environment of the function around them.
+
+## Exceptions
+
+A runtime function or compiled function that throws stores the thrown value in the runtime state and returns the exception value. Its caller checks the result and jumps to its handler, or returns the exception value to its own caller. `catch` takes the pending value out of the runtime state. A `finally` block runs for a normal completion, a thrown exception, a `return`, a `break` and a `continue`, and so does the `return()` of a generator, which the runtime delivers as a special pending completion. Error objects record a stack text when they are created, which `Uncaught` output prints.
+
+## Coroutines: generators and async functions
+
+Every generator, async function, async generator and async module body runs on a coroutine: a stack of its own, mapped from the platform with an inaccessible guard page below it. A small assembly routine switches stacks by saving the callee-saved registers and the stack pointer of one stack and loading those of another.
+
+- **Generators.** Calling a generator function makes the generator object and its coroutine. `next()` switches to the coroutine, and `yield` switches back with the value. `throw()` and `return()` resume the coroutine with the exception value, so the body's own `catch` and `finally` code runs.
+- **Async functions.** Calling an async function makes its promise and runs the body on its coroutine until the first `await`. `await` switches back to the caller after it registers a reaction on the awaited promise. When the promise settles, a job resumes the coroutine with the value, or with the exception value for a rejection.
+- **Async generators.** An async generator keeps the queue of requests the specification gives it and combines both mechanisms.
+- **Stacks.** A finished coroutine's stack goes to a pool for the next coroutine, so a program that makes many short-lived generators maps few stacks.
+
+## The event loop
+
+The event loop follows Node's, which is built on libuv, so a program prints its lines in the order Node prints them.
+
+- **Microtasks.** Promise jobs and `queueMicrotask` callbacks wait in one queue. The runtime drains it after the module graph has evaluated, and after every timer and immediate callback.
+- **Timers.** `setTimeout` and `setInterval` timers with the same duration wait in one list, in the order they started. The lists wait in a heap ordered by their next expiry. Each turn runs every timer that is due, list by list, as Node does.
+- **Immediates.** `setImmediate` callbacks run after the timers of each turn, in the order they were queued. Callbacks queued while immediates run wait for the next turn.
+- **Waiting.** When no timer is due and no immediate is queued, the loop sleeps until the next timer expires. The loop ends when no job, timer or immediate is left. A timer after `unref()` lets the loop end while it waits.
+- **Rejections.** A promise rejected with no handler once the microtask queue drains ends the program, with `Uncaught` and the reason on standard error and exit code 1.
+
+## The built-ins
+
+The realm holds every built-in object of ECMAScript 2025, from `Object` and `Array` to `Promise`, `Proxy`, the iterator helpers and the typed arrays. Each area of built-ins is one file in `src/runtime/builtins`, and the registry installs each one on the realm at startup.
+
+The runtime also gives programs the globals of Node that JavaScript programs use most: `console` with `console.log` and its relatives, formatted the way Node's `util.inspect` formats them, and the timer functions. `console.log` writes each line with one write call, and a failed or short write ends the program with exit code 1.
+
+Regular expressions run on the runtime's own engine: a parser from the pattern to a tree and a backtracking matcher with every flag of ECMAScript 2025, `v` included. BigInts store their magnitude as 64-bit limbs and compute with Zig's big integer library.
+
+## eval and Function
+
+`eval` and the `Function`, `GeneratorFunction`, `AsyncFunction` and `AsyncGeneratorFunction` constructors compile their source at run time to machine code. The runtime image holds the same tokenizer, parser, scope analysis, lowering and backend as the compiler. A direct `eval` reads the bindings of its caller through the named environments that scope analysis kept for it.
+
+The runtime writes the code into pages that are writable, then makes them executable before it runs the code, so a page is never writable and executable at once. Each platform does this its own way: `mmap` and `mprotect` on Linux, `MAP_JIT` and `pthread_jit_write_protect_np` on macOS, and `VirtualAlloc` and `VirtualProtect` on Windows. Code compiled at run time calls the runtime functions of the running image by name, through a table of the image's exports.
+
+## The platform layer
+
+The runtime reaches the operating system only through its platform layer: writing to standard output and standard error, mapping and protecting pages, the clocks, sleeping, random bytes, the local time zone and ending the process.
+
+| Operating system | How the runtime calls it |
+| --- | --- |
+| Linux | Raw system calls. |
+| macOS | Functions in libSystem, whose addresses the startup code passes in a table. |
+| Windows | Functions in kernel32.dll, whose addresses the startup code passes in a table, called with the Windows x64 calling convention. |
+
+The executable writers import exactly the functions the platform layer names, in its order, so the table and the imports always agree.
+
+## Tests
+
+Each runtime file has unit tests in the file of the same name ending in `.test.zig`, which run on the host against a test platform. `zig test -fllvm src/runtime/runtime.zig` runs them alone, and `zig build test` runs them with the compiler's. [testing.md](testing.md) explains every kind of test.

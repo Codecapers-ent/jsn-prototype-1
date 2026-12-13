@@ -1,3 +1,46 @@
 //
-// Tests for error.zig.
+// Tests of error.zig, through the shared test runtime.
 //
+
+const std = @import("std");
+const object = @import("../object.zig");
+const test_runtime = @import("../test-runtime.zig");
+const value_module = @import("../value.zig");
+
+const testing = std.testing;
+
+const call = test_runtime.call;
+const number = test_runtime.number;
+const undefined_value = value_module.undefined_value;
+const true_value = value_module.true_value;
+const false_value = value_module.false_value;
+
+test "Error constructors set message and cause and toString joins name and message" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const names = [_][]const u8{ "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError" };
+    for (names) |name| {
+        const made = try test_runtime.call_value(rt, name, undefined_value, &.{test_runtime.text(rt, "m")});
+        const expected = try std.fmt.allocPrint(testing.allocator, "{s}: m", .{name});
+        defer testing.allocator.free(expected);
+        try test_runtime.expect_text(rt, call(rt, "Error.prototype.toString", made, &.{}), expected);
+        const constructed = test_runtime.construct(rt, name, &.{});
+        try test_runtime.expect_text(rt, call(rt, "Error.prototype.toString", constructed.value, &.{}), name);
+    }
+    const options = object.create_plain_object(rt);
+    try object.set_property(rt, options, object.key_from_bytes(rt, "cause"), number(7));
+    const with_cause = test_runtime.construct(rt, "Error", &.{ test_runtime.text(rt, "x"), options }).value;
+    const cause = try object.get_property(rt, with_cause, object.key_from_bytes(rt, "cause"));
+    try testing.expectEqual(number(7), cause);
+    const plain = object.create_plain_object(rt);
+    try test_runtime.expect_text(rt, call(rt, "Error.prototype.toString", plain, &.{}), "Error");
+    try test_runtime.expect_thrown(rt, call(rt, "Error.prototype.toString", number(1), &.{}), "TypeError");
+    const aggregate = test_runtime.construct(rt, "AggregateError", &.{ try test_runtime.call_value(rt, "Array.of", undefined_value, &.{}), test_runtime.text(rt, "a") });
+    try test_runtime.expect_text(rt, call(rt, "Error.prototype.toString", aggregate.value, &.{}), "AggregateError: a");
+    try test_runtime.expect_thrown(rt, test_runtime.construct(rt, "AggregateError", &.{number(1)}), "TypeError");
+    const target = object.create_plain_object(rt);
+    try test_runtime.expect_value(call(rt, "Error.captureStackTrace", undefined_value, &.{target}), undefined_value);
+    try test_runtime.expect_thrown(rt, call(rt, "Error.captureStackTrace", undefined_value, &.{number(1)}), "TypeError");
+}
