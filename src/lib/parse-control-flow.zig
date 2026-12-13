@@ -304,6 +304,17 @@ pub fn __parse_for_statement_after_parenthesis(
             return parse_for_in_or_of_rest(gpa, parser, location, left, await_location);
         }
     }
+    if (await_location == null and parser_module.is_keyword(parser, .@"async")) {
+        //
+        // `for (async in o)` iterates into the name `async`, where an expression would read
+        // `async in` as the start of an arrow function with the parameter `in`.
+        //
+        const after = try parser_module.peek(gpa, parser);
+        if (after.kind == .identifier and after.keyword == .in and !after.is_escaped) {
+            const left = try parser_module.parse_identifier_reference(gpa, parser);
+            return parse_for_in_or_of_rest(gpa, parser, location, left, null);
+        }
+    }
     const start = parser.current;
     const saved_cover_initializer = parser.cover_initializer_location;
     defer parser.cover_initializer_location = saved_cover_initializer;

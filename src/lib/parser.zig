@@ -622,7 +622,7 @@ pub fn parse_identifier_name(gpa: Allocator, parser: *Parser) ParseError!NodeInd
 //
 // Checks that the current token can name a binding or a reference here, in a module, which is
 // strict mode code: an identifier that is no reserved word, nor `arguments` where class fields
-// forbid it. With `is_binding`, `eval` and `arguments` cannot be declared either.
+// and static blocks forbid it. With `is_binding`, `eval` and `arguments` cannot be declared either.
 //
 pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
     const token = parser.current;
@@ -639,6 +639,9 @@ pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
         return fail(parser, token.location, "This reserved word cannot be a name.");
     }
     if (token.keyword == .arguments and parser.context.forbids_arguments) {
+        if (parser.context.in_static_block) {
+            return fail(parser, token.location, "A class static block cannot use `arguments`.");
+        }
         return fail(parser, token.location, "A class field cannot use `arguments`.");
     }
     if (is_binding and (token.keyword == .eval or token.keyword == .arguments)) {
