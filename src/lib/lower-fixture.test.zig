@@ -113,7 +113,7 @@ pub fn lower_source(gpa: Allocator, source: []const u8, lowered: *LoweredModule)
     var parsed: ParsedModule = undefined;
     try parse_source(std.testing.allocator, source, &parsed);
     defer deinit_parsed(std.testing.allocator, &parsed);
-    try lower_module.lower_module(gpa, &parsed.tree, parsed.items.items, lowered);
+    try lower_module.lower_module(gpa, &parsed.tree, parsed.items.items, parsed.source, lowered);
     for (lowered.functions, 0..) |function, index| {
         try std.testing.expect(ir.is_valid_function(&function.function));
         try std.testing.expectEqual(@as(u32, @intCast(index)), function.function.id);
@@ -140,7 +140,7 @@ pub fn check_allocation_failures(source: []const u8) !void {
 //
 pub fn __check_lower(gpa: Allocator, parsed: *ParsedModule) !void {
     var lowered: LoweredModule = undefined;
-    try lower_module.lower_module(gpa, &parsed.tree, parsed.items.items, &lowered);
+    try lower_module.lower_module(gpa, &parsed.tree, parsed.items.items, parsed.source, &lowered);
     lower_module.free_lowered_module(gpa, &lowered);
 }
 

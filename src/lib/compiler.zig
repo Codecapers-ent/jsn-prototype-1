@@ -1053,8 +1053,58 @@ pub fn __compile_load_file_lower(
         }
         return false;
     };
-    try lower_module.lower_module(gpa, &tree, items.items, lowered);
+    // Top-level awaits print their source line when they never settle, and the tokenizer streams
+    // the source without keeping it, so a module with an await is read a second time.
+    var source: []u8 = &.{};
+    defer gpa.free(source);
+    if (__compile_load_file_has_await(&tree)) {
+        source = try __compile_load_file_read_source(gpa, file_opener, load_job.path);
+    }
+    try lower_module.lower_module(gpa, &tree, items.items, source, lowered);
     return true;
+}
+
+//
+// Returns whether `tree` has an `await` expression anywhere, so __compile_load_file_lower reads
+// the source again only for a module that may have a top-level await.
+//
+pub fn __compile_load_file_has_await(tree: *const syntax_tree.Tree) bool {
+    for (tree.nodes.items) |node| {
+        if (node.data == .await_expression) {
+            return true;
+        }
+    }
+    return false;
+}
+
+//
+// Reads the whole file at `path` with `file_opener` and returns its bytes, owned by the caller,
+// for the source lines of top-level awaits. Returns an empty slice when the file no longer opens
+// or reads, since the lines only add to a warning.
+//
+pub fn __compile_load_file_read_source(
+    gpa: Allocator,
+    file_opener: FileOpener,
+    path: []const u8,
+) Allocator.Error![]u8 {
+    const buffer = try gpa.alloc(u8, 4096);
+    defer gpa.free(buffer);
+
+    const context = file_opener.context;
+    const reader = file_opener.open_file(context, gpa, path, buffer) catch |err| {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return &.{},
+        }
+    };
+    defer file_opener.close_file(context, gpa, reader);
+
+    return reader.allocRemaining(gpa, .unlimited) catch |err| {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return &.{},
+        }
+    };
 }
 
 //

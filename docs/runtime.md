@@ -17,7 +17,7 @@ The runtime keeps two kinds of memory. The heap holds every JavaScript value tha
 3. It reads the program info table and makes one record per module, then runs each module's `instantiate` function, which creates the module's environment, initializes its function declarations and leaves its `let`, `const` and `class` bindings empty.
 4. It evaluates the module graph with the specification's Evaluate and InnerModuleEvaluation algorithms, so cycles and modules with top-level `await` run in the order the specification gives.
 5. It runs the event loop until no job, timer or immediate is left.
-6. It exits with code 0, or prints `Uncaught` and the value to standard error and exits with code 1 after an uncaught exception or an unhandled rejection.
+6. It exits with code 0, or prints `Uncaught` and the value to standard error and exits with code 1 after an uncaught exception or an unhandled rejection. When nothing is left to run and the entry module is still waiting, because a top-level `await` never settled, it prints node's warning `Warning: Detected unsettled top-level await at <file URL>:<line>` with the source line and a caret, once for each module still waiting at an `await`, and exits with code 13 as node does. Each top-level `await` calls `jsn_module_await`, which keeps the text after the file URL on the module's record before it awaits; the compiler builds that text from the source, which it reads a second time for a module that has an `await`, since the tokenizer streams the source without keeping it.
 
 ## Values
 

@@ -1,3 +1,138 @@
 //
 // Tests module-records.zig.
 //
+
+const std = @import("std");
+const inspect = @import("inspect.zig");
+const module_records = @import("module-records.zig");
+const program_info = @import("program-info.zig");
+const promise = @import("promise.zig");
+const runtime_state = @import("runtime-state.zig");
+const test_runtime = @import("test-runtime.zig");
+const value_module = @import("value.zig");
+
+const testing = std.testing;
+const ModuleInfo = program_info.ModuleInfo;
+const ProgramInfo = program_info.ProgramInfo;
+
+//
+// A ProgramInfo followed by its module records, as the linker lays them out.
+//
+const ThreeModules = extern struct {
+    program: ProgramInfo,
+    modules: [3]ModuleInfo,
+};
+
+//
+// Returns a module record with the path `path` and nothing else, for the warning's file URL.
+//
+fn module_with_path(path: []const u8) ModuleInfo {
+    return .{
+        .instantiate_info = 0,
+        .body_info = 0,
+        .flags = program_info.module_flag_async,
+        .path_address = @intFromPtr(path.ptr),
+        .path_length = path.len,
+        .requested_modules_address = 0,
+        .requested_module_count = 0,
+        .environment_cell_address = 0,
+        .exports_address = 0,
+        .export_count = 0,
+    };
+}
+
+test "append_unsettled_top_level_awaits warns about each waiting module in evaluation order" {
+    //
+    // Three modules, made by hand: the first is still waiting at an await but started second, the
+    // second finished, and the third waits for a dependency without having awaited. Only the
+    // first is reported, with node's text, and a second waiting module that started first comes
+    // before it.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var program: ThreeModules = .{
+        .program = .{
+            .module_count = 3,
+            .globals_address = 0,
+            .globals_count = 0,
+            .relocations_address = 0,
+            .relocation_count = 0,
+            .linked_image_base = 0,
+        },
+        .modules = .{
+            module_with_path("/work/waits.js"),
+            module_with_path("/work/a b.js"),
+            module_with_path("/work/main.js"),
+        },
+    };
+    rt.program = &program.program;
+    module_records.init_module_records(rt);
+    defer module_records.deinit_module_records(rt);
+
+    const waiting = module_records.record_of(rt, 0);
+    waiting.status = .evaluating_async;
+    waiting.async_evaluation_order = 2;
+    waiting.await_location = test_runtime.text(rt, ":3\nawait x\n^");
+    const finished = module_records.record_of(rt, 1);
+    finished.status = .evaluated;
+    finished.await_location = test_runtime.text(rt, ":1\nawait y\n^");
+    module_records.record_of(rt, 2).status = .evaluating_async;
+
+    var text: inspect.Text = .empty;
+    defer text.deinit(runtime_state.system_allocator(rt));
+    module_records.append_unsettled_top_level_awaits(rt, &text);
+    try testing.expectEqualStrings(
+        "Warning: Detected unsettled top-level await at file:///work/waits.js:3\nawait x\n^\n\n\n\n",
+        text.items,
+    );
+
+    finished.status = .evaluating_async;
+    finished.async_evaluation_order = 1;
+    text.clearRetainingCapacity();
+    module_records.append_unsettled_top_level_awaits(rt, &text);
+    try testing.expectEqualStrings(
+        "Warning: Detected unsettled top-level await at file:///work/a%20b.js:1\nawait y\n^\n\n\n\n" ++
+            "Warning: Detected unsettled top-level await at file:///work/waits.js:3\nawait x\n^\n\n\n\n",
+        text.items,
+    );
+}
+
+test "module_await keeps the await's location before it awaits" {
+    //
+    // Outside a coroutine the await itself throws, which is enough to see that the location was
+    // kept first, as the module's body would keep it before suspending.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var program: ThreeModules = .{
+        .program = .{
+            .module_count = 3,
+            .globals_address = 0,
+            .globals_count = 0,
+            .relocations_address = 0,
+            .relocation_count = 0,
+            .linked_image_base = 0,
+        },
+        .modules = .{
+            module_with_path("/a.js"),
+            module_with_path("/b.js"),
+            module_with_path("/c.js"),
+        },
+    };
+    rt.program = &program.program;
+    module_records.init_module_records(rt);
+    defer module_records.deinit_module_records(rt);
+
+    const location = test_runtime.text(rt, ":1\nawait 1\n^");
+    try testing.expectError(
+        error.Thrown,
+        module_records.module_await(rt, 1, test_runtime.number(1), location),
+    );
+    _ = promise.take_exception(rt);
+    try testing.expectEqual(location, module_records.record_of(rt, 1).await_location);
+    try testing.expectEqual(value_module.undefined_value, module_records.record_of(rt, 0).await_location);
+}

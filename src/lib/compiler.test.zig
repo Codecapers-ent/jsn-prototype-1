@@ -14,6 +14,7 @@ const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
 const runtime_image_module = @import("runtime-image.zig");
 const stage_clock_module = @import("stage-clock.zig");
+const syntax_tree = @import("syntax-tree.zig");
 const target_module = @import("target.zig");
 
 const expect = std.testing.expect;
@@ -1929,4 +1930,61 @@ test "__compile_fill_error_report returns OutOfMemory when the copy fails" {
         &module_diagnostic,
         &error_report,
     ));
+}
+
+test "__compile_load_file_has_await finds an await expression among the tree's nodes" {
+    //
+    // A tree made by hand: a boolean literal alone has no await, and adding an await expression
+    // makes the module one whose source is read again.
+    //
+    const gpa = std.testing.allocator;
+    var tree: syntax_tree.Tree = undefined;
+    syntax_tree.init_tree(&tree);
+    defer syntax_tree.deinit_tree(gpa, &tree);
+    const location: diagnostic_module.SourceLocation = .{ .line = 1, .column = 1 };
+    try tree.nodes.append(gpa, .{
+        .location = location,
+        .is_parenthesized = false,
+        .data = .{ .boolean_literal = true },
+    });
+    try expect(!compiler.__compile_load_file_has_await(&tree));
+    try tree.nodes.append(gpa, .{
+        .location = location,
+        .is_parenthesized = false,
+        .data = .{ .await_expression = 0 },
+    });
+    try expect(compiler.__compile_load_file_has_await(&tree));
+}
+
+test "__compile_load_file_read_source reads the whole file, or nothing when it fails" {
+    //
+    // The file is served in five-byte pieces, so the read goes past the first piece; a missing
+    // file and one whose read fails give an empty slice, and running out of memory is passed on.
+    //
+    const gpa = std.testing.allocator;
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &.{
+            .{ .path = "main.js", .source = "await new Promise(() => {})\n" },
+            .{ .path = "broken.js", .source = "await 1;\nawait 2;\n", .failure_position = 3 },
+        },
+        .open_count = &open_count,
+    };
+    const opener = memory_file_opener(&memory_files);
+    const source = try compiler.__compile_load_file_read_source(gpa, opener, "main.js");
+    defer gpa.free(source);
+    try expectEqualStrings("await new Promise(() => {})\n", source);
+    const missing = try compiler.__compile_load_file_read_source(gpa, opener, "missing.js");
+    try expectEqual(@as(usize, 0), missing.len);
+    const broken = try compiler.__compile_load_file_read_source(gpa, opener, "broken.js");
+    try expectEqual(@as(usize, 0), broken.len);
+    try std.testing.checkAllAllocationFailures(gpa, __read_source_fails, .{opener});
+}
+
+//
+// Reads main.js once with the allocator under test and frees it, for checkAllAllocationFailures.
+//
+fn __read_source_fails(gpa: Allocator, opener: compiler.FileOpener) !void {
+    const source = try compiler.__compile_load_file_read_source(gpa, opener, "main.js");
+    gpa.free(source);
 }

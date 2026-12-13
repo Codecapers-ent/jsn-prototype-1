@@ -184,6 +184,13 @@ pub const ModuleLowering = struct {
     // for Function.prototype.toString, or null when the source is not embedded.
     //
     source_data: ?ir.DataId = null,
+
+    //
+    // The module's source text, borrowed, so a top-level await can name its source line in the
+    // warning the program prints when the await never settles; empty when the compiler did not
+    // read it.
+    //
+    source: []const u8 = "",
 };
 
 //

@@ -47,7 +47,8 @@ pub export fn jsn_runtime_start(os: u64, imports: u64, image_base: u64, program:
 
 //
 // Links and evaluates the module graph, then runs the event loop. Returns the exit status: 0,
-// or 1 after an uncaught exception or an unhandled rejection, which it reports.
+// 1 after an uncaught exception or an unhandled rejection, which it reports, or 13 when the entry
+// module's evaluation never settled, after node's warning about the awaits still waiting.
 //
 pub fn run_program(rt: *Runtime) u8 {
     module_records.link_modules(rt) catch {
@@ -67,6 +68,15 @@ pub fn run_program(rt: *Runtime) u8 {
     const evaluated = promise.promise_of(evaluation);
     if (evaluated.state == object_layout.promise_state.rejected) {
         return report_uncaught(rt, evaluated.result);
+    }
+    // Nothing is left to run and the entry module still waits: node warns about each top-level
+    // await that never settled and exits with code 13.
+    if (evaluated.state == object_layout.promise_state.pending) {
+        var text: inspect.Text = .empty;
+        module_records.append_unsettled_top_level_awaits(rt, &text);
+        _ = platform_module.write_bytes(&rt.platform, .standard_error, text.items);
+        text.deinit(runtime_state.system_allocator(rt));
+        return 13;
     }
     return 0;
 }

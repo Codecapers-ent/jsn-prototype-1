@@ -591,6 +591,11 @@ pub fn has_property(rt: *Runtime, object: Value, key: Value) Thrown!bool {
                 return found;
             }
         }
+        // A namespace answers for a string from its export names alone, without reading the
+        // binding, which may still be uninitialized (ECMA-262 10.4.6.7).
+        if (object_layout.class_of(current) == .module_namespace and value_module.is_string(key)) {
+            return module_namespace.export_position(current, key) != null;
+        }
         var descriptor: PropertyDescriptor = .{};
         if (try get_own_property(rt, current, key, &descriptor)) {
             return true;
