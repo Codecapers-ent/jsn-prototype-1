@@ -15,7 +15,9 @@
 #   test whose features come after ECMAScript 2025, and a test that needs a `$262` host hook the
 #   module cannot provide (agent, createRealm, evalScript, IsHTMLDDA, gc). jsn does not support
 #   eval, so the tests under built-ins/eval and language/eval-code are skipped, and so is any other
-#   test whose source calls eval directly (a compile error in jsn).
+#   test whose source calls eval directly (a compile error in jsn). The Function constructors,
+#   which compile source text at run time, throw an EvalError in jsn, so a test whose source calls
+#   Function, AsyncFunction, GeneratorFunction or AsyncGeneratorFunction is skipped too.
 #
 # Each test is compiled to its own program, so the tests run in parallel, one for each CPU. A
 # result is cached under a hash of the module's source, the files beside a module test and the
@@ -105,6 +107,10 @@ const skippedFeatures = new Set(["decorators", "source-phase-imports",
 // the call is a compile error.
 const evalDirectories = ["built-ins/eval", "language/eval-code"];
 const directEvalCall = /(^|[^.\w$])eval\s*\(/m;
+// jsn does not support the Function constructors either, since they compile source text at run
+// time: a test that calls one, `Function(` or `new GeneratorFunction(` not after `.` or a name
+// character, is skipped.
+const functionConstructorCall = /(^|[^.\w$])(Async)?(Generator)?Function\s*\(/m;
 
 // The `$262` hooks the shim leaves out; a test that names one is skipped.
 const missingHooks = ["createRealm", "evalScript", "agent", "IsHTMLDDA", "gc(",
@@ -149,10 +155,16 @@ function frontmatterList(frontmatter, key) {
   return [];
 }
 
+// fnGlobalObject.js finds the global object with `Function("return this;")()`, which throws in
+// jsn (no Function constructor); globalThis is the same object, so the harness uses it instead.
 const harness = new Map();
 function harnessFile(name) {
   if (!harness.has(name)) {
-    harness.set(name, readFileSync(join(test262Directory, "harness", name), "utf8"));
+    let text = readFileSync(join(test262Directory, "harness", name), "utf8");
+    if (name === "fnGlobalObject.js") {
+      text = text.replace('Function("return this;")()', "globalThis");
+    }
+    harness.set(name, text);
   }
   return harness.get(name);
 }
@@ -187,6 +199,10 @@ for (const directory of directories) {
     }
     if (directEvalCall.test(source)) {
       skipped.push(path + "\tcalls eval directly, a compile error in jsn");
+      continue;
+    }
+    if (functionConstructorCall.test(source)) {
+      skipped.push(path + "\tcalls a Function constructor, which jsn does not support");
       continue;
     }
     const scriptFlags = flags.filter(flag => flag === "noStrict" || flag === "raw");

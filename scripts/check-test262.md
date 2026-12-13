@@ -32,6 +32,9 @@ Every test runs as a module, so in strict mode. It skips:
 - tests whose `features:` come after ECMAScript 2025 (such as `Temporal`, `decorators`, `explicit-resource-management`, `Math.sumPrecise`, `RegExp.escape`, `Array.fromAsync`) or need a second realm or host hooks (`cross-realm`, `IsHTMLDDA`, `host-gc-required`);
 - tests whose source or harness files use a `$262` hook the module does not provide: `createRealm`, `evalScript`, `agent`, `IsHTMLDDA`, `gc` and `AbstractModuleSource`.
 - tests of `eval`, which jsn does not support: every test under `built-ins/eval` and `language/eval-code`, and any other test whose source calls `eval` directly (`eval(` not after `.` or a name character), because a direct eval is a compile error in jsn. A test that reaches the global `eval` indirectly still runs, and fails if it needs `eval` to work, since the function throws an `EvalError`.
+- tests that call a `Function` constructor (`Function`, `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction`, as `Function(` not after `.` or a name character), which jsn does not support because they compile source text at run time. They throw an `EvalError` in jsn.
+
+The harness file `fnGlobalObject.js` finds the global object with `Function("return this;")()`, so the check gives tests that include it `globalThis` in its place, which is the same object.
 
 Each test becomes its own program, so it runs the tests in parallel with `xargs -P`, as many at once as there are CPUs. It caches each result in `<result-directory>/cache` under a hash of the module, the files beside a module test and the compiler binary, so a second run with the same compiler takes seconds, and a new compiler reruns everything.
 

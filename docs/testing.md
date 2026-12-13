@@ -30,7 +30,7 @@ The examples are grouped by area:
 | Folder | What its examples cover |
 | --- | --- |
 | `examples/language/` | Each area of the language: classes, closures, destructuring, generators, iterators, exceptions, regular expressions, template literals and more. |
-| `examples/builtins/` | Each area of the built-ins, such as `Array`, `Map` and `Set`, `JSON`, `Date`, `RegExp`, `Proxy` and `Reflect`, typed arrays, timers and `eval`. |
+| `examples/builtins/` | Each area of the built-ins, such as `Array`, `Map` and `Set`, `JSON`, `Date`, `RegExp`, `Proxy` and `Reflect`, typed arrays and timers. |
 | `examples/async/` | Promises, async functions, async iteration, top-level `await` and the order of jobs and timers. |
 | `examples/modules/` | Imports and exports in every form, cycles, live bindings, namespaces, dynamic `import()`, JSON modules and `import.meta`. |
 | `examples/programs/` | Larger programs that use many features together, such as a calculator and a Markdown converter. |

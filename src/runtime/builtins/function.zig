@@ -58,14 +58,18 @@ pub fn function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value 
 //
 // CreateDynamicFunction (ECMA-262 20.2.1.1.1) for Function, GeneratorFunction, AsyncFunction and
 // AsyncGeneratorFunction: builds the source text from the arguments, then compiles it at run time.
-// The run-time compiler (jit-compiler.zig) cannot compile it yet, so after the observable ToString
-// steps this throws an EvalError.
+// jsn compiles programs ahead of time and does not compile source text at run time, as it does not
+// support eval, so after the observable ToString steps this throws an EvalError.
 //
 pub fn create_dynamic_function(rt: *Runtime, call: *const NativeCall, kind: jit_compiler.DynamicFunctionKind) Thrown!Value {
     const gpa = runtime_state.system_allocator(rt);
     const text = try dynamic_function_text(rt, kind, call.arguments);
     gpa.free(text);
-    return errors.throw_error(rt, .eval_error, "Function: run-time compilation of source text is not finished");
+    return errors.throw_error(
+        rt,
+        .eval_error,
+        "Function is not supported: jsn compiles programs ahead of time",
+    );
 }
 
 //
