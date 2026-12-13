@@ -868,10 +868,10 @@ test "next_token reads templates with invalid escapes" {
 // and bytes that are not UTF-8. Method: check each error's location and message.
 //
 test "next_token and rescan_template_continuation report broken templates" {
-    try expect_syntax_error("`abc", "1:1 This template has no closing backtick.");
-    try expect_syntax_error("`abc\\", "1:1 This template has no closing backtick.");
-    try expect_syntax_error("`abc$", "1:1 This template has no closing backtick.");
-    try expect_syntax_error("`a${x}\nb", "1:6 This template has no closing backtick.");
+    try expect_syntax_error("`abc", "1:5 This template has no closing backtick.");
+    try expect_syntax_error("`abc\\", "1:6 This template has no closing backtick.");
+    try expect_syntax_error("`abc$", "1:6 This template has no closing backtick.");
+    try expect_syntax_error("`a${x}\nb", "2:2 This template has no closing backtick.");
     try expect_syntax_error("`\xFF`", "1:2 This byte does not start a valid UTF-8 character.");
     try expect_syntax_error("`\\\xFF`", "1:3 This byte does not start a valid UTF-8 character.");
 }
@@ -1974,7 +1974,7 @@ test "rescan_template_continuation reads a middle and a tail" {
 
 //
 // Tests rescan_template_continuation directly on a template that never closes: it reports the
-// missing backtick at the `}` it started from.
+// missing backtick at the end of the input, where the backtick could go.
 //
 test "rescan_template_continuation reports a template with no closing backtick" {
     const gpa = std.testing.allocator;
@@ -1993,7 +1993,8 @@ test "rescan_template_continuation reports a template with no closing backtick" 
     );
     const message = "This template has no closing backtick.";
     try std.testing.expectEqualStrings(message, diagnostic.message);
-    try std.testing.expectEqual(1, diagnostic.location.column);
+    try std.testing.expectEqual(1, diagnostic.location.line);
+    try std.testing.expectEqual(5, diagnostic.location.column);
 }
 
 //

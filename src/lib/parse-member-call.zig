@@ -45,7 +45,9 @@ pub fn parse_left_hand_side_expression(gpa: Allocator, parser: *Parser) ParseErr
 // Parses a left-hand-side expression, or with `can_be_arrow`, set where an assignment expression
 // starts, an arrow function, which it returns whole with no member access or call after it. A
 // `{ a = 1 }` initializer in an object literal with nothing after it stays pending in
-// parser.cover_initializer_location, as the literal can still turn into a pattern.
+// parser.cover_initializer_location, as the literal can still turn into a pattern. A call
+// `async\n(...)` followed on its line by `=>` is refused at the `async`, as node does, since no
+// line break may come between `async` and an arrow function's parameters.
 //
 pub fn parse_left_hand_side_or_arrow(
     gpa: Allocator,
@@ -75,6 +77,19 @@ pub fn parse_left_hand_side_or_arrow(
             .maybe_async_arrow = maybe_async_arrow,
             .is_new_callee = false,
         });
+        if (can_be_arrow and is_async_name and parser.current.kind == .arrow) {
+            const data = syntax_tree.node_at(parser.tree, expression).data;
+            if (data == .call_expression and data.call_expression.callee == base) {
+                if (!parser.current.newline_before) {
+                    return parser_module.fail(
+                        parser,
+                        location,
+                        "No line break can come between `async` and an arrow function's " ++
+                            "parameters.",
+                    );
+                }
+            }
+        }
     }
     if (saved_cover_initializer != null) {
         parser.cover_initializer_location = saved_cover_initializer;

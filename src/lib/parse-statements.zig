@@ -439,9 +439,10 @@ pub fn parse_variable_declaration(
 }
 
 //
-// Reports a syntax error at the current token when a declarator with the binding `id` and no
+// Reports a syntax error at the binding `id` when a declarator with that binding and no
 // initializer needs one: a `const`, or a pattern, unless it is the binding of a for-in or for-of
-// statement, which `in` or `of` after it shows.
+// statement, which `in` or `of` after it shows. The error points at the binding, as node's does,
+// since the token after it may be on a later line.
 //
 pub fn __parse_variable_declaration_check_missing_initializer(
     parser: *Parser,
@@ -458,16 +459,17 @@ pub fn __parse_variable_declaration_check_missing_initializer(
             return;
         }
     }
+    const binding_location = parser_module.node_pointer(parser, id).location;
     if (is_pattern) {
         return parser_module.fail(
             parser,
-            parser.current.location,
+            binding_location,
             "A declaration with a pattern needs an initializer, `= value`.",
         );
     }
     return parser_module.fail(
         parser,
-        parser.current.location,
+        binding_location,
         "A `const` declaration needs an initializer, `= value`.",
     );
 }
