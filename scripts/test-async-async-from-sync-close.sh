@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
 # Smoke test: compiles each example in examples/async/async-from-sync-close with the jsn compiler given as the
-# first argument, runs the executable and checks it against node v22 running the same example
+# first argument, runs the executable and checks it against node v24 running the same example
 # live: the same standard output, standard error, both streams in one file and exit code, also
-# when every write to standard output fails. The examples cover for await over a sync iterator that yields a rejected promise, where node v22's behaviour is the reference.
+# when every write to standard output fails. The examples cover for await over a sync iterator that yields a rejected promise, where node v24's behaviour is the reference.
 #
 
 set -euo pipefail

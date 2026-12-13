@@ -1,6 +1,6 @@
 # test-async-await-positions.sh
 
-A smoke test of async code. It compiles each example in `examples/async/await-positions` with the given compiler and runs the executable, and runs the same example live under node v22 as an ES module, both from the example's folder. It checks that the two print the same standard output, the same standard error and the same lines in the same order when both streams go to one file, and exit with the same code, also when every write to standard output fails. No stored output is read, so node must be on the PATH.
+A smoke test of async code. It compiles each example in `examples/async/await-positions` with the given compiler and runs the executable, and runs the same example live under node v24 as an ES module, both from the example's folder. It checks that the two print the same standard output, the same standard error and the same lines in the same order when both streams go to one file, and exit with the same code, also when every write to standard output fails. No stored output is read, so node must be on the PATH.
 
 The examples cover await in a switch discriminant and case tests, throw await, new (await C)(), class extends (await base()), an awaited template tag, delete (await obj).x and a class's computed key.
 

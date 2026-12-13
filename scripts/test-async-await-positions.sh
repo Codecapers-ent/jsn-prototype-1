@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Smoke test: compiles each example in examples/async/await-positions with the jsn compiler given as the
-# first argument, runs the executable and checks it against node v22 running the same example
+# first argument, runs the executable and checks it against node v24 running the same example
 # live: the same standard output, standard error, both streams in one file and exit code, also
 # when every write to standard output fails. The examples cover await in a switch discriminant and case tests, throw await, new (await C)(), class extends (await base()), an awaited template tag, delete (await obj).x and a class's computed key.
 #

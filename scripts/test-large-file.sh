@@ -54,6 +54,11 @@ write_padding() {
   echo '}'
   echo 'main()'
 } > "$work_directory/main.js"
+#
+# The package.json makes node load main.js as an ES module, as examples/package.json does for the
+# examples.
+#
+printf '{\n  "type": "module"\n}\n' > "$work_directory/package.json"
 {
   echo 'export function far() {'
   write_padding

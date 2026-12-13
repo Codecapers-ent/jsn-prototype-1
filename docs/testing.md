@@ -1,6 +1,6 @@
 # Testing jsn
 
-jsn's tests are unit tests of every function in `src/`, smoke tests that run each example under node v22 and compiled with jsn and compare the two, performance tests of the compiler, and checks against Test262 and acorn that run locally. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
+jsn's tests are unit tests of every function in `src/`, smoke tests that run each example under node v24 and compiled with jsn and compare the two, performance tests of the compiler, and checks against Test262 and acorn that run locally. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
 
 Build the compiler first. Every smoke test runs `zig-out/bin/jsn`:
 
@@ -23,7 +23,7 @@ The coverage check holds every non-test file in `src/` to 100% line coverage. It
 
 ## Smoke tests
 
-Each example in `examples/` is a `.js` file: a program, or a module of a program made of several modules. Its smoke test checks it against node live: node v22 runs the example as an ES module, jsn compiles it for the platform the test runs on and the executable runs, both from the example's folder. The executable must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes as node, also when every write to standard output fails. Node is the only reference, and the smoke tests read no stored output. Every `.js` file in a smoke test's folder is checked as an entry, the modules that other examples import included, since node runs each one as an entry. `examples/recursion.js` checks a program that runs out of stack against node, which throws a `RangeError` there and exits with code 1.
+Each example in `examples/` is a `.js` file: a program, or a module of a program made of several modules. Its smoke test checks it against node live: node v24 runs the example as an ES module, jsn compiles it for the platform the test runs on and the executable runs, both from the example's folder. The executable must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes as node, also when every write to standard output fails. Node is the only reference, and the smoke tests read no stored output. Every `.js` file in a smoke test's folder is checked as an entry, the modules that other examples import included, since node runs each one as an entry. `examples/recursion.js` checks a program that runs out of stack against node, which throws a `RangeError` there and exits with code 1.
 
 The examples are grouped by area:
 
@@ -62,7 +62,7 @@ Two scripts measure jsn against the published references. They run locally, beca
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | The parser, with `jsn --parse`, against the Test262 parser tests and the syntax tests of Test262. Each file that must parse must print acorn's exact tree, and each file that must fail must be rejected. |
 | `scripts/check-test262.sh tmp/release/bin/jsn tmp/test262` | The compiler and the runtime, against the runtime tests of Test262. It compiles each test with the Test262 harness, runs the executable and counts the tests that finish without an uncaught error. |
 
-Each script's `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. Node v22, run live by every smoke test, is the reference for every example, and acorn gives the tree of every syntax example, so a difference from either is a bug in jsn. The syntax tests need acorn, which `scripts/install-acorn.sh` installs.
+Each script's `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. Node v24, run live by every smoke test, is the reference for every example, and acorn gives the tree of every syntax example, so a difference from either is a bug in jsn. The syntax tests need acorn, which `scripts/install-acorn.sh` installs.
 
 ## Continuous integration
 
