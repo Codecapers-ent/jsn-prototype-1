@@ -31,16 +31,16 @@ scripts/perf-parallel-scaling.sh tmp/release/bin/jsn
 
 The two stage tests compile with `--timings`, which prints the time of each stage of the compile, and check each stage against its target for the platform the test runs on. So a change that slows code generation, or any other single stage, fails the test even when the total still meets its target, and every platform's own code generator is held to a target on its own runner. [how-it-works.md](how-it-works.md#stage-timings) says where each stage starts and ends. A stage's time is the middle of three compiles.
 
-The runners differ, so each platform has its own targets, set from the times CI measured on its runner. Each target is about three times the measured time, because the shared runners vary that much from run to run, and no target is below 0.05 s, because a stage that short can be stretched by the system scheduling another process. The write stage of the large program has the most room: it writes an executable of 70 to 105 MiB, and the x86_64 Linux and Windows runners' disks take from 0.4 to 0.7 s for it, against 0.02 s on aarch64 Linux.
+The runners differ, so each platform has its own targets, set from the times CI measured on its runner. Each target is about three times the measured time, because the shared runners vary that much from run to run, and no target is below 0.05 s, because a stage that short can be stretched by the system scheduling another process. The write stage of the large program has the most room on every platform: it writes an executable of 70 to 105 MiB, and the same runner's disk can take 0.02 s for it in one run and 0.4 s in the next, up to 0.7 s on Windows. That time is the operating system's, not the compiler's, so the target only catches a write that has become far slower.
 
 perf-stages-statements, a million `console.log` statements, in seconds:
 
 | Platform | load | resolve | layout | generate | free | write |
 | --- | --- | --- | --- | --- | --- | --- |
 | x86_64-linux | 0.50 | 0.05 | 0.05 | 0.15 | 0.05 | 1.00 |
-| aarch64-linux | 0.35 | 0.05 | 0.05 | 0.12 | 0.05 | 0.50 |
-| x86_64-macos | 0.50 | 0.06 | 0.05 | 0.60 | 0.05 | 0.15 |
-| aarch64-macos | 0.10 | 0.05 | 0.05 | 0.10 | 0.05 | 0.10 |
+| aarch64-linux | 0.35 | 0.05 | 0.05 | 0.12 | 0.05 | 1.00 |
+| x86_64-macos | 0.50 | 0.06 | 0.05 | 0.60 | 0.05 | 1.00 |
+| aarch64-macos | 0.10 | 0.05 | 0.05 | 0.10 | 0.05 | 1.00 |
 | x86_64-windows | 0.55 | 0.05 | 0.05 | 0.10 | 0.05 | 1.50 |
 
 perf-stages-calls, a million calls between modules, in seconds:
@@ -53,7 +53,7 @@ perf-stages-calls, a million calls between modules, in seconds:
 | aarch64-macos | 0.10 | 0.06 | 0.05 | 0.05 | 0.05 | 0.10 |
 | x86_64-windows | 0.35 | 0.12 | 0.05 | 0.05 | 0.05 | 0.10 |
 
-The x86_64 macOS generate target is wider than the other platforms', because generating a macOS executable includes hashing every page of it for its code signature, which is slowest on the Intel runner: 0.19 s there for the large program, against 0.03 s on Apple silicon. The write targets have a floor of 0.10 s, because a disk can stall a write for longer than the scheduler stalls a stage.
+The x86_64 macOS generate target is wider than the other platforms', because generating a macOS executable includes hashing every page of it for its code signature, which is slowest on the Intel runner: 0.19 s there for the large program, against 0.03 s on Apple silicon. The write targets of the small executable have a floor of 0.10 s, because a disk can stall a write for longer than the scheduler stalls a stage.
 
 ## How the tests are measured
 
