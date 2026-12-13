@@ -1,6 +1,6 @@
 # test-examples.sh
 
-Runs the smoke test of every example at once and writes an overview of the results. The smoke tests are the `scripts/test-*.sh` scripts other than this one, [test-unit.sh](test-unit.md) and [test-coverage.sh](test-coverage.md), so a new example's smoke test is picked up without changing this script.
+Runs the smoke test of every example at once and writes an overview of the results. The smoke tests are the `scripts/test-*.sh` scripts other than this one, [test-unit.sh](test-unit.md), [test-coverage.sh](test-coverage.md), [test-performance.sh](test-performance.md) and [test-targets.sh](test-targets.md), so a new example's smoke test is picked up without changing this script.
 
 ```sh
 zig build

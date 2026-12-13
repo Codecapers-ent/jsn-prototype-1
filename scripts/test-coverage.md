@@ -1,6 +1,6 @@
 # test-coverage.sh
 
-Measures the line coverage of `src/` and fails unless every line ran. It builds the project, runs the unit tests under kcov, runs one compile of `examples/hello.js` under kcov and merges the two reports. The compile covers `main`, which the unit tests cannot call because it ends the process. The test files are left out of the count.
+Measures the line coverage of `src/` and fails unless every line ran. It builds the project, runs the unit tests under kcov, runs one compile of `examples/hello.js` under kcov, runs `measure` on one more compile of it under kcov and merges the three reports. The compile and the measure cover the `main` of `jsn` and of `measure`, which the unit tests cannot call because each ends the process. The test files are left out of the count.
 
 ```sh
 scripts/test-coverage.sh tmp/coverage

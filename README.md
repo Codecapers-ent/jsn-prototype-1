@@ -95,7 +95,7 @@ The compiler tokenizes and parses the entry module and every module it imports i
 | `scripts/test-recursion.sh zig-out/bin/jsn` | The smoke test for `examples/recursion.js`, whose functions call each other until the stack runs out. Run `zig build` first. |
 | `scripts/test-many-modules.sh zig-out/bin/jsn` | The smoke test for `examples/many-modules/main.js`, which imports many modules. It compiles it with several `--parallel` counts and checks every executable is the same. Run `zig build` first. |
 | `scripts/test-large-file.sh zig-out/bin/jsn` | Compiles a generated program whose files are far larger than the memory the compiler may use, and checks the output and the compiler's peak memory. Run `zig build` first. |
-| `scripts/test-targets.sh zig-out/bin/jsn` | Compiles `examples/hello.js` for every target in [Platforms](#platforms) and checks that each executable has the file format and processor of its target. Run `zig build` first. |
+| `scripts/test-targets.sh zig-out/bin/jsn` | Compiles `examples/hello.js` for every target in [Platforms](#platforms) and checks that each executable has the file format and processor of its target. It runs only by hand, before a push: the workflows build and test each platform on its own runner. Run `zig build` first. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
 | `scripts/test-unit.sh tmp/unit-tests` | Every unit test, with an overview of the results by test file. |
 | `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test at once, with an overview of the results. Run `zig build` first. |

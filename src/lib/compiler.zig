@@ -17,6 +17,7 @@ const code_generator = @import("code-generator.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const parser = @import("parser.zig");
 const resolver = @import("resolver.zig");
+const target_module = @import("target.zig");
 const tokenizer_module = @import("tokenizer.zig");
 const worker_allocator_module = @import("worker-allocator.zig");
 
@@ -152,11 +153,16 @@ pub const CompileOptions = struct {
     // The most files to load at once, from 1 to parallel_max.
     //
     parallel: u32 = parallel_default,
+
+    //
+    // The platform to write the executable for. The default is the platform the compiler runs on.
+    //
+    target: target_module.Target = target_module.host_target,
 };
 
 //
-// Compiles the program whose entry module is at `entry_path` into the bytes of a Linux x86_64
-// executable for main.zig to write to a file. It opens every file with `file_opener`, up to
+// Compiles the program whose entry module is at `entry_path` into the bytes of an executable for
+// `options.target` for main.zig to write to a file. It opens every file with `file_opener`, up to
 // `options.parallel` at once, using `io` to run the workers. Only the calling thread uses `gpa`;
 // each worker makes its own allocator. Returns the bytes, owned by the caller. When the program
 // has an error, it fills in `error_report`, whose module path the caller then owns, and returns
@@ -227,7 +233,12 @@ pub fn compile(
     const ordered_modules = try __compile_order_modules(gpa, files, load_order);
     defer __compile_free_ordered_modules(gpa, &ordered_modules);
 
-    const executable = __compile_generate(gpa, &ordered_modules, &module_diagnostic) catch |err| {
+    const executable = __compile_generate(
+        gpa,
+        &ordered_modules,
+        options.target,
+        &module_diagnostic,
+    ) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidProgram => {
@@ -237,7 +248,9 @@ pub fn compile(
             },
         }
     };
-    assert(std.mem.startsWith(u8, executable, std.elf.MAGIC));
+    assert(executable.len > code_generator.executable_headers_size(
+        target_module.target_operating_system(options.target),
+    ));
     return executable;
 }
 
@@ -1045,14 +1058,15 @@ pub fn __compile_free_ordered_modules(gpa: Allocator, ordered_modules: *const Or
 }
 
 //
-// Resolves every call of `ordered_modules` and builds the executable, so compile has one place to
-// report an error from either stage. Returns the bytes, owned by the caller. When the program
-// breaks a rule of either stage, it points `module_diagnostic` at the error, with the module's
-// position in load order, and returns error.InvalidProgram.
+// Resolves every call of `ordered_modules` and builds the executable for `target`, so compile has
+// one place to report an error from either stage. Returns the bytes, owned by the caller. When
+// the program breaks a rule of either stage, it points `module_diagnostic` at the error, with the
+// module's position in load order, and returns error.InvalidProgram.
 //
 pub fn __compile_generate(
     gpa: Allocator,
     ordered_modules: *const OrderedModules,
+    target: target_module.Target,
     module_diagnostic: *ModuleDiagnostic,
 ) (Allocator.Error || diagnostic_module.ProgramError)![]u8 {
     assert(ordered_modules.modules.len >= 1);
@@ -1070,6 +1084,7 @@ pub fn __compile_generate(
         gpa,
         ordered_modules.modules,
         &resolution,
+        target,
         module_diagnostic,
     );
 }

@@ -1,18 +1,19 @@
 //
-// Builds the jsn compiler and its unit tests.
+// Builds the jsn compiler, the measure command the performance tests time compiles with, and their
+// unit tests.
 //
-//   zig build          builds the compiler into zig-out/bin/jsn
+//   zig build          builds the compiler into zig-out/bin/jsn and measure beside it
 //   zig build test     runs every unit test
 //
-// Both binaries are built with the LLVM backend, because kcov reads the line tables LLVM writes;
+// Every binary is built with the LLVM backend, because kcov reads the line tables LLVM writes;
 // the line tables of Zig's own backend give kcov no lines to count. scripts/test-coverage.sh runs
-// both binaries under kcov.
+// each binary under kcov.
 //
 
 const std = @import("std");
 
 //
-// Registers the install step for the compiler and the test step for its unit tests.
+// Registers the install steps for the compiler and measure and the test step for their unit tests.
 //
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -28,6 +29,17 @@ pub fn build(b: *std.Build) void {
         .use_llvm = true,
     });
     b.installArtifact(compiler);
+
+    const measure = b.addExecutable(.{
+        .name = "measure",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/measure.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+        .use_llvm = true,
+    });
+    b.installArtifact(measure);
 
     const unit_tests = b.addTest(.{
         .name = "jsn-tests",

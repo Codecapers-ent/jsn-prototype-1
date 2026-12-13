@@ -107,3 +107,228 @@ test "encode_call_relative32 encodes the displacement" {
 test "ret is c3" {
     try expectEqualSlices(u8, "\xc3", &encoder.ret);
 }
+
+//
+// Checks __encode_rex_w sets the R bit for a reg register numbered 8 or above and the B bit for
+// an rm register numbered 8 or above, from the prefixes an assembler gives for `mov rbx, rsp`,
+// `mov r12, rax` and `mov rcx, r12`.
+//
+test "__encode_rex_w sets bit 3 of each register number" {
+    try std.testing.expectEqual(0x48, encoder.__encode_rex_w(.rsp, .rbx));
+    try std.testing.expectEqual(0x49, encoder.__encode_rex_w(.rax, .r12));
+    try std.testing.expectEqual(0x4c, encoder.__encode_rex_w(.r12, .rcx));
+    try std.testing.expectEqual(0x4d, encoder.__encode_rex_w(.r9, .r8));
+}
+
+//
+// Checks the three rsp forms of the 0x83 group with the immediates the code uses and one more
+// each.
+//
+test "encode_and_rsp_immediate8, encode_sub_rsp_immediate8 and encode_add_rsp_immediate8" {
+    // and rsp, -16
+    try expectEqualSlices(u8, "\x48\x83\xe4\xf0", &encoder.encode_and_rsp_immediate8(-16));
+    // and rsp, -32
+    try expectEqualSlices(u8, "\x48\x83\xe4\xe0", &encoder.encode_and_rsp_immediate8(-32));
+    // sub rsp, 32
+    try expectEqualSlices(u8, "\x48\x83\xec\x20", &encoder.encode_sub_rsp_immediate8(32));
+    // sub rsp, 48
+    try expectEqualSlices(u8, "\x48\x83\xec\x30", &encoder.encode_sub_rsp_immediate8(48));
+    // add rsp, 40
+    try expectEqualSlices(u8, "\x48\x83\xc4\x28", &encoder.encode_add_rsp_immediate8(40));
+    // add rsp, 8
+    try expectEqualSlices(u8, "\x48\x83\xc4\x08", &encoder.encode_add_rsp_immediate8(8));
+}
+
+//
+// Checks __encode_rsp_immediate8 puts the extension in the reg field and rsp in the rm field,
+// with `cmp rsp, -1` (0x83 /7), which none of the wrappers make.
+//
+test "__encode_rsp_immediate8 encodes the extension" {
+    // cmp rsp, -1
+    try expectEqualSlices(u8, "\x48\x83\xfc\xff", &encoder.__encode_rsp_immediate8(7, -1));
+}
+
+//
+// Checks `mov r64, r64` with no extended register, with one as the destination and with one as
+// the source.
+//
+test "encode_mov_register64_register64 encodes both registers" {
+    // mov rbx, rsp
+    try expectEqualSlices(
+        u8,
+        "\x48\x89\xe3",
+        &encoder.encode_mov_register64_register64(.rbx, .rsp),
+    );
+    // mov rsp, rbx
+    try expectEqualSlices(
+        u8,
+        "\x48\x89\xdc",
+        &encoder.encode_mov_register64_register64(.rsp, .rbx),
+    );
+    // mov r12, rax
+    try expectEqualSlices(
+        u8,
+        "\x49\x89\xc4",
+        &encoder.encode_mov_register64_register64(.r12, .rax),
+    );
+    // mov rcx, r12
+    try expectEqualSlices(
+        u8,
+        "\x4c\x89\xe1",
+        &encoder.encode_mov_register64_register64(.rcx, .r12),
+    );
+}
+
+//
+// Checks `mov r32, imm32` for r8d and r9d.
+//
+test "encode_mov_extended_register32_immediate32 encodes each register" {
+    // mov r8d, 300
+    try expectEqualSlices(
+        u8,
+        "\x41\xb8\x2c\x01\x00\x00",
+        &encoder.encode_mov_extended_register32_immediate32(.r8, 300),
+    );
+    // mov r9d, 0xffffffff
+    try expectEqualSlices(
+        u8,
+        "\x41\xb9\xff\xff\xff\xff",
+        &encoder.encode_mov_extended_register32_immediate32(.r9, 0xffffffff),
+    );
+}
+
+//
+// Checks `lea r64, [rip + disp32]` with a forward and a backward displacement, and with an
+// extended register.
+//
+test "encode_lea_register64_rip_relative32 encodes the register and the displacement" {
+    // lea rsi, [rip + 0x100]
+    try expectEqualSlices(
+        u8,
+        "\x48\x8d\x35\x00\x01\x00\x00",
+        &encoder.encode_lea_register64_rip_relative32(.rsi, 0x100),
+    );
+    // lea rdx, [rip - 0x30]
+    try expectEqualSlices(
+        u8,
+        "\x48\x8d\x15\xd0\xff\xff\xff",
+        &encoder.encode_lea_register64_rip_relative32(.rdx, -0x30),
+    );
+    // lea r12, [rip + 0x12345678]
+    try expectEqualSlices(
+        u8,
+        "\x4c\x8d\x25\x78\x56\x34\x12",
+        &encoder.encode_lea_register64_rip_relative32(.r12, 0x12345678),
+    );
+}
+
+//
+// Checks `lea r64, [rsp + disp8]` with an extended register and a positive displacement, and with
+// rax and a negative one.
+//
+test "encode_lea_register64_rsp_relative8 encodes the register and the displacement" {
+    // lea r9, [rsp + 40]
+    try expectEqualSlices(
+        u8,
+        "\x4c\x8d\x4c\x24\x28",
+        &encoder.encode_lea_register64_rsp_relative8(.r9, 40),
+    );
+    // lea rax, [rsp - 8]
+    try expectEqualSlices(
+        u8,
+        "\x48\x8d\x44\x24\xf8",
+        &encoder.encode_lea_register64_rsp_relative8(.rax, -8),
+    );
+}
+
+//
+// Checks `mov qword [rsp + disp8], 0` with a positive and a negative displacement.
+//
+test "encode_mov_qword_rsp_relative8_zero encodes the displacement" {
+    // mov qword ptr [rsp + 32], 0
+    try expectEqualSlices(
+        u8,
+        "\x48\xc7\x44\x24\x20\x00\x00\x00\x00",
+        &encoder.encode_mov_qword_rsp_relative8_zero(32),
+    );
+    // mov qword ptr [rsp - 8], 0
+    try expectEqualSlices(
+        u8,
+        "\x48\xc7\x44\x24\xf8\x00\x00\x00\x00",
+        &encoder.encode_mov_qword_rsp_relative8_zero(-8),
+    );
+}
+
+//
+// Checks `mov r32, dword [rsp + disp8]` with two registers and a positive and a negative
+// displacement.
+//
+test "encode_mov_register32_rsp_relative8 encodes the register and the displacement" {
+    // mov ecx, dword ptr [rsp + 40]
+    try expectEqualSlices(
+        u8,
+        "\x8b\x4c\x24\x28",
+        &encoder.encode_mov_register32_rsp_relative8(.rcx, 40),
+    );
+    // mov eax, dword ptr [rsp - 8]
+    try expectEqualSlices(
+        u8,
+        "\x8b\x44\x24\xf8",
+        &encoder.encode_mov_register32_rsp_relative8(.rax, -8),
+    );
+}
+
+//
+// Checks the `test eax, eax` bytes.
+//
+test "test_eax_eax is 85 c0" {
+    try expectEqualSlices(u8, "\x85\xc0", &encoder.test_eax_eax);
+}
+
+//
+// Checks `cmp r32, imm32` with a positive and a negative immediate. Both are outside -128 to 127,
+// so the assembler picks the same 0x81 form.
+//
+test "encode_cmp_register32_immediate32 encodes the register and the immediate" {
+    // cmp ecx, 300
+    try expectEqualSlices(
+        u8,
+        "\x81\xf9\x2c\x01\x00\x00",
+        &encoder.encode_cmp_register32_immediate32(.rcx, 300),
+    );
+    // cmp edx, -300
+    try expectEqualSlices(
+        u8,
+        "\x81\xfa\xd4\xfe\xff\xff",
+        &encoder.encode_cmp_register32_immediate32(.rdx, -300),
+    );
+}
+
+//
+// Checks `call qword [rip + disp32]` with a forward and a backward displacement.
+//
+test "encode_call_rip_relative32 encodes the displacement" {
+    // call qword ptr [rip + 0x2000]
+    try expectEqualSlices(
+        u8,
+        "\xff\x15\x00\x20\x00\x00",
+        &encoder.encode_call_rip_relative32(0x2000),
+    );
+    // call qword ptr [rip - 0x10]
+    try expectEqualSlices(
+        u8,
+        "\xff\x15\xf0\xff\xff\xff",
+        &encoder.encode_call_rip_relative32(-0x10),
+    );
+}
+
+//
+// Checks `je rel32` with a backward and a forward displacement: the bytes an assembler gives for
+// `je` to a label that far from the end of the je.
+//
+test "encode_je_relative32 encodes the displacement" {
+    // je -0x189
+    try expectEqualSlices(u8, "\x0f\x84\x77\xfe\xff\xff", &encoder.encode_je_relative32(-0x189));
+    // je +0x171
+    try expectEqualSlices(u8, "\x0f\x84\x71\x01\x00\x00", &encoder.encode_je_relative32(0x171));
+}

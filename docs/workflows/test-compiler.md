@@ -24,6 +24,6 @@ The jobs for each platform run on this GitHub Actions runner:
 | `x86_64-windows` | `windows-2025` |
 | `aarch64-windows` | `windows-11-arm` |
 
-On Windows the steps that run the test scripts run in Git Bash, which every Windows runner has.
+On Windows the steps that run the test scripts run in Git Bash, which every Windows runner has. Before the checkout, each Windows job turns off Git's conversion of line feeds to carriage returns and line feeds, so the scripts and the examples have the same bytes as on Linux and macOS.
 
 A run passes only when every job passes. Each job runs the same script a local run does, so a failure can be reproduced with the command in that job's last step on the same platform.

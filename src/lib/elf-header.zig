@@ -1,18 +1,21 @@
 //
-// Encodes the headers of a static Linux x86_64 ELF executable with one loadable segment, using
-// the header types of std.elf the way Zig's own ELF linker (src/link/Elf2.zig) fills them in.
+// Encodes the headers of a static Linux ELF executable for x86_64 or aarch64 with one loadable
+// segment, using the header types of std.elf the way Zig's own ELF linker (src/link/Elf2.zig)
+// fills them in.
 //
 
 const std = @import("std");
 const builtin = @import("builtin");
+const target = @import("target.zig");
 
 const assert = std.debug.assert;
 const elf = std.elf;
+const Processor = target.Processor;
 
 //
-// The address the kernel maps the start of the file to. 0x400000 is where x86_64 Linux linkers
-// put the first segment of an executable that is not position independent, well above the low
-// pages the kernel refuses to map.
+// The address the kernel maps the start of the file to. 0x400000 is where x86_64 and aarch64
+// Linux linkers put the first segment of an executable that is not position independent, well
+// above the low pages the kernel refuses to map.
 //
 pub const base_address: u64 = 0x400000;
 
@@ -31,21 +34,23 @@ comptime {
     assert(builtin.cpu.arch.endian() == .little);
     assert(@sizeOf(elf.Elf64.Ehdr) == 64);
     assert(@sizeOf(elf.Elf64.Phdr) == 56);
-    assert(base_address % page_size == 0);
+    assert(base_address % segment_alignment == 0);
 }
 
 //
-// The page size of x86_64 Linux. A loadable segment's file offset and address must agree modulo
-// this size.
+// The alignment of the loadable segment: 64 KiB, the largest page size aarch64 Linux uses, so the
+// same file loads whatever page size the kernel has. The segment's file offset and address must
+// agree modulo the page size, and they do modulo this larger size too.
 //
-const page_size = 0x1000;
+const segment_alignment = 0x10000;
 
 //
-// Encodes the ELF file header and the program header for an executable of `file_size` bytes whose
-// first instruction is at `entry_address`. The one program header maps the whole file, readable
-// and executable, at base_address, so the code and the strings it writes are all in memory.
+// Encodes the ELF file header and the program header for an executable for `processor` of
+// `file_size` bytes whose first instruction is at `entry_address`. The one program header maps
+// the whole file, readable and executable, at base_address, so the code and the strings it writes
+// are all in memory.
 //
-pub fn encode_headers(file_size: u64, entry_address: u64) [headers_size]u8 {
+pub fn encode_headers(processor: Processor, file_size: u64, entry_address: u64) [headers_size]u8 {
     assert(file_size > headers_size);
     assert(entry_address >= base_address + headers_size);
     assert(entry_address < base_address + file_size);
@@ -56,11 +61,20 @@ pub fn encode_headers(file_size: u64, entry_address: u64) [headers_size]u8 {
     identification[elf.EI.DATA] = @intFromEnum(elf.DATA.@"2LSB");
     identification[elf.EI.VERSION] = 1;
     identification[elf.EI.OSABI] = @intFromEnum(elf.OSABI.NONE);
+    var machine: elf.EM = undefined;
+    switch (processor) {
+        .x86_64 => {
+            machine = .X86_64;
+        },
+        .aarch64 => {
+            machine = .AARCH64;
+        },
+    }
 
     const file_header: elf.Elf64.Ehdr = .{
         .ident = identification,
         .type = .EXEC,
-        .machine = .X86_64,
+        .machine = machine,
         .version = 1,
         .entry = entry_address,
         .phoff = @sizeOf(elf.Elf64.Ehdr),
@@ -84,7 +98,7 @@ pub fn encode_headers(file_size: u64, entry_address: u64) [headers_size]u8 {
         .paddr = base_address,
         .filesz = file_size,
         .memsz = file_size,
-        .@"align" = page_size,
+        .@"align" = segment_alignment,
     };
 
     var bytes: [headers_size]u8 = undefined;
