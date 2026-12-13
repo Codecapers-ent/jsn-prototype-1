@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#
+# Runs every performance test, one at a time so they do not slow each other down, with the jsn
+# compiler given as the first argument, saves each one's output to a log and writes the overview
+# of the results with scripts/write-test-overview.sh. The performance tests are the
+# scripts/perf-*.sh scripts other than perf-test-lib.sh. Exits with code 1, after printing the log
+# of each failed test, when any test misses a target or fails.
+#
+# Build the compiler with -Doptimize=ReleaseFast for these tests, because their targets are for
+# the optimized compiler.
+#
+
+set -euo pipefail
+
+if [ "$#" -ne 2 ]; then
+  echo "Usage: scripts/test-performance.sh <compiler> <log-directory>" >&2
+  echo "Runs every performance test with <compiler> and writes the logs to <log-directory>." >&2
+  exit 2
+fi
+repository_root=$(cd "$(dirname "$0")/.." && pwd)
+compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+mkdir -p "$2"
+log_directory=$(cd "$2" && pwd)
+results_file="$log_directory/performance.results"
+
+: > "$results_file"
+failed=0
+for script in "$repository_root"/scripts/perf-*.sh; do
+  name=$(basename "$script" .sh)
+  if [ "$name" = perf-test-lib ]; then
+    continue
+  fi
+  if "$script" "$compiler" > "$log_directory/$name.log" 2>&1; then
+    printf 'PASS\t\t%s\n' "$name" >> "$results_file"
+  else
+    printf 'FAIL\t\t%s (see %s.log)\n' "$name" "$name" >> "$results_file"
+    failed=1
+  fi
+  echo "--- $name.log"
+  cat "$log_directory/$name.log"
+done
+
+"$repository_root/scripts/write-test-overview.sh" "Performance tests" \
+  "Each program compiled by the optimized compiler and checked against its targets." \
+  "$results_file"
+echo "Logs: $log_directory"
+if [ "$failed" -ne 0 ]; then
+  echo "FAIL: A performance test missed a target." >&2
+  exit 1
+fi
+echo "PASS: Every performance test met its targets."

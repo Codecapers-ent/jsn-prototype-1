@@ -81,8 +81,9 @@ The compiler tokenizes and parses the entry module and every module it imports i
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
 | `scripts/test-unit.sh tmp/unit-tests` | Every unit test, with an overview of the results by test file. |
 | `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test at once, with an overview of the results. Run `zig build` first. |
+| `scripts/test-performance.sh tmp/release/bin/jsn tmp/performance` | Every performance test, one at a time, against the time and memory targets in [docs/performance.md](docs/performance.md). Run `zig build -Doptimize=ReleaseFast --prefix tmp/release` first. Needs GNU `time`. |
 
-Each script has a `.md` file beside it with its arguments. The [Test Compiler workflow](docs/workflows/test-compiler.md) runs the unit tests, the smoke tests and the coverage check on every push to `main` and on pull requests, and shows an overview of each on the run page.
+Each script has a `.md` file beside it with its arguments. The [Test Compiler workflow](docs/workflows/test-compiler.md) runs the unit tests, the smoke tests, the coverage check and the performance tests on every push to `main` and on pull requests, and shows an overview of each on the run page.
 
 ## Layout
 
@@ -92,6 +93,7 @@ Each script has a `.md` file beside it with its arguments. The [Test Compiler wo
 ├── build.zig                   Builds the compiler and the unit tests.
 ├── docs/language.md            Defines the jsn language in EBNF.
 ├── docs/how-it-works.md        Explains how the compiler and the executables it writes work.
+├── docs/performance.md         Lists the performance targets the performance tests hold the compiler to.
 ├── docs/workflows/             Describes each GitHub Actions workflow.
 ├── examples/                   Holds the example programs, each with a smoke test in scripts/.
 │   ├── hello.js                Prints one line from one function.
