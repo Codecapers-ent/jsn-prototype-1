@@ -113,7 +113,8 @@ Each script has a `.md` file beside it with its arguments. The [Test Compiler wo
         ├── resolver.zig        Resolves each import and call to the function it names.
         ├── code-generator.zig  Builds the executable from the tree.
         ├── x86-64-encoder.zig  Encodes the x86_64 instructions the code generator uses.
-        └── elf-header.zig      Encodes the ELF headers of the executable.
+        ├── elf-header.zig      Encodes the ELF headers of the executable.
+        └── chunked-reader.zig  Serves bytes from memory a few at a time, for the unit tests only.
 ```
 
 Each source file has its unit tests beside it, in the file of the same name ending in `.test.zig`.

@@ -1,16 +1,18 @@
 //
-// Tests run, the jsn command without the process around it. Each test works in its own temporary
-// directory, so tests can run in parallel, and reads what run wrote to standard error from a
-// fixed buffer.
+// Tests run, the jsn command without the process around it, and its helpers. Each test works in
+// its own temporary directory, so tests can run in parallel, and reads what run wrote to standard
+// error from a fixed buffer.
 //
 
 const std = @import("std");
 const main_module = @import("main.zig");
 const compiler = @import("lib/compiler.zig");
 
+const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const expectEqualSlices = std.testing.expectEqualSlices;
+const expectError = std.testing.expectError;
 const Allocator = std.mem.Allocator;
 
 //
@@ -59,6 +61,24 @@ fn run_in(directory: std.Io.Dir, arguments: []const [:0]const u8) !RunResult {
 }
 
 //
+// Returns the file opener run gives the compiler, opening files through `disk_file_opener`.
+//
+fn disk_file_opener_of(disk_file_opener: *const main_module.RunDiskFileOpener) compiler.FileOpener {
+    return .{
+        .context = disk_file_opener,
+        .open_file = main_module.__run_open_file_callback,
+        .close_file = main_module.__run_close_file_callback,
+    };
+}
+
+//
+// Reads the file at `path` in `directory`, owned by the caller.
+//
+fn read_file(directory: std.Io.Dir, path: []const u8) ![]u8 {
+    return directory.readFileAlloc(std.testing.io, path, std.testing.allocator, .unlimited);
+}
+
+//
 // Checks run compiles the example into an executable file with the bytes compile gives.
 //
 test "run writes the executable" {
@@ -73,22 +93,21 @@ test "run writes the executable" {
     try expectEqual(0, result.exit_code);
     try expectEqualStrings("", stderr_text(&result));
 
-    const written = try temporary.dir.readFileAlloc(
-        std.testing.io,
-        "hello",
-        std.testing.allocator,
-        .unlimited,
-    );
+    const written = try read_file(temporary.dir, "hello");
     defer std.testing.allocator.free(written);
-    const disk_file_reader: main_module.RunDiskFileReader = .{
+    const disk_file_opener: main_module.RunDiskFileOpener = .{
         .io = std.testing.io,
         .directory = temporary.dir,
     };
     var error_report: compiler.ErrorReport = undefined;
-    const expected = try compiler.compile(std.testing.allocator, "hello.js", hello_source, .{
-        .context = &disk_file_reader,
-        .read_file = main_module.__run_read_file_callback,
-    }, &error_report);
+    const expected = try compiler.compile(
+        std.testing.allocator,
+        std.testing.io,
+        "hello.js",
+        disk_file_opener_of(&disk_file_opener),
+        .{},
+        &error_report,
+    );
     defer std.testing.allocator.free(expected);
     try expectEqualSlices(u8, expected, written);
 
@@ -99,7 +118,7 @@ test "run writes the executable" {
 
 //
 // Writes a program of two modules into `directory`: app/main.js imports greet from
-// app/lib/greet.js, so run has to read an imported file from a subdirectory.
+// app/lib/greet.js, so run has to open an imported file from a subdirectory.
 //
 fn write_imports_program(directory: std.Io.Dir) !void {
     try directory.createDirPath(std.testing.io, "app/lib");
@@ -114,7 +133,8 @@ fn write_imports_program(directory: std.Io.Dir) !void {
 }
 
 //
-// Checks run reads the modules the entry file imports from disk and writes the executable.
+// Checks run opens the modules the entry file imports from disk and writes the same executable
+// whatever `--parallel` count it is given.
 //
 test "run compiles a program with an imported module" {
     var temporary = std.testing.tmpDir(.{});
@@ -124,16 +144,47 @@ test "run compiles a program with an imported module" {
     const result = try run_in(temporary.dir, &.{ "jsn", "app/main.js", "greet" });
     try expectEqual(0, result.exit_code);
     try expectEqualStrings("", stderr_text(&result));
-
-    const written = try temporary.dir.readFileAlloc(
-        std.testing.io,
-        "greet",
-        std.testing.allocator,
-        .unlimited,
-    );
+    const written = try read_file(temporary.dir, "greet");
     defer std.testing.allocator.free(written);
-    try std.testing.expect(std.mem.startsWith(u8, written, std.elf.MAGIC));
-    try std.testing.expect(std.mem.endsWith(u8, written, "Hello\n"));
+    try expect(std.mem.startsWith(u8, written, std.elf.MAGIC));
+    try expect(std.mem.endsWith(u8, written, "Hello\n"));
+
+    const counts = [_][:0]const u8{ "1", "256" };
+    for (counts) |count| {
+        const parallel_result = try run_in(
+            temporary.dir,
+            &.{ "jsn", "--parallel", count, "app/main.js", "parallel" },
+        );
+        try expectEqual(0, parallel_result.exit_code);
+        const parallel_written = try read_file(temporary.dir, "parallel");
+        defer std.testing.allocator.free(parallel_written);
+        try expectEqualSlices(u8, written, parallel_written);
+    }
+}
+
+//
+// Checks run compiles a source file many times larger than the compiler's read buffer, which it
+// streams a buffer at a time.
+//
+test "run compiles a source file larger than its read buffer" {
+    const gpa = std.testing.allocator;
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    const padding_size = 16 * compiler.read_buffer_size;
+    const source = try gpa.alloc(u8, padding_size + hello_source.len);
+    defer gpa.free(source);
+    @memset(source[0..padding_size], '\n');
+    @memcpy(source[padding_size..], hello_source);
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "large.js",
+        .data = source,
+    });
+
+    const result = try run_in(temporary.dir, &.{ "jsn", "large.js", "large" });
+    try expectEqual(0, result.exit_code);
+    const written = try read_file(temporary.dir, "large");
+    defer gpa.free(written);
+    try expect(std.mem.endsWith(u8, written, "Hello, world!\n"));
 }
 
 //
@@ -182,59 +233,63 @@ test "run reports a missing imported file" {
 }
 
 //
-// Checks run prints the usage and returns 2 for too few or too many arguments.
+// Checks run prints the usage and returns 2 for a command line it cannot read.
 //
-test "run prints the usage for the wrong number of arguments" {
+test "run prints the usage for the wrong arguments" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
 
     const too_few = try run_in(temporary.dir, &.{"jsn"});
     try expectEqual(2, too_few.exit_code);
     try expectEqualStrings(
-        "Usage: jsn <source.js> <executable>\n" ++
+        "Usage: jsn [--parallel <count>] <source.js> <executable>\n" ++
             "Compiles the jsn program <source.js> into the Linux x86_64 executable <executable>.\n",
         stderr_text(&too_few),
     );
 
     const too_many = try run_in(temporary.dir, &.{ "jsn", "a", "b", "c" });
     try expectEqual(2, too_many.exit_code);
+    try expectEqualStrings(main_module.usage_text, stderr_text(&too_many));
 }
 
 //
-// Checks run reports a source file that does not exist.
+// Checks run reports a `--parallel` count that is not a whole number from 1 to the limit, then
+// prints the usage and returns 2.
 //
-test "run reports a source file it cannot read" {
+test "run reports a wrong --parallel count" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
 
-    const result = try run_in(temporary.dir, &.{ "jsn", "missing.js", "out" });
-    try expectEqual(1, result.exit_code);
+    const result = try run_in(temporary.dir, &.{ "jsn", "--parallel", "0", "a.js", "a" });
+    try expectEqual(2, result.exit_code);
     try expectEqualStrings(
-        "jsn: Cannot read 'missing.js': FileNotFound. " ++
-            "Check that the file exists and can be read.\n",
+        "jsn: '--parallel' takes a whole number from 1 to 256.\n" ++ main_module.usage_text,
         stderr_text(&result),
     );
 }
 
 //
-// Checks run reports a source file over the size limit.
+// Checks run reports an entry file that does not exist and one it cannot read, a directory.
 //
-test "run reports a source file over the size limit" {
+test "run reports an entry file it cannot read" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
-    const large = try std.testing.allocator.alloc(u8, compiler.source_size_max + 1);
-    defer std.testing.allocator.free(large);
-    @memset(large, ' ');
-    try temporary.dir.writeFile(std.testing.io, .{
-        .sub_path = "large.js",
-        .data = large,
-    });
+    try temporary.dir.createDirPath(std.testing.io, "folder.js");
 
-    const result = try run_in(temporary.dir, &.{ "jsn", "large.js", "out" });
-    try expectEqual(1, result.exit_code);
+    const missing = try run_in(temporary.dir, &.{ "jsn", "missing.js", "out" });
+    try expectEqual(1, missing.exit_code);
     try expectEqualStrings(
-        "jsn: 'large.js' is larger than the limit of 1048576 bytes.\n",
-        stderr_text(&result),
+        "jsn: Cannot read 'missing.js': FileNotFound. " ++
+            "Check that the file exists and can be read.\n",
+        stderr_text(&missing),
+    );
+
+    const folder = try run_in(temporary.dir, &.{ "jsn", "folder.js", "out" });
+    try expectEqual(1, folder.exit_code);
+    try expectEqualStrings(
+        "jsn: Cannot read 'folder.js': FileUnreadable. " ++
+            "Check that the file exists and can be read.\n",
+        stderr_text(&folder),
     );
 }
 
@@ -255,10 +310,7 @@ test "run reports a syntax error with its line and column" {
         "bad.js:2:15: This character starts no token of the language.\n",
         stderr_text(&result),
     );
-    try std.testing.expectError(
-        error.FileNotFound,
-        temporary.dir.statFile(std.testing.io, "out", .{}),
-    );
+    try expectError(error.FileNotFound, temporary.dir.statFile(std.testing.io, "out", .{}));
 }
 
 //
@@ -282,7 +334,9 @@ test "run reports an executable it cannot write" {
 }
 
 //
-// Calls run on the program in app/main.js with the allocator checkAllAllocationFailures gives.
+// Calls run on the program in app/main.js with one worker and the allocator
+// checkAllAllocationFailures gives. One worker runs no task, because that allocator is not safe
+// to share between threads.
 //
 fn run_example(gpa: Allocator, directory: std.Io.Dir) !void {
     var stderr_buffer: [512]u8 = undefined;
@@ -291,7 +345,7 @@ fn run_example(gpa: Allocator, directory: std.Io.Dir) !void {
         std.testing.io,
         gpa,
         directory,
-        &.{ "jsn", "app/main.js", "greet" },
+        &.{ "jsn", "--parallel", "1", "app/main.js", "greet" },
         &stderr,
     );
     try expectEqual(0, exit_code);
@@ -313,80 +367,184 @@ test "run frees everything when an allocation fails" {
 }
 
 //
-// Calls __run_read_file_callback for `path` in `directory`.
+// Checks __run_report_entry_file prints the path and the reason.
 //
-fn read_file_in(
-    gpa: Allocator,
-    directory: std.Io.Dir,
-    path: []const u8,
-) compiler.ReadFileError![]u8 {
-    const disk_file_reader: main_module.RunDiskFileReader = .{
-        .io = std.testing.io,
-        .directory = directory,
-    };
-    return main_module.__run_read_file_callback(&disk_file_reader, gpa, path);
+test "__run_report_entry_file prints the path and the reason" {
+    var buffer: [256]u8 = undefined;
+    var stderr: std.Io.Writer = .fixed(&buffer);
+    try main_module.__run_report_entry_file(&stderr, "a.js", "FileNotFound");
+    try expectEqualStrings(
+        "jsn: Cannot read 'a.js': FileNotFound. Check that the file exists and can be read.\n",
+        stderr.buffered(),
+    );
 }
 
 //
-// Checks __run_read_file_callback returns the bytes of a file in the directory.
+// Calls __run_parse_arguments on `arguments`.
 //
-test "__run_read_file_callback reads a file" {
+fn parse_arguments(
+    arguments: []const [:0]const u8,
+) main_module.ArgumentError!main_module.RunArguments {
+    var run_arguments: main_module.RunArguments = undefined;
+    try main_module.__run_parse_arguments(arguments, &run_arguments);
+    return run_arguments;
+}
+
+//
+// Checks __run_parse_arguments reads two paths with the default count, and `--parallel` with a
+// count before them.
+//
+test "__run_parse_arguments reads the paths and the count" {
+    const plain = try parse_arguments(&.{ "jsn", "a.js", "a" });
+    try expectEqualStrings("a.js", plain.source_path);
+    try expectEqualStrings("a", plain.executable_path);
+    try expectEqual(compiler.parallel_default, plain.parallel);
+
+    const parallel = try parse_arguments(&.{ "jsn", "--parallel", "4", "b.js", "b" });
+    try expectEqualStrings("b.js", parallel.source_path);
+    try expectEqualStrings("b", parallel.executable_path);
+    try expectEqual(4, parallel.parallel);
+}
+
+//
+// Checks __run_parse_arguments returns why a command line is wrong: the wrong number of
+// arguments, a fourth argument with no `--parallel`, or a count it cannot read.
+//
+test "__run_parse_arguments reports a wrong command line" {
+    try expectError(error.WrongArgumentCount, parse_arguments(&.{"jsn"}));
+    try expectError(error.WrongArgumentCount, parse_arguments(&.{ "jsn", "--parallel", "2", "a" }));
+    try expectError(
+        error.WrongArgumentCount,
+        parse_arguments(&.{ "jsn", "--threads", "2", "a.js", "a" }),
+    );
+    try expectError(
+        error.InvalidParallelCount,
+        parse_arguments(&.{ "jsn", "--parallel", "x", "a.js", "a" }),
+    );
+}
+
+//
+// Checks __run_parse_arguments_count reads a count from 1 to the limit and nothing else.
+//
+test "__run_parse_arguments_count reads only whole numbers in range" {
+    try expectEqual(1, main_module.__run_parse_arguments_count("1"));
+    try expectEqual(10, main_module.__run_parse_arguments_count("010"));
+    try expectEqual(256, main_module.__run_parse_arguments_count("256"));
+
+    const wrong_counts = [_][]const u8{ "", "0", "257", "+1", "-1", "1_0", " 1", "99999999999" };
+    for (wrong_counts) |wrong_count| {
+        try expectEqual(null, main_module.__run_parse_arguments_count(wrong_count));
+    }
+}
+
+//
+// Opens the file at `path` in `directory` through __run_open_file_callback, reads the whole
+// stream into memory for the test, closes it and returns the bytes, owned by the caller.
+//
+fn open_and_read(gpa: Allocator, directory: std.Io.Dir, path: []const u8) ![]u8 {
+    const disk_file_opener: main_module.RunDiskFileOpener = .{
+        .io = std.testing.io,
+        .directory = directory,
+    };
+    var buffer: [8]u8 = undefined;
+    const reader = try main_module.__run_open_file_callback(&disk_file_opener, gpa, path, &buffer);
+    defer main_module.__run_close_file_callback(&disk_file_opener, gpa, reader);
+    return reader.allocRemaining(gpa, .unlimited);
+}
+
+//
+// Checks __run_open_file_callback streams a file through the buffer it is given, and
+// __run_close_file_callback closes it and frees what the open allocated.
+//
+test "__run_open_file_callback streams a file" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     try write_imports_program(temporary.dir);
 
-    const bytes = try read_file_in(std.testing.allocator, temporary.dir, "app/lib/greet.js");
-    defer std.testing.allocator.free(bytes);
+    const gpa = std.testing.allocator;
+    const bytes = try open_and_read(gpa, temporary.dir, "app/lib/greet.js");
+    defer gpa.free(bytes);
     try expectEqualStrings("export function greet() {\n  console.log(\"Hello\")\n}\n", bytes);
 }
 
 //
-// Checks __run_read_file_callback turns each failure into the compiler.ReadFileError for it: a
-// missing file, a file over the limit, and a path it cannot read because part of it is a file.
+// Checks __run_open_file_callback turns each failure into the compiler.OpenFileError for it: a
+// missing file, and a path it cannot open because part of it is a file.
 //
-test "__run_read_file_callback reports each failure" {
+test "__run_open_file_callback reports each failure" {
     const gpa = std.testing.allocator;
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     try write_imports_program(temporary.dir);
-    const large = try gpa.alloc(u8, compiler.source_size_max + 1);
-    defer gpa.free(large);
-    @memset(large, ' ');
-    try temporary.dir.writeFile(std.testing.io, .{
-        .sub_path = "large.js",
-        .data = large,
-    });
 
-    try std.testing.expectError(error.FileNotFound, read_file_in(gpa, temporary.dir, "x.js"));
-    try std.testing.expectError(
-        error.FileTooLarge,
-        read_file_in(gpa, temporary.dir, "large.js"),
-    );
-    try std.testing.expectError(
-        error.FileUnreadable,
-        read_file_in(gpa, temporary.dir, "app/main.js/x.js"),
-    );
+    try expectError(error.FileNotFound, open_and_read(gpa, temporary.dir, "x.js"));
+    try expectError(error.FileUnreadable, open_and_read(gpa, temporary.dir, "app/main.js/x.js"));
 }
 
 //
-// Calls __run_read_file_callback with the allocator checkAllAllocationFailures gives, freeing the
-// result.
+// Opens and closes a file through the callbacks with the allocator checkAllAllocationFailures
+// gives.
 //
-fn read_file_example(gpa: Allocator, directory: std.Io.Dir) !void {
-    const bytes = try read_file_in(gpa, directory, "app/lib/greet.js");
-    gpa.free(bytes);
+fn open_file_example(gpa: Allocator, directory: std.Io.Dir) !void {
+    const disk_file_opener: main_module.RunDiskFileOpener = .{
+        .io = std.testing.io,
+        .directory = directory,
+    };
+    var buffer: [8]u8 = undefined;
+    const reader = try main_module.__run_open_file_callback(
+        &disk_file_opener,
+        gpa,
+        "app/lib/greet.js",
+        &buffer,
+    );
+    main_module.__run_close_file_callback(&disk_file_opener, gpa, reader);
 }
 
 //
-// Checks __run_read_file_callback returns OutOfMemory and leaks nothing when its allocation fails.
+// Checks __run_open_file_callback returns OutOfMemory and leaks nothing when its allocation fails.
 //
-test "__run_read_file_callback frees everything when an allocation fails" {
+test "__run_open_file_callback frees everything when an allocation fails" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     try write_imports_program(temporary.dir);
     try std.testing.checkAllAllocationFailures(
         std.testing.allocator,
-        read_file_example,
+        open_file_example,
         .{temporary.dir},
     );
+}
+
+//
+// Checks __run_close_file_callback closes the file: the descriptor can be used again by the next
+// open, and the testing allocator reports no leak of the RunOpenFile.
+//
+test "__run_close_file_callback closes the file and frees it" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try write_imports_program(temporary.dir);
+    const gpa = std.testing.allocator;
+    const disk_file_opener: main_module.RunDiskFileOpener = .{
+        .io = std.testing.io,
+        .directory = temporary.dir,
+    };
+    var buffer: [8]u8 = undefined;
+    const first = try main_module.__run_open_file_callback(
+        &disk_file_opener,
+        gpa,
+        "app/main.js",
+        &buffer,
+    );
+    const first_file_reader: *std.Io.File.Reader = @fieldParentPtr("interface", first);
+    const first_handle = first_file_reader.file.handle;
+    main_module.__run_close_file_callback(&disk_file_opener, gpa, first);
+
+    const second = try main_module.__run_open_file_callback(
+        &disk_file_opener,
+        gpa,
+        "app/main.js",
+        &buffer,
+    );
+    defer main_module.__run_close_file_callback(&disk_file_opener, gpa, second);
+    const second_file_reader: *std.Io.File.Reader = @fieldParentPtr("interface", second);
+    try expectEqual(first_handle, second_file_reader.file.handle);
 }

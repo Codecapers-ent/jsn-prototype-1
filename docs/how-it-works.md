@@ -52,6 +52,7 @@ flowchart TB
 - The tokenizer and parser keep only the current token and the next one. There is no list of tokens.
 - Each module's tree owns copies of the names, module paths and messages it holds, with the line and column of each, and its lists of imports, functions and statements. It is freed once the code generator is done. So the memory a compile needs grows with the names and messages in the program, not with the size of its files: whitespace takes no memory at all.
 - The queue, the set of files and the list of modules belong to the compiler and are freed at the end of the compile.
+- Every worker allocates with the allocator `compile` is given, so that allocator must be safe to use from several threads at once. `main.zig` gives it the process's general-purpose allocator, which is. Each tree is freed by `compile` once every worker has finished, on the thread that called it.
 - The resolver's tables, the set of names per module and the function each call names, belong to the compiler and are freed once the code generator is done.
 - The code generator works out the file size before it writes anything, makes one allocation of exactly that size and returns it. `main.zig` frees it after writing the file.
 - When the program has an error, the path in the error report is a copy that belongs to `main.zig`, which frees it after printing the error.
@@ -62,9 +63,9 @@ The tokenizer, the parser and the resolver report every error in the program the
 
 An error in one file does not stop the workers loading the others, because an error in a file earlier in load order may still be on its way. When loading is over, the compiler reports the error of the module that comes first in load order, and within that module the error that comes first in the file. A module whose parse fails has no imports after the error, so the load order up to that module is the same in every run. The first error stops the compile, so the resolver runs only when every module loaded.
 
-When the file opener cannot open or read an imported file, the compiler reports it the same way, at the module path of the first import of that file in load order, and returns `error.InvalidProgram`. Running out of memory is the only other error the library returns. `main.zig` reports an entry file it cannot open or read and an executable it cannot write.
+When the file opener cannot open or read an imported file, the compiler reports it the same way, at the module path of the first import of that file in load order, and returns `error.InvalidProgram`. When the entry file itself cannot be opened or read, no import points at it, so `compile` returns `error.EntryFileNotFound` or `error.EntryFileUnreadable` and `main.zig` reports it with the entry path. Running out of memory is the only other error the library returns. `main.zig` also reports an executable it cannot write.
 
-A file can be any size, because it is never held whole and lines and columns are 64-bit numbers. The executable has a limit: every `call` and every jump to the failure code is a 32-bit signed displacement, so the executable must stay under 2 GiB. The code generator works out its size before writing it, and when a statement would take it past the limit, it reports an error at that statement and returns `error.InvalidProgram`.
+A file can be any size, because it is never held whole and lines and columns are 64-bit numbers. The executable has a limit: every `call` and every jump to the failure code is a 32-bit signed displacement, so the executable must stay under 2 GiB. The code generator works out its size before writing it, and when a statement would take it past the limit, it reports an error at that statement and returns `error.InvalidProgram`. A function ends with a `ret` that no statement stands for, so when that `ret` would take it past, the error points at the function's name.
 
 ## The executable
 

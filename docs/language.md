@@ -146,7 +146,7 @@ The identifiers `function`, `import` and `export` are keywords. Whitespace separ
 - The compiler reports an error when an imported file cannot be read. The error points at the module path in the first import of that file in load order.
 - Only the entry module ends with a call. An imported module that has a call outside a function is a syntax error.
 - A file can be any size. The compiler reads each file as a stream and never holds a whole file in memory.
-- The executable has a limit of 2 GiB, because its calls and jumps are 32-bit. The compiler reports an error at the statement that would take the executable past it.
+- The executable has a limit of 2 GiB, because its calls and jumps are 32-bit. The compiler reports an error at the statement that would take the executable past it, or at the name of the function whose return at its end would.
 - The load order of the modules is the entry module first, then breadth first through the imports, in the order each module declares them, with each file in it once. The compiler loads files in parallel and they finish in any order, but the executable and the errors follow the load order, so the same files always give the same executable and the same error.
 
 ## Names

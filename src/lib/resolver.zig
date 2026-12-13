@@ -11,6 +11,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const ModuleDiagnostic = diagnostic_module.ModuleDiagnostic;
+const SourceLocation = diagnostic_module.SourceLocation;
 const ProgramError = diagnostic_module.ProgramError;
 
 //
@@ -157,7 +158,7 @@ pub fn __resolve_declare_functions(
     for (module.functions, 0..) |function, function_offset| {
         const entry = try name_table.getOrPut(gpa, function.name);
         if (entry.found_existing) {
-            __resolve_report(module_context, function.offset, "Another function in this " ++
+            __resolve_report(module_context, function.location, "Another function in this " ++
                 "module has this name. Each name in a module stands for one function.");
             return error.InvalidProgram;
         }
@@ -206,7 +207,7 @@ pub fn __resolve_declare_imports(
             };
             const entry = try name_table.getOrPut(gpa, imported_name.name);
             if (entry.found_existing) {
-                __resolve_report(module_context, imported_name.offset, "This module already " ++
+                __resolve_report(module_context, imported_name.location, "This module already " ++
                     "declares or imports this name. Each name in a module stands for one " ++
                     "function.");
                 return error.InvalidProgram;
@@ -244,12 +245,12 @@ pub fn __resolve_exported_function(
         for (imported_module.imports) |import| {
             for (import.names) |name| {
                 if (std.mem.eql(u8, name.name, imported_name.name)) {
-                    __resolve_report(module_context, imported_name.offset, reexport_message);
+                    __resolve_report(module_context, imported_name.location, reexport_message);
                     return null;
                 }
             }
         }
-        __resolve_report(module_context, imported_name.offset, "The imported module declares " ++
+        __resolve_report(module_context, imported_name.location, "The imported module declares " ++
             "no function with this name.");
         return null;
     };
@@ -258,13 +259,13 @@ pub fn __resolve_exported_function(
             return binding;
         },
         .private_function => {
-            __resolve_report(module_context, imported_name.offset, "The imported module " ++
+            __resolve_report(module_context, imported_name.location, "The imported module " ++
                 "declares this function without 'export'. Add 'export' to its declaration to " ++
                 "import it.");
             return null;
         },
         .import => {
-            __resolve_report(module_context, imported_name.offset, reexport_message);
+            __resolve_report(module_context, imported_name.location, reexport_message);
             return null;
         },
     }
@@ -311,7 +312,7 @@ pub fn __resolve_call(
     assert(function_call.function_name.len > 0);
 
     const binding = name_table.get(function_call.function_name) orelse {
-        __resolve_report(module_context, function_call.offset, "This call names no function " ++
+        __resolve_report(module_context, function_call.location, "This call names no function " ++
             "that this module declares or imports.");
         return error.InvalidProgram;
     };
@@ -319,16 +320,20 @@ pub fn __resolve_call(
 }
 
 //
-// Points the Diagnostic of `module_context` at `offset` in its module with `message`, so every
+// Points the Diagnostic of `module_context` at `location` in its module with `message`, so every
 // helper of resolve reports an error the same way.
 //
-pub fn __resolve_report(module_context: ModuleContext, offset: u32, message: []const u8) void {
+pub fn __resolve_report(
+    module_context: ModuleContext,
+    location: SourceLocation,
+    message: []const u8,
+) void {
     assert(message.len > 0);
 
     module_context.module_diagnostic.* = .{
         .module_index = module_context.module_index,
         .diagnostic = .{
-            .offset = offset,
+            .location = location,
             .message = message,
         },
     };
