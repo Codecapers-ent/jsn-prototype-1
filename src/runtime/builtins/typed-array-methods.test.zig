@@ -4,6 +4,7 @@
 //
 
 const std = @import("std");
+const array_module = @import("../array.zig");
 const buffer_module = @import("../typed-array-buffer.zig");
 const define = @import("define.zig");
 const methods = @import("typed-array-methods.zig");
@@ -157,4 +158,207 @@ test "join and the iterators" {
     try testing.expect(value_module.is_object(run(rt, methods.keys, array, &.{}).value));
     try testing.expect(value_module.is_object(run(rt, methods.values, array, &.{}).value));
     try testing.expect(value_module.is_object(run(rt, methods.entries, array, &.{}).value));
+}
+
+
+//
+// The value of a successful outcome.
+//
+fn value_of(outcome: test_runtime.Outcome) !Value {
+    try testing.expect(outcome == .value);
+    return outcome.value;
+}
+
+//
+// The value of a typed array result.
+//
+fn value_of_view(result: runtime_state.Thrown!*typed_array_object.TypedArrayObject) runtime_state.Thrown!Value {
+    return methods.value_of_typed_array(try result);
+}
+
+test "part A: map, filter, slice, subarray, with and toReversed" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    rt.platform.standard_error = 999_999;
+    rt.platform.standard_output = 999_999;
+    const array = try make(rt, .int8, &.{ 1, 2, 3, 4 });
+    const number_function = test_runtime.lookup(rt, "Number");
+    const boolean_function = test_runtime.lookup(rt, "Boolean");
+
+    const mapped = try value_of(run(rt, methods.map, array, &.{number_function}));
+    try expect_element(mapped, 3, 4);
+    try test_runtime.expect_thrown(rt, run(rt, methods.map, array, &.{undefined_value}), "TypeError");
+    const filtered = try value_of(run(rt, methods.filter, array, &.{boolean_function}));
+    try expect_element(filtered, 3, 4);
+    try test_runtime.expect_thrown(rt, run(rt, methods.filter, array, &.{undefined_value}), "TypeError");
+
+    const sliced = try value_of(run(rt, methods.slice, array, &.{ number(1), number(-1) }));
+    try testing.expectEqual(@as(u64, 2), typed_array_object.length_of(typed_array_object.typed_array_of(sliced)));
+    try expect_element(sliced, 0, 2);
+    const empty = try value_of(run(rt, methods.slice, array, &.{number(9)}));
+    try testing.expectEqual(@as(u64, 0), typed_array_object.length_of(typed_array_object.typed_array_of(empty)));
+
+    const view = try value_of(run(rt, methods.subarray, array, &.{ number(1), number(3) }));
+    try testing.expectEqual(@as(u64, 2), typed_array_object.length_of(typed_array_object.typed_array_of(view)));
+    try expect_element(view, 1, 3);
+    const backwards = try value_of(run(rt, methods.subarray, array, &.{ number(3), number(1) }));
+    try testing.expectEqual(@as(u64, 0), typed_array_object.length_of(typed_array_object.typed_array_of(backwards)));
+
+    const replaced = try value_of(run(rt, methods.with, array, &.{ number(-1), number(9) }));
+    try expect_element(replaced, 3, 9);
+    try expect_element(replaced, 0, 1);
+    try test_runtime.expect_thrown(rt, run(rt, methods.with, array, &.{ number(4), number(9) }), "RangeError");
+    const reversed = try value_of(run(rt, methods.to_reversed, array, &.{}));
+    try expect_element(reversed, 0, 4);
+    try expect_element(reversed, 3, 1);
+}
+
+test "part A: species creation and length-tracking subarray" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    rt.platform.standard_error = 999_999;
+    rt.platform.standard_output = 999_999;
+    // A Float64Array made by its constructor uses the intrinsic species (default path).
+    const float64 = try value_of(test_runtime.construct(rt, "Float64Array", &.{number(3)}));
+    const created = try methods.species_create(rt, float64, .{ .length = 2 });
+    try testing.expectEqual(@as(u64, 2), typed_array_object.length_of(created));
+    // Through a constructor: a length, a view with and without a length, and a short result.
+    const constructor = test_runtime.lookup(rt, "Int16Array");
+    const made = try methods.create_from_constructor(rt, constructor, .{ .length = 3 });
+    try testing.expectEqual(@as(u64, 3), typed_array_object.length_of(made));
+    const buffer = made.buffer;
+    const whole = try methods.create_from_constructor(rt, constructor, .{ .view = .{ .buffer = buffer, .byte_offset = 2, .length = null } });
+    try testing.expectEqual(@as(u64, 2), typed_array_object.length_of(whole));
+    const part = try methods.create_from_constructor(rt, constructor, .{ .view = .{ .buffer = buffer, .byte_offset = 0, .length = 1 } });
+    try testing.expectEqual(@as(u64, 1), typed_array_object.length_of(part));
+    // A content type mismatch, a non-object constructor and a non-constructor species.
+    const bigint_constructor = test_runtime.lookup(rt, "BigInt64Array");
+    const float_value = value_module.from_pointer(value_module.tag_object, @intFromPtr(made));
+    define.define_value(rt, float_value, "constructor", bigint_constructor, 0b111);
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, value_of_view(methods.species_create(rt, float_value, .{ .length = 1 }))), "TypeError");
+    _ = try test_runtime.call_value(rt, "Reflect.set", value_module.undefined_value, &.{ float_value, test_runtime.text(rt, "constructor"), number(1) });
+    try test_runtime.expect_thrown(rt, run(rt, methods.map, float_value, &.{bigint_constructor}), "TypeError");
+    _ = try test_runtime.call_value(rt, "Reflect.set", value_module.undefined_value, &.{ float_value, test_runtime.text(rt, "constructor"), float_value });
+    try test_runtime.expect_thrown(rt, run(rt, methods.map, float_value, &.{bigint_constructor}), "TypeError");
+    // Length-tracking subarray over a resizable buffer.
+    const resizable = try buffer_module.create_buffer(rt, value_module.null_value, 4, 8, buffer_module.buffer_flag.resizable);
+    const tracking = typed_array_object.create_typed_array(rt, value_module.null_value, .uint8, resizable, 0, 0, true);
+    const tail = try value_of(run(rt, methods.subarray, tracking, &.{number(1)}));
+    try testing.expect(typed_array_object.is_length_tracking(typed_array_object.typed_array_of(tail)));
+    try test_runtime.expect_thrown(rt, run(rt, methods.subarray, number(1), &.{}), "TypeError");
+}
+
+//
+// Part B helpers: a BigInt64/BigUint64 array holding raw `bits`.
+//
+fn value_of_outcome(outcome: test_runtime.Outcome) !Value {
+    return switch (outcome) {
+        .value => |value| value,
+        .thrown => error.TestUnexpectedResult,
+    };
+}
+
+fn make_bits(rt: *Runtime, element_type: anytype, bits: []const u64) !Value {
+    const bytes = bits.len * 8;
+    const buffer = try buffer_module.create_buffer(rt, value_module.null_value, bytes, bytes, 0);
+    const value = typed_array_object.create_typed_array(rt, value_module.null_value, element_type, buffer, 0, bits.len, false);
+    for (bits, 0..) |item, index| {
+        typed_array_object.store_element_bits(typed_array_object.typed_array_of(value), index, item);
+    }
+    return value;
+}
+
+test "part B: sort and toSorted" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    rt.platform.standard_error = 999_999;
+    rt.platform.standard_output = 999_999;
+    const nan = std.math.nan(f64);
+    const floats = try make(rt, .float64, &.{ 3, nan, 0, -0.0, -1, 2, nan, 0 });
+    try test_runtime.expect_value(run(rt, methods.sort, floats, &.{}), floats);
+    try expect_element(floats, 0, -1);
+    const view = typed_array_object.typed_array_of(floats);
+    try testing.expect(std.math.signbit(typed_array_object.load_element_number(view, 1)));
+    try testing.expect(!std.math.signbit(typed_array_object.load_element_number(view, 2)));
+    try expect_element(floats, 5, 3);
+    try testing.expect(std.math.isNan(typed_array_object.load_element_number(view, 7)));
+
+    const ints = try make(rt, .int16, &.{ 5, 1, 4 });
+    const sorted = try value_of_outcome(run(rt, methods.to_sorted, ints, &.{}));
+    try expect_element(sorted, 0, 1);
+    try expect_element(ints, 0, 5);
+    const max = test_runtime.lookup(rt, "Math.max");
+    _ = try value_of_outcome(run(rt, methods.sort, ints, &.{max}));
+    try test_runtime.expect_thrown(rt, run(rt, methods.sort, ints, &.{number(1)}), "TypeError");
+    try test_runtime.expect_thrown(rt, run(rt, methods.to_sorted, ints, &.{number(1)}), "TypeError");
+    const half = try make(rt, .float64, &.{ 2.5, 1.5 });
+    try test_runtime.expect_thrown(rt, run(rt, methods.sort, half, &.{test_runtime.lookup(rt, "BigInt")}), "RangeError");
+
+    const signed = try make_bits(rt, .big_int64, &.{ 5, 0 -% @as(u64, 3), 1 });
+    _ = try value_of_outcome(run(rt, methods.sort, signed, &.{}));
+    try testing.expectEqual(0 -% @as(u64, 3), typed_array_object.load_element_bits(typed_array_object.typed_array_of(signed), 0));
+    const unsigned = try make_bits(rt, .big_uint64, &.{ 0 -% @as(u64, 1), 2, 7 });
+    _ = try value_of_outcome(run(rt, methods.sort, unsigned, &.{}));
+    try testing.expectEqual(@as(u64, 2), typed_array_object.load_element_bits(typed_array_object.typed_array_of(unsigned), 0));
+    _ = try value_of_outcome(run(rt, methods.sort, unsigned, &.{test_runtime.lookup(rt, "Object.is")}));
+    _ = try value_of_outcome(run(rt, methods.sort, signed, &.{test_runtime.lookup(rt, "Object.is")}));
+}
+
+test "part B: set, toLocaleString, from and of" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    rt.platform.standard_error = 999_999;
+    rt.platform.standard_output = 999_999;
+    const target = try make(rt, .uint8, &.{ 0, 0, 0, 0 });
+    const source = try make(rt, .float32, &.{ 1.5, 300 });
+    try test_runtime.expect_value(run(rt, methods.set, target, &.{ source, number(1) }), undefined_value);
+    try expect_element(target, 1, 1);
+    try expect_element(target, 2, 44);
+    const same = try make(rt, .uint8, &.{ 7, 8 });
+    _ = try value_of_outcome(run(rt, methods.set, target, &.{same}));
+    try expect_element(target, 1, 8);
+    try test_runtime.expect_thrown(rt, run(rt, methods.set, target, &.{ source, number(3) }), "RangeError");
+    try test_runtime.expect_thrown(rt, run(rt, methods.set, target, &.{ source, number(-1) }), "RangeError");
+    try test_runtime.expect_thrown(rt, run(rt, methods.set, number(1), &.{source}), "TypeError");
+    const big = try make_bits(rt, .big_int64, &.{1});
+    try test_runtime.expect_thrown(rt, run(rt, methods.set, target, &.{big}), "TypeError");
+    const big_target = try make_bits(rt, .big_uint64, &.{ 0, 0 });
+    _ = try value_of_outcome(run(rt, methods.set, big_target, &.{ big, number(1) }));
+    try testing.expectEqual(@as(u64, 1), typed_array_object.load_element_bits(typed_array_object.typed_array_of(big_target), 1));
+
+    const buffer = typed_array_object.viewed_buffer(typed_array_object.typed_array_of(target));
+    const buffer_value = value_module.from_pointer(value_module.tag_object, @intFromPtr(buffer));
+    const overlap = typed_array_object.create_typed_array(rt, value_module.null_value, .uint8, buffer_value, 1, 3, false);
+    _ = try value_of_outcome(run(rt, methods.set, target, &.{overlap}));
+    try expect_element(target, 0, 8);
+    try expect_element(target, 1, 44);
+
+    const list = array_module.create_array_from(rt, &.{ number(9), number(10) });
+    _ = try value_of_outcome(run(rt, methods.set, target, &.{ list, number(2) }));
+    try expect_element(target, 3, 10);
+    try test_runtime.expect_thrown(rt, run(rt, methods.set, target, &.{ list, number(3) }), "RangeError");
+
+    try test_runtime.expect_text(rt, run(rt, methods.to_locale_string, same, &.{}), "7,8");
+    const signed = try make_bits(rt, .big_int64, &.{ 0 -% @as(u64, 2), 3 });
+    try test_runtime.expect_text(rt, run(rt, methods.to_locale_string, signed, &.{}), "-2,3");
+    try test_runtime.expect_thrown(rt, run(rt, methods.to_locale_string, number(1), &.{}), "TypeError");
+
+    const constructor = test_runtime.lookup(rt, "Int8Array");
+    const made = try value_of_outcome(run(rt, methods.typed_array_of_items, constructor, &.{ number(1), number(-2) }));
+    try expect_element(made, 1, -2);
+    try test_runtime.expect_thrown(rt, run(rt, methods.typed_array_of_items, number(1), &.{}), "TypeError");
+    const copied = try value_of_outcome(run(rt, methods.typed_array_from, constructor, &.{ list, test_runtime.lookup(rt, "Math.abs") }));
+    try expect_element(copied, 1, 10);
+    const empty = try value_of_outcome(run(rt, methods.typed_array_from, constructor, &.{number(5)}));
+    try testing.expectEqual(@as(u64, 0), typed_array_object.length_of(typed_array_object.typed_array_of(empty)));
+    try test_runtime.expect_thrown(rt, run(rt, methods.typed_array_from, number(1), &.{list}), "TypeError");
+    try test_runtime.expect_thrown(rt, run(rt, methods.typed_array_from, constructor, &.{ list, number(1) }), "TypeError");
 }

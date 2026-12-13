@@ -8,8 +8,10 @@ const std = @import("std");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const intern = @import("../intern.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
+const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const value_module = @import("../value.zig");
 
@@ -37,9 +39,20 @@ pub fn install(rt: *Runtime) void {
     const global = object.create_object(rt, object_prototype);
     define.set_intrinsic(rt, .global_object, global);
     const thrower = define.create_function(rt, throw_type_error, runtime_state.name_value(rt, .empty), 0);
-    _ = try_prevent_extensions(rt, thrower);
+    _ = object.set_integrity_level(rt, thrower, true) catch unreachable;
     define.set_intrinsic(rt, .throw_type_error, thrower);
+    add_restricted_function_properties(rt, function_prototype, thrower);
     assert(object.is_callable(function_prototype));
+}
+
+//
+// AddRestrictedFunctionProperties (10.2.4): `caller` and `arguments` accessors whose getter and
+// setter are both %ThrowTypeError%, configurable and not enumerable.
+//
+pub fn add_restricted_function_properties(rt: *Runtime, target: Value, thrower: Value) void {
+    const configurable = property_table.attribute.configurable;
+    object.define_accessor_with_attributes(rt, target, intern.intern_latin1(rt, "caller"), thrower, thrower, configurable);
+    object.define_accessor_with_attributes(rt, target, intern.intern_latin1(rt, "arguments"), thrower, thrower, configurable);
 }
 
 //

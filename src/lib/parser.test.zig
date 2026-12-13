@@ -832,3 +832,70 @@ test "parse_script_item rejects import and export declarations and import.meta" 
         try expect_diagnostic(&fixture, 1, 1, message);
     }
 }
+
+//
+// Appends to `texts` the source text of each function, arrow function and class in the fixture's
+// tree, one per line, in node order.
+//
+fn append_source_texts(
+    gpa: Allocator,
+    fixture: *Fixture,
+    source: []const u8,
+    texts: *std.ArrayList(u8),
+) !void {
+    for (fixture.tree.nodes.items) |node| {
+        const range: [2]u32 = switch (node.data) {
+            .function_declaration, .function_expression => |fields| .{
+                fields.source_start,
+                fields.source_end,
+            },
+            .arrow_function_expression => |fields| .{ fields.source_start, fields.source_end },
+            .class_declaration, .class_expression => |fields| .{
+                fields.source_start,
+                fields.source_end,
+            },
+            else => continue,
+        };
+        try texts.print(gpa, "{s}\n", .{source[range[0]..range[1]]});
+    }
+}
+
+test "the parser marks the source text of functions, methods, arrows and classes" {
+    const gpa = std.testing.allocator;
+    const source =
+        "#!/usr/bin/env node\n" ++
+        "function f ( a ) { return a } /* c */\n" ++
+        "async function*g(){}\r\n" ++
+        "let h = function () {}, i = async x => x, j = (a,\n b) => { };\n" ++
+        "let o = { get p() { return 1 }, set p(v) {}, async *[q]() {}, m() {} };\n" ++
+        "class C extends Object { static async m() {} static() {} get x() { return `${1}` } }\n" ++
+        "export default class { }\n" ++
+        "let r = /a/.test(''), s = class {};\n";
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    var texts: std.ArrayList(u8) = .empty;
+    defer texts.deinit(gpa);
+    while (try parser_module.parse_module_item(gpa, &fixture.parser)) |_| {
+        try append_source_texts(gpa, &fixture, source, &texts);
+        syntax_tree.clear_tree(&fixture.tree);
+    }
+    try expectEqualStrings(
+        "function f ( a ) { return a }\n" ++
+            "async function*g(){}\n" ++
+            "function () {}\n" ++
+            "async x => x\n" ++
+            "(a,\n b) => { }\n" ++
+            "get p() { return 1 }\n" ++
+            "set p(v) {}\n" ++
+            "async *[q]() {}\n" ++
+            "m() {}\n" ++
+            "async m() {}\n" ++
+            "static() {}\n" ++
+            "get x() { return `${1}` }\n" ++
+            "class C extends Object { static async m() {} static() {} get x() { return `${1}` } }\n" ++
+            "class { }\n" ++
+            "class {}\n",
+        texts.items,
+    );
+}

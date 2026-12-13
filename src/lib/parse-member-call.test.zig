@@ -1670,6 +1670,45 @@ test "__parse_subscripts_call" {
     );
 }
 
+test "__parse_subscripts_call reports a direct eval" {
+    try expect_parse_error(
+        "eval(\"1\")",
+        setup_module,
+        parse_subscripts_call_after_base,
+        1,
+        1,
+        parse_member_call.eval_not_supported_message,
+    );
+    try expect_parse_error(
+        "x = eval(a)",
+        setup_function,
+        operators_test.parse_expression_with_in,
+        1,
+        5,
+        "eval is not supported: jsn compiles programs ahead of time",
+    );
+    try expect_parse(
+        "a.eval(b)",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\CallExpression
+        \\  callee: MemberExpression
+        \\    object: Identifier a
+        \\    property: Identifier eval
+        \\  arguments:
+        \\    Identifier b
+    );
+    try expect_parse(
+        "evaluate(b)",
+        setup_module,
+        parse_left_hand_side_expression,
+        \\CallExpression
+        \\  callee: Identifier evaluate
+        \\  arguments:
+        \\    Identifier b
+    );
+}
+
 test "__parse_subscripts_async_call" {
     try expect_parse(
         "async()",

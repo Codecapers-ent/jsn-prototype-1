@@ -38,7 +38,7 @@ fn append_instruction_for_test(
     try buffers.label_offsets.appendNTimes(gpa, backend.unplaced_label, label_count);
     try buffers.code.ensureUnusedCapacity(gpa, backend.instruction_size_max);
     try buffers.relocations.ensureUnusedCapacity(gpa, 1);
-    try buffers.jumps.ensureUnusedCapacity(gpa, 1);
+    try buffers.jumps.ensureUnusedCapacity(gpa, 2);
     backend.__append_function_instruction(buffers, size, &instruction);
 }
 
@@ -207,8 +207,7 @@ test "append_function appends one function after another" {
     try expectEqual(0x6d + sum_code.len, buffers.relocations.items[3].offset);
     try expectEqualSlices(
         u32,
-        &.{ 0x3b + sum_code.len,
-        0x7a + sum_code.len },
+        &.{ 0x3b + sum_code.len, 0x7a + sum_code.len, backend.unplaced_label },
         buffers.label_offsets.items,
     );
 }
@@ -727,19 +726,21 @@ test "__append_function_instruction encodes call_runtime with an exception label
         .on_exception = 1,
     } });
     // mov rdi, [rbp-64]; mov rsi, [rbp-56]; mov rdx, [rbp-48]; mov rcx, [rbp-40];
-    // mov r8, [rbp-32]; mov r9, [rbp-24]; call jsn_six; movabs rcx, 0xfffa000000000005;
-    // cmp rax, rcx; je (rel32)
+    // mov r8, [rbp-32]; mov r9, [rbp-24]; call jsn_six; cmp rax, [rip + (the last label, the
+    // exception value constant)]; je (rel32)
     try expectEqualSlices(
         u8,
         "\x48\x8b\x7d\xc0\x48\x8b\x75\xc8\x48\x8b\x55\xd0\x48\x8b\x4d\xd8" ++
-            "\x4c\x8b\x45\xe0\x4c\x8b\x4d\xe8\xe8\x00\x00\x00\x00\x48\xb9\x05" ++
-            "\x00\x00\x00\x00\x00\xfa\xff\x48\x39\xc8\x0f\x84\x00\x00\x00\x00",
+            "\x4c\x8b\x45\xe0\x4c\x8b\x4d\xe8\xe8\x00\x00\x00\x00\x48\x3b\x05" ++
+            "\x00\x00\x00\x00\x0f\x84\x00\x00\x00\x00",
         buffers.code.items,
     );
     try expectEqual(25, buffers.relocations.items[0].offset);
-    try expectEqual(1, buffers.jumps.items.len);
-    try expectEqual(44, buffers.jumps.items[0].field_offset);
+    try expectEqual(2, buffers.jumps.items.len);
+    try expectEqual(32, buffers.jumps.items[0].field_offset);
     try expectEqual(1, buffers.jumps.items[0].label);
+    try expectEqual(38, buffers.jumps.items[1].field_offset);
+    try expectEqual(1, buffers.jumps.items[1].label);
 }
 
 //
@@ -868,7 +869,7 @@ test "__append_call_runtime loads the arguments and checks the result" {
     try buffers.label_offsets.appendNTimes(gpa, backend.unplaced_label, 1);
     try buffers.code.ensureUnusedCapacity(gpa, backend.instruction_size_max);
     try buffers.relocations.ensureUnusedCapacity(gpa, 1);
-    try buffers.jumps.ensureUnusedCapacity(gpa, 1);
+    try buffers.jumps.ensureUnusedCapacity(gpa, 2);
     const call = ir.CallRuntime{
         .destination = 7,
         .function = "jsn_one",
@@ -876,16 +877,27 @@ test "__append_call_runtime loads the arguments and checks the result" {
         .on_exception = 0,
     };
     backend.__append_call_runtime(&buffers, small_frame_size, &call);
-    // mov rdi, [rbp-64]; call jsn_one; mov [rbp-8], rax; movabs rcx, 0xfffa000000000005;
-    // cmp rax, rcx; je (rel32)
+    // mov rdi, [rbp-64]; call jsn_one; mov [rbp-8], rax; cmp rax, [rip + (the constant)];
+    // je (rel32)
     try expectEqualSlices(
         u8,
-        "\x48\x8b\x7d\xc0\xe8\x00\x00\x00\x00\x48\x89\x45\xf8\x48\xb9\x05" ++
-            "\x00\x00\x00\x00\x00\xfa\xff\x48\x39\xc8\x0f\x84\x00\x00\x00\x00",
+        "\x48\x8b\x7d\xc0\xe8\x00\x00\x00\x00\x48\x89\x45\xf8\x48\x3b\x05" ++
+            "\x00\x00\x00\x00\x0f\x84\x00\x00\x00\x00",
         buffers.code.items,
     );
     try expectEqual(5, buffers.relocations.items[0].offset);
-    try expectEqual(28, buffers.jumps.items[0].field_offset);
+    try expectEqual(16, buffers.jumps.items[0].field_offset);
+    try expectEqual(22, buffers.jumps.items[1].field_offset);
+    // The constant goes after the code, 8-byte aligned, and both displacements are patched.
+    try buffers.code.ensureUnusedCapacity(gpa, 16);
+    backend.__append_exception_constant(&buffers);
+    backend.__append_function_patch_jumps(&buffers);
+    try expectEqual(32, buffers.label_offsets.items[0]);
+    try expectEqualSlices(u8, "\xcc\xcc\xcc\xcc\xcc\xcc", buffers.code.items[26..32]);
+    const constant = std.mem.readInt(u64, buffers.code.items[32..40], .little);
+    try expectEqual(ir.values.exception_value, constant);
+    try expectEqual(12, std.mem.readInt(i32, buffers.code.items[16..20], .little));
+    try expectEqual(6, std.mem.readInt(i32, buffers.code.items[22..26], .little));
 }
 
 //

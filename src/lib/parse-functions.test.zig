@@ -180,6 +180,10 @@ fn dump_value(
     const info = @typeInfo(T).@"struct";
     try writer.writeAll("{");
     inline for (info.fields) |field| {
+        // The byte offsets of the source text are no nodes.
+        if (comptime std.mem.startsWith(u8, field.name, "source_")) {
+            continue;
+        }
         try dump_field(writer, tree, field.name, @field(value, field.name));
     }
     try writer.writeAll(" }");

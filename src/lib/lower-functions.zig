@@ -136,6 +136,13 @@ pub const FunctionSpec = struct {
     // Its body.
     //
     body: FunctionBody,
+
+    //
+    // The byte offsets in the module's source of its source text, for
+    // Function.prototype.toString, or 0 and 0 for none.
+    //
+    source_start: u32 = 0,
+    source_end: u32 = 0,
 };
 
 //
@@ -250,7 +257,17 @@ pub fn compile_function(
     is_built = true;
     const flags = function_info_flags(module, spec);
     const length = expected_argument_count(module.tree, spec.params);
-    return lower_context.function_info_blob(gpa, module, id, spec.kind, flags, length, spec.name);
+    const data = try lower_context.function_info_blob(
+        gpa,
+        module,
+        id,
+        spec.kind,
+        flags,
+        length,
+        spec.name,
+    );
+    try lower_context.set_function_source(gpa, module, data, spec.source_start, spec.source_end);
+    return data;
 }
 
 //
@@ -595,6 +612,8 @@ pub fn lower_function_value(
                 .name = static_function_name(function, fields.id, name),
                 .params = fields.params,
                 .body = .{ .block = fields.body },
+                .source_start = fields.source_start,
+                .source_end = fields.source_end,
             };
         },
         .arrow_function_expression => |fields| {
@@ -612,6 +631,8 @@ pub fn lower_function_value(
                 .name = static_function_name(function, null, name),
                 .params = fields.params,
                 .body = body,
+                .source_start = fields.source_start,
+                .source_end = fields.source_end,
             };
         },
         else => unreachable,
@@ -655,6 +676,8 @@ pub fn lower_method_value(
         .name = name,
         .params = fields.params,
         .body = .{ .block = fields.body },
+        .source_start = fields.source_start,
+        .source_end = fields.source_end,
     });
     try emit_closure(gpa, function, info, options.home_object, options.name, destination);
 }

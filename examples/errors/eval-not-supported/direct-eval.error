@@ -1,0 +1,1 @@
+examples/errors/eval-not-supported/direct-eval.js:4:13: eval is not supported: jsn compiles programs ahead of time

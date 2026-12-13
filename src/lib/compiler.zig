@@ -789,14 +789,39 @@ pub fn __compile_load_worker(
     defer __compile_free_load_results(worker_gpa, &load_results);
 
     var buffer: [read_buffer_size]u8 = undefined;
-    while (__compile_load_next_job(
-        worker_gpa,
-        io,
-        channels,
-        &load_results,
-        worker_settings,
-        &buffer,
-    )) {}
+    while (true) {
+        __compile_trim_when_idle(io, channels, &worker_allocator);
+        const loaded = __compile_load_next_job(
+            worker_gpa,
+            io,
+            channels,
+            &load_results,
+            worker_settings,
+            &buffer,
+        );
+        if (!loaded) {
+            break;
+        }
+    }
+}
+
+//
+// Gives the freed memory `worker_allocator` keeps for reuse back to the system when no job is
+// waiting in `channels`, so a worker that has run out of work, as every worker has while the
+// executable is linked, does not hold it. It waits for nothing.
+//
+pub fn __compile_trim_when_idle(
+    io: std.Io,
+    channels: *LoadChannels,
+    worker_allocator: *worker_allocator_module.WorkerAllocator,
+) void {
+    const jobs = &channels.jobs.type_erased;
+    jobs.mutex.lockUncancelable(io);
+    const idle = jobs.len == 0 and jobs.putters.first == null;
+    jobs.mutex.unlock(io);
+    if (idle) {
+        worker_allocator_module.trim_worker_allocator(worker_allocator);
+    }
 }
 
 //

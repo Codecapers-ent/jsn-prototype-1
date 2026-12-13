@@ -8,8 +8,10 @@ const bigint = @import("../bigint.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
+const number_methods = @import("number-methods.zig");
 const primitive = @import("primitive.zig");
 const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -27,6 +29,29 @@ pub fn install(rt: *Runtime) void {
     assert(value_module.is_object(constructor));
     _ = define.define_method(rt, constructor, "asIntN", as_int_n, 2);
     _ = define.define_method(rt, constructor, "asUintN", as_uint_n, 2);
+    const prototype = runtime_state.intrinsic(rt, .bigint_prototype);
+    assert(value_module.is_object(prototype));
+    _ = define.define_method(rt, prototype, "toLocaleString", bigint_to_locale_string, 0);
+}
+
+//
+// BigInt.prototype.toLocaleString([locales [, options]]): node's en-US form for every locale, the
+// decimal digits grouped in threes with ",". The arguments are ignored (no ECMA-402).
+//
+pub fn bigint_to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const value = primitive.this_primitive(call.this, .bigint_wrapper) orelse {
+        return primitive.throw_incompatible(rt, "BigInt.prototype.toLocaleString", "BigInt");
+    };
+    const decimal = string.flat_of(rt, bigint.to_string(rt, value, 10));
+    const text = string.latin1_units_of(decimal);
+    const negative = text.len > 0 and text[0] == '-';
+    const gpa = runtime_state.system_allocator(rt);
+    const grouped = number_methods.group_digits(gpa, negative, text[@intFromBool(negative)..], "") catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    defer gpa.free(grouped);
+
+    return string.string_from_latin1(rt, grouped);
 }
 
 //

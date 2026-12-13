@@ -137,8 +137,19 @@ test "Atomics.wait, waitAsync, notify, isLockFree and pause on one agent" {
     const forever = try atomics.wait_async(rt, &make_call(&.{ shared, number(0), number(0) }));
     try testing.expect(promise.is_promise(try object.get_property(rt, forever, value_key)));
 
+    const forever_promise = try object.get_property(rt, forever, value_key);
+    const second = try atomics.wait_async(rt, &make_call(&.{ shared, number(0), number(0) }));
+    const other = try atomics.wait_async(rt, &make_call(&.{ shared, number(1), number(0) }));
+    try testing.expectEqual(number(1), try atomics.notify(rt, &make_call(&.{ shared, number(0), number(1) })));
+    try testing.expectEqual(@as(u64, 1), promise.promise_of(forever_promise).state);
+    try testing.expectEqual(@as(u64, 0), promise.promise_of(try object.get_property(rt, second, value_key)).state);
+    try testing.expectEqual(number(0), try atomics.notify(rt, &make_call(&.{ shared, number(0), number(-3) })));
+    try testing.expectEqual(number(1), try atomics.notify(rt, &make_call(&.{ shared, number(0) })));
     try testing.expectEqual(number(0), try atomics.notify(rt, &make_call(&.{ shared, number(0), number(1) })));
-    try testing.expectEqual(number(0), try atomics.notify(rt, &make_call(&.{ shared, number(1) })));
+    try testing.expectEqual(number(1), try atomics.notify(rt, &make_call(&.{ shared, number(1) })));
+    try testing.expectEqual(@as(u64, 1), promise.promise_of(try object.get_property(rt, other, value_key)).state);
+    const unshared = try make_array(rt, .int32, 2, false);
+    try testing.expectEqual(number(0), try atomics.notify(rt, &make_call(&.{ unshared, number(0), number(1) })));
     try testing.expectEqual(value_module.from_boolean(true), try atomics.is_lock_free(rt, &make_call(&.{number(4)})));
     try testing.expectEqual(value_module.from_boolean(false), try atomics.is_lock_free(rt, &make_call(&.{number(3)})));
     try testing.expectEqual(undefined_value, try atomics.pause(rt, &make_call(&.{})));

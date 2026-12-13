@@ -1,0 +1,3 @@
+true EvalError eval is not supported: jsn compiles programs ahead of time
+true EvalError eval is not supported: jsn compiles programs ahead of time
+tools.eval(x) function eval 1

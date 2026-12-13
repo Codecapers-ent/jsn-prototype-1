@@ -451,6 +451,8 @@ pub fn __parse_property_definition_method(
         options.is_generator,
         parser.current.location,
     );
+    parser_module.node_pointer(parser, value).data.function_expression.source_start =
+        parser_module.source_offset(parser, location);
     var kind: syntax_tree.PropertyKind = .init;
     switch (options.kind) {
         .object_get => kind = .get,

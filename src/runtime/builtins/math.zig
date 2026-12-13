@@ -75,6 +75,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, math, "expm1", unary(expm1), 1);
     _ = define.define_method(rt, math, "floor", unary(floor), 1);
     _ = define.define_method(rt, math, "fround", unary(fround), 1);
+    _ = define.define_method(rt, math, "f16round", unary(f16round), 1);
     _ = define.define_method(rt, math, "hypot", math_hypot, 2);
     _ = define.define_method(rt, math, "imul", math_imul, 2);
     _ = define.define_method(rt, math, "log", unary(log), 1);
@@ -312,6 +313,14 @@ pub fn floor(x: f64) f64 {
 pub fn fround(x: f64) f64 {
     const single: f32 = @floatCast(x);
     return single;
+}
+
+//
+// Math.f16round: the nearest half-precision value, rounding ties to even.
+//
+pub fn f16round(x: f64) f64 {
+    const half: f16 = @floatCast(x);
+    return half;
 }
 
 //

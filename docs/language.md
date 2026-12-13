@@ -323,8 +323,10 @@ Every module that keeps to the parser's grammar compiles, and its code runs as E
 - Every statement and declaration: `var`, `let`, `const`, functions, classes with private and static members, `if`, `switch`, every loop, labels, `try`, `catch` and `finally`. Every module is strict mode code, as the specification makes it.
 - Every expression: the operators, number and BigInt arithmetic, optional chaining, template literals and tagged templates, regular expression literals, destructuring, spread and rest, `new.target`, `super` and `import.meta`.
 - Generators, async functions, async generators, `for await` and top-level `await`.
-- `eval` and the `Function` constructors, which compile their code at run time to machine code.
+- The `Function` constructors, which compile their code at run time to machine code.
 - Every built-in object of ECMAScript 2025, and the Node globals `console` and the timer functions.
+
+`eval` is not supported. jsn compiles a program ahead of time, so it has no compiler at run time that could run source text in the scope of the code that calls `eval`, and supporting it would make every function that might call it keep its variables by name. So a direct call `eval(...)` is a compile-time error, reported with file, line and column like a syntax error: `eval is not supported: jsn compiles programs ahead of time`. The global `eval` function, reached by an indirect call such as `(0, eval)(text)` or `globalThis.eval(text)`, throws an `EvalError` with the same message. The name `eval` is otherwise fine: a property named `eval`, `typeof eval` and passing the function around all work.
 
 [runtime.md](runtime.md) explains how the runtime gives compiled code its values, objects, built-ins and event loop.
 
@@ -370,6 +372,7 @@ Program
 - `console.log` and its relatives write each line to standard output, or standard error for `console.error` and `console.warn`, formatted as Node v22 formats it. A failed or short write ends the program with exit code 1.
 - The program exits with code 0 when it finishes. An exception or a promise rejection that no code handles prints `Uncaught` and the value to standard error, and the program exits with code 1.
 - Every call that has not finished yet takes space on the stack. A program that recurses without end runs until the stack runs out, and the operating system then ends it: Linux and macOS with the signal `SIGSEGV`, which a shell reports as exit code 139, and Windows with the exception code `STATUS_STACK_OVERFLOW` (`0xC00000FD`). Everything it wrote before that has already gone to standard output.
+- jsn has no ECMA-402 (`Intl`) and no locale data. The `toLocaleString` family (`Number`, `BigInt`, `Date` with `toLocaleDateString` and `toLocaleTimeString`, and the arrays that call them) accepts `locales` and `options` and always writes Node v22's `en-US` form: numbers grouped with `,` and at most three fraction digits, dates as `1/31/2024, 10:05:09 PM`. Any other locale falls back to `en-US`. Of the `Date` options, `timeZone` (`UTC` or local time), `hour12`, `weekday`, `year`, `month`, `day`, `hour`, `minute` and `second` are read; the `Number` options are ignored.
 
 ## Errors
 

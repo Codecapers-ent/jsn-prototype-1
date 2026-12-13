@@ -101,3 +101,135 @@ test "modulo and day helpers" {
     try expectEqual(@as(f64, -1), date.day_of(-1));
     try expectEqual(@as(f64, 0), date.modulo(-12, 12));
 }
+
+//
+// UTC paths of the Date constructor, its statics and the UTC methods, through the runtime harness.
+//
+const test_runtime = @import("../test-runtime.zig");
+const value_module = @import("../value.zig");
+
+test "Date constructor, statics and UTC methods" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const undefined_value = value_module.undefined_value;
+    const n = test_runtime.number;
+    // Called: a string of the current time.
+    switch (test_runtime.call(rt, "Date", undefined_value, &.{})) {
+        .value => |value| try expect(value_module.is_string(value)),
+        .thrown => return error.TestUnexpectedThrow,
+    }
+    // Constructed with no arguments: the current time.
+    const current = test_runtime.construct(rt, "Date", &.{});
+    try expect(current == .value);
+    try expect(value_module.is_number(try test_runtime.call_value(rt, "Date.now", undefined_value, &.{})));
+    // One Number, one string, one Date.
+    const epoch_day = try test_runtime.call_value(rt, "Date.UTC", undefined_value, &.{ n(2000), n(0), n(2) });
+    try expectEqual(@as(f64, 946771200000), value_module.to_number_unchecked(epoch_day));
+    const from_number = test_runtime.construct(rt, "Date", &.{epoch_day}).value;
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.getTime", from_number, &.{}), 946771200000);
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.valueOf", from_number, &.{}), 946771200000);
+    const from_text = test_runtime.construct(rt, "Date", &.{test_runtime.text(rt, "2000-01-02T00:00:00.000Z")}).value;
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.getTime", from_text, &.{}), 946771200000);
+    const copy = test_runtime.construct(rt, "Date", &.{from_text}).value;
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.getTime", copy, &.{}), 946771200000);
+    // Too large: TimeClip gives NaN.
+    const invalid = test_runtime.construct(rt, "Date", &.{n(8.64e15 + 1)}).value;
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.getTime", invalid, &.{}), std.math.nan(f64));
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "Date.prototype.toUTCString", invalid, &.{}), "Invalid Date");
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "Date.prototype.toISOString", invalid, &.{}), "RangeError");
+    // Several fields: two-digit years map to 1900 + year.
+    const fields = test_runtime.construct(rt, "Date", &.{ n(99), n(11), n(31), n(23), n(59), n(58), n(999) }).value;
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "Date.prototype.toISOString", fields, &.{}), "1999-12-31T23:59:58.999Z");
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "Date.prototype.toUTCString", fields, &.{}), "Fri, 31 Dec 1999 23:59:58 GMT");
+    // Date.parse.
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.parse", undefined_value, &.{test_runtime.text(rt, "1970-01-01T00:00:01Z")}), 1000);
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.parse", undefined_value, &.{test_runtime.text(rt, "nonsense")}), std.math.nan(f64));
+    const bad_texts = [_][]const u8{ "2000-0", "2000-01-01T25:00Z", "2000-01-01T12:00:00.Z", "caf\xe9" };
+    for (bad_texts) |bad| {
+        try test_runtime.expect_number(test_runtime.call(rt, "Date.parse", undefined_value, &.{test_runtime.text(rt, bad)}), std.math.nan(f64));
+    }
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.parse", undefined_value, &.{test_runtime.text(rt, "Thu, 01 Jan 1970 00:00:02 GMT")}), 2000);
+    // Date.UTC with only a year, and with a NaN field.
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.UTC", undefined_value, &.{n(1970)}), 0);
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.UTC", undefined_value, &.{ n(1970), n(std.math.nan(f64)) }), std.math.nan(f64));
+    // UTC getters.
+    const getters = [_]struct { []const u8, f64 }{
+        .{ "Date.prototype.getUTCFullYear", 1999 },
+        .{ "Date.prototype.getUTCMonth", 11 },
+        .{ "Date.prototype.getUTCDate", 31 },
+        .{ "Date.prototype.getUTCDay", 5 },
+        .{ "Date.prototype.getUTCHours", 23 },
+        .{ "Date.prototype.getUTCMinutes", 59 },
+        .{ "Date.prototype.getUTCSeconds", 58 },
+        .{ "Date.prototype.getUTCMilliseconds", 999 },
+    };
+    for (getters) |entry| {
+        try test_runtime.expect_number(test_runtime.call(rt, entry[0], fields, &.{}), entry[1]);
+        try test_runtime.expect_number(test_runtime.call(rt, entry[0], invalid, &.{}), std.math.nan(f64));
+    }
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.getTimezoneOffset", invalid, &.{}), std.math.nan(f64));
+    // thisTimeValue throws for a non-Date.
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "Date.prototype.getTime", n(1), &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "Date.prototype.getUTCFullYear", n(1), &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "Date.prototype.setUTCHours", n(1), &.{n(1)}), "TypeError");
+    // setTime and the UTC setters.
+    const target = test_runtime.construct(rt, "Date", &.{n(0)}).value;
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setTime", target, &.{n(86400000)}), 86400000);
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "Date.prototype.setTime", n(1), &.{n(0)}), "TypeError");
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCFullYear", target, &.{ n(2001), n(1), n(3) }), 981158400000);
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCMonth", target, &.{ n(0), n(1) }), 978307200000);
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCDate", target, &.{n(2)}), 978393600000);
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCHours", target, &.{ n(1), n(2), n(3), n(4) }), 978397323004);
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCMinutes", target, &.{ n(0), n(0), n(0) }), 978397200000);
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCSeconds", target, &.{ n(1), n(5) }), 978397201005);
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCMilliseconds", target, &.{n(0)}), 978397201000);
+    // A setter with no argument makes the time NaN; setUTCFullYear on NaN starts from +0.
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCDate", target, &.{}), std.math.nan(f64));
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCHours", target, &.{n(1)}), std.math.nan(f64));
+    try test_runtime.expect_number(test_runtime.call(rt, "Date.prototype.setUTCFullYear", target, &.{n(1970)}), 0);
+    // ISO years outside 0..9999.
+    const far = test_runtime.construct(rt, "Date", &.{ n(-1), n(0) }).value;
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "Date.prototype.toISOString", far, &.{}), "-000001-01-01T00:00:00.000Z");
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "Date.prototype.toUTCString", far, &.{}), "Fri, 01 Jan -0001 00:00:00 GMT");
+    const later = test_runtime.construct(rt, "Date", &.{ n(10000), n(0) }).value;
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "Date.prototype.toISOString", later, &.{}), "+010000-01-01T00:00:00.000Z");
+    // toJSON.
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "Date.prototype.toJSON", later, &.{}), "+010000-01-01T00:00:00.000Z");
+    try test_runtime.expect_value(test_runtime.call(rt, "Date.prototype.toJSON", invalid, &.{}), value_module.null_value);
+}
+
+fn expect_locale(expected: []const u8, time: f64, style: date.LocaleStyle, form: date.Format) !void {
+    var buffer: [160]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try date.write_locale(&writer, date.fields_of(time), style.with_defaults(form));
+    try std.testing.expectEqualStrings(expected, writer.buffered());
+}
+
+test "write_locale writes node's en-US forms" {
+    const time: f64 = 1706738709000; // 2024-01-31T22:05:09Z, a Wednesday
+    try expect_locale("1/31/2024, 10:05:09 PM", time, .{}, .full);
+    try expect_locale("1/31/2024", time, .{}, .date);
+    try expect_locale("10:05:09 PM", time, .{}, .time);
+    try expect_locale("22:05:09", time, .{ .hour12 = false }, .time);
+    try expect_locale("January 31, 2024", time, .{ .year = .numeric, .month = .long, .day = .numeric }, .date);
+    try expect_locale("Wednesday, Jan 31", time, .{ .weekday = .long, .month = .short, .day = .numeric }, .date);
+    try expect_locale("W, J 2024", time, .{ .weekday = .narrow, .month = .narrow, .year = .numeric }, .date);
+    try expect_locale("Wed, 01/31/24", time, .{ .weekday = .short, .month = .two_digit, .day = .two_digit, .year = .two_digit }, .date);
+    try expect_locale("2024", time, .{ .year = .numeric }, .full);
+    try expect_locale("31, 10 PM", time, .{ .day = .numeric, .hour = .numeric }, .full);
+    try expect_locale("05:09", time, .{ .minute = .numeric, .second = .numeric }, .time);
+    try expect_locale("09", time, .{ .second = .two_digit }, .time);
+    try expect_locale("12 AM", 0, .{ .hour = .numeric }, .time);
+    try expect_locale("1 BC", date.make_date(date.make_day(0, 0, 1), 0), .{ .year = .numeric }, .date);
+}
+
+test "component_of and is_utc_zone read option values" {
+    try expectEqual(date.Component.two_digit, date.component_of("2-digit").?);
+    try expectEqual(@as(?date.Component, null), date.component_of("wide"));
+    try expect(date.is_utc_zone("UTC"));
+    try expect(date.is_utc_zone("Etc/GMT"));
+    try expect(!date.is_utc_zone("America/New_York"));
+    try expect(!date.is_utc_zone("Europe/Amsterdam/Long"));
+}

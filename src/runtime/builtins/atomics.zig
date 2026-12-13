@@ -1,7 +1,7 @@
 //
 // The Atomics object of ECMA-262 2025 clause 25.4. A jsn program runs on one agent, so every
-// operation is an ordinary read-modify-write of the typed array's buffer; wait and waitAsync can
-// never be woken by another agent, and notify always wakes 0 waiters.
+// operation is an ordinary read-modify-write of the typed array's buffer; wait can never be woken by
+// another agent, and notify wakes only the waitAsync waiters of this agent.
 //
 
 const std = @import("std");
@@ -14,6 +14,7 @@ const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const promise = @import("../promise.zig");
 const property_table = @import("../property-table.zig");
+const array_module = @import("../array.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const typed_array_module = @import("../typed-array-object.zig");
@@ -55,6 +56,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, atomics, "notify", notify, 3);
     _ = define.define_method(rt, atomics, "pause", pause, 0);
     define.define_string_tag(rt, atomics, "Atomics");
+    define.set_intrinsic(rt, .atomics_waiter_list, array_module.create_array(rt, 0));
     const global = runtime_state.intrinsic(rt, .global_object);
     define.define_value(rt, global, "Atomics", atomics, attribute.writable | attribute.configurable);
 }
@@ -235,6 +237,9 @@ pub fn store(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub const WaitSetup = struct {
     equal: bool,
     timeout: f64,
+    // The buffer and the byte index waited on, which identify the waiter list (WaiterList).
+    buffer: Value,
+    byte_index: u64,
 };
 
 //
@@ -262,7 +267,8 @@ pub fn wait_setup(rt: *Runtime, call: *const NativeCall) Thrown!WaitSetup {
     }
     const mask = element_mask(typed_array_module.element_type_of(typed_array));
     const current = typed_array_module.load_element_bits(typed_array, index) & mask;
-    return .{ .equal = current == expected & mask, .timeout = timeout };
+    const byte_index = typed_array_module.byte_offset_of(typed_array) + index * elements.element_size(typed_array_module.element_type_of(typed_array));
+    return .{ .equal = current == expected & mask, .timeout = timeout, .buffer = typed_array.buffer, .byte_index = byte_index };
 }
 
 //
@@ -279,8 +285,8 @@ pub fn wait(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 //
 // Atomics.waitAsync(typedArray, index, value, timeout) (25.4.16): { async, value }. A wait that
-// would block gets a promise; a finite timeout fulfills it with "timed-out" (early, since nothing
-// can notify it) and an infinite one leaves it pending.
+// would block gets a promise; a finite timeout fulfills it with "timed-out" at once, and an infinite
+// one joins the waiter list of its buffer and byte index, pending until Atomics.notify wakes it.
 //
 pub fn wait_async(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const setup = try wait_setup(rt, call);
@@ -294,6 +300,8 @@ pub fn wait_async(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             const pending = promise.create_intrinsic_promise(rt);
             if (std.math.isFinite(setup.timeout)) {
                 promise.fulfill_promise(rt, pending, value);
+            } else {
+                add_waiter(rt, setup.buffer, setup.byte_index, pending);
             }
             value = pending;
         }
@@ -304,15 +312,59 @@ pub fn wait_async(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Atomics.notify(typedArray, index, count) (25.4.10): validates, then wakes no waiter.
+// Appends a waitAsync waiter to the agent's waiter list (each waiter is three elements: the buffer,
+// the byte index and the pending promise).
+//
+pub fn add_waiter(rt: *Runtime, buffer: Value, byte_index: u64, pending: Value) void {
+    const list = runtime_state.intrinsic(rt, .atomics_waiter_list);
+    array_module.append(rt, list, buffer);
+    array_module.append(rt, list, value_module.from_number(@floatFromInt(byte_index)));
+    array_module.append(rt, list, pending);
+}
+
+//
+// Wakes up to `count` waiters on `buffer` at `byte_index`, oldest first, fulfilling each one's
+// promise with "ok", and removes them from the list. Returns how many it woke.
+//
+pub fn wake_waiters(rt: *Runtime, buffer: Value, byte_index: u64, count: f64) u64 {
+    const list = runtime_state.intrinsic(rt, .atomics_waiter_list);
+    const waiters = array_module.dense_elements_of(list);
+    const index_value = value_module.from_number(@floatFromInt(byte_index));
+    var woken: u64 = 0;
+    var kept: usize = 0;
+    var position: usize = 0;
+    while (position + 3 <= waiters.len) : (position += 3) {
+        const matches = waiters[position] == buffer and waiters[position + 1] == index_value;
+        if (matches and @as(f64, @floatFromInt(woken)) < count) {
+            woken += 1;
+            promise.fulfill_promise(rt, waiters[position + 2], string.string_from_latin1(rt, "ok"));
+            continue;
+        }
+        waiters[kept] = waiters[position];
+        waiters[kept + 1] = waiters[position + 1];
+        waiters[kept + 2] = waiters[position + 2];
+        kept += 3;
+    }
+    _ = array_module.truncate(rt, list, kept);
+    return woken;
+}
+
+//
+// Atomics.notify(typedArray, index, count) (25.4.10): wakes up to count waitAsync waiters on the
+// element (all of them when count is undefined); a buffer that is not shared has none.
 //
 pub fn notify(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const typed_array = try validate_integer_typed_array(rt, argument(call, 0), true);
-    _ = try validate_atomic_access(rt, typed_array, argument(call, 1));
+    const index = try validate_atomic_access(rt, typed_array, argument(call, 1));
+    var count = std.math.inf(f64);
     if (argument(call, 2) != undefined_value) {
-        _ = try conversions.to_integer_or_infinity(rt, argument(call, 2));
+        count = @max(try conversions.to_integer_or_infinity(rt, argument(call, 2)), 0);
     }
-    return value_module.from_number(0);
+    if (!buffer_module.is_shared(typed_array_module.viewed_buffer(typed_array))) {
+        return value_module.from_number(0);
+    }
+    const byte_index = typed_array_module.byte_offset_of(typed_array) + index * elements.element_size(typed_array_module.element_type_of(typed_array));
+    return value_module.from_number(@floatFromInt(wake_waiters(rt, typed_array.buffer, byte_index, count)));
 }
 
 //

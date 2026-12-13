@@ -279,6 +279,14 @@ pub const Function = struct {
     // Whether it is a generator function.
     //
     is_generator: bool,
+
+    //
+    // The byte offsets in the module's source of the first byte of the function's source text and of
+    // the byte after its last, for Function.prototype.toString. Both are 0 for one the parser
+    // made up, which has no source text.
+    //
+    source_start: u32 = 0,
+    source_end: u32 = 0,
 };
 
 //
@@ -304,6 +312,14 @@ pub const ArrowFunction = struct {
     // Whether the body is an expression rather than a block.
     //
     is_expression: bool,
+
+    //
+    // The byte offsets in the module's source of the first byte of the arrow function's source text and of
+    // the byte after its last, for Function.prototype.toString. Both are 0 for one the parser
+    // made up, which has no source text.
+    //
+    source_start: u32 = 0,
+    source_end: u32 = 0,
 };
 
 //
@@ -330,6 +346,14 @@ pub const Class = struct {
     // The location of the opening brace, where ESTree's ClassBody starts.
     //
     body_location: SourceLocation,
+
+    //
+    // The byte offsets in the module's source of the first byte of the class's source text and of
+    // the byte after its last, for Function.prototype.toString. Both are 0 for one the parser
+    // made up, which has no source text.
+    //
+    source_start: u32 = 0,
+    source_end: u32 = 0,
 };
 
 //

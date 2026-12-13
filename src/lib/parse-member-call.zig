@@ -318,7 +318,15 @@ pub fn __parse_subscripts_computed(
 }
 
 //
-// Parses the arguments from the `(` and returns the CallExpression of `callee` with them.
+// The message of the error a direct eval call reports, at compile time here and at run time from
+// the global eval function.
+//
+pub const eval_not_supported_message = "eval is not supported: jsn compiles programs ahead of time";
+
+//
+// Parses the arguments from the `(` and returns the CallExpression of `callee` with them. A
+// direct eval, a call that is not optional of the name `eval`, is an error: jsn compiles ahead
+// of time, so it has no compiler at run time for source text in the caller's scope.
 //
 pub fn __parse_subscripts_call(
     gpa: Allocator,
@@ -329,6 +337,9 @@ pub fn __parse_subscripts_call(
 ) ParseError!NodeIndex {
     assert(parser.current.kind == .left_parenthesis);
 
+    if (!is_optional and __is_eval_name(parser, callee)) {
+        return parser_module.fail(parser, location, eval_not_supported_message);
+    }
     const arguments = try parse_arguments(gpa, parser, false);
     assert(callee < parser.tree.nodes.items.len);
     return parser_module.add_node(gpa, parser, location, .{
@@ -338,6 +349,18 @@ pub fn __parse_subscripts_call(
             .is_optional = is_optional,
         },
     });
+}
+
+//
+// Whether `node` is the name `eval`, the callee of a direct eval.
+//
+pub fn __is_eval_name(parser: *const Parser, node: NodeIndex) bool {
+    assert(node < parser.tree.nodes.items.len);
+
+    return switch (syntax_tree.node_at(parser.tree, node).data) {
+        .identifier => |name| std.mem.eql(u8, syntax_tree.string_bytes(parser.tree, name), "eval"),
+        else => false,
+    };
 }
 
 //

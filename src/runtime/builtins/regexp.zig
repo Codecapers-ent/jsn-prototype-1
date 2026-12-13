@@ -53,6 +53,7 @@ pub fn install(rt: *Runtime) void {
     const configurable_writable = attribute.writable | attribute.configurable;
     _ = define.define_method(rt, prototype, "exec", exec, 1);
     _ = define.define_method(rt, prototype, "test", test_method, 1);
+    _ = define.define_method(rt, prototype, "compile", regexp_compile, 2);
     _ = define.define_symbol_method(rt, prototype, .match, symbol_match, 1, configurable_writable);
     _ = define.define_symbol_method(rt, prototype, .search, symbol_search, 1, configurable_writable);
     _ = define.define_symbol_method(rt, prototype, .replace, symbol_replace, 2, configurable_writable);
@@ -139,6 +140,39 @@ pub fn regexp_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         flags_text = try conversions.to_string(rt, flags);
     }
     return create_regexp(rt, prototype, source_text, flags_text);
+}
+
+//
+// RegExp.prototype.compile(pattern, flags) (B.2.4.1): RegExpInitialize on `this` again, with
+// another RegExp's source and flags or a pattern and flags; lastIndex becomes 0.
+//
+pub fn regexp_compile(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = try this_regexp(rt, call.this, "compile");
+    var pattern = argument(call, 0);
+    var flags = argument(call, 1);
+    if (value_module.is_object(pattern) and object_layout.class_of(pattern) == .regexp) {
+        if (flags != undefined_value) {
+            return errors.throw_type_error(rt, "Cannot supply flags when constructing one RegExp from another");
+        }
+        const other = object_layout.layout_of(object_layout.RegExpObject, pattern);
+        flags = other.flags;
+        pattern = other.source;
+    }
+    var source_text = string.string_from_latin1(rt, "");
+    if (pattern != undefined_value) {
+        source_text = try conversions.to_string(rt, pattern);
+    }
+    var flags_text = runtime_state.name_value(rt, .empty);
+    if (flags != undefined_value) {
+        flags_text = try conversions.to_string(rt, flags);
+    }
+    var program = try compile_regexp(rt, source_text, flags_text);
+    free_program(runtime_state.system_allocator(rt), &program);
+    const layout = object_layout.layout_of(object_layout.RegExpObject, call.this);
+    layout.source = source_text;
+    layout.flags = flags_text;
+    try object.set_property(rt, call.this, define.key_of(rt, "lastIndex"), value_module.from_number(0));
+    return call.this;
 }
 
 //

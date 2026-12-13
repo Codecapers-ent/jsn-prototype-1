@@ -684,9 +684,16 @@ pub fn trace_object(rt: *Runtime, mark_stack: *gc.MarkStack, cell: u64) void {
     if (object.elements != 0) {
         gc.mark_cell(rt, mark_stack, object.elements);
     }
+    const class: ObjectClass = @enumFromInt(object.header.class);
+    switch (class) {
+        .weak_map, .weak_set, .weak_ref, .finalization_registry => {
+            gc.trace_weak_object(rt, mark_stack, cell);
+            return;
+        },
+        else => {},
+    }
     const word_count = heap_module.size_of_cell(&rt.heap, cell) / 8;
     gc.scan_words(rt, mark_stack, words[0..word_count][4..]);
-    const class: ObjectClass = @enumFromInt(object.header.class);
     switch (class) {
         .generator, .async_generator, .async_function => {
             const state: *const CoroutineObject = @ptrFromInt(cell);

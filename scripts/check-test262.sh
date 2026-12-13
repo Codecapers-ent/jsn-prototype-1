@@ -13,7 +13,9 @@
 # - A test with `negative: phase: parse` is the parser check's job (check-test262-parser.sh), so it
 #   is skipped. So is a test whose flags hold `noStrict` or `raw`, which runs only as a script, a
 #   test whose features come after ECMAScript 2025, and a test that needs a `$262` host hook the
-#   module cannot provide (agent, createRealm, evalScript, IsHTMLDDA, gc).
+#   module cannot provide (agent, createRealm, evalScript, IsHTMLDDA, gc). jsn does not support
+#   eval, so the tests under built-ins/eval and language/eval-code are skipped, and so is any other
+#   test whose source calls eval directly (a compile error in jsn).
 #
 # Each test is compiled to its own program, so the tests run in parallel, one for each CPU. A
 # result is cached under a hash of the module's source, the files beside a module test and the
@@ -98,6 +100,12 @@ const skippedFeatures = new Set(["decorators", "source-phase-imports",
   "Atomics.pause", "Intl.Locale-info", "legacy-regexp", "cross-realm", "IsHTMLDDA",
   "host-gc-required"]);
 
+// jsn does not support eval: the tests of eval itself are skipped by directory, and any other
+// test that calls eval directly, `eval(` not after `.` or a name character, is skipped because
+// the call is a compile error.
+const evalDirectories = ["built-ins/eval", "language/eval-code"];
+const directEvalCall = /(^|[^.\w$])eval\s*\(/m;
+
 // The `$262` hooks the shim leaves out; a test that names one is skipped.
 const missingHooks = ["createRealm", "evalScript", "agent", "IsHTMLDDA", "gc(",
   "AbstractModuleSource"];
@@ -170,6 +178,15 @@ for (const directory of directories) {
     }
     if (phase === "parse") {
       skipped.push(path + "\tparse-phase negative test, checked by check-test262-parser.sh");
+      continue;
+    }
+    const slashPath = path.replaceAll("\\", "/");
+    if (evalDirectories.some(directory => slashPath.includes("/test/" + directory + "/"))) {
+      skipped.push(path + "\ttests eval, which jsn does not support");
+      continue;
+    }
+    if (directEvalCall.test(source)) {
+      skipped.push(path + "\tcalls eval directly, a compile error in jsn");
       continue;
     }
     const scriptFlags = flags.filter(flag => flag === "noStrict" || flag === "raw");

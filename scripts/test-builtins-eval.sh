@@ -2,8 +2,9 @@
 #
 # Smoke test: compiles each example in examples/builtins/eval with the jsn compiler given as the
 # first argument, runs the executable and checks that it prints exactly what node printed for the
-# example and exits with the same code. The examples cover direct and indirect eval, the Function
-# constructor and the constructors of async and generator functions.
+# example and exits with the same code. The examples cover the Function constructor and the
+# constructors of async and generator functions. eval is not supported (see
+# scripts/test-errors-eval-not-supported.sh).
 #
 
 set -euo pipefail

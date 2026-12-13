@@ -7,9 +7,11 @@ const std = @import("std");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const inspect = @import("../inspect.zig");
+const intern = @import("../intern.zig");
 const json = @import("json.zig");
 const number_format = @import("../number-format.zig");
 const object = @import("../object.zig");
+const object_layout = @import("../object-layout.zig");
 const platform_module = @import("../platform.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -38,7 +40,8 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, console, "trace", console_trace, 0);
     _ = define.define_method(rt, console, "assert", console_assert, 0);
     _ = define.define_method(rt, console, "dir", console_dir, 0);
-    _ = define.define_method(rt, console, "table", console_log, 0);
+    _ = define.define_method(rt, console, "table", console_table, 1);
+    _ = define.define_method(rt, console, "dirxml", console_log, 0);
     _ = define.define_method(rt, console, "group", console_group, 0);
     _ = define.define_method(rt, console, "groupCollapsed", console_group, 0);
     _ = define.define_method(rt, console, "groupEnd", console_group_end, 0);
@@ -222,8 +225,7 @@ pub fn write_line(rt: *Runtime, stream: platform_module.Stream, arguments: []con
 
 //
 // Writes formatted text and a line break to `stream` in one write, every line indented by the
-// open groups. A failed write (a full disk, a closed pipe) ends the program with exit code 1, since
-// the program's output is lost.
+// open groups. Failed writes are handled as Node handles them (see note_failed_write).
 //
 pub fn write_text(rt: *Runtime, stream: platform_module.Stream, bytes: []const u8) void {
     var line: inspect.Text = .empty;
@@ -237,8 +239,34 @@ pub fn write_text(rt: *Runtime, stream: platform_module.Stream, bytes: []const u
     }
     inspect.append_bytes(rt, &line, "\n");
     if (!platform_module.write_bytes(&rt.platform, stream, line.items)) {
-        platform_module.exit_process(&rt.platform, 1);
+        if (stream == .standard_output and note_failed_write(rt)) {
+            _ = platform_module.write_bytes(&rt.platform, .standard_error, unhandled_write_error_text);
+            platform_module.exit_process(&rt.platform, 1);
+        }
     }
+}
+
+//
+// What Node prints on standard error when a failed write ends the program.
+//
+pub const unhandled_write_error_text =
+    \\node:events:497
+    \\      throw er; // Unhandled 'error' event
+    \\      ^
+    \\
+    \\Error: ENOSPC: no space left on device, write
+    \\
+;
+
+//
+// Records a failed write to standard output and returns whether it ends the program. Node ignores
+// failed writes while the entry module and its microtasks run; once the event loop runs tasks, a
+// write that fails after an earlier one failed raises an unhandled error and ends the program.
+//
+pub fn note_failed_write(rt: *Runtime) bool {
+    const ends_program = rt.running_tasks and rt.standard_output_failed;
+    rt.standard_output_failed = true;
+    return ends_program;
 }
 
 //
@@ -506,4 +534,254 @@ pub fn __count_digits(bytes: []const u8) usize {
 
 test {
     _ = @import("console.test.zig");
+}
+
+//
+// One column of console.table: its header and one cell per row ('' where the row has none).
+//
+pub const TableColumn = struct {
+    header: inspect.Text = .empty,
+    cells: []inspect.Text = &.{},
+};
+
+//
+// Appends a property key as Node prints it in a table header or index cell (no quotes).
+//
+pub fn __append_table_key(rt: *Runtime, text: *inspect.Text, key: Value) void {
+    if (object.index_of_key(key)) |index| {
+        inspect.append_integer(rt, text, index);
+    } else {
+        inspect.append_string_units(rt, text, key);
+    }
+}
+
+//
+// Object.keys of a value: own enumerable string keys in order (a primitive has none here).
+//
+pub fn __table_keys(rt: *Runtime, value: Value, keys: *std.ArrayList(Value)) Thrown!void {
+    if (!value_module.is_object(value)) {
+        return;
+    }
+    const all = try object.own_property_keys(rt, value);
+    for (object.keys_of(all)) |key| {
+        if (value_module.is_symbol(key)) {
+            continue;
+        }
+        var descriptor: object.PropertyDescriptor = .{};
+        if (!try object.get_own_property(rt, value, key, &descriptor)) {
+            continue;
+        }
+        if (descriptor.fields & object.descriptor_field.enumerable == 0) {
+            continue;
+        }
+        keys.append(runtime_state.system_allocator(rt), key) catch inspect.out_of_memory(rt);
+    }
+}
+
+//
+// Node's console.table cell formatting: depth 0, or -1 (just [Object]) for a non-array object with
+// more than two keys.
+//
+pub fn __append_table_value(rt: *Runtime, text: *inspect.Text, value: Value) Thrown!void {
+    if (value_module.is_object(value) and object_layout.class_of(value) != .array) {
+        var keys: std.ArrayList(Value) = .empty;
+        defer keys.deinit(runtime_state.system_allocator(rt));
+        try __table_keys(rt, value, &keys);
+        if (keys.items.len > 2 and !object.is_callable(value)) {
+            inspect.append_bytes(rt, text, "[Object]");
+            return;
+        }
+    }
+    try inspect.inspect_with_depth(rt, text, value, 0);
+}
+
+//
+// The column whose header is `header`, added at the end if new.
+//
+pub fn __table_column(rt: *Runtime, columns: *std.ArrayList(TableColumn), header: []const u8, rows: usize) *TableColumn {
+    const gpa = runtime_state.system_allocator(rt);
+    for (columns.items) |*column| {
+        if (std.mem.eql(u8, column.header.items, header)) {
+            return column;
+        }
+    }
+    var column: TableColumn = .{};
+    inspect.append_bytes(rt, &column.header, header);
+    column.cells = gpa.alloc(inspect.Text, rows) catch inspect.out_of_memory(rt);
+    for (column.cells) |*cell| {
+        cell.* = .empty;
+    }
+    columns.append(gpa, column) catch inspect.out_of_memory(rt);
+    return &columns.items[columns.items.len - 1];
+}
+
+//
+// The display width of UTF-8 text (one column per code point).
+//
+pub fn table_text_width(bytes: []const u8) u64 {
+    var width: u64 = 0;
+    for (bytes) |byte| {
+        if (byte & 0xC0 != 0x80) {
+            width += 1;
+        }
+    }
+    return width;
+}
+
+//
+// Appends one table row: each cell padded to its column's width with a space on each side.
+//
+pub fn append_table_row(rt: *Runtime, text: *inspect.Text, cells: []const []const u8, widths: []const u64) void {
+    inspect.append_bytes(rt, text, "│");
+    for (cells, widths) |cell, width| {
+        inspect.append_bytes(rt, text, " ");
+        inspect.append_bytes(rt, text, cell);
+        inspect.append_repeated(rt, text, ' ', width - table_text_width(cell) + 1);
+        inspect.append_bytes(rt, text, "│");
+    }
+}
+
+//
+// Appends a horizontal rule of the table: `left`, dashes per column joined by `middle`, `right`.
+//
+pub fn append_table_rule(rt: *Runtime, text: *inspect.Text, widths: []const u64, left: []const u8, middle: []const u8, right: []const u8) void {
+    inspect.append_bytes(rt, text, left);
+    for (widths, 0..) |width, position| {
+        if (position > 0) {
+            inspect.append_bytes(rt, text, middle);
+        }
+        for (0..width + 2) |_| {
+            inspect.append_bytes(rt, text, "─");
+        }
+    }
+    inspect.append_bytes(rt, text, right);
+}
+
+//
+// Renders the header row and the columns as Node's renderTable does (no trailing line break).
+//
+pub fn render_table(rt: *Runtime, text: *inspect.Text, columns: []const TableColumn, rows: usize) void {
+    const gpa = runtime_state.system_allocator(rt);
+    const widths = gpa.alloc(u64, columns.len) catch inspect.out_of_memory(rt);
+    defer gpa.free(widths);
+    const cells = gpa.alloc([]const u8, columns.len) catch inspect.out_of_memory(rt);
+    defer gpa.free(cells);
+    for (columns, 0..) |column, position| {
+        widths[position] = table_text_width(column.header.items);
+        for (column.cells) |cell| {
+            widths[position] = @max(widths[position], table_text_width(cell.items));
+        }
+        cells[position] = column.header.items;
+    }
+    append_table_rule(rt, text, widths, "┌", "┬", "┐\n");
+    append_table_row(rt, text, cells, widths);
+    append_table_rule(rt, text, widths, "\n├", "┼", "┤");
+    for (0..rows) |row| {
+        for (columns, 0..) |column, position| {
+            cells[position] = column.cells[row].items;
+        }
+        inspect.append_bytes(rt, text, "\n");
+        append_table_row(rt, text, cells, widths);
+    }
+    append_table_rule(rt, text, widths, "\n└", "┴", "┘");
+}
+
+//
+// console.table(data, properties): a box-drawn table of an object's rows (Node's format); a
+// primitive is logged as console.log logs it.
+//
+pub fn console_table(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (call.arguments.len == 0 or !value_module.is_object(call.arguments[0])) {
+        return console_log(rt, call);
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    const data = call.arguments[0];
+    var properties: ?std.ArrayList(Value) = null;
+    defer if (properties) |*list| list.deinit(gpa);
+    if (call.arguments.len > 1 and value_module.is_object(call.arguments[1])) {
+        var list: std.ArrayList(Value) = .empty;
+        const length = conversions.to_number(rt, try object.get_property(rt, call.arguments[1], intern.intern_latin1(rt, "length"))) catch |failure| {
+            list.deinit(gpa);
+            return failure;
+        };
+        var index: u32 = 0;
+        while (@as(f64, @floatFromInt(index)) < length) : (index += 1) {
+            const element = try object.get_property(rt, call.arguments[1], value_module.from_number(@floatFromInt(index)));
+            list.append(gpa, element) catch inspect.out_of_memory(rt);
+        }
+        properties = list;
+    }
+    var index_keys: std.ArrayList(Value) = .empty;
+    defer index_keys.deinit(gpa);
+    try __table_keys(rt, data, &index_keys);
+    const rows = index_keys.items.len;
+    var columns: std.ArrayList(TableColumn) = .empty;
+    defer {
+        for (columns.items) |*column| {
+            column.header.deinit(gpa);
+            for (column.cells) |*cell| {
+                cell.deinit(gpa);
+            }
+            gpa.free(column.cells);
+        }
+        columns.deinit(gpa);
+    }
+    const index_column = __table_column(rt, &columns, "(index)", rows);
+    for (index_keys.items, 0..) |key, row| {
+        __append_table_key(rt, &index_column.cells[row], key);
+    }
+    var values: TableColumn = .{};
+    values.cells = gpa.alloc(inspect.Text, rows) catch inspect.out_of_memory(rt);
+    for (values.cells) |*cell| {
+        cell.* = .empty;
+    }
+    defer {
+        for (values.cells) |*cell| {
+            cell.deinit(gpa);
+        }
+        gpa.free(values.cells);
+    }
+    var has_primitives = false;
+    var header: inspect.Text = .empty;
+    defer header.deinit(gpa);
+    for (index_keys.items, 0..) |index_key, row| {
+        const item = try object.get_property(rt, data, index_key);
+        const primitive = !value_module.is_object(item);
+        if (properties == null and primitive) {
+            has_primitives = true;
+            try __append_table_value(rt, &values.cells[row], item);
+            continue;
+        }
+        var keys: std.ArrayList(Value) = .empty;
+        defer keys.deinit(gpa);
+        if (properties) |list| {
+            keys.appendSlice(gpa, list.items) catch inspect.out_of_memory(rt);
+        } else {
+            try __table_keys(rt, item, &keys);
+        }
+        for (keys.items) |raw_key| {
+            const key = try conversions.to_property_key(rt, raw_key);
+            header.clearRetainingCapacity();
+            __append_table_key(rt, &header, key);
+            const column = __table_column(rt, &columns, header.items, rows);
+            if (primitive) {
+                continue;
+            }
+            var descriptor: object.PropertyDescriptor = .{};
+            if (!try object.get_own_property(rt, item, key, &descriptor)) {
+                continue;
+            }
+            const cell_value = try object.get_property(rt, item, key);
+            try __append_table_value(rt, &column.cells[row], cell_value);
+        }
+    }
+    if (has_primitives) {
+        var column = __table_column(rt, &columns, "Values", rows);
+        std.mem.swap([]inspect.Text, &column.cells, &values.cells);
+    }
+    var text: inspect.Text = .empty;
+    defer text.deinit(gpa);
+    render_table(rt, &text, columns.items, rows);
+    write_text(rt, .standard_output, text.items);
+    return undefined_value;
 }

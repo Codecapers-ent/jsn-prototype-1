@@ -155,7 +155,7 @@ pub const module_context: Context = .{
 };
 
 //
-// The context at the top level of a script, which eval code and the Function constructors parse:
+// The context at the top level of a script, which the Function constructors parse:
 // unlike a module's top level, `await` cannot stand there.
 //
 pub const script_context: Context = .{
@@ -224,6 +224,19 @@ pub const Parser = struct {
     peeked: ?Token,
 
     //
+    // The byte offset in the source just after the token before `current`, where the source text
+    // of a function or class that ends at that token ends.
+    //
+    previous_end: u32,
+
+    //
+    // The byte offset in the source of the start of each line a token starts on, indexed by the
+    // line less one, so source_offset can turn a node's location into a byte offset. Lines no
+    // token starts on hold 0.
+    //
+    line_starts: std.ArrayList(u32),
+
+    //
     // A stack of node indexes that the rules push the children of a list onto, then turn into a
     // NodeList with finish_list, so building a list allocates only when the stack grows.
     //
@@ -281,6 +294,8 @@ pub fn init_parser(
         .module_request_listener = module_request_listener,
         .current = undefined,
         .peeked = null,
+        .previous_end = 0,
+        .line_starts = .empty,
         .scratch = .empty,
         .labels = .empty,
         .context = module_context,
@@ -291,6 +306,7 @@ pub fn init_parser(
     parse_scopes.init_scope_state(&parser.scope_state);
     parser.current = try tokenizer_module.next_token(gpa, tokenizer, diagnostic);
     assert(parser.current.location.line >= 1);
+    try __note_line_start(gpa, parser);
 }
 
 //
@@ -302,6 +318,7 @@ pub fn deinit_parser(gpa: Allocator, parser: *Parser) void {
 
     parser.scratch.deinit(gpa);
     parser.labels.deinit(gpa);
+    parser.line_starts.deinit(gpa);
     parse_scopes.deinit_scope_state(gpa, &parser.scope_state);
 }
 
@@ -330,8 +347,8 @@ pub fn parse_module_item(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex 
 //
 // Parses the next top-level item of a script, as parse_module_item does for a module, or returns
 // null at the end of the script. A script holds only statement list items: an import or export
-// declaration is a syntax error there, and so is `import.meta`. The runtime parses eval code and
-// the source the Function constructors build with it.
+// declaration is a syntax error there, and so is `import.meta`. The runtime parses with it
+// the source the Function constructors build.
 //
 pub fn parse_script_item(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex {
     assert(parser.scratch.items.len == 0);
@@ -382,12 +399,42 @@ pub fn __parse_module_item_tree(gpa: Allocator, parser: *Parser) ParseError!Node
 pub fn advance(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.kind != .end_of_file or parser.peeked == null);
 
+    parser.previous_end = parser.current.end;
     if (parser.peeked) |token| {
         parser.current = token;
         parser.peeked = null;
+    } else {
+        parser.current = try tokenizer_module.next_token(gpa, parser.tokenizer, parser.diagnostic);
+    }
+    try __note_line_start(gpa, parser);
+}
+
+//
+// Notes in line_starts the byte offset where the current token's line starts.
+//
+pub fn __note_line_start(gpa: Allocator, parser: *Parser) Allocator.Error!void {
+    const token = &parser.current;
+    assert(token.location.line >= 1);
+    assert(token.location.column >= 1);
+    assert(token.start + 1 >= token.location.column);
+
+    const index: usize = @intCast(token.location.line - 1);
+    if (index < parser.line_starts.items.len) {
         return;
     }
-    parser.current = try tokenizer_module.next_token(gpa, parser.tokenizer, parser.diagnostic);
+    try parser.line_starts.appendNTimes(gpa, 0, index - parser.line_starts.items.len);
+    try parser.line_starts.append(gpa, token.start + 1 - @as(u32, @intCast(token.location.column)));
+}
+
+//
+// Returns the byte offset in the source of `location`, which must be where a token starts.
+//
+pub fn source_offset(parser: *const Parser, location: SourceLocation) u32 {
+    assert(location.line >= 1);
+    assert(location.line <= parser.line_starts.items.len);
+
+    const line_start = parser.line_starts.items[@intCast(location.line - 1)];
+    return line_start + @as(u32, @intCast(location.column - 1));
 }
 
 //

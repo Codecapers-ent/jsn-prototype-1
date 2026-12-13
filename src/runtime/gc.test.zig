@@ -158,3 +158,184 @@ test "finalize_cell leaves cells that are not objects alone" {
     gc.finalize_cell(rt, cell_of(rt, value));
     try test_runtime.expect_text(rt, .{ .value = value }, "a string cell that has nothing to finalize");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Weak containers. Garbage is made in noinline helpers and the stack below the test's frame is
+// scrubbed before collecting, so the conservative stack scan sees no stale pointer to it.
+// ---------------------------------------------------------------------------------------------
+
+const collection_table = @import("collection-table.zig");
+const collections = @import("builtins/collections.zig");
+const function = @import("function.zig");
+const object_layout = @import("object-layout.zig");
+const promise = @import("promise.zig");
+const value_array = @import("value-array.zig");
+
+//
+// Returns a new empty plain object.
+//
+fn new_object(rt: *Runtime) Value {
+    return test_runtime.construct(rt, "Object", &.{}).value;
+}
+
+//
+// Overwrites a stretch of stack below the caller with zeros, so no dead frame keeps a pointer.
+//
+noinline fn scrub_stack() void {
+    var buffer: [16384]u8 = undefined;
+    @memset(@as([*]volatile u8, &buffer)[0..buffer.len], 0);
+}
+
+//
+// Scrubs the stack, then collects.
+//
+fn collect_clean(rt: *Runtime) void {
+    scrub_stack();
+    gc.collect_garbage(rt);
+}
+
+noinline fn weak_ref_to_garbage(rt: *Runtime) Value {
+    return test_runtime.construct(rt, "WeakRef", &.{new_object(rt)}).value;
+}
+
+noinline fn add_garbage_entry(rt: *Runtime, map: Value) !void {
+    _ = try test_runtime.call_value(rt, "WeakMap.prototype.set", map, &.{ new_object(rt), new_object(rt) });
+}
+
+noinline fn add_garbage_member(rt: *Runtime, set: Value) !void {
+    _ = try test_runtime.call_value(rt, "WeakSet.prototype.add", set, &.{new_object(rt)});
+}
+
+noinline fn add_garbage_symbol_entry(rt: *Runtime, map: Value) !void {
+    const made = try test_runtime.call_value(rt, "Symbol", value_module.undefined_value, &.{});
+    _ = try test_runtime.call_value(rt, "WeakMap.prototype.set", map, &.{ made, new_object(rt) });
+}
+
+//
+// Registers a garbage target with `held` and `token`.
+//
+noinline fn register_garbage_target(rt: *Runtime, registry: Value, held: Value, token: Value) !void {
+    _ = try test_runtime.call_value(rt, "FinalizationRegistry.prototype.register", registry, &.{ new_object(rt), held, token });
+}
+
+//
+// Registers a live target with a garbage token.
+//
+noinline fn register_with_garbage_token(rt: *Runtime, registry: Value, target: Value) !void {
+    _ = try test_runtime.call_value(rt, "FinalizationRegistry.prototype.register", registry, &.{ target, test_runtime.number(7), new_object(rt) });
+}
+
+test "a WeakRef's target is cleared once nothing else reaches it, a reachable one stays" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.stack_base = @frameAddress();
+    const dead = weak_ref_to_garbage(rt);
+    const target = new_object(rt);
+    const alive = test_runtime.construct(rt, "WeakRef", &.{target}).value;
+    collect_clean(rt);
+    try testing.expectEqual(value_module.undefined_value, try test_runtime.call_value(rt, "WeakRef.prototype.deref", dead, &.{}));
+    try testing.expectEqual(target, try test_runtime.call_value(rt, "WeakRef.prototype.deref", alive, &.{}));
+}
+
+test "WeakMap entries die with their keys and values are marked through live keys (ephemerons)" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.stack_base = @frameAddress();
+    const empty_map = test_runtime.construct(rt, "WeakMap", &.{}).value;
+    const map = test_runtime.construct(rt, "WeakMap", &.{}).value;
+    try add_garbage_entry(rt, map);
+    try add_garbage_symbol_entry(rt, map);
+    // A chain written tail first: key -> middle -> last -> 42, so one pass cannot mark it all.
+    try add_chain(rt, map);
+    const key = new_object(rt);
+    try add_chain_head(rt, map, key);
+    collect_clean(rt);
+    const table = collection_table.table_of(map);
+    try testing.expectEqual(@as(u64, 3), table.collection.size);
+    try testing.expectEqual(@as(u64, 0), collection_table.table_of(empty_map).collection.size);
+    const middle = try test_runtime.call_value(rt, "WeakMap.prototype.get", map, &.{key});
+    try testing.expect(value_module.is_object(middle));
+    const last = try test_runtime.call_value(rt, "WeakMap.prototype.get", map, &.{middle});
+    try testing.expect(value_module.is_object(last));
+    const marker = try test_runtime.call_value(rt, "WeakMap.prototype.get", map, &.{last});
+    try testing.expectEqual(test_runtime.number(42), marker);
+}
+
+//
+// The chain's tail: middle -> last, last -> 42, both reachable only through the head's value.
+// Kept in a global slot of this file until add_chain_head links it.
+//
+var chain_middle: Value = 0;
+
+noinline fn add_chain(rt: *Runtime, map: Value) !void {
+    const middle = new_object(rt);
+    const last = new_object(rt);
+    _ = try test_runtime.call_value(rt, "WeakMap.prototype.set", map, &.{ last, test_runtime.number(42) });
+    _ = try test_runtime.call_value(rt, "WeakMap.prototype.set", map, &.{ middle, last });
+    chain_middle = middle;
+}
+
+noinline fn add_chain_head(rt: *Runtime, map: Value, key: Value) !void {
+    _ = try test_runtime.call_value(rt, "WeakMap.prototype.set", map, &.{ key, chain_middle });
+    chain_middle = 0;
+}
+
+test "WeakSet members die when nothing else reaches them" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.stack_base = @frameAddress();
+    const set = test_runtime.construct(rt, "WeakSet", &.{}).value;
+    try add_garbage_member(rt, set);
+    const member = new_object(rt);
+    _ = try test_runtime.call_value(rt, "WeakSet.prototype.add", set, &.{member});
+    collect_clean(rt);
+    try testing.expectEqual(@as(u64, 1), collection_table.table_of(set).collection.size);
+    try testing.expectEqual(value_module.true_value, try test_runtime.call_value(rt, "WeakSet.prototype.has", set, &.{member}));
+}
+
+test "FinalizationRegistry queues cleanup(held) for dead targets and forgets dead tokens" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.stack_base = @frameAddress();
+    const calls = test_runtime.construct(rt, "Array", &.{}).value;
+    const push = test_runtime.lookup(rt, "Array.prototype.push");
+    const cleanup = try function.create_bound_function(rt, push, calls, &.{});
+    const registry = test_runtime.construct(rt, "FinalizationRegistry", &.{cleanup}).value;
+    const unused = test_runtime.construct(rt, "FinalizationRegistry", &.{cleanup}).value;
+    const token = new_object(rt);
+    const target = new_object(rt);
+    const held = test_runtime.text(rt, "held value");
+    try register_garbage_target(rt, registry, held, token);
+    try register_with_garbage_token(rt, registry, target);
+    _ = try test_runtime.call_value(rt, "FinalizationRegistry.prototype.register", registry, &.{ target, test_runtime.number(8), token });
+    const jobs_before = rt.jobs.items.len;
+    collect_clean(rt);
+    try testing.expectEqual(jobs_before + 1, rt.jobs.items.len);
+    const layout = object_layout.layout_of(collections.RegistryObject, registry);
+    try testing.expectEqual(@as(u64, 2), layout.count);
+    try testing.expectEqual(value_module.empty_value, value_array.values_of(layout.cells)[2]);
+    try testing.expectEqual(@as(u64, 0), object_layout.layout_of(collections.RegistryObject, unused).count);
+    try testing.expectEqual(@as(?Value, null), promise.run_jobs(rt));
+    const length = try test_runtime.call_value(rt, "Array.prototype.at", calls, &.{test_runtime.number(0)});
+    try testing.expectEqual(held, length);
+    try testing.expectEqual(value_module.true_value, try test_runtime.call_value(rt, "FinalizationRegistry.prototype.unregister", registry, &.{token}));
+    try testing.expectEqual(@as(u64, 1), layout.count);
+}
+
+test "is_live counts non-cells and addresses outside the heap as live" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    try testing.expect(gc.is_live(rt, test_runtime.number(1)));
+    try testing.expect(gc.is_live(rt, value_module.from_pointer(value_module.tag_object, 0x10000)));
+    gc.mark_without_tracing(0);
+}

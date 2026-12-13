@@ -130,6 +130,8 @@ pub fn parse_function(
         .body = parts.body,
         .is_async = is_async,
         .is_generator = is_generator,
+        .source_start = parser_module.source_offset(parser, location),
+        .source_end = parser.previous_end,
     };
     if (kind == .expression) {
         return parser_module.add_node(gpa, parser, location, .{ .function_expression = function });
@@ -221,6 +223,8 @@ pub fn __parse_arrow_function_body(
             .body = body,
             .is_async = is_async,
             .is_expression = is_expression,
+            .source_start = parser_module.source_offset(parser, location),
+            .source_end = parser.previous_end,
         },
     });
 }
@@ -273,6 +277,8 @@ pub fn parse_method(
             .body = parts.body,
             .is_async = is_async,
             .is_generator = is_generator,
+            .source_start = parser_module.source_offset(parser, location),
+            .source_end = parser.previous_end,
         },
     });
 }

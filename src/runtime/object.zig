@@ -13,6 +13,7 @@ const std = @import("std");
 const array = @import("array.zig");
 const conversions = @import("conversions.zig");
 const errors = @import("errors.zig");
+const stack_limit = @import("stack-limit.zig");
 const function = @import("function.zig");
 const heap_module = @import("heap.zig");
 const intern = @import("intern.zig");
@@ -262,6 +263,7 @@ pub fn enter_native(rt: *Runtime) Thrown!void {
     if (rt.native_depth >= native_depth_max) {
         return errors.throw_range_error(rt, "Maximum call stack size exceeded");
     }
+    try stack_limit.check_stack(rt);
     rt.native_depth += 1;
 }
 

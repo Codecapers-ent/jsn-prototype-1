@@ -115,3 +115,116 @@ test "a saved return completion survives jsn_catch_completion and jsn_rethrow" {
     rt.pending_is_return = 0;
     try testing.expectEqual(n(3), exports.jsn_catch(rt));
 }
+
+fn expect_throws(rt: *@import("runtime-state.zig").Runtime, result: Value) !void {
+    try testing.expectEqual(exception_value, result);
+    _ = promise.take_exception(rt);
+}
+
+test "unary and conversion exports" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const symbol = test_runtime.lookup(rt, "Symbol.iterator");
+    try testing.expectEqual(n(-2), exports.jsn_negate(rt, n(2)));
+    try testing.expectEqual(n(-3), exports.jsn_bitwise_not(rt, n(2)));
+    try testing.expect(string.equals_latin1(rt, exports.jsn_typeof(rt, n(2)), "number"));
+    try testing.expectEqual(false_value, exports.jsn_logical_not(rt, n(2)));
+    try testing.expectEqual(true_value, exports.jsn_to_boolean(rt, n(2)));
+    try testing.expectEqual(n(12), exports.jsn_to_number(rt, test_runtime.text(rt, "12")));
+    try expect_throws(rt, exports.jsn_to_number(rt, symbol));
+    try testing.expectEqual(n(3), exports.jsn_to_numeric(rt, n(3)));
+    try testing.expectEqual(n(4), exports.jsn_increment(rt, n(3)));
+    try testing.expectEqual(n(2), exports.jsn_decrement(rt, n(3)));
+    try testing.expectEqual(symbol, exports.jsn_to_property_key(rt, symbol));
+    try testing.expect(string.equals_latin1(rt, exports.jsn_to_string(rt, n(5)), "5"));
+    try testing.expect(value_module.is_object(exports.jsn_to_object(rt, n(5))));
+    try testing.expectEqual(n(5), exports.jsn_require_object_coercible(rt, n(5)));
+    try expect_throws(rt, exports.jsn_require_object_coercible(rt, value_module.undefined_value));
+}
+
+test "property, object and array exports" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const key = test_runtime.text(rt, "k");
+    const target = exports.jsn_object_create(rt);
+    try testing.expectEqual(n(1), exports.jsn_set_property(rt, target, key, n(1)));
+    try testing.expectEqual(n(1), exports.jsn_get_property(rt, target, key));
+    _ = exports.jsn_define_data_property(rt, target, test_runtime.text(rt, "d"), n(2));
+    try testing.expectEqual(n(2), exports.jsn_get_property(rt, target, test_runtime.text(rt, "d")));
+    try testing.expectEqual(true_value, exports.jsn_delete_property(rt, target, key));
+    try testing.expectEqual(value_module.undefined_value, exports.jsn_get_property(rt, target, key));
+    try expect_throws(rt, exports.jsn_get_property(rt, value_module.undefined_value, key));
+    try expect_throws(rt, exports.jsn_set_property(rt, value_module.undefined_value, key, n(1)));
+    try expect_throws(rt, exports.jsn_delete_property(rt, value_module.undefined_value, key));
+    _ = exports.jsn_set_property(rt, n(1), key, n(1));
+    _ = promise.take_exception(rt);
+    _ = exports.jsn_object_set_prototype(rt, target, value_module.null_value);
+    _ = exports.jsn_object_set_prototype(rt, target, n(1));
+    _ = promise.take_exception(rt);
+
+    const list = exports.jsn_array_create(rt);
+    _ = exports.jsn_array_append(rt, list, n(1));
+    _ = exports.jsn_array_append(rt, list, n(2));
+    try testing.expectEqual(n(2), exports.jsn_get_property(rt, list, test_runtime.text(rt, "length")));
+    const values = [_]Value{ n(1), n(2), n(3) };
+    const from = exports.jsn_array_from_arguments(rt, 3, @intFromPtr(&values));
+    try testing.expectEqual(n(3), exports.jsn_get_property(rt, from, test_runtime.text(rt, "length")));
+    const rest = exports.jsn_rest_array(rt, 3, @intFromPtr(&values), 1);
+    try testing.expectEqual(n(2), exports.jsn_get_property(rt, rest, test_runtime.text(rt, "length")));
+    const empty_rest = exports.jsn_rest_array(rt, 3, @intFromPtr(&values), 5);
+    try testing.expectEqual(n(0), exports.jsn_get_property(rt, empty_rest, test_runtime.text(rt, "length")));
+
+    // Spread, CopyDataProperties and object rest.
+    const max = test_runtime.lookup(rt, "Math.max");
+    try testing.expectEqual(n(3), exports.jsn_call(rt, max, value_module.undefined_value, 3, @intFromPtr(&values)));
+    try testing.expectEqual(n(3), exports.jsn_call_spread(rt, max, value_module.undefined_value, from));
+    const object_constructor = test_runtime.lookup(rt, "Object");
+    try testing.expect(value_module.is_object(exports.jsn_construct(rt, object_constructor, 0, 0, object_constructor)));
+    try testing.expect(value_module.is_object(exports.jsn_construct_spread(rt, object_constructor, list, object_constructor)));
+    try expect_throws(rt, exports.jsn_call(rt, n(1), value_module.undefined_value, 0, 0));
+    const source = exports.jsn_object_create(rt);
+    _ = exports.jsn_set_property(rt, source, test_runtime.text(rt, "a"), n(1));
+    _ = exports.jsn_set_property(rt, source, test_runtime.text(rt, "b"), n(2));
+    const copy = exports.jsn_object_create(rt);
+    try testing.expectEqual(copy, exports.jsn_copy_data_properties(rt, copy, source));
+    try testing.expectEqual(n(2), exports.jsn_get_property(rt, copy, test_runtime.text(rt, "b")));
+    try testing.expectEqual(copy, exports.jsn_copy_data_properties(rt, copy, value_module.null_value));
+    const excluded = exports.jsn_array_create(rt);
+    _ = exports.jsn_array_append(rt, excluded, test_runtime.text(rt, "a"));
+    const rest_object = exports.jsn_object_rest(rt, source, excluded);
+    try testing.expectEqual(value_module.undefined_value, exports.jsn_get_property(rt, rest_object, test_runtime.text(rt, "a")));
+    try testing.expectEqual(n(2), exports.jsn_get_property(rt, rest_object, test_runtime.text(rt, "b")));
+}
+
+test "throw helper and global binding exports" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const text = "x";
+    try expect_throws(rt, exports.jsn_throw_reference_error(rt, @intFromPtr(text.ptr), 1));
+    try expect_throws(rt, exports.jsn_throw_syntax_error(rt, @intFromPtr(text.ptr), 1));
+    try expect_throws(rt, exports.jsn_throw_range_error(rt, @intFromPtr(text.ptr), 1));
+    try expect_throws(rt, exports.jsn_throw_uninitialized(rt, @intFromPtr(text.ptr), 1));
+    try expect_throws(rt, exports.jsn_throw_const_assignment(rt, @intFromPtr(text.ptr), 1));
+
+    const missing = exports.jsn_to_property_key(rt, test_runtime.text(rt, "no_such_global_binding"));
+    const math = exports.jsn_to_property_key(rt, test_runtime.text(rt, "Math"));
+    try testing.expect(value_module.is_object(exports.jsn_get_global(rt, math)));
+    try expect_throws(rt, exports.jsn_get_global(rt, missing));
+    try expect_throws(rt, exports.jsn_set_global(rt, missing, n(1)));
+    const name = exports.jsn_to_property_key(rt, test_runtime.text(rt, "globalThis"));
+    const global_this = exports.jsn_get_global(rt, name);
+    _ = exports.jsn_set_property(rt, global_this, test_runtime.text(rt, "g"), n(1));
+    try testing.expectEqual(n(7), exports.jsn_set_global(rt, exports.jsn_to_property_key(rt, test_runtime.text(rt, "g")), n(7)));
+    try testing.expect(string.equals_latin1(rt, exports.jsn_typeof_global(rt, missing), "undefined"));
+    try testing.expect(string.equals_latin1(rt, exports.jsn_typeof_global(rt, math), "object"));
+    try testing.expectEqual(value_module.undefined_value, exports.jsn_this_global(rt));
+    const environment = exports.jsn_environment_create(rt, 0, 2);
+    const words: [*]const u64 = @ptrFromInt(environment);
+    try testing.expectEqual(value_module.undefined_value, words[3]);
+}

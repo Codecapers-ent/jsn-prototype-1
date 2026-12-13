@@ -730,6 +730,10 @@ pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // Returns the builtinTag of Object.prototype.toString for an object's class.
 //
 pub fn builtin_tag_of(target: Value) []const u8 {
+    // IsArray sees through proxies (20.1.3.6 step 4).
+    if (object.is_array(target)) {
+        return "Array";
+    }
     if (object.is_callable(target)) {
         return "Function";
     }

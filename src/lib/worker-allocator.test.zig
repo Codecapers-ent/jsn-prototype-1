@@ -291,3 +291,26 @@ test "__allocator_of_free frees a block" {
     try expectEqual(0, worker_allocator.live_block_count);
     try expectEqual(.ok, worker_allocator_module.deinit_worker_allocator(&worker_allocator));
 }
+
+//
+// Checks trim_worker_allocator gives every cached large block back and keeps the allocator usable.
+//
+test "trim_worker_allocator gives the cached large blocks back" {
+    var worker_allocator: WorkerAllocator = undefined;
+    worker_allocator_module.init_worker_allocator(&worker_allocator, std.testing.allocator);
+    const gpa = worker_allocator_module.allocator_of(&worker_allocator);
+
+    const small = try gpa.alloc(u8, 10);
+    const large = try gpa.alloc(u8, large_length);
+    gpa.free(large);
+    try expectEqual(1, worker_allocator.large_cache.items.len);
+    try expectEqual(large_length, worker_allocator.large_cache_length);
+    worker_allocator_module.trim_worker_allocator(&worker_allocator);
+    try expectEqual(0, worker_allocator.large_cache.items.len);
+    try expectEqual(0, worker_allocator.large_cache_length);
+    try expectEqual(1, worker_allocator.live_block_count);
+    const again = try gpa.alloc(u8, large_length);
+    gpa.free(again);
+    gpa.free(small);
+    try expectEqual(.ok, worker_allocator_module.deinit_worker_allocator(&worker_allocator));
+}

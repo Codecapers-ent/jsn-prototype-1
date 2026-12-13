@@ -15,6 +15,7 @@ const typed_arrays = @import("typed-arrays.zig");
 const typed_arrays_test = @import("typed-arrays.test.zig");
 const value_array_test = @import("../value-array.test.zig");
 const value_module = @import("../value.zig");
+const test_runtime = @import("../test-runtime.zig");
 
 const testing = std.testing;
 const Runtime = runtime_state.Runtime;
@@ -89,6 +90,7 @@ test "DataView get and set every type in both byte orders" {
     var platform: platform_module.Platform = undefined;
     const rt = value_array_test.create_test_runtime(&platform);
     defer _ = realm.destroy_runtime(rt);
+    rt.stack_base = @frameAddress();
     const buffer = try make_buffer(rt, 16, null);
     const view = try make_view(rt, &.{buffer});
     const bytes = buffer_module.bytes_of(buffer_module.buffer_of(view_buffer(view)));
@@ -143,4 +145,24 @@ test "DataView get and set every type in both byte orders" {
 //
 fn view_buffer(view: Value) Value {
     return data_view.data_view_of(view).buffer;
+}
+
+test "DataView methods and constructor through their installed functions" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.stack_base = @frameAddress();
+    const n = test_runtime.number;
+    const yes = value_module.from_boolean(true);
+    const buffer = test_runtime.construct(rt, "ArrayBuffer", &.{n(8)}).value;
+    const view = test_runtime.construct(rt, "DataView", &.{ buffer, n(2) }).value;
+    try test_runtime.expect_value(test_runtime.call(rt, "DataView.prototype.setUint16", view, &.{ n(0), n(0x1234) }), undefined_value);
+    try test_runtime.expect_number(test_runtime.call(rt, "DataView.prototype.getUint16", view, &.{n(0)}), 0x1234);
+    try test_runtime.expect_number(test_runtime.call(rt, "DataView.prototype.getUint16", view, &.{ n(0), yes }), 0x3412);
+    try test_runtime.expect_number(test_runtime.call_getter(rt, "DataView.prototype.byteOffset", view), 2);
+    try test_runtime.expect_number(test_runtime.call_getter(rt, "DataView.prototype.byteLength", view), 6);
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "DataView", undefined_value, &.{buffer}), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.construct(rt, "DataView", &.{n(1)}), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "DataView.prototype.getInt8", view, &.{n(6)}), "RangeError");
 }

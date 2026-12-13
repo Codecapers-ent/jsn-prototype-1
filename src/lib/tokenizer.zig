@@ -110,6 +110,14 @@ pub const Token = struct {
     location: SourceLocation,
 
     //
+    // The byte offsets in the source of the token's first byte and of the byte after its last,
+    // so the parser can mark the source text of a function or class for
+    // Function.prototype.toString.
+    //
+    start: u32 = 0,
+    end: u32 = 0,
+
+    //
     // Whether a line terminator, or a comment holding one, came between the previous token and
     // this one.
     //
@@ -247,6 +255,11 @@ pub const Tokenizer = struct {
     location: SourceLocation,
 
     //
+    // The byte offset in the source of the next byte to read.
+    //
+    offset: u32,
+
+    //
     // Two buffers for the text of tokens, used in turn, so the text of the token before the
     // latest one is still there when the parser reads one token ahead.
     //
@@ -281,6 +294,7 @@ pub fn init_tokenizer(tokenizer: *Tokenizer, reader: *std.Io.Reader) void {
             .line = 1,
             .column = 1,
         },
+        .offset = 0,
         .text_buffers = .{ .empty, .empty },
         .raw_buffers = .{ .empty, .empty },
         .buffer_index = 0,
@@ -342,6 +356,8 @@ pub fn next_token(
     var token: Token = .{
         .kind = .end_of_file,
         .location = tokenizer.location,
+        .start = tokenizer.offset,
+        .end = tokenizer.offset,
         .newline_before = newline_before,
         .keyword = .none,
         .is_escaped = false,
@@ -406,6 +422,7 @@ pub fn next_token(
         },
     }
     token.raw = raw.items;
+    token.end = tokenizer.offset;
     assert(token.kind != .end_of_file);
     return token;
 }
@@ -439,6 +456,7 @@ pub fn rescan_regular_expression(
     var result = token;
     result.kind = .regular_expression;
     result.text = text.items;
+    result.end = tokenizer.offset;
     assert(result.text.len >= 2);
     return result;
 }
@@ -597,6 +615,7 @@ pub fn rescan_template_continuation(
     raw.clearRetainingCapacity();
     var result = token;
     result.kind = try __read_template_part(gpa, tokenizer, text, raw, &result, diagnostic);
+    result.end = tokenizer.offset;
     assert(result.kind == .template_middle or result.kind == .template_tail);
     return result;
 }
@@ -658,6 +677,7 @@ pub fn __advance_byte(tokenizer: *Tokenizer) void {
 
     tokenizer.reader.toss(1);
     tokenizer.location.column += 1;
+    tokenizer.offset += 1;
 }
 
 //
@@ -670,6 +690,7 @@ pub fn __advance_bytes(tokenizer: *Tokenizer, count: u32) void {
 
     tokenizer.reader.toss(count);
     tokenizer.location.column += count;
+    tokenizer.offset += count;
 }
 
 //
@@ -717,15 +738,19 @@ pub fn __advance_line_terminator(tokenizer: *Tokenizer) error{ReadFailed}!void {
     const line = tokenizer.location.line;
     if (byte == '\r') {
         tokenizer.reader.toss(1);
+        tokenizer.offset += 1;
         if (try __peek_byte(tokenizer, 0) == '\n') {
             tokenizer.reader.toss(1);
+            tokenizer.offset += 1;
         }
     } else if (byte == '\n') {
         tokenizer.reader.toss(1);
+        tokenizer.offset += 1;
     } else {
         assert(byte == 0xE2);
         assert(try __peek_byte(tokenizer, 2) != null);
         tokenizer.reader.toss(3);
+        tokenizer.offset += 3;
     }
     tokenizer.location.line = line + 1;
     tokenizer.location.column = 1;
@@ -934,6 +959,7 @@ pub fn __skip_ascii_whitespace_run(
         assert(count <= bytes.len);
         tokenizer.location.column = column;
         tokenizer.reader.toss(count);
+        tokenizer.offset += @intCast(count);
         if (count < bytes.len) {
             return;
         }
