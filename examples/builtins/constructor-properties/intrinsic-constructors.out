@@ -1,0 +1,8 @@
+%TypedArray%: name TypedArray, length 0, read-only hidden fixed
+GeneratorFunction: name GeneratorFunction, length 1, read-only hidden fixed
+AsyncFunction: name AsyncFunction, length 1, read-only hidden fixed
+AsyncGeneratorFunction: name AsyncGeneratorFunction, length 1, read-only hidden fixed
+true true
+true true
+true
+true

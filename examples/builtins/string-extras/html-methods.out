@@ -1,0 +1,9 @@
+<big>hi</big> <blink>hi</blink> <b>hi</b> <tt>hi</tt>
+<i>hi</i> <small>hi</small> <strike>hi</strike> <sub>hi</sub> <sup>hi</sup>
+<a name="top">hi</a> <font color="red">hi</font> <font size="7">hi</font> <a href="a.html">hi</a>
+<a name="say &quot;hi&quot;">hi</a> <a href="x&quot;y&quot;z">hi</a>
+<font color="<&>">hi</font> <b><b></b>
+<a name="undefined">hi</a> <font size="undefined">hi</font> <a href="null">hi</a>
+<b>42</b> <sup>true</sup>
+anchor/1 big/0 blink/0 bold/0 fixed/0 fontcolor/1 fontsize/1 italics/0 link/1 small/0 strike/0 sub/0 sup/0
+true

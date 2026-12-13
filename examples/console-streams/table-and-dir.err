@@ -1,0 +1,15 @@
+[ { name: 'a', count: 1 }, { name: 'b', count: 22 } ]
+Map(1) { 'key' => { nested: [ 1, 2, 3 ] } }
+{ depth: { one: { two: [Object] } } }
+a string from warn 1 true null undefined
+[ 1, <1 empty item>, 3 ] Set(1) { 'x' } Symbol(s)
+  {
+    multi: 'line',
+    object: [
+      'with',   'an',
+      'array',  'that',
+      'is',     'long',
+      'enough', 'to',
+      'wrap',   'here'
+    ]
+  }

@@ -1,0 +1,5 @@
+sync: start
+async function: before await
+microtask 3: log, queued by microtask 1
+timer 0: log
+timer 100: log

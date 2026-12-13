@@ -1,0 +1,7 @@
+a string 42 true null undefined
+{ nested: { values: [ 1, 'two', [Object] ] } }
+[ 1, 2, 3 ] Map(1) { 'key' => 'value' } Set(1) { 1 }
+format is 7
+
+Group
+  indented { by: 'the group' }
