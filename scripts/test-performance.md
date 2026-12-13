@@ -11,5 +11,6 @@ scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
 | --- | --- | --- |
 | `<compiler>` | Yes | The path of the jsn compiler to test. The targets are for a compiler built with `-Doptimize=ReleaseFast`. |
 | `<log-directory>` | Yes | The directory to write each test's log and the results file to. It is made if it does not exist. |
+| `<test-to-skip>...` | No | The names of tests to leave out, such as `perf-parallel-scaling`. A skipped test is not run and is not in the overview. CI leaves out `perf-parallel-scaling`. |
 
 It prints each test's log as it goes, so every measurement shows in a CI log, then the overview, which it also appends to the run summary in CI. It exits with code 0 and prints `PASS` when every test met its targets, and exits with code 1 and prints `FAIL` otherwise.
