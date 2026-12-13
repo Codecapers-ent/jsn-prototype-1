@@ -220,7 +220,11 @@ pub fn link_modules(rt: *Runtime) Thrown!void {
 pub fn evaluate(rt: *Runtime, start: u64) Value {
     var index = start;
     var record = record_of(rt, index);
-    if (record.status == .evaluating_async or record.status == .evaluated) {
+    // A module whose evaluation threw keeps its own record: the stack members of a failed
+    // evaluation have no [[CycleRoot]], and every later evaluation rejects with its
+    // [[EvaluationError]].
+    const threw = record.evaluation_error != empty_value;
+    if ((record.status == .evaluating_async or record.status == .evaluated) and !threw) {
         index = record.cycle_root;
         record = record_of(rt, index);
     }

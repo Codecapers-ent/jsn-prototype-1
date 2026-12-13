@@ -39,3 +39,14 @@ test "Symbol makes symbols, Symbol.for shares them and keyFor finds their keys" 
     const boxed = try test_runtime.call_value(rt, "Object", undefined_value, &.{made});
     try test_runtime.expect_value(call(rt, "Symbol.prototype.valueOf", boxed, &.{}), made);
 }
+
+test "Symbol.for registers a new key once" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const first = try test_runtime.call_value(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "fresh-key")});
+    const other = try test_runtime.call_value(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "other-key")});
+    try testing.expect(first != other);
+    try test_runtime.expect_value(call(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "other-key")}), other);
+}

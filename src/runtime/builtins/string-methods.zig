@@ -15,6 +15,7 @@ const object_layout = @import("../object-layout.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const unicode_normalization = @import("../unicode-normalization.zig");
+const unicode_case = @import("../unicode-case.zig");
 const value_module = @import("../value.zig");
 
 const Allocator = std.mem.Allocator;
@@ -1163,72 +1164,25 @@ pub fn substr(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Appends the lower-case mapping of a code point. Covers ASCII, Latin-1, Latin Extended-A,
-// Greek and Cyrillic; other code points are kept.
+// Appends the full lower-case mapping of a code point (unicode-case.zig), without the
+// Final_Sigma context.
 //
 pub fn append_lower(rt: *Runtime, list: *UnitList, code_point: u21) void {
-    const mapped: u21 = switch (code_point) {
-        'A'...'Z', 0xC0...0xD6, 0xD8...0xDE => code_point + 0x20,
-        0x100...0x12F, 0x132...0x137, 0x14A...0x177 => code_point | 1,
-        0x139...0x148, 0x179...0x17E => if (code_point & 1 == 1) code_point + 1 else code_point,
-        0x130 => {
-            append_code_point(rt, list, 'i');
-            append_code_point(rt, list, 0x307);
-            return;
-        },
-        0x178 => 0xFF,
-        0x1C4, 0x1C7, 0x1CA => code_point + 2,
-        0x1C5, 0x1C8, 0x1CB => code_point + 1,
-        0x386 => 0x3AC,
-        0x388...0x38A => code_point + 37,
-        0x38C => 0x3CC,
-        0x38E, 0x38F => code_point + 63,
-        0x391...0x3A1, 0x3A3...0x3AB => code_point + 32,
-        0x400...0x40F => code_point + 80,
-        0x410...0x42F => code_point + 32,
-        0x460...0x481, 0x48A...0x4BF, 0x4D0...0x52F => code_point | 1,
-        0x1E00...0x1E95, 0x1EA0...0x1EFF => code_point | 1,
-        0x531...0x556 => code_point + 48,
-        0xFF21...0xFF3A => code_point + 32,
-        else => code_point,
-    };
-    append_code_point(rt, list, mapped);
+    const mapping = unicode_case.to_lower(code_point);
+    for (mapping.slice()) |point| {
+        append_code_point(rt, list, point);
+    }
 }
 
 //
-// Appends the upper-case mapping of a code point (the inverse ranges of append_lower, with
-// ß becoming SS).
+// Appends the full upper-case mapping of a code point (unicode-case.zig), with the
+// unconditional SpecialCasing mappings such as ß becoming SS.
 //
 pub fn append_upper(rt: *Runtime, list: *UnitList, code_point: u21) void {
-    const mapped: u21 = switch (code_point) {
-        'a'...'z', 0xE0...0xF6, 0xF8...0xFE => code_point - 0x20,
-        0xDF => {
-            append_code_point(rt, list, 'S');
-            append_code_point(rt, list, 'S');
-            return;
-        },
-        0xB5 => 0x39C,
-        0xFF => 0x178,
-        0x101...0x12F, 0x133...0x137, 0x14B...0x177 => if (code_point & 1 == 1) code_point - 1 else code_point,
-        0x13A...0x148, 0x17A...0x17E => if (code_point & 1 == 0) code_point - 1 else code_point,
-        0x131 => 'I',
-        0x1C6, 0x1C9, 0x1CC => code_point - 2,
-        0x1C5, 0x1C8, 0x1CB => code_point - 1,
-        0x3AC => 0x386,
-        0x3AD...0x3AF => code_point - 37,
-        0x3CC => 0x38C,
-        0x3CD, 0x3CE => code_point - 63,
-        0x3C2 => 0x3A3,
-        0x3B1...0x3C1, 0x3C3...0x3CB => code_point - 32,
-        0x430...0x44F => code_point - 32,
-        0x450...0x45F => code_point - 80,
-        0x461...0x481, 0x48B...0x4BF, 0x4D1...0x52F => if (code_point & 1 == 1) code_point - 1 else code_point,
-        0x1E01...0x1E95, 0x1EA1...0x1EFF => if (code_point & 1 == 1) code_point - 1 else code_point,
-        0x561...0x586 => code_point - 48,
-        0xFF41...0xFF5A => code_point - 32,
-        else => code_point,
-    };
-    append_code_point(rt, list, mapped);
+    const mapping = unicode_case.to_upper(code_point);
+    for (mapping.slice()) |point| {
+        append_code_point(rt, list, point);
+    }
 }
 
 //
@@ -1256,13 +1210,11 @@ pub fn map_case(rt: *Runtime, text: Value, upper: bool) Value {
 }
 
 //
-// The lower case of a capital sigma: ς at the end of a word (a letter before it and none
-// after), else σ.
+// The lower case of a capital sigma: ς where the Final_Sigma context holds (a cased letter
+// before it and none after, past case-ignorable characters), else σ.
 //
 pub fn final_sigma(units: []const u16, position: usize) u21 {
-    const before_is_letter = position > 0 and is_cased_letter(units[position - 1]);
-    const after_is_letter = position + 1 < units.len and is_cased_letter(units[position + 1]);
-    if (before_is_letter and !after_is_letter) {
+    if (unicode_case.is_final_sigma(units, position)) {
         return 0x3C2;
     }
     return 0x3C3;

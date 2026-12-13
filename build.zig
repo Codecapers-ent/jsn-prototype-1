@@ -106,7 +106,7 @@ pub const RuntimeImages = struct {
 //
 // Compiles the runtime in src/runtime/ into the two runtime images and returns their paths. Each
 // image is a freestanding, position-independent static ELF executable with every jsn_ function
-// exported and its symbol table kept, so jsn's linker can place it in an executable for any
+// exported in its dynamic symbol table (.dynsym) and debug info and .symtab stripped, so jsn's linker can place it in an executable for any
 // operating system and find the functions by name. The images are always optimized, whatever
 // -Doptimize says, because every compiled program runs them. The options keep the code free of
 // anything an operating system would have to supply: no thread-local storage (single-threaded),
@@ -152,7 +152,7 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
             .single_threaded = true,
             .stack_protector = false,
             .red_zone = false,
-            .strip = false,
+            .strip = true,
             .pic = true,
             .unwind_tables = .none,
         }),

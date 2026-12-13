@@ -275,18 +275,18 @@ pub fn init_platform(platform: *Platform, os: Os, imports: [*]const u64) void {
 //
 pub fn write_bytes(platform: *const Platform, stream: Stream, bytes: []const u8) bool {
     assert(bytes.len < (1 << 32));
+    var handle = platform.standard_output;
+    if (stream == .standard_error) {
+        handle = platform.standard_error;
+    }
     switch (platform.os) {
         .linux => {
-            return platform_linux.write(@intFromEnum(stream), bytes);
+            return platform_linux.write(@intCast(handle), bytes);
         },
         .macos => {
-            return platform_macos.write(platform.imports, @intFromEnum(stream), bytes);
+            return platform_macos.write(platform.imports, @intCast(handle), bytes);
         },
         .windows => {
-            var handle = platform.standard_output;
-            if (stream == .standard_error) {
-                handle = platform.standard_error;
-            }
             return platform_windows.write(platform.imports, handle, bytes);
         },
     }

@@ -106,6 +106,21 @@ pub const Intrinsic = enum(u32) {
     iterator_constructor,
     iterator_helper_prototype,
     wrap_for_valid_iterator_prototype,
+    data_view_prototype,
+    typed_array_constructor,
+    typed_array_prototype,
+    int8_array_prototype,
+    uint8_array_prototype,
+    uint8_clamped_array_prototype,
+    int16_array_prototype,
+    uint16_array_prototype,
+    int32_array_prototype,
+    uint32_array_prototype,
+    float16_array_prototype,
+    float32_array_prototype,
+    float64_array_prototype,
+    big_int64_array_prototype,
+    big_uint64_array_prototype,
 };
 
 //

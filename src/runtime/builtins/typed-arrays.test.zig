@@ -97,3 +97,90 @@ test "SharedArrayBuffer grows and refuses ArrayBuffer methods" {
     try testing.expect(buffer_module.is_shared(buffer_module.buffer_of(part)));
     try testing.expectError(error.Thrown, typed_arrays.to_index(rt, value_module.from_number(-1)));
 }
+
+//
+// Returns `number` as a Value.
+//
+pub fn number(value: f64) Value {
+    return value_module.from_number(value);
+}
+
+test "typed array constructors cover every overload" {
+    const array_module = @import("../array.zig");
+    const elements = @import("../typed-array-elements.zig");
+    const typed_array_module = @import("../typed-array-object.zig");
+    var platform: platform_module.Platform = undefined;
+    const rt = value_array_test.create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const uint8 = try global_constructor(rt, "Uint8Array");
+    const int16 = try global_constructor(rt, "Int16Array");
+    const big = try global_constructor(rt, "BigInt64Array");
+    try testing.expectEqual(number(1), try object.get_property(rt, uint8, define.key_of(rt, "BYTES_PER_ELEMENT")));
+    try testing.expectEqual(number(8), try object.get_property(rt, big, define.key_of(rt, "BYTES_PER_ELEMENT")));
+
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{}, undefined_value), .uint8));
+    try testing.expectError(error.Thrown, typed_arrays.abstract_constructor(rt, &make_call(undefined_value, &.{}, uint8)));
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{number(-1)}, uint8), .uint8));
+    try testing.expectError(error.Thrown, typed_arrays.allocate_typed_array(rt, uint8, .float64, 1 << 40));
+
+    const empty = try typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{}, uint8), .uint8);
+    try testing.expectEqual(@as(u64, 0), typed_array_module.length_of(typed_array_module.typed_array_of(empty)));
+
+    const list = array_module.create_array_from(rt, &.{ number(1), number(300), number(-1) });
+    const from_list = try typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{list}, uint8), .uint8);
+    const view = typed_array_module.typed_array_of(from_list);
+    try testing.expectEqual(@as(u64, 3), typed_array_module.length_of(view));
+    try testing.expectEqual(@as(f64, 44), typed_array_module.load_element_number(view, 1));
+    try testing.expectEqual(@as(f64, 255), typed_array_module.load_element_number(view, 2));
+
+    const getter = make_call(from_list, &.{}, undefined_value);
+    try testing.expectEqual(number(3), try typed_arrays.length_getter(rt, &getter));
+    try testing.expectEqual(number(3), try typed_arrays.view_byte_length_getter(rt, &getter));
+    try testing.expectEqual(number(0), try typed_arrays.byte_offset_getter(rt, &getter));
+    try testing.expectEqual(view.buffer, try typed_arrays.buffer_getter(rt, &getter));
+    try testing.expect(try typed_arrays.string_tag_getter(rt, &getter) != undefined_value);
+    try testing.expectEqual(undefined_value, try typed_arrays.string_tag_getter(rt, &make_call(number(1), &.{}, undefined_value)));
+    try testing.expectError(error.Thrown, typed_arrays.length_getter(rt, &make_call(list, &.{}, undefined_value)));
+    try testing.expectEqual(list, try typed_arrays.species_getter(rt, &make_call(list, &.{}, undefined_value)));
+
+    const widened = try typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{from_list}, int16), .int16);
+    try testing.expectEqual(@as(f64, 255), typed_array_module.load_element_number(typed_array_module.typed_array_of(widened), 2));
+    const copied = try typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{from_list}, uint8), .uint8);
+    try testing.expectEqual(@as(f64, 44), typed_array_module.load_element_number(typed_array_module.typed_array_of(copied), 1));
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{from_list}, big), .big_int64));
+    const bigs = try typed_arrays.allocate_typed_array(rt, big, .big_int64, 2);
+    typed_array_module.store_element_bits(typed_array_module.typed_array_of(bigs), 1, 7);
+    const big_copy = try typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{bigs}, big), .big_uint64);
+    try testing.expectEqual(@as(u64, 7), typed_array_module.load_element_bits(typed_array_module.typed_array_of(big_copy), 1));
+
+    const like = object.create_plain_object(rt);
+    object.define_builtin_property(rt, like, define.key_of(rt, "length"), number(2));
+    object.define_builtin_property(rt, like, define.key_of(rt, "1"), number(9));
+    const from_like = try typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{like}, int16), .int16);
+    try testing.expectEqual(@as(f64, 9), typed_array_module.load_element_number(typed_array_module.typed_array_of(from_like), 1));
+
+    const buffer_constructor = try global_constructor(rt, "ArrayBuffer");
+    const buffer = try typed_arrays.array_buffer_constructor(rt, &make_call(undefined_value, &.{number(8)}, buffer_constructor));
+    const whole = try typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{ buffer, number(2) }, int16), .int16);
+    try testing.expectEqual(@as(u64, 3), typed_array_module.length_of(typed_array_module.typed_array_of(whole)));
+    const part = try typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{ buffer, number(2), number(1) }, int16), .int16);
+    try testing.expectEqual(@as(u64, 1), typed_array_module.length_of(typed_array_module.typed_array_of(part)));
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{ buffer, number(1) }, int16), .int16));
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{ buffer, number(10) }, int16), .int16));
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{ buffer, number(2), number(4) }, int16), .int16));
+    const odd = try typed_arrays.array_buffer_constructor(rt, &make_call(undefined_value, &.{number(3)}, buffer_constructor));
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{odd}, int16), .int16));
+
+    const options = object.create_plain_object(rt);
+    object.define_builtin_property(rt, options, define.key_of(rt, "maxByteLength"), number(16));
+    const resizable = try typed_arrays.array_buffer_constructor(rt, &make_call(undefined_value, &.{ number(4), options }, buffer_constructor));
+    const tracking = try typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{resizable}, uint8), .uint8);
+    try testing.expect(typed_array_module.is_length_tracking(typed_array_module.typed_array_of(tracking)));
+    buffer_module.set_byte_length(buffer_module.buffer_of(resizable), 12);
+    try testing.expectEqual(@as(u64, 12), typed_array_module.length_of(typed_array_module.typed_array_of(tracking)));
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{ resizable, number(13) }, uint8), .uint8));
+    buffer_module.detach(buffer_module.buffer_of(resizable));
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{resizable}, uint8), .uint8));
+    try testing.expectError(error.Thrown, typed_arrays.construct_typed_array(rt, &make_call(undefined_value, &.{tracking}, uint8), .uint8));
+    try testing.expectEqual(runtime_state.Intrinsic.big_uint64_array_prototype, typed_arrays.prototype_intrinsic(elements.ElementType.big_uint64));
+}

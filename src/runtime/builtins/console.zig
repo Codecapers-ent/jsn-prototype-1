@@ -222,7 +222,8 @@ pub fn write_line(rt: *Runtime, stream: platform_module.Stream, arguments: []con
 
 //
 // Writes formatted text and a line break to `stream` in one write, every line indented by the
-// open groups.
+// open groups. A failed write (a full disk, a closed pipe) ends the program with exit code 1, since
+// the program's output is lost.
 //
 pub fn write_text(rt: *Runtime, stream: platform_module.Stream, bytes: []const u8) void {
     var line: inspect.Text = .empty;
@@ -235,7 +236,9 @@ pub fn write_text(rt: *Runtime, stream: platform_module.Stream, bytes: []const u
         }
     }
     inspect.append_bytes(rt, &line, "\n");
-    _ = platform_module.write_bytes(&rt.platform, stream, line.items);
+    if (!platform_module.write_bytes(&rt.platform, stream, line.items)) {
+        platform_module.exit_process(&rt.platform, 1);
+    }
 }
 
 //

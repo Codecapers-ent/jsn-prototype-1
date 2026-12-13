@@ -577,9 +577,15 @@ pub fn build_match(rt: *Runtime, program: *const engine.Program, input: Value, c
     var groups = undefined_value;
     if (program.names.items.len != 0) {
         groups = object.create_object(rt, null_value);
-        for (program.names.items) |entry| {
+        for (program.names.items, 0..) |entry, position| {
+            // Duplicate names (in different alternatives) give one property: the group that took
+            // part.
+            if (!engine.is_first_name(program, position)) {
+                continue;
+            }
             const key = name_key(rt, entry.name);
-            try object.create_data_property_or_throw(rt, groups, key, capture_value(rt, input, captures, entry.index));
+            const index = engine.matched_group_index(program, entry.name, captures);
+            try object.create_data_property_or_throw(rt, groups, key, capture_value(rt, input, captures, index));
         }
     }
     try object.create_data_property_or_throw(rt, result, define.key_of(rt, "groups"), groups);
@@ -600,7 +606,7 @@ pub fn build_match(rt: *Runtime, program: *const engine.Program, input: Value, c
             }
             array.append(rt, indices, pair);
             for (program.names.items) |entry| {
-                if (entry.index == index) {
+                if (entry.index == index and engine.matched_group_index(program, entry.name, captures) == index) {
                     try object.create_data_property_or_throw(rt, index_groups, name_key(rt, entry.name), pair);
                 }
             }

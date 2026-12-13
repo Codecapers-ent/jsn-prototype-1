@@ -73,3 +73,63 @@ test "lower_script frees everything when an allocation fails" {
         &parsed,
     });
 }
+
+test "parse_script parses every top-level item of a script into one tree" {
+    const gpa = std.testing.allocator;
+    var parsed: lower_script.ParsedScript = undefined;
+    try lower_script.parse_script(gpa, "var a = 1;\nlet b = import('m');\na + b;", &parsed);
+    defer lower_script.free_parsed_script(gpa, &parsed);
+    try expectEqual(3, parsed.items.items.len);
+    var lowered: LoweredModule = undefined;
+    try lower_script.lower_script(gpa, &parsed.tree, parsed.items.items, &lowered);
+    lower_module.free_lowered_module(gpa, &lowered);
+}
+
+test "parse_script parses an empty script into no items" {
+    const gpa = std.testing.allocator;
+    var parsed: lower_script.ParsedScript = undefined;
+    try lower_script.parse_script(gpa, "", &parsed);
+    defer lower_script.free_parsed_script(gpa, &parsed);
+    try expectEqual(0, parsed.items.items.len);
+}
+
+test "parse_script reports a syntax error with its message and frees everything" {
+    const gpa = std.testing.allocator;
+    var parsed: lower_script.ParsedScript = undefined;
+    const result = lower_script.parse_script(gpa, "export var a = 1;", &parsed);
+    try std.testing.expectError(error.InvalidSyntax, result);
+    const message = "Cannot use export outside a module.";
+    try std.testing.expectEqualStrings(message, parsed.diagnostic.message);
+    try expectEqual(1, parsed.diagnostic.location.line);
+}
+
+//
+// Parses a script once and frees it, for checkAllAllocationFailures.
+//
+fn check_parse_script(gpa: Allocator) !void {
+    var parsed: lower_script.ParsedScript = undefined;
+    const source = "var a = [1, 2];\nfunction f() { return a; }\nf();";
+    try lower_script.parse_script(gpa, source, &parsed);
+    lower_script.free_parsed_script(gpa, &parsed);
+}
+
+test "parse_script frees everything when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, check_parse_script, .{});
+}
+
+test "parse_script rejects the eval sources that must throw a SyntaxError" {
+    const gpa = std.testing.allocator;
+    const sources = [_][]const u8{ "1 +", "let let = 1", "return 1", "with (Math) {}" };
+    for (sources) |source| {
+        var parsed: lower_script.ParsedScript = undefined;
+        const result = lower_script.parse_script(gpa, source, &parsed);
+        try std.testing.expectError(error.InvalidSyntax, result);
+    }
+}
+
+test "__parse_script_ignore_request takes a specifier and keeps nothing" {
+    var context: u8 = 0;
+    const location: @import("diagnostic.zig").SourceLocation = .{ .line = 1, .column = 1 };
+    try lower_script.__parse_script_ignore_request(&context, std.testing.allocator, "m", location);
+    try expectEqual(0, context);
+}

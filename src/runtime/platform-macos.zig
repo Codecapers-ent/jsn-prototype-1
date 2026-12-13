@@ -108,7 +108,7 @@ pub fn imported(comptime Function: type, imports: [*]const u64, index: u32) Func
 // written.
 //
 pub fn write(imports: [*]const u64, descriptor: u32, bytes: []const u8) bool {
-    assert(descriptor == 1 or descriptor == 2);
+    assert(descriptor < (1 << 31));
     const function = imported(WriteFunction, imports, macos_index.write);
     const result = function(@intCast(descriptor), bytes.ptr, bytes.len);
     if (result < 0) {

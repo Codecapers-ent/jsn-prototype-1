@@ -7,6 +7,7 @@
 const std = @import("std");
 const array = @import("array.zig");
 const bigint = @import("bigint.zig");
+const collections = @import("builtins/collections.zig");
 const conversions = @import("conversions.zig");
 const date = @import("builtins/date.zig");
 const define = @import("builtins/define.zig");
@@ -597,6 +598,10 @@ pub fn __format_raw_frame(
             }
             return false;
         },
+        .map_iterator, .set_iterator => {
+            append_bytes(rt, &frame.open, __iterator_brace(value, frame.class));
+            return false;
+        },
         .promise => {
             __append_prefix(rt, &frame.open, constructor, tag, "Promise", null);
             append_bytes(rt, &frame.open, "{");
@@ -848,6 +853,9 @@ pub fn format_entries(rt: *Runtime, context: *Context, entries: *std.ArrayList(T
         .map, .set => {
             return format_collection(rt, context, entries, value, class, level);
         },
+        .map_iterator, .set_iterator => {
+            return format_collection_iterator(rt, context, entries, value, class, level);
+        },
         .weak_map, .weak_set => {
             var entry: Text = .empty;
             append_bytes(rt, &entry, "<items unknown>");
@@ -924,15 +932,22 @@ pub fn format_array_items(rt: *Runtime, context: *Context, entries: *std.ArrayLi
         index += 1;
     }
     if (index < length) {
-        var entry: Text = .empty;
-        append_bytes(rt, &entry, "... ");
-        append_integer(rt, &entry, length - index);
-        append_bytes(rt, &entry, " more item");
-        if (length - index > 1) {
-            append_bytes(rt, &entry, "s");
-        }
-        __append_entry(rt, entries, entry);
+        __append_more_items(rt, entries, length - index);
     }
+}
+
+//
+// Appends the `... n more item(s)` entry that ends a list cut at 100 items.
+//
+pub fn __append_more_items(rt: *Runtime, entries: *std.ArrayList(Text), remaining: u64) void {
+    var entry: Text = .empty;
+    append_bytes(rt, &entry, "... ");
+    append_integer(rt, &entry, remaining);
+    append_bytes(rt, &entry, " more item");
+    if (remaining > 1) {
+        append_bytes(rt, &entry, "s");
+    }
+    __append_entry(rt, entries, entry);
 }
 
 //
@@ -950,17 +965,85 @@ pub fn format_collection(rt: *Runtime, context: *Context, entries: *std.ArrayLis
     context.indentation += 2;
     defer context.indentation -= 2;
     var position: u64 = 0;
+    var shown: u64 = 0;
     while (position < collection.used) {
         const pair = value_array.values_of(collection.entries)[position * 2 ..][0..2];
         position += 1;
         if (pair[0] == value_module.empty_value) {
             continue;
         }
+        if (shown == array_items_max) {
+            __append_more_items(rt, entries, collection.size - shown);
+            return;
+        }
+        shown += 1;
         var entry: Text = .empty;
         try format_value(rt, context, &entry, pair[0], level);
         if (class == .map) {
             append_bytes(rt, &entry, " => ");
             try format_value(rt, context, &entry, pair[1], level);
+        }
+        __append_entry(rt, entries, entry);
+    }
+}
+
+//
+// The opening brace of a Map or Set iterator: `[Map Entries] {` for an entries iterator (a Set's
+// too), else `[Map Iterator] {` or `[Set Iterator] {`.
+//
+pub fn __iterator_brace(value: Value, class: ObjectClass) []const u8 {
+    const iterator = object_layout.layout_of(collections.CollectionIteratorObject, value);
+    const entries = iterator.kind == object_layout.iteration_kind.entries;
+    if (class == .map_iterator) {
+        return if (entries) "[Map Entries] {" else "[Map Iterator] {";
+    }
+    return if (entries) "[Set Entries] {" else "[Set Iterator] {";
+}
+
+//
+// formatIterator: the entries a Map or Set iterator has left, without consuming them. An entries
+// iterator prints each as `[ key, value ]`; at most 100 are shown.
+//
+pub fn format_collection_iterator(rt: *Runtime, context: *Context, entries: *std.ArrayList(Text), value: Value, class: ObjectClass, level: u64) Thrown!void {
+    const iterator = object_layout.layout_of(collections.CollectionIteratorObject, value);
+    if (iterator.collection == value_module.undefined_value) {
+        return;
+    }
+    const collection = object_layout.layout_of(object_layout.CollectionObject, iterator.collection);
+    context.indentation += 2;
+    defer context.indentation -= 2;
+    var position: u64 = iterator.position;
+    var shown: u64 = 0;
+    while (position < collection.used) {
+        const pair = value_array.values_of(collection.entries)[position * 2 ..][0..2];
+        position += 1;
+        if (pair[0] == value_module.empty_value) {
+            continue;
+        }
+        if (shown == array_items_max) {
+            var remaining: u64 = 0;
+            var rest = position - 1;
+            while (rest < collection.used) : (rest += 1) {
+                if (value_array.values_of(collection.entries)[rest * 2] != value_module.empty_value) {
+                    remaining += 1;
+                }
+            }
+            __append_more_items(rt, entries, remaining);
+            return;
+        }
+        shown += 1;
+        const second = if (class == .set_iterator) pair[0] else pair[1];
+        var entry: Text = .empty;
+        if (iterator.kind == object_layout.iteration_kind.entries) {
+            append_bytes(rt, &entry, "[ ");
+            try format_value(rt, context, &entry, pair[0], level);
+            append_bytes(rt, &entry, ", ");
+            try format_value(rt, context, &entry, second, level);
+            append_bytes(rt, &entry, " ]");
+        } else if (iterator.kind == object_layout.iteration_kind.keys) {
+            try format_value(rt, context, &entry, pair[0], level);
+        } else {
+            try format_value(rt, context, &entry, second, level);
         }
         __append_entry(rt, entries, entry);
     }

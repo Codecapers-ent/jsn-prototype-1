@@ -44,3 +44,137 @@ test "compile reports syntax errors" {
     try testing.expectError(error.Syntax, engine.compile(testing.allocator, units("(a"), .{}, &message));
     try testing.expectError(error.Syntax, engine.compile(testing.allocator, units("*"), .{}, &message));
 }
+
+fn unicode_match(comptime pattern: []const u8, comptime input: []const u8, flags: engine.Flags) !bool {
+    var message: []const u8 = "";
+    var program = try engine.compile(testing.allocator, units(pattern), flags, &message);
+    defer program.deinit(testing.allocator);
+    const captures = try testing.allocator.alloc(i64, program.capture_count * 2);
+    defer testing.allocator.free(captures);
+    var position: usize = 0;
+    while (position <= units(input).len) : (position += 1) {
+        if (engine.match_at(&program, units(input), position, captures)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+test "property escapes match General_Category, Script, Script_Extensions and binary properties" {
+    const u: engine.Flags = .{ .unicode = true };
+    try testing.expect(try unicode_match("^\\p{L}$", "é", u));
+    try testing.expect(try unicode_match("^\\p{Letter}$", "Ж", u));
+    try testing.expect(!try unicode_match("^\\p{gc=Lu}$", "a", u));
+    try testing.expect(try unicode_match("^\\p{General_Category=Lowercase_Letter}$", "a", u));
+    try testing.expect(try unicode_match("^\\p{Script=Greek}+$", "αβγ", u));
+    try testing.expect(try unicode_match("^\\p{sc=Grek}$", "Ω", u));
+    try testing.expect(try unicode_match("^\\p{scx=Grek}$", "Ω", u));
+    try testing.expect(try unicode_match("^\\p{Script_Extensions=Latin}$", "a", u));
+    try testing.expect(try unicode_match("^\\p{Emoji_Presentation}$", "😀", u));
+    try testing.expect(try unicode_match("^\\P{L}$", "-", u));
+    try testing.expect(!try unicode_match("^\\P{L}$", "a", u));
+    try testing.expect(try unicode_match("^\\P{Any}$|x", "x", u));
+    try testing.expect(try unicode_match("^[\\p{Nd}]+$", "1٣", u));
+    try testing.expect(try unicode_match("^\\p{L}$", "p", .{}) == false);
+    try testing.expect(try unicode_match("^\\p{L}$", "p{L}", .{}));
+}
+
+test "property escapes reject unknown names" {
+    const u: engine.Flags = .{ .unicode = true };
+    const bad = [_][]const u8{ "\\p{NotAProperty}", "\\p{L", "\\pL", "\\p{gc=Nope}", "\\p{Foo=L}", "\\p{sc=Grek}x\\p{a-b}", "\\p{Script=}" };
+    inline for (bad) |pattern| {
+        var message: []const u8 = "";
+        try testing.expectError(error.Syntax, engine.compile(testing.allocator, units(pattern), u, &message));
+    }
+}
+
+test "v-flag classes support nesting, subtraction, intersection and string literals" {
+    const v: engine.Flags = .{ .unicode_sets = true };
+    try testing.expect(!try unicode_match("[\\p{L}--[a-z]]", "a", v));
+    try testing.expect(try unicode_match("[\\p{L}--[a-z]]", "Q", v));
+    try testing.expect(try unicode_match("^[\\w&&\\d]+$", "123", v));
+    try testing.expect(!try unicode_match("[\\w&&\\d]", "abc", v));
+    try testing.expect(!try unicode_match("[[a-z]--[y]]", "y", v));
+    try testing.expect(try unicode_match("^[[a-z]--[y]--[q]]$", "x", v));
+    try testing.expect(try unicode_match("^[\\q{abc|d}]$", "abc", v));
+    try testing.expect(try unicode_match("^[\\q{abc|d}x]$", "x", v));
+    try testing.expect(try unicode_match("^[\\q{abc|}]$", "", v));
+    try testing.expect(try unicode_match("^[\\q{ab}&&[\\q{ab|cd}]]$", "ab", v));
+    try testing.expect(!try unicode_match("^[\\q{ab|cd}--\\q{ab}]$", "ab", v));
+    try testing.expect(try unicode_match("^[\\q{\\x41b}]$", "Ab", v));
+    try testing.expect(try unicode_match("^[^[a-c]]$", "d", v));
+    try testing.expect(!try unicode_match("^[^a-c]$", "b", v));
+    try testing.expect(try unicode_match("^[]$|z", "z", v));
+    try testing.expect(try unicode_match("^[[^a][a]]$", "a", v));
+    try testing.expect(try unicode_match("^[😀-😂]$", "😁", v));
+    try testing.expect(try unicode_match("^[\\d--[5-9]--0]+$", "1234", v));
+    const bad = [_][]const u8{ "[a&&b--c]", "[a--b&&c]", "[ab--c]", "[^\\q{ab}]", "[a-\\d]", "[z-a]", "[(]", "[a", "[\\q{a", "[\\qa]", "[a&&", "[\\q{\\", "[\\q{a\\" };
+    inline for (bad) |pattern| {
+        var message: []const u8 = "";
+        try testing.expectError(error.Syntax, engine.compile(testing.allocator, units(pattern), v, &message));
+    }
+}
+
+test "modifier groups turn ignoreCase, multiline and dotAll on or off inside the group" {
+    try testing.expect(try unicode_match("a(?i:b)c", "aBc", .{}));
+    try testing.expect(!try unicode_match("a(?i:b)c", "aBC", .{}));
+    try testing.expect(try unicode_match("(?-i:a)b", "aB", .{ .ignore_case = true }));
+    try testing.expect(!try unicode_match("(?-i:a)b", "AB", .{ .ignore_case = true }));
+    try testing.expect(try unicode_match("^(?m:x$)", "x\ny", .{}));
+    try testing.expect(!try unicode_match("^x$", "x\ny", .{}));
+    try testing.expect(try unicode_match("(?s:.)", "\n", .{}));
+    try testing.expect(!try unicode_match("(?s-i:.y)", "x\nY", .{ .ignore_case = true }));
+    try testing.expect(try unicode_match("(?s-i:.y)", "x\ny", .{ .ignore_case = true }));
+    try testing.expect(!try unicode_match("(?i:([a-c]))\\1", "Bb", .{}));
+    try testing.expect(try unicode_match("(?i:([a-c])\\1)", "Bb", .{}));
+    try testing.expect(!try unicode_match("(?i:x)y|(?i-s:z).", "z\n", .{}));
+    try testing.expect(try unicode_match("(?i:(?-i:a)|b)c", "Bc", .{}));
+}
+
+test "modifier groups reject bad flag lists" {
+    var message: []const u8 = "";
+    const bad = [_][]const u8{ "(?ii:a)", "(?-:a)", "(?x:a)", "(?i-m-s:a)", "(?i", "(?i:a" };
+    inline for (bad) |pattern| {
+        try testing.expectError(error.Syntax, engine.compile(testing.allocator, units(pattern), .{}, &message));
+    }
+}
+
+test "apply_modifiers adds then removes flags" {
+    const inner = engine.apply_modifiers(.{ .multiline = true }, .{ .ignore_case = true }, .{ .multiline = true });
+    try testing.expect(inner.ignore_case and !inner.multiline and !inner.dot_all);
+}
+
+test "duplicate group names are allowed only in different alternatives" {
+    var message: []const u8 = "";
+    var program = try engine.compile(testing.allocator, units("(?<y>a)-(?<m>b)|(?<m>c)/(?<y>d)"), .{}, &message);
+    defer program.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 4), program.names.items.len);
+    try testing.expect(engine.is_first_name(&program, 0));
+    try testing.expect(engine.is_first_name(&program, 1));
+    try testing.expect(!engine.is_first_name(&program, 2));
+    try testing.expect(!engine.is_first_name(&program, 3));
+    const second = [_]i64{ 0, 3, -1, -1, -1, -1, 0, 1, 2, 3 };
+    try testing.expectEqual(@as(u32, 4), engine.matched_group_index(&program, units("y"), &second));
+    try testing.expectEqual(@as(u32, 3), engine.matched_group_index(&program, units("m"), &second));
+    const none = [_]i64{-1} ** 10;
+    try testing.expectEqual(@as(u32, 1), engine.matched_group_index(&program, units("y"), &none));
+    try testing.expectEqual(@as(?u32, null), engine.visible_group_index(&program, units("z")));
+    try testing.expectError(error.Syntax, engine.compile(testing.allocator, units("(?<a>x)(?<a>y)"), .{}, &message));
+    try testing.expectError(error.Syntax, engine.compile(testing.allocator, units("(?<a>x)(?:(?<a>y)|z)"), .{}, &message));
+    var nested = try engine.compile(testing.allocator, units("(?:(?<a>x)|(?<a>y))|(?<a>z)"), .{}, &message);
+    nested.deinit(testing.allocator);
+}
+
+test "v-flag properties of strings match emoji sequences" {
+    const v: engine.Flags = .{ .unicode_sets = true };
+    try testing.expect(try unicode_match("^\\p{RGI_Emoji}$", "👍🏽", v));
+    try testing.expect(try unicode_match("^\\p{RGI_Emoji}$", "😀", v));
+    try testing.expect(!try unicode_match("^\\p{RGI_Emoji}$", "a", v));
+    try testing.expect(try unicode_match("^[\\p{Emoji_Keycap_Sequence}a]$", "1\u{FE0F}\u{20E3}", v));
+    try testing.expect(try unicode_match("^\\p{RGI_Emoji_Flag_Sequence}$", "🇫🇷", v));
+    try testing.expect(try unicode_match("^\\p{L}$", "a", v));
+    var message: []const u8 = "";
+    try testing.expectError(error.Syntax, engine.compile(testing.allocator, units("\\p{RGI_Emoji}"), .{ .unicode = true }, &message));
+    try testing.expectError(error.Syntax, engine.compile(testing.allocator, units("\\P{RGI_Emoji}"), v, &message));
+    try testing.expectError(error.Syntax, engine.compile(testing.allocator, units("[^\\p{RGI_Emoji}]"), v, &message));
+}
