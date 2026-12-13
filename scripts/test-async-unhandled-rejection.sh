@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #
-# Smoke test: compiles each example in examples/async/unhandled-rejection with the jsn compiler
-# given as the first argument, runs the executable and checks that it prints exactly what node
-# printed for the example and exits with the same code. The examples cover programs that end with
-# exit code 1 at an unhandled rejection or an uncaught throw, after printing what ran before it,
-# and one whose rejections are handled in time and that exits with code 0.
+# Smoke test: runs each .js file in examples/async/unhandled-rejection and its subfolders with node
+# v22, compiles it with the jsn compiler given as the first argument and runs the executable. The
+# executable must give exactly node's standard output, standard error, order of lines with both
+# streams in one file, and exit codes, also when every write to standard output fails. The examples
+# cover programs that end with exit code 1 at an unhandled rejection or an uncaught throw, after
+# printing what ran before it, and one whose rejections are handled in time and that exits with code
+# 0.
 #
 
 set -euo pipefail

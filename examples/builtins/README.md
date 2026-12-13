@@ -1,46 +1,42 @@
 # Built-in object examples
 
-Small programs that each use one part of the ECMAScript 2025 built-in objects and print what they found with `console.log`. Each one is compiled by jsn to a native executable, and its smoke test checks that the executable prints exactly what node printed for the same program.
+Small programs that each use one part of the ECMAScript 2025 built-in objects and print what they found with `console.log`. Each one is compiled by jsn to a native executable, and its smoke test checks that the executable behaves exactly like node running the same program.
 
 ## Layout
 
 ```
 examples/builtins/
 ├── <area>/                 One folder per built-in area, such as array, promise or typed-arrays.
-│   ├── <name>.js           An example: an ES module that is the entry of one program.
-│   ├── <name>.out          The exact standard output the example must print.
-│   └── <name>.exit-code    The exit code, for an example that ends with an uncaught error.
+│   └── <name>.js           An example: an ES module that is the entry of one program.
 └── README.md               This file.
 ```
 
-Each area has a smoke test, `scripts/test-builtins-<area>.sh`, which compiles and runs every example in the folder that has a `.out` file. An example without a `.exit-code` file must exit with code 0. Other files in a folder, such as the JSON file the json area imports, are data the examples read.
+Each area has a smoke test, `scripts/test-builtins-<area>.sh`, which checks every `.js` file in the folder, searched recursively, against node live: node v22 runs the example as an ES module, jsn compiles it and the executable runs, both from the example's folder, and the two must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes, also when every write to standard output fails. Other files in a folder, such as the JSON file the json area imports, are data the examples read.
 
 ## Running the tests
 
 ```sh
 zig build
 scripts/test-builtins-array.sh zig-out/bin/jsn
+scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/date
+scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/<area>/<name>.js
 ```
 
-[test-examples.sh](../../scripts/test-examples.md) runs the smoke test of every area together with the other smoke tests.
+[test-smoke.sh](../../scripts/test-smoke.md) checks one folder or one example, as above, and with only the compiler runs the smoke test of every area together with the other smoke tests.
 
 ## Adding an example
 
+An example is just its `.js` file.
+
 1. Write `examples/builtins/<area>/<name>.js`: a comment block that describes what the example shows, then code that prints with `console.log`.
-2. Make its `.out` file with node v22, running a copy of the example as an ES module outside the repository, since the repository holds no `.mjs` file and no `package.json`:
+2. Check it against node v22, which the area's smoke test then does on every run:
 
    ```sh
-   mkdir -p /tmp/builtins-example
-   cp examples/builtins/<area>/* /tmp/builtins-example/
-   cp examples/builtins/<area>/<name>.js /tmp/builtins-example/<name>.mjs
-   node /tmp/builtins-example/<name>.mjs > examples/builtins/<area>/<name>.out
-   echo $?
+   zig build
+   scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/<area>/<name>.js
    ```
 
-3. When the exit code printed is not 0, write it to `examples/builtins/<area>/<name>.exit-code`.
-4. Run the example again with node v24 and check that it prints the same output. A difference shows output that depends on the node version, which the example must not use.
-
-An example that uses an ES2025 feature that node v22 lacks gets its `.out` file from node v24 instead, and its comment block names node v24.
+3. Run the example with node v24 too, with `node --experimental-default-type=module <name>.js` from its folder, and check that it prints the same output. A difference shows output that depends on the node version, which the example must not use.
 
 ## What an example prints
 

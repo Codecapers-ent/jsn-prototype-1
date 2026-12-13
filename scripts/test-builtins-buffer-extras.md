@@ -1,6 +1,6 @@
 # test-builtins-buffer-extras.sh
 
-A smoke test of the built-in objects. It compiles each example in `examples/builtins/buffer-extras` with the given compiler, runs the executable and checks that it prints exactly the output in the `.out` file beside the example, which node printed for the same program, and exits with code 0. An example with a `.exit-code` file beside it ends with an uncaught exception or an unhandled rejection, and the executable must exit with that code instead. Each example that exits with code 0 is run again with a standard output that every write fails on, and must then exit with code 1.
+A smoke test of the built-in objects. It runs each `.js` file in `examples/builtins/buffer-extras` and its subfolders with node v22, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. A file that another example imports is checked as an entry too, since node runs it as one.
 
 The examples cover a growable SharedArrayBuffer (grow, growable, maxByteLength and its [Symbol.species] getter), DataView setInt16 and setUint32 in both byte orders read back with the getters, Atomics.waitAsync, and the [Symbol.species] getters of Array, %TypedArray%, Map, Set, Promise, ArrayBuffer and RegExp.
 
@@ -13,4 +13,4 @@ scripts/test-builtins-buffer-extras.sh zig-out/bin/jsn
 | --- | --- | --- |
 | `<compiler>` | Yes | The path of the jsn compiler to test. |
 
-It uses `run_example_folder_smoke_tests` from the shared steps in [smoke-test-lib.sh](smoke-test-lib.md). It prints `PASS` or `FAIL` for each example and goes on after a failure. It exits with code 0 and prints `PASS` when every example passes, and exits with code 1 and prints `FAIL` with the number of failed examples otherwise. [examples/builtins/README.md](../examples/builtins/README.md) describes how to add an example and make its `.out` file.
+It uses `run_example_folder_smoke_tests` from the shared steps in [smoke-test-lib.sh](smoke-test-lib.md), which need node v22 first on the PATH. It prints `PASS` or `FAIL` for each example, with a diff of each difference from node, and goes on after a failure. It exits with code 0 and prints `PASS` when every example behaves exactly like node, and exits with code 1 and prints `FAIL` with the number of failed examples otherwise. [examples/builtins/README.md](../examples/builtins/README.md) describes how to add an example. [test-smoke.sh](test-smoke.md) runs every smoke test at once, or checks one example.

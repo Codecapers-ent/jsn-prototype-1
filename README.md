@@ -89,11 +89,37 @@ The compiler parses each module one top-level item at a time, analyses its scope
 
 ## Test
 
+Install node v22 and run `zig build`, then run every smoke test with one command:
+
+```sh
+scripts/test-smoke.sh zig-out/bin/jsn
+```
+
+To check one folder of examples, or one example, give its path after the compiler:
+
+```sh
+scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/date
+scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/date/<name>.js
+```
+
+Each smoke test runs every example live under node v22 and compiles and runs it with jsn, both from the example's folder. The jsn executable must match node exactly in these:
+
+| Compared | How |
+| --- | --- |
+| Standard output | Written to its own file. |
+| Standard error | Written to its own file. |
+| Order of lines | Standard output and standard error written to one file. |
+| Exit codes | The exit code of each of the runs. |
+| Failed writes | A run whose every write to standard output fails, compared on its standard error and exit code. |
+
+Node is the only reference: the smoke tests read no stored output. The syntax tests compare the tree of `--parse` with acorn's, so run `scripts/install-acorn.sh` first.
+
 | Command | What it tests |
 | --- | --- |
 | `zig build test` | Every unit test, of the compiler and of the runtime. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
-| `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test: compiles each example, runs it and compares its output and exit code with Node's. Run `zig build` first. |
+| `scripts/test-smoke.sh zig-out/bin/jsn` | Every smoke test: runs each example under node v22 and compiled with jsn, and compares the two. Run `zig build` first. |
+| `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test, with each one's log and an overview of the results written to `tmp/examples`. Run `zig build` first. |
 | `scripts/test-performance.sh tmp/release/bin/jsn tmp/performance` | Every performance test, against the targets in [docs/performance.md](docs/performance.md). Run `zig build -Doptimize=ReleaseFast --prefix tmp/release` first. |
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | Checks the parser against Test262 and acorn, locally. |
 | `scripts/check-test262.sh tmp/release/bin/jsn tmp/test262` | Checks the compiler and the runtime against Test262's runtime tests, locally. |
@@ -113,7 +139,7 @@ The compiler parses each module one top-level item at a time, analyses its scope
 │   ├── testing.md              Explains the unit, smoke, performance and Test262 tests.
 │   ├── performance.md          Lists the performance targets the performance tests hold the compiler to.
 │   └── workflows/              Describes each GitHub Actions workflow.
-├── examples/                   Holds the example programs, each with Node's output and a smoke test.
+├── examples/                   Holds the example programs, each checked against node by a smoke test.
 ├── scripts/                    Holds the test scripts, their shared steps and the Test262 checks.
 └── src/
     ├── main.zig                Is the entry point: reads the arguments and writes the executable.

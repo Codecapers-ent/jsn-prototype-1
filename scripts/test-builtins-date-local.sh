@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 #
-# Smoke test: compiles each example in examples/builtins/date-local with the jsn compiler given as
-# the first argument, runs the executable and checks that it prints exactly what node printed for
-# the example and exits with the same code. The examples cover Date in local time: the local-time
-# constructor, the local get and set methods, getTimezoneOffset, toDateString, toTimeString, the
-# toLocale methods and the Annex B methods getYear, setYear and toGMTString. Each example prints the
-# same output in every time zone, so the test does not set TZ.
+# Smoke test: runs each .js file in examples/builtins/date-local and its subfolders with node v22,
+# compiles it with the jsn compiler given as the first argument and runs the executable. The
+# executable must give exactly node's standard output, standard error, order of lines with both
+# streams in one file, and exit codes, also when every write to standard output fails. The examples
+# cover Date in local time: the local-time constructor, the local get and set methods,
+# getTimezoneOffset, toDateString, toTimeString, the toLocale methods and the Annex B methods
+# getYear, setYear and toGMTString. Each example prints the same output in every time zone, so the
+# test does not set TZ.
 #
 
 set -euo pipefail

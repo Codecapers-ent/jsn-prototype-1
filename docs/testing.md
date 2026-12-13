@@ -1,6 +1,6 @@
 # Testing jsn
 
-jsn's tests are unit tests of every function in `src/`, smoke tests that compile the examples and compare their output with Node's, performance tests of the compiler, and checks against Test262 and acorn that run locally. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
+jsn's tests are unit tests of every function in `src/`, smoke tests that run each example under node v22 and compiled with jsn and compare the two, performance tests of the compiler, and checks against Test262 and acorn that run locally. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
 
 Build the compiler first. Every smoke test runs `zig-out/bin/jsn`:
 
@@ -23,7 +23,7 @@ The coverage check holds every non-test file in `src/` to 100% line coverage. It
 
 ## Smoke tests
 
-Each example in `examples/` is a program, or a folder of modules with an entry module, with the output Node v22 prints for it in a `.out` file beside it. Its smoke test compiles it for the platform the test runs on, runs the executable from the example's folder, and checks that standard output matches the `.out` file line by line and that the exit code is the one Node gives. Examples that end with an uncaught error check exit code 1. `examples/recursion.js` checks the exit code the operating system gives a program that runs out of stack.
+Each example in `examples/` is a `.js` file: a program, or a module of a program made of several modules. Its smoke test checks it against node live: node v22 runs the example as an ES module, jsn compiles it for the platform the test runs on and the executable runs, both from the example's folder. The executable must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes as node, also when every write to standard output fails. Node is the only reference, and the smoke tests read no stored output. Every `.js` file in a smoke test's folder is checked as an entry, the modules that other examples import included, since node runs each one as an entry. `examples/recursion.js` checks a program that runs out of stack against node, which throws a `RangeError` there and exits with code 1.
 
 The examples are grouped by area:
 
@@ -34,7 +34,7 @@ The examples are grouped by area:
 | `examples/async/` | Promises, async functions, async iteration, top-level `await` and the order of jobs and timers. |
 | `examples/modules/` | Imports and exports in every form, cycles, live bindings, namespaces, dynamic `import()`, JSON modules and `import.meta`. |
 | `examples/programs/` | Larger programs that use many features together, such as a calculator and a Markdown converter. |
-| `examples/syntax/` and `examples/syntax-errors/` | The parser alone: each module in `syntax/` must print the tree in its `.tree` file, which acorn's tree gives, and each module in `syntax-errors/` must print the error in its `.error` file and exit with code 1. |
+| `examples/syntax/` and `examples/syntax-errors/` | The parser alone, checked live: `jsn --parse` must print the same tree that acorn gives for each module in `syntax/`, and must reject each module in `syntax-errors/` on the same line that `node --check` reports, with exit code 1. |
 
 | Command | What it runs |
 | --- | --- |
@@ -42,7 +42,7 @@ The examples are grouped by area:
 | `scripts/test-<name>.sh zig-out/bin/jsn` | One smoke test, such as `scripts/test-hello-world.sh` or `scripts/test-language-classes.sh`. |
 | `scripts/test-targets.sh zig-out/bin/jsn` | Compiles `examples/hello.js` for every target and checks each executable's file format and processor. Run it before a push: the workflows build and test each platform on its own runner. |
 
-To add an example, write the program, run it with Node v22 and save its standard output as the `.out` file, then add its smoke test script with its `.md` file. `scripts/smoke-test-lib.sh` holds the steps every smoke test shares.
+To add an example, write the `.js` file in a folder that a smoke test checks, and check it with `scripts/test-smoke.sh zig-out/bin/jsn <file>`. A new folder needs its own smoke test script with its `.md` file, copied from an existing pair. `scripts/smoke-test-lib.sh` holds the steps every smoke test shares.
 
 ## Performance tests
 
@@ -62,7 +62,7 @@ Two scripts measure jsn against the published references. They run locally, beca
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | The parser, with `jsn --parse`, against the Test262 parser tests and the syntax tests of Test262. Each file that must parse must print acorn's exact tree, and each file that must fail must be rejected. |
 | `scripts/check-test262.sh tmp/release/bin/jsn tmp/test262` | The compiler and the runtime, against the runtime tests of Test262. It compiles each test with the Test262 harness, runs the executable and counts the tests that finish without an uncaught error. |
 
-Each script's `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. Node v22 gives the expected output of every example, and acorn gives the expected tree of every syntax example, so a difference from either is a bug in jsn.
+Each script's `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. Node v22, run live by every smoke test, is the reference for every example, and acorn gives the tree of every syntax example, so a difference from either is a bug in jsn. The syntax tests need acorn, which `scripts/install-acorn.sh` installs.
 
 ## Continuous integration
 

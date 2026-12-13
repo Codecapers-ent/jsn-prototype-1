@@ -30,7 +30,7 @@ increment()
 printCount("after two increments")
 ```
 
-The folders of `examples/` hold a program for each area of the language and the built-ins, each with the output Node v22 prints for it. [testing.md](testing.md) lists the folders.
+The folders of `examples/` hold a program for each area of the language and the built-ins, and a smoke test checks each one against Node v22, live. [testing.md](testing.md) lists the folders.
 
 ## The grammar
 
