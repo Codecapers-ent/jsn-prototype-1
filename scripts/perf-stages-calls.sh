@@ -23,11 +23,11 @@ perf_test_start stages-calls
 #
 stage_targets="
 platform          load  resolve  layout  generate  free  write
-x86_64-linux      0.60  0.20     0.10    0.30      0.20  0.30
-aarch64-linux     0.60  0.20     0.10    0.30      0.20  0.30
+x86_64-linux      0.30  0.12     0.05    0.05      0.05  0.10
+aarch64-linux     0.20  0.10     0.05    0.05      0.05  0.10
 x86_64-macos      1.50  0.50     0.25    0.75      0.50  1.00
 aarch64-macos     0.60  0.20     0.10    0.30      0.20  0.30
-x86_64-windows    1.50  0.50     0.25    0.75      0.50  1.00
+x86_64-windows    0.35  0.12     0.05    0.05      0.05  0.10
 "
 memory_target_kib=$((256 * 1024))
 
