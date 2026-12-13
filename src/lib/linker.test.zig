@@ -4,12 +4,16 @@
 //
 
 const std = @import("std");
+const aarch64_backend = @import("aarch64-backend.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const elf_header = @import("elf-header.zig");
 const executable_module = @import("executable.zig");
 const ir = @import("ir.zig");
 const linker = @import("linker.zig");
+const lower_fixture = @import("lower-fixture.test.zig");
 const lower_module = @import("lower-module.zig");
+const machine_code = @import("machine-code.zig");
+const macho_code_signature = @import("macho-code-signature.zig");
 const macho_file = @import("macho-file.zig");
 const module_linker = @import("module-linker.zig");
 const os_imports = @import("os-imports.zig");
@@ -17,6 +21,7 @@ const pe_file = @import("pe-file.zig");
 const runtime_image = @import("runtime-image.zig");
 const startup_stub = @import("startup-stub.zig");
 const target_module = @import("target.zig");
+const x86_64_backend = @import("x86-64-backend.zig");
 
 const testing = std.testing;
 const BlobPlace = linker.BlobPlace;
@@ -26,6 +31,9 @@ const LinkWriter = linker.LinkWriter;
 const ModuleCode = linker.ModuleCode;
 const ModuleDiagnostic = diagnostic_module.ModuleDiagnostic;
 const ModuleLink = module_linker.ModuleLink;
+const LoweredModule = lower_module.LoweredModule;
+const RuntimeImage = runtime_image.RuntimeImage;
+const Target = target_module.Target;
 
 //
 // Checks that an x86_64 32-bit PC-relative field gets the target minus the end of the field, for
@@ -592,4 +600,1102 @@ test "__write_program_runtime_table lists the runtime's relocated slots on macOS
     writer.options.runtime = &runtime;
     linker.__write_program_runtime_table(&writer);
     try testing.expectEqual(@as(u64, 0), writer.relocation_cursor);
+}
+
+//
+// A runtime image built in memory: a code segment at 0 holding jsn_runtime_start at 0x40 and,
+// when it has one, a writable segment a page later whose one relocated slot is 8 bytes in. Every
+// symbol a module's code calls is added as compile_with_runtime finds it, at its own address.
+//
+const TestRuntime = struct {
+    bytes: [0x1010]u8 = [_]u8{0} ** 0x1010,
+    segments: [2]runtime_image.Segment = undefined,
+    relocations: [1]runtime_image.Relocation = .{.{ .address = test_page + 8, .addend = 0x30 }},
+    image: RuntimeImage = undefined,
+    names: std.ArrayList([]u8) = .empty,
+};
+
+//
+// The page size of the test runtime: aarch64 Linux's, the largest any format asks for.
+//
+const test_page: u64 = 0x10000;
+
+//
+// The address of jsn_runtime_start in the test runtime.
+//
+const test_runtime_start: u64 = 0x40;
+
+//
+// Builds the test runtime in place for `processor`, with a writable segment when
+// `has_writable_segment` is true. deinit_test_runtime frees its symbols.
+//
+fn init_test_runtime(
+    runtime: *TestRuntime,
+    processor: target_module.Processor,
+    has_writable_segment: bool,
+) !void {
+    runtime.* = .{};
+    @memset(runtime.bytes[0x1000..], 0xAB);
+    runtime.segments = .{
+        .{
+            .file_offset = 0,
+            .file_size = 0x1000,
+            .address = 0,
+            .memory_size = 0x1000,
+            .is_writable = false,
+            .is_executable = true,
+            .alignment = test_page,
+        },
+        .{
+            .file_offset = 0x1000,
+            .file_size = 0x10,
+            .address = test_page,
+            .memory_size = 0x20,
+            .is_writable = true,
+            .is_executable = false,
+            .alignment = test_page,
+        },
+    };
+    var segment_count: usize = 1;
+    var relocation_count: usize = 0;
+    var end_address: u64 = test_page;
+    if (has_writable_segment) {
+        segment_count = 2;
+        relocation_count = 1;
+        end_address = 2 * test_page;
+    }
+    runtime.image = .{
+        .bytes = &runtime.bytes,
+        .processor = processor,
+        .segments = runtime.segments[0..segment_count],
+        .page_size = test_page,
+        .end_address = end_address,
+        .relocations = runtime.relocations[0..relocation_count],
+        .symbols = .empty,
+    };
+    try runtime.image.symbols.put(
+        testing.allocator,
+        linker.runtime_start_symbol,
+        test_runtime_start,
+    );
+}
+
+//
+// Frees the test runtime's symbols and their names.
+//
+fn deinit_test_runtime(runtime: *TestRuntime) void {
+    runtime.image.symbols.deinit(testing.allocator);
+    for (runtime.names.items) |name| {
+        testing.allocator.free(name);
+    }
+    runtime.names.deinit(testing.allocator);
+}
+
+//
+// Runs compile_module_code on `lowered`, adding each runtime symbol it reports missing to
+// `runtime` at its own address and trying again, so the code compiles against a runtime that
+// exports exactly what it calls.
+//
+fn compile_with_runtime(
+    runtime: *TestRuntime,
+    lowered: *LoweredModule,
+    module_code: *ModuleCode,
+) !void {
+    const gpa = testing.allocator;
+    while (true) {
+        var missing: []const u8 = &.{};
+        linker.compile_module_code(
+            gpa,
+            runtime.image.processor,
+            &runtime.image,
+            lowered,
+            module_code,
+            &missing,
+        ) catch |err| switch (err) {
+            error.MissingRuntimeSymbol => {
+                try testing.expect(missing.len > 0);
+                try testing.expect(runtime_image.find_symbol(&runtime.image, missing) == null);
+                const name = try gpa.dupe(u8, missing);
+                errdefer gpa.free(name);
+                try runtime.names.append(gpa, name);
+                const address = 0x100 + 8 * @as(u64, runtime.names.items.len);
+                try runtime.image.symbols.put(gpa, name, address);
+                continue;
+            },
+            else => return err,
+        };
+        return;
+    }
+}
+
+//
+// The source of the module the end-to-end tests compile and link: a function, a string, an
+// exported binding and an exported function.
+//
+const test_source =
+    \\export function twice(value) { return value + value; }
+    \\export const greeting = "hello";
+    \\const result = twice(21);
+;
+
+//
+// One module lowered, compiled, linked and laid out for a target, for the tests that call
+// link_program, plan_layout and write_program and its helpers.
+//
+const LinkedProgram = struct {
+    runtime: TestRuntime,
+    lowered: LoweredModule,
+    module_code: ModuleCode,
+    modules: [1]LinkModule,
+    link: ModuleLink,
+    layout: Layout,
+    diagnostic: ModuleDiagnostic,
+};
+
+//
+// Lowers and compiles test_source for `target`, links it and plans its layout, in place.
+// deinit_linked_program frees it all.
+//
+fn init_linked_program(program: *LinkedProgram, target: Target, has_writable_segment: bool) !void {
+    const gpa = testing.allocator;
+    const processor = target_module.target_processor(target);
+    try init_test_runtime(&program.runtime, processor, has_writable_segment);
+    errdefer deinit_test_runtime(&program.runtime);
+
+    try lower_fixture.lower_source(gpa, test_source, &program.lowered);
+    try compile_with_runtime(&program.runtime, &program.lowered, &program.module_code);
+    errdefer linker.free_module_code(gpa, &program.module_code);
+
+    program.modules = .{.{
+        .path = "main.js",
+        .module_code = &program.module_code,
+        .request_modules = &.{},
+    }};
+    const inputs = [_]module_linker.ModuleInput{.{
+        .lowered = &program.module_code.lowered,
+        .request_modules = &.{},
+    }};
+    try module_linker.link_modules(gpa, &inputs, &program.link, &program.diagnostic);
+    errdefer module_linker.free_module_link(gpa, &program.link);
+
+    try linker.plan_layout(
+        gpa,
+        &program.modules,
+        &program.link,
+        link_options(program, target),
+        &program.layout,
+    );
+}
+
+//
+// Frees what init_linked_program made.
+//
+fn deinit_linked_program(program: *LinkedProgram) void {
+    const gpa = testing.allocator;
+    linker.free_layout(gpa, &program.layout);
+    module_linker.free_module_link(gpa, &program.link);
+    linker.free_module_code(gpa, &program.module_code);
+    deinit_test_runtime(&program.runtime);
+}
+
+//
+// Returns the link options of `program` for `target`.
+//
+fn link_options(program: *const LinkedProgram, target: Target) linker.LinkOptions {
+    return .{
+        .target = target,
+        .runtime = &program.runtime.image,
+        .io = testing.io,
+    };
+}
+
+//
+// Checks that a module whose code calls a function the runtime does not export fails with
+// error.MissingRuntimeSymbol, names the symbol and leaves the lowered module with the caller, and
+// that once the runtime exports every symbol it compiles for each processor: one offset per
+// function, x86_64 functions on 16 bytes, relocations inside the code, and every blob placed
+// inside the read-only or writable data with its bytes copied there.
+//
+test "compile_module_code reports missing symbols and compiles for each processor" {
+    const gpa = testing.allocator;
+    for ([_]target_module.Processor{ .x86_64, .aarch64 }) |processor| {
+        var runtime: TestRuntime = undefined;
+        try init_test_runtime(&runtime, processor, true);
+        defer deinit_test_runtime(&runtime);
+
+        var lowered: LoweredModule = undefined;
+        try lower_fixture.lower_source(gpa, test_source, &lowered);
+        const function_count = lowered.functions.len;
+        const blob_count = lowered.data_blobs.len;
+        try testing.expect(function_count >= 2);
+        try testing.expect(blob_count >= 1);
+
+        var module_code: ModuleCode = undefined;
+        var missing: []const u8 = &.{};
+        try testing.expectError(error.MissingRuntimeSymbol, linker.compile_module_code(
+            gpa,
+            processor,
+            &runtime.image,
+            &lowered,
+            &module_code,
+            &missing,
+        ));
+        try testing.expect(missing.len > 0);
+        try testing.expectEqual(function_count, lowered.functions.len);
+
+        try compile_with_runtime(&runtime, &lowered, &module_code);
+        defer linker.free_module_code(gpa, &module_code);
+
+        try testing.expect(runtime.names.items.len > 0);
+        try testing.expectEqual(function_count, module_code.function_offsets.len);
+        try testing.expectEqual(@as(usize, 0), module_code.lowered.functions.len);
+        try testing.expectEqual(@as(usize, 0), module_code.lowered.data_blobs.len);
+        try testing.expectEqual(blob_count, module_code.blob_places.len);
+        try testing.expectEqual(@as(u32, 0), module_code.function_offsets[0]);
+        for (module_code.function_offsets) |offset| {
+            try testing.expect(offset < module_code.code.len);
+            if (processor == .x86_64) {
+                try testing.expectEqual(@as(u32, 0), offset % 16);
+            } else {
+                try testing.expectEqual(@as(u32, 0), offset % 4);
+            }
+        }
+        try testing.expect(module_code.code_relocations.len > 0);
+        var runtime_calls: u32 = 0;
+        for (module_code.code_relocations) |relocation| {
+            try testing.expect(relocation.offset + 4 <= module_code.code.len);
+            if (relocation.target_kind == .runtime) {
+                runtime_calls += 1;
+                try testing.expect(relocation.target > 0x100);
+            }
+            if (relocation.target_kind == .function) {
+                try testing.expect(relocation.target < function_count);
+            }
+        }
+        try testing.expect(runtime_calls > 0);
+        for (module_code.blob_places) |place| {
+            if (place.is_writable) {
+                try testing.expect(place.offset < module_code.data.len);
+            } else {
+                try testing.expect(place.offset < module_code.rodata.len);
+            }
+        }
+        try testing.expect(std.mem.indexOf(u8, module_code.rodata, "hello") != null or
+            std.mem.indexOf(u8, module_code.data, "hello") != null);
+        for (module_code.data_relocations) |relocation| {
+            try testing.expectEqual(@as(u32, 0), relocation.offset % 8);
+            try testing.expect(relocation.offset + 8 <= module_code.data.len);
+        }
+    }
+}
+
+//
+// Checks that free_module_code frees the buffers and the lowered module that compile_module_code
+// made, which the testing allocator would report as leaks otherwise, for an aarch64 module.
+//
+test "free_module_code frees the code buffers and the lowered module" {
+    const gpa = testing.allocator;
+    var runtime: TestRuntime = undefined;
+    try init_test_runtime(&runtime, .aarch64, false);
+    defer deinit_test_runtime(&runtime);
+
+    var lowered: LoweredModule = undefined;
+    try lower_fixture.lower_source(gpa, "const value = 1;", &lowered);
+    var module_code: ModuleCode = undefined;
+    try compile_with_runtime(&runtime, &lowered, &module_code);
+    try testing.expect(module_code.code.len > 0);
+    linker.free_module_code(gpa, &module_code);
+}
+
+//
+// Checks that __compile_module_code_free_buffers frees every buffer of a module's code but not
+// its lowered module, by freeing buffers this test allocated, the empty ones included.
+//
+test "__compile_module_code_free_buffers frees each buffer" {
+    const gpa = testing.allocator;
+    var module_code: ModuleCode = .{
+        .lowered = undefined,
+        .code = try gpa.alloc(u8, 16),
+        .function_offsets = try gpa.alloc(u32, 2),
+        .code_relocations = &.{},
+        .rodata = try gpa.alloc(u8, 4),
+        .data = &.{},
+        .blob_places = try gpa.alloc(BlobPlace, 1),
+        .data_relocations = try gpa.alloc(linker.DataRelocation, 3),
+    };
+    linker.__compile_module_code_free_buffers(gpa, &module_code);
+}
+
+//
+// Checks that __compile_module_code_functions encodes each function of a lowered module one
+// after another with each backend, padding x86_64 functions to 16 bytes with int3, and stops at
+// the first runtime symbol the runtime does not export.
+//
+test "__compile_module_code_functions encodes functions with each backend" {
+    const gpa = testing.allocator;
+    var runtime: TestRuntime = undefined;
+    try init_test_runtime(&runtime, .x86_64, true);
+    defer deinit_test_runtime(&runtime);
+
+    var lowered: LoweredModule = undefined;
+    try lower_fixture.lower_source(gpa, test_source, &lowered);
+    defer lower_module.free_lowered_module(gpa, &lowered);
+
+    var module_code: ModuleCode = empty_module_code();
+    var missing: []const u8 = &.{};
+    try testing.expectError(error.MissingRuntimeSymbol, linker.__compile_module_code_functions(
+        x86_64_backend,
+        gpa,
+        &runtime.image,
+        &lowered,
+        &module_code,
+        &missing,
+    ));
+    try testing.expect(missing.len > 0);
+    try testing.expectEqual(lowered.functions.len, module_code.function_offsets.len);
+    linker.__compile_module_code_free_buffers(gpa, &module_code);
+
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(gpa);
+    while (true) {
+        module_code = empty_module_code();
+        linker.__compile_module_code_functions(
+            x86_64_backend,
+            gpa,
+            &runtime.image,
+            &lowered,
+            &module_code,
+            &missing,
+        ) catch |err| switch (err) {
+            error.MissingRuntimeSymbol => {
+                linker.__compile_module_code_free_buffers(gpa, &module_code);
+                try names.append(gpa, missing);
+                try runtime.image.symbols.put(gpa, missing, 0x100 + 8 * names.items.len);
+                continue;
+            },
+            else => return err,
+        };
+        break;
+    }
+    const x86_code = module_code.code;
+    for (module_code.function_offsets[1..], 1..) |offset, index| {
+        try testing.expectEqual(@as(u32, 0), offset % 16);
+        try testing.expect(offset > module_code.function_offsets[index - 1]);
+    }
+    try testing.expect(module_code.code_relocations.len > 0);
+    const x86_length = x86_code.len;
+    linker.__compile_module_code_free_buffers(gpa, &module_code);
+
+    runtime.image.processor = .aarch64;
+    module_code = empty_module_code();
+    try linker.__compile_module_code_functions(
+        aarch64_backend,
+        gpa,
+        &runtime.image,
+        &lowered,
+        &module_code,
+        &missing,
+    );
+    defer linker.__compile_module_code_free_buffers(gpa, &module_code);
+    try testing.expectEqual(@as(usize, 0), module_code.code.len % 4);
+    try testing.expect(module_code.code.len != x86_length);
+    for (module_code.code_relocations) |relocation| {
+        try testing.expectEqual(@as(u32, 0), relocation.offset % 4);
+    }
+}
+
+//
+// Checks that __compile_module_code_blobs puts a blob with no reference in the read-only data and
+// one with references in the writable data, each aligned as it asks, copies their bytes, and
+// lists one relocation per reference at the blob's place plus the reference's offset.
+//
+test "__compile_module_code_blobs splits blobs by whether they hold addresses" {
+    const gpa = testing.allocator;
+    const function_references = [_]ir.FunctionReference{.{ .offset = 8, .function = 2 }};
+    const data_references = [_]ir.DataReference{.{ .offset = 0, .data = 0 }};
+    var blobs = [_]ir.DataBlob{
+        .{
+            .id = 0,
+            .bytes = "abc",
+            .alignment = 1,
+            .function_references = &.{},
+            .data_references = &.{},
+        },
+        .{
+            .id = 1,
+            .bytes = "defg",
+            .alignment = 8,
+            .function_references = &.{},
+            .data_references = &.{},
+        },
+        .{
+            .id = 2,
+            .bytes = &([_]u8{0x11} ** 16),
+            .alignment = 16,
+            .function_references = &function_references,
+            .data_references = &data_references,
+        },
+    };
+    var lowered = lowered_with_requests(&.{});
+    lowered.data_blobs = &blobs;
+    var module_code: ModuleCode = empty_module_code();
+    try linker.__compile_module_code_blobs(gpa, &lowered, &module_code);
+    defer linker.__compile_module_code_free_buffers(gpa, &module_code);
+
+    const places = module_code.blob_places;
+    try testing.expectEqual(BlobPlace{ .is_writable = false, .offset = 0 }, places[0]);
+    try testing.expectEqual(BlobPlace{ .is_writable = false, .offset = 8 }, places[1]);
+    try testing.expectEqual(BlobPlace{ .is_writable = true, .offset = 0 }, places[2]);
+    try testing.expectEqualSlices(u8, "abc\x00\x00\x00\x00\x00defg", module_code.rodata);
+    try testing.expectEqualSlices(u8, &([_]u8{0x11} ** 16), module_code.data);
+    try testing.expectEqual(@as(usize, 2), module_code.data_relocations.len);
+    try testing.expectEqual(@as(u32, 8), module_code.data_relocations[0].offset);
+    try testing.expectEqual(@as(ir.FunctionId, 2), module_code.data_relocations[0].target.function);
+    try testing.expectEqual(@as(u32, 0), module_code.data_relocations[1].offset);
+    try testing.expectEqual(@as(ir.DataId, 0), module_code.data_relocations[1].target.data);
+}
+
+//
+// Checks that __compile_module_code_blobs frees what it allocated when an allocation fails.
+//
+test "__compile_module_code_blobs survives every allocation failure" {
+    const blobs = [_]ir.DataBlob{.{
+        .id = 0,
+        .bytes = "xyz",
+        .alignment = 1,
+        .function_references = &.{},
+        .data_references = &.{},
+    }};
+    try testing.checkAllAllocationFailures(testing.allocator, compile_blobs_checked, .{&blobs});
+}
+
+//
+// Runs __compile_module_code_blobs on `blobs` and frees the result, for the allocation failure
+// check.
+//
+fn compile_blobs_checked(gpa: std.mem.Allocator, blobs: []const ir.DataBlob) !void {
+    var lowered = lowered_with_requests(&.{});
+    lowered.data_blobs = @constCast(blobs);
+    var module_code: ModuleCode = empty_module_code();
+    defer linker.__compile_module_code_free_buffers(gpa, &module_code);
+    try linker.__compile_module_code_blobs(gpa, &lowered, &module_code);
+}
+
+//
+// Returns a module's code with every buffer empty, as compile_module_code starts it.
+//
+fn empty_module_code() ModuleCode {
+    return .{
+        .lowered = lowered_with_requests(&.{}),
+        .code = &.{},
+        .function_offsets = &.{},
+        .code_relocations = &.{},
+        .rodata = &.{},
+        .data = &.{},
+        .blob_places = &.{},
+        .data_relocations = &.{},
+    };
+}
+
+//
+// Every target, for the tests that link once per target.
+//
+const all_targets = [_]Target{
+    .x86_64_linux,
+    .aarch64_linux,
+    .x86_64_macos,
+    .aarch64_macos,
+    .x86_64_windows,
+};
+
+//
+// Checks the first bytes of `bytes` as the headers of `target`'s format: the ELF magic and
+// machine and entry, the Mach-O magic, processor and file type, or the DOS and PE signatures and
+// the AMD64 machine.
+//
+fn expect_format_headers(bytes: []const u8, target: Target, entry_address: u64) !void {
+    switch (target_module.target_operating_system(target)) {
+        .linux => {
+            try testing.expectEqualSlices(u8, "\x7fELF", bytes[0..4]);
+            var machine: u16 = @intFromEnum(std.elf.EM.X86_64);
+            if (target == .aarch64_linux) {
+                machine = @intFromEnum(std.elf.EM.AARCH64);
+            }
+            try testing.expectEqual(machine, std.mem.readInt(u16, bytes[18..20], .little));
+            try testing.expectEqual(entry_address, std.mem.readInt(u64, bytes[24..32], .little));
+        },
+        .macos => {
+            const magic = std.mem.readInt(u32, bytes[0..4], .little);
+            try testing.expectEqual(std.macho.MH_MAGIC_64, magic);
+            var cpu_type: i32 = std.macho.CPU_TYPE_X86_64;
+            if (target == .aarch64_macos) {
+                cpu_type = std.macho.CPU_TYPE_ARM64;
+            }
+            try testing.expectEqual(cpu_type, std.mem.readInt(i32, bytes[4..8], .little));
+            const file_type = std.mem.readInt(u32, bytes[12..16], .little);
+            try testing.expectEqual(std.macho.MH_EXECUTE, file_type);
+        },
+        .windows => {
+            try testing.expectEqualSlices(u8, "MZ", bytes[0..2]);
+            const pe_offset = std.mem.readInt(u32, bytes[0x3C..0x40], .little);
+            try testing.expectEqualSlices(u8, "PE\x00\x00", bytes[pe_offset..][0..4]);
+            const machine = std.mem.readInt(u16, bytes[pe_offset + 4 ..][0..2], .little);
+            try testing.expectEqual(@as(u16, 0x8664), machine);
+        },
+    }
+}
+
+//
+// Returns the size the executable of `layout` has: the end of the data segment's file bytes on
+// Linux, rounded to the file alignment on Windows, and the end of the code signature on macOS.
+//
+fn expected_executable_size(layout: *const Layout) u64 {
+    switch (layout.operating_system) {
+        .linux => {
+            return layout.data_file_end;
+        },
+        .windows => {
+            return layout.data_offset + pe_file.raw_size(layout.data_file_end - layout.data_offset);
+        },
+        .macos => {
+            const linkedit = std.mem.alignForward(u64, layout.data_file_end, layout.page_size);
+            const signature_offset = linkedit + macho_file.linkedit_size;
+            return signature_offset +
+                macho_code_signature.code_signature_size(signature_offset);
+        },
+    }
+}
+
+//
+// Checks that plan_layout puts the stub after each format's headers, the module's code and data
+// after it, the runtime on a page with its writable segment a page after its code, and the data
+// segment after the runtime's end, with three segments when the runtime has a writable one and
+// two when not, and relocations listed on macOS only.
+//
+test "plan_layout places each part for every target" {
+    for (all_targets) |target| {
+        for ([_]bool{ true, false }) |has_writable_segment| {
+            var program: LinkedProgram = undefined;
+            try init_linked_program(&program, target, has_writable_segment);
+            defer deinit_linked_program(&program);
+
+            const layout = &program.layout;
+            try testing.expectEqual(target_module.target_processor(target), layout.processor);
+            try testing.expectEqual(test_page, layout.page_size);
+            var segment_count: u32 = 2;
+            if (has_writable_segment) {
+                segment_count = 3;
+            }
+            try testing.expectEqual(segment_count, layout.segment_count);
+            switch (layout.operating_system) {
+                .linux => {
+                    try testing.expectEqual(elf_header.base_address, layout.base);
+                    const size = elf_header.headers_size(segment_count);
+                    try testing.expectEqual(@as(u64, size), layout.headers_size);
+                    try testing.expectEqual(@as(u64, 0), layout.relocation_count);
+                },
+                .macos => {
+                    try testing.expectEqual(macho_file.base_address, layout.base);
+                    const size = macho_file.headers_size(segment_count);
+                    try testing.expectEqual(@as(u64, size), layout.headers_size);
+                    try testing.expect(layout.relocation_count >= 2 + 5);
+                },
+                .windows => {
+                    try testing.expectEqual(pe_file.base_address, layout.base);
+                    try testing.expectEqual(@as(u64, pe_file.page_size), layout.headers_size);
+                    const imports_size: u64 = pe_file.imports_size;
+                    try testing.expectEqual(imports_size, layout.imports_table_offset);
+                    try testing.expectEqual(@as(u64, 0), layout.relocation_count);
+                },
+            }
+            try testing.expect(layout.stub_offset >= layout.headers_size);
+            try testing.expectEqual(@as(u64, 0), layout.stub_offset % 16);
+            try testing.expect(layout.code_offsets[0] > layout.stub_offset);
+            try testing.expectEqual(@as(u64, 0), layout.code_offsets[0] % 16);
+            const code_end = layout.code_offsets[0] + program.module_code.code.len;
+            try testing.expect(layout.rodata_offset >= code_end);
+            try testing.expect(layout.module_rodata_offsets[0] >= layout.rodata_offset);
+            try testing.expectEqual(@as(u64, 0), layout.runtime_offset % test_page);
+            try testing.expect(layout.runtime_offset >= layout.generated_end);
+            try testing.expectEqual(@as(u64, 0x1000), layout.runtime_code_end);
+            try testing.expectEqual(layout.runtime_offset + test_page, layout.text_end);
+            if (has_writable_segment) {
+                const data_start = layout.runtime_offset + test_page;
+                try testing.expectEqual(data_start, layout.runtime_data_offset);
+                const file_end = layout.runtime_offset + test_page + 0x10;
+                try testing.expectEqual(file_end, layout.runtime_data_file_end);
+                try testing.expectEqual(layout.runtime_offset + 2 * test_page, layout.data_offset);
+            } else {
+                try testing.expectEqual(layout.text_end, layout.runtime_data_offset);
+                try testing.expectEqual(layout.text_end, layout.runtime_data_file_end);
+                try testing.expectEqual(layout.runtime_offset + test_page, layout.data_offset);
+            }
+            try testing.expect(layout.module_data_offsets[0] >= layout.data_offset +
+                layout.linker_data_size);
+            try testing.expect(layout.image_end >= layout.data_file_end);
+        }
+    }
+}
+
+//
+// Checks that link_program makes an executable for every target whose headers are the target's
+// format, whose entry is the stub, whose size ends where the format ends, and whose runtime
+// segments sit at the runtime's offset, the writable one with its slot relocated.
+//
+test "link_program links one module for every target" {
+    const gpa = testing.allocator;
+    for (all_targets) |target| {
+        var program: LinkedProgram = undefined;
+        try init_linked_program(&program, target, true);
+        defer deinit_linked_program(&program);
+
+        var executable: executable_module.Executable = .{};
+        defer executable_module.free_executable(gpa, &executable);
+        var diagnostic: ModuleDiagnostic = undefined;
+        try linker.link_program(
+            gpa,
+            &program.modules,
+            link_options(&program, target),
+            &executable,
+            &diagnostic,
+        );
+        const layout = &program.layout;
+        try testing.expectEqual(expected_executable_size(layout), executable.size);
+        const bytes = try executable_module.executable_bytes(gpa, &executable);
+        defer gpa.free(bytes);
+
+        try expect_format_headers(bytes, target, layout.base + layout.stub_offset);
+        const stub = startup_stub.encode_stub(target);
+        try testing.expectEqual(stub.code[0], bytes[layout.stub_offset]);
+        const code_offset = layout.code_offsets[0];
+        try testing.expectEqualSlices(
+            u8,
+            program.module_code.code,
+            bytes[code_offset..][0..program.module_code.code.len],
+        );
+        const runtime_data = layout.runtime_offset + test_page;
+        try testing.expectEqual(@as(u8, 0xAB), bytes[runtime_data]);
+        const slot = std.mem.readInt(u64, bytes[runtime_data + 8 ..][0..8], .little);
+        try testing.expectEqual(layout.base + layout.runtime_offset + 0x30, slot);
+        const info = bytes[layout.data_offset + layout.program_info_offset ..];
+        try testing.expectEqual(@as(u64, 1), std.mem.readInt(u64, info[0..8], .little));
+        const runtime_base = std.mem.readInt(u64, info[40..48], .little);
+        try testing.expectEqual(layout.base + layout.runtime_offset, runtime_base);
+    }
+}
+
+//
+// Checks that link_program reports a runtime image with no jsn_runtime_start as an invalid
+// program at the start of the entry module, and frees what it made.
+//
+test "link_program reports a runtime with no start function" {
+    const gpa = testing.allocator;
+    var program: LinkedProgram = undefined;
+    try init_linked_program(&program, .x86_64_linux, true);
+    defer deinit_linked_program(&program);
+
+    _ = program.runtime.image.symbols.remove(linker.runtime_start_symbol);
+    var executable: executable_module.Executable = .{};
+    var diagnostic: ModuleDiagnostic = undefined;
+    try testing.expectError(error.InvalidProgram, linker.link_program(
+        gpa,
+        &program.modules,
+        link_options(&program, .x86_64_linux),
+        &executable,
+        &diagnostic,
+    ));
+    try testing.expectEqual(@as(u32, 0), diagnostic.module_index);
+    try testing.expectEqualStrings(linker.missing_start_message, diagnostic.diagnostic.message);
+}
+
+//
+// Returns a writer over `program` for `target` that writes into `executable`.
+//
+fn linked_writer(
+    program: *LinkedProgram,
+    target: Target,
+    executable: *executable_module.Executable,
+) LinkWriter {
+    return .{
+        .gpa = testing.allocator,
+        .modules = &program.modules,
+        .link = &program.link,
+        .options = link_options(program, target),
+        .layout = &program.layout,
+        .executable = executable,
+        .runtime_start = test_runtime_start,
+    };
+}
+
+//
+// Checks that write_program, called directly, makes every part for each target and fills the
+// whole relocation table on macOS, with the format's headers at the start.
+//
+test "write_program writes every part for every target" {
+    const gpa = testing.allocator;
+    for (all_targets) |target| {
+        var program: LinkedProgram = undefined;
+        try init_linked_program(&program, target, false);
+        defer deinit_linked_program(&program);
+
+        var executable: executable_module.Executable = .{};
+        defer executable_module.free_executable(gpa, &executable);
+        var writer = linked_writer(&program, target, &executable);
+        try linker.write_program(&writer);
+        try testing.expectEqual(program.layout.relocation_count, writer.relocation_cursor);
+        try testing.expectEqual(program.layout.linker_data_size, writer.linker_data.len);
+        try testing.expectEqual(expected_executable_size(&program.layout), executable.size);
+        const bytes = try executable_module.executable_bytes(gpa, &executable);
+        defer gpa.free(bytes);
+
+        const layout = &program.layout;
+        try expect_format_headers(bytes, target, layout.base + layout.stub_offset);
+    }
+}
+
+//
+// Checks that __write_program_runtime borrows a segment with no relocated slot from the image and
+// adds a patched copy of one with a slot, each at the runtime's offset plus its address.
+//
+test "__write_program_runtime borrows plain segments and copies relocated ones" {
+    const gpa = testing.allocator;
+    var program: LinkedProgram = undefined;
+    try init_linked_program(&program, .aarch64_linux, true);
+    defer deinit_linked_program(&program);
+
+    var executable: executable_module.Executable = .{};
+    defer executable_module.free_executable(gpa, &executable);
+    var writer = linked_writer(&program, .aarch64_linux, &executable);
+    try linker.__write_program_runtime(&writer);
+
+    const layout = &program.layout;
+    try testing.expectEqual(@as(usize, 2), executable.parts.items.len);
+    try testing.expectEqual(@as(usize, 1), executable.owned.items.len);
+    const code_part = executable.parts.items[0];
+    try testing.expectEqual(layout.runtime_offset, code_part.offset);
+    try testing.expectEqual(@as(usize, 0x1000), code_part.bytes.len);
+    try testing.expectEqual(@intFromPtr(&program.runtime.bytes), @intFromPtr(code_part.bytes.ptr));
+    const data_part = executable.parts.items[1];
+    try testing.expectEqual(layout.runtime_offset + test_page, data_part.offset);
+    try testing.expectEqual(@as(usize, 0x10), data_part.bytes.len);
+    try testing.expectEqual(@as(u8, 0xAB), data_part.bytes[0]);
+    const slot = std.mem.readInt(u64, data_part.bytes[8..16], .little);
+    try testing.expectEqual(layout.base + layout.runtime_offset + 0x30, slot);
+    try testing.expectEqual(@as(u8, 0xAB), program.runtime.bytes[0x1008]);
+}
+
+//
+// Checks that __write_program_module points every x86_64 PC-relative field at its function,
+// blob, global cell or runtime symbol, and writes each address slot of the writable data, listing
+// it in the relocation table on macOS.
+//
+test "__write_program_module patches the code and data of a module" {
+    const gpa = testing.allocator;
+    for ([_]Target{ .x86_64_linux, .x86_64_macos }) |target| {
+        var program: LinkedProgram = undefined;
+        try init_linked_program(&program, target, false);
+        defer deinit_linked_program(&program);
+
+        var executable: executable_module.Executable = .{};
+        var writer = linked_writer(&program, target, &executable);
+        const linker_data = try gpa.alloc(u8, program.layout.linker_data_size);
+        defer gpa.free(linker_data);
+        @memset(linker_data, 0);
+        writer.linker_data = linker_data;
+        const start_cursor: u64 = 2;
+        if (target == .x86_64_macos) {
+            writer.relocation_cursor = start_cursor;
+        }
+        const module_code = &program.module_code;
+        linker.__write_program_module(&writer, 0, module_code);
+
+        const layout = &program.layout;
+        const code_address = layout.base + layout.code_offsets[0];
+        for (module_code.code_relocations) |relocation| {
+            var target_address: u64 = 0;
+            switch (relocation.target_kind) {
+                .function => {
+                    target_address = linker.function_address(&writer, 0, relocation.target);
+                },
+                .data => {
+                    target_address = linker.data_address(&writer, 0, relocation.target);
+                },
+                .global => {
+                    target_address = linker.global_address(&writer, 0, relocation.target);
+                },
+                .runtime => {
+                    target_address = layout.base + layout.runtime_offset + relocation.target;
+                },
+            }
+            const kind: machine_code.RelocationKind = @enumFromInt(relocation.kind);
+            try testing.expectEqual(machine_code.RelocationKind.x86_64_pc_relative_32, kind);
+            const field = module_code.code[relocation.offset..][0..4];
+            const displacement = std.mem.readInt(i32, field, .little);
+            const place = code_address + relocation.offset + 4;
+            const reached: u64 = @bitCast(@as(i64, @bitCast(place)) + displacement);
+            try testing.expectEqual(target_address, reached);
+        }
+        for (module_code.data_relocations, 0..) |relocation, index| {
+            const slot = std.mem.readInt(u64, module_code.data[relocation.offset..][0..8], .little);
+            const expected = switch (relocation.target) {
+                .function => |local| linker.function_address(&writer, 0, local),
+                .data => |local| linker.data_address(&writer, 0, local),
+            };
+            try testing.expectEqual(expected, slot);
+            if (target == .x86_64_macos) {
+                const entry_offset = layout.relocation_table_offset + (start_cursor + index) * 8;
+                const entry = std.mem.readInt(u64, linker_data[entry_offset..][0..8], .little);
+                const slot_address = layout.base + layout.module_data_offsets[0] +
+                    relocation.offset;
+                try testing.expectEqual(slot_address, entry);
+            }
+        }
+        var expected_cursor: u64 = 0;
+        if (target == .x86_64_macos) {
+            expected_cursor = start_cursor + module_code.data_relocations.len;
+        }
+        try testing.expectEqual(expected_cursor, writer.relocation_cursor);
+    }
+}
+
+//
+// Checks that a data patch writes the module's own index, the index of the module a request
+// names, or the missing module word for a request that names no module.
+//
+test "__write_program_patch_module names the module itself, a request or none" {
+    var program: TestProgram = undefined;
+    var executable: executable_module.Executable = .{};
+    init_test_program(&program, .linux, .x86_64);
+    var writer = test_writer(&program, &executable, &.{});
+    try testing.expectEqual(@as(u64, 0), linker.__write_program_patch_module(&writer, 0, .own));
+    try testing.expectEqual(@as(u64, 1), linker.__write_program_patch_module(&writer, 1, .own));
+    try testing.expectEqual(
+        @as(u64, 1),
+        linker.__write_program_patch_module(&writer, 0, .{ .request = 0 }),
+    );
+
+    const missing = [_]u32{linker.missing_module};
+    program.modules[0].request_modules = &missing;
+    try testing.expectEqual(
+        linker.missing_module_word,
+        linker.__write_program_patch_module(&writer, 0, .{ .request = 0 }),
+    );
+}
+
+//
+// Checks that __write_program_program_info writes the ProgramInfo words, the module record with
+// its path and export list, each export's name in the linker's read-only data, and on macOS
+// lists every address field in the relocation table.
+//
+test "__write_program_program_info writes the program, module and export records" {
+    const gpa = testing.allocator;
+    for ([_]Target{ .aarch64_linux, .aarch64_macos }) |target| {
+        var program: LinkedProgram = undefined;
+        try init_linked_program(&program, target, true);
+        defer deinit_linked_program(&program);
+
+        var executable: executable_module.Executable = .{};
+        var writer = linked_writer(&program, target, &executable);
+        const layout = &program.layout;
+        const linker_data = try gpa.alloc(u8, layout.linker_data_size);
+        defer gpa.free(linker_data);
+        @memset(linker_data, 0);
+        writer.linker_data = linker_data;
+        const rodata_size = linker.linker_rodata_size(&program.modules, &program.link);
+        const linker_rodata = try gpa.alloc(u8, rodata_size);
+        defer gpa.free(linker_rodata);
+        linker.__write_program_program_info(&writer, linker_rodata);
+
+        const info = linker_data[layout.program_info_offset..];
+        const base = layout.base;
+        const export_count = program.link.exports.len;
+        try testing.expectEqual(@as(usize, 2), export_count);
+        const words = [_]u64{
+            1,
+            base + layout.globals_offset,
+            program.link.global_bases[1],
+            base + layout.data_offset + layout.relocation_table_offset,
+            layout.relocation_count,
+            base + layout.runtime_offset,
+        };
+        for (words, 0..) |word, index| {
+            try testing.expectEqual(word, std.mem.readInt(u64, info[index * 8 ..][0..8], .little));
+        }
+        const record = info[linker.program_info_size..];
+        const path_address = std.mem.readInt(u64, record[24..32], .little);
+        try testing.expectEqual(@as(u64, 7), std.mem.readInt(u64, record[32..40], .little));
+        const path_offset = path_address - base - layout.rodata_offset;
+        try testing.expectEqualStrings("main.js", linker_rodata[path_offset..][0..7]);
+        try testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, record[48..56], .little));
+        try testing.expectEqual(
+            @as(u64, export_count),
+            std.mem.readInt(u64, record[72..80], .little),
+        );
+        const exports = record[linker.module_info_size..];
+        for (program.link.exports, 0..) |entry, index| {
+            const export_record = exports[index * linker.export_info_size ..];
+            const name_address = std.mem.readInt(u64, export_record[0..8], .little);
+            const name_offset = name_address - base - layout.rodata_offset;
+            try testing.expectEqualStrings(
+                entry.name,
+                linker_rodata[name_offset..][0..entry.name.len],
+            );
+            const length = std.mem.readInt(u64, export_record[8..16], .little);
+            try testing.expectEqual(@as(u64, entry.name.len), length);
+            const kind = std.mem.readInt(u64, export_record[16..24], .little);
+            try testing.expectEqual(linker.export_kind_global, kind);
+        }
+        var expected_cursor: u64 = 0;
+        if (target == .aarch64_macos) {
+            expected_cursor = 2 + 5 + export_count;
+            const table = linker_data[layout.relocation_table_offset..];
+            const info_address = base + layout.data_offset + layout.program_info_offset;
+            try testing.expectEqual(info_address + 8, std.mem.readInt(u64, table[0..8], .little));
+            try testing.expectEqual(info_address + 24, std.mem.readInt(u64, table[8..16], .little));
+        }
+        try testing.expectEqual(expected_cursor, writer.relocation_cursor);
+    }
+}
+
+//
+// Checks that __write_program_format_segments names the segments as each format does and gives
+// the text, runtime data and data segments their offsets and sizes, leaving out the runtime data
+// segment when the layout has two.
+//
+test "__write_program_format_segments describes two or three segments per format" {
+    var program: TestProgram = undefined;
+    const cases = [_]struct {
+        operating_system: target_module.OperatingSystem,
+        names: [3][]const u8,
+    }{
+        .{ .operating_system = .linux, .names = .{ "text", "rtdata", "data" } },
+        .{ .operating_system = .macos, .names = .{ "__TEXT", "__RTDATA", "__DATA" } },
+        .{ .operating_system = .windows, .names = .{ ".text", ".rtdata", ".data" } },
+    };
+    for (cases) |case| {
+        init_test_program(&program, case.operating_system, .x86_64);
+        program.layout.data_offset = 0x5000;
+        var segments: [3]executable_module.Segment = undefined;
+        const three = linker.__write_program_format_segments(&program.layout, &segments);
+        try testing.expectEqual(@as(usize, 3), three.len);
+        for (three, case.names) |segment, name| {
+            try testing.expectEqualStrings(name, segment.name);
+        }
+        try testing.expectEqual(@as(u64, 0), three[0].file_offset);
+        try testing.expectEqual(@as(u64, 0x4000), three[0].file_size);
+        try testing.expectEqual(@as(u64, 0x400000), three[0].address);
+        try testing.expect(three[0].is_executable and !three[0].is_writable);
+        try testing.expectEqual(@as(u64, 0x4000), three[1].file_offset);
+        try testing.expectEqual(@as(u64, 0x100), three[1].file_size);
+        try testing.expectEqual(@as(u64, 0x404000), three[1].address);
+        try testing.expect(three[1].is_writable and !three[1].is_executable);
+        try testing.expectEqual(@as(u64, 0x1000), three[1].memory_size);
+        try testing.expectEqual(@as(u64, 0x5000), three[2].file_offset);
+        try testing.expectEqual(@as(u64, 0x18), three[2].file_size);
+        try testing.expectEqual(@as(u64, 0x405000), three[2].address);
+        try testing.expectEqual(@as(u64, 0x2000), three[2].memory_size);
+
+        program.layout.segment_count = 2;
+        const two = linker.__write_program_format_segments(&program.layout, &segments);
+        try testing.expectEqual(@as(usize, 2), two.len);
+        try testing.expectEqualStrings(case.names[0], two[0].name);
+        try testing.expectEqualStrings(case.names[2], two[1].name);
+    }
+}
+
+//
+// Builds in `executable` the parts __write_program_format reads for `program`: zeroed headers
+// at the start and the linker's zeroed data at the data segment, which `writer` then writes.
+// Returns the headers.
+//
+fn add_format_parts(
+    program: *LinkedProgram,
+    writer: *LinkWriter,
+    executable: *executable_module.Executable,
+) ![]u8 {
+    const gpa = testing.allocator;
+    const layout = &program.layout;
+    var headers_size = layout.headers_size;
+    if (layout.operating_system == .windows) {
+        headers_size = pe_file.headers_size;
+    }
+    const headers = try gpa.alloc(u8, headers_size);
+    @memset(headers, 0);
+    try executable_module.add_owned_part(gpa, executable, 0, headers);
+    const linker_data = try gpa.alloc(u8, layout.linker_data_size);
+    @memset(linker_data, 0);
+    try executable_module.add_owned_part(gpa, executable, layout.data_offset, linker_data);
+    executable_module.extend_executable(executable, layout.data_file_end);
+    writer.linker_data = linker_data;
+    return headers;
+}
+
+//
+// Checks that __write_program_format writes each format's headers with the stub as the entry,
+// the PE import directory and file alignment on Windows, and the link-edit data and code
+// signature after the data on macOS, ending the file where each format ends it.
+//
+test "__write_program_format writes the headers of each format" {
+    const gpa = testing.allocator;
+    for (all_targets) |target| {
+        var program: LinkedProgram = undefined;
+        try init_linked_program(&program, target, true);
+        defer deinit_linked_program(&program);
+
+        var executable: executable_module.Executable = .{};
+        defer executable_module.free_executable(gpa, &executable);
+        var writer = linked_writer(&program, target, &executable);
+        const headers = try add_format_parts(&program, &writer, &executable);
+        try linker.__write_program_format(&writer, headers);
+
+        const layout = &program.layout;
+        try expect_format_headers(headers, target, layout.base + layout.stub_offset);
+        try testing.expectEqual(expected_executable_size(layout), executable.size);
+        if (target == .x86_64_windows) {
+            const imports = writer.linker_data[0..pe_file.imports_size];
+            try testing.expect(std.mem.indexOfNone(u8, imports, &.{0}) != null);
+        }
+    }
+}
+
+//
+// Checks that __write_program_macho adds the link-edit data on the page after the data and the
+// code signature right after it, starting with the embedded signature magic, and writes a
+// Mach-O header for each processor.
+//
+test "__write_program_macho adds the link-edit data and the code signature" {
+    const gpa = testing.allocator;
+    for ([_]Target{ .x86_64_macos, .aarch64_macos }) |target| {
+        for ([_]bool{ true, false }) |has_writable_segment| {
+            var program: LinkedProgram = undefined;
+            try init_linked_program(&program, target, has_writable_segment);
+            defer deinit_linked_program(&program);
+
+            var executable: executable_module.Executable = .{};
+            defer executable_module.free_executable(gpa, &executable);
+            var writer = linked_writer(&program, target, &executable);
+            const headers = try add_format_parts(&program, &writer, &executable);
+            var segments: [3]executable_module.Segment = undefined;
+            const segment_list = linker.__write_program_format_segments(
+                &program.layout,
+                &segments,
+            );
+            try linker.__write_program_macho(&writer, headers, segment_list);
+
+            const layout = &program.layout;
+            try expect_format_headers(headers, target, 0);
+            const parts = executable.parts.items;
+            try testing.expectEqual(@as(usize, 4), parts.len);
+            const linkedit_offset = std.mem.alignForward(u64, layout.data_file_end, test_page);
+            try testing.expectEqual(linkedit_offset, parts[2].offset);
+            try testing.expectEqual(@as(usize, macho_file.linkedit_size), parts[2].bytes.len);
+            const signature_offset = linkedit_offset + macho_file.linkedit_size;
+            try testing.expectEqual(signature_offset, parts[3].offset);
+            const signature_size = macho_code_signature.code_signature_size(signature_offset);
+            try testing.expectEqual(@as(usize, signature_size), parts[3].bytes.len);
+            const magic = std.mem.readInt(u32, parts[3].bytes[0..4], .big);
+            try testing.expectEqual(@as(u32, 0xFADE0CC0), magic);
+            try testing.expectEqual(signature_offset + signature_size, executable.size);
+        }
+    }
 }
