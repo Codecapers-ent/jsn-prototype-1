@@ -1,0 +1,11 @@
+curried, one at a time: 24
+curried, two then one: 24
+curried, all at once: 24
+one curried function reused: 6 60
+compose runs right to left: 19
+pipe runs left to right: 64
+compose of nothing returns the value: 7
+partial application: Hello, Ada! Hello, Bo!
+top words: the=4 cat=3 and=2
+flip: 5 0.2
+not: 1 3

@@ -1,0 +1,266 @@
+//
+// Gives every built-in area the same way to make native functions and put them on objects: a
+// native body is a Zig function of the runtime and one NativeCall, wrapped into a function with
+// the compiled-function signature, and the define functions add methods, getters, constants and
+// constructors with the attributes ECMA-262 gives built-ins (methods non-enumerable, writable and
+// configurable; constants on constructors non-writable).
+//
+
+const std = @import("std");
+const function = @import("../function.zig");
+const function_info = @import("../function-info.zig");
+const object = @import("../object.zig");
+const object_layout = @import("../object-layout.zig");
+const property_table = @import("../property-table.zig");
+const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const symbol = @import("../symbol.zig");
+const value_module = @import("../value.zig");
+
+const assert = std.debug.assert;
+const CompiledFunction = function_info.CompiledFunction;
+const Runtime = runtime_state.Runtime;
+const Thrown = runtime_state.Thrown;
+const Value = value_module.Value;
+const attribute = property_table.attribute;
+
+//
+// One call of a native built-in: the function object called, `this`, the arguments and
+// new.target (undefined for a plain call).
+//
+pub const NativeCall = struct {
+    //
+    // The function object called, whose slots hold what a native closure keeps.
+    //
+    callee: Value,
+
+    //
+    // The `this` value of the call.
+    //
+    this: Value,
+
+    //
+    // The arguments passed.
+    //
+    arguments: []const Value,
+
+    //
+    // new.target, undefined unless the function was called with `new`.
+    //
+    new_target: Value,
+};
+
+//
+// The Zig function a native built-in runs.
+//
+pub const NativeBody = fn (rt: *Runtime, call: *const NativeCall) Thrown!Value;
+
+//
+// Returns argument `index` of a native call, or undefined when the call passed fewer.
+//
+pub fn argument(call: *const NativeCall, index: usize) Value {
+    if (index < call.arguments.len) {
+        return call.arguments[index];
+    }
+    return value_module.undefined_value;
+}
+
+//
+// Returns the compiled-function entry of a native body: a C-convention function that gathers
+// the call into a NativeCall, runs the body and turns its error into the exception marker.
+//
+pub fn native_code(comptime body: NativeBody) CompiledFunction {
+    const Entry = struct {
+        //
+        // Runs `body` for one call from compiled code or the runtime.
+        //
+        pub fn entry(
+            rt: *Runtime,
+            callee: Value,
+            this: Value,
+            argument_count: u64,
+            arguments: [*]const Value,
+            new_target: Value,
+        ) callconv(.c) Value {
+            const call: NativeCall = .{
+                .callee = callee,
+                .this = this,
+                .arguments = function.arguments_slice(argument_count, arguments),
+                .new_target = new_target,
+            };
+            return runtime_state.result_of(body(rt, &call));
+        }
+    };
+    return &Entry.entry;
+}
+
+//
+// Returns the property key of an ASCII name.
+//
+pub fn key_of(rt: *Runtime, name: []const u8) Value {
+    assert(name.len > 0);
+    return object.key_from_bytes(rt, name);
+}
+
+//
+// Makes a native function with a name and a length, as a plain function (no [[Construct]]).
+//
+pub fn create_function(rt: *Runtime, comptime body: NativeBody, name: Value, length: u32) Value {
+    assert(value_module.is_string(name));
+    return function.create_native_function(rt, native_code(body), name, length, .{});
+}
+
+//
+// Defines a method named by ASCII text on a built-in object: a non-enumerable, writable,
+// configurable data property holding a native function. Returns the function.
+//
+pub fn define_method(rt: *Runtime, target: Value, name: []const u8, comptime body: NativeBody, length: u32) Value {
+    const key = key_of(rt, name);
+    const made = create_function(rt, body, key, length);
+    object.define_builtin_property(rt, target, key, made);
+    return made;
+}
+
+//
+// Defines a method keyed by a well-known symbol, named "[Symbol.x]" as ECMA-262 names them.
+// Returns the function.
+//
+pub fn define_symbol_method(
+    rt: *Runtime,
+    target: Value,
+    which: runtime_state.WellKnownSymbol,
+    comptime body: NativeBody,
+    length: u32,
+    attributes: u64,
+) Value {
+    const key = runtime_state.well_known_symbol(rt, which);
+    const made = create_function(rt, body, symbol_function_name(rt, key, ""), length);
+    object.define_property_with_attributes(rt, target, key, made, attributes);
+    return made;
+}
+
+//
+// Returns the name a function keyed by a symbol gets: the prefix, then "[description]".
+//
+pub fn symbol_function_name(rt: *Runtime, key: Value, prefix: []const u8) Value {
+    const description = symbol.description_of(key);
+    var text: std.ArrayList(u8) = .empty;
+    const gpa = runtime_state.system_allocator(rt);
+    defer text.deinit(gpa);
+
+    text.appendSlice(gpa, prefix) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    text.append(gpa, '[') catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    string.append_utf8(rt, &text, gpa, description, false) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    text.append(gpa, ']') catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    return string.string_from_wtf8(rt, text.items);
+}
+
+//
+// Defines an accessor with a native getter (and optionally a setter) named "get x" and "set x",
+// non-enumerable and configurable, as built-in accessors are.
+//
+pub fn define_getter(
+    rt: *Runtime,
+    target: Value,
+    key: Value,
+    comptime getter: NativeBody,
+    comptime setter: ?NativeBody,
+) void {
+    assert(object.is_property_key(key));
+    const getter_function = function.create_native_function(
+        rt,
+        native_code(getter),
+        accessor_name(rt, key, "get "),
+        0,
+        .{},
+    );
+    var setter_function = value_module.undefined_value;
+    if (setter) |body| {
+        setter_function = function.create_native_function(
+            rt,
+            native_code(body),
+            accessor_name(rt, key, "set "),
+            1,
+            .{},
+        );
+    }
+    object.define_accessor_with_attributes(rt, target, key, getter_function, setter_function, attribute.configurable);
+}
+
+//
+// Returns the name of an accessor function: the prefix and the key's text.
+//
+pub fn accessor_name(rt: *Runtime, key: Value, prefix: []const u8) Value {
+    if (value_module.is_symbol(key)) {
+        return symbol_function_name(rt, key, prefix);
+    }
+    const text = object.key_to_value(rt, key);
+    return string.concat(rt, string.string_from_latin1(rt, prefix), text) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+}
+
+//
+// Defines a data property named by ASCII text with explicit attributes.
+//
+pub fn define_value(rt: *Runtime, target: Value, name: []const u8, value: Value, attributes: u64) void {
+    object.define_property_with_attributes(rt, target, key_of(rt, name), value, attributes);
+}
+
+//
+// Makes a constructor: a native function that [[Construct]] reaches, with its `prototype`
+// (non-writable, non-enumerable, non-configurable) and the prototype's `constructor` (writable,
+// configurable). `parent` is the constructor's own [[Prototype]], 0 for Function.prototype.
+//
+pub fn create_constructor(
+    rt: *Runtime,
+    comptime body: NativeBody,
+    name: []const u8,
+    length: u32,
+    prototype: Value,
+    parent: Value,
+) Value {
+    assert(value_module.is_object(prototype));
+    const made = function.create_native_function(rt, native_code(body), key_of(rt, name), length, .{
+        .constructor = true,
+        .prototype = parent,
+    });
+    object.define_property_with_attributes(rt, made, runtime_state.name_value(rt, .prototype), prototype, 0);
+    object.define_builtin_property(rt, prototype, runtime_state.name_value(rt, .constructor), made);
+    return made;
+}
+
+//
+// Defines Symbol.toStringTag on a prototype: non-writable, non-enumerable, configurable.
+//
+pub fn define_string_tag(rt: *Runtime, target: Value, tag: []const u8) void {
+    const key = runtime_state.well_known_symbol(rt, .to_string_tag);
+    object.define_property_with_attributes(rt, target, key, string.string_from_latin1(rt, tag), attribute.configurable);
+}
+
+//
+// Stores an intrinsic once its area made it.
+//
+pub fn set_intrinsic(rt: *Runtime, which: runtime_state.Intrinsic, value: Value) void {
+    assert(value_module.is_object(value));
+    rt.intrinsics[@intFromEnum(which)] = value;
+}
+
+//
+// Returns the function object a native closure is, to read and write its slots.
+//
+pub fn slots_of(callee: Value) *[3]Value {
+    return &object_layout.layout_of(object_layout.FunctionObject, callee).slots;
+}
+
+test {
+    _ = @import("define.test.zig");
+}

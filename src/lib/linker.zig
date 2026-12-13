@@ -78,6 +78,30 @@ pub const module_info_size: u32 = 10 * 8;
 pub const export_info_size: u32 = 5 * 8;
 
 //
+// The load order index of a module a request names that is not part of the program: a file only
+// `import()` names that could not be loaded. The linker writes it as missing_module_word.
+//
+pub const missing_module: u32 = std.math.maxInt(u32);
+
+//
+// The module index word the runtime reads for a module that is not part of the program, so the
+// `import()` that names it rejects.
+//
+pub const missing_module_word: u64 = std.math.maxInt(u64);
+
+//
+// The ExportInfo kind of a name whose value is in a program global cell, which the record's slot
+// field gives as an index into the globals.
+//
+pub const export_kind_global: u64 = 2;
+
+//
+// The ExportInfo kind of a name that holds the namespace object of the module the record's module
+// field gives.
+//
+pub const export_kind_namespace: u64 = 1;
+
+//
 // The ModuleInfo flag of a module with top-level await.
 //
 pub const module_flag_async: u64 = 1 << 0;
@@ -138,50 +162,65 @@ pub const missing_start_message = "The runtime has no function named " ++ runtim
     ", so the program cannot start.";
 
 //
-// What a reference in a module's code points at, with module-local ids, or the runtime function
-// at an address of the runtime image.
+// What a reference in a module's code points at.
 //
-pub const CodeTarget = union(enum) {
+pub const CodeTargetKind = enum(u2) {
     //
-    // A module-local function.
+    // A module-local function, by its id.
     //
-    function: ir.FunctionId,
+    function,
 
     //
-    // A module-local data blob.
+    // A module-local data blob, by its id.
     //
-    data: ir.DataId,
+    data,
 
     //
     // A module-local global id.
     //
-    global: ir.GlobalId,
+    global,
 
     //
-    // An address in the runtime image, counted from its base.
+    // A runtime function, by its address in the runtime image, counted from the image's base.
     //
-    runtime: u64,
+    runtime,
 };
 
 //
-// One place in a module's code the linker patches.
+// The largest id or runtime image address a CodeRelocation holds: 28 bits, so a relocation takes
+// 8 bytes. A module's code holds a few relocations per statement and every module's code stays
+// in memory until the executable is written, so their size bounds the compiler's peak memory.
 //
-pub const CodeRelocation = struct {
+pub const code_target_max: u32 = (1 << 28) - 1;
+
+//
+// One place in a module's code the linker patches, packed into 8 bytes.
+//
+pub const CodeRelocation = packed struct(u64) {
     //
     // The byte offset of the field or instruction in the module's code.
     //
     offset: u32,
 
     //
-    // How to patch it.
+    // The module-local id, or the runtime image address, that target_kind says it is.
     //
-    kind: RelocationKind,
+    target: u28,
 
     //
-    // What it points at.
+    // What `target` is.
     //
-    target: CodeTarget,
+    target_kind: CodeTargetKind,
+
+    //
+    // How to patch it: a machine_code.RelocationKind.
+    //
+    kind: u2,
 };
+
+comptime {
+    assert(@typeInfo(RelocationKind).@"enum".fields.len <= 4);
+}
 
 //
 // What a 64-bit address in a module's writable data points at.
@@ -234,7 +273,8 @@ pub const BlobPlace = struct {
 //
 pub const ModuleCode = struct {
     //
-    // The lowered module, whose functions are freed and whose blobs keep only their count.
+    // The lowered module, whose functions and data blobs are freed, since `code` and the data
+    // buffers hold all of them.
     //
     lowered: LoweredModule,
 
@@ -286,7 +326,7 @@ pub const CodeError = error{
 
 //
 // Makes `module_code` from `lowered`, for `processor`, on a load worker. It takes `lowered` over
-// on success, freeing its IR and the bytes of its blobs. When the code calls a function
+// on success, freeing its IR and its data blobs. When the code calls a function
 // `runtime` does not export, it sets `missing_symbol` to the name, which borrows the IR, and
 // returns error.MissingRuntimeSymbol, leaving `lowered` with the caller.
 //
@@ -337,14 +377,13 @@ pub fn compile_module_code(
     }
     try __compile_module_code_blobs(gpa, lowered, module_code);
     lower_module.free_lowered_functions(gpa, lowered);
-    for (lowered.data_blobs) |*blob| {
+    for (lowered.data_blobs) |blob| {
         gpa.free(blob.bytes);
         gpa.free(blob.function_references);
         gpa.free(blob.data_references);
-        blob.bytes = &.{};
-        blob.function_references = &.{};
-        blob.data_references = &.{};
     }
+    gpa.free(lowered.data_blobs);
+    lowered.data_blobs = &.{};
     module_code.lowered = lowered.*;
     lowered.* = undefined;
 }
@@ -413,29 +452,35 @@ pub fn __compile_module_code_functions(
     const relocations = try gpa.alloc(CodeRelocation, buffers.relocations.items.len);
     module_code.code_relocations = relocations;
     for (buffers.relocations.items, relocations) |relocation, *converted| {
-        var code_target: CodeTarget = undefined;
+        var target_kind: CodeTargetKind = undefined;
+        var target: u64 = 0;
         switch (relocation.target) {
             .function => |id| {
-                code_target = .{ .function = id };
+                target_kind = .function;
+                target = id;
             },
             .data => |id| {
-                code_target = .{ .data = id };
+                target_kind = .data;
+                target = id;
             },
             .global => |id| {
-                code_target = .{ .global = id };
+                target_kind = .global;
+                target = id;
             },
             .runtime_symbol => |name| {
-                const address = runtime_image.find_symbol(runtime, name) orelse {
+                target_kind = .runtime;
+                target = runtime_image.find_symbol(runtime, name) orelse {
                     missing_symbol.* = name;
                     return error.MissingRuntimeSymbol;
                 };
-                code_target = .{ .runtime = address };
             },
         }
+        assert(target <= code_target_max);
         converted.* = .{
             .offset = relocation.offset,
-            .kind = relocation.kind,
-            .target = code_target,
+            .target = @intCast(target),
+            .target_kind = target_kind,
+            .kind = @intFromEnum(relocation.kind),
         };
     }
     module_code.code = try buffers.code.toOwnedSlice(gpa);
@@ -916,7 +961,7 @@ pub fn __plan_layout_data(
         export_count * export_info_size;
     layout.relocation_table_offset = offset;
     if (layout.operating_system == .macos) {
-        var count: u64 = 2 + 6 * modules.len + export_count + runtime_relocation_count;
+        var count: u64 = 2 + 5 * modules.len + export_count + runtime_relocation_count;
         for (modules) |module| {
             count += module.module_code.data_relocations.len;
         }
@@ -1259,24 +1304,24 @@ pub fn __write_program_module(
     const code_address = layout.base + layout.code_offsets[module_index];
     for (module_code.code_relocations) |relocation| {
         var target: u64 = 0;
-        switch (relocation.target) {
-            .function => |local| {
-                target = function_address(writer, module_index, local);
+        switch (relocation.target_kind) {
+            .function => {
+                target = function_address(writer, module_index, relocation.target);
             },
-            .data => |local| {
-                target = data_address(writer, module_index, local);
+            .data => {
+                target = data_address(writer, module_index, relocation.target);
             },
-            .global => |local| {
-                target = global_address(writer, module_index, local);
+            .global => {
+                target = global_address(writer, module_index, relocation.target);
             },
-            .runtime => |address| {
-                target = layout.base + layout.runtime_offset + address;
+            .runtime => {
+                target = layout.base + layout.runtime_offset + relocation.target;
             },
         }
         patch_relocation(
             module_code.code,
             relocation.offset,
-            relocation.kind,
+            @enumFromInt(relocation.kind),
             code_address + relocation.offset,
             target,
         );
@@ -1322,6 +1367,9 @@ pub fn __write_program_patch_module(
         },
         .request => |request| {
             const target = writer.modules[module_index].request_modules[request];
+            if (target == missing_module) {
+                return missing_module_word;
+            }
             assert(target < writer.modules.len);
             return target;
         },
@@ -1383,11 +1431,11 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
             module.path.len,
             requests_address,
             request_count,
-            global_address(writer, module_index, lowered.namespace_global),
+            0,
             info_address + exports_start + export_start * export_info_size,
             link.export_starts[index + 1] - export_start,
         });
-        for ([_]u64{ 0, 8, 24, 40, 56, 64 }) |field| {
+        for ([_]u64{ 0, 8, 24, 40, 64 }) |field| {
             __write_program_table_entry(writer, info_address + record_offset + field);
         }
     }
@@ -1402,9 +1450,9 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
         const name_address = base + layout.rodata_offset + rodata_cursor;
         @memcpy(linker_rodata[rodata_cursor..][0..entry.name.len], entry.name);
         rodata_cursor += entry.name.len;
-        var kind: u64 = 0;
+        var kind: u64 = export_kind_global;
         if (entry.kind == .namespace) {
-            kind = 1;
+            kind = export_kind_namespace;
         }
         const record_offset = exports_start + index * export_info_size;
         __write_program_words(info, record_offset, &.{
@@ -1636,7 +1684,7 @@ pub fn patch_relocation(
         },
         .aarch64_branch_26 => {
             const displacement: i64 = @as(i64, @bitCast(target)) - @as(i64, @bitCast(place));
-            assert(displacement % 4 == 0);
+            assert(@rem(displacement, 4) == 0);
             const immediate: u32 = @as(u26, @truncate(@as(u64, @bitCast(displacement >> 2))));
             std.mem.writeInt(u32, field, (word & 0xFC00_0000) | immediate, .little);
         },

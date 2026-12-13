@@ -1,0 +1,14 @@
+every one of 12 calls returned a promise without throwing
+return a number: fulfilled with 5
+return nothing: fulfilled with undefined
+return undefined explicitly: fulfilled with undefined
+throw an Error: rejected with RangeError out of range
+throw a string: rejected with a plain string
+throw before the first await: rejected with TypeError thrown before any await
+throw after an await: rejected with Error later
+return a fulfilled promise: fulfilled with adopted
+return a rejected promise: rejected with Error adopted rejection
+return a thenable: fulfilled with from then
+return a promise that waits: fulfilled with after a timer
+await a rejection without catching: rejected with SyntaxError passed up
+the returned promise is a new one: true

@@ -8,6 +8,7 @@ const std = @import("std");
 const operators_test = @import("parse-operators.test.zig");
 const parser_module = @import("parser.zig");
 const parse_member_call = @import("parse-member-call.zig");
+const parse_primary = @import("parse-primary.zig");
 const syntax_tree = @import("syntax-tree.zig");
 
 const expect = std.testing.expect;
@@ -97,6 +98,126 @@ pub fn parse_template_literal_untagged(gpa: Allocator, parser: *Parser) ParseErr
 //
 pub fn parse_template_literal_tagged(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
     return parse_member_call.parse_template_literal(gpa, parser, true);
+}
+
+//
+// Parses the base of a member access or call: `super` with parse_member_call.parse_super, or else
+// a primary expression.
+//
+pub fn parse_subscript_base(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    if (parser_module.is_keyword(parser, .super)) {
+        return parse_member_call.parse_super(gpa, parser);
+    }
+    return parse_primary.parse_primary_expression(gpa, parser);
+}
+
+//
+// Parses a base and the `?.` after it, and calls parse_member_call.__parse_subscripts_optional,
+// returning its node wrapped in a ChainExpression as parse_subscripts would.
+//
+pub fn parse_subscripts_optional_after_base(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const base = try parse_subscript_base(gpa, parser);
+    const link = try parse_member_call.__parse_subscripts_optional(gpa, parser, base, location);
+    return parser_module.add_node(gpa, parser, location, .{ .chain_expression = link });
+}
+
+//
+// Parses a base and the `.` after it, and calls parse_member_call.__parse_subscripts_property.
+//
+pub fn parse_subscripts_property_after_base(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const base = try parse_subscript_base(gpa, parser);
+    _ = try parser_module.expect(gpa, parser, .period, "Expected `.` here.");
+    return parse_member_call.__parse_subscripts_property(gpa, parser, base, location, false);
+}
+
+//
+// Parses a base and the `[` after it, and calls parse_member_call.__parse_subscripts_computed.
+//
+pub fn parse_subscripts_computed_after_base(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const base = try parse_subscript_base(gpa, parser);
+    _ = try parser_module.expect(gpa, parser, .left_bracket, "Expected `[` here.");
+    return parse_member_call.__parse_subscripts_computed(gpa, parser, base, location, false);
+}
+
+//
+// Parses a base and calls parse_member_call.__parse_subscripts_call at the `(` after it.
+//
+pub fn parse_subscripts_call_after_base(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const base = try parse_subscript_base(gpa, parser);
+    return parse_member_call.__parse_subscripts_call(gpa, parser, base, location, false);
+}
+
+//
+// Parses the name `async` and calls parse_member_call.__parse_subscripts_async_call at the `(`
+// after it.
+//
+pub fn parse_subscripts_async_call_after_async(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const callee = try parser_module.parse_identifier_reference(gpa, parser);
+    return parse_member_call.__parse_subscripts_async_call(gpa, parser, callee, location);
+}
+
+//
+// Calls parse_member_call.__parse_meta_property for `new` at the current token, the property
+// name.
+//
+pub fn parse_meta_property_of_new(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    return parse_member_call.__parse_meta_property(gpa, parser, "new", location);
+}
+
+//
+// Calls parse_member_call.__parse_template_literal_element for a template with no tag.
+//
+pub fn parse_template_literal_element_untagged(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    return parse_member_call.__parse_template_literal_element(gpa, parser, false);
+}
+
+//
+// Calls parse_member_call.__parse_template_literal_element for a tagged template.
+//
+pub fn parse_template_literal_element_tagged(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    return parse_member_call.__parse_template_literal_element(gpa, parser, true);
+}
+
+//
+// Pushes a name for each word of the source onto the scratch stack, in place of the parts and
+// substitutions of a template, and calls parse_member_call.__parse_template_literal_finish on
+// them, so the test sees how it splits them.
+//
+pub fn parse_template_literal_finish_of_names(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const start = parser_module.begin_list(parser);
+    while (parser.current.kind == .identifier) {
+        const name = try parser_module.parse_identifier_reference(gpa, parser);
+        try parser_module.push_list_item(gpa, parser, name);
+    }
+    return parse_member_call.__parse_template_literal_finish(gpa, parser, start, location);
 }
 
 test "__parse_subscripts_is_subscript" {
@@ -1313,5 +1434,447 @@ test "parse_template_literal" {
         1,
         8,
         "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+}
+
+test "__parse_subscripts_optional" {
+    try expect_parse(
+        "a?.b",
+        setup_module,
+        parse_subscripts_optional_after_base,
+        \\ChainExpression
+        \\  expression: MemberExpression optional
+        \\    object: Identifier a
+        \\    property: Identifier b
+    );
+    try expect_parse(
+        "a?.if",
+        setup_module,
+        parse_subscripts_optional_after_base,
+        \\ChainExpression
+        \\  expression: MemberExpression optional
+        \\    object: Identifier a
+        \\    property: Identifier if
+    );
+    try expect_parse(
+        "a?.[b]",
+        setup_module,
+        parse_subscripts_optional_after_base,
+        \\ChainExpression
+        \\  expression: MemberExpression computed optional
+        \\    object: Identifier a
+        \\    property: Identifier b
+    );
+    try expect_parse(
+        "a?.(b, c)",
+        setup_module,
+        parse_subscripts_optional_after_base,
+        \\ChainExpression
+        \\  expression: CallExpression optional
+        \\    callee: Identifier a
+        \\    arguments:
+        \\      Identifier b
+        \\      Identifier c
+    );
+    try expect_parse(
+        "this?.#x",
+        setup_module,
+        parse_subscripts_optional_after_base,
+        \\ChainExpression
+        \\  expression: MemberExpression optional
+        \\    object: ThisExpression
+        \\    property: PrivateIdentifier x
+    );
+    try expect_parse_error(
+        "a?.`b`",
+        setup_module,
+        parse_subscripts_optional_after_base,
+        1,
+        4,
+        "A template cannot follow an optional chain.",
+    );
+    try expect_parse_error(
+        "a?.`b${c}`",
+        setup_module,
+        parse_subscripts_optional_after_base,
+        1,
+        4,
+        "A template cannot follow an optional chain.",
+    );
+    try expect_parse_error(
+        "a?.[b",
+        setup_module,
+        parse_subscripts_optional_after_base,
+        1,
+        6,
+        "Expected `]` here.",
+    );
+}
+
+test "__parse_subscripts_property" {
+    try expect_parse(
+        "a.b",
+        setup_module,
+        parse_subscripts_property_after_base,
+        \\MemberExpression
+        \\  object: Identifier a
+        \\  property: Identifier b
+    );
+    try expect_parse(
+        "a.class",
+        setup_module,
+        parse_subscripts_property_after_base,
+        \\MemberExpression
+        \\  object: Identifier a
+        \\  property: Identifier class
+    );
+    try expect_parse(
+        "a.\\u0061",
+        setup_module,
+        parse_subscripts_property_after_base,
+        \\MemberExpression
+        \\  object: Identifier a
+        \\  property: Identifier a
+    );
+    try expect_parse(
+        "this.#x",
+        setup_module,
+        parse_subscripts_property_after_base,
+        \\MemberExpression
+        \\  object: ThisExpression
+        \\  property: PrivateIdentifier x
+    );
+    try expect_parse(
+        "super.a",
+        setup_method,
+        parse_subscripts_property_after_base,
+        \\MemberExpression
+        \\  object: Super
+        \\  property: Identifier a
+    );
+    try expect_parse_error(
+        "super.#x",
+        setup_method,
+        parse_subscripts_property_after_base,
+        1,
+        7,
+        "`super` has no private names.",
+    );
+    try expect_parse_error(
+        "a.(b)",
+        setup_module,
+        parse_subscripts_property_after_base,
+        1,
+        3,
+        "Expected a name here.",
+    );
+}
+
+test "__parse_subscripts_computed" {
+    try expect_parse(
+        "a[b]",
+        setup_module,
+        parse_subscripts_computed_after_base,
+        \\MemberExpression computed
+        \\  object: Identifier a
+        \\  property: Identifier b
+    );
+    try expect_parse(
+        "a[b, c]",
+        setup_module,
+        parse_subscripts_computed_after_base,
+        \\MemberExpression computed
+        \\  object: Identifier a
+        \\  property: SequenceExpression
+        \\    expressions:
+        \\      Identifier b
+        \\      Identifier c
+    );
+    try expect_parse(
+        "super[a]",
+        setup_method,
+        parse_subscripts_computed_after_base,
+        \\MemberExpression computed
+        \\  object: Super
+        \\  property: Identifier a
+    );
+    try expect_parse_error(
+        "a[b",
+        setup_module,
+        parse_subscripts_computed_after_base,
+        1,
+        4,
+        "Expected `]` here.",
+    );
+    try expect_parse_error(
+        "a[]",
+        setup_module,
+        parse_subscripts_computed_after_base,
+        1,
+        3,
+        "Expected an expression here.",
+    );
+    try expect_parse_error(
+        "a[{b = 1}]",
+        setup_module,
+        parse_subscripts_computed_after_base,
+        1,
+        6,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+}
+
+test "__parse_subscripts_call" {
+    try expect_parse(
+        "a()",
+        setup_module,
+        parse_subscripts_call_after_base,
+        \\CallExpression
+        \\  callee: Identifier a
+    );
+    try expect_parse(
+        "a(b, ...c,)",
+        setup_module,
+        parse_subscripts_call_after_base,
+        \\CallExpression
+        \\  callee: Identifier a
+        \\  arguments:
+        \\    Identifier b
+        \\    SpreadElement
+        \\      argument: Identifier c
+    );
+    try expect_parse(
+        "super(a)",
+        setup_constructor,
+        parse_subscripts_call_after_base,
+        \\CallExpression
+        \\  callee: Super
+        \\  arguments:
+        \\    Identifier a
+    );
+    try expect_parse_error(
+        "a(b",
+        setup_module,
+        parse_subscripts_call_after_base,
+        1,
+        4,
+        "Expected `,` or `)` here.",
+    );
+    try expect_parse_error(
+        "a({b = 1})",
+        setup_module,
+        parse_subscripts_call_after_base,
+        1,
+        6,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+}
+
+test "__parse_subscripts_async_call" {
+    try expect_parse(
+        "async()",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        \\CallExpression
+        \\  callee: Identifier async
+    );
+    try expect_parse(
+        "async(a, ...b)",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    Identifier a
+        \\    SpreadElement
+        \\      argument: Identifier b
+    );
+    try expect_parse(
+        "async() => a",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        \\ArrowFunctionExpression expression async
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "async(a, b) => a",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    Identifier a
+        \\    Identifier b
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "async({a = 1}) => a",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    ObjectPattern
+        \\      properties:
+        \\        Property shorthand kind=init
+        \\          key: Identifier a
+        \\          value: AssignmentPattern
+        \\            left: Identifier a
+        \\            right: Literal 1
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "async(await a)",
+        setup_async_function,
+        parse_subscripts_async_call_after_async,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    AwaitExpression
+        \\      argument: Identifier a
+    );
+    try expect_parse(
+        "async(yield)",
+        setup_generator,
+        parse_subscripts_async_call_after_async,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    YieldExpression
+    );
+    try expect_parse_error(
+        "async({a = 1})",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        1,
+        10,
+        "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+    try expect_parse_error(
+        "async(a = await b) => a",
+        setup_async_function,
+        parse_subscripts_async_call_after_async,
+        1,
+        11,
+        "The parameters of an arrow function cannot hold `await` or `yield`.",
+    );
+    try expect_parse_error(
+        "async(a = yield) => a",
+        setup_generator,
+        parse_subscripts_async_call_after_async,
+        1,
+        11,
+        "The parameters of an arrow function cannot hold `await` or `yield`.",
+    );
+    try expect_parse_error(
+        "async(a.b) => a",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        1,
+        7,
+        "A parameter must be a name or a pattern of names.",
+    );
+    try expect_parse_error(
+        "async(a, a) => a",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        1,
+        10,
+        "A function cannot have two parameters of the same name.",
+    );
+}
+
+test "__parse_meta_property" {
+    try expect_parse(
+        "target",
+        setup_module,
+        parse_meta_property_of_new,
+        \\MetaProperty
+        \\  meta: Identifier new
+        \\  property: Identifier target
+    );
+    try expect_parse(
+        "tar\\u0067et",
+        setup_module,
+        parse_meta_property_of_new,
+        \\MetaProperty
+        \\  meta: Identifier new
+        \\  property: Identifier target
+    );
+}
+
+test "__parse_template_literal_element" {
+    try expect_parse(
+        "`a`",
+        setup_module,
+        parse_template_literal_element_untagged,
+        \\TemplateElement cooked="a" raw="a" tail
+    );
+    try expect_parse(
+        "`a\\nb`",
+        setup_module,
+        parse_template_literal_element_untagged,
+        \\TemplateElement cooked="a\nb" raw="a\\nb" tail
+    );
+    try expect_parse(
+        "`\\u`",
+        setup_module,
+        parse_template_literal_element_tagged,
+        \\TemplateElement raw="\\u" tail
+    );
+    try expect_parse(
+        "`a\\x0g`",
+        setup_module,
+        parse_template_literal_element_tagged,
+        \\TemplateElement raw="a\\x0g" tail
+    );
+    try expect_parse_error(
+        "`\\u`",
+        setup_module,
+        parse_template_literal_element_untagged,
+        1,
+        1,
+        "This template has an invalid escape, which only a tagged template can hold.",
+    );
+    try expect_parse_error(
+        "`\\01`",
+        setup_module,
+        parse_template_literal_element_untagged,
+        1,
+        1,
+        "This template has an invalid escape, which only a tagged template can hold.",
+    );
+}
+
+test "__parse_template_literal_finish" {
+    try expect_parse(
+        "a",
+        setup_module,
+        parse_template_literal_finish_of_names,
+        \\TemplateLiteral
+        \\  quasis:
+        \\    Identifier a
+    );
+    try expect_parse(
+        "a b c",
+        setup_module,
+        parse_template_literal_finish_of_names,
+        \\TemplateLiteral
+        \\  expressions:
+        \\    Identifier b
+        \\  quasis:
+        \\    Identifier a
+        \\    Identifier c
+    );
+    try expect_parse(
+        "a b c d e",
+        setup_module,
+        parse_template_literal_finish_of_names,
+        \\TemplateLiteral
+        \\  expressions:
+        \\    Identifier b
+        \\    Identifier d
+        \\  quasis:
+        \\    Identifier a
+        \\    Identifier c
+        \\    Identifier e
     );
 }

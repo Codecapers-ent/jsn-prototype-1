@@ -1,0 +1,14 @@
+recursion through the inner name survives a change of the variable: 3628800
+the variable now holds: replaced
+the inner name outside the function: undefined
+recursion through the variable breaks after the change: 0
+root
+  left
+    leaf
+  right
+assigning to the inner name throws a TypeError
+a local shadows the name
+the parameter wins: argument
+countdown: 5 4 3 2 1 0
+a named callback recurses through its name: 2 3 5
+mutual recursion: true true even

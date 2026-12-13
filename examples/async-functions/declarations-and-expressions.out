@@ -1,0 +1,20 @@
+declaration: returns a Promise right away: true
+anonymous expression: returns a Promise right away: true
+named expression: returns a Promise right away: true
+arrow without braces: returns a Promise right away: true
+arrow with braces: returns a Promise right away: true
+names: addDeclared, addAnonymous, sum, addArrow, addArrowWithBraces addOneArrow
+lengths: 2, 2, 2, 2, 2 1
+typeof: function
+constructor: AsyncFunction
+tag: [object AsyncFunction]
+declaration has a prototype property: false
+arrow has a prototype property: false
+new on an async function throws a TypeError
+the synchronous code ends before any promise fulfils
+declaration: the promise fulfils with 5
+anonymous expression: the promise fulfils with 5
+named expression: the promise fulfils with 5
+arrow without braces: the promise fulfils with 5
+arrow with braces: the promise fulfils with 5
+one parameter without parentheses: 42

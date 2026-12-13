@@ -1,0 +1,3 @@
+//
+// Tests intern.zig.
+//

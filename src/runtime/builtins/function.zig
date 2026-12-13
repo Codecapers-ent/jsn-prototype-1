@@ -1,0 +1,219 @@
+//
+// The Function constructor and Function.prototype's methods: call, apply, bind, toString and
+// Symbol.hasInstance. Also CreateListFromArrayLike, which apply and Reflect use.
+//
+
+const std = @import("std");
+const array = @import("../array.zig");
+const conversions = @import("../conversions.zig");
+const define = @import("define.zig");
+const errors = @import("../errors.zig");
+const function = @import("../function.zig");
+const object = @import("../object.zig");
+const object_layout = @import("../object-layout.zig");
+const operators = @import("../operators.zig");
+const property_table = @import("../property-table.zig");
+const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const value_array = @import("../value-array.zig");
+const value_module = @import("../value.zig");
+
+const assert = std.debug.assert;
+const NativeCall = define.NativeCall;
+const Runtime = runtime_state.Runtime;
+const Thrown = runtime_state.Thrown;
+const Value = value_module.Value;
+const argument = define.argument;
+const attribute = property_table.attribute;
+const undefined_value = value_module.undefined_value;
+
+//
+// Installs Function and Function.prototype's methods.
+//
+pub fn install(rt: *Runtime) void {
+    const prototype = runtime_state.intrinsic(rt, .function_prototype);
+    const constructor = define.create_constructor(rt, function_constructor, "Function", 1, prototype, 0);
+    define.set_intrinsic(rt, .function_constructor, constructor);
+    _ = define.define_method(rt, prototype, "apply", apply, 2);
+    _ = define.define_method(rt, prototype, "bind", bind, 1);
+    _ = define.define_method(rt, prototype, "call", call_method, 1);
+    _ = define.define_method(rt, prototype, "toString", to_string, 0);
+    _ = define.define_symbol_method(rt, prototype, .has_instance, has_instance, 1, 0);
+}
+
+//
+// Function(...parameters, body): with no arguments an empty anonymous function; code from strings
+// is compiled by the eval built-ins, which replace this constructor.
+//
+pub fn function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (call.arguments.len == 0) {
+        const name = string.string_from_latin1(rt, "anonymous");
+        return define.create_function(rt, empty_function, name, 0);
+    }
+    return errors.throw_error(rt, .eval_error, "Code generation from strings disallowed for this context");
+}
+
+//
+// The body of `new Function()`: returns undefined.
+//
+pub fn empty_function(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    _ = call;
+    return undefined_value;
+}
+
+//
+// Throws "Function.prototype.x called on a non-function" style errors for a this that is not
+// callable.
+//
+pub fn throw_not_function(rt: *Runtime, method: []const u8, this: Value) Thrown {
+    var message: errors.MessageText = .empty;
+    errors.append_text(rt, &message, method);
+    errors.append_text(rt, &message, " was called on ");
+    errors.append_value(rt, &message, this);
+    errors.append_text(rt, &message, ", which is ");
+    if (value_module.is_object(this)) {
+        errors.append_text(rt, &message, "an object");
+    } else {
+        errors.append_text(rt, &message, "a ");
+        errors.append_string(rt, &message, operators.type_of(rt, this));
+    }
+    errors.append_text(rt, &message, " and not a function");
+    return errors.throw_built(rt, .type_error, &message);
+}
+
+//
+// Function.prototype.call(this, ...arguments).
+//
+pub fn call_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (!object.is_callable(call.this)) {
+        return throw_not_function(rt, "Function.prototype.call", call.this);
+    }
+    var rest: []const Value = &.{};
+    if (call.arguments.len > 1) {
+        rest = call.arguments[1..];
+    }
+    return function.call(rt, call.this, argument(call, 0), rest);
+}
+
+//
+// Function.prototype.apply(this, arguments).
+//
+pub fn apply(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (!object.is_callable(call.this)) {
+        return throw_not_function(rt, "Function.prototype.apply", call.this);
+    }
+    const list = argument(call, 1);
+    if (value_module.is_nullish(list)) {
+        return function.call(rt, call.this, argument(call, 0), &.{});
+    }
+    const values = try create_list_from_array_like(rt, list);
+    return function.call(rt, call.this, argument(call, 0), values);
+}
+
+//
+// CreateListFromArrayLike: the elements 0 to length - 1 of an array-like object, in a value
+// array the stack keeps alive while the caller uses the slice.
+//
+pub fn create_list_from_array_like(rt: *Runtime, list: Value) Thrown![]const Value {
+    if (!value_module.is_object(list)) {
+        return errors.throw_type_error(rt, "CreateListFromArrayLike called on non-object");
+    }
+    const length = try conversions.length_of_array_like(rt, list);
+    if (length > @as(f64, @floatFromInt(function.argument_count_max))) {
+        return errors.throw_range_error(rt, "Maximum call stack size exceeded");
+    }
+    const count: u64 = @intFromFloat(length);
+    if (count == 0) {
+        return &.{};
+    }
+    if (object.is_array(list) and array.is_dense(list)) {
+        const elements = array.dense_elements_of(list);
+        const copied = value_array.value_array_from(rt, elements);
+        const copied_values = value_array.values_of(copied);
+        for (copied_values) |*element| {
+            if (element.* == value_module.empty_value) {
+                element.* = undefined_value;
+            }
+        }
+        return copied_values;
+    }
+    const cell = value_array.allocate_value_array(rt, count);
+    for (0..count) |index| {
+        const key = object.index_key(@intCast(index));
+        value_array.values_of(cell)[index] = try object.get(rt, list, key, list);
+    }
+    return value_array.values_of(cell);
+}
+
+//
+// Function.prototype.bind(this, ...arguments): a bound function named "bound name" whose length
+// is the target's length less the bound arguments.
+//
+pub fn bind(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const target = call.this;
+    if (!object.is_callable(target)) {
+        return errors.throw_type_error(rt, "Bind must be called on a function");
+    }
+    var bound_arguments: []const Value = &.{};
+    if (call.arguments.len > 1) {
+        bound_arguments = call.arguments[1..];
+    }
+    const bound = try function.create_bound_function(rt, target, argument(call, 0), bound_arguments);
+    var length: f64 = 0;
+    var descriptor: object.PropertyDescriptor = .{};
+    const length_key = runtime_state.name_value(rt, .length);
+    if (try object.get_own_property(rt, target, length_key, &descriptor)) {
+        const target_length = try object.get(rt, target, length_key, target);
+        if (value_module.is_number(target_length)) {
+            const number = value_module.to_number_unchecked(target_length);
+            if (number == std.math.inf(f64)) {
+                length = number;
+            } else if (number != -std.math.inf(f64)) {
+                const integer = conversions.integer_or_infinity(number);
+                length = @max(0, integer - @as(f64, @floatFromInt(bound_arguments.len)));
+            }
+        }
+    }
+    var name = try object.get(rt, target, runtime_state.name_value(rt, .name), target);
+    if (!value_module.is_string(name)) {
+        name = runtime_state.name_value(rt, .empty);
+    }
+    const prefixed = try string.concat(rt, string.string_from_latin1(rt, "bound "), name);
+    object.define_property_with_attributes(rt, bound, length_key, value_module.from_number(length), attribute.configurable);
+    object.define_property_with_attributes(rt, bound, runtime_state.name_value(rt, .name), prefixed, attribute.configurable);
+    return bound;
+}
+
+//
+// Function.prototype.toString(): `class Name { }` for a class constructor, else
+// `function name() { [native code] }`, since compiled functions keep no source text.
+//
+pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const target = call.this;
+    if (!object.is_callable(target)) {
+        return errors.throw_type_error(rt, "Function.prototype.toString requires that 'this' be a Function");
+    }
+    var name = runtime_state.name_value(rt, .empty);
+    if (object_layout.class_of(target) == .function) {
+        name = try function.name_of(rt, target);
+    }
+    const flags = object_layout.object_of(target).header.flags;
+    if (flags & object_layout.object_flag.class_constructor != 0) {
+        const opened = try string.concat(rt, string.string_from_latin1(rt, "class "), name);
+        return string.concat(rt, opened, string.string_from_latin1(rt, " { }"));
+    }
+    const opened = try string.concat(rt, string.string_from_latin1(rt, "function "), name);
+    return string.concat(rt, opened, string.string_from_latin1(rt, "() { [native code] }"));
+}
+
+//
+// Function.prototype[Symbol.hasInstance](value): OrdinaryHasInstance.
+//
+pub fn has_instance(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return value_module.from_boolean(try operators.ordinary_has_instance(rt, call.this, argument(call, 0)));
+}
+
+test {
+    _ = @import("function.test.zig");
+}

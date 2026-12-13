@@ -55,8 +55,12 @@ pub fn mark_roots(rt: *Runtime, mark_stack: *MarkStack) void {
     scan_words(rt, mark_stack, rt.symbol_registry.items);
     const job_words: [*]const u64 = @ptrCast(rt.jobs.items.ptr);
     scan_words(rt, mark_stack, job_words[0 .. rt.jobs.items.len * 4]);
-    const timer_words: [*]const u64 = @ptrCast(rt.timers.items.ptr);
-    scan_words(rt, mark_stack, timer_words[0 .. rt.timers.items.len * (@sizeOf(runtime_state.Timer) / 8)]);
+    const timer_words: [*]const u64 = @ptrCast(rt.timer_slots.items.ptr);
+    const timer_word_count = rt.timer_slots.items.len * (@sizeOf(runtime_state.Timer) / 8);
+    scan_words(rt, mark_stack, timer_words[0..timer_word_count]);
+    const immediate_words: [*]const u64 = @ptrCast(rt.immediates.items.ptr);
+    const immediate_word_count = rt.immediates.items.len * (@sizeOf(runtime_state.Immediate) / 8);
+    scan_words(rt, mark_stack, immediate_words[0..immediate_word_count]);
     scan_words(rt, mark_stack, rt.unhandled_rejections.items);
     if (rt.program) |program| {
         scan_words(rt, mark_stack, program_info.globals_of(program));

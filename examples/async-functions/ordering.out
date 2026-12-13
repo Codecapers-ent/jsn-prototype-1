@@ -1,0 +1,16 @@
+1 script starts
+worker: runs at once until its first await
+2 script ends
+queueMicrotask 1
+then 1
+worker: resumes in a microtask
+queueMicrotask 2
+then 2
+queueMicrotask from then 1 runs in this same turn of microtasks
+timer A runs after every microtask
+microtask queued by timer A runs before timer B
+then queued by timer A runs before timer B
+timer B
+worker: resumes after a timer
+worker: its promise fulfils last of all
+timer set by then 2 runs after timers A and B

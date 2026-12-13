@@ -4,8 +4,12 @@
 // bytes, each slab cut into blocks of one size, a power of two. A freed small block goes on the
 // free list of its size, for the next block of that size. Slabs are kept until the allocator is
 // deinitialized, which gives them all back at once, so a thread that allocates and frees in turn
-// does not ask the system for memory each time. Blocks larger than half a slab go straight to the
-// backing allocator.
+// does not ask the system for memory each time. Blocks larger than half a slab come from the
+// backing allocator at their own length. A freed large block is kept in a cache, up to
+// large_cache_limit bytes, and handed out again for a block of about its length, so a thread that
+// loads one file after another reuses memory it already touched instead of asking the system for
+// fresh pages for every file. A large block grows by moving to a new block, which the cache can
+// give, and shrinks in place.
 //
 
 const std = @import("std");
@@ -16,8 +20,12 @@ const Allocator = std.mem.Allocator;
 
 //
 // The length of each slab, and its alignment, so the end of a slab is found by the address alone.
+// It is small, 64 KiB, so blocks of more than 32 KiB go to the backing allocator at their own
+// length, rounded only to a page: a worker keeps the machine code and data of every module it
+// compiles until the executable is written, and rounding those up to a power of two would waste
+// a third of the compiler's peak memory on a large program.
 //
-pub const slab_length: usize = @max(std.heap.page_size_max, 4 * 1024 * 1024);
+pub const slab_length: usize = @max(std.heap.page_size_max, 64 * 1024);
 
 //
 // The power of two of the smallest block, which must hold the free list's link to the next block.
@@ -43,6 +51,20 @@ pub const slab_reservation_length: usize = 2 * slab_length;
 // page, which every platform's page allocator gives.
 //
 pub const slab_reservation_alignment: Alignment = .fromByteUnits(std.heap.page_size_min);
+
+//
+// The most bytes of freed large blocks one allocator keeps for reuse. It is about what one worker
+// allocates and frees while it compiles one large module, so a worker that compiles many modules
+// rarely asks the system for fresh pages, and the cache adds little to the compiler's peak memory.
+//
+pub const large_cache_limit: usize = 16 * 1024 * 1024;
+
+//
+// The alignment the allocator asks the backing allocator for every large block whose own
+// alignment is smaller, so a cached block can be handed out for any of them and freed with the
+// same alignment it was allocated with.
+//
+pub const large_alignment: Alignment = .@"16";
 
 comptime {
     assert(std.math.isPowerOfTwo(slab_length));
@@ -80,9 +102,34 @@ pub const WorkerAllocator = struct {
     slab_addresses: std.ArrayList(usize),
 
     //
+    // The freed large blocks kept for reuse, each with its length, newest last.
+    //
+    large_cache: std.ArrayList(LargeBlock),
+
+    //
+    // The sum of the lengths of the blocks in large_cache, at most large_cache_limit.
+    //
+    large_cache_length: usize,
+
+    //
     // How many blocks are allocated and not yet freed, to report a leak.
     //
     live_block_count: u64,
+};
+
+//
+// A freed large block in the cache of a WorkerAllocator.
+//
+pub const LargeBlock = struct {
+    //
+    // The address of the block.
+    //
+    address: usize,
+
+    //
+    // The length the block was last allocated with, which the backing allocator needs to free it.
+    //
+    length: usize,
 };
 
 //
@@ -97,17 +144,25 @@ pub fn init_worker_allocator(
         .next_addresses = @splat(0),
         .free_lists = @splat(0),
         .slab_addresses = .empty,
+        .large_cache = .empty,
+        .large_cache_length = 0,
         .live_block_count = 0,
     };
     assert(worker_allocator.live_block_count == 0);
 }
 
 //
-// Gives every slab back to the backing allocator. Returns .leak when a block was not freed, and
-// .ok otherwise. A large block not freed stays with the backing allocator.
+// Gives every slab and every cached large block back to the backing allocator. Returns .leak when
+// a block was not freed, and .ok otherwise. A large block not freed stays with the backing
+// allocator.
 //
 pub fn deinit_worker_allocator(worker_allocator: *WorkerAllocator) std.heap.Check {
     const backing_allocator = worker_allocator.backing_allocator;
+    for (worker_allocator.large_cache.items) |large_block| {
+        const block: [*]u8 = @ptrFromInt(large_block.address);
+        backing_allocator.rawFree(block[0..large_block.length], large_alignment, @returnAddress());
+    }
+    worker_allocator.large_cache.deinit(backing_allocator);
     for (worker_allocator.slab_addresses.items) |reservation_address| {
         const reservation: [*]u8 = @ptrFromInt(reservation_address);
         backing_allocator.rawFree(
@@ -166,8 +221,9 @@ pub fn block_length_of(size_class: u32) usize {
 
 //
 // Allocates a block of `length` bytes aligned to `alignment`: from the free list of its size, then
-// from the newest slab of its size, then from a new slab, or from the backing allocator when it
-// is large. Returns null when the backing allocator has no more memory.
+// from the newest slab of its size, then from a new slab, or, when it is large, from the cache of
+// freed large blocks, then from the backing allocator. Returns null when the backing allocator
+// has no more memory.
 //
 pub fn __allocator_of_alloc(
     context: *anyopaque,
@@ -179,7 +235,12 @@ pub fn __allocator_of_alloc(
     const backing_allocator = worker_allocator.backing_allocator;
     const size_class = size_class_of(length, alignment);
     if (size_class >= size_class_count) {
-        const block = backing_allocator.rawAlloc(length, alignment, return_address) orelse {
+        const block = __allocator_of_alloc_large(
+            worker_allocator,
+            length,
+            alignment,
+            return_address,
+        ) orelse {
             return null;
         };
         worker_allocator.live_block_count += 1;
@@ -223,8 +284,64 @@ pub fn __allocator_of_alloc(
 }
 
 //
+// Allocates a large block of `length` bytes aligned to `alignment`: a cached block of at least
+// `length` bytes and at most a quarter more, shrunk to `length`, or else a new block from the
+// backing allocator. Returns null when the backing allocator has no more memory.
+//
+pub fn __allocator_of_alloc_large(
+    worker_allocator: *WorkerAllocator,
+    length: usize,
+    alignment: Alignment,
+    return_address: usize,
+) ?[*]u8 {
+    assert(length > slab_length / 2);
+
+    const backing_allocator = worker_allocator.backing_allocator;
+    if (alignment.compare(.gt, large_alignment)) {
+        return backing_allocator.rawAlloc(length, alignment, return_address);
+    }
+    const cache = &worker_allocator.large_cache;
+    var index: usize = cache.items.len;
+    while (index > 0) {
+        index -= 1;
+        const large_block = cache.items[index];
+        if (large_block.length < length) {
+            continue;
+        }
+        if (large_block.length - length > length / 4) {
+            continue;
+        }
+        const block: [*]u8 = @ptrFromInt(large_block.address);
+        const shrunk = backing_allocator.rawResize(
+            block[0..large_block.length],
+            large_alignment,
+            length,
+            return_address,
+        );
+        if (!shrunk) {
+            continue;
+        }
+        _ = cache.swapRemove(index);
+        worker_allocator.large_cache_length -= large_block.length;
+        return block;
+    }
+    assert(worker_allocator.large_cache_length <= large_cache_limit);
+    return backing_allocator.rawAlloc(length, large_alignment, return_address);
+}
+
+//
+// Returns the alignment the backing allocator holds a large block of `alignment` with.
+//
+pub fn large_alignment_of(alignment: Alignment) Alignment {
+    const backing_alignment = alignment.max(large_alignment);
+    assert(backing_alignment.compare(.gte, alignment));
+
+    return backing_alignment;
+}
+
+//
 // Grows or shrinks `memory` in place to `new_length`. A small block keeps its place only within
-// its size, and a large block asks the backing allocator.
+// its size, and a large block only shrinks, asking the backing allocator.
 //
 pub fn __allocator_of_resize(
     context: *anyopaque,
@@ -240,16 +357,20 @@ pub fn __allocator_of_resize(
         if (new_size_class < size_class_count) {
             return false;
         }
+        if (new_length > memory.len) {
+            return false;
+        }
         const backing_allocator = worker_allocator.backing_allocator;
-        return backing_allocator.rawResize(memory, alignment, new_length, return_address);
+        const backing_alignment = large_alignment_of(alignment);
+        return backing_allocator.rawResize(memory, backing_alignment, new_length, return_address);
     }
     return new_size_class == size_class;
 }
 
 //
-// Grows or shrinks `memory` to `new_length`, moving it only when it is large and the backing
-// allocator can move it. Returns the new address, or null when the caller must allocate a new
-// block and copy.
+// Grows or shrinks `memory` to `new_length` in place, as __allocator_of_resize does. Returns the
+// address, or null when the caller must allocate a new block and copy, which for a large block
+// that grows can come from the cache.
 //
 pub fn __allocator_of_remap(
     context: *anyopaque,
@@ -265,8 +386,15 @@ pub fn __allocator_of_remap(
         if (new_size_class < size_class_count) {
             return null;
         }
+        if (new_length > memory.len) {
+            return null;
+        }
         const backing_allocator = worker_allocator.backing_allocator;
-        return backing_allocator.rawRemap(memory, alignment, new_length, return_address);
+        const backing_alignment = large_alignment_of(alignment);
+        if (!backing_allocator.rawResize(memory, backing_alignment, new_length, return_address)) {
+            return null;
+        }
+        return memory.ptr;
     }
     if (new_size_class == size_class) {
         return memory.ptr;
@@ -275,8 +403,9 @@ pub fn __allocator_of_remap(
 }
 
 //
-// Frees `memory`: a small block goes on the free list of its size, and a large block back to the
-// backing allocator.
+// Frees `memory`: a small block goes on the free list of its size, and a large block into the
+// cache, or back to the backing allocator when the cache is full or the block's alignment is
+// larger than large_alignment.
 //
 pub fn __allocator_of_free(
     context: *anyopaque,
@@ -290,13 +419,63 @@ pub fn __allocator_of_free(
     worker_allocator.live_block_count -= 1;
     const size_class = size_class_of(memory.len, alignment);
     if (size_class >= size_class_count) {
-        const backing_allocator = worker_allocator.backing_allocator;
-        backing_allocator.rawFree(memory, alignment, return_address);
+        __allocator_of_free_large(worker_allocator, memory, alignment, return_address);
         return;
     }
     const free_block: *usize = @ptrCast(@alignCast(memory.ptr));
     free_block.* = worker_allocator.free_lists[size_class];
     worker_allocator.free_lists[size_class] = @intFromPtr(free_block);
+}
+
+//
+// Frees the large block `memory`: into the cache when it fits under large_cache_limit and its
+// alignment is at most large_alignment, and otherwise back to the backing allocator.
+//
+pub fn __allocator_of_free_large(
+    worker_allocator: *WorkerAllocator,
+    memory: []u8,
+    alignment: Alignment,
+    return_address: usize,
+) void {
+    assert(memory.len > slab_length / 2);
+
+    const backing_allocator = worker_allocator.backing_allocator;
+    const backing_alignment = large_alignment_of(alignment);
+    if (__allocator_of_free_large_is_cached(worker_allocator, memory, alignment)) {
+        worker_allocator.large_cache.appendAssumeCapacity(.{
+            .address = @intFromPtr(memory.ptr),
+            .length = memory.len,
+        });
+        worker_allocator.large_cache_length += memory.len;
+        assert(worker_allocator.large_cache_length <= large_cache_limit);
+        return;
+    }
+    backing_allocator.rawFree(memory, backing_alignment, return_address);
+}
+
+//
+// Returns whether the freed large block `memory` goes into the cache, making room in the list of
+// cached blocks for it when it does.
+//
+pub fn __allocator_of_free_large_is_cached(
+    worker_allocator: *WorkerAllocator,
+    memory: []u8,
+    alignment: Alignment,
+) bool {
+    assert(memory.len > 0);
+    assert(worker_allocator.large_cache_length <= large_cache_limit);
+
+    if (alignment.compare(.gt, large_alignment)) {
+        return false;
+    }
+    if (memory.len > large_cache_limit - worker_allocator.large_cache_length) {
+        return false;
+    }
+    const backing_allocator = worker_allocator.backing_allocator;
+    worker_allocator.large_cache.ensureUnusedCapacity(backing_allocator, 1) catch {
+        return false;
+    };
+    return true;
 }
 
 test {

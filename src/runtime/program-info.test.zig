@@ -1,0 +1,3 @@
+//
+// Tests program-info.zig.
+//

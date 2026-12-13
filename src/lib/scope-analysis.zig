@@ -481,8 +481,7 @@ pub fn __import_specifier_local(tree: *const Tree, specifier: NodeIndex) NodeInd
     switch (node.data) {
         .import_specifier => |fields| return fields.local,
         .import_default_specifier => |local| return local,
-        .import_namespace_specifier => |local| return local,
-        else => unreachable,
+        else => return node.data.import_namespace_specifier,
     }
 }
 
@@ -775,16 +774,15 @@ pub fn declare_pattern(
 ) Allocator.Error!void {
     const node = syntax_tree.node_at(analyser.tree, pattern);
     switch (node.data) {
-        .identifier => {
-            _ = try declare_name(gpa, analyser, pattern, kind);
-        },
         .object_pattern => |properties| {
             for (syntax_tree.node_list_items(analyser.tree, properties)) |property| {
                 const entry = syntax_tree.node_at(analyser.tree, property);
                 switch (entry.data) {
-                    .property => |fields| try declare_pattern(gpa, analyser, fields.value, kind),
                     .rest_element => |target| try declare_pattern(gpa, analyser, target, kind),
-                    else => unreachable,
+                    else => {
+                        const value = entry.data.property.value;
+                        try declare_pattern(gpa, analyser, value, kind);
+                    },
                 }
             }
         },
@@ -796,7 +794,9 @@ pub fn declare_pattern(
         .rest_element => |target| try declare_pattern(gpa, analyser, target, kind),
         .assignment_pattern => |fields| try declare_pattern(gpa, analyser, fields.left, kind),
         .array_hole => {},
-        else => unreachable,
+        else => {
+            _ = try declare_name(gpa, analyser, pattern, kind);
+        },
     }
 }
 
@@ -1026,6 +1026,8 @@ pub fn analyse_node(
 ) Allocator.Error!void {
     const tree = analyser.tree;
     const node = syntax_tree.node_at(tree, node_index);
+    assert(node.data != .method_definition and node.data != .property_definition);
+    assert(node.data != .static_block and node.data != .export_specifier);
     switch (node.data) {
         .identifier => try resolve_reference(gpa, analyser, node_index),
         .private_identifier => resolve_private_name(analyser, node_index),
@@ -1040,6 +1042,13 @@ pub fn analyse_node(
         .debugger_statement,
         .template_element,
         .import_attribute,
+        .method_definition,
+        .property_definition,
+        .static_block,
+        .import_specifier,
+        .import_default_specifier,
+        .import_namespace_specifier,
+        .export_specifier,
         .break_statement,
         .continue_statement,
         .export_all_declaration,
@@ -1157,7 +1166,6 @@ pub fn analyse_node(
                 try analyse_node(gpa, analyser, inner);
             }
         },
-        .method_definition, .property_definition, .static_block => unreachable,
         .block_statement => |statements| try analyse_block(gpa, analyser, node_index, statements),
         .labeled_statement => |fields| try analyse_node(gpa, analyser, fields.body),
         .if_statement => |fields| {
@@ -1210,7 +1218,6 @@ pub fn analyse_node(
             }
         },
         .import_declaration => {},
-        .import_specifier, .import_default_specifier, .import_namespace_specifier => unreachable,
         .export_named_declaration => |fields| {
             if (fields.declaration) |declaration| {
                 try analyse_node(gpa, analyser, declaration);
@@ -1221,7 +1228,6 @@ pub fn analyse_node(
                 }
             }
         },
-        .export_specifier => unreachable,
         .export_default_declaration => |inner| try analyse_node(gpa, analyser, inner),
     }
 }
@@ -1481,8 +1487,11 @@ pub fn __has_parameter_expressions_pattern(tree: *const Tree, pattern: NodeIndex
         .object_pattern => |properties| {
             for (syntax_tree.node_list_items(tree, properties)) |property| {
                 const entry = syntax_tree.node_at(tree, property);
+                // The rest element of an object pattern binds a lone name.
                 switch (entry.data) {
-                    .property => |fields| {
+                    .rest_element => {},
+                    else => {
+                        const fields = entry.data.property;
                         if (fields.is_computed) {
                             return true;
                         }
@@ -1490,12 +1499,6 @@ pub fn __has_parameter_expressions_pattern(tree: *const Tree, pattern: NodeIndex
                             return true;
                         }
                     },
-                    .rest_element => |target| {
-                        if (__has_parameter_expressions_pattern(tree, target)) {
-                            return true;
-                        }
-                    },
-                    else => unreachable,
                 }
             }
             return false;
@@ -1742,11 +1745,11 @@ pub fn __analyse_class_element_keys(
             try __analyse_class_key(gpa, analyser, method.key, method.is_computed);
             try analyse_node(gpa, analyser, method.value);
         },
-        .property_definition => |field| {
+        .static_block => {},
+        else => {
+            const field = node.data.property_definition;
             try __analyse_class_key(gpa, analyser, field.key, field.is_computed);
         },
-        .static_block => {},
-        else => unreachable,
     }
 }
 
@@ -1806,7 +1809,8 @@ pub fn __analyse_class_initializer(
                 __analyse_class_initializer_use_private(analyser, method.key);
             }
         },
-        .static_block => |statements| {
+        else => {
+            const statements = node.data.static_block;
             if (!is_static) {
                 return;
             }
@@ -1822,7 +1826,6 @@ pub fn __analyse_class_initializer(
             }
             close_scope(analyser);
         },
-        else => unreachable,
     }
 }
 

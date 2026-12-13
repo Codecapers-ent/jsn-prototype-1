@@ -1,0 +1,1088 @@
+//
+// The Array constructor (Array, Array.isArray, Array.of, Array.from) and the Array.prototype
+// methods programs use most: the iterators (values, keys, entries, [Symbol.iterator]), push,
+// pop, shift, unshift, slice, splice, concat, join, toString, reverse, fill, at, indexOf,
+// lastIndexOf, includes, find, findIndex, findLast, findLastIndex, forEach, map, filter, some,
+// every, reduce, reduceRight, flat and sort. Each works on any array-like `this` through
+// property gets and sets, as ECMA-262 writes them.
+//
+
+const std = @import("std");
+const array = @import("../array.zig");
+const conversions = @import("../conversions.zig");
+const define = @import("define.zig");
+const errors = @import("../errors.zig");
+const function = @import("../function.zig");
+const iteration = @import("../iteration.zig");
+const iterator_builtins = @import("iterator.zig");
+const object = @import("../object.zig");
+const object_layout = @import("../object-layout.zig");
+const operators = @import("../operators.zig");
+const property_table = @import("../property-table.zig");
+const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const value_module = @import("../value.zig");
+
+const assert = std.debug.assert;
+const NativeCall = define.NativeCall;
+const Runtime = runtime_state.Runtime;
+const Thrown = runtime_state.Thrown;
+const Value = value_module.Value;
+const argument = define.argument;
+const attribute = property_table.attribute;
+const iteration_kind = object_layout.iteration_kind;
+const undefined_value = value_module.undefined_value;
+
+//
+// The largest length an array may have, 2^32 - 1.
+//
+pub const length_max: f64 = 4294967295;
+
+//
+// The largest length of an array-like a method may produce, 2^53 - 1.
+//
+pub const safe_length_max: f64 = 9007199254740991;
+
+//
+// Installs Array and Array.prototype.
+//
+pub fn install(rt: *Runtime) void {
+    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
+    const prototype_layout = object.allocate_object(rt, object_layout.ArrayObject, .array, object_prototype);
+    prototype_layout.object.header.flags |= object_layout.object_flag.dense_elements;
+    prototype_layout.length = 0;
+    const prototype = object_layout.value_of_object(&prototype_layout.object);
+    define.set_intrinsic(rt, .array_prototype, prototype);
+    const constructor = define.create_constructor(rt, array_constructor, "Array", 1, prototype, 0);
+    define.set_intrinsic(rt, .array_constructor, constructor);
+    _ = define.define_method(rt, constructor, "isArray", is_array, 1);
+    _ = define.define_method(rt, constructor, "of", array_of, 0);
+    _ = define.define_method(rt, constructor, "from", array_from, 1);
+    define.define_getter(rt, constructor, runtime_state.well_known_symbol(rt, .species), species_getter, null);
+    _ = define.define_method(rt, prototype, "at", at, 1);
+    _ = define.define_method(rt, prototype, "concat", concat, 1);
+    _ = define.define_method(rt, prototype, "entries", entries, 0);
+    _ = define.define_method(rt, prototype, "every", every, 1);
+    _ = define.define_method(rt, prototype, "fill", fill, 1);
+    _ = define.define_method(rt, prototype, "filter", filter, 1);
+    _ = define.define_method(rt, prototype, "find", find, 1);
+    _ = define.define_method(rt, prototype, "findIndex", find_index, 1);
+    _ = define.define_method(rt, prototype, "findLast", find_last, 1);
+    _ = define.define_method(rt, prototype, "findLastIndex", find_last_index, 1);
+    _ = define.define_method(rt, prototype, "flat", flat, 0);
+    _ = define.define_method(rt, prototype, "forEach", for_each, 1);
+    _ = define.define_method(rt, prototype, "includes", includes, 1);
+    _ = define.define_method(rt, prototype, "indexOf", index_of, 1);
+    _ = define.define_method(rt, prototype, "join", join, 1);
+    _ = define.define_method(rt, prototype, "keys", keys, 0);
+    _ = define.define_method(rt, prototype, "lastIndexOf", last_index_of, 1);
+    _ = define.define_method(rt, prototype, "map", map, 1);
+    _ = define.define_method(rt, prototype, "pop", pop, 0);
+    _ = define.define_method(rt, prototype, "push", push, 1);
+    _ = define.define_method(rt, prototype, "reduce", reduce, 1);
+    _ = define.define_method(rt, prototype, "reduceRight", reduce_right, 1);
+    _ = define.define_method(rt, prototype, "reverse", reverse, 0);
+    _ = define.define_method(rt, prototype, "shift", shift, 0);
+    _ = define.define_method(rt, prototype, "slice", slice, 2);
+    _ = define.define_method(rt, prototype, "some", some, 1);
+    _ = define.define_method(rt, prototype, "sort", sort, 1);
+    _ = define.define_method(rt, prototype, "splice", splice, 2);
+    _ = define.define_method(rt, prototype, "toString", to_string, 0);
+    _ = define.define_method(rt, prototype, "unshift", unshift, 1);
+    const values_function = define.define_method(rt, prototype, "values", values, 0);
+    define.set_intrinsic(rt, .array_prototype_values, values_function);
+    const iterator_key = runtime_state.well_known_symbol(rt, .iterator);
+    object.define_builtin_property(rt, prototype, iterator_key, values_function);
+}
+
+//
+// Returns the property key of an index below 2^53.
+//
+pub fn key_at(rt: *Runtime, index: f64) Value {
+    return object.key_from_number(rt, index);
+}
+
+//
+// Get(O, ToString(index)).
+//
+pub fn get_at(rt: *Runtime, target: Value, index: f64) Thrown!Value {
+    return object.get(rt, target, key_at(rt, index), target);
+}
+
+//
+// Set(O, ToString(index), value, true).
+//
+pub fn set_at(rt: *Runtime, target: Value, index: f64, value: Value) Thrown!void {
+    try object.set_property(rt, target, key_at(rt, index), value);
+}
+
+//
+// HasProperty(O, ToString(index)).
+//
+pub fn has_at(rt: *Runtime, target: Value, index: f64) Thrown!bool {
+    return object.has_property(rt, target, key_at(rt, index));
+}
+
+//
+// DeletePropertyOrThrow(O, ToString(index)).
+//
+pub fn delete_at(rt: *Runtime, target: Value, index: f64) Thrown!void {
+    const key = key_at(rt, index);
+    if (!try object.delete(rt, target, key)) {
+        return errors.throw_type_error_key(rt, "Cannot delete property '", key, "' of [object Array]");
+    }
+}
+
+//
+// Set(O, "length", length, true).
+//
+pub fn set_length(rt: *Runtime, target: Value, length: f64) Thrown!void {
+    try object.set_property(rt, target, runtime_state.name_value(rt, .length), value_module.from_number(length));
+}
+
+//
+// Throws V8's TypeError for a callback argument that is not a function.
+//
+pub fn require_callable(rt: *Runtime, callback: Value) Thrown!void {
+    if (!object.is_callable(callback)) {
+        var message: errors.MessageText = .empty;
+        errors.append_value(rt, &message, callback);
+        errors.append_text(rt, &message, " is not a function");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+}
+
+//
+// Resolves a relative index argument (negative counts from the end) against a length.
+//
+pub fn relative_index(rt: *Runtime, value: Value, length: f64, default: f64) Thrown!f64 {
+    if (value == undefined_value) {
+        return default;
+    }
+    const relative = try conversions.to_integer_or_infinity(rt, value);
+    if (relative < 0) {
+        return @max(length + relative, 0);
+    }
+    return @min(relative, length);
+}
+
+//
+// ArrayCreate(length): a new array of a length, throwing a RangeError above 2^32 - 1.
+//
+pub fn array_create(rt: *Runtime, length: f64) Thrown!Value {
+    if (length > length_max) {
+        return errors.throw_range_error(rt, "Invalid array length");
+    }
+    const made = array.create_array(rt, 0);
+    if (length > 0) {
+        try set_length(rt, made, length);
+    }
+    return made;
+}
+
+//
+// Array(...items) and new Array(length).
+//
+pub fn array_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    var new_target = call.new_target;
+    if (new_target == undefined_value) {
+        new_target = call.callee;
+    }
+    const prototype = try function.prototype_from_constructor(rt, new_target, .array_prototype);
+    var made: Value = undefined;
+    if (call.arguments.len == 1 and value_module.is_number(call.arguments[0])) {
+        const length = value_module.to_number_unchecked(call.arguments[0]);
+        if (length != @trunc(length) or length < 0 or length > length_max) {
+            return errors.throw_range_error(rt, "Invalid array length");
+        }
+        made = try array_create(rt, length);
+    } else {
+        made = array.create_array_from(rt, call.arguments);
+    }
+    object_layout.object_of(made).prototype = prototype;
+    return made;
+}
+
+//
+// Array.isArray(value).
+//
+pub fn is_array(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    return value_module.from_boolean(object.is_array(argument(call, 0)));
+}
+
+//
+// Array.of(...items).
+//
+pub fn array_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return array.create_array_from(rt, call.arguments);
+}
+
+//
+// get Array[Symbol.species]: `this`.
+//
+pub fn species_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    return call.this;
+}
+
+//
+// Array.from(items, mapFn, thisArg): from an iterable, else from an array-like.
+//
+pub fn array_from(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const items = argument(call, 0);
+    const map_function = argument(call, 1);
+    const this_argument = argument(call, 2);
+    if (map_function != undefined_value) {
+        try require_callable(rt, map_function);
+    }
+    const result = array.create_array(rt, 0);
+    if (value_module.is_nullish(items)) {
+        var message: errors.MessageText = .empty;
+        errors.append_value(rt, &message, items);
+        errors.append_text(rt, &message, " is not iterable (cannot read property Symbol(Symbol.iterator))");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    const method = try conversions.get_method(rt, items, runtime_state.well_known_symbol(rt, .iterator));
+    if (method != undefined_value) {
+        const record = try iteration.get_iterator(rt, items, false);
+        var index: f64 = 0;
+        while (true) {
+            var next = try iteration.step(rt, record);
+            if (next == value_module.empty_value) {
+                return result;
+            }
+            if (map_function != undefined_value) {
+                const arguments = [_]Value{ next, value_module.from_number(index) };
+                next = function.call(rt, map_function, this_argument, &arguments) catch |thrown| {
+                    iteration.close_on_throw(rt, record);
+                    return thrown;
+                };
+            }
+            array.append(rt, result, next);
+            index += 1;
+        }
+    }
+    const source = try conversions.to_object(rt, items);
+    const length = try conversions.length_of_array_like(rt, source);
+    var index: f64 = 0;
+    while (index < length) : (index += 1) {
+        var element = try get_at(rt, source, index);
+        if (map_function != undefined_value) {
+            const arguments = [_]Value{ element, value_module.from_number(index) };
+            element = try function.call(rt, map_function, this_argument, &arguments);
+        }
+        array.append(rt, result, element);
+    }
+    return result;
+}
+
+//
+// The receiver of an Array.prototype method: ToObject(this) and its length.
+//
+pub const Receiver = struct {
+    target: Value,
+    length: f64,
+};
+
+//
+// Converts `this` to an object and reads its length.
+//
+pub fn receiver_of(rt: *Runtime, call: *const NativeCall) Thrown!Receiver {
+    const target = try conversions.to_object(rt, call.this);
+    const length = try conversions.length_of_array_like(rt, target);
+    return .{
+        .target = target,
+        .length = length,
+    };
+}
+
+//
+// Array.prototype.values() and [Symbol.iterator]().
+//
+pub fn values(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const target = try conversions.to_object(rt, call.this);
+    return iterator_builtins.create_array_iterator(rt, target, iteration_kind.values);
+}
+
+//
+// Array.prototype.keys().
+//
+pub fn keys(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const target = try conversions.to_object(rt, call.this);
+    return iterator_builtins.create_array_iterator(rt, target, iteration_kind.keys);
+}
+
+//
+// Array.prototype.entries().
+//
+pub fn entries(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const target = try conversions.to_object(rt, call.this);
+    return iterator_builtins.create_array_iterator(rt, target, iteration_kind.entries);
+}
+
+//
+// Array.prototype.at(index).
+//
+pub fn at(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const relative = try conversions.to_integer_or_infinity(rt, argument(call, 0));
+    var index = relative;
+    if (relative < 0) {
+        index = receiver.length + relative;
+    }
+    if (index < 0 or index >= receiver.length) {
+        return undefined_value;
+    }
+    return get_at(rt, receiver.target, index);
+}
+
+//
+// Array.prototype.push(...items): returns the new length.
+//
+pub fn push(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const count: f64 = @floatFromInt(call.arguments.len);
+    if (receiver.length + count > safe_length_max) {
+        return errors.throw_type_error(rt, "Pushing elements past 2^53-1 length");
+    }
+    if (object_layout.class_of(receiver.target) == .array and array.is_dense(receiver.target)) {
+        const before = array.length_of(receiver.target);
+        if (try object.is_extensible(rt, receiver.target) and !is_length_read_only(receiver.target)) {
+            for (call.arguments) |item| {
+                array.append(rt, receiver.target, item);
+            }
+            return value_module.from_number(@floatFromInt(before + call.arguments.len));
+        }
+    }
+    var length = receiver.length;
+    for (call.arguments) |item| {
+        try set_at(rt, receiver.target, length, item);
+        length += 1;
+    }
+    try set_length(rt, receiver.target, length);
+    return value_module.from_number(length);
+}
+
+//
+// Returns whether an array's length is read-only (a frozen array).
+//
+pub fn is_length_read_only(target: Value) bool {
+    return object_layout.object_of(target).header.flags & object_layout.object_flag.length_read_only != 0;
+}
+
+//
+// Array.prototype.pop(): removes and returns the last element.
+//
+pub fn pop(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    if (receiver.length == 0) {
+        try set_length(rt, receiver.target, 0);
+        return undefined_value;
+    }
+    const index = receiver.length - 1;
+    const element = try get_at(rt, receiver.target, index);
+    try delete_at(rt, receiver.target, index);
+    try set_length(rt, receiver.target, index);
+    return element;
+}
+
+//
+// Array.prototype.shift(): removes and returns the first element.
+//
+pub fn shift(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    if (receiver.length == 0) {
+        try set_length(rt, receiver.target, 0);
+        return undefined_value;
+    }
+    const first = try get_at(rt, receiver.target, 0);
+    try move_elements(rt, receiver.target, 1, 0, receiver.length - 1);
+    try delete_at(rt, receiver.target, receiver.length - 1);
+    try set_length(rt, receiver.target, receiver.length - 1);
+    return first;
+}
+
+//
+// Moves `count` elements from index `from` to index `to`, deleting where the source has a hole;
+// copies upward or downward so no element is overwritten before it moves.
+//
+pub fn move_elements(rt: *Runtime, target: Value, from: f64, to: f64, count: f64) Thrown!void {
+    if (count <= 0) {
+        return;
+    }
+    if (from > to) {
+        var offset: f64 = 0;
+        while (offset < count) : (offset += 1) {
+            try move_element(rt, target, from + offset, to + offset);
+        }
+        return;
+    }
+    var offset = count;
+    while (offset > 0) {
+        offset -= 1;
+        try move_element(rt, target, from + offset, to + offset);
+    }
+}
+
+//
+// Moves one element, or deletes the destination when the source is a hole.
+//
+pub fn move_element(rt: *Runtime, target: Value, from: f64, to: f64) Thrown!void {
+    if (try has_at(rt, target, from)) {
+        try set_at(rt, target, to, try get_at(rt, target, from));
+    } else {
+        try delete_at(rt, target, to);
+    }
+}
+
+//
+// Array.prototype.unshift(...items): returns the new length.
+//
+pub fn unshift(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const count: f64 = @floatFromInt(call.arguments.len);
+    if (count > 0) {
+        if (receiver.length + count > safe_length_max) {
+            return errors.throw_type_error(rt, "Invalid array length");
+        }
+        try move_elements(rt, receiver.target, 0, count, receiver.length);
+        for (call.arguments, 0..) |item, position| {
+            try set_at(rt, receiver.target, @floatFromInt(position), item);
+        }
+    }
+    try set_length(rt, receiver.target, receiver.length + count);
+    return value_module.from_number(receiver.length + count);
+}
+
+//
+// Array.prototype.slice(start, end).
+//
+pub fn slice(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const start = try relative_index(rt, argument(call, 0), receiver.length, 0);
+    const end = try relative_index(rt, argument(call, 1), receiver.length, receiver.length);
+    const result = array.create_array(rt, 0);
+    var index = start;
+    var written: f64 = 0;
+    while (index < end) : (index += 1) {
+        if (try has_at(rt, receiver.target, index)) {
+            _ = try object.create_data_property(rt, result, key_at(rt, written), try get_at(rt, receiver.target, index));
+        }
+        written += 1;
+    }
+    try set_length(rt, result, written);
+    return result;
+}
+
+//
+// Array.prototype.splice(start, deleteCount, ...items): returns the removed elements.
+//
+pub fn splice(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const length = receiver.length;
+    const start = try relative_index(rt, argument(call, 0), length, 0);
+    var delete_count: f64 = 0;
+    if (call.arguments.len == 1) {
+        delete_count = length - start;
+    } else if (call.arguments.len > 1) {
+        const requested = try conversions.to_integer_or_infinity(rt, call.arguments[1]);
+        delete_count = @min(@max(requested, 0), length - start);
+    }
+    var items: []const Value = &.{};
+    if (call.arguments.len > 2) {
+        items = call.arguments[2..];
+    }
+    const item_count: f64 = @floatFromInt(items.len);
+    if (length + item_count - delete_count > safe_length_max) {
+        return errors.throw_type_error(rt, "Invalid array length");
+    }
+    const removed = array.create_array(rt, 0);
+    var offset: f64 = 0;
+    while (offset < delete_count) : (offset += 1) {
+        if (try has_at(rt, receiver.target, start + offset)) {
+            const element = try get_at(rt, receiver.target, start + offset);
+            _ = try object.create_data_property(rt, removed, key_at(rt, offset), element);
+        }
+    }
+    try set_length(rt, removed, delete_count);
+    const tail = length - start - delete_count;
+    if (item_count < delete_count) {
+        try move_elements(rt, receiver.target, start + delete_count, start + item_count, tail);
+        var index = length;
+        while (index > length - delete_count + item_count) {
+            index -= 1;
+            try delete_at(rt, receiver.target, index);
+        }
+    } else if (item_count > delete_count) {
+        try move_elements(rt, receiver.target, start + delete_count, start + item_count, tail);
+    }
+    for (items, 0..) |item, position| {
+        try set_at(rt, receiver.target, start + @as(f64, @floatFromInt(position)), item);
+    }
+    try set_length(rt, receiver.target, length - delete_count + item_count);
+    return removed;
+}
+
+//
+// IsConcatSpreadable(O): Symbol.isConcatSpreadable when defined, else IsArray.
+//
+pub fn is_concat_spreadable(rt: *Runtime, value: Value) Thrown!bool {
+    if (!value_module.is_object(value)) {
+        return false;
+    }
+    const key = runtime_state.well_known_symbol(rt, .is_concat_spreadable);
+    const spreadable = try object.get(rt, value, key, value);
+    if (spreadable != undefined_value) {
+        return conversions.to_boolean(spreadable);
+    }
+    return object.is_array(value);
+}
+
+//
+// Array.prototype.concat(...items).
+//
+pub fn concat(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const first = try conversions.to_object(rt, call.this);
+    const result = array.create_array(rt, 0);
+    var written: f64 = 0;
+    var position: usize = 0;
+    while (position <= call.arguments.len) : (position += 1) {
+        var item = first;
+        if (position > 0) {
+            item = call.arguments[position - 1];
+        }
+        if (try is_concat_spreadable(rt, item)) {
+            const length = try conversions.length_of_array_like(rt, item);
+            if (written + length > safe_length_max) {
+                return errors.throw_type_error(rt, "Invalid array length");
+            }
+            var index: f64 = 0;
+            while (index < length) : (index += 1) {
+                if (try has_at(rt, item, index)) {
+                    _ = try object.create_data_property(rt, result, key_at(rt, written), try get_at(rt, item, index));
+                }
+                written += 1;
+            }
+        } else {
+            _ = try object.create_data_property(rt, result, key_at(rt, written), item);
+            written += 1;
+        }
+    }
+    try set_length(rt, result, written);
+    return result;
+}
+
+//
+// Array.prototype.join(separator): elements as strings, undefined and null as "", between
+// separators ("," by default). An array already being joined joins as "" (cycles).
+//
+pub fn join(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    var separator = string.string_from_latin1(rt, ",");
+    const separator_argument = argument(call, 0);
+    if (separator_argument != undefined_value) {
+        separator = try conversions.to_string(rt, separator_argument);
+    }
+    for (rt.join_stack.items) |active| {
+        if (active == receiver.target) {
+            return runtime_state.name_value(rt, .empty);
+        }
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    rt.join_stack.append(gpa, receiver.target) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    defer _ = rt.join_stack.pop();
+
+    var result = runtime_state.name_value(rt, .empty);
+    var index: f64 = 0;
+    while (index < receiver.length) : (index += 1) {
+        if (index > 0) {
+            result = try string.concat(rt, result, separator);
+        }
+        const element = try get_at(rt, receiver.target, index);
+        if (!value_module.is_nullish(element)) {
+            result = try string.concat(rt, result, try conversions.to_string(rt, element));
+        }
+    }
+    return result;
+}
+
+//
+// Array.prototype.toString(): this.join(), or Object.prototype.toString when join is not
+// callable.
+//
+pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const target = try conversions.to_object(rt, call.this);
+    const join_function = try object.get(rt, target, define.key_of(rt, "join"), target);
+    if (object.is_callable(join_function)) {
+        return function.call(rt, join_function, target, &.{});
+    }
+    const fallback = runtime_state.intrinsic(rt, .object_prototype_to_string);
+    return function.call(rt, fallback, target, &.{});
+}
+
+//
+// Array.prototype.reverse().
+//
+pub fn reverse(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    var lower: f64 = 0;
+    const middle = @floor(receiver.length / 2);
+    while (lower < middle) : (lower += 1) {
+        const upper = receiver.length - lower - 1;
+        const lower_exists = try has_at(rt, receiver.target, lower);
+        var lower_value = undefined_value;
+        if (lower_exists) {
+            lower_value = try get_at(rt, receiver.target, lower);
+        }
+        const upper_exists = try has_at(rt, receiver.target, upper);
+        var upper_value = undefined_value;
+        if (upper_exists) {
+            upper_value = try get_at(rt, receiver.target, upper);
+        }
+        if (upper_exists) {
+            try set_at(rt, receiver.target, lower, upper_value);
+        } else if (lower_exists) {
+            try delete_at(rt, receiver.target, lower);
+        }
+        if (lower_exists) {
+            try set_at(rt, receiver.target, upper, lower_value);
+        } else if (upper_exists) {
+            try delete_at(rt, receiver.target, upper);
+        }
+    }
+    return receiver.target;
+}
+
+//
+// Array.prototype.fill(value, start, end).
+//
+pub fn fill(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const start = try relative_index(rt, argument(call, 1), receiver.length, 0);
+    const end = try relative_index(rt, argument(call, 2), receiver.length, receiver.length);
+    var index = start;
+    while (index < end) : (index += 1) {
+        try set_at(rt, receiver.target, index, argument(call, 0));
+    }
+    return receiver.target;
+}
+
+//
+// Array.prototype.indexOf(search, fromIndex): strict equality, skipping holes.
+//
+pub fn index_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    if (receiver.length == 0) {
+        return value_module.from_number(-1);
+    }
+    var index = try relative_index(rt, argument(call, 1), receiver.length, 0);
+    while (index < receiver.length) : (index += 1) {
+        if (try has_at(rt, receiver.target, index)) {
+            const element = try get_at(rt, receiver.target, index);
+            if (operators.strictly_equal(rt, element, argument(call, 0))) {
+                return value_module.from_number(index);
+            }
+        }
+    }
+    return value_module.from_number(-1);
+}
+
+//
+// Array.prototype.lastIndexOf(search, fromIndex).
+//
+pub fn last_index_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    if (receiver.length == 0) {
+        return value_module.from_number(-1);
+    }
+    var index = receiver.length - 1;
+    if (call.arguments.len > 1) {
+        const relative = try conversions.to_integer_or_infinity(rt, call.arguments[1]);
+        if (relative >= 0) {
+            index = @min(relative, receiver.length - 1);
+        } else {
+            index = receiver.length + relative;
+        }
+    }
+    while (index >= 0) : (index -= 1) {
+        if (try has_at(rt, receiver.target, index)) {
+            const element = try get_at(rt, receiver.target, index);
+            if (operators.strictly_equal(rt, element, argument(call, 0))) {
+                return value_module.from_number(index);
+            }
+        }
+    }
+    return value_module.from_number(-1);
+}
+
+//
+// Array.prototype.includes(search, fromIndex): SameValueZero, holes read as undefined.
+//
+pub fn includes(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    if (receiver.length == 0) {
+        return value_module.false_value;
+    }
+    var index = try relative_index(rt, argument(call, 1), receiver.length, 0);
+    while (index < receiver.length) : (index += 1) {
+        const element = try get_at(rt, receiver.target, index);
+        if (conversions.same_value_zero(rt, element, argument(call, 0))) {
+            return value_module.true_value;
+        }
+    }
+    return value_module.false_value;
+}
+
+//
+// What a callback loop of find, some, every and the others does with each result.
+//
+pub const Search = enum {
+    find,
+    find_index,
+    find_last,
+    find_last_index,
+};
+
+//
+// FindViaPredicate: calls the predicate on every index, holes included, from either end.
+//
+pub fn find_via_predicate(rt: *Runtime, call: *const NativeCall, search: Search) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const predicate = argument(call, 0);
+    try require_callable(rt, predicate);
+    const backwards = search == .find_last or search == .find_last_index;
+    var step: f64 = 0;
+    while (step < receiver.length) : (step += 1) {
+        var index = step;
+        if (backwards) {
+            index = receiver.length - 1 - step;
+        }
+        const element = try get_at(rt, receiver.target, index);
+        const arguments = [_]Value{ element, value_module.from_number(index), receiver.target };
+        const result = try function.call(rt, predicate, argument(call, 1), &arguments);
+        if (conversions.to_boolean(result)) {
+            if (search == .find or search == .find_last) {
+                return element;
+            }
+            return value_module.from_number(index);
+        }
+    }
+    if (search == .find or search == .find_last) {
+        return undefined_value;
+    }
+    return value_module.from_number(-1);
+}
+
+//
+// Array.prototype.find(predicate, thisArg).
+//
+pub fn find(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return find_via_predicate(rt, call, .find);
+}
+
+//
+// Array.prototype.findIndex(predicate, thisArg).
+//
+pub fn find_index(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return find_via_predicate(rt, call, .find_index);
+}
+
+//
+// Array.prototype.findLast(predicate, thisArg).
+//
+pub fn find_last(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return find_via_predicate(rt, call, .find_last);
+}
+
+//
+// Array.prototype.findLastIndex(predicate, thisArg).
+//
+pub fn find_last_index(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return find_via_predicate(rt, call, .find_last_index);
+}
+
+//
+// What forEach, map, filter, some and every build from the callback's results.
+//
+pub const Each = enum {
+    for_each,
+    map,
+    filter,
+    some,
+    every,
+};
+
+//
+// The callback loop of forEach, map, filter, some and every: skips holes, passes (element,
+// index, array) with thisArg.
+//
+pub fn each_element(rt: *Runtime, call: *const NativeCall, each: Each) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const callback = argument(call, 0);
+    try require_callable(rt, callback);
+    var result = undefined_value;
+    if (each == .map) {
+        result = try array_create(rt, receiver.length);
+    } else if (each == .filter) {
+        result = array.create_array(rt, 0);
+    }
+    var written: f64 = 0;
+    var index: f64 = 0;
+    while (index < receiver.length) : (index += 1) {
+        if (!try has_at(rt, receiver.target, index)) {
+            continue;
+        }
+        const element = try get_at(rt, receiver.target, index);
+        const arguments = [_]Value{ element, value_module.from_number(index), receiver.target };
+        const returned = try function.call(rt, callback, argument(call, 1), &arguments);
+        switch (each) {
+            .for_each => {},
+            .map => {
+                _ = try object.create_data_property(rt, result, key_at(rt, index), returned);
+            },
+            .filter => {
+                if (conversions.to_boolean(returned)) {
+                    _ = try object.create_data_property(rt, result, key_at(rt, written), element);
+                    written += 1;
+                }
+            },
+            .some => {
+                if (conversions.to_boolean(returned)) {
+                    return value_module.true_value;
+                }
+            },
+            .every => {
+                if (!conversions.to_boolean(returned)) {
+                    return value_module.false_value;
+                }
+            },
+        }
+    }
+    if (each == .some) {
+        return value_module.false_value;
+    }
+    if (each == .every) {
+        return value_module.true_value;
+    }
+    return result;
+}
+
+//
+// Array.prototype.forEach(callback, thisArg).
+//
+pub fn for_each(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return each_element(rt, call, .for_each);
+}
+
+//
+// Array.prototype.map(callback, thisArg).
+//
+pub fn map(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return each_element(rt, call, .map);
+}
+
+//
+// Array.prototype.filter(callback, thisArg).
+//
+pub fn filter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return each_element(rt, call, .filter);
+}
+
+//
+// Array.prototype.some(callback, thisArg).
+//
+pub fn some(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return each_element(rt, call, .some);
+}
+
+//
+// Array.prototype.every(callback, thisArg).
+//
+pub fn every(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return each_element(rt, call, .every);
+}
+
+//
+// The fold of reduce and reduceRight: skips holes; with no initial value starts from the first
+// present element, and throws when there is none.
+//
+pub fn fold(rt: *Runtime, call: *const NativeCall, backwards: bool) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    const callback = argument(call, 0);
+    try require_callable(rt, callback);
+    var step: f64 = 0;
+    var accumulator = undefined_value;
+    var has_accumulator = call.arguments.len > 1;
+    if (has_accumulator) {
+        accumulator = call.arguments[1];
+    }
+    while (step < receiver.length) : (step += 1) {
+        var index = step;
+        if (backwards) {
+            index = receiver.length - 1 - step;
+        }
+        if (!try has_at(rt, receiver.target, index)) {
+            continue;
+        }
+        const element = try get_at(rt, receiver.target, index);
+        if (!has_accumulator) {
+            accumulator = element;
+            has_accumulator = true;
+            continue;
+        }
+        const arguments = [_]Value{ accumulator, element, value_module.from_number(index), receiver.target };
+        accumulator = try function.call(rt, callback, undefined_value, &arguments);
+    }
+    if (!has_accumulator) {
+        return errors.throw_type_error(rt, "Reduce of empty array with no initial value");
+    }
+    return accumulator;
+}
+
+//
+// Array.prototype.reduce(callback, initialValue).
+//
+pub fn reduce(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return fold(rt, call, false);
+}
+
+//
+// Array.prototype.reduceRight(callback, initialValue).
+//
+pub fn reduce_right(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return fold(rt, call, true);
+}
+
+//
+// Array.prototype.flat(depth): FlattenIntoArray to a depth (1 by default).
+//
+pub fn flat(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const receiver = try receiver_of(rt, call);
+    var depth: f64 = 1;
+    if (argument(call, 0) != undefined_value) {
+        depth = @max(try conversions.to_integer_or_infinity(rt, argument(call, 0)), 0);
+    }
+    const result = array.create_array(rt, 0);
+    try flatten_into(rt, result, receiver.target, receiver.length, depth);
+    return result;
+}
+
+//
+// FlattenIntoArray: appends the present elements of a source, descending into arrays while
+// depth is left.
+//
+pub fn flatten_into(rt: *Runtime, result: Value, source: Value, length: f64, depth: f64) Thrown!void {
+    var index: f64 = 0;
+    while (index < length) : (index += 1) {
+        if (!try has_at(rt, source, index)) {
+            continue;
+        }
+        const element = try get_at(rt, source, index);
+        if (depth > 0 and object.is_array(element)) {
+            try object.enter_native(rt);
+            defer object.leave_native(rt);
+
+            const inner_length = try conversions.length_of_array_like(rt, element);
+            try flatten_into(rt, result, element, inner_length, depth - 1);
+            continue;
+        }
+        array.append(rt, result, element);
+    }
+}
+
+//
+// Array.prototype.sort(comparator): a stable merge sort of the present elements (undefined
+// last, holes after), by the comparator or by string order.
+//
+pub fn sort(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const comparator = argument(call, 0);
+    if (comparator != undefined_value and !object.is_callable(comparator)) {
+        return errors.throw_type_error(rt, "The comparison function must be either a function or undefined");
+    }
+    const receiver = try receiver_of(rt, call);
+    const items = array.create_array(rt, 0);
+    var undefined_count: f64 = 0;
+    var index: f64 = 0;
+    while (index < receiver.length) : (index += 1) {
+        if (!try has_at(rt, receiver.target, index)) {
+            continue;
+        }
+        const element = try get_at(rt, receiver.target, index);
+        if (element == undefined_value) {
+            undefined_count += 1;
+        } else {
+            array.append(rt, items, element);
+        }
+    }
+    const scratch = array.create_array(rt, 0);
+    for (array.dense_elements_of(items)) |element| {
+        array.append(rt, scratch, element);
+    }
+    try merge_sort(rt, array.dense_elements_of(items), array.dense_elements_of(scratch), comparator);
+    var written: f64 = 0;
+    for (array.dense_elements_of(items)) |element| {
+        try set_at(rt, receiver.target, written, element);
+        written += 1;
+    }
+    var remaining = undefined_count;
+    while (remaining > 0) : (remaining -= 1) {
+        try set_at(rt, receiver.target, written, undefined_value);
+        written += 1;
+    }
+    while (written < receiver.length) : (written += 1) {
+        try delete_at(rt, receiver.target, written);
+    }
+    return receiver.target;
+}
+
+//
+// Sorts `items` stably with `scratch` (a copy of the same length) as merge space.
+//
+pub fn merge_sort(rt: *Runtime, items: []Value, scratch: []Value, comparator: Value) Thrown!void {
+    assert(items.len == scratch.len);
+    if (items.len < 2) {
+        return;
+    }
+    const middle = items.len / 2;
+    try merge_sort(rt, scratch[0..middle], items[0..middle], comparator);
+    try merge_sort(rt, scratch[middle..], items[middle..], comparator);
+    var left: usize = 0;
+    var right: usize = middle;
+    var output: usize = 0;
+    while (output < items.len) : (output += 1) {
+        var take_left = right >= items.len;
+        if (left < middle and right < items.len) {
+            take_left = !try sorts_before(rt, scratch[right], scratch[left], comparator);
+        } else if (left >= middle) {
+            take_left = false;
+        }
+        if (take_left) {
+            items[output] = scratch[left];
+            left += 1;
+        } else {
+            items[output] = scratch[right];
+            right += 1;
+        }
+    }
+}
+
+//
+// SortCompare: whether `left` goes strictly before `right`.
+//
+pub fn sorts_before(rt: *Runtime, left: Value, right: Value, comparator: Value) Thrown!bool {
+    if (comparator != undefined_value) {
+        const result = try function.call(rt, comparator, undefined_value, &.{ left, right });
+        const number = try conversions.to_number(rt, result);
+        return number < 0;
+    }
+    const left_text = try conversions.to_string(rt, left);
+    const right_text = try conversions.to_string(rt, right);
+    return string.compare(rt, left_text, right_text) == .lt;
+}
+
+test {
+    _ = @import("array.test.zig");
+}

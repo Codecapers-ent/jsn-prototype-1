@@ -1,0 +1,3 @@
+//
+// Tests array.zig.
+//

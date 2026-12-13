@@ -1,0 +1,19 @@
+number: 42
+string: text
+undefined: undefined
+null: null
+same object: true
+function: called
+expression: 3 20
+  then called for ready
+thenable: ready
+rejecting thenable: thenable refused
+throwing thenable: then threw
+delayed thenable: after a timer
+  then called for inner value
+thenable of a thenable: inner value
+only the first call counts: first
+then that is not a function: true read 1 time
+class with a then method: 42
+  then called for adopted
+Promise.resolve of a thenable: adopted

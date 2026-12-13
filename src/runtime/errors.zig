@@ -80,27 +80,46 @@ pub fn prototype_of_kind(kind: ErrorKind) runtime_state.Intrinsic {
 pub fn create_error_object(rt: *Runtime, prototype: Value, message: Value) Thrown!Value {
     const made = object.allocate_object(rt, object_layout.Object, .@"error", prototype);
     const error_value = object_layout.value_of_object(made);
+    try install_stack(rt, error_value);
     if (message != value_module.undefined_value) {
         assert(value_module.is_string(message));
         object.define_builtin_property(rt, error_value, runtime_state.name_value(rt, .message), message);
     }
-    try install_stack(rt, error_value);
     return error_value;
 }
 
 //
-// Defines an error's `stack`: the text Error.prototype.toString gives it, then the frame line.
+// Defines an error's `stack` as V8 keeps it: an own accessor that builds the text on first read
+// (Error.prototype.toString's text at that moment, then the frame line) and keeps it as a data
+// property from then on; assigning replaces it.
 //
 pub fn install_stack(rt: *Runtime, error_value: Value) Thrown!void {
-    const header = try error_header_text(rt, error_value);
-    const frame = string.string_from_latin1(rt, stack_frame_line);
-    const stack = try string.concat(rt, header, frame);
     const key = runtime_state.name_value(rt, .stack);
     var descriptor: object.PropertyDescriptor = .{};
     if (object.ordinary_get_own_property(rt, error_value, key, &descriptor)) {
         _ = object.ordinary_delete(rt, error_value, key);
     }
-    object.define_builtin_property(rt, error_value, key, stack);
+    const getter = runtime_state.intrinsic(rt, .error_stack_getter);
+    const setter = runtime_state.intrinsic(rt, .error_stack_setter);
+    object.define_accessor_with_attributes(rt, error_value, key, getter, setter, attribute.configurable);
+}
+
+//
+// Builds the text of an error's stack: its header, then the frame line.
+//
+pub fn stack_text(rt: *Runtime, error_value: Value) Thrown!Value {
+    const header = try error_header_text(rt, error_value);
+    const frame = string.string_from_latin1(rt, stack_frame_line);
+    return string.concat(rt, header, frame);
+}
+
+//
+// Replaces an object's own `stack` with a writable, configurable, non-enumerable data property.
+//
+pub fn set_stack_value(rt: *Runtime, target: Value, stack: Value) void {
+    const key = runtime_state.name_value(rt, .stack);
+    _ = object.ordinary_delete(rt, target, key);
+    object.define_builtin_property(rt, target, key, stack);
 }
 
 //
@@ -296,6 +315,118 @@ pub fn throw_reference_error_name(rt: *Runtime, prefix: []const u8, name: []cons
     append_text(rt, &message, name);
     append_text(rt, &message, suffix);
     return throw_built(rt, .reference_error, &message);
+}
+
+//
+// Throws Node's TypeError [ERR_INVALID_ARG_TYPE] for an argument of the wrong type: "The
+// "name" argument must be of type expected. Received ...", with the code as an own property and
+// in the stack's first line.
+//
+pub fn throw_invalid_argument_type(rt: *Runtime, name: []const u8, expected: []const u8, value: Value) Thrown {
+    var message: MessageText = .empty;
+    append_text(rt, &message, "The \"");
+    append_text(rt, &message, name);
+    append_text(rt, &message, "\" argument must be of type ");
+    append_text(rt, &message, expected);
+    append_text(rt, &message, ". Received ");
+    try append_received(rt, &message, value);
+    const gpa = runtime_state.system_allocator(rt);
+    defer message.deinit(gpa);
+
+    const thrown = create_error(rt, .type_error, message.items);
+    const code = string.string_from_latin1(rt, "ERR_INVALID_ARG_TYPE");
+    const code_key = object.key_from_bytes(rt, "code");
+    object.add_property(rt, thrown, code_key, code, value_module.undefined_value, attribute.default_data);
+    var stack: MessageText = .empty;
+    defer stack.deinit(gpa);
+
+    append_text(rt, &stack, "TypeError [ERR_INVALID_ARG_TYPE]: ");
+    append_text(rt, &stack, message.items);
+    append_text(rt, &stack, stack_frame_line);
+    const stack_key = runtime_state.name_value(rt, .stack);
+    _ = object.ordinary_delete(rt, thrown, stack_key);
+    object.define_builtin_property(rt, thrown, stack_key, string.string_from_wtf8(rt, stack.items));
+    return runtime_state.throw_value(rt, thrown);
+}
+
+//
+// Appends how Node's messages describe a received value: "undefined", "null", "function f",
+// "an instance of C", or "type t (inspected)" cut to 25 characters.
+//
+pub fn append_received(rt: *Runtime, message: *MessageText, value: Value) Thrown!void {
+    if (value_module.is_nullish(value)) {
+        append_value(rt, message, value);
+        return;
+    }
+    if (value_module.is_object(value)) {
+        if (object.is_callable(value)) {
+            const name = try object.get_named(rt, value, .name);
+            if (value_module.is_string(name) and string.length_of(name) > 0) {
+                append_text(rt, message, "function ");
+                append_string(rt, message, name);
+                return;
+            }
+        }
+        const constructor = try object.get_named(rt, value, .constructor);
+        if (value_module.is_object(constructor)) {
+            const name = try object.get_named(rt, constructor, .name);
+            if (value_module.is_string(name) and string.length_of(name) > 0) {
+                append_text(rt, message, "an instance of ");
+                append_string(rt, message, name);
+                return;
+            }
+        }
+        try inspect.inspect_with_depth(rt, message, value, 0);
+        return;
+    }
+    var inspected: MessageText = .empty;
+    const gpa = runtime_state.system_allocator(rt);
+    defer inspected.deinit(gpa);
+
+    try inspect.inspect(rt, &inspected, value);
+    append_text(rt, message, "type ");
+    append_text(rt, message, type_name_of(value));
+    append_text(rt, message, " (");
+    if (inspect.text_length(inspected.items) > 28) {
+        append_text(rt, message, prefix_of_characters(inspected.items, 25));
+        append_text(rt, message, "...");
+    } else {
+        append_text(rt, message, inspected.items);
+    }
+    append_text(rt, message, ")");
+}
+
+//
+// Returns the typeof text of a primitive that is not undefined or null.
+//
+pub fn type_name_of(value: Value) []const u8 {
+    if (value_module.is_number(value)) {
+        return "number";
+    }
+    if (value_module.is_string(value)) {
+        return "string";
+    }
+    if (value_module.is_symbol(value)) {
+        return "symbol";
+    }
+    if (value_module.is_bigint(value)) {
+        return "bigint";
+    }
+    return "boolean";
+}
+
+//
+// Returns the bytes of the first `count` characters of UTF-8 text.
+//
+pub fn prefix_of_characters(bytes: []const u8, count: u64) []const u8 {
+    var position: usize = 0;
+    var characters: u64 = 0;
+    while (position < bytes.len and characters < count) {
+        const length = std.unicode.utf8ByteSequenceLength(bytes[position]) catch 1;
+        position += @min(length, bytes.len - position);
+        characters += 1;
+    }
+    return bytes[0..position];
 }
 
 //

@@ -1,0 +1,11 @@
+once: ready ready ready ran 1 time
+memoize: 81 81 9 calls: 2
+counters keep their own state: 2 120 3
+adders: 6 11 101 102 103
+limit: A B undefined
+logged:
+  max(3, 8, 1) = 8
+  max() = -Infinity
+shared state: refused, the balance is 75 | 45 | 45
+applied ten times: 1024
+a returned function is a new one each call: false

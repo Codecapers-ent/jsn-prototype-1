@@ -169,8 +169,10 @@ pub fn finish_target(
             value,
             mode,
         ),
-        .array_pattern => |elements| try bind_array_pattern(gpa, function, elements, value, mode),
-        else => unreachable,
+        else => {
+            const elements = data.array_pattern;
+            try bind_array_pattern(gpa, function, elements, value, mode);
+        },
     }
 }
 
@@ -212,7 +214,13 @@ pub fn bind_object_pattern(
         const element_mark = slot_mark(function);
         const data = lower_context.node_of(function, item).data;
         switch (data) {
-            .property => |property| {
+            .rest_element => |target| {
+                const prepared = try prepare_target(gpa, function, target, mode);
+                try call(gpa, function, element, "jsn_object_rest", &.{ source, excluded });
+                try finish_target(gpa, function, prepared, element, mode);
+            },
+            else => {
+                const property = data.property;
                 if (property.is_computed) {
                     try lower_expressions.lower_expression(gpa, function, property.key, key);
                     try call(gpa, function, key, "jsn_to_property_key", &.{key});
@@ -240,12 +248,6 @@ pub fn bind_object_pattern(
                     );
                 }
             },
-            .rest_element => |target| {
-                const prepared = try prepare_target(gpa, function, target, mode);
-                try call(gpa, function, element, "jsn_object_rest", &.{ source, excluded });
-                try finish_target(gpa, function, prepared, element, mode);
-            },
-            else => unreachable,
         }
         release_slots(function, element_mark);
     }

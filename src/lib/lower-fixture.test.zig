@@ -7,8 +7,12 @@
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
 const ir = @import("ir.zig");
-const lower_module = @import("lower-module.zig");
+pub const lower_module = @import("lower-module.zig");
+const lower_builder = @import("lower-builder.zig");
+const lower_context = @import("lower-context.zig");
+const lower_statements = @import("lower-statements.zig");
 const parser_module = @import("parser.zig");
+const scope_analysis = @import("scope-analysis.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 
@@ -66,10 +70,13 @@ pub fn parse_source(gpa: Allocator, source: []const u8, parsed: *ParsedModule) !
     errdefer deinit_parsed(gpa, parsed);
     var parser: parser_module.Parser = undefined;
     var dummy: u8 = 0;
-    try parser_module.init_parser(gpa, &parser, &parsed.tokenizer, &parsed.tree, &parsed.diagnostic, .{
+    const listener: parser_module.ModuleRequestListener = .{
         .context = &dummy,
         .on_module_request = ignore_module_request,
-    });
+    };
+    const tokenizer = &parsed.tokenizer;
+    const diagnostic = &parsed.diagnostic;
+    try parser_module.init_parser(gpa, &parser, tokenizer, &parsed.tree, diagnostic, listener);
     defer parser_module.deinit_parser(gpa, &parser);
     while (true) {
         const item = parser_module.parse_module_item(gpa, &parser) catch |err| {
@@ -298,4 +305,188 @@ pub fn expect_no_call(source: []const u8, name: []const u8) !void {
         std.debug.print("unexpected {s} in:\n{s}\n", .{ name, calls });
         return error.TestUnexpectedResult;
     }
+}
+
+//
+// A module parsed, analysed and set up for lowering, with a function at the module scope, so a
+// test can call one lowering function directly on a node of the module and print what it emits.
+//
+pub const FunctionFixture = struct {
+    parsed: ParsedModule,
+    analysis: scope_analysis.Analysis,
+    module: lower_context.ModuleLowering,
+    function: lower_context.FunctionLowering,
+    is_finished: bool,
+};
+
+//
+// Sets up `fixture` for `source`, with its function at the module scope, of kind module_body.
+// The caller frees it with deinit_function_fixture.
+//
+pub fn init_function_fixture(gpa: Allocator, source: []const u8, fixture: *FunctionFixture) !void {
+    try parse_source(gpa, source, &fixture.parsed);
+    errdefer deinit_parsed(gpa, &fixture.parsed);
+    const tree = &fixture.parsed.tree;
+    try scope_analysis.analyse_module(gpa, tree, fixture.parsed.items.items, &fixture.analysis);
+    errdefer scope_analysis.deinit_analysis(gpa, &fixture.analysis);
+    try lower_context.init_module_lowering(gpa, &fixture.module, tree, &fixture.analysis);
+    lower_context.init_function_lowering(&fixture.function, &fixture.module, 0, .module_body);
+    fixture.is_finished = false;
+}
+
+//
+// Frees what `fixture` holds.
+//
+pub fn deinit_function_fixture(gpa: Allocator, fixture: *FunctionFixture) void {
+    if (!fixture.is_finished) {
+        lower_builder.deinit_builder(gpa, &fixture.function.builder);
+    }
+    lower_context.deinit_function_lowering(gpa, &fixture.function);
+    lower_context.deinit_module_lowering(gpa, &fixture.module);
+    scope_analysis.deinit_analysis(gpa, &fixture.analysis);
+    deinit_parsed(gpa, &fixture.parsed);
+}
+
+//
+// Returns the top-level item `index` of the fixture's module.
+//
+pub fn top_item(fixture: *const FunctionFixture, index: usize) NodeIndex {
+    return fixture.parsed.items.items[index];
+}
+
+//
+// Returns the expression of the expression statement that is top-level item `index`.
+//
+pub fn expression(fixture: *const FunctionFixture, index: usize) NodeIndex {
+    const node = syntax_tree.node_at(&fixture.parsed.tree, top_item(fixture, index));
+    return node.data.expression_statement;
+}
+
+//
+// Finishes the fixture's function as a new function of its module, checks it and returns the
+// text of its instructions, owned by the caller.
+//
+pub fn finish_text(gpa: Allocator, fixture: *FunctionFixture) ![]u8 {
+    const id = try lower_context.reserve_function(gpa, &fixture.module);
+    try lower_context.finish_function(gpa, &fixture.function, id);
+    fixture.is_finished = true;
+    const function = &fixture.module.functions.items[id].function;
+    try std.testing.expect(ir.is_valid_function(function));
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    for (function.instructions) |instruction| {
+        try print_instruction(gpa, &out, instruction);
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+//
+// Finishes the fixture's function and checks that its text is `expected` followed by the
+// function's exception exit, which finish_function appends.
+//
+pub fn expect_text(fixture: *FunctionFixture, expected: []const u8) !void {
+    const gpa = std.testing.allocator;
+    const text = try finish_text(gpa, fixture);
+    defer gpa.free(text);
+    const end = std.mem.lastIndexOf(u8, text, "L0:\n") orelse text.len;
+    std.testing.expectEqualStrings(expected, text[0..end]) catch |err| {
+        std.debug.print("whole text:\n{s}\n", .{text});
+        return err;
+    };
+}
+
+//
+// Lowers `source` and checks that the text of every function is `expected`.
+//
+pub fn expect_module_text(source: []const u8, expected: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var lowered: LoweredModule = undefined;
+    try lower_source(gpa, source, &lowered);
+    defer lower_module.free_lowered_module(gpa, &lowered);
+    const text = try print_module(gpa, &lowered);
+    defer gpa.free(text);
+    try std.testing.expectEqualStrings(expected, text);
+}
+
+//
+// Returns the `nth` node (from 0, in node order) whose kind is `tag`.
+//
+pub fn nth_node(
+    fixture: *const FunctionFixture,
+    tag: std.meta.Tag(syntax_tree.Data),
+    nth: usize,
+) NodeIndex {
+    var count: usize = 0;
+    for (fixture.parsed.tree.nodes.items, 0..) |node, index| {
+        if (node.data == tag) {
+            if (count == nth) {
+                return @intCast(index);
+            }
+            count += 1;
+        }
+    }
+    unreachable;
+}
+
+//
+// Returns the scope index of the `nth` function scope (from 0, in scope order) that is not the
+// module's.
+//
+pub fn nth_function_scope(fixture: *const FunctionFixture, nth: usize) u32 {
+    var count: usize = 0;
+    for (fixture.analysis.scopes.items, 0..) |scope, index| {
+        if (index > 0 and scope.function == index) {
+            if (count == nth) {
+                return @intCast(index);
+            }
+            count += 1;
+        }
+    }
+    unreachable;
+}
+
+//
+// Sets up `function` to lower the function whose scope is `scope` in the fixture's module, with
+// that scope opened and its closure environment in a slot when it reads one, as a compiled
+// function's prologue does. The caller finishes it with expect_function_text.
+//
+pub fn open_function(
+    gpa: Allocator,
+    fixture: *FunctionFixture,
+    function: *lower_context.FunctionLowering,
+    scope: u32,
+) !void {
+    lower_context.init_function_lowering(function, &fixture.module, scope, .normal);
+    if (fixture.analysis.scopes.items[scope].needs_closure_environment) {
+        function.closure_environment = lower_context.new_slot(function);
+    }
+    _ = try lower_statements.open_scope(gpa, function, scope);
+}
+
+//
+// Finishes `function`, opened with open_function, as a new function of the fixture's module, frees
+// its lowering and checks that its text up to the exception exit is `expected`.
+//
+pub fn expect_function_text(
+    fixture: *FunctionFixture,
+    function: *lower_context.FunctionLowering,
+    expected: []const u8,
+) !void {
+    const gpa = std.testing.allocator;
+    const id = try lower_context.reserve_function(gpa, &fixture.module);
+    try lower_context.finish_function(gpa, function, id);
+    lower_context.deinit_function_lowering(gpa, function);
+    const lowered = &fixture.module.functions.items[id].function;
+    try std.testing.expect(ir.is_valid_function(lowered));
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    for (lowered.instructions) |instruction| {
+        try print_instruction(gpa, &out, instruction);
+    }
+    const text = out.items;
+    const end = std.mem.lastIndexOf(u8, text, "L0:\n") orelse text.len;
+    std.testing.expectEqualStrings(expected, text[0..end]) catch |err| {
+        std.debug.print("whole text:\n{s}\n", .{text});
+        return err;
+    };
 }

@@ -1,0 +1,3 @@
+//
+// Tests function-info.zig.
+//

@@ -1041,18 +1041,17 @@ pub fn finish_function(
 // scope, or no_index when none of them has one.
 //
 pub fn innermost_environment_scope(function: *const FunctionLowering, scope: u32) u32 {
+    assert(scope != no_index);
+
     var current = scope;
-    while (current != no_index) {
-        const record = scope_at(function, current);
-        if (record.environment_size > 0) {
-            return current;
-        }
+    while (scope_at(function, current).environment_size == 0) {
         if (current == function.function_scope) {
             return no_index;
         }
-        current = record.parent;
+        current = scope_at(function, current).parent;
     }
-    return no_index;
+    assert(scope_at(function, current).function == function.function_scope);
+    return current;
 }
 
 //

@@ -1,0 +1,3 @@
+//
+// Tests platform-macos.zig.
+//

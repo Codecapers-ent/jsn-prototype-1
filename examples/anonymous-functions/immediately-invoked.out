@@ -1,0 +1,16 @@
+parentheses around the function
+parentheses around the whole call
+an arrow function
+with arguments: 42
+after the not operator: true
+run under void
+void gives undefined
+module pattern: 3 count is hidden: undefined
+after reset: 1
+computed once: 0 1 4 9 16
+a named expression called at once: 720
+an arrow returning an arrow: Hello, world
+this inside, in a module: undefined
+called with call
+an async arrow called at once: async arrow
+an async function expression called at once
