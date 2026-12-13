@@ -217,6 +217,64 @@ pub fn __next_token_skip_whitespace(tokenizer: *Tokenizer) error{ReadFailed}!voi
 }
 
 //
+// Takes every byte from the next one on for which `in_run` is true and appends them to `text`, so
+// a string literal or an identifier is read a whole buffer at a time rather than a byte at a time.
+// `in_run` is never true of a line feed, so the run moves only the column. It stops at the first
+// other byte, which it leaves in the stream, or at the end of the source.
+//
+pub fn __next_token_take_run(
+    gpa: Allocator,
+    tokenizer: *Tokenizer,
+    text: *std.ArrayList(u8),
+    comptime in_run: fn (byte: u8) bool,
+) TokenizeError!void {
+    comptime assert(!in_run('\n'));
+
+    while (true) {
+        const bytes = tokenizer.reader.buffered();
+        if (bytes.len == 0) {
+            tokenizer.reader.fillMore() catch |err| switch (err) {
+                error.EndOfStream => return,
+                error.ReadFailed => return error.ReadFailed,
+            };
+            continue;
+        }
+        var count: u64 = 0;
+        while (count < bytes.len and in_run(bytes[count])) {
+            count += 1;
+        }
+        assert(count <= bytes.len);
+        try text.appendSlice(gpa, bytes[0..count]);
+        tokenizer.location.column += count;
+        tokenizer.reader.toss(count);
+        if (count < bytes.len) {
+            return;
+        }
+    }
+}
+
+//
+// Returns whether `byte` can be in a string literal: any byte but the closing quote, a backslash,
+// which the language does not allow, and a line feed, which ends the line before the closing
+// quote.
+//
+pub fn __next_token_is_string_byte(byte: u8) bool {
+    const in_string = byte != '"' and byte != '\\' and byte != '\n';
+    assert(in_string or byte == '"' or byte == '\\' or byte == '\n');
+    return in_string;
+}
+
+//
+// Returns whether `byte` can be in an identifier after its first byte: a letter, a digit, an
+// underscore or a dollar sign.
+//
+pub fn __next_token_is_identifier_byte(byte: u8) bool {
+    const in_identifier = std.ascii.isAlphanumeric(byte) or byte == '_' or byte == '$';
+    assert(!in_identifier or byte != '\n');
+    return in_identifier;
+}
+
+//
 // Returns the next byte of the source without reading past it, or null at the end of the source,
 // so the tokenizer can decide what the byte starts before it takes it.
 //
@@ -261,7 +319,8 @@ pub fn __next_token_string_literal(
 
     const location = tokenizer.location;
     __next_token_advance(tokenizer, '"');
-    while (try __next_token_peek_byte(tokenizer)) |byte| {
+    try __next_token_take_run(gpa, tokenizer, text, __next_token_is_string_byte);
+    if (try __next_token_peek_byte(tokenizer)) |byte| {
         switch (byte) {
             '"' => {
                 __next_token_advance(tokenizer, byte);
@@ -278,12 +337,8 @@ pub fn __next_token_string_literal(
                 };
                 return error.InvalidSyntax;
             },
-            '\n' => {
-                break;
-            },
             else => {
-                try text.append(gpa, byte);
-                __next_token_advance(tokenizer, byte);
+                assert(byte == '\n');
             },
         }
     }
@@ -306,17 +361,7 @@ pub fn __next_token_identifier(
     assert(text.items.len == 0);
 
     const location = tokenizer.location;
-    while (try __next_token_peek_byte(tokenizer)) |byte| {
-        switch (byte) {
-            'a'...'z', 'A'...'Z', '0'...'9', '_', '$' => {
-                try text.append(gpa, byte);
-                __next_token_advance(tokenizer, byte);
-            },
-            else => {
-                break;
-            },
-        }
-    }
+    try __next_token_take_run(gpa, tokenizer, text, __next_token_is_identifier_byte);
     assert(text.items.len > 0);
     var kind: Token.Kind = .identifier;
     if (std.mem.eql(u8, text.items, "function")) {

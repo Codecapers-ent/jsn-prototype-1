@@ -550,7 +550,9 @@ test "__run_open_file_callback streams a file" {
 
 //
 // Checks __run_open_file_callback turns each failure into the compiler.OpenFileError for it: a
-// missing file, and a path it cannot open because part of it is a file.
+// missing file, and a path it cannot open because it holds a zero byte, which Linux, macOS and
+// Windows all refuse as a name. A path through a file is refused as not found on Windows, so it
+// does not test the second case there.
 //
 test "__run_open_file_callback reports each failure" {
     const gpa = std.testing.allocator;
@@ -559,7 +561,7 @@ test "__run_open_file_callback reports each failure" {
     try write_imports_program(temporary.dir);
 
     try expectError(error.FileNotFound, open_and_read(gpa, temporary.dir, "x.js"));
-    try expectError(error.FileUnreadable, open_and_read(gpa, temporary.dir, "app/main.js/x.js"));
+    try expectError(error.FileUnreadable, open_and_read(gpa, temporary.dir, "app/x\x00.js"));
 }
 
 //

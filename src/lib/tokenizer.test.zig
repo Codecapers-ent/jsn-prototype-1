@@ -346,6 +346,221 @@ test "__next_token_advance moves the line and column" {
 }
 
 //
+// Checks __next_token_take_run takes a run of bytes across several edges of reads, appends it to
+// the text already there, moves the column by its length and stops at the first byte not in the
+// run, which it leaves in the stream. A byte not in the run that comes first takes nothing.
+//
+test "__next_token_take_run takes a run across the edges of reads" {
+    const gpa = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+
+    try text.appendSlice(gpa, "pre");
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, "  abc_$09XYZ_long_run(x", 3, null);
+    const tokenizer = &test_tokenizer.tokenizer;
+    try tokenizer_module.__next_token_skip_whitespace(tokenizer);
+    try expectEqual(3, tokenizer.location.column);
+    try tokenizer_module.__next_token_take_run(
+        gpa,
+        tokenizer,
+        &text,
+        tokenizer_module.__next_token_is_identifier_byte,
+    );
+    try expectEqualStrings("preabc_$09XYZ_long_run", text.items);
+    try expectEqual(1, tokenizer.location.line);
+    try expectEqual(22, tokenizer.location.column);
+    try expectEqual('(', try tokenizer_module.__next_token_peek_byte(tokenizer));
+
+    try tokenizer_module.__next_token_take_run(
+        gpa,
+        tokenizer,
+        &text,
+        tokenizer_module.__next_token_is_identifier_byte,
+    );
+    try expectEqualStrings("preabc_$09XYZ_long_run", text.items);
+    try expectEqual(22, tokenizer.location.column);
+    try expectEqual('(', try tokenizer_module.__next_token_peek_byte(tokenizer));
+}
+
+//
+// Checks __next_token_take_run stops at each byte that ends a run of string bytes, a closing
+// quote, a backslash and a line feed, and takes the spaces, tabs and other bytes before it.
+//
+test "__next_token_take_run stops where a string literal's bytes end" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { source: []const u8, run: []const u8, stop: u8 }{
+        .{ .source = "a b\tc\x7f\xff\"rest", .run = "a b\tc\x7f\xff", .stop = '"' },
+        .{ .source = "one two\\three", .run = "one two", .stop = '\\' },
+        .{ .source = "line\r\nnext", .run = "line\r", .stop = '\n' },
+    };
+    for (cases) |case| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(gpa);
+
+        var test_tokenizer: TestTokenizer = undefined;
+        init_test_tokenizer(&test_tokenizer, case.source, 2, null);
+        const tokenizer = &test_tokenizer.tokenizer;
+        try tokenizer_module.__next_token_take_run(
+            gpa,
+            tokenizer,
+            &text,
+            tokenizer_module.__next_token_is_string_byte,
+        );
+        try expectEqualStrings(case.run, text.items);
+        try expectEqual(1, tokenizer.location.line);
+        try expectEqual(1 + case.run.len, tokenizer.location.column);
+        try expectEqual(case.stop, try tokenizer_module.__next_token_peek_byte(tokenizer));
+    }
+}
+
+//
+// Checks __next_token_take_run stops at the end of the source when every byte left is in the run,
+// and takes nothing from an empty source.
+//
+test "__next_token_take_run stops at the end of the source" {
+    const gpa = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, "identifier_to_the_end", 3, null);
+    const tokenizer = &test_tokenizer.tokenizer;
+    try tokenizer_module.__next_token_take_run(
+        gpa,
+        tokenizer,
+        &text,
+        tokenizer_module.__next_token_is_identifier_byte,
+    );
+    try expectEqualStrings("identifier_to_the_end", text.items);
+    try expectEqual(22, tokenizer.location.column);
+    try expectEqual(null, try tokenizer_module.__next_token_peek_byte(tokenizer));
+
+    text.clearRetainingCapacity();
+    init_test_tokenizer(&test_tokenizer, "", 1, null);
+    try tokenizer_module.__next_token_take_run(
+        gpa,
+        &test_tokenizer.tokenizer,
+        &text,
+        tokenizer_module.__next_token_is_string_byte,
+    );
+    try expectEqualStrings("", text.items);
+    try expectEqual(1, test_tokenizer.tokenizer.location.column);
+}
+
+//
+// Checks __next_token_take_run returns error.ReadFailed when the stream fails in the middle of a
+// run, after several reads have handed out bytes of it.
+//
+test "__next_token_take_run reports a stream that fails" {
+    const gpa = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, "abcdefghijkl", 2, 5);
+    try expectError(
+        error.ReadFailed,
+        tokenizer_module.__next_token_take_run(
+            gpa,
+            &test_tokenizer.tokenizer,
+            &text,
+            tokenizer_module.__next_token_is_identifier_byte,
+        ),
+    );
+}
+
+//
+// Takes a long run with `gpa`, so the text grows several times, for the allocation failure test,
+// and checks the run it took.
+//
+fn take_long_run(gpa: Allocator) !void {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, long_run_source, 3, null);
+    try tokenizer_module.__next_token_take_run(
+        gpa,
+        &test_tokenizer.tokenizer,
+        &text,
+        tokenizer_module.__next_token_is_string_byte,
+    );
+    try expectEqualStrings(long_run_source[0 .. long_run_source.len - 1], text.items);
+}
+
+//
+// A run of string bytes long enough to make the text grow several times, then a closing quote.
+//
+const long_run_source = "a" ** 300 ++ "\"";
+
+//
+// Checks __next_token_take_run returns error.OutOfMemory and leaks nothing when each allocation
+// of the text fails in turn.
+//
+test "__next_token_take_run frees everything when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, take_long_run, .{});
+}
+
+//
+// Checks __next_token_is_string_byte is false for the closing quote, a backslash and a line feed,
+// and true for every other byte: letters, digits, spaces, tabs, carriage returns, other control
+// bytes, punctuation and bytes above 127.
+//
+test "__next_token_is_string_byte for every byte" {
+    var value: u32 = 0;
+    while (value < 256) : (value += 1) {
+        const byte: u8 = @intCast(value);
+        var expected = true;
+        switch (byte) {
+            '"', '\\', '\n' => {
+                expected = false;
+            },
+            else => {},
+        }
+        try expectEqual(expected, tokenizer_module.__next_token_is_string_byte(byte));
+    }
+    try expect(tokenizer_module.__next_token_is_string_byte(' '));
+    try expect(tokenizer_module.__next_token_is_string_byte('\r'));
+    try expect(tokenizer_module.__next_token_is_string_byte(0x00));
+    try expect(tokenizer_module.__next_token_is_string_byte(0xff));
+    try expect(!tokenizer_module.__next_token_is_string_byte('"'));
+    try expect(!tokenizer_module.__next_token_is_string_byte('\\'));
+    try expect(!tokenizer_module.__next_token_is_string_byte('\n'));
+}
+
+//
+// Checks __next_token_is_identifier_byte is true for the ASCII letters, the digits, the
+// underscore and the dollar sign, and false for every other byte: whitespace, punctuation, the
+// bytes that start other tokens, control bytes and bytes above 127.
+//
+test "__next_token_is_identifier_byte for every byte" {
+    var value: u32 = 0;
+    while (value < 256) : (value += 1) {
+        const byte: u8 = @intCast(value);
+        var expected = false;
+        switch (byte) {
+            'a'...'z', 'A'...'Z', '0'...'9', '_', '$' => {
+                expected = true;
+            },
+            else => {},
+        }
+        try expectEqual(expected, tokenizer_module.__next_token_is_identifier_byte(byte));
+    }
+    try expect(tokenizer_module.__next_token_is_identifier_byte('a'));
+    try expect(tokenizer_module.__next_token_is_identifier_byte('Z'));
+    try expect(tokenizer_module.__next_token_is_identifier_byte('0'));
+    try expect(tokenizer_module.__next_token_is_identifier_byte('_'));
+    try expect(tokenizer_module.__next_token_is_identifier_byte('$'));
+    try expect(!tokenizer_module.__next_token_is_identifier_byte(' '));
+    try expect(!tokenizer_module.__next_token_is_identifier_byte('\n'));
+    try expect(!tokenizer_module.__next_token_is_identifier_byte('('));
+    try expect(!tokenizer_module.__next_token_is_identifier_byte('"'));
+    try expect(!tokenizer_module.__next_token_is_identifier_byte('-'));
+    try expect(!tokenizer_module.__next_token_is_identifier_byte(0xc3));
+}
+
+//
 // Reads the string literal at the start of `source` with __next_token_string_literal, after
 // peeking its opening quote as next_token does.
 //

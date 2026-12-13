@@ -22,7 +22,6 @@ The jobs for each platform run on this GitHub Actions runner:
 | `x86_64-macos` | `macos-15-intel` |
 | `aarch64-macos` | `macos-15` |
 | `x86_64-windows` | `windows-2025` |
-| `aarch64-windows` | `windows-11-arm` |
 
 On Windows the steps that run the test scripts run in Git Bash, which every Windows runner has. Before the checkout, each Windows job turns off Git's conversion of line feeds to carriage returns and line feeds, so the scripts and the examples have the same bytes as on Linux and macOS.
 
