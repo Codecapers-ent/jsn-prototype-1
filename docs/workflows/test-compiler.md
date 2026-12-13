@@ -1,16 +1,29 @@
 # Test Compiler workflow
 
-[`.github/workflows/test-compiler.yaml`](../../.github/workflows/test-compiler.yaml) tests the jsn compiler. It only reads the repository and changes nothing.
+[`.github/workflows/test-compiler.yaml`](../../.github/workflows/test-compiler.yaml) tests the jsn compiler on every platform jsn supports. It only reads the repository and changes nothing.
 
-It runs on every push to `main`, on every pull request that changes `src/`, `examples/`, `scripts/`, `build.zig`, `build.zig.zon`, `mise.toml` or the workflow itself, and by hand from the Actions tab with **Run workflow**. It has no inputs.
+It runs on every push to `main`, on every pull request that changes `src/`, `examples/`, `scripts/`, `build.zig`, `build.zig.zon`, `mise.toml` or the workflow itself, and from the Actions tab with **Run workflow**. It has no inputs.
 
-It has one job per suite, and the jobs run at the same time. Each installs Zig at the version `mise.toml` locks and writes an overview of its results to the run summary.
+It has one job per suite per platform, and the jobs run at the same time. Each installs Zig at the version `mise.toml` locks and writes an overview of its results to the run summary. Each job's name ends with the target it tests, such as `Smoke tests (aarch64-macos)`.
 
-| Job | What it does |
+| Job | Runs on | What it does |
+| --- | --- | --- |
+| Unit tests | Every platform | Runs every unit test with [scripts/test-unit.sh](../../scripts/test-unit.md). The overview lists each test under its test file. The unit tests build executables for every target on every platform, so each platform also checks that the compiler gives the same bytes wherever it runs. |
+| Smoke tests | Every platform | Builds the compiler and runs every smoke test with [scripts/test-examples.sh](../../scripts/test-examples.md). Each smoke test compiles its example for the platform the job runs on, runs it and checks its output and exit codes. |
+| Performance tests | Every platform | Builds the compiler with `-Doptimize=ReleaseFast` and runs every performance test, one at a time, with [scripts/test-performance.sh](../../scripts/test-performance.md). Each test fails when a compile misses its time or memory target in [docs/performance.md](../performance.md). |
+| Coverage | Linux x86_64 | Builds kcov at the tag `KCOV_VERSION` names, because Ubuntu has no kcov package, then runs [scripts/test-coverage.sh](../../scripts/test-coverage.md), which fails unless every line of `src/` ran. The overview lists how many lines of each file ran. kcov runs only on Linux, and the unit tests cover the code for every target from there. |
+
+The jobs for each platform run on this GitHub Actions runner:
+
+| Target | Runner |
 | --- | --- |
-| Unit tests | Runs every unit test with [scripts/test-unit.sh](../../scripts/test-unit.md). The overview lists each test under its test file. |
-| Smoke tests | Installs GNU `time`, which the large-file smoke test measures memory with, builds the compiler and runs every smoke test with [scripts/test-examples.sh](../../scripts/test-examples.md). |
-| Performance tests | Installs GNU `time`, builds the compiler with `-Doptimize=ReleaseFast` and runs every performance test, one at a time, with [scripts/test-performance.sh](../../scripts/test-performance.md). Each test fails when a compile misses its time or memory target in [docs/performance.md](../performance.md). |
-| Coverage | Builds kcov at the tag `KCOV_VERSION` names, because Ubuntu has no kcov package, then runs [scripts/test-coverage.sh](../../scripts/test-coverage.md), which fails unless every line of `src/` ran. The overview lists how many lines of each file ran. |
+| `x86_64-linux` | `ubuntu-24.04` |
+| `aarch64-linux` | `ubuntu-24.04-arm` |
+| `x86_64-macos` | `macos-15-intel` |
+| `aarch64-macos` | `macos-15` |
+| `x86_64-windows` | `windows-2025` |
+| `aarch64-windows` | `windows-11-arm` |
 
-A run passes only when every job passes. Each job runs the same script a local run does, so a failure can be reproduced with the command in that job's last step.
+On Windows the steps that run the test scripts run in Git Bash, which every Windows runner has.
+
+A run passes only when every job passes. Each job runs the same script a local run does, so a failure can be reproduced with the command in that job's last step on the same platform.

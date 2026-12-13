@@ -12,8 +12,8 @@ perf_test_finish "hello.js compiled in $perf_seconds s."
 
 | Function | Arguments | What it does |
 | --- | --- | --- |
-| `perf_test_start` | `<name>` | Checks GNU `time` is at `/usr/bin/time`, makes a new temporary directory under `tmp/` for the test and sets `perf_work_directory` to it and `perf_repository_root` to the repository root. The directory is removed when the script ends. |
+| `perf_test_start` | `<name>` | Makes a new temporary directory under `tmp/` for the test and sets `perf_work_directory` to it and `perf_repository_root` to the repository root. The directory is removed when the script ends. |
 | `perf_generate_program` | `<directory> <modules> <functions> <lines>` | Writes a program into the directory: `main.js` imports one exported function from each of `<modules>` modules and calls each in turn. Each module has `<functions>` private functions with `<lines>` `console.log` lines each, and each calls the next. |
-| `perf_measure` | `<compiler> <arguments>...` | Compiles three times under GNU `time` and sets `perf_seconds` to the middle wall time and `perf_peak_kib` to the largest peak memory. Fails the test when a compile fails. |
+| `perf_measure` | `<compiler> <arguments>...` | Compiles three times under the `measure` beside the compiler and sets `perf_seconds` to the middle wall time and `perf_peak_kib` to the largest peak memory. Fails the test when `measure` is missing or a compile fails. |
 | `perf_check` | `<label> <measured> <target> <unit>` | Prints `MET` when the measurement is at most the target and `MISSED` otherwise. A missed target fails the test once every target has been checked. |
 | `perf_test_finish` | `<summary>` | Prints `PASS` with the summary when every target was met, and prints `FAIL` and exits with code 1 otherwise. |

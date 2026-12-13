@@ -11,4 +11,4 @@ scripts/perf-parallel-scaling.sh tmp/release/bin/jsn
 | --- | --- | --- |
 | `<compiler>` | Yes | The path of the jsn compiler to test, built with `-Doptimize=ReleaseFast`. |
 
-It needs GNU `time` at `/usr/bin/time` and a machine with 2 CPUs or more, and fails on a machine with one. It works in a temporary directory under `tmp/` and removes it when it ends. It prints both times and `MET` or `MISSED` for the target, then exits with code 0 and prints `PASS` when the target was met, and exits with code 1 and prints `FAIL` otherwise. [docs/performance.md](../docs/performance.md) lists every target.
+It needs `measure` beside the compiler, which `zig build` builds, and a machine with 2 CPUs or more, and fails on a machine with one. It works in a temporary directory under `tmp/` and removes it when it ends. It prints both times and `MET` or `MISSED` for the target, then exits with code 0 and prints `PASS` when the target was met, and exits with code 1 and prints `FAIL` otherwise. [docs/performance.md](../docs/performance.md) lists every target.

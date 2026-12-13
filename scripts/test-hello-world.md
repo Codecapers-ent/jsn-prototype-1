@@ -1,6 +1,6 @@
 # test-hello-world.sh
 
-The smoke test. It compiles `examples/hello.js` with the given compiler, runs the executable and checks that it prints `Hello, world!` and a line feed and exits with code 0. It then runs the executable with standard output on `/dev/full` and checks that it exits with code 1, because the write fails there.
+The smoke test. It compiles `examples/hello.js` with the given compiler, runs the executable and checks that it prints `Hello, world!` and a line feed and exits with code 0. It then checks that the executable exits with code 1 when a write to standard output fails, through the failure check in [smoke-test-lib.sh](smoke-test-lib.md).
 
 ```sh
 zig build

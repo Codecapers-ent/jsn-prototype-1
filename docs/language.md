@@ -146,7 +146,7 @@ The identifiers `function`, `import` and `export` are keywords. Whitespace separ
 - The compiler reports an error when an imported file cannot be read. The error points at the module path in the first import of that file in load order.
 - Only the entry module ends with a call. An imported module that has a call outside a function is a syntax error.
 - A file can be any size. The compiler reads each file as a stream and never holds a whole file in memory.
-- The executable has a limit of 2 GiB, because its calls and jumps are 32-bit. The compiler reports an error at the statement that would take the executable past it, or at the name of the function whose return at its end would.
+- The executable has a limit of 2 GiB on x86_64, because its calls and jumps are 32-bit, and of 128 MiB on aarch64, because its calls and jumps reach 128 MiB. The compiler reports an error at the statement that would take the executable past it, or at the name of the function whose return at its end would.
 - The load order of the modules is the entry module first, then breadth first through the imports, in the order each module declares them, with each file in it once. The compiler loads files in parallel and they finish in any order, but the executable and the errors follow the load order, so the same files always give the same executable and the same error.
 
 ## Names
@@ -160,7 +160,7 @@ The identifiers `function`, `import` and `export` are keywords. Whitespace separ
 
 - Running the program runs the entry call.
 - A call runs the body of the function it names, then carries on with the statement after the call.
-- Every call that has not finished yet takes space on the stack. The language has no conditions yet, so a function that calls itself never finishes, and the program runs until the stack runs out. The kernel then ends it with the signal `SIGSEGV`, which a shell reports as exit code 139. Everything it wrote before that has already gone to standard output. How many calls fit depends on the stack size limit, which `ulimit -s` shows.
+- Every call that has not finished yet takes space on the stack. The language has no conditions yet, so a function that calls itself never finishes, and the program runs until the stack runs out. The operating system then ends it: Linux and macOS with the signal `SIGSEGV`, which a shell reports as exit code 139, and Windows with the exception code `STATUS_STACK_OVERFLOW` (`0xC00000FD`). Everything it wrote before that has already gone to standard output. How many calls fit depends on the stack size limit, which `ulimit -s` shows on Linux and macOS. On Windows the executable reserves 1 MiB of stack.
 - Each `log_call` writes its string, then a line feed, to standard output.
 - The program exits with code 0 when every write succeeds. It exits with code 1 as soon as a write fails or writes fewer bytes than asked.
 
