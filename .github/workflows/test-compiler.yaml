@@ -91,10 +91,11 @@ jobs:
         run: zig build
 
       #
-      # Runs every smoke test at once and writes the overview to the run summary.
+      # Runs every smoke test at once but test-targets, which cross compiles and runs only
+      # locally, and writes the overview to the run summary.
       #
       - name: Run the smoke tests
-        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples
+        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
 
   #
   # Runs the unit tests and one compile under kcov and fails unless every line of src/ ran. It

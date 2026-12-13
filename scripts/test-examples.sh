@@ -4,14 +4,16 @@
 # argument, saves each one's output to a log and writes the overview of the results with
 # scripts/write-test-overview.sh. The smoke tests are the scripts/test-*.sh scripts other than
 # this one, test-unit.sh, test-coverage.sh and test-performance.sh. Exits with code 1, after printing the log of each
-# failed smoke test, when any smoke test fails.
+# failed smoke test, when any smoke test fails. Any further arguments name smoke tests to leave
+# out, such as test-targets, which CI leaves out.
 #
 
 set -euo pipefail
 
-if [ "$#" -ne 2 ]; then
-  echo "Usage: scripts/test-examples.sh <compiler> <log-directory>" >&2
-  echo "Runs every example's smoke test with <compiler> and writes the logs to <log-directory>." >&2
+if [ "$#" -lt 2 ]; then
+  echo "Usage: scripts/test-examples.sh <compiler> <log-directory> [<test-to-skip>...]" >&2
+  echo "Runs every example's smoke test with <compiler> and writes the logs to <log-directory>," >&2
+  echo "leaving out each <test-to-skip>, such as test-targets." >&2
   exit 2
 fi
 repository_root=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,12 +21,20 @@ compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 mkdir -p "$2"
 log_directory=$(cd "$2" && pwd)
 results_file="$log_directory/examples.results"
+shift 2
+skipped_tests=" $* "
 
 smoke_tests=()
 for script in "$repository_root"/scripts/test-*.sh; do
   case "$(basename "$script")" in
     test-examples.sh | test-unit.sh | test-coverage.sh | test-performance.sh) ;;
-    *) smoke_tests+=("$script") ;;
+    *)
+      if [[ "$skipped_tests" == *" $(basename "$script" .sh) "* ]]; then
+        echo "--- $(basename "$script" .sh) skipped"
+      else
+        smoke_tests+=("$script")
+      fi
+      ;;
   esac
 done
 
