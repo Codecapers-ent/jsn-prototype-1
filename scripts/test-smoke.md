@@ -1,6 +1,6 @@
 # test-smoke.sh
 
-Runs the smoke tests. Every example is run with node v22 and compiled with jsn, and the executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. [smoke-test-lib.sh](smoke-test-lib.md) describes each check.
+Runs the smoke tests. Every example is run with node v24 and compiled with jsn, and the executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. [smoke-test-lib.sh](smoke-test-lib.md) describes each check.
 
 Run every smoke test:
 
@@ -21,7 +21,7 @@ scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/date
 | `<compiler>` | Yes | The path of the jsn compiler to test. |
 | `<example-or-folder>...` | No | The `.js` files to check, and folders whose `.js` files to check. With none, it runs every smoke test script. |
 
-Node v22 must be first on the PATH. With another version, or with no `node`, it prints `FAIL` with how to fix it and exits with code 1.
+Node v24 must be first on the PATH. With another version, or with no `node`, it prints `FAIL` with how to fix it and exits with code 1.
 
 ## Every smoke test
 

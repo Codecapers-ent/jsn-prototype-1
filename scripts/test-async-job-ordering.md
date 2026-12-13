@@ -1,6 +1,6 @@
 # test-async-job-ordering.sh
 
-A smoke test of asynchronous code. It runs each `.js` file in `examples/async/job-ordering` and its subfolders with node v22, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. A file that another example imports is checked as an entry too, since node runs it as one.
+A smoke test of asynchronous code. It runs each `.js` file in `examples/async/job-ordering` and its subfolders with node v24, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. A file that another example imports is checked as an entry too, since node runs it as one.
 
 The examples cover the order the event loop runs work in: synchronous code first, then microtasks from promises, await and queueMicrotask, then timers by their delays, including timers set inside timers, intervals and cleared timers.
 
@@ -13,4 +13,4 @@ scripts/test-async-job-ordering.sh zig-out/bin/jsn
 | --- | --- | --- |
 | `<compiler>` | Yes | The path of the jsn compiler to test. |
 
-It uses `run_example_folder_smoke_tests` from the shared steps in [smoke-test-lib.sh](smoke-test-lib.md), which need node v22 first on the PATH. It prints `PASS` or `FAIL` for each example, with a diff of each difference from node, and goes on after a failure. It exits with code 0 and prints `PASS` when every example behaves exactly like node, and exits with code 1 and prints `FAIL` with the number of failed examples otherwise. [examples/async/README.md](../examples/async/README.md) covers adding an example. [test-smoke.sh](test-smoke.md) runs every smoke test at once, or checks one example.
+It uses `run_example_folder_smoke_tests` from the shared steps in [smoke-test-lib.sh](smoke-test-lib.md), which need node v24 first on the PATH. It prints `PASS` or `FAIL` for each example, with a diff of each difference from node, and goes on after a failure. It exits with code 0 and prints `PASS` when every example behaves exactly like node, and exits with code 1 and prints `FAIL` with the number of failed examples otherwise. [examples/async/README.md](../examples/async/README.md) covers adding an example. [test-smoke.sh](test-smoke.md) runs every smoke test at once, or checks one example.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Shared steps for the smoke tests of the examples. A smoke test sources this file. Every example
-# is checked against node, live: node v22 runs the example as an ES module, jsn compiles it and the
+# is checked against node, live: node v24 runs the example as an ES module, jsn compiles it and the
 # executable runs, both from the example's folder, and the two must give the same standard output,
 # the same standard error, the same lines in the same order when both streams go to one file, and
 # the same exit code, also when every write to standard output fails. No stored output is read.
@@ -15,7 +15,7 @@
 # The node major version the examples are checked against. Another version can print other
 # output, such as a new built-in in an inspected object, so the tests run with this one only.
 #
-smoke_test_node_major_version=22
+smoke_test_node_major_version=24
 
 #
 # The seconds a compile or a run may take, where the `timeout` command is there. A run that takes
@@ -24,7 +24,7 @@ smoke_test_node_major_version=22
 smoke_test_time_limit=60
 
 #
-# Checks that node v22 is on the PATH. Prints FAIL with how to get it and returns 1 when it is
+# Checks that node v24 is on the PATH. Prints FAIL with how to get it and returns 1 when it is
 # not, since every smoke test compares with node.
 #
 smoke_test_require_node() {
@@ -44,6 +44,42 @@ smoke_test_require_node() {
       return 1
       ;;
   esac
+}
+
+#
+# Removes node's report of the error that ended it from one of node's outputs, and jsn's report
+# from the matching output of the executable, so the two are compared without them. The exit codes
+# and every other line are still compared. node's report holds the absolute path of the example,
+# its own source lines and its version, so jsn cannot print it byte for byte. Does nothing when node
+# did not end with such a report, which is when its output does not end with its version line.
+#
+# A report starts at its first line that names a place in a file (file:///...:12 or
+# node:events:497) or that starts with "Uncaught " (jsn), and runs to the end of the output.
+#
+#   $1  node's output file
+#   $2  the executable's matching output file
+#
+smoke_test_remove_crash_reports() {
+  local node_file=$1
+  local executable_file=$2
+  if ! grep -v '^$' "$node_file" | tail -n 1 | grep -qE '^Node\.js v[0-9]+'; then
+    return 0
+  fi
+  local file
+  local start
+  for file in "$node_file" "$executable_file"; do
+    start=$(grep -nE '^(Uncaught |file:///[^ ]*:[0-9]+$|node:[^ ]*:[0-9]+$)' "$file" | head -n 1 \
+      | cut -d: -f1)
+    if [ -n "$start" ]; then
+      #
+      # Empty lines just before a report belong to it, as node prints one before some reports.
+      #
+      head -n "$((start - 1))" "$file" \
+        | awk '/^$/ { empty = empty "\n"; next } { printf "%s%s\n", empty, $0; empty = "" }' \
+        > "$file.kept"
+      mv "$file.kept" "$file"
+    fi
+  done
 }
 
 #
@@ -128,7 +164,7 @@ smoke_test_compare_result() {
 }
 
 #
-# Checks one example against node. Runs it with node v22 as an ES module, compiles it with jsn,
+# Checks one example against node. Runs it with node v24 as an ES module, compiles it with jsn,
 # runs the executable, and compares standard output, standard error, both streams in one file and
 # every exit code. Prints PASS, or FAIL with each difference, and returns 0 or 1.
 #
@@ -148,11 +184,10 @@ smoke_test_compare_with_node() {
   mkdir -p "$work_directory"
 
   #
-  # The flag makes node load a .js file outside any package.json as an ES module, which is what
-  # jsn compiles it as, so the example runs from its own path with its imports as they are.
+  # examples/package.json sets "type": "module", so node loads every example as an ES module,
+  # which is what jsn compiles it as. An example outside examples/ needs a package.json like it.
   #
-  smoke_test_run_three_ways "$folder" "$work_directory/node" \
-    node --experimental-default-type=module "$entry"
+  smoke_test_run_three_ways "$folder" "$work_directory/node" node "$entry"
 
   #
   # An example that node itself cannot finish in time is not a reference, so it fails here rather
@@ -174,6 +209,11 @@ smoke_test_compare_with_node() {
     return 1
   fi
   smoke_test_run_three_ways "$folder" "$work_directory/jsn" "$executable"
+
+  local output
+  for output in stderr both write-failure; do
+    smoke_test_remove_crash_reports "$work_directory/node.$output" "$work_directory/jsn.$output"
+  done
 
   local same=0
   smoke_test_compare_result "set of exit codes (separate streams, one file, failed writes)" \

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Smoke test: checks each example in examples/modules/cycle-namespace-tdz against node, live. node
-# v22 runs the example, the jsn compiler given as the first argument compiles it and the executable
+# v24 runs the example, the jsn compiler given as the first argument compiles it and the executable
 # runs, and the two must give the same standard output, standard error, both streams in one file and
 # exit code, also when every write to standard output fails. The examples cover the namespace object
 # of a module read inside a cycle of imports before that module has run.

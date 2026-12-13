@@ -1,7 +1,7 @@
 //
 // ES2025 additions to regular expressions: RegExp.escape makes a string safe to embed in a
 // pattern, modifiers turn flags on or off inside a group, and duplicate named groups may appear in
-// different alternatives. Node v22 lacks all three, so node v24 printed the .out file.
+// different alternatives. Node v24 lacks all three, so node v24 printed the .out file.
 //
 
 console.log(RegExp.escape("a.b*c"))

@@ -102,7 +102,7 @@ The compiler parses each module one top-level item at a time, analyses its scope
 
 ## Test
 
-Install node v22 and run `zig build`, then run every smoke test with one command:
+Install node v24 and run `zig build`, then run every smoke test with one command:
 
 ```sh
 scripts/test-smoke.sh zig-out/bin/jsn
@@ -115,7 +115,7 @@ scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/date
 scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/date/<name>.js
 ```
 
-Each smoke test runs every example live under node v22 and compiles and runs it with jsn, both from the example's folder. The jsn executable must match node exactly in these:
+Each smoke test runs every example live under node v24 and compiles and runs it with jsn, both from the example's folder. The jsn executable must match node exactly in these:
 
 | Compared | How |
 | --- | --- |
@@ -125,13 +125,13 @@ Each smoke test runs every example live under node v22 and compiles and runs it 
 | Exit codes | The exit code of each of the runs. |
 | Failed writes | A run whose every write to standard output fails, compared on its standard error and exit code. |
 
-Node is the only reference: the smoke tests read no stored output, except the two that check what jsn does not support (`eval` and the `Function` constructors), where node's behaviour is not jsn's. The syntax tests compare the tree of `--parse` with acorn's, so run `scripts/install-acorn.sh` first.
+Node is the only reference: the smoke tests read no stored output, except the two that check what jsn does not support (`eval` and the `Function` constructors), where node's behaviour is not jsn's. When node ends with an uncaught error or a crash, its report (which holds the absolute file path, source lines and node's version) is left out of the comparison, as is jsn's report; the exit code and every other line are still compared. `examples/package.json` sets `"type": "module"`, so node runs every example as an ES module, as jsn compiles it. The syntax tests compare the tree of `--parse` with acorn's, so run `scripts/install-acorn.sh` first.
 
 | Command | What it tests |
 | --- | --- |
 | `zig build test` | Every unit test, of the compiler and of the runtime. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
-| `scripts/test-smoke.sh zig-out/bin/jsn` | Every smoke test: runs each example under node v22 and compiled with jsn, and compares the two. Run `zig build` first. |
+| `scripts/test-smoke.sh zig-out/bin/jsn` | Every smoke test: runs each example under node v24 and compiled with jsn, and compares the two. Run `zig build` first. |
 | `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test, with each one's log and an overview of the results written to `tmp/examples`. Run `zig build` first. |
 | `scripts/test-performance.sh tmp/release/bin/jsn tmp/performance` | Every performance test, against the targets in [docs/performance.md](docs/performance.md). Run `zig build -Doptimize=ReleaseFast --prefix tmp/release` first. |
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | Checks the parser against Test262 and acorn, locally. |

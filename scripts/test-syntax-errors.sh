@@ -2,7 +2,7 @@
 #
 # Smoke test of the parser's errors, checked against node live: every
 # examples/syntax-errors/*.js file holds one syntax error, and for each it runs
-# `node --check --experimental-default-type=module` and `<compiler> --parse`. Both must reject the
+# `node --check` (examples/package.json makes it check each file as an ES module) and `<compiler> --parse`. Both must reject the
 # file, and the line node reports, at the end of the first line of its standard error, must be the
 # line in jsn's error, `examples/syntax-errors/<name>.js:<line>:<column>: <message>`. No stored
 # error is read. A file that node accepts fails too, since then node cannot confirm the error. It
@@ -33,7 +33,7 @@ for source in examples/syntax-errors/*.js; do
   node_errors="$work_directory/$name.node.errors"
   jsn_errors="$work_directory/$name.jsn.errors"
   set +e
-  node --check --experimental-default-type=module "$source" > /dev/null 2> "$node_errors"
+  node --check "$source" > /dev/null 2> "$node_errors"
   node_exit_code=$?
   "$compiler" --parse "$source" > /dev/null 2> "$jsn_errors"
   jsn_exit_code=$?

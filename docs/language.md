@@ -1,6 +1,6 @@
 # The jsn language
 
-jsn compiles the whole of JavaScript as ECMAScript 2025 defines it for a module. A program is one or more files, called modules. The file given to the compiler is the entry module, and the compiler compiles it and every module it imports, directly, through other imports or through `import()` with a string literal. Every statement, expression, declaration and built-in of ECMAScript 2025 compiles to machine code, and the program behaves as it does in Node v22, the reference for console output and the order of jobs and timers.
+jsn compiles the whole of JavaScript as ECMAScript 2025 defines it for a module. A program is one or more files, called modules. The file given to the compiler is the entry module, and the compiler compiles it and every module it imports, directly, through other imports or through `import()` with a string literal. Every statement, expression, declaration and built-in of ECMAScript 2025 compiles to machine code, and the program behaves as it does in Node v24, the reference for console output and the order of jobs and timers.
 
 The smallest program is `examples/hello.js`:
 
@@ -30,7 +30,7 @@ increment()
 printCount("after two increments")
 ```
 
-The folders of `examples/` hold a program for each area of the language and the built-ins, and a smoke test checks each one against Node v22, live. [testing.md](testing.md) lists the folders.
+The folders of `examples/` hold a program for each area of the language and the built-ins, and a smoke test checks each one against Node v24, live. [testing.md](testing.md) lists the folders.
 
 ## The grammar
 
@@ -370,10 +370,10 @@ Program
 ## Meaning
 
 - Running the program evaluates the entry module and every module it imports, then runs the event loop until no promise job, timer or immediate is left.
-- `console.log` and its relatives write each line to standard output, or standard error for `console.error` and `console.warn`, formatted as Node v22 formats it. A failed or short write ends the program with exit code 1.
+- `console.log` and its relatives write each line to standard output, or standard error for `console.error` and `console.warn`, formatted as Node v24 formats it. A failed or short write ends the program with exit code 1.
 - The program exits with code 0 when it finishes. An exception or a promise rejection that no code handles prints `Uncaught` and the value to standard error, and the program exits with code 1.
 - Every call that has not finished yet takes space on the stack. A program that recurses without end runs until the stack runs out, and the operating system then ends it: Linux and macOS with the signal `SIGSEGV`, which a shell reports as exit code 139, and Windows with the exception code `STATUS_STACK_OVERFLOW` (`0xC00000FD`). Everything it wrote before that has already gone to standard output.
-- jsn has no ECMA-402 (`Intl`) and no locale data. The `toLocaleString` family (`Number`, `BigInt`, `Date` with `toLocaleDateString` and `toLocaleTimeString`, and the arrays that call them) accepts `locales` and `options` and always writes Node v22's `en-US` form: numbers grouped with `,` and at most three fraction digits, dates as `1/31/2024, 10:05:09 PM`. Any other locale falls back to `en-US`. Of the `Date` options, `timeZone` (`UTC` or local time), `hour12`, `weekday`, `year`, `month`, `day`, `hour`, `minute` and `second` are read; the `Number` options are ignored.
+- jsn has no ECMA-402 (`Intl`) and no locale data. The `toLocaleString` family (`Number`, `BigInt`, `Date` with `toLocaleDateString` and `toLocaleTimeString`, and the arrays that call them) accepts `locales` and `options` and always writes Node v24's `en-US` form: numbers grouped with `,` and at most three fraction digits, dates as `1/31/2024, 10:05:09 PM`. Any other locale falls back to `en-US`. Of the `Date` options, `timeZone` (`UTC` or local time), `hour12`, `weekday`, `year`, `month`, `day`, `hour`, `minute` and `second` are read; the `Number` options are ignored.
 
 ## Errors
 

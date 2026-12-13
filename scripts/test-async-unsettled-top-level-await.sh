@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Smoke test: runs each example in examples/async/unsettled-top-level-await with node v22 and
+# Smoke test: runs each example in examples/async/unsettled-top-level-await with node v24 and
 # compiles it with the jsn compiler given as the first argument, runs the executable and checks that
 # it behaves exactly like node: the same standard output, standard error, order of lines across the
 # two, and exit codes. The examples cover a top-level await that never settles, in the entry module
@@ -13,7 +13,7 @@ set -euo pipefail
 if [ "$#" -ne 1 ]; then
   echo "Usage: scripts/test-async-unsettled-top-level-await.sh <compiler>" >&2
   echo "Compiles each example in examples/async/unsettled-top-level-await with <compiler>," >&2
-  echo "runs it and checks that it behaves exactly like node v22." >&2
+  echo "runs it and checks that it behaves exactly like node v24." >&2
   exit 2
 fi
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Smoke test: runs each .js file in examples/builtins/constructor-properties and its subfolders with
-# node v22, compiles it with the jsn compiler given as the first argument and runs the executable.
+# node v24, compiles it with the jsn compiler given as the first argument and runs the executable.
 # The executable must give exactly node's standard output, standard error, order of lines with both
 # streams in one file, and exit codes, also when every write to standard output fails. The examples
 # cover the length, name and prototype property flags of every global constructor, of %TypedArray%

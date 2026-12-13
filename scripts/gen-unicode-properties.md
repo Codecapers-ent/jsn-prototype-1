@@ -1,6 +1,6 @@
 # gen-unicode-properties.mjs
 
-Generates `src/runtime/unicode-properties.zig`, the code point ranges (and, for the properties of strings, the strings) of every Unicode property that ECMA-262 2025 allows in `\p{...}` and `\P{...}`: the binary properties of table 67, the General_Category values of table 68 with their aliases, every Script and Script_Extensions value with its aliases, and the v-flag properties of strings (Basic_Emoji, Emoji_Keycap_Sequence, RGI_Emoji_Modifier_Sequence, RGI_Emoji_Flag_Sequence, RGI_Emoji_Tag_Sequence, RGI_Emoji_ZWJ_Sequence, RGI_Emoji). The data comes from the running node's own RegExp engine, so the tables follow that node's Unicode version (node v22: Unicode 16 for most data).
+Generates `src/runtime/unicode-properties.zig`, the code point ranges (and, for the properties of strings, the strings) of every Unicode property that ECMA-262 2025 allows in `\p{...}` and `\P{...}`: the binary properties of table 67, the General_Category values of table 68 with their aliases, every Script and Script_Extensions value with its aliases, and the v-flag properties of strings (Basic_Emoji, Emoji_Keycap_Sequence, RGI_Emoji_Modifier_Sequence, RGI_Emoji_Flag_Sequence, RGI_Emoji_Tag_Sequence, RGI_Emoji_ZWJ_Sequence, RGI_Emoji). The data comes from the running node's own RegExp engine, so the tables follow that node's Unicode version (node v24: Unicode 16 for most data).
 
 ```sh
 node scripts/gen-unicode-properties.mjs src/runtime/unicode-properties.zig /tmp/test262/test/built-ins/RegExp/property-escapes/generated/strings

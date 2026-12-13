@@ -2,7 +2,7 @@
 #
 # Smoke test of link errors: checks each entry module in examples/modules/link-errors against node,
 # live. Each entry imports a name that does not resolve: a name the module does not export, a name
-# that two `export *` declarations make ambiguous, or a name re-exported in a circle. node v22 finds
+# that two `export *` declarations make ambiguous, or a name re-exported in a circle. node v24 finds
 # the error when it links the modules, so it must exit with a code other than 0, print nothing on
 # standard output (no module runs) and print a SyntaxError on standard error. jsn finds the error
 # when it compiles the program, so the jsn compiler given as the first argument must exit with a
@@ -43,7 +43,7 @@ for example in "${examples[@]}"; do
 
   node_exit_code=0
   (cd "$folder" && smoke_test_run_with_time_limit \
-    node --experimental-default-type=module "$name.js" < /dev/null \
+    node "$name.js" < /dev/null \
     > "$work_directory/node.stdout" 2> "$work_directory/node.stderr") || node_exit_code=$?
   if [ "$node_exit_code" -eq 0 ]; then
     echo "FAIL: $example: node ran it with exit code 0, so it is not a link error." >&2

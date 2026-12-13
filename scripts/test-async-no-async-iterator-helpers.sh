@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Smoke test: compiles each example in examples/async/no-async-iterator-helpers with the jsn compiler given as the
-# first argument, runs the executable and checks it against node v22 running the same example
+# first argument, runs the executable and checks it against node v24 running the same example
 # live: the same standard output, standard error, both streams in one file and exit code, also
 # when every write to standard output fails. The examples cover the async iterator helpers that ES2025 does not have: no global AsyncIterator, no map, filter or take on an async generator, and Iterator.from wrapping an async generator as a sync iterator.
 #

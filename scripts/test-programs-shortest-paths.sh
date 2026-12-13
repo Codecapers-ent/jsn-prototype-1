@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Smoke test: runs each .js file in examples/programs/shortest-paths and its subfolders with node
-# v22, compiles it with the jsn compiler given as the first argument and runs the executable. The
+# v24, compiles it with the jsn compiler given as the first argument and runs the executable. The
 # executable must give exactly node's standard output, standard error, order of lines with both
 # streams in one file, and exit codes, also when every write to standard output fails. The examples
 # cover a binary-heap priority queue and Dijkstra's algorithm on a small road map.

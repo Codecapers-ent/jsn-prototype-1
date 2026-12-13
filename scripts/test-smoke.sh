@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Runs the smoke tests: every example is run with node v22 and compiled with jsn, and the
+# Runs the smoke tests: every example is run with node v24 and compiled with jsn, and the
 # executable must behave exactly like node: the same standard output, standard error, order of
 # lines across the two, and exit codes. With no example given it runs every smoke test script
 # (scripts/test-*.sh but the unit, coverage, performance and overview ones) at once, prints PASS or
@@ -13,7 +13,7 @@ set -euo pipefail
 if [ "$#" -lt 1 ]; then
   echo "Usage: scripts/test-smoke.sh <compiler> [<example-or-folder>...]" >&2
   echo "Checks that each example compiled with <compiler> behaves exactly like it does under" >&2
-  echo "node v22. With no <example-or-folder>, runs every smoke test script; otherwise checks" >&2
+  echo "node v24. With no <example-or-folder>, runs every smoke test script; otherwise checks" >&2
   echo "the given .js files and every .js file in the given folders." >&2
   exit 2
 fi
