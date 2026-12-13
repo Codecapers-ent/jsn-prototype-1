@@ -38,7 +38,6 @@ The two stage tests compile with `--timings`, which prints the time of each stag
 | x86_64-macos | 1.50 | 0.50 | 0.25 | 0.75 | 0.50 | 1.00 |
 | aarch64-macos | 0.60 | 0.20 | 0.10 | 0.30 | 0.20 | 0.30 |
 | x86_64-windows | 1.50 | 0.50 | 0.25 | 0.75 | 0.50 | 1.00 |
-| aarch64-windows | 1.50 | 0.50 | 0.25 | 0.75 | 0.50 | 1.00 |
 
 Both stage tests share these targets. A stage's time is the middle of three compiles.
 
