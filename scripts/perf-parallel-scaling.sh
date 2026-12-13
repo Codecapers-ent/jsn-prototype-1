@@ -24,6 +24,15 @@ if [ "$cpu_count" -lt 2 ]; then
 fi
 time_share_target=0.80
 
+#
+# Two CPUs that are two threads of one core share that core, so the log says which kind of CPUs
+# the machine has, where lscpu can tell.
+#
+if command -v lscpu > /dev/null; then
+  threads_per_core=$(lscpu | awk -F: '/^Thread\(s\) per core/ { gsub(/ /, "", $2); print $2 }')
+  echo "This machine has $cpu_count CPUs, ${threads_per_core:-an unknown number of} threads per core."
+fi
+
 perf_generate_program "$perf_work_directory" 500 100 10
 perf_measure "$1" --parallel 1 "$perf_work_directory/main.js" "$perf_work_directory/one"
 one_worker_seconds=$perf_seconds
