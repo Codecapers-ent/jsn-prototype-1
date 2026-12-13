@@ -112,7 +112,7 @@ comptime {
     assert(x86_64_library_size_limit.size_max < x86_64_linux_size_limit.size_max);
     assert(aarch64_size_limit.size_max < x86_64_library_size_limit.size_max);
     assert(macho_file.macho_headers_size < aarch64_size_limit.size_max);
-    assert(pe_file.pe_headers_size < aarch64_size_limit.size_max);
+    assert(pe_file.pe_headers_size < x86_64_library_size_limit.size_max);
 }
 
 //
@@ -127,7 +127,7 @@ pub fn executable_size_limit(target: Target) SizeLimit {
         .x86_64_macos, .x86_64_windows => {
             return x86_64_library_size_limit;
         },
-        .aarch64_linux, .aarch64_macos, .aarch64_windows => {
+        .aarch64_linux, .aarch64_macos => {
             assert(target_module.target_processor(target) == .aarch64);
             return aarch64_size_limit;
         },
@@ -662,8 +662,8 @@ pub fn __generate_executable_write_file(
             });
         },
         .windows => |*pe_layout| {
+            assert(options.processor == .x86_64);
             pe_file.write_pe_file(buffer, pe_layout, .{
-                .processor = options.processor,
                 .entry_offset = options.entry_offset,
             });
         },

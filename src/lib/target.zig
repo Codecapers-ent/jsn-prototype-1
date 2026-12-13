@@ -18,7 +18,6 @@ pub const Target = enum {
     x86_64_macos,
     aarch64_macos,
     x86_64_windows,
-    aarch64_windows,
 };
 
 //
@@ -58,8 +57,7 @@ pub const host_target: Target = switch (builtin.os.tag) {
     },
     .windows => switch (builtin.cpu.arch) {
         .x86_64 => .x86_64_windows,
-        .aarch64 => .aarch64_windows,
-        else => @compileError("jsn runs on x86_64 and aarch64 only."),
+        else => @compileError("jsn runs on Windows on x86_64 only."),
     },
     else => @compileError("jsn runs on Linux, macOS and Windows only."),
 };
@@ -70,7 +68,7 @@ pub const host_target: Target = switch (builtin.os.tag) {
 pub fn target_processor(target: Target) Processor {
     const processor: Processor = switch (target) {
         .x86_64_linux, .x86_64_macos, .x86_64_windows => .x86_64,
-        .aarch64_linux, .aarch64_macos, .aarch64_windows => .aarch64,
+        .aarch64_linux, .aarch64_macos => .aarch64,
     };
     assert(std.mem.startsWith(u8, target_name(target), @tagName(processor)));
     return processor;
@@ -84,7 +82,7 @@ pub fn target_operating_system(target: Target) OperatingSystem {
     const operating_system: OperatingSystem = switch (target) {
         .x86_64_linux, .aarch64_linux => .linux,
         .x86_64_macos, .aarch64_macos => .macos,
-        .x86_64_windows, .aarch64_windows => .windows,
+        .x86_64_windows => .windows,
     };
     assert(std.mem.endsWith(u8, target_name(target), @tagName(operating_system)));
     return operating_system;
@@ -101,7 +99,6 @@ pub fn target_name(target: Target) []const u8 {
         .x86_64_macos => "x86_64-macos",
         .aarch64_macos => "aarch64-macos",
         .x86_64_windows => "x86_64-windows",
-        .aarch64_windows => "aarch64-windows",
     };
     assert(std.mem.indexOfScalar(u8, name, '-') != null);
     assert(name.len == @tagName(target).len);

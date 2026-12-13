@@ -450,7 +450,7 @@ test "compile writes the executable for the target in its options" {
         memory_file_opener(&memory_files),
         .{
             .parallel = 2,
-            .target = .aarch64_windows,
+            .target = .x86_64_windows,
         },
         &error_report,
     );

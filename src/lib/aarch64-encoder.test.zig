@@ -28,12 +28,6 @@ test "__encode_move_wide places hw, imm16 and Rd under the opcode" {
         "\x1d\x00\xf0\xf2",
         &encoder.__encode_move_wide(0xf2800000, .x29, 0x8000, 48),
     );
-    // movn x3, #0xffff, lsl #16
-    try expectEqualSlices(
-        u8,
-        "\xe3\xff\xbf\x92",
-        &encoder.__encode_move_wide(0x92800000, .x3, 0xffff, 16),
-    );
 }
 
 //
@@ -65,21 +59,6 @@ test "encode_movk encodes every shift" {
 }
 
 //
-// Checks `movn` with every shift and several registers, including `movn x0, #0`, which sets x0
-// to -1.
-//
-test "encode_movn encodes every shift" {
-    // movn x0, #0
-    try expectEqualSlices(u8, "\x00\x00\x80\x92", &encoder.encode_movn(.x0, 0, 0));
-    // movn x3, #0xffff, lsl #16
-    try expectEqualSlices(u8, "\xe3\xff\xbf\x92", &encoder.encode_movn(.x3, 0xffff, 16));
-    // movn x10, #2, lsl #32
-    try expectEqualSlices(u8, "\x4a\x00\xc0\x92", &encoder.encode_movn(.x10, 2, 32));
-    // movn x19, #0x7fff, lsl #48
-    try expectEqualSlices(u8, "\xf3\xff\xef\x92", &encoder.encode_movn(.x19, 0x7fff, 48));
-}
-
-//
 // Checks `adrp` with a zero, a positive, a negative, the largest and the smallest page
 // displacement, so both immlo and immhi carry bits in some case. The assembler operand is the
 // displacement in bytes, 4096 per page.
@@ -95,10 +74,10 @@ test "encode_adrp splits the page displacement into immlo and immhi" {
     try expectEqualSlices(u8, "\xfe\xff\x7f\xf0", &encoder.encode_adrp(.x30, 0xfffff));
     // adrp x2, #-0x100000000
     try expectEqualSlices(u8, "\x02\x00\x80\x90", &encoder.encode_adrp(.x2, -0x100000));
-    // adrp x3, #0x12345000
-    try expectEqualSlices(u8, "\x23\x1a\x09\xb0", &encoder.encode_adrp(.x3, 0x12345));
-    // adrp x4, #-0x3000
-    try expectEqualSlices(u8, "\xe4\xff\xff\xb0", &encoder.encode_adrp(.x4, -3));
+    // adrp x8, #0x12345000
+    try expectEqualSlices(u8, "\x28\x1a\x09\xb0", &encoder.encode_adrp(.x8, 0x12345));
+    // adrp x9, #-0x3000
+    try expectEqualSlices(u8, "\xe9\xff\xff\xb0", &encoder.encode_adrp(.x9, -3));
 }
 
 //
@@ -136,21 +115,6 @@ test "encode_add_immediate encodes registers, sp and the immediate" {
 }
 
 //
-// Checks `sub` (immediate) with the zero and the largest immediate and with the stack pointer as
-// the destination, the source and both.
-//
-test "encode_sub_immediate encodes registers, sp and the immediate" {
-    // sub sp, sp, #32
-    try expectEqualSlices(u8, "\xff\x83\x00\xd1", &encoder.encode_sub_immediate(.sp, .sp, 32));
-    // sub x0, x30, #4095
-    try expectEqualSlices(u8, "\xc0\xff\x3f\xd1", &encoder.encode_sub_immediate(.x0, .x30, 4095));
-    // sub x19, sp, #0
-    try expectEqualSlices(u8, "\xf3\x03\x00\xd1", &encoder.encode_sub_immediate(.x19, .sp, 0));
-    // sub sp, x1, #1
-    try expectEqualSlices(u8, "\x3f\x04\x00\xd1", &encoder.encode_sub_immediate(.sp, .x1, 1));
-}
-
-//
 // Checks the 64-bit `ldr` with the zero and the largest offset, a stack pointer base and a
 // register base, so the offset is scaled by 8 into imm12.
 //
@@ -182,52 +146,6 @@ test "encode_ldr64_unsigned_offset scales the offset by 8" {
 }
 
 //
-// Checks the 32-bit `ldr` with the zero and the largest offset, a stack pointer base and a
-// register base, so the offset is scaled by 4 into imm12.
-//
-test "encode_ldr32_unsigned_offset scales the offset by 4" {
-    // ldr w0, [sp]
-    try expectEqualSlices(
-        u8,
-        "\xe0\x03\x40\xb9",
-        &encoder.encode_ldr32_unsigned_offset(.x0, .sp, 0),
-    );
-    // ldr w3, [x4, #4]
-    try expectEqualSlices(
-        u8,
-        "\x83\x04\x40\xb9",
-        &encoder.encode_ldr32_unsigned_offset(.x3, .x4, 4),
-    );
-    // ldr w30, [sp, #16380]
-    try expectEqualSlices(
-        u8,
-        "\xfe\xff\x7f\xb9",
-        &encoder.encode_ldr32_unsigned_offset(.x30, .sp, 16380),
-    );
-    // ldr w9, [x19, #0x124]
-    try expectEqualSlices(
-        u8,
-        "\x69\x26\x41\xb9",
-        &encoder.encode_ldr32_unsigned_offset(.x9, .x19, 0x124),
-    );
-}
-
-//
-// Checks `mov` (register) puts the source in Rm and the destination in Rd, with the zero register
-// in Rn.
-//
-test "encode_mov_register encodes the source and the destination" {
-    // mov x0, x1
-    try expectEqualSlices(u8, "\xe0\x03\x01\xaa", &encoder.encode_mov_register(.x0, .x1));
-    // mov x29, x30
-    try expectEqualSlices(u8, "\xfd\x03\x1e\xaa", &encoder.encode_mov_register(.x29, .x30));
-    // mov x19, x0
-    try expectEqualSlices(u8, "\xf3\x03\x00\xaa", &encoder.encode_mov_register(.x19, .x0));
-    // mov x1, x16
-    try expectEqualSlices(u8, "\xe1\x03\x10\xaa", &encoder.encode_mov_register(.x1, .x16));
-}
-
-//
 // Checks `cmp` (register) puts the left register in Rn and the right one in Rm, with the zero
 // register in Rd.
 //
@@ -236,8 +154,8 @@ test "encode_cmp_register encodes the left and the right register" {
     try expectEqualSlices(u8, "\x1f\x00\x01\xeb", &encoder.encode_cmp_register(.x0, .x1));
     // cmp x30, x29
     try expectEqualSlices(u8, "\xdf\x03\x1d\xeb", &encoder.encode_cmp_register(.x30, .x29));
-    // cmp x19, x0
-    try expectEqualSlices(u8, "\x7f\x02\x00\xeb", &encoder.encode_cmp_register(.x19, .x0));
+    // cmp x9, x0
+    try expectEqualSlices(u8, "\x3f\x01\x00\xeb", &encoder.encode_cmp_register(.x9, .x0));
 }
 
 //
@@ -317,43 +235,6 @@ test "encode_branch_equal encodes the displacement and the EQ condition" {
     try expectEqualSlices(u8, "\xe0\xff\x7f\x54", &encoder.encode_branch_equal(0xffffc));
     // b.eq #-0x100000
     try expectEqualSlices(u8, "\x00\x00\x80\x54", &encoder.encode_branch_equal(-0x100000));
-}
-
-//
-// Checks `cbnz` (32-bit) with a zero, a forward, a backward, the largest and the smallest
-// displacement and several registers.
-//
-test "encode_compare_branch_nonzero32 encodes the register and the displacement" {
-    // cbnz w0, #0
-    try expectEqualSlices(
-        u8,
-        "\x00\x00\x00\x35",
-        &encoder.encode_compare_branch_nonzero32(.x0, 0),
-    );
-    // cbnz w1, #0x20
-    try expectEqualSlices(
-        u8,
-        "\x01\x01\x00\x35",
-        &encoder.encode_compare_branch_nonzero32(.x1, 0x20),
-    );
-    // cbnz w19, #-12
-    try expectEqualSlices(
-        u8,
-        "\xb3\xff\xff\x35",
-        &encoder.encode_compare_branch_nonzero32(.x19, -12),
-    );
-    // cbnz w30, #0xffffc
-    try expectEqualSlices(
-        u8,
-        "\xfe\xff\x7f\x35",
-        &encoder.encode_compare_branch_nonzero32(.x30, 0xffffc),
-    );
-    // cbnz w9, #-0x100000
-    try expectEqualSlices(
-        u8,
-        "\x09\x00\x80\x35",
-        &encoder.encode_compare_branch_nonzero32(.x9, -0x100000),
-    );
 }
 
 //

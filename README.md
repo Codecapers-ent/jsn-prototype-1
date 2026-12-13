@@ -1,6 +1,6 @@
 # jsn-prototype-1
 
-jsn is a compiler, written in Zig, that turns a small subset of JavaScript into a native executable for Linux, macOS or Windows, on x86_64 or aarch64 (64-bit Arm). It encodes the machine code and writes the ELF, Mach-O or PE file itself. A program can span several files: functions call each other, in the same file or across files with `import` and `export`. The language covers what the programs in `examples/` use and is defined in [docs/language.md](docs/language.md).
+jsn is a compiler, written in Zig, that turns a small subset of JavaScript into a native executable for Linux or macOS on x86_64 or aarch64 (64-bit Arm), or for Windows on x86_64. It encodes the machine code and writes the ELF, Mach-O or PE file itself. A program can span several files: functions call each other, in the same file or across files with `import` and `export`. The language covers what the programs in `examples/` use and is defined in [docs/language.md](docs/language.md).
 
 ## Requirements
 
@@ -22,7 +22,8 @@ jsn runs on each of these platforms and writes executables for each of them. The
 | `x86_64-macos` | macOS on Intel | Mach-O that calls `write` and `exit` in libSystem, ad-hoc signed. | `macos-15-intel` |
 | `aarch64-macos` | macOS on Apple silicon | Mach-O that calls `write` and `exit` in libSystem, ad-hoc signed. | `macos-15` |
 | `x86_64-windows` | Windows on x86_64 | PE console program that calls `GetStdHandle`, `WriteFile` and `ExitProcess` in kernel32.dll. | `windows-2025` |
-| `aarch64-windows` | Windows on Arm | PE console program that calls `GetStdHandle`, `WriteFile` and `ExitProcess` in kernel32.dll. | `windows-11-arm` |
+
+jsn does not run on Windows on aarch64 and writes no executables for it.
 
 The target names are the ones Zig's own `-target` option uses. [docs/how-it-works.md](docs/how-it-works.md#the-executable) explains how jsn writes each executable.
 
@@ -138,13 +139,13 @@ Each script has a `.md` file beside it with its arguments. Every test runs on ev
         ├── target.zig          Names the platforms jsn writes executables for.
         ├── code-generator.zig  Lays out the executable for a target and writes its parts in order.
         ├── x86-64-code.zig     Writes the x86_64 code for each part, for Linux, macOS and Windows.
-        ├── aarch64-code.zig    Writes the aarch64 code for each part, for Linux, macOS and Windows.
+        ├── aarch64-code.zig    Writes the aarch64 code for each part, for Linux and macOS.
         ├── x86-64-encoder.zig  Encodes the x86_64 instructions the code uses.
         ├── aarch64-encoder.zig Encodes the aarch64 instructions the code uses.
         ├── elf-header.zig      Encodes the ELF headers of a Linux executable.
         ├── macho-file.zig      Encodes the Mach-O headers, load commands and link edit data of a macOS executable.
         ├── macho-code-signature.zig Encodes the ad-hoc code signature of a macOS executable.
-        ├── pe-file.zig         Encodes the PE headers and import table of a Windows executable.
+        ├── pe-file.zig         Encodes the PE headers and import table of an x86_64 Windows executable.
         └── chunked-reader.zig  Serves bytes from memory a few at a time, for the unit tests only.
 ```
 

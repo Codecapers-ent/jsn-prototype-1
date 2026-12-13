@@ -1,7 +1,8 @@
 //
-// Lays out and writes the parts of a Windows executable around the code region the code generator
-// fills in: the DOS, PE and section headers before it, and the import data after it. It fills in
-// std.coff's types the way Zig's own COFF linker (src/link/Coff.zig) does for a console program.
+// Lays out and writes the parts of an x86_64 Windows executable around the code region the code
+// generator fills in: the DOS, PE and section headers before it, and the import data after it. It
+// fills in std.coff's types the way Zig's own COFF linker (src/link/Coff.zig) does for a console
+// program.
 //
 // The file is laid out like this, each section starting on a file alignment boundary in the file
 // and on a page boundary in memory:
@@ -20,11 +21,9 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const target = @import("target.zig");
 
 const assert = std.debug.assert;
 const coff = std.coff;
-const Processor = target.Processor;
 
 //
 // The address the loader maps the start of the file to when it keeps the preferred address. Zig's
@@ -45,8 +44,8 @@ pub const pe_text_rva: u32 = 0x1000;
 const file_alignment: u32 = 0x200;
 
 //
-// The alignment of each section in memory: the 4 KiB page size of Windows on both processors, so
-// the loader can give each section its own page protection.
+// The alignment of each section in memory: the 4 KiB page size of Windows on x86_64, so the loader
+// can give each section its own page protection.
 //
 const section_alignment: u32 = 0x1000;
 
@@ -264,8 +263,7 @@ pub const PeLayout = struct {
 //
 // Works out where every part of the executable goes when the code region the code generator writes
 // ends at file offset `region_end`, so the code generator can allocate a buffer of layout.file_size
-// bytes and compute the address of each import address table entry before writing code. The
-// layout is the same on both processors, which share the page size and the file alignment.
+// bytes and compute the address of each import address table entry before writing code.
 //
 pub fn pe_layout(region_end: u64) PeLayout {
     assert(region_end > pe_headers_size);
@@ -325,12 +323,6 @@ pub fn pe_import_address(layout: *const PeLayout, import: PeImport) u64 {
 //
 pub const PeWriteOptions = struct {
     //
-    // The processor the executable runs on, which decides the machine type in the COFF file
-    // header.
-    //
-    processor: Processor,
-
-    //
     // The file offset of the entry code, where the program starts. It is inside the code region.
     //
     entry_offset: u64,
@@ -346,7 +338,6 @@ pub fn write_pe_file(buffer: []u8, layout: *const PeLayout, options: PeWriteOpti
     assert(buffer.len == layout.file_size);
     assert(options.entry_offset >= pe_headers_size);
     assert(options.entry_offset < layout.region_end);
-    if (options.processor == .aarch64) assert(options.entry_offset % 4 == 0);
 
     __write_pe_file_headers(buffer[0..pe_headers_size], layout, options);
 
@@ -384,23 +375,14 @@ pub fn __write_pe_file_headers(
     var offset: u32 = pe_signature_offset;
     offset = __write_pe_file_headers_append(headers, offset, pe_signature);
 
-    var machine: coff.IMAGE.FILE.MACHINE = .UNKNOWN;
-    switch (options.processor) {
-        .x86_64 => {
-            machine = .AMD64;
-        },
-        .aarch64 => {
-            machine = .ARM64;
-        },
-    }
-
     //
     // The code reaches every address relative to itself, so the loader can put the image
     // anywhere without changing it, as the DYNAMIC_BASE flag lets it. The base relocation
-    // directory is empty and RELOCS_STRIPPED is clear, which keeps the image movable.
+    // directory is empty and RELOCS_STRIPPED is clear, which keeps the image movable. The machine
+    // is AMD64, because jsn writes Windows executables for x86_64 only.
     //
     const file_header: coff.Header = .{
-        .machine = machine,
+        .machine = .AMD64,
         .number_of_sections = section_count,
         .time_date_stamp = 0,
         .pointer_to_symbol_table = 0,
@@ -415,10 +397,9 @@ pub fn __write_pe_file_headers(
 
     //
     // The operating system and subsystem versions are 6.0, Windows Vista, as Zig's linker writes
-    // them for both processors. The stack reserve is 1 MiB, the size Microsoft's linker reserves.
-    // The dll_flags are the ones Zig's linker sets: address space layout randomization over the
-    // whole 64-bit address space, data execution prevention and no compatibility shims for
-    // Terminal Server.
+    // them. The stack reserve is 1 MiB, the size Microsoft's linker reserves. The dll_flags are
+    // the ones Zig's linker sets: address space layout randomization over the whole 64-bit address
+    // space, data execution prevention and no compatibility shims for Terminal Server.
     //
     const optional_header: coff.OptionalHeader.@"PE32+" = .{
         .standard = .{

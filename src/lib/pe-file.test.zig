@@ -8,7 +8,6 @@
 
 const std = @import("std");
 const pe_file = @import("pe-file.zig");
-const target = @import("target.zig");
 
 const coff = std.coff;
 const expect = std.testing.expect;
@@ -16,7 +15,6 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const PeLayout = pe_file.PeLayout;
-const Processor = target.Processor;
 
 //
 // The name of each kernel32.dll function in PeImport order, written out here rather than taken
@@ -57,11 +55,11 @@ fn read_string_at_rva(
 }
 
 //
-// Builds an executable for `processor` whose code region ends at `region_end` and whose entry code
+// Builds an executable whose code region ends at `region_end` and whose entry code
 // starts at `entry_offset`, then reads every part back and checks it against the layout. The code
 // region is filled with a pattern first, so the test also checks write_pe_file leaves it as it is.
 //
-fn expect_valid_pe_file(processor: Processor, region_end: u64, entry_offset: u64) !void {
+fn expect_valid_pe_file(region_end: u64, entry_offset: u64) !void {
     const gpa = std.testing.allocator;
     const layout = pe_file.pe_layout(region_end);
 
@@ -74,7 +72,6 @@ fn expect_valid_pe_file(processor: Processor, region_end: u64, entry_offset: u64
         byte.* = @truncate(index *% 7 + 1);
     }
     pe_file.write_pe_file(buffer, &layout, .{
-        .processor = processor,
         .entry_offset = entry_offset,
     });
 
@@ -92,14 +89,7 @@ fn expect_valid_pe_file(processor: Processor, region_end: u64, entry_offset: u64
     const image = try coff.Coff.init(buffer, false);
     try expect(image.is_image);
     const header = image.getHeader();
-    switch (processor) {
-        .x86_64 => {
-            try expectEqual(coff.IMAGE.FILE.MACHINE.AMD64, header.machine);
-        },
-        .aarch64 => {
-            try expectEqual(coff.IMAGE.FILE.MACHINE.ARM64, header.machine);
-        },
-    }
+    try expectEqual(coff.IMAGE.FILE.MACHINE.AMD64, header.machine);
     try expectEqual(2, header.number_of_sections);
     try expectEqual(0, header.time_date_stamp);
     try expectEqual(0, header.pointer_to_symbol_table);
@@ -269,7 +259,7 @@ fn expect_valid_pe_file(processor: Processor, region_end: u64, entry_offset: u64
 //
 // Checks the headers size: the DOS header, the PE signature, the COFF file header, the optional
 // header and both section headers fit, and the code region after them starts on the file
-// alignment and 16-byte aligned for a function on both processors.
+// alignment and 16-byte aligned for a function.
 //
 test "pe_headers_size fits the headers" {
     try expectEqual(0x200, pe_file.pe_headers_size);
@@ -355,15 +345,15 @@ test "pe_import_address gives each import its import address table entry" {
 // entry code starts at an odd offset, as x86_64 code can start anywhere.
 //
 test "write_pe_file writes an x86_64 executable the loader can run" {
-    try expect_valid_pe_file(.x86_64, 0x200 + 9001, 0x200 + 4321);
+    try expect_valid_pe_file(0x200 + 9001, 0x200 + 4321);
 }
 
 //
-// Writes and reads back an aarch64 executable with a small code region whose entry code is not at
-// its start.
+// Writes and reads back an executable with a small code region whose entry code is not at its
+// start.
 //
-test "write_pe_file writes an aarch64 executable the loader can run" {
-    try expect_valid_pe_file(.aarch64, 1000, 0x200 + 128);
+test "write_pe_file writes an executable with a small code region" {
+    try expect_valid_pe_file(1000, 0x200 + 128);
 }
 
 //
@@ -371,19 +361,18 @@ test "write_pe_file writes an aarch64 executable the loader can run" {
 // .idata starts right after the code region.
 //
 test "write_pe_file writes an executable whose code fills its page" {
-    try expect_valid_pe_file(.x86_64, 0x200 + 0x1000, 0x200);
+    try expect_valid_pe_file(0x200 + 0x1000, 0x200);
 }
 
 //
 // Writes only the headers over bytes of 0xaa, and checks the DOS header points at the PE
-// signature, the machine type and entry point follow the options, and the bytes after the last
-// section header are zero.
+// signature, the machine type is AMD64, the entry point follows the options, and the bytes after
+// the last section header are zero.
 //
 test "__write_pe_file_headers fills every header byte" {
     const layout = pe_file.pe_layout(2000);
     var headers = [_]u8{0xaa} ** pe_file.pe_headers_size;
     pe_file.__write_pe_file_headers(&headers, &layout, .{
-        .processor = .aarch64,
         .entry_offset = 0x300,
     });
 
@@ -395,7 +384,7 @@ test "__write_pe_file_headers fills every header byte" {
     try expectEqualSlices(u8, "PE\x00\x00", headers[0x40..0x44]);
     var reader: std.Io.Reader = .fixed(headers[0x44..]);
     const file_header = try reader.takeStruct(coff.Header, .little);
-    try expectEqual(coff.IMAGE.FILE.MACHINE.ARM64, file_header.machine);
+    try expectEqual(coff.IMAGE.FILE.MACHINE.AMD64, file_header.machine);
     const optional_header = try reader.takeStruct(coff.OptionalHeader.@"PE32+", .little);
     try expectEqual(0x1100, optional_header.standard.address_of_entry_point);
     try expectEqual(layout.image_size, optional_header.size_of_image);

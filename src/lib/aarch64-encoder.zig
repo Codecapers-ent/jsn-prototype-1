@@ -21,13 +21,9 @@ pub const Register = enum(u5) {
     x0 = 0,
     x1 = 1,
     x2 = 2,
-    x3 = 3,
-    x4 = 4,
     x8 = 8,
     x9 = 9,
-    x10 = 10,
     x16 = 16,
-    x19 = 19,
     x29 = 29,
     x30 = 30,
     sp = 31,
@@ -35,8 +31,8 @@ pub const Register = enum(u5) {
 
 //
 // Encodes the move wide (immediate) group with the 64-bit size bit set: `opcode` is the top bits
-// of MOVN, MOVZ or MOVK, then hw (the shift divided by 16), imm16 and Rd. encode_movz,
-// encode_movk and encode_movn share it, because the three differ only in the opc field.
+// of MOVZ or MOVK, then hw (the shift divided by 16), imm16 and Rd. encode_movz and encode_movk
+// share it, because the two differ only in the opc field.
 //
 pub fn __encode_move_wide(opcode: u32, register: Register, immediate: u16, shift: u6) [4]u8 {
     assert(register != .sp);
@@ -77,18 +73,6 @@ pub fn encode_movk(register: Register, immediate: u16, shift: u6) [4]u8 {
 }
 
 //
-// Encodes `movn Xd, #immediate, lsl #shift` (C6.2.226 MOVN), which sets the register to the
-// inverse of the shifted immediate, so the code generator loads a negative constant such as -1 in
-// one instruction.
-//
-pub fn encode_movn(register: Register, immediate: u16, shift: u6) [4]u8 {
-    const bytes = __encode_move_wide(0x92800000, register, immediate, shift);
-    assert(bytes[3] == 0x92);
-    assert(bytes[2] & 0x80 == 0x80);
-    return bytes;
-}
-
-//
 // Encodes `adrp Xd, label` (C6.2.11 ADRP), which sets the register to the address of the 4 KiB
 // page `page_displacement` pages away from the page that holds this instruction. The code
 // generator follows it with an add of the low 12 bits to reach data anywhere within 4 GiB of the
@@ -110,8 +94,7 @@ pub fn encode_adrp(register: Register, page_displacement: i21) [4]u8 {
 //
 // Encodes the 64-bit add/subtract (immediate) group with no shift: `opcode` is the top bits of
 // ADD or SUB, then imm12, Rn and Rd. Both register fields read 31 as the stack pointer, so either
-// may be .sp. encode_add_immediate and encode_sub_immediate share it, because the two differ only
-// in the op bit.
+// may be .sp. encode_add_immediate uses it.
 //
 pub fn __encode_add_subtract_immediate(
     opcode: u32,
@@ -132,23 +115,11 @@ pub fn __encode_add_subtract_immediate(
 
 //
 // Encodes `add Xd|SP, Xn|SP, #immediate` (C6.2.4 ADD (immediate)), which the code generator uses
-// to release stack space, to point a register into the stack frame and to add a page offset after
-// encode_adrp.
+// to add a page offset after encode_adrp.
 //
 pub fn encode_add_immediate(destination: Register, source: Register, immediate: u12) [4]u8 {
     const bytes = __encode_add_subtract_immediate(0x91000000, destination, source, immediate);
     assert(bytes[3] == 0x91);
-    assert(bytes[2] & 0xc0 == 0x00);
-    return bytes;
-}
-
-//
-// Encodes `sub Xd|SP, Xn|SP, #immediate` (C6.2.357 SUB (immediate)), which the code generator uses
-// to reserve stack space.
-//
-pub fn encode_sub_immediate(destination: Register, source: Register, immediate: u12) [4]u8 {
-    const bytes = __encode_add_subtract_immediate(0xd1000000, destination, source, immediate);
-    assert(bytes[3] == 0xd1);
     assert(bytes[2] & 0xc0 == 0x00);
     return bytes;
 }
@@ -171,44 +142,6 @@ pub fn encode_ldr64_unsigned_offset(destination: Register, base: Register, offse
     var bytes: [4]u8 = undefined;
     std.mem.writeInt(u32, &bytes, instruction, .little);
     assert(instruction & 0xffc00000 == 0xf9400000);
-    return bytes;
-}
-
-//
-// Encodes `ldr Wt, [Xn|SP, #offset]` (C6.2.166 LDR (immediate), unsigned offset form, 32-bit),
-// which loads 4 bytes from the base register plus `offset` and zeroes the upper half of the
-// 64-bit register. The instruction scales its imm12 field by 4, so `offset` is a multiple of 4 up
-// to 16380. Only the base may be .sp, as in encode_ldr64_unsigned_offset.
-//
-pub fn encode_ldr32_unsigned_offset(destination: Register, base: Register, offset: u14) [4]u8 {
-    assert(destination != .sp);
-    assert(@rem(offset, 4) == 0);
-    const scaled_offset: u32 = @divExact(offset, 4);
-    assert(scaled_offset <= 0xfff);
-    const instruction = 0xb9400000 |
-        (scaled_offset << 10) |
-        (@as(u32, @intFromEnum(base)) << 5) |
-        @intFromEnum(destination);
-    var bytes: [4]u8 = undefined;
-    std.mem.writeInt(u32, &bytes, instruction, .little);
-    assert(instruction & 0xffc00000 == 0xb9400000);
-    return bytes;
-}
-
-//
-// Encodes `mov Xd, Xm`, which assemblers write as `orr Xd, xzr, Xm` (C6.2.241 ORR (shifted
-// register)), so the code generator can copy one register into another. Both fields read 31 as
-// the zero register, so neither register may be .sp.
-//
-pub fn encode_mov_register(destination: Register, source: Register) [4]u8 {
-    assert(destination != .sp);
-    assert(source != .sp);
-    const instruction = 0xaa0003e0 |
-        (@as(u32, @intFromEnum(source)) << 16) |
-        @intFromEnum(destination);
-    var bytes: [4]u8 = undefined;
-    std.mem.writeInt(u32, &bytes, instruction, .little);
-    assert((instruction >> 5) & 0x1f == 31);
     return bytes;
 }
 
@@ -273,7 +206,7 @@ pub fn encode_branch_link(displacement: i28) [4]u8 {
 //
 // Encodes the 19-bit displacement that conditional branches and compare-and-branch place in bits
 // 5 to 23: `displacement` counts bytes from the address of the branch itself, within 1 MiB either
-// way, and is a multiple of 4. encode_branch_equal and encode_compare_branch_nonzero32 use it.
+// way, and is a multiple of 4. encode_branch_equal uses it.
 //
 pub fn __encode_branch_immediate19(displacement: i21) u32 {
     assert(@rem(displacement, 4) == 0);
@@ -294,23 +227,6 @@ pub fn encode_branch_equal(displacement: i21) [4]u8 {
     std.mem.writeInt(u32, &bytes, instruction, .little);
     assert(instruction & 0xff000010 == 0x54000000);
     assert(instruction & 0xf == 0);
-    return bytes;
-}
-
-//
-// Encodes `cbnz Wt, label` (C6.2.46 CBNZ, 32-bit), which jumps `displacement` bytes from this
-// instruction when the low 32 bits of the register are nonzero, so the code generator can test a
-// 32-bit value without a separate compare. Rt reads 31 as the zero register, so the register may
-// not be .sp.
-//
-pub fn encode_compare_branch_nonzero32(register: Register, displacement: i21) [4]u8 {
-    assert(register != .sp);
-    const instruction = 0x35000000 |
-        __encode_branch_immediate19(displacement) |
-        @intFromEnum(register);
-    var bytes: [4]u8 = undefined;
-    std.mem.writeInt(u32, &bytes, instruction, .little);
-    assert(instruction & 0xff000000 == 0x35000000);
     return bytes;
 }
 
