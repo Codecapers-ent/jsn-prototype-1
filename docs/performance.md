@@ -1,6 +1,6 @@
 # Performance
 
-The performance tests hold the compiler to targets for compile time and peak memory. Each test generates a program, or uses an example, compiles it with the optimized compiler and fails when a measurement is above its target. They run in the Performance tests job of the [Test Compiler workflow](workflows/test-compiler.md) on every push to `main`, so a change that makes the compiler slower or larger than a target turns the run red.
+The performance tests hold the compiler to targets for compile time and peak memory. Each test generates a program, or uses an example, compiles it with the optimized compiler and fails when a measurement is above its target. They run in a Performance tests job for each platform in the [Test Compiler workflow](workflows/test-compiler.md) on every push to `main`, so a change that makes the compiler slower or larger than a target on any platform turns the run red. Every platform has the same targets.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix tmp/release
@@ -21,9 +21,11 @@ Each target is about twice what the compiler needs on a healthy 4-CPU machine, s
 
 ## How the tests are measured
 
+- **The `measure` command.** `measure <output-file> <command> [<argument>...]` runs the command, waits for it and writes its wall time in seconds and its peak memory in KiB to the output file, on one line: `0.42 10240`. It exits with the command's exit code, or 1 when the command could not run or a signal ended it.
+- **The same measure on every platform.** `measure` gets the peak memory from the operating system when the compile ends, the way Zig's own build runner does: the peak resident set size on Linux and macOS and the peak working set on Windows. So the memory targets mean the same on every platform, and the tests need no other tool.
 - **Optimized build.** The targets are for the compiler built with `-Doptimize=ReleaseFast`, the build a person would use. A debug build is many times slower and is not held to them.
 - **One at a time.** `scripts/test-performance.sh` runs the tests one after another, never at once, so one test does not slow another down.
-- **The whole compile.** GNU `time` measures the compiler from start to exit: reading the arguments, loading and parsing every file, resolving, generating and writing the executable. The generated files are written before the timing starts.
+- **The whole compile.** `measure`, which `zig build` builds beside the compiler, runs each compile and measures it from start to exit: reading the arguments, loading and parsing every file, resolving, generating and writing the executable. The generated files are written before the timing starts.
 
 ## Adding a test
 

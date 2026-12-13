@@ -27,7 +27,7 @@ flowchart LR
    - **Parser.** It is a recursive descent parser with one function for each grammar rule in [language.md](language.md). It holds the current token and the one after it, which is all the lookahead the grammar needs, and builds the abstract syntax tree in `ast.zig` for one module. It parses the entry module as an `entry_module` and the others as an `imported_module`. It collects the imports into one list per module wherever they stand in the file, so the later stages never depend on where an import was. The grammar has no nested rules, so the parse functions call each other but never recurse.
    - **Load order.** Workers finish their files in whatever order the disk and the scheduler give, so the order modules finish loading changes from run to run. When loading is over, the compiler puts the modules in load order: the entry module first, then breadth first through the imports, in the order each module declares them. Everything after loading, and the choice of which error to report, works in load order, so the compiler gives the same executable and the same error for the same files, whatever `--parallel` is and whatever order the files finished in.
 2. **Resolver.** It builds each module's set of names from its function declarations and imports, and reports a name that appears twice. It checks that each imported name is an exported function of the imported module, and points each call, the entry call included, at the function it names in whichever module declares it.
-3. **Code generator.** It walks the resolved program and writes the whole executable file into one buffer: ELF headers, machine code and strings.
+3. **Code generator.** It walks the resolved program and writes the whole executable file for one target into one buffer: the headers of its file format, the machine code, the strings and, for macOS and Windows, the import data and the code signature.
 
 ### Workers
 
@@ -65,56 +65,88 @@ An error in one file does not stop the workers loading the others, because an er
 
 When the file opener cannot open or read an imported file, the compiler reports it the same way, at the module path of the first import of that file in load order, and returns `error.InvalidProgram`. When the entry file itself cannot be opened or read, no import points at it, so `compile` returns `error.EntryFileNotFound` or `error.EntryFileUnreadable` and `main.zig` reports it with the entry path. Running out of memory is the only other error the library returns. `main.zig` also reports an executable it cannot write.
 
-A file can be any size, because it is never held whole and lines and columns are 64-bit numbers. The executable has a limit: every `call` and every jump to the failure code is a 32-bit signed displacement, so the executable must stay under 2 GiB. The code generator works out its size before writing it, and when a statement would take it past the limit, it reports an error at that statement and returns `error.InvalidProgram`. A function ends with a `ret` that no statement stands for, so when that `ret` would take it past, the error points at the function's name.
+A file can be any size, because it is never held whole and lines and columns are 64-bit numbers. The executable has a limit for each processor, which [Size limits](#size-limits) explains, and the code generator reports an error at the statement that would take it past.
 
 ## The executable
 
-The code generator encodes the machine code and writes a static Linux x86_64 ELF executable itself, as Zig's own x86_64 backend and ELF linker do. The instruction encodings follow the table in Zig's `src/codegen/x86_64/encodings.zon`, and the headers use the `std.elf` types that Zig's ELF linker fills in.
+The code generator writes the executable for one target, which `main.zig` passes to `compile`: the platform jsn runs on, or the one `--target` names. The targets are the platforms in the README's table. It encodes the machine code and writes the whole file itself, headers and all, the way Zig's own backends and linkers do:
 
-The file is laid out in this order:
+| Target | File format | Machine code | How the program writes and exits |
+| --- | --- | --- | --- |
+| `x86_64-linux` | Static ELF, as Zig's `src/link/Elf2.zig` writes it. | x86_64, from the table in Zig's `src/codegen/x86_64/encodings.zon`. | The `write` and `exit_group` system calls, as Zig's start code makes them on Linux. |
+| `aarch64-linux` | Static ELF, as Zig's `src/link/Elf2.zig` writes it. | aarch64, from the encodings in Zig's `src/codegen/aarch64/encoding.zig`. | The `write` and `exit_group` system calls, with `svc #0`. |
+| `x86_64-macos` | Mach-O, as Zig's `src/link/MachO.zig` writes it, with an ad-hoc code signature as `src/link/MachO/CodeSignature.zig` writes it. | x86_64. | Calls `write` and `exit` in libSystem, which dyld binds when it loads the program, because macOS has no stable system call interface and Zig links libSystem on macOS too. |
+| `aarch64-macos` | Mach-O with an ad-hoc code signature, which macOS on Apple silicon refuses to run without. | aarch64. | Calls `write` and `exit` in libSystem. |
+| `x86_64-windows` | PE32+ console program, as Zig's `src/link/Coff.zig` writes it. | x86_64. | Calls `GetStdHandle`, `WriteFile` and `ExitProcess` in kernel32.dll, which the Windows loader binds through the import table. These are the documented Windows API. |
+| `aarch64-windows` | PE32+ console program for Arm64. | aarch64. | Calls `GetStdHandle`, `WriteFile` and `ExitProcess` in kernel32.dll. |
+
+Every target follows its platform's calling convention for the library calls, as Zig's `abi.zig` files for each processor describe: System V on x86_64 Linux and macOS, the Microsoft x64 convention on x86_64 Windows, and the Arm64 procedure call standard on aarch64, with Apple's and Microsoft's variants of it.
+
+### Layout
+
+Every target lays out its code in the same order, after the headers of its file format:
 
 | Part | What it is |
 | --- | --- |
-| ELF file header | Names the file as an x86_64 executable and gives the entry address. |
-| Program header | Maps the whole file into memory at address `0x400000`, readable and executable. |
-| Failure code | Calls `exit_group(1)`. |
-| Entry code | Calls the function the entry call names. The entry address is the start of this code. |
-| Success code | Calls `exit_group(0)`. The entry code runs into it when the call returns. |
-| Function code | One block per function in every module, in load order and then declaration order. Each block has one piece of code per statement, in order, then a `ret`. A `console.log` statement is a write block: it calls `write` on standard output, then jumps to the failure code unless the call returned the full byte count. A function call statement is a `call` to the start of the named function's block. |
+| Headers | The headers of the file format: an ELF file header and program header, the Mach-O header and load commands, or the DOS, PE and section headers. |
+| Failure code | Ends the process with exit code 1. |
+| Entry code | The entry address is the start of this code. On Windows it first gets the handle of standard output with `GetStdHandle` and keeps it in a register the Windows calling convention preserves: `r12` on x86_64 and `x19` on aarch64. Then it calls the function the entry call names. |
+| Success code | Ends the process with exit code 0. The entry code runs into it when the call returns. |
+| Function code | One block per function in every module, in load order and then declaration order. Each block has one piece of code per statement, in order, then a return. A `console.log` statement is a write block: it writes its string and line feed to standard output, then jumps to the failure code unless the write succeeded and wrote every byte. A function call statement is a call to the start of the named function's block. |
 | Strings | Each message followed by a line feed, in the order of the `console.log` statements in the function code. |
+| Imports | Mach-O and PE only: the table the loader fills with the address of each library function, and the data that names the functions it binds. |
+| Code signature | Mach-O only, last in the file. |
 
 When the executable runs, control moves through the code like this. `examples/functions.js` starts at its entry code, calls `main`, and `main` calls `greet` and `finish`, each of which returns to the statement after its call.
 
 ```mermaid
 flowchart TB
-    entry(["Kernel starts the process at the entry address"]) --> entry_code["Entry code<br>call main"]
+    entry(["The operating system starts the process at the entry address"]) --> entry_code["Entry code<br>call main"]
     entry_code --> function_block["Function block<br>write blocks and calls, in order"]
     function_block -- "call" --> other_function["Another function block"]
-    other_function -- "ret" --> function_block
-    function_block -- "ret" --> success["Success code<br>exit_group(0)"]
-    function_block -- "a write fails" --> failure["Failure code, first in the file<br>exit_group(1)"]
+    other_function -- "return" --> function_block
+    function_block -- "return" --> success["Success code<br>exit with code 0"]
+    function_block -- "a write fails" --> failure["Failure code, first in the code<br>exit with code 1"]
     other_function -- "a write fails" --> failure
 ```
 
+### File formats
+
+- **ELF.** One readable and executable segment maps the whole file at `0x400000`, where Linux linkers put an executable that is not position independent. Its alignment is 64 KiB, the largest page size aarch64 Linux uses, so the same file loads whatever page size the kernel has. The program makes system calls itself and needs no library.
+- **Mach-O.** The file has the segments every macOS executable has: `__PAGEZERO`, which reserves the low 4 GiB so a null pointer faults, `__TEXT` at `0x100000000` with the headers, the code and the strings, `__DATA` with the `__got` section, which holds the addresses of `write` and `exit`, and `__LINKEDIT` with the bind opcodes, the symbol table, the indirect symbol table, the string table and the code signature. The load commands name dyld as the dynamic linker, libSystem as the one library, the entry code as `LC_MAIN`, the macOS version it needs (11.0) and a UUID made from a hash of the code. Segments are aligned to the page size of the processor: 16 KiB on aarch64 and 4 KiB on x86_64. The executable is position independent (`MH_PIE`), as macOS requires on Apple silicon, so the code reaches every string and every `__got` entry relative to its own address.
+- **Code signature.** macOS on Apple silicon runs only signed code, so the Mach-O file ends with an ad-hoc signature like the one Zig's linker and Apple's `ld` write: a code directory with the SHA-256 hash of every 4 KiB page of the file before the signature, flagged as ad-hoc and signed by the linker, under the identifier `jsn-executable`. It needs no certificate. The x86_64 file has the same signature, as Zig's linker gives it.
+- **PE.** The file starts with a DOS header that points at the PE header, then the COFF file header, the PE32+ optional header and two section headers. The `.text` section holds the code and the strings, readable and executable, and the `.idata` section holds the import directory, the import lookup table, the import address table that the loader fills in, and the names of kernel32.dll and its three functions. The program is a console program with the image base `0x140000000`, high-entropy address space layout randomization and data execution prevention turned on, as Zig's linker sets them. Its code is position independent, so it needs no base relocations wherever the loader puts it. It reserves 1 MiB of stack, the size Microsoft's linker reserves by default.
+
+### Machine code
+
+- **x86_64.** A call is `call` with a 32-bit displacement, which pushes the return address, and a function returns with `ret`. The Linux code loads each string's address as a 64-bit constant, because the file always loads at `0x400000`. The macOS and Windows code loads it relative to the instruction pointer, because those files are position independent, and calls a library function through its entry in `__got` or the import address table. Both calling conventions want the stack 16-byte aligned at a library call, and each call between the program's own functions moves it by 8 bytes, so a write block keeps the stack pointer in `rbx`, aligns the stack, makes the call and puts the stack pointer back. Windows also needs 32 bytes of shadow space and the fifth argument of `WriteFile` on the stack, and `WriteFile` returns the number of bytes it wrote in a stack slot, which the write block compares with the length of the string.
+- **aarch64.** A call is `bl`, which puts the return address in the link register `x30`, so every function block starts by pushing `x29` and `x30` on the stack with `stp` and ends by popping them with `ldp` before `ret`. That keeps the stack 16-byte aligned, as the Arm64 procedure call standard requires. The code loads each string's address with `adrp` and `add`, relative to its own address, and the address of a library function with `adrp` and `ldr` from its `__got` or import address table entry, then calls it with `blr`. A conditional branch reaches only 1 MiB, so a write block checks its result with a conditional branch over an unconditional `b` to the failure code, which reaches 128 MiB.
+
+### Size limits
+
+Every call and every jump to the failure code has a limited reach, so the executable has a limit: just under 2 GiB on x86_64, where calls and jumps are 32-bit, and just under 128 MiB on aarch64, where `bl` and `b` reach 128 MiB. The code generator works out the size of the file before writing it, and when a statement would take it past the limit of its target, it reports an error at that statement and returns `error.InvalidProgram`. A function ends with a return that no statement stands for, so when that return would take it past, the error points at the function's name.
+
+### Design choices
+
 The design choices that keep the code generator simple:
 
-- **One segment for everything.** The code and the strings are only read and executed, never written, so one readable and executable segment holds both, and a file offset maps to `0x400000` plus that offset.
-- **Absolute addresses.** The executable always loads at `0x400000`, so the code loads each string's address as a 64-bit constant.
-- **Fixed-size code blocks.** Every write block, call, `ret` and exit block has a known size. The code generator works out where each function's block and the strings start before writing any code, so it writes each string address and each call's offset in one pass.
-- **`call` and `ret` for functions.** A call pushes its return address on the stack the kernel gives the process, and `ret` pops it. A function that calls itself, directly or through others, pushes a return address for every call that has not returned. The language has no conditions yet, so such a function never returns: the stack grows until it reaches the process's stack size limit, and the kernel ends the process with `SIGSEGV`. The executable does not check the stack itself. A failed write jumps straight to the failure code from any depth, because `exit_group` ends the process whatever is on the stack.
+- **Fixed-size code blocks.** For each target, every write block, call, function start, return and exit block has a known size. The code generator works out where each function's block, the strings and the imports start before writing any code, so it writes each string address, each import address and each call's offset in one pass. The Mach-O code signature is the one part written after the rest, because it hashes the bytes before it, but its size is known in advance from the size of the file.
+- **Code and strings together.** The code and the strings are only read and executed, never written, so they share one segment or section. Only the Mach-O `__got` and the PE import address table are written, by the loader, so they have a writable section of their own.
 - **Every function written once.** Each function gets one block, whether the program calls it or not, and every call to it uses that block. Two modules that import the same function call the same block.
 - **Failure code first.** Each write block's jump to the failure code goes backwards to an address that is already known, so no jump is filled in later.
-- **One check per write.** A failed `write` returns a negative error number and a short write returns a smaller count, so one comparison with the expected count catches both.
-- **`exit_group` to end.** Zig's start code ends a process with `exit_group` too.
+- **One check per write.** A failed Linux `write` system call returns a negative error number, a failed libSystem `write` returns -1, and a short write returns a smaller count, so one comparison with the expected count catches all three. `WriteFile` returns zero when it fails and the count in its stack slot, so the Windows write block checks both.
+- **The process stack for calls.** Each call that has not returned holds its return address on the stack the operating system gives the process: 8 bytes on x86_64 and 16 on aarch64, where `x29` goes with it. A function that calls itself, directly or through others, never returns, because the language has no conditions yet, so the stack grows until it reaches its limit. Linux and macOS then end the process with `SIGSEGV`. Windows ends it with the exception code `STATUS_STACK_OVERFLOW`. The executable does not check the stack itself. A failed write jumps straight to the failure code from any depth, because the exit call ends the process whatever is on the stack.
+- **The platform's own exit.** The Linux code ends with `exit_group`, as Zig's start code does. The macOS code calls libSystem's `exit` and the Windows code calls `ExitProcess`, and neither returns.
 
 ## Testing
 
-- **Unit tests.** Each library file has its tests beside it in a file of the same name ending in `.test.zig`. The encoder and code generator tests compare bytes with the encoding an assembler gives for each instruction. The ELF header test reads the headers back with `std.elf`'s own reader. Every function that allocates has a test that fails each of its allocations in turn and checks no memory leaks.
-- **Smoke tests.** Each example has a smoke test that compiles it, runs the result and checks its output and exit codes, including the failure exit when standard output is `/dev/full`. `scripts/test-hello-world.sh` covers `examples/hello.js`. Every other example has its own `scripts/test-<example>.sh`, which checks that its `console.log` lines come out in the expected order, using the shared steps in `scripts/smoke-test-lib.sh`, so a new example needs only a short script. The recursion test runs its executable with a small stack size limit, checks the lines it printed and checks that the kernel ended it with `SIGSEGV`.
+- **Unit tests.** Each library file has its tests beside it in a file of the same name ending in `.test.zig`. The encoder and code generator tests compare bytes with the encoding an assembler gives for each instruction, for both processors. The code generator tests build every program for every target. The ELF, Mach-O and PE tests read the headers back with the readers and types in `std.elf`, `std.macho` and `std.coff`, and the code signature test hashes the pages again and compares. Every function that allocates has a test that fails each of its allocations in turn and checks no memory leaks.
+- **Smoke tests.** Each example has a smoke test that compiles it, runs the result and checks its output and exit codes, including the failure exit when a write to standard output fails. On Linux standard output is `/dev/full`, where every write fails. macOS has no `/dev/full`, and Git Bash's `/dev/full` exists only for programs built for Git Bash itself, so on macOS and Windows standard output is a file opened only for reading, where every write fails too. `scripts/smoke-test-lib.sh` picks the way for the platform it runs on, and knows how each platform reports a process its stack overflow ended. `scripts/test-hello-world.sh` covers `examples/hello.js`. Every other example has its own `scripts/test-<example>.sh`, which checks that its `console.log` lines come out in the expected order, using the shared steps in `scripts/smoke-test-lib.sh`, so a new example needs only a short script. The recursion test runs its executable with a small stack size limit, checks the lines it printed and checks that the kernel ended it with `SIGSEGV`.
 - **Module loading.** The unit tests compile programs from a table of files in memory, through the same file opener interface `main.zig` uses, so imports, missing files, cycles of imports and every resolver error are tested without touching the disk. The in-memory files hand out their bytes a few at a time, so every token is tested across the edge of a read.
 - **Parallel loading.** A unit test compiles a program whose entry module imports two files, with an in-memory opener that will not finish reading the first file until the second has been opened, so the test passes only when two workers load at once. Other unit tests compile the same program with `--parallel` 1 and with more, and with the files finishing in different orders, and check that the executables and the reported errors are the same.
 - **Streaming.** `scripts/test-large-file.sh` compiles a generated entry module and imported module far larger than the memory the compiler is allowed to use, and checks the executable's output and the compiler's peak memory. `scripts/test-many-modules.sh` compiles `examples/many-modules/main.js`, whose entry module imports many modules that share one more, with different `--parallel` counts and checks that every compile writes the same bytes.
+- **Every target.** `scripts/test-targets.sh` compiles `examples/hello.js` for every target from one machine and checks the file format and processor in each executable's headers. The smoke tests on each platform then run the executables for that platform.
 - **Every function directly.** Every function but `main`, the private helpers included, has tests of its own that call it directly, as well as running under the tests of the functions that call it.
 - **Coverage.** `scripts/test-coverage.sh` runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. The compile covers `main`, which a unit test cannot call because it ends the process. `build.zig` builds both binaries with the LLVM backend, because kcov reads the line tables LLVM writes.
 - **Performance.** Each `scripts/perf-*.sh` test compiles a generated program, or an example, with the optimized compiler and fails when the compile time or peak memory is above its target. [performance.md](performance.md) lists the targets. `scripts/test-performance.sh` runs them one at a time.
-- **CI.** The [Test Compiler workflow](workflows/test-compiler.md) runs the unit tests, the smoke tests, the coverage check and the performance tests, each in its own job, on every push to `main` and on pull requests. The scripts it calls write an overview of each suite to the run page, the same overview they print in a local run.
+- **CI.** The [Test Compiler workflow](workflows/test-compiler.md) runs the unit tests, the smoke tests and the performance tests on every platform, each suite on each platform in its own job, and the coverage check on Linux x86_64, on every push to `main` and on pull requests. The scripts it calls write an overview of each suite to the run page, the same overview they print in a local run.
