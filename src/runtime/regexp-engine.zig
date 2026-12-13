@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const unicode_case = @import("unicode-case.zig");
 
 const assert = std.debug.assert;
 
@@ -87,6 +88,17 @@ pub const Node = union(enum) {
     backref: u32,
     named_backref: Span,
     look: struct { child: u32, behind: bool, negate: bool },
+    modifiers: struct { child: u32, add: Modifiers, remove: Modifiers },
+};
+
+//
+// The flags a modifier group (?ims-ims:...) turns on or off.
+//
+pub const Modifiers = packed struct(u8) {
+    ignore_case: bool = false,
+    multiline: bool = false,
+    dot_all: bool = false,
+    padding: u5 = 0,
 };
 
 //
@@ -95,6 +107,9 @@ pub const Node = union(enum) {
 pub const GroupName = struct {
     name: []const u16,
     index: u32,
+    // False while the group sits in an earlier alternative of a disjunction being parsed, where
+    // a later alternative may reuse the name.
+    visible: bool = true,
 };
 
 //
@@ -211,6 +226,51 @@ pub fn group_index(program: *const Program, name: []const u16) ?u32 {
 }
 
 //
+// Returns the capture index of a group name the current alternative may not reuse.
+//
+pub fn visible_group_index(program: *const Program, name: []const u16) ?u32 {
+    for (program.names.items) |entry| {
+        if (entry.visible and std.mem.eql(u16, entry.name, name)) {
+            return entry.index;
+        }
+    }
+    return null;
+}
+
+//
+// Returns whether names[position] is the first group with its name (duplicate names in
+// different alternatives share one property of the groups object).
+//
+pub fn is_first_name(program: *const Program, position: usize) bool {
+    const name = program.names.items[position].name;
+    for (program.names.items[0..position]) |entry| {
+        if (std.mem.eql(u16, entry.name, name)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+//
+// Returns the capture index a group name stands for in a match: the group of that name that
+// took part, or the first group of that name when none did.
+//
+pub fn matched_group_index(program: *const Program, name: []const u16, captures: []const i64) u32 {
+    var found: ?u32 = null;
+    for (program.names.items) |entry| {
+        if (std.mem.eql(u16, entry.name, name)) {
+            if (captures[entry.index * 2] >= 0) {
+                return entry.index;
+            }
+            if (found == null) {
+                found = entry.index;
+            }
+        }
+    }
+    return found.?;
+}
+
+//
 // Counts the capturing groups ahead of parsing, so decimal escapes know whether they are
 // backreferences, and notes whether any group is named.
 //
@@ -244,9 +304,17 @@ pub fn count_groups(parser: *Parser) void {
 pub fn parse_disjunction(parser: *Parser) Error!u32 {
     var alternatives: std.ArrayList(u32) = .empty;
     defer alternatives.deinit(parser.gpa);
+    const names_start = parser.program.names.items.len;
     try alternatives.append(parser.gpa, try parse_alternative(parser));
     while (parser.eat('|')) {
+        // Names of earlier alternatives may appear again in this one.
+        for (parser.program.names.items[names_start..]) |*entry| {
+            entry.visible = false;
+        }
         try alternatives.append(parser.gpa, try parse_alternative(parser));
+    }
+    for (parser.program.names.items[names_start..]) |*entry| {
+        entry.visible = true;
     }
     if (alternatives.items.len == 1) {
         return alternatives.items[0];
@@ -478,11 +546,11 @@ pub fn parse_group(parser: *Parser) Error!u32 {
                 return parser.fail("Invalid capture group name");
             }
             name = parser.pattern[start .. parser.position - 1];
-            if (group_index(parser.program, name.?) != null) {
+            if (visible_group_index(parser.program, name.?) != null) {
                 return parser.fail("Duplicate capture group name");
             }
         } else {
-            return parser.fail("Invalid group");
+            return parse_modifier_group(parser);
         }
     }
     var index: u32 = 0;
@@ -501,6 +569,57 @@ pub fn parse_group(parser: *Parser) Error!u32 {
         return child;
     }
     return parser.add(.{ .group = .{ .index = index, .child = child } });
+}
+
+//
+// Parses the rest of a modifier group (?ims-ims:...) after "(?" (ES2025 RegularExpression
+// Modifiers): no letter twice, at least one letter, and the group's flags apply inside it.
+//
+pub fn parse_modifier_group(parser: *Parser) Error!u32 {
+    var add: Modifiers = .{};
+    var remove: Modifiers = .{};
+    var seen: u8 = 0;
+    var removing = false;
+    var count: u32 = 0;
+    while (true) {
+        const unit = parser.peek() orelse return parser.fail("Invalid group");
+        parser.position += 1;
+        if (unit == ':') {
+            break;
+        }
+        if (unit == '-') {
+            if (removing) {
+                return parser.fail("Invalid group");
+            }
+            removing = true;
+            continue;
+        }
+        const bit: u8 = switch (unit) {
+            'i' => 1,
+            'm' => 2,
+            's' => 4,
+            else => return parser.fail("Invalid group"),
+        };
+        if (seen & bit != 0) {
+            return parser.fail("Repeated flag in modifiers");
+        }
+        seen |= bit;
+        count += 1;
+        var target = &add;
+        if (removing) {
+            target = &remove;
+        }
+        const bits: u8 = @bitCast(target.*);
+        target.* = @bitCast(bits | bit);
+    }
+    if (count == 0) {
+        return parser.fail("Invalid group");
+    }
+    const child = try parse_disjunction(parser);
+    if (!parser.eat(')')) {
+        return parser.fail("Unterminated group");
+    }
+    return parser.add(.{ .modifiers = .{ .child = child, .add = add, .remove = remove } });
 }
 
 pub fn is_name_unit(unit: u16, first: bool) bool {
@@ -544,6 +663,9 @@ pub fn parse_atom_escape(parser: *Parser) Error!u32 {
         }
         const span: Span = .{ .first = @intCast(start), .count = @intCast(parser.position - 1 - start) };
         return parser.add(.{ .named_backref = span });
+    }
+    if (try parse_string_property_node(parser)) |node| {
+        return node;
     }
     const first: u32 = @intCast(parser.program.ranges.items.len);
     if (try parse_class_escape(parser, false)) |single| {
@@ -594,7 +716,12 @@ pub fn parse_class_escape(parser: *Parser, in_class: bool) Error!?u21 {
         'd', 'D' => try append_set(parser, &digit_ranges, unit == 'D'),
         'w', 'W' => try append_set(parser, &word_ranges, unit == 'W'),
         's', 'S' => try append_set(parser, &space_ranges, unit == 'S'),
-        'p', 'P' => return parser.fail("Unicode property escapes are not supported yet"),
+        'p', 'P' => {
+            if (!parser.unicode_mode()) {
+                return try parse_character_escape(parser, unit, in_class);
+            }
+            try parse_property_escape(parser, unit == 'P');
+        },
         else => return try parse_character_escape(parser, unit, in_class),
     }
     return null;
@@ -760,6 +887,9 @@ pub fn parse_unicode_escape(parser: *Parser) Error!?u21 {
 }
 
 pub fn parse_class(parser: *Parser) Error!u32 {
+    if (parser.program.flags.unicode_sets) {
+        return parse_class_set_node(parser);
+    }
     parser.position += 1;
     const negate = parser.eat('^');
     const first: u32 = @intCast(parser.program.ranges.items.len);
@@ -820,6 +950,8 @@ pub const Continuation = struct {
         sequence: struct { node: u32, index: u32, backward: bool },
         close: struct { index: u32, start: usize, backward: bool },
         repeat: struct { node: u32, count: u32, start: usize, backward: bool },
+        // Leaves a modifier group: the flags outside it.
+        restore: Flags,
     },
     next: ?*const Continuation = null,
 };
@@ -833,6 +965,9 @@ pub const Matcher = struct {
     captures: []i64,
     end: usize = 0,
     budget: u64 = 50_000_000,
+    // The flags in force at the node being matched: the program's, changed inside modifier
+    // groups.
+    flags: Flags,
 
     pub fn unicode(matcher: *const Matcher) bool {
         return matcher.program.flags.unicode or matcher.program.flags.unicode_sets;
@@ -846,7 +981,7 @@ pub const Matcher = struct {
 pub fn match_at(program: *const Program, input: []const u16, position: usize, captures: []i64) bool {
     assert(captures.len == program.capture_count * 2);
     @memset(captures, -1);
-    var matcher: Matcher = .{ .program = program, .input = input, .captures = captures };
+    var matcher: Matcher = .{ .program = program, .input = input, .captures = captures, .flags = program.flags };
     const done: Continuation = .{ .kind = .done };
     if (!match_node(&matcher, program.root, position, false, &done)) {
         return false;
@@ -907,6 +1042,15 @@ pub fn run_continuation(matcher: *Matcher, continuation: *const Continuation, po
                 return false;
             }
             return repeat_step(matcher, state.node, state.count, position, state.backward, continuation.next.?);
+        },
+        .restore => |outer| {
+            const inner = matcher.flags;
+            matcher.flags = outer;
+            if (run_continuation(matcher, continuation.next.?, position)) {
+                return true;
+            }
+            matcher.flags = inner;
+            return false;
         },
     }
 }
@@ -985,10 +1129,10 @@ pub fn read_char(matcher: *const Matcher, position: usize, backward: bool) ?stru
 // Cyrillic simple case mappings.
 //
 pub fn canonicalize(matcher: *const Matcher, value: u21) u21 {
-    if (!matcher.program.flags.ignore_case) {
+    if (!matcher.flags.ignore_case) {
         return value;
     }
-    return fold_case(value, matcher.unicode());
+    return unicode_case.canonicalize(value, matcher.unicode());
 }
 
 pub fn fold_case(value: u21, unicode: bool) u21 {
@@ -1044,7 +1188,7 @@ pub fn class_contains(matcher: *const Matcher, ranges: Span, value: u21) bool {
             return true;
         }
     }
-    if (!matcher.program.flags.ignore_case) {
+    if (!matcher.flags.ignore_case) {
         return false;
     }
     const folded = canonicalize(matcher, value);
@@ -1074,7 +1218,7 @@ pub fn is_word_char(matcher: *const Matcher, position: usize) bool {
     if ((unit >= '0' and unit <= '9') or (unit >= 'A' and unit <= 'Z') or (unit >= 'a' and unit <= 'z') or unit == '_') {
         return true;
     }
-    return matcher.unicode() and matcher.program.flags.ignore_case and (unit == 0x17F or unit == 0x212A);
+    return matcher.unicode() and matcher.flags.ignore_case and (unit == 0x17F or unit == 0x212A);
 }
 
 //
@@ -1113,7 +1257,7 @@ pub fn match_node(matcher: *Matcher, node: u32, position: usize, backward: bool,
         },
         .any => {
             const read = read_char(matcher, position, backward) orelse return false;
-            if (!program.flags.dot_all and is_line_terminator(read.value)) {
+            if (!matcher.flags.dot_all and is_line_terminator(read.value)) {
                 return false;
             }
             return run_continuation(matcher, continuation, advance(position, read.length, backward));
@@ -1126,13 +1270,13 @@ pub fn match_node(matcher: *Matcher, node: u32, position: usize, backward: bool,
             return run_continuation(matcher, continuation, advance(position, read.length, backward));
         },
         .line_start => {
-            if (position == 0 or (program.flags.multiline and is_line_terminator(matcher.input[position - 1]))) {
+            if (position == 0 or (matcher.flags.multiline and is_line_terminator(matcher.input[position - 1]))) {
                 return run_continuation(matcher, continuation, position);
             }
             return false;
         },
         .line_end => {
-            if (position == matcher.input.len or (program.flags.multiline and is_line_terminator(matcher.input[position]))) {
+            if (position == matcher.input.len or (matcher.flags.multiline and is_line_terminator(matcher.input[position]))) {
                 return run_continuation(matcher, continuation, position);
             }
             return false;
@@ -1212,7 +1356,28 @@ pub fn match_node(matcher: *Matcher, node: u32, position: usize, backward: bool,
             saved.restore(matcher);
             return false;
         },
+        .modifiers => |modifiers| {
+            const outer = matcher.flags;
+            matcher.flags = apply_modifiers(outer, modifiers.add, modifiers.remove);
+            const leave: Continuation = .{ .kind = .{ .restore = outer }, .next = continuation };
+            if (match_node(matcher, modifiers.child, position, backward, &leave)) {
+                return true;
+            }
+            matcher.flags = outer;
+            return false;
+        },
     }
+}
+
+//
+// The flags inside a modifier group: the outer flags with add turned on and remove turned off.
+//
+pub fn apply_modifiers(outer: Flags, add: Modifiers, remove: Modifiers) Flags {
+    var inner = outer;
+    inner.ignore_case = (outer.ignore_case or add.ignore_case) and !remove.ignore_case;
+    inner.multiline = (outer.multiline or add.multiline) and !remove.multiline;
+    inner.dot_all = (outer.dot_all or add.dot_all) and !remove.dot_all;
+    return inner;
 }
 
 pub fn advance(position: usize, length: usize, backward: bool) usize {
@@ -1220,6 +1385,461 @@ pub fn advance(position: usize, length: usize, backward: bool) usize {
         return position - length;
     }
     return position + length;
+}
+
+//
+// Unicode property escapes \p{...} and \P{...} (22.2.2.9 UnicodeMatchProperty and
+// UnicodeMatchPropertyValue): the tables come from unicode-properties.zig.
+//
+const unicode_properties = @import("unicode-properties.zig");
+
+fn find_entry(entries: []const unicode_properties.Entry, name: []const u16) ?[]const unicode_properties.Range {
+    outer: for (entries) |entry| {
+        if (entry.name.len != name.len) {
+            continue;
+        }
+        for (entry.name, name) |letter, unit| {
+            if (letter != unit) {
+                continue :outer;
+            }
+        }
+        return unicode_properties.tables[entry.table];
+    }
+    return null;
+}
+
+fn units_equal(units: []const u16, comptime text: []const u8) bool {
+    if (units.len != text.len) {
+        return false;
+    }
+    for (units, text) |unit, letter| {
+        if (unit != letter) {
+            return false;
+        }
+    }
+    return true;
+}
+
+//
+// The ranges of \p{name} or \p{name=value}, or null when the spec does not allow them.
+//
+pub fn property_ranges(name: []const u16, value: ?[]const u16) ?[]const unicode_properties.Range {
+    if (value) |text| {
+        if (units_equal(name, "General_Category") or units_equal(name, "gc")) {
+            return find_entry(&unicode_properties.general_categories, text);
+        }
+        if (units_equal(name, "Script") or units_equal(name, "sc")) {
+            return find_entry(&unicode_properties.scripts, text);
+        }
+        if (units_equal(name, "Script_Extensions") or units_equal(name, "scx")) {
+            return find_entry(&unicode_properties.script_extensions, text);
+        }
+        return null;
+    }
+    return find_entry(&unicode_properties.general_categories, name) orelse
+        find_entry(&unicode_properties.binary_properties, name);
+}
+
+//
+// Parses {name} or {name=value} after \p or \P and appends the property's ranges.
+//
+pub fn parse_property_escape(parser: *Parser, negate: bool) Error!void {
+    if (!parser.eat('{')) {
+        return parser.fail("Invalid property name");
+    }
+    const start = parser.position;
+    var equals: ?usize = null;
+    while (parser.peek()) |unit| {
+        if (unit == '}') {
+            break;
+        }
+        if (unit == '=' and equals == null) {
+            equals = parser.position;
+        } else if (!(unit == '_' or (unit >= 'a' and unit <= 'z') or (unit >= 'A' and unit <= 'Z') or (unit >= '0' and unit <= '9'))) {
+            return parser.fail("Invalid property name");
+        }
+        parser.position += 1;
+    }
+    if (!parser.eat('}')) {
+        return parser.fail("Invalid property name");
+    }
+    const end = parser.position - 1;
+    const name = parser.pattern[start .. equals orelse end];
+    const value: ?[]const u16 = if (equals) |at| parser.pattern[at + 1 .. end] else null;
+    const found = property_ranges(name, value) orelse return parser.fail("Invalid property name");
+    var next: u21 = 0;
+    for (found) |range| {
+        if (!negate) {
+            try parser.program.ranges.append(parser.gpa, .{ .low = range.low, .high = range.high });
+        } else if (range.low > next) {
+            try parser.program.ranges.append(parser.gpa, .{ .low = next, .high = range.low - 1 });
+        }
+        next = range.high +| 1;
+    }
+    if (negate and next <= 0x10FFFF) {
+        try parser.program.ranges.append(parser.gpa, .{ .low = next, .high = 0x10FFFF });
+    }
+}
+
+//
+// v-flag classes (22.2.2.9 ClassSetExpression): a set of code points and strings, with nested
+// classes, union, intersection (&&), subtraction (--) and \q{...} string literals.
+//
+pub const ClassSet = struct {
+    ranges: std.ArrayList(Range) = .empty,
+    strings: std.ArrayList([]u21) = .empty,
+
+    pub fn deinit(set: *ClassSet, gpa: Allocator) void {
+        set.ranges.deinit(gpa);
+        for (set.strings.items) |string| {
+            gpa.free(string);
+        }
+        set.strings.deinit(gpa);
+    }
+
+    fn has_string(set: *const ClassSet, string: []const u21) bool {
+        for (set.strings.items) |item| {
+            if (std.mem.eql(u21, item, string)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Adds a string; a one-character string is a code point.
+    pub fn add_string(set: *ClassSet, gpa: Allocator, string: []const u21) Error!void {
+        if (string.len == 1) {
+            try set.ranges.append(gpa, .{ .low = string[0], .high = string[0] });
+            return;
+        }
+        if (set.has_string(string)) {
+            return;
+        }
+        try set.strings.append(gpa, try gpa.dupe(u21, string));
+    }
+};
+
+fn range_less(_: void, a: Range, b: Range) bool {
+    return a.low < b.low;
+}
+
+//
+// Sorts and merges ranges in place.
+//
+pub fn normalize_ranges(ranges: *std.ArrayList(Range)) void {
+    std.mem.sort(Range, ranges.items, {}, range_less);
+    var count: usize = 0;
+    for (ranges.items) |range| {
+        if (count > 0 and ranges.items[count - 1].high +| 1 >= range.low) {
+            ranges.items[count - 1].high = @max(ranges.items[count - 1].high, range.high);
+        } else {
+            ranges.items[count] = range;
+            count += 1;
+        }
+    }
+    ranges.shrinkRetainingCapacity(count);
+}
+
+//
+// The ranges of a set intersected with other's (both normalized), or with its complement.
+//
+fn combine_ranges(gpa: Allocator, left: []const Range, right: []const Range, subtract: bool) Error!std.ArrayList(Range) {
+    var result: std.ArrayList(Range) = .empty;
+    errdefer result.deinit(gpa);
+    for (left) |range| {
+        var low = range.low;
+        for (right) |other| {
+            if (other.high < low or other.low > range.high) {
+                continue;
+            }
+            if (subtract) {
+                if (other.low > low) {
+                    try result.append(gpa, .{ .low = low, .high = other.low - 1 });
+                }
+                if (other.high >= range.high) {
+                    low = range.high;
+                    break;
+                }
+                low = other.high + 1;
+            } else {
+                try result.append(gpa, .{ .low = @max(low, other.low), .high = @min(range.high, other.high) });
+            }
+        } else {
+            if (subtract) {
+                try result.append(gpa, .{ .low = low, .high = range.high });
+            }
+            continue;
+        }
+    }
+    return result;
+}
+
+fn apply_operation(gpa: Allocator, left: *ClassSet, right: *ClassSet, subtract: bool) Error!void {
+    normalize_ranges(&left.ranges);
+    normalize_ranges(&right.ranges);
+    const ranges = try combine_ranges(gpa, left.ranges.items, right.ranges.items, subtract);
+    left.ranges.deinit(gpa);
+    left.ranges = ranges;
+    var kept: usize = 0;
+    for (left.strings.items) |string| {
+        if (right.has_string(string) != subtract) {
+            left.strings.items[kept] = string;
+            kept += 1;
+        } else {
+            gpa.free(string);
+        }
+    }
+    left.strings.shrinkRetainingCapacity(kept);
+}
+
+fn complement_ranges(parser: *Parser, set: *ClassSet) Error!void {
+    if (set.strings.items.len > 0) {
+        return parser.fail("Negated character class may contain strings");
+    }
+    normalize_ranges(&set.ranges);
+    var all: std.ArrayList(Range) = .empty;
+    defer all.deinit(parser.gpa);
+    try all.append(parser.gpa, .{ .low = 0, .high = 0x10FFFF });
+    const result = try combine_ranges(parser.gpa, all.items, set.ranges.items, true);
+    set.ranges.deinit(parser.gpa);
+    set.ranges = result;
+}
+
+//
+// Parses a v-flag class at '[' into a node: a class node, or an alternation of its strings
+// (longest first) and a class node.
+//
+pub fn parse_class_set_node(parser: *Parser) Error!u32 {
+    var set: ClassSet = .{};
+    defer set.deinit(parser.gpa);
+    _ = try parse_class_set(parser, &set);
+    return class_set_node(parser, &set);
+}
+
+//
+// \p{name} of a property of strings (v flag only), at the 'p': its node, or null for any
+// other escape (the position is then unchanged).
+//
+pub fn parse_string_property_node(parser: *Parser) Error!?u32 {
+    var set: ClassSet = .{};
+    defer set.deinit(parser.gpa);
+    if (!try parse_string_property(parser, &set)) {
+        return null;
+    }
+    return try class_set_node(parser, &set);
+}
+
+//
+// Adds \p{name} of a property of strings to set when the pattern at the position (the letter
+// after the backslash) is one and the v flag is set; returns whether it did.
+//
+pub fn parse_string_property(parser: *Parser, set: *ClassSet) Error!bool {
+    if (!parser.program.flags.unicode_sets or parser.peek() != 'p' or parser.peek_at(1) != '{') {
+        return false;
+    }
+    const start = parser.position + 2;
+    var end = start;
+    while (end < parser.pattern.len and parser.pattern[end] != '}') : (end += 1) {}
+    const name = parser.pattern[start..end];
+    for (unicode_properties.string_properties) |property| {
+        if (name.len == property.name.len and ascii_equal(name, property.name)) {
+            for (unicode_properties.tables[property.table]) |range| {
+                try set.ranges.append(parser.gpa, .{ .low = range.low, .high = range.high });
+            }
+            for (property.strings) |string| {
+                try set.add_string(parser.gpa, string);
+            }
+            parser.position = end + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+fn ascii_equal(units: []const u16, text: []const u8) bool {
+    for (units, text) |unit, letter| {
+        if (unit != letter) {
+            return false;
+        }
+    }
+    return true;
+}
+
+//
+// The node of a class set: a class node, or an alternation of its strings (longest first),
+// the class node and the empty string when it is a member.
+//
+pub fn class_set_node(parser: *Parser, set: *ClassSet) Error!u32 {
+    const negate = false;
+    normalize_ranges(&set.ranges);
+    const first: u32 = @intCast(parser.program.ranges.items.len);
+    try parser.program.ranges.appendSlice(parser.gpa, set.ranges.items);
+    const class = try parser.add(.{ .class = .{
+        .ranges = .{ .first = first, .count = @intCast(set.ranges.items.len) },
+        .negate = negate,
+    } });
+    if (set.strings.items.len == 0) {
+        return class;
+    }
+    std.mem.sort([]u21, set.strings.items, {}, struct {
+        fn longer(_: void, a: []u21, b: []u21) bool {
+            return a.len > b.len;
+        }
+    }.longer);
+    var alternatives: std.ArrayList(u32) = .empty;
+    defer alternatives.deinit(parser.gpa);
+    for (set.strings.items) |string| {
+        if (string.len == 0) {
+            continue;
+        }
+        var chars: std.ArrayList(u32) = .empty;
+        defer chars.deinit(parser.gpa);
+        for (string) |value| {
+            try chars.append(parser.gpa, try parser.add(.{ .char = value }));
+        }
+        const at: u32 = @intCast(parser.program.children.items.len);
+        try parser.program.children.appendSlice(parser.gpa, chars.items);
+        try alternatives.append(parser.gpa, try parser.add(.{ .sequence = .{ .first = at, .count = @intCast(chars.items.len) } }));
+    }
+    try alternatives.append(parser.gpa, class);
+    for (set.strings.items) |string| {
+        if (string.len == 0) {
+            try alternatives.append(parser.gpa, try parser.add(.empty));
+            break;
+        }
+    }
+    const at: u32 = @intCast(parser.program.children.items.len);
+    try parser.program.children.appendSlice(parser.gpa, alternatives.items);
+    return parser.add(.{ .alternation = .{ .first = at, .count = @intCast(alternatives.items.len) } });
+}
+
+//
+// Parses [ClassContents] at '[' into set, complemented when negated; returns false (the class
+// node never needs its negate flag).
+//
+pub fn parse_class_set(parser: *Parser, set: *ClassSet) Error!bool {
+    parser.position += 1;
+    const negate = parser.eat('^');
+    if (parser.eat(']')) {
+        return negate;
+    }
+    try parse_class_set_operand(parser, set, true);
+    const operator: ?u16 = blk: {
+        const unit = parser.peek() orelse break :blk null;
+        if ((unit == '&' or unit == '-') and parser.peek_at(1) == unit) {
+            break :blk unit;
+        }
+        break :blk null;
+    };
+    while (true) {
+        const unit = parser.peek() orelse return parser.fail("Unterminated character class");
+        if (unit == ']') {
+            parser.position += 1;
+            break;
+        }
+        if (operator) |op| {
+            if (unit != op or parser.peek_at(1) != op) {
+                return parser.fail("Invalid set operation in character class");
+            }
+            parser.position += 2;
+            var right: ClassSet = .{};
+            defer right.deinit(parser.gpa);
+            try parse_class_set_operand(parser, &right, false);
+            try apply_operation(parser.gpa, set, &right, op == '-');
+        } else {
+            if ((unit == '&' or unit == '-') and parser.peek_at(1) == unit) {
+                return parser.fail("Invalid set operation in character class");
+            }
+            try parse_class_set_operand(parser, set, true);
+        }
+    }
+    if (negate) {
+        try complement_ranges(parser, set);
+    }
+    return false;
+}
+
+//
+// Parses one operand (a nested class, \q{...}, an escape, a character or, when ranges is
+// set, a range a-b) and adds it to set.
+//
+fn parse_class_set_operand(parser: *Parser, set: *ClassSet, ranges: bool) Error!void {
+    const unit = parser.peek() orelse return parser.fail("Unterminated character class");
+    if (unit == '[') {
+        var nested: ClassSet = .{};
+        defer nested.deinit(parser.gpa);
+        _ = try parse_class_set(parser, &nested);
+        try set.ranges.appendSlice(parser.gpa, nested.ranges.items);
+        for (nested.strings.items) |string| {
+            try set.add_string(parser.gpa, string);
+        }
+        return;
+    }
+    if (unit == '\\' and parser.peek_at(1) == 'q') {
+        parser.position += 2;
+        if (!parser.eat('{')) {
+            return parser.fail("Invalid escape");
+        }
+        var string: std.ArrayList(u21) = .empty;
+        defer string.deinit(parser.gpa);
+        while (true) {
+            const next = parser.peek() orelse return parser.fail("Invalid escape");
+            if (next == '}' or next == '|') {
+                parser.position += 1;
+                try set.add_string(parser.gpa, string.items);
+                string.clearRetainingCapacity();
+                if (next == '}') {
+                    break;
+                }
+                continue;
+            }
+            if (next == '\\') {
+                parser.position += 1;
+                const escaped = parser.peek() orelse return parser.fail("Invalid escape");
+                parser.position += 1;
+                try string.append(parser.gpa, try parse_character_escape(parser, escaped, true));
+                continue;
+            }
+            try string.append(parser.gpa, read_pattern_char(parser));
+        }
+        return;
+    }
+    const low = try class_set_atom(parser, set);
+    const single = low orelse return;
+    if (ranges and parser.peek() == '-' and parser.peek_at(1) != '-') {
+        parser.position += 1;
+        const high = (try class_set_atom(parser, set)) orelse return parser.fail("Invalid character class");
+        if (single > high) {
+            return parser.fail("Range out of order in character class");
+        }
+        try set.ranges.append(parser.gpa, .{ .low = single, .high = high });
+        return;
+    }
+    try set.ranges.append(parser.gpa, .{ .low = single, .high = single });
+}
+
+//
+// Reads one character, or adds a class escape's ranges to set and returns null.
+//
+fn class_set_atom(parser: *Parser, set: *ClassSet) Error!?u21 {
+    const unit = parser.peek() orelse return parser.fail("Unterminated character class");
+    if (unit != '\\') {
+        if (unit == '(' or unit == ')' or unit == '{' or unit == '}' or unit == '/' or unit == '|' or unit == '[' or unit == ']' or unit == '-') {
+            return parser.fail("Invalid character in character class");
+        }
+        return read_pattern_char(parser);
+    }
+    parser.position += 1;
+    if (try parse_string_property(parser, set)) {
+        return null;
+    }
+    const mark = parser.program.ranges.items.len;
+    const single = try parse_class_escape(parser, true);
+    if (single == null) {
+        try set.ranges.appendSlice(parser.gpa, parser.program.ranges.items[mark..]);
+        parser.program.ranges.shrinkRetainingCapacity(mark);
+    }
+    return single;
 }
 
 test {

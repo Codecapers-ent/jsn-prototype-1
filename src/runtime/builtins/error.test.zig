@@ -44,3 +44,29 @@ test "Error constructors set message and cause and toString joins name and messa
     try test_runtime.expect_value(call(rt, "Error.captureStackTrace", undefined_value, &.{target}), undefined_value);
     try test_runtime.expect_thrown(rt, call(rt, "Error.captureStackTrace", undefined_value, &.{number(1)}), "TypeError");
 }
+
+test "toString rejects primitives, captureStackTrace checks its target and stack is kept" {
+    const error_builtins = @import("error.zig");
+    const define = @import("define.zig");
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    try test_runtime.expect_thrown(rt, call(rt, "Error.prototype.toString", number(1), &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Error.captureStackTrace", undefined_value, &.{number(1)}), "TypeError");
+    const target = object.create_object(rt, value_module.null_value);
+    try test_runtime.expect_value(call(rt, "Error.captureStackTrace", undefined_value, &.{target}), undefined_value);
+    const stack = try object.get_property(rt, target, object.key_from_bytes(rt, "stack"));
+    try testing.expect(value_module.is_string(stack));
+    const made = try test_runtime.call_value(rt, "Error", undefined_value, &.{test_runtime.text(rt, "m")});
+    const native: define.NativeCall = .{ .callee = undefined_value, .this = made, .arguments = &.{number(5)}, .new_target = undefined_value };
+    try testing.expect(value_module.is_string(try error_builtins.stack_getter(rt, &native)));
+    try test_runtime.expect_value(test_runtime.outcome_of(rt, error_builtins.stack_setter(rt, &native)), undefined_value);
+    try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, made, object.key_from_bytes(rt, "stack"))), 5);
+    const on_number: define.NativeCall = .{ .callee = undefined_value, .this = number(1), .arguments = &.{number(5)}, .new_target = undefined_value };
+    try test_runtime.expect_value(test_runtime.outcome_of(rt, error_builtins.stack_getter(rt, &on_number)), undefined_value);
+    try test_runtime.expect_value(test_runtime.outcome_of(rt, error_builtins.stack_setter(rt, &on_number)), undefined_value);
+    const list = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(1), number(2) });
+    const copied = try error_builtins.iterable_to_array(rt, list);
+    try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, copied, object.key_from_bytes(rt, "length"))), 2);
+}

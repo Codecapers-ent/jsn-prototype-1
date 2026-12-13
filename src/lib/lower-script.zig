@@ -1,7 +1,7 @@
 //
-// Lowers the syntax tree of a script, the code an indirect eval or a Function constructor runs,
-// to IR, reusing the module lowering. The runtime compiles the result at run time (jit-compiler.zig)
-// to native code.
+// Parses a script, the code an indirect eval or a Function constructor runs, and lowers its syntax
+// tree to IR, reusing the module lowering. The runtime compiles the result at run time
+// (jit-compiler.zig) to native code.
 //
 // A script has no module record. lower_script analyses it as a module with no imports or exports,
 // so its top-level bindings get cells of their own, then compiles ONE entry function that gives
@@ -29,6 +29,9 @@ const lower_expressions = @import("lower-expressions.zig");
 const lower_functions = @import("lower-functions.zig");
 const lower_module = @import("lower-module.zig");
 const lower_statements = @import("lower-statements.zig");
+const parser_module = @import("parser.zig");
+const tokenizer_module = @import("tokenizer.zig");
+const diagnostic_module = @import("diagnostic.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -39,6 +42,89 @@ const ModuleLowering = lower_context.ModuleLowering;
 const LoweredModule = lower_module.LoweredModule;
 const no_index = scope_analysis.no_index;
 const values = ir.values;
+const ParseError = parser_module.ParseError;
+const SourceLocation = diagnostic_module.SourceLocation;
+
+//
+// A parsed script: its whole syntax tree and its top-level items, with the source, reader and
+// tokenizer the tree borrows from. parse_script fills one in place (the tokenizer points at the
+// reader inside it) and free_parsed_script frees it.
+//
+pub const ParsedScript = struct {
+    source: []u8,
+    reader: std.Io.Reader,
+    tokenizer: tokenizer_module.Tokenizer,
+    tree: Tree,
+    diagnostic: diagnostic_module.Diagnostic,
+    items: std.ArrayList(NodeIndex),
+};
+
+//
+// Parses `source`, the text of eval code or of a dynamic function, as a Script into `parsed`,
+// which the caller frees with free_parsed_script once parse_script returns without an error. On
+// error.InvalidSyntax parsed.diagnostic holds the message for the SyntaxError the runtime throws,
+// and everything else is already freed. The source is copied and padded with the 4 spaces the
+// tokenizer reads ahead.
+//
+pub fn parse_script(gpa: Allocator, source: []const u8, parsed: *ParsedScript) ParseError!void {
+    parsed.source = try gpa.alloc(u8, source.len + 4);
+    @memcpy(parsed.source[0..source.len], source);
+    @memset(parsed.source[source.len..], ' ');
+    parsed.reader = std.Io.Reader.fixed(parsed.source);
+    tokenizer_module.init_tokenizer(&parsed.tokenizer, &parsed.reader);
+    syntax_tree.init_tree(&parsed.tree);
+    parsed.diagnostic = .{
+        .location = .{
+            .line = 1,
+            .column = 1,
+        },
+        .message = "no error",
+    };
+    parsed.items = .empty;
+    errdefer free_parsed_script(gpa, parsed);
+
+    var no_requests: u8 = 0;
+    const listener: parser_module.ModuleRequestListener = .{
+        .context = &no_requests,
+        .on_module_request = __parse_script_ignore_request,
+    };
+    var parser: parser_module.Parser = undefined;
+    const tokenizer = &parsed.tokenizer;
+    const diagnostic = &parsed.diagnostic;
+    try parser_module.init_parser(gpa, &parser, tokenizer, &parsed.tree, diagnostic, listener);
+    defer parser_module.deinit_parser(gpa, &parser);
+    while (try parser_module.parse_script_item(gpa, &parser)) |item| {
+        try parsed.items.append(gpa, item);
+    }
+}
+
+//
+// Ignores a module specifier: a script's only requests are dynamic import() calls, which load at
+// run time, so nothing is linked ahead of time.
+//
+pub fn __parse_script_ignore_request(
+    context: *anyopaque,
+    gpa: Allocator,
+    specifier: []const u8,
+    location: SourceLocation,
+) Allocator.Error!void {
+    _ = context;
+    _ = gpa;
+    _ = specifier;
+    _ = location;
+}
+
+//
+// Frees what parse_script made in `parsed`.
+//
+pub fn free_parsed_script(gpa: Allocator, parsed: *ParsedScript) void {
+    assert(parsed.source.len >= 4);
+
+    parsed.items.deinit(gpa);
+    syntax_tree.deinit_tree(gpa, &parsed.tree);
+    tokenizer_module.deinit_tokenizer(gpa, &parsed.tokenizer);
+    gpa.free(parsed.source);
+}
 
 //
 // Lowers the script whose top-level items are `items` in `tree`, which parser.parse_script_item

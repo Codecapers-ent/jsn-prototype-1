@@ -445,11 +445,21 @@ pub fn __read_runtime_image_symbols(
 ) (Allocator.Error || ImageError)!void {
     assert(symbols.count() == 0);
 
+    // A stripped image keeps only its dynamic symbol table, which holds every exported jsn_
+    // function; an unstripped one is read through .symtab.
+    var table_type: elf.SHT = .SYMTAB;
+    var scan_index: u64 = 0;
+    while (scan_index < file_header.shnum) : (scan_index += 1) {
+        const section = try __read_runtime_image_section(bytes, file_header, scan_index);
+        if (section.type == .DYNSYM) {
+            table_type = .DYNSYM;
+        }
+    }
     var section_index: u64 = 0;
     var symbol_table_count: u32 = 0;
     while (section_index < file_header.shnum) : (section_index += 1) {
         const section = try __read_runtime_image_section(bytes, file_header, section_index);
-        if (section.type != .SYMTAB) {
+        if (section.type != table_type) {
             continue;
         }
         symbol_table_count += 1;

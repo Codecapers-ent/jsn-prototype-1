@@ -10,6 +10,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const function_info = @import("../function-info.zig");
+const jit_compiler = @import("../jit-compiler.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const operators = @import("../operators.zig");
@@ -43,15 +44,60 @@ pub fn install(rt: *Runtime) void {
 }
 
 //
-// Function(...parameters, body): with no arguments an empty anonymous function; code from strings
-// is compiled by the eval built-ins, which replace this constructor.
+// Function(...parameters, body): CreateDynamicFunction with kind normal. With no arguments an
+// empty anonymous function.
 //
 pub fn function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (call.arguments.len == 0) {
         const name = string.string_from_latin1(rt, "anonymous");
         return define.create_function(rt, empty_function, name, 0);
     }
-    return errors.throw_error(rt, .eval_error, "Code generation from strings disallowed for this context");
+    return create_dynamic_function(rt, call, .normal);
+}
+
+//
+// CreateDynamicFunction (ECMA-262 20.2.1.1.1) for Function, GeneratorFunction, AsyncFunction and
+// AsyncGeneratorFunction: builds the source text from the arguments, then compiles it at run time.
+// The run-time compiler (jit-compiler.zig) cannot compile it yet, so after the observable ToString
+// steps this throws an EvalError.
+//
+pub fn create_dynamic_function(rt: *Runtime, call: *const NativeCall, kind: jit_compiler.DynamicFunctionKind) Thrown!Value {
+    const gpa = runtime_state.system_allocator(rt);
+    const text = try dynamic_function_text(rt, kind, call.arguments);
+    gpa.free(text);
+    return errors.throw_error(rt, .eval_error, "Function: run-time compilation of source text is not finished");
+}
+
+//
+// CreateDynamicFunction steps 4 to 16: ToString of every parameter in order, then of the body
+// (the last argument; "" when there are no arguments), joined into the function's source text,
+// `function anonymous(a,b\n) {\nbody\n}`. The text is owned by the caller (system allocator).
+//
+pub fn dynamic_function_text(rt: *Runtime, kind: jit_compiler.DynamicFunctionKind, arguments: []const Value) Thrown![]u8 {
+    const gpa = runtime_state.system_allocator(rt);
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(gpa);
+    var ends: std.ArrayList(usize) = .empty;
+    defer ends.deinit(gpa);
+    for (arguments) |item| {
+        const text = try conversions.to_string(rt, item);
+        string.append_utf8(rt, &bytes, gpa, text, false) catch out_of_memory(rt);
+        ends.append(gpa, bytes.items.len) catch out_of_memory(rt);
+    }
+    const parameter_count = if (arguments.len == 0) 0 else arguments.len - 1;
+    const parameters = gpa.alloc([]const u8, parameter_count) catch out_of_memory(rt);
+    defer gpa.free(parameters);
+    var start: usize = 0;
+    for (parameters, 0..) |*parameter, index| {
+        parameter.* = bytes.items[start..ends.items[index]];
+        start = ends.items[index];
+    }
+    const body = bytes.items[start..];
+    return jit_compiler.dynamic_function_source(gpa, kind, parameters, body) catch out_of_memory(rt);
+}
+
+pub fn out_of_memory(rt: *Runtime) noreturn {
+    runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
 }
 
 //

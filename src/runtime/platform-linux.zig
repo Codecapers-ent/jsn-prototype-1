@@ -142,7 +142,7 @@ pub fn is_error(result: u64) bool {
 // Writes `bytes` to a file descriptor with one call. Returns whether every byte was written.
 //
 pub fn write(descriptor: u32, bytes: []const u8) bool {
-    assert(descriptor == 1 or descriptor == 2);
+    assert(descriptor < (1 << 31));
     const result = system_call(numbers.write, descriptor, @intFromPtr(bytes.ptr), bytes.len, 0, 0, 0);
     if (is_error(result)) {
         return false;
