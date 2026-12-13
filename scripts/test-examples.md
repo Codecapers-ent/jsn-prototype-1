@@ -11,5 +11,6 @@ scripts/test-examples.sh zig-out/bin/jsn tmp/examples
 | --- | --- | --- |
 | `<compiler>` | Yes | The path of the jsn compiler to test. |
 | `<log-directory>` | Yes | The directory to write each smoke test's output, `<test>.log`, and `examples.results`, the result of each smoke test, to. |
+| `<test-to-skip>...` | No | The names of smoke tests to leave out, such as `test-targets`. A skipped test is not run and is not in the overview. CI leaves out `test-targets`, so the workflows never cross compile. |
 
 Each smoke test works in its own temporary directory, so they all run at the same time. When they have finished, it prints the overview with [write-test-overview.sh](write-test-overview.md). It exits with code 0 and prints `PASS` when every smoke test passes. Otherwise it prints the log of each failed smoke test and `FAIL`, and exits with code 1.
