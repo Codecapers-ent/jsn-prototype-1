@@ -93,3 +93,52 @@ test "own_buffer keeps the buffer or frees it when the list cannot grow" {
     try testing.expectEqual(@as(usize, 0), refused.owned.items.len);
     executable_module.free_executable(gpa, &refused);
 }
+
+//
+// A writer with no buffer that records the longest slice it is handed at once and how many bytes
+// it took in all, so a test can see how write_executable splits a large part.
+//
+const LargestWrite = struct {
+    writer: std.Io.Writer,
+    largest: usize,
+    total: u64,
+
+    fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *LargestWrite = @fieldParentPtr("writer", writer);
+        var consumed: usize = 0;
+        for (data[0 .. data.len - 1]) |slice| {
+            self.largest = @max(self.largest, slice.len);
+            consumed += slice.len;
+        }
+        const last = data[data.len - 1];
+        self.largest = @max(self.largest, last.len);
+        consumed += last.len * splat;
+        self.total += consumed;
+        return consumed;
+    }
+};
+
+test "write_executable hands the writer a large part a chunk at a time" {
+    const gpa = testing.allocator;
+    const length = executable_module.write_chunk_length * 2 + 5;
+    const bytes = try gpa.alloc(u8, length);
+    defer gpa.free(bytes);
+    @memset(bytes, 0x90);
+
+    var executable: Executable = .{};
+    defer executable_module.free_executable(gpa, &executable);
+    try executable_module.add_part(gpa, &executable, 16, bytes);
+    executable_module.extend_executable(&executable, 16 + length + 3);
+
+    var largest_write: LargestWrite = .{
+        .writer = .{
+            .vtable = &.{ .drain = LargestWrite.drain },
+            .buffer = &.{},
+        },
+        .largest = 0,
+        .total = 0,
+    };
+    try executable_module.write_executable(&executable, &largest_write.writer);
+    try testing.expectEqual(executable.size, largest_write.total);
+    try testing.expectEqual(executable_module.write_chunk_length, largest_write.largest);
+}
