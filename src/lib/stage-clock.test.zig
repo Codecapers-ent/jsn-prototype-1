@@ -82,9 +82,9 @@ test "write_stage_timings writes each stage and the total in seconds" {
 
     var buffer: [256]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
-    try stage_clock_module.write_stage_timings(&clock, .aarch64_windows, &writer);
+    try stage_clock_module.write_stage_timings(&clock, .aarch64_macos, &writer);
     try expectEqualStrings(
-        "Timings in seconds, compiling for aarch64-windows:\n" ++
+        "Timings in seconds, compiling for aarch64-macos:\n" ++
             "load 0.2123\n" ++
             "resolve 0.0101\n" ++
             "layout 0.0152\n" ++
