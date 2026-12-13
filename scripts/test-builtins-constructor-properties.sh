@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#
+# Smoke test: compiles each example in examples/builtins/constructor-properties with the jsn
+# compiler given as the first argument, runs the executable and checks that it prints exactly what
+# node printed for the example and exits with the same code. The examples cover the length, name
+# and prototype property flags of every global constructor, of %TypedArray% and of the generator
+# and async function constructors, and the length and name of prototype methods.
+#
+
+set -euo pipefail
+
+if [ "$#" -ne 1 ]; then
+  echo "Usage: scripts/test-builtins-constructor-properties.sh <compiler>" >&2
+  echo "Compiles each example in examples/builtins/constructor-properties with <compiler>, runs it" >&2
+  echo "and checks its output and exit code." >&2
+  exit 2
+fi
+
+source "$(dirname "$0")/smoke-test-lib.sh"
+run_example_folder_smoke_tests "$1" examples/builtins/constructor-properties

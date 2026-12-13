@@ -1,0 +1,17 @@
+setter log: []
+child.value: child field
+descriptor: child field true true true
+setter log after assignment: ["parent setter got assigned"]
+own names: 1 2 zeta alpha computed1 middle
+own symbols: 1 4
+middle: true undefined
+computed keys evaluated once: 1
+field on frozen object: TypeError
+step: derived constructor before super
+step: base field
+step: base constructor body
+step: derived first field
+step: derived second field
+step: derived constructor after super, second = 3
+arrow field count: 2
+arrow field is own: true false

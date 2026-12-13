@@ -1,0 +1,8 @@
+caught: true
+instanceof RangeError: true
+instanceof Error: true
+name: RangeError
+sumTo(100) after the overflow: 5050
+second overflow: RangeError | finally ran in grows
+getter calling itself: true
+the program carries on: 2 4 6

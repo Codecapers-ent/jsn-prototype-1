@@ -1,0 +1,13 @@
+Array "get [Symbol.species]" 0 undefined false true true
+TypedArray "get [Symbol.species]" 0 undefined false true true
+Map "get [Symbol.species]" 0 undefined false true true
+Set "get [Symbol.species]" 0 undefined false true true
+Promise "get [Symbol.species]" 0 undefined false true true
+ArrayBuffer "get [Symbol.species]" 0 undefined false true true
+RegExp "get [Symbol.species]" 0 undefined false true true
+true
+42 text undefined
+true true
+true true
+true
+true

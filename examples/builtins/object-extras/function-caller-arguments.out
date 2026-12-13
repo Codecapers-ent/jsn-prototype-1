@@ -1,0 +1,13 @@
+function true
+true
+true
+false true
+0 true false
+false false
+false false
+false false
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError

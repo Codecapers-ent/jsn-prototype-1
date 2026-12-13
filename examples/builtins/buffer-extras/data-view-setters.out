@@ -1,0 +1,9 @@
+ff fe fe ff -2 -2 -257
+23 45 9029 2345
+de ad be ef ef be ad de
+deadbeef deadbeef
+efbeadde efbeadde
+4294967295 -1
+undefined undefined
+RangeError
+RangeError

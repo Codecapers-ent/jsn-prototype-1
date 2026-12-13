@@ -1,0 +1,11 @@
+1: log to standard output
+2: error to standard error
+3: info to standard output
+4: warn to standard error
+5: debug to standard output
+Assertion failed: 6: a failed assert, with a format argument
+7: log with 42 and text
+8: error with 7 and text
+Assertion failed
+Assertion failed { an: 'object' } [ 1, 2 ]
+9: last line

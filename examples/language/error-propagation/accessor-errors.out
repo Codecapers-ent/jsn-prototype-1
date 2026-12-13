@@ -1,0 +1,14 @@
+property access: TypeError "broken getter", getters ran: first, broken
+bracket access: TypeError "broken getter", getters ran: broken
+object spread: TypeError "broken getter", getters ran: first, broken
+destructuring: TypeError "broken getter", getters ran: first, broken
+destructuring with rest: TypeError "broken getter", getters ran: last, first, broken
+Object.assign: TypeError "broken getter", getters ran: first, broken
+JSON.stringify: TypeError "broken getter", getters ran: first, broken
+Object.values: TypeError "broken getter", getters ran: first, broken
+for-in reading values: TypeError "broken getter", getters ran: first, broken
+Object.assign copied before the throw: {"partial":true,"first":1}
+Array.from: RangeError "index 1", read: length, 0, 1
+toJSON: SyntaxError toJSON failed
+class getter through destructuring: empty account
+done

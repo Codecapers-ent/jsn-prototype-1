@@ -1,0 +1,6 @@
+before
+addOne(41): 42
+loop count: 3
+both branches of an if can hold a debugger statement
+caught: thrown after a debugger statement
+after

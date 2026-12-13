@@ -1,0 +1,10 @@
+new Foo                Foo  ["Foo(0)"]
+new Foo()              Foo  ["Foo(0)"]
+new Foo(1, 2)          Foo  ["Foo(2)"]
+new a.b.C              C    ["a.b.C(0)"]
+new Foo.bar()          bar  ["Foo.bar(0)"]
+new Foo().bar          "Foo instance property" ["Foo(0)"]
+new (getClass())()     Foo  ["getClass()","Foo(0)"]
+arguments.length: 0 0 1
+new Foo.bar made: by Foo.bar true false
+new getClass: true ["getClass()"]

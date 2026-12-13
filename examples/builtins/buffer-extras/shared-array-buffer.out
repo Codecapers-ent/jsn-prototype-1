@@ -1,0 +1,10 @@
+false 4 4
+true 4 16
+undefined 8 8 1,2,3,4,0,0,0,0
+8 [object SharedArrayBuffer]
+shrink RangeError
+past max RangeError
+fixed TypeError
+8
+get [Symbol.species] undefined true
+true true

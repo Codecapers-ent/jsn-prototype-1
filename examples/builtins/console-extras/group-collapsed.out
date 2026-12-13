@@ -1,0 +1,10 @@
+Collapsed title
+  indented once
+    indented twice
+    Plain group inside
+      indented three times
+  { object: 'indented once', list: [ 1, 2, 3 ] }
+not indented
+Title with 2 more values
+  info is indented too
+an extra groupEnd does nothing
