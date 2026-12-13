@@ -1,10 +1,10 @@
 #
-# Tests the jsn compiler: runs every unit test, runs the smoke test of every example, checks
-# that the unit tests and a compile run every line of src/ and checks the optimized compiler
-# against its performance targets. It only reads the repository and
-# changes nothing. It runs on every push to main, on pull requests that change the compiler, its
-# examples or its tests, and by hand from the Actions tab. docs/workflows/test-compiler.md
-# describes it.
+# Tests the jsn compiler on every platform it supports: runs every unit test, runs the smoke test
+# of every example and checks the optimized compiler against its performance targets, each suite
+# on each platform in its own job, and checks on Linux x86_64 that the unit tests and a compile
+# run every line of src/. It only reads the repository and changes nothing. It runs on every push
+# to main, on pull requests that change the compiler, its examples or its tests, and by hand from
+# the Actions tab. docs/workflows/test-compiler.md describes it.
 #
 name: Test Compiler
 
@@ -34,11 +34,11 @@ env:
 
 jobs:
   #
-  # Builds the compiler and its unit tests and runs every unit test. It needs no other job, so
-  # it runs at the same time as the smoke tests and the coverage check.
+  # Builds the compiler and its unit tests and runs every unit test on Linux on x86_64, the
+  # ubuntu-24.04 runner. It needs no other job, so it runs at the same time as every other job.
   #
-  unit-tests:
-    name: Unit tests
+  unit-tests-x86_64-linux:
+    name: Unit tests (x86_64-linux)
     runs-on: ubuntu-24.04
     steps:
       - name: Check out the repository
@@ -61,18 +61,19 @@ jobs:
         run: scripts/test-unit.sh tmp/unit-tests
 
   #
-  # Builds the compiler and runs the smoke test of every example: compile it, run it and check
-  # its output and exit codes. It needs no other job.
+  # Builds the compiler and its unit tests and runs every unit test on Linux on aarch64, the
+  # ubuntu-24.04-arm runner. It needs no other job, so it runs at the same time as every other job.
   #
-  smoke-tests:
-    name: Smoke tests
-    runs-on: ubuntu-24.04
+  unit-tests-aarch64-linux:
+    name: Unit tests (aarch64-linux)
+    runs-on: ubuntu-24.04-arm
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7.0.1
 
       #
-      # Installs Zig at the version mise.toml locks.
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
       #
       - name: Install Zig
         uses: jdx/mise-action@v5.6.0
@@ -80,26 +81,595 @@ jobs:
           version: 2026.12.7
 
       #
-      # The large-file smoke test measures the compiler's peak memory with GNU time.
+      # Runs every unit test and writes the overview, one category per test file, to the run
+      # summary.
       #
-      - name: Install GNU time
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes time
+      - name: Run the unit tests
+        run: scripts/test-unit.sh tmp/unit-tests
 
+  #
+  # Builds the compiler and its unit tests and runs every unit test on macOS on x86_64, the
+  # macos-15-intel runner. It needs no other job, so it runs at the same time as every other job.
+  #
+  unit-tests-x86_64-macos:
+    name: Unit tests (x86_64-macos)
+    runs-on: macos-15-intel
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Runs every unit test and writes the overview, one category per test file, to the run
+      # summary.
+      #
+      - name: Run the unit tests
+        run: scripts/test-unit.sh tmp/unit-tests
+
+  #
+  # Builds the compiler and its unit tests and runs every unit test on macOS on aarch64, the
+  # macos-15 runner. It needs no other job, so it runs at the same time as every other job.
+  #
+  unit-tests-aarch64-macos:
+    name: Unit tests (aarch64-macos)
+    runs-on: macos-15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Runs every unit test and writes the overview, one category per test file, to the run
+      # summary.
+      #
+      - name: Run the unit tests
+        run: scripts/test-unit.sh tmp/unit-tests
+
+  #
+  # Builds the compiler and its unit tests and runs every unit test on Windows on x86_64, the
+  # windows-2025 runner. It needs no other job, so it runs at the same time as every other job.
+  #
+  unit-tests-x86_64-windows:
+    name: Unit tests (x86_64-windows)
+    runs-on: windows-2025
+    steps:
+      #
+      # Git on the Windows runners turns each line feed into a carriage return and a line feed when
+      # it checks files out, which breaks the bash scripts and changes the bytes of the examples, so
+      # the checkout keeps every file as the repository has it.
+      #
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Runs every unit test and writes the overview, one category per test file, to the run
+      # summary.
+      # Git Bash runs it, because the default shell on Windows is PowerShell.
+      #
+      - name: Run the unit tests
+        shell: bash
+        run: scripts/test-unit.sh tmp/unit-tests
+
+  #
+  # Builds the compiler and its unit tests and runs every unit test on Windows on aarch64, the
+  # windows-11-arm runner. It needs no other job, so it runs at the same time as every other job.
+  #
+  unit-tests-aarch64-windows:
+    name: Unit tests (aarch64-windows)
+    runs-on: windows-11-arm
+    steps:
+      #
+      # Git on the Windows runners turns each line feed into a carriage return and a line feed when
+      # it checks files out, which breaks the bash scripts and changes the bytes of the examples, so
+      # the checkout keeps every file as the repository has it.
+      #
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Runs every unit test and writes the overview, one category per test file, to the run
+      # summary.
+      # Git Bash runs it, because the default shell on Windows is PowerShell.
+      #
+      - name: Run the unit tests
+        shell: bash
+        run: scripts/test-unit.sh tmp/unit-tests
+
+  #
+  # Builds the compiler and runs the smoke test of every example on Linux on x86_64, the
+  # ubuntu-24.04 runner: compile it for this platform, run it and check its output and exit
+  # codes. It needs no other job.
+  #
+  smoke-tests-x86_64-linux:
+    name: Smoke tests (x86_64-linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Builds the compiler and measure, which the large-file smoke test measures the compiler's
+      # peak memory with, into zig-out/bin.
+      #
       - name: Build the compiler
         run: zig build
 
       #
-      # Runs every smoke test at once but test-targets, which cross compiles and runs only
-      # locally, and writes the overview to the run summary.
+      # Runs every smoke test at once but test-targets, which writes executables for other
+      # platforms and runs only by hand, and writes the overview to the run summary.
       #
       - name: Run the smoke tests
         run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
 
   #
-  # Runs the unit tests and one compile under kcov and fails unless every line of src/ ran. It
-  # needs no other job.
+  # Builds the compiler and runs the smoke test of every example on Linux on aarch64, the
+  # ubuntu-24.04-arm runner: compile it for this platform, run it and check its output and exit
+  # codes. It needs no other job.
+  #
+  smoke-tests-aarch64-linux:
+    name: Smoke tests (aarch64-linux)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Builds the compiler and measure, which the large-file smoke test measures the compiler's
+      # peak memory with, into zig-out/bin.
+      #
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Runs every smoke test at once but test-targets, which writes executables for other
+      # platforms and runs only by hand, and writes the overview to the run summary.
+      #
+      - name: Run the smoke tests
+        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
+
+  #
+  # Builds the compiler and runs the smoke test of every example on macOS on x86_64, the
+  # macos-15-intel runner: compile it for this platform, run it and check its output and exit
+  # codes. It needs no other job.
+  #
+  smoke-tests-x86_64-macos:
+    name: Smoke tests (x86_64-macos)
+    runs-on: macos-15-intel
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Builds the compiler and measure, which the large-file smoke test measures the compiler's
+      # peak memory with, into zig-out/bin.
+      #
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Runs every smoke test at once but test-targets, which writes executables for other
+      # platforms and runs only by hand, and writes the overview to the run summary.
+      #
+      - name: Run the smoke tests
+        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
+
+  #
+  # Builds the compiler and runs the smoke test of every example on macOS on aarch64, the
+  # macos-15 runner: compile it for this platform, run it and check its output and exit
+  # codes. It needs no other job.
+  #
+  smoke-tests-aarch64-macos:
+    name: Smoke tests (aarch64-macos)
+    runs-on: macos-15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Builds the compiler and measure, which the large-file smoke test measures the compiler's
+      # peak memory with, into zig-out/bin.
+      #
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Runs every smoke test at once but test-targets, which writes executables for other
+      # platforms and runs only by hand, and writes the overview to the run summary.
+      #
+      - name: Run the smoke tests
+        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
+
+  #
+  # Builds the compiler and runs the smoke test of every example on Windows on x86_64, the
+  # windows-2025 runner: compile it for this platform, run it and check its output and exit
+  # codes. It needs no other job.
+  #
+  smoke-tests-x86_64-windows:
+    name: Smoke tests (x86_64-windows)
+    runs-on: windows-2025
+    steps:
+      #
+      # Git on the Windows runners turns each line feed into a carriage return and a line feed when
+      # it checks files out, which breaks the bash scripts and changes the bytes of the examples, so
+      # the checkout keeps every file as the repository has it.
+      #
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Builds the compiler and measure, which the large-file smoke test measures the compiler's
+      # peak memory with, into zig-out/bin.
+      #
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Runs every smoke test at once and writes the overview to the run summary.
+      # Git Bash runs it, because the default shell on Windows is PowerShell.
+      #
+      - name: Run the smoke tests
+        shell: bash
+        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
+
+  #
+  # Builds the compiler and runs the smoke test of every example on Windows on aarch64, the
+  # windows-11-arm runner: compile it for this platform, run it and check its output and exit
+  # codes. It needs no other job.
+  #
+  smoke-tests-aarch64-windows:
+    name: Smoke tests (aarch64-windows)
+    runs-on: windows-11-arm
+    steps:
+      #
+      # Git on the Windows runners turns each line feed into a carriage return and a line feed when
+      # it checks files out, which breaks the bash scripts and changes the bytes of the examples, so
+      # the checkout keeps every file as the repository has it.
+      #
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # Builds the compiler and measure, which the large-file smoke test measures the compiler's
+      # peak memory with, into zig-out/bin.
+      #
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Runs every smoke test at once and writes the overview to the run summary.
+      # Git Bash runs it, because the default shell on Windows is PowerShell.
+      #
+      - name: Run the smoke tests
+        shell: bash
+        run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
+
+  #
+  # Builds the optimized compiler and runs every performance test, one at a time, against its
+  # time and memory targets on Linux on x86_64, the ubuntu-24.04 runner. It needs no other job.
+  #
+  performance-tests-x86_64-linux:
+    name: Performance tests (x86_64-linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # The targets are for the optimized compiler, so this builds it into tmp/release, with the
+      # measure command the tests time each compile with beside it.
+      #
+      - name: Build the optimized compiler
+        run: zig build -Doptimize=ReleaseFast --prefix tmp/release
+
+      #
+      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
+      # summary. The runners' 2 CPUs are two threads of one core, which cannot show scaling.
+      #
+      - name: Run the performance tests
+        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance perf-parallel-scaling
+
+  #
+  # Builds the optimized compiler and runs every performance test, one at a time, against its
+  # time and memory targets on Linux on aarch64, the ubuntu-24.04-arm runner. It needs no other job.
+  #
+  performance-tests-aarch64-linux:
+    name: Performance tests (aarch64-linux)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # The targets are for the optimized compiler, so this builds it into tmp/release, with the
+      # measure command the tests time each compile with beside it.
+      #
+      - name: Build the optimized compiler
+        run: zig build -Doptimize=ReleaseFast --prefix tmp/release
+
+      #
+      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
+      # summary. The runners' 2 CPUs are two threads of one core, which cannot show scaling.
+      #
+      - name: Run the performance tests
+        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance perf-parallel-scaling
+
+  #
+  # Builds the optimized compiler and runs every performance test, one at a time, against its
+  # time and memory targets on macOS on x86_64, the macos-15-intel runner. It needs no other job.
+  #
+  performance-tests-x86_64-macos:
+    name: Performance tests (x86_64-macos)
+    runs-on: macos-15-intel
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # The targets are for the optimized compiler, so this builds it into tmp/release, with the
+      # measure command the tests time each compile with beside it.
+      #
+      - name: Build the optimized compiler
+        run: zig build -Doptimize=ReleaseFast --prefix tmp/release
+
+      #
+      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
+      # summary. The runners' 2 CPUs are two threads of one core, which cannot show scaling.
+      #
+      - name: Run the performance tests
+        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance perf-parallel-scaling
+
+  #
+  # Builds the optimized compiler and runs every performance test, one at a time, against its
+  # time and memory targets on macOS on aarch64, the macos-15 runner. It needs no other job.
+  #
+  performance-tests-aarch64-macos:
+    name: Performance tests (aarch64-macos)
+    runs-on: macos-15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # The targets are for the optimized compiler, so this builds it into tmp/release, with the
+      # measure command the tests time each compile with beside it.
+      #
+      - name: Build the optimized compiler
+        run: zig build -Doptimize=ReleaseFast --prefix tmp/release
+
+      #
+      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
+      # summary. The runners' 2 CPUs are two threads of one core, which cannot show scaling.
+      #
+      - name: Run the performance tests
+        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance perf-parallel-scaling
+
+  #
+  # Builds the optimized compiler and runs every performance test, one at a time, against its
+  # time and memory targets on Windows on x86_64, the windows-2025 runner. It needs no other job.
+  #
+  performance-tests-x86_64-windows:
+    name: Performance tests (x86_64-windows)
+    runs-on: windows-2025
+    steps:
+      #
+      # Git on the Windows runners turns each line feed into a carriage return and a line feed when
+      # it checks files out, which breaks the bash scripts and changes the bytes of the examples, so
+      # the checkout keeps every file as the repository has it.
+      #
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # The targets are for the optimized compiler, so this builds it into tmp/release, with the
+      # measure command the tests time each compile with beside it.
+      #
+      - name: Build the optimized compiler
+        run: zig build -Doptimize=ReleaseFast --prefix tmp/release
+
+      #
+      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
+      # summary. The runners' 2 CPUs are two threads of one core, which cannot show scaling.
+      # Git Bash runs it, because the default shell on Windows is PowerShell.
+      #
+      - name: Run the performance tests
+        shell: bash
+        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance perf-parallel-scaling
+
+  #
+  # Builds the optimized compiler and runs every performance test, one at a time, against its
+  # time and memory targets on Windows on aarch64, the windows-11-arm runner. It needs no other job.
+  #
+  performance-tests-aarch64-windows:
+    name: Performance tests (aarch64-windows)
+    runs-on: windows-11-arm
+    steps:
+      #
+      # Git on the Windows runners turns each line feed into a carriage return and a line feed when
+      # it checks files out, which breaks the bash scripts and changes the bytes of the examples, so
+      # the checkout keeps every file as the repository has it.
+      #
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      #
+      # The targets are for the optimized compiler, so this builds it into tmp/release, with the
+      # measure command the tests time each compile with beside it.
+      #
+      - name: Build the optimized compiler
+        run: zig build -Doptimize=ReleaseFast --prefix tmp/release
+
+      #
+      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
+      # summary. The runners' 2 CPUs are two threads of one core, which cannot show scaling.
+      # Git Bash runs it, because the default shell on Windows is PowerShell.
+      #
+      - name: Run the performance tests
+        shell: bash
+        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance perf-parallel-scaling
+
+  #
+  # Runs the unit tests, one compile and one measure of a compile under kcov and fails unless every
+  # line of src/ ran. It needs no other job.
   #
   coverage:
     name: Coverage
@@ -137,43 +707,3 @@ jobs:
       #
       - name: Check the coverage
         run: scripts/test-coverage.sh tmp/coverage
-
-  #
-  # Builds the optimized compiler and runs every performance test, one at a time, against its
-  # time and memory targets. It needs no other job.
-  #
-  performance-tests:
-    name: Performance tests
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@v7.0.1
-
-      #
-      # Installs Zig at the version mise.toml locks.
-      #
-      - name: Install Zig
-        uses: jdx/mise-action@v5.6.0
-        with:
-          version: 2026.12.7
-
-      #
-      # The performance tests measure each compile's time and peak memory with GNU time.
-      #
-      - name: Install GNU time
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes time
-
-      #
-      # The targets are for the optimized compiler, so this builds it into tmp/release.
-      #
-      - name: Build the optimized compiler
-        run: zig build -Doptimize=ReleaseFast --prefix tmp/release
-
-      #
-      # Runs every performance test but perf-parallel-scaling and writes the overview to the run
-      # summary. The runner's 2 CPUs are two threads of one core, which cannot show scaling.
-      #
-      - name: Run the performance tests
-        run: scripts/test-performance.sh tmp/release/bin/jsn tmp/performance perf-parallel-scaling

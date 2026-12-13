@@ -13,6 +13,8 @@ A smoke test of `--target`. It compiles `examples/hello.js` with the given compi
 
 It also checks that the compiler refuses a target it does not know with exit code 2. The smoke tests of the examples run the executables for the platform the test runs on, so together they cover every target on every platform.
 
+Run it by hand before pushing. The workflows pass `test-targets` to [test-examples.sh](test-examples.md) to leave it out, so they never write an executable for another platform: each workflow job builds and tests jsn only for the platform its runner is.
+
 ```sh
 zig build
 scripts/test-targets.sh zig-out/bin/jsn

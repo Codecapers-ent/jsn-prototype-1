@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
 # Smoke test: compiles examples/recursion.js with the jsn compiler given as the first argument and
-# runs the executable with a 1 MiB stack size limit. ping and pong call each other until the stack
-# runs out, so the test checks that the executable printed its first line and then ping and pong
-# in turn, many times, and that the kernel ended it with SIGSEGV.
+# runs the executable with a 1 MiB stack. ping and pong call each other until the stack runs out,
+# so the test checks that the executable printed its first line and then ping and pong in turn,
+# many times, and that the operating system ended it because its stack overflowed.
 #
 
 set -euo pipefail
@@ -18,20 +18,10 @@ example=examples/recursion.js
 source "$(dirname "$0")/smoke-test-lib.sh"
 smoke_test_compile "$1" "$example"
 
-#
-# The limit keeps the run short and the same on every machine, whatever limit the shell has.
-#
 output_file="$smoke_test_work_directory/output.txt"
-set +e
-#
-# The braces send the shell's own "Segmentation fault" notice to /dev/null, since the crash is
-# what the test expects.
-#
-{ (ulimit -s 1024 && exec "$smoke_test_executable") > "$output_file"; } 2> /dev/null
-exit_code=$?
-set -e
-if [ "$exit_code" -ne 139 ]; then
-  echo "FAIL: The executable for $example exited with code $exit_code instead of 139, which SIGSEGV gives." >&2
+smoke_test_run_until_stack_overflow "$output_file"
+if [ "$smoke_test_exit_code" -ne "$smoke_test_stack_overflow_exit_code" ]; then
+  echo "FAIL: The executable for $example exited with code $smoke_test_exit_code instead of $smoke_test_stack_overflow_exit_code, which a stack overflow gives." >&2
   exit 1
 fi
 
@@ -51,6 +41,6 @@ if ! awk -v first_line="$first_line" -v minimum_calls="$minimum_calls" '
   exit 1
 fi
 
-smoke_test_check_dev_full "$example"
+smoke_test_check_write_failure "$example"
 
-echo "PASS: $example compiled, printed ping and pong $(($(wc -l < "$output_file") - 1)) times and ended with SIGSEGV."
+echo "PASS: $example compiled, printed ping and pong $(($(wc -l < "$output_file") - 1)) times and ended with a stack overflow."

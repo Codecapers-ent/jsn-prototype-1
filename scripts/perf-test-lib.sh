@@ -14,19 +14,13 @@ perf_run_count=3
 
 #
 # Makes a new temporary directory under tmp/ for one performance test, removed when the script
-# ends, and sets perf_work_directory to it. Checks GNU time is there, because perf_measure needs
-# it. Prints FAIL and exits with code 1 when it is not.
+# ends, and sets perf_work_directory to it.
 #
 #   $1  the name of the test, used in the directory's name
 #
 perf_test_start() {
   local name=$1
 
-  perf_gnu_time=/usr/bin/time
-  if [ ! -x "$perf_gnu_time" ]; then
-    echo "FAIL: The performance tests need GNU time at $perf_gnu_time." >&2
-    exit 1
-  fi
   perf_repository_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   mkdir -p "$perf_repository_root/tmp"
   perf_work_directory=$(mktemp -d "$perf_repository_root/tmp/perf-$name.XXXXXX")
@@ -84,25 +78,32 @@ perf_generate_program() {
 }
 
 #
-# Compiles a program perf_run_count times under GNU time and sets perf_seconds to the middle wall
-# time and perf_peak_kib to the largest peak memory of the runs. Prints FAIL and exits with code 1
-# when a compile fails.
+# Compiles a program perf_run_count times under the measure command beside the compiler, which
+# zig build builds, and sets perf_seconds to the middle wall time and perf_peak_kib to the largest
+# peak memory of the runs. Prints FAIL and exits with code 1 when measure is missing or a compile
+# fails.
 #
 #   $@  the arguments to give the compiler, starting with the compiler itself
 #
 perf_measure() {
+  local measure
+  measure="$(dirname "$1")/measure"
+  if [ ! -x "$measure" ]; then
+    echo "FAIL: The performance tests need measure at $measure, which zig build builds beside the compiler." >&2
+    exit 1
+  fi
   local times_file="$perf_work_directory/times.txt"
   local measurement_file="$perf_work_directory/measurement.txt"
   : > "$times_file"
   perf_peak_kib=0
   local run
   for run in $(seq 1 "$perf_run_count"); do
-    if ! "$perf_gnu_time" -f '%e %M' -o "$measurement_file" "$@"; then
+    if ! "$measure" "$measurement_file" "$@"; then
       echo "FAIL: The compile failed: $*" >&2
       exit 1
     fi
     local seconds peak_kib
-    read -r seconds peak_kib < <(tail -n 1 "$measurement_file")
+    read -r seconds peak_kib < "$measurement_file"
     echo "$seconds" >> "$times_file"
     if [ "$peak_kib" -gt "$perf_peak_kib" ]; then
       perf_peak_kib=$peak_kib

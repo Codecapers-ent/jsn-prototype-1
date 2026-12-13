@@ -5,8 +5,10 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const main_module = @import("main.zig");
 const compiler = @import("lib/compiler.zig");
+const target_module = @import("lib/target.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -111,9 +113,14 @@ test "run writes the executable" {
     defer std.testing.allocator.free(expected);
     try expectEqualSlices(u8, expected, written);
 
-    const stat = try temporary.dir.statFile(std.testing.io, "hello", .{});
-    const owner_execute = 0o100;
-    try expectEqual(owner_execute, stat.permissions.toMode() & owner_execute);
+    //
+    // Windows has no permission to execute a file: it runs a file by its name.
+    //
+    if (builtin.os.tag != .windows) {
+        const stat = try temporary.dir.statFile(std.testing.io, "hello", .{});
+        const owner_execute = 0o100;
+        try expectEqual(owner_execute, stat.permissions.toMode() & owner_execute);
+    }
 }
 
 //
@@ -146,8 +153,7 @@ test "run compiles a program with an imported module" {
     try expectEqualStrings("", stderr_text(&result));
     const written = try read_file(temporary.dir, "greet");
     defer std.testing.allocator.free(written);
-    try expect(std.mem.startsWith(u8, written, std.elf.MAGIC));
-    try expect(std.mem.endsWith(u8, written, "Hello\n"));
+    try expect(std.mem.indexOf(u8, written, "Hello\n") != null);
 
     const counts = [_][:0]const u8{ "1", "256" };
     for (counts) |count| {
@@ -184,7 +190,7 @@ test "run compiles a source file larger than its read buffer" {
     try expectEqual(0, result.exit_code);
     const written = try read_file(temporary.dir, "large");
     defer gpa.free(written);
-    try expect(std.mem.endsWith(u8, written, "Hello, world!\n"));
+    try expect(std.mem.indexOf(u8, written, "Hello, world!\n") != null);
 }
 
 //
@@ -242,8 +248,11 @@ test "run prints the usage for the wrong arguments" {
     const too_few = try run_in(temporary.dir, &.{"jsn"});
     try expectEqual(2, too_few.exit_code);
     try expectEqualStrings(
-        "Usage: jsn [--parallel <count>] <source.js> <executable>\n" ++
-            "Compiles the jsn program <source.js> into the Linux x86_64 executable <executable>.\n",
+        "Usage: jsn [--parallel <count>] [--target <target>] <source.js> <executable>\n" ++
+            "Compiles the jsn program <source.js> into the executable <executable>.\n" ++
+            "<target> is the platform to write it for: x86_64-linux, aarch64-linux, " ++
+            "x86_64-macos,\naarch64-macos, x86_64-windows or aarch64-windows. The default is " ++
+            "the platform jsn runs on.\n",
         stderr_text(&too_few),
     );
 
@@ -266,6 +275,46 @@ test "run reports a wrong --parallel count" {
         "jsn: '--parallel' takes a whole number from 1 to 256.\n" ++ main_module.usage_text,
         stderr_text(&result),
     );
+}
+
+//
+// Checks run reports a `--target` it does not know, then prints the usage and returns 2.
+//
+test "run reports a wrong --target" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+
+    const result = try run_in(temporary.dir, &.{ "jsn", "--target", "x86_64-plan9", "a.js", "a" });
+    try expectEqual(2, result.exit_code);
+    try expectEqualStrings(
+        "jsn: '--target' takes one of the targets below.\n" ++ main_module.usage_text,
+        stderr_text(&result),
+    );
+}
+
+//
+// Checks run writes the executable for the platform `--target` names, whatever platform it runs
+// on.
+//
+test "run writes the executable for the --target platform" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{
+        .sub_path = "hello.js",
+        .data = hello_source,
+    });
+
+    const result = try run_in(
+        temporary.dir,
+        &.{ "jsn", "--target", "aarch64-linux", "--parallel", "2", "hello.js", "hello" },
+    );
+    try expectEqual(0, result.exit_code);
+    try expectEqualStrings("", stderr_text(&result));
+    const written = try read_file(temporary.dir, "hello");
+    defer std.testing.allocator.free(written);
+    try expect(std.mem.startsWith(u8, written, std.elf.MAGIC));
+    const machine = std.mem.readInt(u16, written[18..20], .little);
+    try expectEqual(@intFromEnum(std.elf.EM.AARCH64), machine);
 }
 
 //
@@ -400,15 +449,33 @@ test "__run_parse_arguments reads the paths and the count" {
     try expectEqualStrings("a", plain.executable_path);
     try expectEqual(compiler.parallel_default, plain.parallel);
 
+    try expectEqual(target_module.host_target, plain.target);
+
     const parallel = try parse_arguments(&.{ "jsn", "--parallel", "4", "b.js", "b" });
     try expectEqualStrings("b.js", parallel.source_path);
     try expectEqualStrings("b", parallel.executable_path);
     try expectEqual(4, parallel.parallel);
+    try expectEqual(target_module.host_target, parallel.target);
+
+    const target = try parse_arguments(&.{ "jsn", "--target", "aarch64-macos", "c.js", "c" });
+    try expectEqualStrings("c.js", target.source_path);
+    try expectEqualStrings("c", target.executable_path);
+    try expectEqual(compiler.parallel_default, target.parallel);
+    try expectEqual(.aarch64_macos, target.target);
+
+    const both = try parse_arguments(
+        &.{ "jsn", "--target", "x86_64-windows", "--parallel", "3", "d.js", "d" },
+    );
+    try expectEqualStrings("d.js", both.source_path);
+    try expectEqualStrings("d", both.executable_path);
+    try expectEqual(3, both.parallel);
+    try expectEqual(.x86_64_windows, both.target);
 }
 
 //
 // Checks __run_parse_arguments returns why a command line is wrong: the wrong number of
-// arguments, a fourth argument with no `--parallel`, or a count it cannot read.
+// arguments, a fourth argument with no `--parallel`, an option given twice, or a count or target
+// it cannot read.
 //
 test "__run_parse_arguments reports a wrong command line" {
     try expectError(error.WrongArgumentCount, parse_arguments(&.{"jsn"}));
@@ -420,6 +487,20 @@ test "__run_parse_arguments reports a wrong command line" {
     try expectError(
         error.InvalidParallelCount,
         parse_arguments(&.{ "jsn", "--parallel", "x", "a.js", "a" }),
+    );
+    try expectError(
+        error.InvalidTarget,
+        parse_arguments(&.{ "jsn", "--target", "x86_64-plan9", "a.js", "a" }),
+    );
+    try expectError(
+        error.WrongArgumentCount,
+        parse_arguments(
+            &.{ "jsn", "--target", "x86_64-linux", "--target", "x86_64-linux", "a.js", "a" },
+        ),
+    );
+    try expectError(
+        error.WrongArgumentCount,
+        parse_arguments(&.{ "jsn", "--parallel", "2", "--parallel", "2", "a.js", "a" }),
     );
 }
 

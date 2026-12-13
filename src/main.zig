@@ -1,17 +1,27 @@
 //
-// The jsn command: compiles a jsn program, from its entry file and the files it imports, into a
-// Linux x86_64 executable, reporting each problem on standard error with a nonzero exit code.
+// The jsn command: compiles a jsn program, from its entry file and the files it imports, into an
+// executable for the platform it runs on or the one --target names, reporting each problem on
+// standard error with a nonzero exit code.
 //
 
 const std = @import("std");
+const aarch64_code = @import("lib/aarch64-code.zig");
+const aarch64_encoder = @import("lib/aarch64-encoder.zig");
 const ast = @import("lib/ast.zig");
 const code_generator = @import("lib/code-generator.zig");
+const code_place = @import("lib/code-place.zig");
 const compiler = @import("lib/compiler.zig");
 const diagnostic_module = @import("lib/diagnostic.zig");
 const elf_header = @import("lib/elf-header.zig");
+const macho_code_signature = @import("lib/macho-code-signature.zig");
+const macho_file = @import("lib/macho-file.zig");
+const measure = @import("measure.zig");
 const parser = @import("lib/parser.zig");
+const pe_file = @import("lib/pe-file.zig");
 const resolver = @import("lib/resolver.zig");
+const target_module = @import("lib/target.zig");
 const tokenizer = @import("lib/tokenizer.zig");
+const x86_64_code = @import("lib/x86-64-code.zig");
 const x86_64_encoder = @import("lib/x86-64-encoder.zig");
 
 const assert = std.debug.assert;
@@ -40,8 +50,10 @@ pub fn main(init: std.process.Init) !void {
 // The text run prints when the arguments are wrong.
 //
 pub const usage_text =
-    \\Usage: jsn [--parallel <count>] <source.js> <executable>
-    \\Compiles the jsn program <source.js> into the Linux x86_64 executable <executable>.
+    \\Usage: jsn [--parallel <count>] [--target <target>] <source.js> <executable>
+    \\Compiles the jsn program <source.js> into the executable <executable>.
+    \\<target> is the platform to write it for: x86_64-linux, aarch64-linux, x86_64-macos,
+    \\aarch64-macos, x86_64-windows or aarch64-windows. The default is the platform jsn runs on.
     \\
 ;
 
@@ -68,6 +80,9 @@ pub fn run(
                     compiler.parallel_max,
                 });
             },
+            error.InvalidTarget => {
+                try stderr.writeAll("jsn: '--target' takes one of the targets below.\n");
+            },
         }
         try stderr.writeAll(usage_text);
         return 2;
@@ -89,6 +104,7 @@ pub fn run(
         },
         .{
             .parallel = run_arguments.parallel,
+            .target = run_arguments.target,
         },
         &error_report,
     ) catch |err| switch (err) {
@@ -173,6 +189,11 @@ pub const RunArguments = struct {
     // The most files to load at once.
     //
     parallel: u32,
+
+    //
+    // The platform to write the executable for.
+    //
+    target: target_module.Target,
 };
 
 //
@@ -180,7 +201,7 @@ pub const RunArguments = struct {
 //
 pub const ArgumentError = error{
     //
-    // The command line has neither two paths nor `--parallel <count>` and two paths.
+    // The command line is not its options, each at most once, followed by two paths.
     //
     WrongArgumentCount,
 
@@ -188,37 +209,57 @@ pub const ArgumentError = error{
     // The count after `--parallel` is not a whole number from 1 to compiler.parallel_max.
     //
     InvalidParallelCount,
+
+    //
+    // The name after `--target` is not the name of a target.
+    //
+    InvalidTarget,
 };
 
 //
-// Reads `arguments`, the program name then `[--parallel <count>] <source.js> <executable>`, into
-// `run_arguments`, so run knows what to compile, or returns why the command line is wrong.
+// Reads `arguments`, the program name then `[--parallel <count>] [--target <target>] <source.js>
+// <executable>`, with the options in either order, into `run_arguments`, so run knows what to
+// compile, or returns why the command line is wrong.
 //
 pub fn __run_parse_arguments(
     arguments: []const [:0]const u8,
     run_arguments: *RunArguments,
 ) ArgumentError!void {
-    if (arguments.len == 3) {
-        run_arguments.* = .{
-            .source_path = arguments[1],
-            .executable_path = arguments[2],
-            .parallel = compiler.parallel_default,
-        };
-        return;
+    var parallel: ?u32 = null;
+    var target: ?target_module.Target = null;
+
+    //
+    // Each option takes two arguments and there are two options, so the loop runs at most twice
+    // and stops with two arguments left for the paths.
+    //
+    var index: u32 = 1;
+    while (arguments.len - index > 2) {
+        assert(index <= 3);
+        const option = arguments[index];
+        const value = arguments[index + 1];
+        if (std.mem.eql(u8, option, "--parallel") and parallel == null) {
+            parallel = __run_parse_arguments_count(value) orelse {
+                return error.InvalidParallelCount;
+            };
+        } else {
+            if (std.mem.eql(u8, option, "--target") and target == null) {
+                target = target_module.parse_target_name(value) orelse {
+                    return error.InvalidTarget;
+                };
+            } else {
+                return error.WrongArgumentCount;
+            }
+        }
+        index += 2;
     }
-    if (arguments.len != 5) {
+    if (arguments.len - index != 2) {
         return error.WrongArgumentCount;
     }
-    if (!std.mem.eql(u8, arguments[1], "--parallel")) {
-        return error.WrongArgumentCount;
-    }
-    const parallel = __run_parse_arguments_count(arguments[2]) orelse {
-        return error.InvalidParallelCount;
-    };
     run_arguments.* = .{
-        .source_path = arguments[3],
-        .executable_path = arguments[4],
-        .parallel = parallel,
+        .source_path = arguments[index],
+        .executable_path = arguments[index + 1],
+        .parallel = parallel orelse compiler.parallel_default,
+        .target = target orelse target_module.host_target,
     };
     assert(run_arguments.parallel >= 1);
     assert(run_arguments.parallel <= compiler.parallel_max);
@@ -331,13 +372,22 @@ test {
     // Zig runs only the tests of files the test binary refers to, so this block refers to every
     // module of the compiler.
     //
+    _ = aarch64_code;
+    _ = aarch64_encoder;
     _ = ast;
     _ = code_generator;
+    _ = code_place;
     _ = compiler;
     _ = diagnostic_module;
     _ = elf_header;
+    _ = macho_code_signature;
+    _ = macho_file;
+    _ = measure;
     _ = parser;
+    _ = pe_file;
     _ = resolver;
+    _ = target_module;
     _ = tokenizer;
+    _ = x86_64_code;
     _ = x86_64_encoder;
 }

@@ -14,6 +14,7 @@ const compiler = @import("compiler.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const parser = @import("parser.zig");
 const resolver = @import("resolver.zig");
+const target_module = @import("target.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -420,10 +421,39 @@ test "compile builds the executable of the example program" {
         gpa,
         &modules,
         &resolution,
+        target_module.host_target,
         &module_diagnostic,
     );
     defer gpa.free(expected);
     try expectEqualSlices(u8, expected, executable);
+}
+
+//
+// Checks compile writes the executable for the target its options name, not the platform it runs
+// on, with the strings of the program in it.
+//
+test "compile writes the executable for the target in its options" {
+    const gpa = std.testing.allocator;
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &imports_files,
+        .open_count = &open_count,
+    };
+    var error_report: compiler.ErrorReport = undefined;
+    const executable = try compiler.compile(
+        gpa,
+        std.testing.io,
+        "imports/main.js",
+        memory_file_opener(&memory_files),
+        .{
+            .parallel = 2,
+            .target = .aarch64_windows,
+        },
+        &error_report,
+    );
+    defer gpa.free(executable);
+    try expect(std.mem.startsWith(u8, executable, "MZ"));
+    try expect(std.mem.indexOf(u8, executable, "Hello from greetings.js\n") != null);
 }
 
 //
@@ -2097,7 +2127,12 @@ test "__compile_generate resolves and generates" {
             .modules = &modules,
             .import_targets = &import_targets_storage,
         };
-        const result = compiler.__compile_generate(gpa, &ordered_modules, &module_diagnostic);
+        const result = compiler.__compile_generate(
+            gpa,
+            &ordered_modules,
+            .x86_64_linux,
+            &module_diagnostic,
+        );
         if (body_index == 0) {
             const executable = try result;
             defer gpa.free(executable);
@@ -2110,7 +2145,7 @@ test "__compile_generate resolves and generates" {
         try expectEqual(3, module_diagnostic.diagnostic.location.column);
     }
     try expectEqualStrings(
-        code_generator.executable_size_message,
+        code_generator.x86_64_linux_size_limit.message,
         module_diagnostic.diagnostic.message,
     );
 }
@@ -2149,7 +2184,7 @@ fn generate_example(gpa: Allocator) !void {
     const executable = try compiler.__compile_generate(gpa, &.{
         .modules = &modules,
         .import_targets = &import_targets,
-    }, &module_diagnostic);
+    }, .aarch64_macos, &module_diagnostic);
     gpa.free(executable);
 }
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Smoke test: compiles examples/hello.js with the jsn compiler given as the first argument, runs
-# the executable it writes and checks its output and exit code. It also runs the executable with
-# standard output on /dev/full and checks it exits with code 1, because a write there fails.
+# the executable it writes and checks its output and exit code. It also checks the executable
+# exits with code 1 when a write to standard output fails, through smoke_test_check_write_failure
+# in scripts/smoke-test-lib.sh.
 #
 
 set -euo pipefail
@@ -41,13 +42,9 @@ if ! cmp "$work_directory/expected.txt" "$work_directory/output.txt"; then
   exit 1
 fi
 
-set +e
-"$executable" > /dev/full
-full_exit_code=$?
-set -e
-if [ "$full_exit_code" -ne 1 ]; then
-  echo "FAIL: Writing to /dev/full gave exit code $full_exit_code instead of 1." >&2
-  exit 1
-fi
+source "$repository_root/scripts/smoke-test-lib.sh"
+smoke_test_work_directory=$work_directory
+smoke_test_executable=$executable
+smoke_test_check_write_failure examples/hello.js
 
 echo "PASS: examples/hello.js compiled, printed 'Hello, world!' and exited with code 0."

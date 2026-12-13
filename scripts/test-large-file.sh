@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #
 # Smoke test: generates a program of two modules, each 64 MiB, almost all of it whitespace between
-# its statements, compiles it with the jsn compiler given as the first argument under GNU time and
-# checks that the compiler's peak memory stayed under 32 MiB, half the size of either file. The
-# compiler streams each file and keeps only names and messages, so a file larger than the memory
-# it uses still compiles. It then runs the executable and checks its output and exit codes.
+# its statements, compiles it with the jsn compiler given as the first argument under the measure
+# command beside it and checks that the compiler's peak memory stayed under 32 MiB, half the size
+# of either file. The compiler streams each file and keeps only names and messages, so a file
+# larger than the memory it uses still compiles. It then runs the executable and checks its output
+# and exit codes, including the failure exit through smoke_test_check_write_failure in
+# scripts/smoke-test-lib.sh.
 #
 
 set -euo pipefail
@@ -16,9 +18,9 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 compiler=$1
-gnu_time=/usr/bin/time
-if [ ! -x "$gnu_time" ]; then
-  echo "FAIL: This test needs GNU time at $gnu_time to measure the compiler's peak memory." >&2
+measure="$(dirname "$compiler")/measure"
+if [ ! -x "$measure" ]; then
+  echo "FAIL: This test needs measure at $measure, which zig build builds beside the compiler, to measure the compiler's peak memory." >&2
   exit 1
 fi
 
@@ -57,12 +59,12 @@ write_padding() {
 } > "$work_directory/far.js"
 
 executable="$work_directory/program"
-if ! "$gnu_time" -f '%M' -o "$work_directory/peak-kib.txt" \
+if ! "$measure" "$work_directory/measurement.txt" \
   "$compiler" "$work_directory/main.js" "$executable"; then
   echo "FAIL: The compiler could not compile the generated program." >&2
   exit 1
 fi
-peak_kib=$(tail -n 1 "$work_directory/peak-kib.txt")
+read -r _ peak_kib < "$work_directory/measurement.txt"
 if [ "$peak_kib" -ge "$memory_limit_kib" ]; then
   echo "FAIL: The compiler's peak memory was $peak_kib KiB, not under $memory_limit_kib KiB." >&2
   exit 1
@@ -84,13 +86,9 @@ if ! cmp -s "$work_directory/expected.txt" "$work_directory/output.txt"; then
   exit 1
 fi
 
-set +e
-"$executable" > /dev/full
-full_exit_code=$?
-set -e
-if [ "$full_exit_code" -ne 1 ]; then
-  echo "FAIL: Writing to /dev/full gave exit code $full_exit_code instead of 1." >&2
-  exit 1
-fi
+source "$repository_root/scripts/smoke-test-lib.sh"
+smoke_test_work_directory=$work_directory
+smoke_test_executable=$executable
+smoke_test_check_write_failure "the generated program"
 
 echo "PASS: Two 64 MiB files compiled with a peak of $peak_kib KiB, and the executable printed what it should."
