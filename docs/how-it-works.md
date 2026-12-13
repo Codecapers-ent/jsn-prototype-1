@@ -40,6 +40,32 @@ The linker runs once, on the calling thread, after every module has its machine 
 - **Startup.** A small startup routine is the executable's entry point. On macOS and Windows it gathers the addresses of the system library functions the runtime calls, then it calls `jsn_runtime_start`, which never returns.
 - **File formats.** The linker writes an ELF file for Linux, a Mach-O file for macOS, with its imports from libSystem and an ad-hoc code signature, and a PE file for Windows, with its imports from kernel32.dll. It streams the parts of the file to disk in order.
 
+### Stage timings
+
+`--timings` prints how long each stage of a compile took, so a person can see where the time goes and the performance tests can hold each stage to a target of its own. `main.zig` starts a stage clock from `stage-clock.zig` once it has read the arguments and passes it to `compile` in its options, which hands it to the linker. Each stage is marked done as it ends, on the calling thread, and its time runs from the end of the stage before it, so the times add up to the whole compile. `compile` writes the executable through its output before it frees the modules, so `main.zig` marks the write stage in that output and adds the freeing before and after it to the free stage:
+
+| Stage | Ends when | Marked by |
+| --- | --- | --- |
+| `load` | Every module is loaded, parsed, analysed, lowered and compiled to machine code by the workers, and the load order is known. | `compile` |
+| `resolve` | Every import of every module points at the exporting module's binding. | The linker |
+| `layout` | The place of every module's code, the runtime image's segments and the data is known, and the size limits are checked. | The linker |
+| `generate` | The code, the relocations, the program info, the startup routine and the headers are in the executable's parts. | The linker |
+| `free` | The linker's lists, the modules and the workers' memory are freed and the workers have stopped. | `main.zig` |
+| `write` | The executable is written to its file. | `main.zig` |
+
+Without `--timings` the compiler gets no clock, and marking a stage does nothing. The clock is the monotonic clock `std.Io` gives, which does not jump when the system time is changed. `main.zig` prints the times on standard error after writing the executable, one line a stage, after a first line that names the target the compile was for:
+
+```
+Timings in seconds, compiling for x86_64-linux:
+load 0.1112
+resolve 0.0174
+layout 0.0080
+generate 0.0579
+free 0.0105
+write 0.0469
+total 0.2519
+```
+
 ## The compiled code and the runtime
 
 Compiled code and the runtime meet at one calling convention, the C ABI of the target processor: System V on x86_64, Windows included, and AAPCS64 on aarch64. Every argument and every result is a 64-bit word.
@@ -67,7 +93,7 @@ jsn does not support `eval`. It compiles programs ahead of time, and a direct `e
 
 - The compiler never holds a whole source file in memory. Each worker reads through a fixed buffer, and the parser keeps the syntax tree of one top-level item at a time. So the memory a parse takes grows with the largest item in a file, not with the size of the file.
 - Lowering keeps what each module needs for hoisting and linking, and the generated code. So the memory a compile takes grows with the generated code, not with the size of the source.
-- The linker streams the executable to disk part by part.
+- The linker streams the executable to disk part by part. It hands the file at most 8 MiB at a time, because on Windows one write of a whole 100 MiB executable takes about 0.66 s while the same bytes in 8 MiB writes take about 0.03 s, and the smaller writes cost nothing on the other platforms.
 
 [performance.md](performance.md) lists the time and memory targets the performance tests hold the compiler to.
 
