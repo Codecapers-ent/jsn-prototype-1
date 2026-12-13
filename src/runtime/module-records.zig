@@ -5,9 +5,11 @@
 //
 
 const std = @import("std");
+const async_function = @import("async-function.zig");
 const errors = @import("errors.zig");
 const function = @import("function.zig");
 const gc = @import("gc.zig");
+const inspect = @import("inspect.zig");
 const module_namespace = @import("module-namespace.zig");
 const object = @import("object.zig");
 const program_info = @import("program-info.zig");
@@ -99,6 +101,12 @@ pub const ModuleRecord = struct {
     // Its import.meta object, or UNDEFINED until made.
     //
     import_meta: Value = undefined_value,
+
+    //
+    // The string jsn_module_await gave for the top-level await its body last waited at (the line
+    // and caret node's unsettled top-level await warning prints), or UNDEFINED before its first.
+    //
+    await_location: Value = undefined_value,
 };
 
 //
@@ -180,6 +188,7 @@ pub fn mark_module_records(rt: *Runtime, mark_stack: *gc.MarkStack) void {
         gc.mark_word(rt, mark_stack, record.evaluation_error);
         gc.mark_word(rt, mark_stack, record.namespace);
         gc.mark_word(rt, mark_stack, record.import_meta);
+        gc.mark_word(rt, mark_stack, record.await_location);
     }
 }
 
@@ -467,6 +476,45 @@ pub fn async_module_rejected(rt: *Runtime, index: u64, reason: Value) void {
     }
     if (record.top_level_promise != undefined_value) {
         promise.reject_promise(rt, record.top_level_promise, reason);
+    }
+}
+
+//
+// Awaits `value` at a top-level await of module `index`'s body, first keeping `location` (the
+// await's line and caret) so append_unsettled_top_level_awaits can name it if the await never
+// settles.
+//
+pub fn module_await(rt: *Runtime, index: u64, value: Value, location: Value) Thrown!Value {
+    assert(value_module.is_string(location));
+    record_of(rt, index).await_location = location;
+    return async_function.await_value(rt, value);
+}
+
+//
+// Appends to `text` node's warning for each module whose body is still waiting at a top-level
+// await, in the order the modules started evaluating. run_program writes it to standard error
+// when the event loop has run out of work while the entry module's evaluation is still pending,
+// and then exits with code 13 as node does.
+//
+pub fn append_unsettled_top_level_awaits(rt: *Runtime, text: *inspect.Text) void {
+    const gpa = runtime_state.system_allocator(rt);
+    var waiting: std.ArrayList(u64) = .empty;
+    defer waiting.deinit(gpa);
+
+    for (table_of(rt).records, 0..) |*record, index| {
+        if (record.status == .evaluating_async and record.await_location != undefined_value) {
+            waiting.append(gpa, index) catch {
+                runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+            };
+        }
+    }
+    std.mem.sort(u64, waiting.items, rt, __async_module_fulfilled_less);
+    for (waiting.items) |index| {
+        inspect.append_bytes(rt, text, "Warning: Detected unsettled top-level await at ");
+        append_file_url(rt, text, program_info.path_of(info_of(rt, index)));
+        inspect.append_string_units(rt, text, record_of(rt, index).await_location);
+        // node ends the warning with a blank line and two more line feeds.
+        inspect.append_bytes(rt, text, "\n\n\n\n");
     }
 }
 

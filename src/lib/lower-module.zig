@@ -382,12 +382,14 @@ pub fn deinit_module_records(gpa: Allocator, records: *ModuleRecords) void {
 
 //
 // Lowers the module whose top-level items are `items` in `tree` (the whole module's tree, which
-// it only reads) into `lowered`, which the caller frees with free_lowered_module.
+// it only reads) into `lowered`, which the caller frees with free_lowered_module. `source` is the
+// module's source text, borrowed, for the source lines of top-level awaits, or empty.
 //
 pub fn lower_module(
     gpa: Allocator,
     tree: *const Tree,
     items: []const NodeIndex,
+    source: []const u8,
     lowered: *LoweredModule,
 ) Allocator.Error!void {
     assert(tree.nodes.items.len < no_index);
@@ -398,6 +400,7 @@ pub fn lower_module(
     var module: ModuleLowering = undefined;
     try lower_context.init_module_lowering(gpa, &module, tree, &analysis);
     defer lower_context.deinit_module_lowering(gpa, &module);
+    module.source = source;
     var records: ModuleRecords = .{
         .import_bindings = .empty,
         .local_exports = .empty,

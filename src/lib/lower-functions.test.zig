@@ -19,10 +19,10 @@ test "a generator yields and delegates, and for-of steps and closes its iterator
     );
 }
 
-test "an async function and top-level await both await through jsn_await" {
+test "an async function awaits through jsn_await and top-level await through jsn_module_await" {
     try expect_calls_in_order(
         "async function f() { await 1; }\nawait f();\n",
-        &.{ "jsn_function_create", "jsn_await", "jsn_call", "jsn_await" },
+        &.{ "jsn_function_create", "jsn_await", "jsn_call", "jsn_module_await" },
     );
 }
 

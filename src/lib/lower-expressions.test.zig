@@ -147,3 +147,50 @@ test "__numeric_literal_bits_radix skips separators and leading zeros" {
     try std.testing.expectEqual(@as(f64, 255), radix("00_ff", 4));
     try std.testing.expectEqual(@as(f64, 8), radix("0_10", 3));
 }
+
+test "a top-level await records its location through jsn_module_await, a nested one does not" {
+    try expect_calls_in_order(
+        "const x = 1;\n  if (x) { await new Promise(() => {}); }\n",
+        &.{ "jsn_module_await" },
+    );
+    try expect_no_call("const f = async () => { await 1; };\n", "jsn_module_await");
+    try check_allocation_failures("await 1;\n");
+}
+
+//
+// Calls append_await_location on `source` at `line` and `column` and checks the text it makes.
+//
+fn expect_await_location(source: []const u8, line: u64, column: u64, expected: []const u8) !void {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    try lower_expressions.append_await_location(
+        std.testing.allocator,
+        &text,
+        source,
+        .{ .line = line, .column = column },
+    );
+    try std.testing.expectEqualStrings(expected, text.items);
+}
+
+test "append_await_location gives the line number, the source line and a caret in UTF-16 units" {
+    //
+    // The caret counts UTF-16 code units as node does: one for a two-byte character and two for a
+    // four-byte one. A carriage return before the line feed is not part of the line, and a line
+    // the source does not reach prints empty.
+    //
+    try expect_await_location("await p\n", 1, 1, ":1\nawait p\n^");
+    try expect_await_location("a\r\n  x = await p\r\nb", 2, 7, ":2\n  x = await p\n      ^");
+    try expect_await_location("é; 😀 = await p", 1, 12, ":1\né; 😀 = await p\n        ^");
+    try expect_await_location("", 3, 2, ":3\n\n^");
+    try expect_await_location("one\n", 2, 1, ":2\n\n^");
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, __append_await_location_fails, .{});
+}
+
+//
+// Calls append_await_location once with the allocator under test, for checkAllAllocationFailures.
+//
+fn __append_await_location_fails(gpa: std.mem.Allocator) !void {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    try lower_expressions.append_await_location(gpa, &text, "await p", .{ .line = 1, .column = 1 });
+}

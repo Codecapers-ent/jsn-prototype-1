@@ -9,6 +9,7 @@
 //
 
 const std = @import("std");
+const diagnostic = @import("diagnostic.zig");
 const ir = @import("ir.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const scope_analysis = @import("scope-analysis.zig");
@@ -174,7 +175,11 @@ pub fn lower_expression(
         .yield_expression => |fields| try lower_yield(gpa, function, fields, destination),
         .await_expression => |argument| {
             try lower_expression(gpa, function, argument, destination);
-            try call(gpa, function, destination, "jsn_await", &.{destination});
+            if (function.kind == .async_module_body) {
+                try lower_top_level_await(gpa, function, node, destination);
+            } else {
+                try call(gpa, function, destination, "jsn_await", &.{destination});
+            }
         },
         else => unreachable,
     }
@@ -1237,6 +1242,84 @@ pub fn lower_meta_property(
     try lower_context.load_blob_word(gpa, function, index, data);
     try call(gpa, function, destination, "jsn_import_meta", &.{index});
     release_slots(function, mark);
+}
+
+//
+// Appends the await of a module body's top-level `await` expression `node`, whose operand is in
+// `destination` and which leaves the awaited value there. It calls jsn_module_await with the
+// module's index and the text node prints after the file URL when the program ends with the module
+// still waiting there: `:<line>`, the source line and a caret under the `await`.
+//
+pub fn lower_top_level_await(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    node: NodeIndex,
+    destination: ir.Slot,
+) Allocator.Error!void {
+    assert(function.kind == .async_module_body);
+
+    const location = lower_context.node_of(function, node).location;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+
+    try append_await_location(gpa, &text, function.module.source, location);
+    const data = try lower_context.module_index_blob(gpa, function.module);
+    const mark = slot_mark(function);
+    const index = new_slot(function);
+    const location_text = new_slot(function);
+    try lower_context.load_blob_word(gpa, function, index, data);
+    try lower_context.load_string(gpa, function, location_text, text.items);
+    try call(gpa, function, destination, "jsn_module_await", &.{ index, destination, location_text });
+    release_slots(function, mark);
+}
+
+//
+// Appends to `text` where an `await` at `location` in `source` is, as node's unsettled top-level
+// await warning prints it after the file URL: `:<line>`, a line feed, the source line, a line
+// feed, and spaces up to the await's column (in UTF-16 code units, as node counts) then `^`. The
+// source line is empty when `source` does not reach the line, as when the compiler did not read
+// the source again.
+//
+pub fn append_await_location(
+    gpa: Allocator,
+    text: *std.ArrayList(u8),
+    source: []const u8,
+    location: diagnostic.SourceLocation,
+) Allocator.Error!void {
+    assert(location.line >= 1);
+    assert(location.column >= 1);
+
+    var line_start: u64 = 0;
+    var line: u64 = 1;
+    while (line < location.line and line_start < source.len) {
+        const end = std.mem.indexOfScalarPos(u8, source, line_start, '\n') orelse source.len;
+        line_start = end + 1;
+        line += 1;
+    }
+    var line_text: []const u8 = "";
+    if (line == location.line and line_start < source.len) {
+        const end = std.mem.indexOfScalarPos(u8, source, line_start, '\n') orelse source.len;
+        line_text = std.mem.trimEnd(u8, source[line_start..end], "\r");
+    }
+    var number: [20]u8 = undefined;
+    const digits = std.fmt.bufPrint(&number, "{d}", .{location.line}) catch unreachable;
+    try text.append(gpa, ':');
+    try text.appendSlice(gpa, digits);
+    try text.append(gpa, '\n');
+    try text.appendSlice(gpa, line_text);
+    try text.append(gpa, '\n');
+    const prefix = line_text[0..@min(location.column - 1, line_text.len)];
+    for (prefix) |byte| {
+        // A UTF-16 code unit for each byte that starts a UTF-8 sequence, and a second for each
+        // four-byte sequence, which is a surrogate pair.
+        if (byte & 0xC0 != 0x80) {
+            try text.append(gpa, ' ');
+        }
+        if (byte >= 0xF0) {
+            try text.append(gpa, ' ');
+        }
+    }
+    try text.append(gpa, '^');
 }
 
 //

@@ -6,7 +6,9 @@ const std = @import("std");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
 const property_table = @import("property-table.zig");
+const runtime_state = @import("runtime-state.zig");
 const test_runtime = @import("test-runtime.zig");
+const value_array = @import("value-array.zig");
 const value_module = @import("value.zig");
 
 const testing = std.testing;
@@ -242,4 +244,28 @@ test "module namespace objects dispatch to module-namespace.zig" {
     try testing.expect(try object.delete(rt, namespace, key));
     const keys = try object.own_property_keys(rt, namespace);
     try testing.expectEqual(@as(usize, 0), object.keys_of(keys).len);
+}
+
+test "has_property on a namespace answers from the export names without reading a binding" {
+    //
+    // The namespace is made by hand with one export name and a module index no module record has,
+    // so reading the binding would fail the test: [[HasProperty]] of a string must not read it
+    // (ECMA-262 10.4.6.7), while a symbol goes to the ordinary lookup.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const made = object.allocate_object(rt, object_layout.ModuleNamespaceObject, .module_namespace, value_module.null_value);
+    made.module_index = 7;
+    const count = object.key_from_bytes(rt, "count");
+    made.names = value_array.value_array_from(rt, &.{count});
+    made.name_count = 1;
+    const namespace = object_layout.value_of_object(&made.object);
+    const tag = runtime_state.well_known_symbol(rt, .to_string_tag);
+    object.add_property(rt, namespace, tag, test_runtime.text(rt, "Module"), value_module.undefined_value, 0);
+    try testing.expect(try object.has_property(rt, namespace, count));
+    try testing.expect(!try object.has_property(rt, namespace, object.key_from_bytes(rt, "missing")));
+    try testing.expect(try object.has_property(rt, namespace, tag));
+    try testing.expect(!try object.has_property(rt, namespace, runtime_state.well_known_symbol(rt, .iterator)));
 }

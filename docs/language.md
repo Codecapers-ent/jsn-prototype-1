@@ -364,6 +364,8 @@ Program
 - Every module that a static import or an `import()` with a string literal names is compiled into the executable. An `import()` with any other specifier returns a rejected promise.
 - Imported bindings are live: an importer sees the exporter's current value. The compiler reports a `SyntaxError` for an import of a name the exporter does not export, or exports ambiguously through `export *`.
 - Modules may import each other in a cycle. The runtime evaluates the module graph in the order the specification gives, and a module with top-level `await` delays the modules that import it until it finishes.
+- A program whose entry module is still waiting when nothing is left to run, because a top-level `await` never settled, prints node's `Warning: Detected unsettled top-level await at <file URL>:<line>` for each module still waiting, with the source line and a caret under the `await`, and exits with code 13.
+- A module namespace object answers `name in namespace` from the module's export names, without reading the binding, so it gives `true` for an exported `let` even before the exporting module has run. Reading that binding before then throws a `ReferenceError`.
 - The load order of the modules is the entry module first, then breadth first through the imports, in the order each module declares them, with each file in it once. The compiler loads files in parallel and they finish in any order, but the executable and the errors follow the load order, so the same files always give the same executable and the same error.
 - A file can be any size. The compiler reads each file as a stream and never holds a whole file in memory.
 
