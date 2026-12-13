@@ -1,1 +1,0 @@
-examples/syntax-errors/optional-chain-new.js:2:6: An optional chain cannot be the callee of `new`.

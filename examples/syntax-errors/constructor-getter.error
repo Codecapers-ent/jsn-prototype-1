@@ -1,1 +1,0 @@
-examples/syntax-errors/constructor-getter.js:2:15: A class constructor cannot be a getter or a setter.

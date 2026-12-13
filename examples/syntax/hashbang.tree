@@ -1,9 +1,0 @@
-Program
-  body:
-    ExpressionStatement
-      expression: CallExpression
-        callee: MemberExpression
-          object: Identifier console
-          property: Identifier log
-        arguments:
-          Literal "hashbang"

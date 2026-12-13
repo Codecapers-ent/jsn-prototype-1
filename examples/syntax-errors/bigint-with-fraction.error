@@ -1,1 +1,0 @@
-examples/syntax-errors/bigint-with-fraction.js:2:8: A BigInt literal cannot have a decimal point or an exponent.

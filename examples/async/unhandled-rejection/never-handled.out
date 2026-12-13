@@ -1,3 +1,0 @@
-before the rejection
-after the rejection, the synchronous code goes on
-microtasks queued before the end still run

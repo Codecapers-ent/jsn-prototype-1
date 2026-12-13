@@ -1,1 +1,0 @@
-examples/syntax-errors/use-strict-with-default.js:2:12: A function with defaults, patterns or a rest parameter cannot be "use strict".

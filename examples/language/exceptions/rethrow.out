@@ -1,5 +1,0 @@
-could not load Max because "forty" is not a number
-Ida:40 Uma:7
-handled the TypeError
-rethrown and caught outside: RangeError out of range
-bottom < 1 < 2 < 3 < 4

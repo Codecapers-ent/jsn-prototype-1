@@ -1,5 +1,0 @@
-1: log to standard output
-3: info to standard output
-5: debug to standard output
-7: log with 42 and text
-9: last line

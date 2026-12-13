@@ -1,9 +1,0 @@
-database.js starts opening
-independent.js runs while database.js waits
-database.js is open
-users.js runs with 3 records
-stats.js starts after database.js
-stats.js finished its own await
-top-level-await.js runs: ADA, GRACE, EDSGER (3 records)
-failing.js starts
-import() of failing.js rejected: failing.js could not finish

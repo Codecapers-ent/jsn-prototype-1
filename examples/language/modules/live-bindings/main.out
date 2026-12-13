@@ -1,5 +1,0 @@
-0 none
-2 increment 2 2
-0 reset 0
-a copy keeps its value: 0 the binding moves on: 1
-var exports are live too

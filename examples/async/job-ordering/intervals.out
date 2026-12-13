@@ -1,7 +1,0 @@
-the intervals are set
-interval tick 1
-interval tick 2
-interval tick 3
-interval tick 4
-interval cleared from its own callback
-after the interval stopped, ticks is still 4

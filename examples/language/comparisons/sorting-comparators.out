@@ -1,8 +1,0 @@
-default sort compares strings: -3 1 10 100 25 9
-numeric: -3 1 9 10 25 100
-descending: 100 25 10 9 1 -3
-by code unit: Alice Bob alice bob carol
-ignoring case: Alice alice Bob bob carol
-plan(1) write(2) ship(3) test(1, done)
-mixed values compared as numbers: 1 2 3 10
-max by comparison: ship

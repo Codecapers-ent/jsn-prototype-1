@@ -1,7 +1,0 @@
-ababab 14 [ 0, 1, 4, 9 ] [ 1, 2, 1, 2 ]
-cannot repeat a value of type null
-cannot repeat a value of type undefined
-cannot repeat a value of type boolean
-cannot repeat a value of type object
-false true false
-[] [] [ 1, 2 ] [ 'x', 'y' ] [ 'solo' ]

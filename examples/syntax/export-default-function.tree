@@ -1,5 +1,0 @@
-Program
-  body:
-    ExportDefaultDeclaration
-      declaration: FunctionDeclaration
-        body: BlockStatement

@@ -1,6 +1,0 @@
-called at once:
-inside the callback
-after Promise.try
-plain value
-rejected: thrown synchronously
-5

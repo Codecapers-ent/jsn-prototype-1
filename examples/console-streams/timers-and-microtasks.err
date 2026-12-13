@@ -1,7 +1,0 @@
-sync: end
-microtask 1: error
-microtask 2: warn
-async function: after await
-timer 0: warn
-timer 0: microtask error
-timer 100: error

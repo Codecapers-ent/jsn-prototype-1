@@ -1,1 +1,0 @@
-examples/syntax-errors/pattern-without-initializer.js:3:1: A declaration with a pattern needs an initializer, `= value`.

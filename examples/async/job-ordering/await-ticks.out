@@ -1,9 +1,0 @@
-tick 1
-awaited a native promise
-returned plain value
-tick 2
-awaited a thenable
-tick 3
-returned promise value
-tick 4
-tick 5

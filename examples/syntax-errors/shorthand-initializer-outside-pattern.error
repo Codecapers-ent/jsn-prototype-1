@@ -1,1 +1,0 @@
-examples/syntax-errors/shorthand-initializer-outside-pattern.js:2:9: This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.

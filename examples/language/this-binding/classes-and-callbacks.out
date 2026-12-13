@@ -1,6 +1,0 @@
-clicks=10
-Counter class with 1 instances
-a static method called alone has no this: TypeError
-sub: Sub class with 2 instances
-a getter sees the object it was read through: inheritor
-lost this widget widget

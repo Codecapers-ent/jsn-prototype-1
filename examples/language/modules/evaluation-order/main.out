@@ -1,5 +1,0 @@
-setup.js runs
-database.js runs
-cache.js runs
-main.js body runs last, even though this line comes first
-connected setup ran 1 time

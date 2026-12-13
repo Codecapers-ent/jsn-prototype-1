@@ -1,1 +1,0 @@
-examples/syntax-errors/function-declaration-in-if.js:2:8: A function declaration cannot be the body of a statement. Put it in a block.

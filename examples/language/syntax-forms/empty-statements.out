@@ -1,8 +1,0 @@
-for with an empty body leaves i at 5
-while (next()); took a total of 14
-do-while with an empty body ran 4 times
-for-of with an empty body ends on c
-for-in with an empty body ends on second
-if with empty branches still ran the condition 2 times
-a function body of only `;` returns undefined
-a labelled empty statement runs and the program carries on

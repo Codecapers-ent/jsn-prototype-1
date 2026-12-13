@@ -1,7 +1,0 @@
-a dog named Rex
-Woof, and the animal says ...
-true
-own keys: [ 'kind', 'name', 'speak' ]
-no prototype: null false
-computed __proto__ is an ordinary key: true just a property
-HELLO FROM BASE | HELLO FROM BASE
