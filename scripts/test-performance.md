@@ -13,4 +13,4 @@ scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
 | `<log-directory>` | Yes | The directory to write each test's log and the results file to. It is made if it does not exist. |
 | `<test-to-skip>...` | No | The names of tests to leave out, such as `perf-parallel-scaling`. A skipped test is not run and is not in the overview. CI leaves out `perf-parallel-scaling`. |
 
-It prints each test's log as it goes, so every measurement shows in a CI log, then the overview, which it also appends to the run summary in CI. It exits with code 0 and prints `PASS` when every test met its targets, and exits with code 1 and prints `FAIL` otherwise.
+It prints each test's log as it goes, so every measurement shows in a CI log, then the overview, which it also appends to the run summary in CI. In CI, where GitHub sets `CI` to `true`, every time target is multiplied by 20 and every memory target by 1.5, as [docs/performance.md](../docs/performance.md#targets-in-ci) explains. It exits with code 0 and prints `PASS` when every test met its targets, and exits with code 1 and prints `FAIL` otherwise.
