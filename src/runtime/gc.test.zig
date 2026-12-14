@@ -65,7 +65,7 @@ test "collect_garbage keeps a string a stack slot holds" {
     const rt = harness.rt;
     // TestRuntime.init records its own frame as the stack base, which lies below this test's
     // frame, so the scan would miss this test's locals without moving the base up.
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     var kept: Value = test_runtime.text(rt, "a string kept alive by the native stack");
     const slot: *volatile Value = &kept;
     gc.collect_garbage(rt);
@@ -230,7 +230,7 @@ test "a WeakRef's target is cleared once nothing else reaches it, a reachable on
     harness.init();
     defer harness.deinit();
     const rt = harness.rt;
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     const dead = weak_ref_to_garbage(rt);
     const target = new_object(rt);
     const alive = test_runtime.construct(rt, "WeakRef", &.{target}).value;
@@ -244,7 +244,7 @@ test "WeakMap entries die with their keys and values are marked through live key
     harness.init();
     defer harness.deinit();
     const rt = harness.rt;
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     const empty_map = test_runtime.construct(rt, "WeakMap", &.{}).value;
     const map = test_runtime.construct(rt, "WeakMap", &.{}).value;
     try add_garbage_entry(rt, map);
@@ -289,7 +289,7 @@ test "WeakSet members die when nothing else reaches them" {
     harness.init();
     defer harness.deinit();
     const rt = harness.rt;
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     const set = test_runtime.construct(rt, "WeakSet", &.{}).value;
     try add_garbage_member(rt, set);
     const member = new_object(rt);
@@ -304,7 +304,7 @@ test "FinalizationRegistry queues cleanup(held) for dead targets and forgets dea
     harness.init();
     defer harness.deinit();
     const rt = harness.rt;
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     const calls = test_runtime.construct(rt, "Array", &.{}).value;
     const push = test_runtime.lookup(rt, "Array.prototype.push");
     const cleanup = try function.create_bound_function(rt, push, calls, &.{});

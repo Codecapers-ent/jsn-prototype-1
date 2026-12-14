@@ -90,7 +90,7 @@ test "DataView get and set every type in both byte orders" {
     var platform: platform_module.Platform = undefined;
     const rt = value_array_test.create_test_runtime(&platform);
     defer _ = realm.destroy_runtime(rt);
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     const buffer = try make_buffer(rt, 16, null);
     const view = try make_view(rt, &.{buffer});
     const bytes = buffer_module.bytes_of(buffer_module.buffer_of(view_buffer(view)));
@@ -152,7 +152,7 @@ test "DataView methods and constructor through their installed functions" {
     harness.init();
     defer harness.deinit();
     const rt = harness.rt;
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     const n = test_runtime.number;
     const yes = value_module.from_boolean(true);
     const buffer = test_runtime.construct(rt, "ArrayBuffer", &.{n(8)}).value;

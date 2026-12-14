@@ -50,7 +50,7 @@ test "check_stack passes on a healthy stack and throws a RangeError past the lim
     host.init();
     defer host.deinit();
     const rt = host.rt;
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     try stack_limit.check_stack(rt);
     try object.enter_native(rt);
     object.leave_native(rt);
@@ -59,5 +59,5 @@ test "check_stack passes on a healthy stack and throws a RangeError past the lim
     rt.pending_exception = @import("value.zig").undefined_value;
     try testing.expectError(error.Thrown, object.enter_native(rt));
     try testing.expectEqual(@as(u64, 0), rt.native_depth);
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
 }

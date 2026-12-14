@@ -252,7 +252,7 @@ test "transfer keeps a resizable buffer resizable and checks its maximum" {
     harness.init();
     defer harness.deinit();
     const rt = harness.rt;
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     const n = test_runtime.number;
     const options = object.create_plain_object(rt);
     try object.set_property(rt, options, define.key_of(rt, "maxByteLength"), n(8));
