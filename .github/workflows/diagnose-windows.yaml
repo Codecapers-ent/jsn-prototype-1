@@ -1,0 +1,42 @@
+#
+# A one-off diagnosis of the intermittent Windows smoke failures: runs three examples many times
+# in several ways on the windows-2025 runner. It runs only on pushes to claude/bold-curie-d4ad54.
+#
+name: Diagnose Windows writes
+
+on:
+  push:
+    branches:
+      - claude/bold-curie-d4ad54
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Diagnose Windows writes
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Keep line feeds in the checkout
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Build the compiler
+        run: zig build
+
+      - name: Install node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Run the examples many times
+        shell: bash
+        run: diag/windows-writes.sh
