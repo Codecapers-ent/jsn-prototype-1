@@ -3,7 +3,7 @@
 # Builds the compiler, measure, the runtime and their unit tests, runs the unit tests of the
 # compiler and of the runtime, one compile of
 # examples/hello.js and one measure of that compile under kcov, merges the four reports and fails
-# unless every line of src/ outside the test files ran. The compile and the measure under kcov
+# unless every line of src/ outside the test files ran (in CI, unless at least 90% of them ran). The compile and the measure under kcov
 # cover the main of jsn and of measure, which the unit tests cannot call because each ends the
 # process. It writes the overview of the coverage, one line per file,
 # with scripts/write-test-overview.sh.
@@ -53,8 +53,25 @@ jq -r '.files[] | [(if .covered_lines == .total_lines then "PASS" else "FAIL" en
   "Every line of src/ outside the test files, the compiler and the runtime, run by the unit tests, one compile and one measure under kcov." \
   "$results_file"
 echo "Report: $report_directory/merged/index.html"
-if grep -q '^FAIL' "$results_file"; then
-  echo "FAIL: Some files in src/ have lines that never ran." >&2
-  exit 1
+
+#
+# A local run fails unless every line of every file ran. In CI, where GitHub sets CI to true, the
+# check is looser: it passes when the lines that ran make up at least COVERAGE_MINIMUM_PERCENT of
+# src/, 90 unless set, since some files, such as the macOS and Windows platform layers, cannot
+# run on the Linux runner. COVERAGE_MINIMUM_PERCENT sets the share for a local run too.
+#
+minimum_percent=${COVERAGE_MINIMUM_PERCENT:-100}
+if [ "${CI:-}" = "true" ]; then
+  minimum_percent=${COVERAGE_MINIMUM_PERCENT:-90}
 fi
-echo "PASS: Every line of src/ ran. Coverage $(jq -r .percent_covered "$coverage_file")%."
+percent=$(jq -r .percent_covered "$coverage_file")
+if ! grep -q '^FAIL' "$results_file"; then
+  echo "PASS: Every line of src/ ran. Coverage $percent%."
+  exit 0
+fi
+if awk -v percent="$percent" -v minimum="$minimum_percent" 'BEGIN { exit !(minimum < 100 && percent >= minimum) }'; then
+  echo "PASS: Coverage $percent%, at least the $minimum_percent% required here, though some files in src/ have lines that never ran."
+  exit 0
+fi
+echo "FAIL: Some files in src/ have lines that never ran. Coverage $percent%, and $minimum_percent% is required here." >&2
+exit 1

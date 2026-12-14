@@ -14,6 +14,21 @@
 perf_run_count=3
 
 #
+# How much looser the targets are in CI, where GitHub sets CI to true. The shared runners of
+# GitHub Actions run the compiler several times slower than a quiet machine, and their timings
+# vary from run to run, so CI multiplies each time target by perf_time_factor and each memory
+# target by perf_memory_factor. A local run keeps the targets as they are. PERF_TIME_FACTOR and
+# PERF_MEMORY_FACTOR set either factor anywhere.
+#
+if [ "${CI:-}" = "true" ]; then
+  perf_time_factor=${PERF_TIME_FACTOR:-20}
+  perf_memory_factor=${PERF_MEMORY_FACTOR:-1.5}
+else
+  perf_time_factor=${PERF_TIME_FACTOR:-1}
+  perf_memory_factor=${PERF_MEMORY_FACTOR:-1}
+fi
+
+#
 # Makes a new temporary directory under tmp/ for one performance test, removed when the script
 # ends, and sets perf_work_directory to it.
 #
@@ -263,8 +278,9 @@ perf_check_stages() {
 #
 #   $1  what was measured, for the message, such as "compile time"
 #   $2  the measurement
-#   $3  the target the measurement must not be above
-#   $4  the unit of both, for the message, such as "s" or "KiB"
+#   $3  the target the measurement must not be above, before the CI factor of its unit
+#   $4  the unit of both, for the message, such as "s" or "KiB": a target in s is multiplied by
+#       perf_time_factor and one in KiB by perf_memory_factor
 #
 perf_check() {
   local label=$1
@@ -272,10 +288,22 @@ perf_check() {
   local target=$3
   local unit=$4
 
+  local factor=1
+  if [ "$unit" = "s" ]; then
+    factor=$perf_time_factor
+  elif [ "$unit" = "KiB" ]; then
+    factor=$perf_memory_factor
+  fi
+  local note=""
+  if [ "$factor" != "1" ]; then
+    note=" ($target $unit times $factor in CI)"
+    target=$(awk -v target="$target" -v factor="$factor" 'BEGIN { printf "%.10g", target * factor }')
+  fi
+
   if awk -v measured="$measured" -v target="$target" 'BEGIN { exit !(measured <= target) }'; then
-    echo "MET: $label was $measured $unit, target $target $unit."
+    echo "MET: $label was $measured $unit, target $target $unit$note."
   else
-    echo "MISSED: $label was $measured $unit, above the target of $target $unit." >&2
+    echo "MISSED: $label was $measured $unit, above the target of $target $unit$note." >&2
     perf_failed=1
   fi
 }

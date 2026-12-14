@@ -17,9 +17,11 @@ Every function in `src/`, in the compiler and in the runtime, has direct unit te
 | `zig build test` | Every unit test, of the compiler and of the runtime. |
 | `zig test -fllvm src/runtime/runtime.zig` | The runtime's unit tests alone. |
 | `scripts/test-unit.sh tmp/unit-tests` | Every unit test, with an overview of the results by test file. |
-| `scripts/test-coverage.sh tmp/coverage` | Every unit test and one compile under kcov. It fails unless every line of `src/` ran. |
+| `scripts/test-coverage.sh tmp/coverage` | Every unit test and one compile under kcov. Locally it fails unless every line of `src/` ran; in CI, unless at least 90% of them ran. |
 
-The coverage check holds every non-test file in `src/` to 100% line coverage. It runs on Linux x86_64 and needs `kcov` and `jq`.
+The coverage check holds every non-test file in `src/` to 100% line coverage when it runs locally. In CI, where GitHub sets `CI` to `true`, it passes when at least 90% of the lines of `src/` ran, because some files, such as the macOS and Windows platform layers, cannot run on the Linux runner. `COVERAGE_MINIMUM_PERCENT` sets the share for any run. The overview still marks each file with lines that never ran. It runs on Linux x86_64 and needs `kcov` and `jq`.
+
+The performance targets are looser in CI too: [performance.md](performance.md#targets-in-ci) explains how.
 
 ## Smoke tests
 

@@ -1,6 +1,6 @@
 # test-coverage.sh
 
-Measures the line coverage of `src/` and fails unless every line ran. It builds the project, runs the unit tests under kcov, runs one compile of `examples/hello.js` under kcov, runs `measure` on one more compile of it under kcov and merges the three reports. The compile and the measure cover the `main` of `jsn` and of `measure`, which the unit tests cannot call because each ends the process. The test files are left out of the count.
+Measures the line coverage of `src/` and fails unless every line ran, or in CI, unless at least 90% of the lines ran. It builds the project, runs the unit tests under kcov, runs one compile of `examples/hello.js` under kcov, runs `measure` on one more compile of it under kcov and merges the three reports. The compile and the measure cover the `main` of `jsn` and of `measure`, which the unit tests cannot call because each ends the process. The test files are left out of the count.
 
 ```sh
 scripts/test-coverage.sh tmp/coverage
@@ -10,4 +10,4 @@ scripts/test-coverage.sh tmp/coverage
 | --- | --- | --- |
 | `<report-directory>` | Yes | The directory to write the kcov reports to. The merged report is `<report-directory>/merged/index.html`. |
 
-It needs `zig`, `kcov` and `jq` on the path. It prints an overview with [write-test-overview.sh](write-test-overview.md), with one line per file saying how many of its lines ran, then the path of the report. It exits with code 0 and prints `PASS` when every line ran, and exits with code 1 and prints `FAIL` otherwise. The failed lines in the overview name the files with lines that never ran.
+It needs `zig`, `kcov` and `jq` on the path. It prints an overview with [write-test-overview.sh](write-test-overview.md), with one line per file saying how many of its lines ran, then the path of the report. It exits with code 0 and prints `PASS` when every line ran, or when the share of lines that ran is at least the minimum, and exits with code 1 and prints `FAIL` otherwise. The minimum is 100% locally and 90% in CI, where GitHub sets `CI` to `true`; `COVERAGE_MINIMUM_PERCENT` sets it for any run. The failed lines in the overview name the files with lines that never ran.
