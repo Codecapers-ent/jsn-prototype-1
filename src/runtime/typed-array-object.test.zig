@@ -3,6 +3,7 @@
 //
 
 const std = @import("std");
+const test_runtime = @import("test-runtime.zig");
 const bigint = @import("bigint.zig");
 const buffer_module = @import("typed-array-buffer.zig");
 const object = @import("object.zig");
@@ -167,7 +168,7 @@ test "define_own_property refuses each non-element attribute and set defers for 
     var platform: platform_module.Platform = undefined;
     const rt = value_array_test.create_test_runtime(&platform);
     defer _ = realm.destroy_runtime(rt);
-    rt.stack_base = @frameAddress();
+    rt.stack_base = test_runtime.stack_base_of_test();
     const buffer = try buffer_module.create_buffer(rt, value_module.null_value, 2, 2, 0);
     const value = typed_array_module.create_typed_array(rt, value_module.null_value, .uint8, buffer, 0, 2, false);
     const field = object.descriptor_field;

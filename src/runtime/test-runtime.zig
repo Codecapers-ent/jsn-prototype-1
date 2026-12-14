@@ -56,6 +56,19 @@ pub fn init_host_platform(platform: *platform_module.Platform) void {
 }
 
 //
+// Returns the highest stack address the locals of the calling test can lie at, for the
+// collector's conservative stack scan. Inline, so @frameAddress() is the calling test's frame.
+// On Windows on x86_64 the frame pointer can point inside the frame, below some of its locals,
+// so there it is the top of the thread's stack, from the thread environment block.
+//
+pub inline fn stack_base_of_test() u64 {
+    if (builtin.os.tag == .windows) {
+        return @intFromPtr(std.os.windows.teb().NtTib.StackBase);
+    }
+    return @frameAddress();
+}
+
+//
 // A runtime on the host and the platform it runs on. The platform lives in the struct, so a
 // TestRuntime must not move between init and deinit.
 //
@@ -69,7 +82,7 @@ pub const TestRuntime = struct {
     //
     pub inline fn init(self: *TestRuntime) void {
         init_host_platform(&self.platform);
-        self.rt = realm.create_runtime(&self.platform, @frameAddress());
+        self.rt = realm.create_runtime(&self.platform, stack_base_of_test());
     }
 
     //
