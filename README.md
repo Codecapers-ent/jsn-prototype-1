@@ -77,11 +77,11 @@ jsn streams each source file and never holds a whole file in memory, so a file c
 
 ## Limitations
 
-jsn compiles programs ahead of time and leaves out a few features that would need a compiler or large data in every executable. The Claude Doc "jsn: features skipped for now" lists them, with what each would need, so they can be taken up later.
+jsn compiles programs ahead of time and leaves out a few features that would need a compiler or large data in every executable. [docs/scope.md](docs/scope.md) lists what is in scope, with a tick for each feature that is complete, and every feature skipped on purpose, with why. The main ones:
 
 - `eval` is not supported: a direct `eval(...)` is a compile-time error and the global `eval` function throws an `EvalError`.
 - The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors throw an `EvalError` for source text, since they would compile it at run time. `new Function()` with no arguments still makes an empty function.
-- There is no `Intl` and no locale data. The `toLocaleString` family ignores its `locales` argument and always writes Node v22's `en-US` form.
+- There is no `Intl` and no locale data. The `toLocaleString` family ignores its `locales` argument and always writes node's `en-US` form.
 
 [docs/language.md](docs/language.md) gives the details.
 

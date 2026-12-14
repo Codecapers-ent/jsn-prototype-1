@@ -2,7 +2,7 @@
 
 A smoke test of modules. Every `.js` file in `examples/modules/dynamic-import-errors`, searched recursively, is an example, the modules that other examples import included. The test runs each example live with node v24 as an ES module, compiles it with the given compiler and runs the executable, both from the example's folder, and checks that the executable prints the same standard output and standard error as node, the same lines in the same order when both streams go to one file, and exits with the same code. Each example is run again with a standard output that every write fails on, and the executable must then exit with the same code and print the same standard error as node. No stored output is read.
 
-The examples cover import() calls that reject: a module that fails to link because it imports a name its dependency does not export, a specifier whose conversion to a string throws, and wrong import attributes for a JSON module.
+The example covers an import() call that rejects: a specifier whose conversion to a string throws. The examples of a module that fails to link and of wrong import attributes are in `examples/skipped`, since [docs/scope.md](../docs/scope.md) skips them.
 
 ```sh
 zig build
