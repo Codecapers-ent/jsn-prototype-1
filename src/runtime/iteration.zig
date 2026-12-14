@@ -167,6 +167,11 @@ pub fn step(rt: *Runtime, record_value: Value) Thrown!Value {
     var value = try object.get_named(rt, result, .value);
     if (record.is_async == record_sync_as_async) {
         value = async_function.await_value(rt, value) catch {
+            //
+            // AsyncFromSyncIteratorContinuation closes the sync iterator when the value it
+            // yielded is a rejected promise, so the record is not done yet for close_on_throw.
+            //
+            record.done = 0;
             close_on_throw(rt, record_value);
             return error.Thrown;
         };
