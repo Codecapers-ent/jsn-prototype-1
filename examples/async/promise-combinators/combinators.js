@@ -80,8 +80,13 @@ async function main() {
   console.log(`race takes the first to settle: ${race}`)
 
   try {
+    //
+    // The slow timer's delay is one no earlier timer still waits with. A timer joins the list of
+    // earlier timers of its delay, and the tortoise's 50 ms list is due before this race's 10 ms
+    // timer, so a 50 ms timer here could run first on a machine that stalls twice in a row.
+    //
     const failure = rejectAfter(10, "the race failed")
-    await Promise.race([resolveAfter(50, "too slow"), failure])
+    await Promise.race([resolveAfter(1000, "too slow"), failure])
   } catch (error) {
     console.log(`race rejects when the first to settle rejects: ${error.message}`)
   }
