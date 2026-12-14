@@ -5,6 +5,7 @@
 const std = @import("std");
 const iteration = @import("iteration.zig");
 const object = @import("object.zig");
+const runtime_state = @import("runtime-state.zig");
 const test_runtime = @import("test-runtime.zig");
 const value_module = @import("value.zig");
 
@@ -39,6 +40,23 @@ test "iteration steps arrays and iterators and closes them" {
     // Non-iterables throw.
     try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, iteration.get_iterator(rt, number(1), false)), "TypeError");
     try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, iteration.get_iterator(rt, undefined_value, false)), "TypeError");
+}
+
+test "for-await closes a sync iterator whose value cannot be awaited" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const array = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{number(1)});
+    const values = try test_runtime.call_value(rt, "Array.prototype.values", array, &.{});
+    // Its return is Array.prototype.push, which sets the iterator's length to 0 when called.
+    const return_key = runtime_state.name_value(rt, .@"return");
+    try object.set_property(rt, values, return_key, test_runtime.lookup(rt, "Array.prototype.push"));
+    const record = try iteration.get_iterator(rt, values, true);
+    // Outside an async function the await throws, as a rejected value would.
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, iteration.step(rt, record)), "SyntaxError");
+    try testing.expectEqual(number(0), try object.get_property(rt, values, runtime_state.name_value(rt, .length)));
+    try testing.expectEqual(value_module.empty_value, try iteration.step(rt, record));
 }
 
 test "for-in keys" {

@@ -2,10 +2,8 @@
 // Runs a for await loop over a sync iterator whose second value is a rejected promise. The loop
 // awaits each value, so the rejection is thrown out of the loop and caught after it.
 //
-// The output is node v24's, which the smoke test compares against. As we read ES2025, the spec
-// differs here: AsyncFromSyncIteratorContinuation closes the sync iterator when a value it yields
-// is a rejected promise, so ES2025 would also print "sync return called" before "caught bad". Node
-// v22 does not call return, and so prints no such line.
+// AsyncFromSyncIteratorContinuation closes the sync iterator when a value it yields is a rejected
+// promise, so the loop prints "sync return called" before "caught bad", as node v24 does.
 //
 
 //
