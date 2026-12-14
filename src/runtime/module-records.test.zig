@@ -80,6 +80,10 @@ test "append_unsettled_top_level_awaits warns about each waiting module in evalu
     finished.await_location = test_runtime.text(rt, ":1\nawait y\n^");
     module_records.record_of(rt, 2).status = .evaluating_async;
 
+    // The warning reads the platform's system only to choose its line ends.
+    const host_os = rt.platform.os;
+    defer rt.platform.os = host_os;
+    rt.platform.os = .linux;
     var text: inspect.Text = .empty;
     defer text.deinit(runtime_state.system_allocator(rt));
     module_records.append_unsettled_top_level_awaits(rt, &text);
@@ -87,6 +91,16 @@ test "append_unsettled_top_level_awaits warns about each waiting module in evalu
         "Warning: Detected unsettled top-level await at file:///work/waits.js:3\nawait x\n^\n\n\n\n",
         text.items,
     );
+    // On Windows each line ends with a carriage return and a line feed, as node's does there.
+    rt.platform.os = .windows;
+    text.clearRetainingCapacity();
+    inspect.append_bytes(rt, &text, "kept\n");
+    module_records.append_unsettled_top_level_awaits(rt, &text);
+    try testing.expectEqualStrings(
+        "kept\nWarning: Detected unsettled top-level await at file:///work/waits.js:3\r\nawait x\r\n^\r\n\r\n\r\n\r\n",
+        text.items,
+    );
+    rt.platform.os = .linux;
 
     finished.status = .evaluating_async;
     finished.async_evaluation_order = 1;

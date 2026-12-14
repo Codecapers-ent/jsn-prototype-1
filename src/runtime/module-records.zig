@@ -509,12 +509,25 @@ pub fn append_unsettled_top_level_awaits(rt: *Runtime, text: *inspect.Text) void
         }
     }
     std.mem.sort(u64, waiting.items, rt, __async_module_fulfilled_less);
+    var line_end: []const u8 = "\n";
+    if (rt.platform.os == .windows) {
+        // node writes this warning through the C library's standard error, which on Windows is
+        // in text mode and so ends each line with a carriage return and a line feed.
+        line_end = "\r\n";
+    }
     for (waiting.items) |index| {
-        inspect.append_bytes(rt, text, "Warning: Detected unsettled top-level await at ");
-        append_file_url(rt, text, program_info.path_of(info_of(rt, index)));
-        inspect.append_string_units(rt, text, record_of(rt, index).await_location);
+        var warning: inspect.Text = .empty;
+        defer warning.deinit(gpa);
+        inspect.append_bytes(rt, &warning, "Warning: Detected unsettled top-level await at ");
+        append_file_url(rt, &warning, program_info.path_of(info_of(rt, index)));
+        inspect.append_string_units(rt, &warning, record_of(rt, index).await_location);
         // node ends the warning with a blank line and two more line feeds.
-        inspect.append_bytes(rt, text, "\n\n\n\n");
+        inspect.append_bytes(rt, &warning, "\n\n\n\n");
+        var lines = std.mem.splitScalar(u8, warning.items[0 .. warning.items.len - 1], '\n');
+        while (lines.next()) |line| {
+            inspect.append_bytes(rt, text, line);
+            inspect.append_bytes(rt, text, line_end);
+        }
     }
 }
 
