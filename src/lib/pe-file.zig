@@ -47,12 +47,12 @@ pub const file_alignment: u64 = 0x200;
 pub const headers_size: u32 = 0x200;
 
 //
-// The stack the loader reserves for the main thread: 1 MiB, the Windows default and the reserve
-// the earlier writer used. Only one page is committed at first, and the guard page below the
-// committed part grows the stack as it is touched, so a stack that grows past the reserve raises
-// STATUS_STACK_OVERFLOW.
+// The stack the loader reserves for the main thread: 8 MiB, the main thread stack of Linux and
+// macOS, so a program recurses as deep on Windows as on them. Only one page is committed at
+// first, and the guard page below the committed part grows the stack as it is touched, so a
+// stack that grows past the reserve raises STATUS_STACK_OVERFLOW.
 //
-pub const stack_reserve: u64 = 0x100000;
+pub const stack_reserve: u64 = 8 * 1024 * 1024;
 
 //
 // The file offset of the PE signature, right after the 64-byte DOS header.

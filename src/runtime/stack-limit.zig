@@ -25,9 +25,10 @@ const Thrown = runtime_state.Thrown;
 pub const main_stack_budget_unix: u64 = 7 * 1024 * 1024;
 
 //
-// The same on Windows, whose executables reserve 1 MiB of main stack (pe-file.zig): 768 KiB.
+// The same on Windows, whose executables reserve 8 MiB of main stack (pe-file.zig), as Linux and
+// macOS give: 7 MiB.
 //
-pub const main_stack_budget_windows: u64 = 768 * 1024;
+pub const main_stack_budget_windows: u64 = 7 * 1024 * 1024;
 
 //
 // The bytes kept free above a coroutine stack's guard page for the work of throwing.
