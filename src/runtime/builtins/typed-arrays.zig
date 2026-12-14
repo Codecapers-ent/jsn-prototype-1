@@ -21,6 +21,7 @@ const string = @import("../string.zig");
 const typed_array_module = @import("../typed-array-object.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
+const promise_builtins = @import("promise.zig");
 const runtime_state = @import("../runtime-state.zig");
 const value_module = @import("../value.zig");
 
@@ -45,6 +46,7 @@ pub fn install(rt: *Runtime) void {
     const prototype = object.create_object(rt, object_prototype);
     define.set_intrinsic(rt, .array_buffer_prototype, prototype);
     const constructor = define.create_constructor(rt, array_buffer_constructor, "ArrayBuffer", 1, prototype, 0);
+    define.set_intrinsic(rt, .array_buffer_constructor, constructor);
     _ = define.define_method(rt, constructor, "isView", is_view, 1);
     define.define_getter(rt, prototype, define.key_of(rt, "byteLength"), byte_length_getter, null);
     define.define_getter(rt, prototype, define.key_of(rt, "maxByteLength"), max_byte_length_getter, null);
@@ -60,6 +62,7 @@ pub fn install(rt: *Runtime) void {
     const shared_prototype = object.create_object(rt, object_prototype);
     define.set_intrinsic(rt, .shared_array_buffer_prototype, shared_prototype);
     const shared = define.create_constructor(rt, shared_constructor, "SharedArrayBuffer", 1, shared_prototype, 0);
+    define.set_intrinsic(rt, .shared_array_buffer_constructor, shared);
     define.define_getter(rt, shared_prototype, define.key_of(rt, "byteLength"), shared_byte_length_getter, null);
     define.define_getter(rt, shared_prototype, define.key_of(rt, "maxByteLength"), shared_max_byte_length_getter, null);
     define.define_getter(rt, shared_prototype, define.key_of(rt, "growable"), growable_getter, null);
@@ -537,8 +540,9 @@ pub fn relative_index(rt: *Runtime, value: Value, length: u64, default: u64) Thr
 }
 
 //
-// Shared steps of both slice methods: a new buffer of the same kind holding bytes start..end.
-// The species constructor is not consulted yet: the result always has the intrinsic prototype.
+// Shared steps of both slice methods (25.1.6.7 and 25.2.5.6): a new buffer of the same kind
+// holding bytes start..end, made by the species constructor of the buffer. A buffer that the
+// species constructor makes must be of the same kind, not the buffer sliced, and long enough.
 //
 pub fn slice_buffer(rt: *Runtime, call: *const NativeCall, shared: bool) Thrown!Value {
     const buffer = try this_buffer(rt, call.this, shared, "slice");
@@ -552,19 +556,46 @@ pub fn slice_buffer(rt: *Runtime, call: *const NativeCall, shared: bool) Thrown!
     if (final > first) {
         count = final - first;
     }
-    var default: runtime_state.Intrinsic = .array_buffer_prototype;
-    var flags: u64 = 0;
+    var default: runtime_state.Intrinsic = .array_buffer_constructor;
     if (shared) {
-        default = .shared_array_buffer_prototype;
-        flags = buffer_flag.shared;
+        default = .shared_array_buffer_constructor;
     }
-    const result = try buffer_module.create_buffer(rt, runtime_state.intrinsic(rt, default), count, count, flags);
+    const constructor = try promise_builtins.species_constructor(rt, call.this, default);
+    const result = try function.construct(rt, constructor, &.{value_module.from_number(@floatFromInt(count))}, constructor);
+    var kind: []const u8 = "ArrayBuffer";
+    if (shared) {
+        kind = "SharedArrayBuffer";
+    }
+    const made = this_buffer(rt, result, shared, "slice") catch {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Method ");
+        errors.append_text(rt, &message, kind);
+        errors.append_text(rt, &message, ".prototype.slice called on incompatible receiver ");
+        errors.append_value(rt, &message, result);
+        return errors.throw_built(rt, .type_error, &message);
+    };
+    if (buffer_module.is_detached(made)) {
+        return errors.throw_type_error(rt, "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer");
+    }
+    if (made == buffer) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, kind);
+        errors.append_text(rt, &message, " subclass returned this from species constructor");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    if (made.byte_length < count) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Derived ");
+        errors.append_text(rt, &message, kind);
+        errors.append_text(rt, &message, " constructor created a buffer which was too small");
+        return errors.throw_built(rt, .type_error, &message);
+    }
     if (buffer_module.is_detached(buffer)) {
         return errors.throw_type_error(rt, "Cannot perform ArrayBuffer.prototype.slice on a detached ArrayBuffer");
     }
     const source = buffer_module.bytes_of(buffer);
     const available = @min(first + count, source.len) -| first;
-    @memcpy(buffer_module.bytes_of(buffer_module.buffer_of(result))[0..available], source[first .. first + available]);
+    @memcpy(buffer_module.bytes_of(made)[0..available], source[first .. first + available]);
     return result;
 }
 

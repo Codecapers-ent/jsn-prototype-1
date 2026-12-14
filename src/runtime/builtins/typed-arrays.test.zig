@@ -5,6 +5,7 @@
 const std = @import("std");
 const buffer_module = @import("../typed-array-buffer.zig");
 const define = @import("define.zig");
+const function = @import("../function.zig");
 const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
 const realm = @import("../realm.zig");
@@ -97,6 +98,66 @@ test "SharedArrayBuffer grows and refuses ArrayBuffer methods" {
     const part = try typed_arrays.shared_slice(rt, &make_call(shared, &.{value_module.from_number(1)}, undefined_value));
     try testing.expect(buffer_module.is_shared(buffer_module.buffer_of(part)));
     try testing.expectError(error.Thrown, typed_arrays.to_index(rt, value_module.from_number(-1)));
+}
+
+//
+// Slices a new 8-byte buffer, shared or not, from 0 to `end`, after giving it a constructor
+// property whose [Symbol.species] is `species`, or, for null, Object bound to the buffer itself, a
+// constructor that returns the buffer.
+//
+fn slice_with_species(rt: *Runtime, shared: bool, species: ?Value, end: f64) !runtime_state.Thrown!Value {
+    const kind = try global_constructor(rt, if (shared) "SharedArrayBuffer" else "ArrayBuffer");
+    const buffer = try function.construct(rt, kind, &.{number(8)}, kind);
+    const returns_buffer = try test_runtime.call_value(rt, "Function.prototype.bind", try global_constructor(rt, "Object"), &.{ undefined_value, buffer });
+    const holder = object.create_plain_object(rt);
+    try object.set_property(rt, holder, runtime_state.well_known_symbol(rt, .species), species orelse returns_buffer);
+    try object.set_property(rt, buffer, runtime_state.name_value(rt, .constructor), holder);
+    const call = make_call(buffer, &.{ number(0), number(end) }, undefined_value);
+    if (shared) {
+        return typed_arrays.shared_slice(rt, &call);
+    }
+    return typed_arrays.slice(rt, &call);
+}
+
+test "slice makes its result with the species constructor and checks it" {
+    var platform: platform_module.Platform = undefined;
+    const rt = value_array_test.create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const buffer_constructor = try global_constructor(rt, "ArrayBuffer");
+    const shared_constructor = try global_constructor(rt, "SharedArrayBuffer");
+    const object_constructor = try global_constructor(rt, "Object");
+    // The species constructor makes the result.
+    const made = try try slice_with_species(rt, false, buffer_constructor, 4);
+    try testing.expectEqual(number(4), try typed_arrays.byte_length_getter(rt, &make_call(made, &.{}, undefined_value)));
+    const shared_made = try try slice_with_species(rt, true, shared_constructor, 4);
+    try testing.expectEqual(number(4), try typed_arrays.shared_byte_length_getter(rt, &make_call(shared_made, &.{}, undefined_value)));
+    // It must make a buffer of the same kind.
+    try testing.expectError(error.Thrown, try slice_with_species(rt, false, object_constructor, 4));
+    try testing.expectError(error.Thrown, try slice_with_species(rt, false, shared_constructor, 4));
+    try testing.expectError(error.Thrown, try slice_with_species(rt, true, buffer_constructor, 4));
+    // It must not return the buffer sliced.
+    try testing.expectError(error.Thrown, try slice_with_species(rt, false, null, 4));
+    try testing.expectError(error.Thrown, try slice_with_species(rt, true, null, 4));
+    // It must return a buffer at least as long as the slice.
+    const short = try test_runtime.call_value(rt, "Function.prototype.bind", buffer_constructor, &.{ undefined_value, number(1) });
+    try testing.expectError(error.Thrown, try slice_with_species(rt, false, short, 4));
+    // It must not return a detached buffer.
+    const detached = try function.construct(rt, buffer_constructor, &.{number(8)}, buffer_constructor);
+    _ = try typed_arrays.transfer(rt, &make_call(detached, &.{}, undefined_value));
+    const returns_detached = try test_runtime.call_value(rt, "Function.prototype.bind", object_constructor, &.{ undefined_value, detached });
+    try testing.expectError(error.Thrown, try slice_with_species(rt, false, returns_detached, 4));
+    // The buffer sliced must not be detached by the species constructor. A Proxy of ArrayBuffer
+    // whose handler is the buffer, with ArrayBuffer.prototype.transfer as its construct trap,
+    // transfers the buffer when it constructs, and returns a new empty buffer for a slice of 0.
+    const source = try function.construct(rt, buffer_constructor, &.{number(8)}, buffer_constructor);
+    try object.set_property(rt, source, define.key_of(rt, "construct"), test_runtime.lookup(rt, "ArrayBuffer.prototype.transfer"));
+    const proxy_constructor = try global_constructor(rt, "Proxy");
+    const detaching = try function.construct(rt, proxy_constructor, &.{ buffer_constructor, source }, proxy_constructor);
+    const holder = object.create_plain_object(rt);
+    try object.set_property(rt, holder, runtime_state.well_known_symbol(rt, .species), detaching);
+    try object.set_property(rt, source, runtime_state.name_value(rt, .constructor), holder);
+    try testing.expectError(error.Thrown, typed_arrays.slice(rt, &make_call(source, &.{ number(0), number(0) }, undefined_value)));
+    try testing.expectEqual(value_module.from_boolean(true), try typed_arrays.detached_getter(rt, &make_call(source, &.{}, undefined_value)));
 }
 
 //

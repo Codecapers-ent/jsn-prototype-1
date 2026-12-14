@@ -123,6 +123,8 @@ pub const Intrinsic = enum(u32) {
     big_uint64_array_prototype,
     atomics_waiter_list,
     regexp_string_iterator_prototype,
+    array_buffer_constructor,
+    shared_array_buffer_constructor,
 };
 
 //
