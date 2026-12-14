@@ -132,17 +132,37 @@ pub fn standard_handle(imports: [*]const u64, stream: platform.Stream) u64 {
 }
 
 //
-// Writes `bytes` to a handle with one call to WriteFile. Returns whether every byte was written.
+// Writes `bytes` to a handle with WriteFile, calling it again for the rest after a short write.
+// A call that fails or writes nothing is tried again after a millisecond, up to write_attempts
+// times in all, since a file that another process holds open for a moment, such as a virus
+// scanner, can refuse a write that succeeds an instant later. Returns whether every byte was
+// written.
 //
 pub fn write(imports: [*]const u64, handle: u64, bytes: []const u8) bool {
     const function = imported(WriteFileFunction, imports, windows_index.WriteFile);
-    var written: u32 = 0;
-    const succeeded = function(handle, bytes.ptr, @intCast(bytes.len), &written, null);
-    if (succeeded == 0) {
-        return false;
+    var remaining = bytes;
+    var failed_attempts: u32 = 0;
+    while (remaining.len > 0) {
+        var written: u32 = 0;
+        const succeeded = function(handle, remaining.ptr, @intCast(remaining.len), &written, null);
+        if (succeeded == 0 or written == 0) {
+            failed_attempts += 1;
+            if (failed_attempts == write_attempts) {
+                return false;
+            }
+            sleep(imports, std.time.ns_per_ms);
+            continue;
+        }
+        assert(written <= remaining.len);
+        remaining = remaining[written..];
     }
-    return written == bytes.len;
+    return true;
 }
+
+//
+// The calls of WriteFile that may fail or write nothing before a write is reported as failed.
+//
+const write_attempts = 3;
 
 //
 // Reserves and commits `length` bytes of zeroed memory. Returns null when VirtualAlloc fails.
