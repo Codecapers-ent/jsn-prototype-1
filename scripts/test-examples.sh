@@ -53,7 +53,18 @@ done
 failed=0
 for index in "${!smoke_tests[@]}"; do
   name=$(basename "${smoke_tests[$index]}" .sh)
-  if wait "${process_ids[$index]}"; then
+  status=0
+  wait "${process_ids[$index]}" || status=$?
+  #
+  # A smoke test that failed without writing a line never ran its examples: Git Bash on Windows
+  # can fail to start a script when over a hundred start at once. It runs once more, alone.
+  #
+  if [ "$status" -ne 0 ] && [ ! -s "$log_directory/$name.log" ]; then
+    echo "--- $name failed with exit code $status and an empty log, so it runs once more" >&2
+    status=0
+    "${smoke_tests[$index]}" "$compiler" > "$log_directory/$name.log" 2>&1 || status=$?
+  fi
+  if [ "$status" -eq 0 ]; then
     printf 'PASS\t\t%s\n' "$name" >> "$results_file"
   else
     printf 'FAIL\t\t%s (see %s.log)\n' "$name" "$name" >> "$results_file"
