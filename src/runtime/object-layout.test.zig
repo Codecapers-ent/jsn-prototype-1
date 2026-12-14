@@ -56,7 +56,7 @@ test "finalize_object leaves an ordinary object alone and frees a generator's co
 
 test "a collection traces objects, including a generator with no coroutine" {
     var platform: @import("platform.zig").Platform = undefined;
-    @import("platform.zig").init_platform(&platform, .linux, &[1]u64{0});
+    test_runtime.init_host_platform(&platform);
     const realm = @import("realm.zig");
     const rt = realm.create_runtime(&platform, @frameAddress());
     defer _ = realm.destroy_runtime(rt);

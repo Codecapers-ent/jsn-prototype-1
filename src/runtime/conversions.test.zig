@@ -3,6 +3,7 @@
 //
 
 const std = @import("std");
+const test_runtime = @import("test-runtime.zig");
 const array = @import("array.zig");
 const bigint = @import("bigint.zig");
 const conversions = @import("conversions.zig");
@@ -19,13 +20,12 @@ const testing = std.testing;
 const Runtime = runtime_state.Runtime;
 const Value = value_module.Value;
 
-const imports_none: [1]u64 = .{0};
 
 //
 // Makes a runtime on the host for one test.
 //
 pub fn create_test_runtime(platform: *platform_module.Platform) *Runtime {
-    platform_module.init_platform(platform, .linux, &imports_none);
+    test_runtime.init_host_platform(platform);
     return realm.create_runtime(platform, @frameAddress());
 }
 

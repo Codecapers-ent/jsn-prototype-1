@@ -3,6 +3,7 @@
 //
 
 const std = @import("std");
+const test_runtime = @import("test-runtime.zig");
 const gc = @import("gc.zig");
 const heap = @import("heap.zig");
 const object = @import("object.zig");
@@ -16,14 +17,13 @@ const value_module = @import("value.zig");
 const testing = std.testing;
 const Runtime = runtime_state.Runtime;
 
-const imports_none: [1]u64 = .{0};
 
 //
 // Makes a runtime whose stack base is the caller's frame, so a collection scans the test's own
 // stack. The caller passes its @frameAddress().
 //
 fn create_runtime_at(platform: *platform_module.Platform, frame: u64) *Runtime {
-    platform_module.init_platform(platform, .linux, &imports_none);
+    test_runtime.init_host_platform(platform);
     return realm.create_runtime(platform, frame);
 }
 
