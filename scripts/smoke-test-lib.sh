@@ -74,7 +74,7 @@ smoke_test_remove_crash_reports() {
       #
       # Empty lines just before a report belong to it, as node prints one before some reports.
       #
-      head -n "$((start - 1))" "$file" \
+      awk -v last="$((start - 1))" 'NR <= last' "$file" \
         | awk '/^$/ { empty = empty "\n"; next } { printf "%s%s\n", empty, $0; empty = "" }' \
         > "$file.kept"
       mv "$file.kept" "$file"

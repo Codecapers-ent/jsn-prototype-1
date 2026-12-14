@@ -35,7 +35,7 @@ async function send(router, method, path, body) {
 //
 async function main() {
   const { router, log } = createApp({
-    timeoutMilliseconds: 400,
+    timeoutMilliseconds: 3000,
   })
 
   console.log("One at a time:")
@@ -61,12 +61,12 @@ async function main() {
   console.log("")
   console.log("At once, printed as each finishes:")
   const batch = [
-    ["GET", "/slow/600"],
+    ["GET", "/slow/4000"],
     ["GET", "/users/2"],
     ["POST", "/users"],
-    ["GET", "/slow/250"],
+    ["GET", "/slow/2000"],
     ["GET", "/missing"],
-    ["GET", "/slow/900"],
+    ["GET", "/slow/5000"],
     ["GET", "/users"],
   ]
   const responses = await Promise.all(
