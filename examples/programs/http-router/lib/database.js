@@ -6,11 +6,11 @@
 
 //
 // The delay of each operation in milliseconds. Writes take longer than reads, and the gaps are
-// wide so the order of requests never depends on how fast the machine is.
+// a second wide so the order of requests never depends on how fast the machine is.
 //
 export const delays = {
   read: 20,
-  write: 120,
+  write: 1000,
 }
 
 //
