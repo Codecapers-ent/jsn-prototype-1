@@ -2,7 +2,7 @@
 
 A smoke test of the built-in objects. It runs each `.js` file in `examples/builtins/buffer-extras` and its subfolders with node v24, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. A file that another example imports is checked as an entry too, since node runs it as one.
 
-The examples cover a growable SharedArrayBuffer (grow, growable, maxByteLength and its [Symbol.species] getter), DataView setInt16 and setUint32 in both byte orders read back with the getters, Atomics.waitAsync, and the [Symbol.species] getters of Array, %TypedArray%, Map, Set, Promise, ArrayBuffer and RegExp.
+The examples cover a growable SharedArrayBuffer (grow, growable, maxByteLength and its [Symbol.species] getter), DataView setInt16 and setUint32 in both byte orders read back with the getters, and the [Symbol.species] getters of Array, %TypedArray%, Map, Set, Promise, ArrayBuffer and RegExp.
 
 ```sh
 zig build

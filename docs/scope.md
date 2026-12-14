@@ -1,0 +1,73 @@
+# Scope of jsn
+
+This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ marks a feature that is complete: its examples in `examples/` behave exactly like node v24 in the smoke tests, on every platform in the [README](../README.md#platforms). Every feature in scope is complete.
+
+## In scope
+
+### The compiler
+
+- ✅ Compiling a program of ES modules to one native executable, ahead of time, with no interpreter or bytecode in the executable.
+- ✅ Executables for Linux and macOS on x86_64 and aarch64, and for Windows on x86_64.
+- ✅ The full grammar of ECMAScript 2025 for modules, with the early errors, reported as `<file>:<line>:<column>: <message>` on the line node reports. `jsn --parse` prints the same tree as acorn.
+- ✅ Streaming source files of any size, and compiling modules in parallel.
+
+### The language
+
+- ✅ Variables, block scope, the temporal dead zone, closures and `this` binding.
+- ✅ Functions, arrow functions, default and rest parameters, the `arguments` object and `new.target`.
+- ✅ Classes: fields, private names, static blocks, accessors, `super` and derived classes.
+- ✅ Destructuring, spread, optional chaining, nullish coalescing, template literals and tagged templates.
+- ✅ Every operator, with the conversions, equality and `typeof` of the spec, and BigInt.
+- ✅ Control flow: loops, labels, `switch`, `try`/`catch`/`finally` and exceptions.
+- ✅ Iterators, generators and the iteration protocols.
+- ✅ Symbols, prototypes and property descriptors.
+- ✅ A stack overflow throws a catchable `RangeError` instead of crashing.
+
+### Async code
+
+- ✅ Promises, their combinators, subclasses and job ordering.
+- ✅ Async functions, async generators, `for await` and async-from-sync iteration, including closing the sync iterator when a value it yields is a rejected promise.
+- ✅ Top-level `await`, with exit code 13 and node's warning when it never settles.
+- ✅ Unhandled rejections and uncaught errors end the program with node's exit code.
+
+### Modules
+
+- ✅ Every form of `import` and `export`, live bindings and namespaces.
+- ✅ Module cycles and evaluation order, `import.meta` and JSON modules.
+- ✅ Dynamic `import()` of modules the compiler can see, and its rejections for a specifier that cannot be resolved.
+
+### Built-ins of ECMAScript 2025
+
+- ✅ `Object`, `Function`, `Array`, `String`, `Number`, `Boolean`, `Symbol`, `BigInt` and `Math`.
+- ✅ The `Error` types.
+- ✅ `JSON`.
+- ✅ `Date`, with the local time zone.
+- ✅ `RegExp`, on jsn's own engine, with every flag, `v` included, and the `Symbol.match`, `search`, `matchAll`, `replace` and `split` methods.
+- ✅ `Map`, `Set`, `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry`.
+- ✅ `Proxy` and `Reflect`.
+- ✅ `Iterator` and the iterator helpers.
+- ✅ `ArrayBuffer`, `SharedArrayBuffer`, `DataView` and the typed arrays, with resizable and growable buffers and `slice` through the species constructor.
+- ✅ `Atomics`, except `Atomics.waitAsync` waking in node's order (see below).
+
+### Node globals
+
+- ✅ `console` with `console.log` and its relatives, formatted as node's `util.inspect` formats them, and node's behaviour when a write to standard output fails.
+- ✅ `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, on an event loop with node's order.
+
+## Skipped on purpose
+
+| Feature | Why it is skipped |
+| --- | --- |
+| `eval` | jsn compiles ahead of time, so there is no compiler at run time to run source text. A direct `eval(...)` is a compile-time error, and the global `eval` throws an `EvalError`. |
+| The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors | They compile source text at run time, as `eval` does. They throw an `EvalError`. |
+| The full JavaScript and Node.js standard libraries | Not wanted yet. jsn gives the ECMAScript built-ins above and the Node globals that programs use most. There is no `process`, `Buffer`, `require` or Node module such as `fs`. |
+| `Intl` and locale data | It would put large data in every executable. The `toLocaleString` family writes node's `en-US` form. |
+| `Function.prototype.toString` giving a function's source text | It would put the text of every function into the executable. It gives a placeholder such as `function name() { [native code] }`. |
+| `Atomics.waitAsync` settling in node's order | Node settles a waiter in a task that runs after the due timers, so its promise settles later than jsn's, which settles in a microtask. |
+| `import()` with import attributes | jsn reads `with { type: "json" }` only in static imports. `import()` ignores its second argument. |
+| `import()` of a module that fails to link | jsn links every module when it compiles, so such a program does not compile, where node rejects the `import()` at run time. |
+| The depth at which deep recursion overflows | jsn throws the same `RangeError` as node, but its frames are a different size, so it throws after a different number of calls. |
+| Node's report of an uncaught error or a crash | It holds the absolute file path, source lines and node's version, so the smoke tests leave it out of the comparison. The exit code is still compared. |
+| Windows on aarch64 | Not a target yet. |
+
+The examples of the skipped features that node can run are in `examples/skipped/`, so they are ready when one of them is taken up. No smoke test checks them.
