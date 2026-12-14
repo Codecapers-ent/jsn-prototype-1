@@ -238,7 +238,14 @@ pub fn write_text(rt: *Runtime, stream: platform_module.Stream, bytes: []const u
         }
     }
     inspect.append_bytes(rt, &line, "\n");
-    if (!platform_module.write_bytes(&rt.platform, stream, line.items)) {
+    const diag_ok = platform_module.write_bytes(&rt.platform, stream, line.items);
+    if (stream == .standard_output and rt.platform.os == .windows) {
+        const pw = @import("../platform-windows.zig");
+        var buffer: [200]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "JSN-DIAG ok={} succeeded={} written={} attempts={} len={} running_tasks={}\n", .{ diag_ok, pw.diag_succeeded, pw.diag_written, pw.diag_attempts, line.items.len, rt.running_tasks }) catch "JSN-DIAG ?\n";
+        _ = platform_module.write_bytes(&rt.platform, .standard_error, text);
+    }
+    if (!diag_ok) {
         if (stream == .standard_output and note_failed_write(rt)) {
             _ = platform_module.write_bytes(&rt.platform, .standard_error, unhandled_write_error_text);
             platform_module.exit_process(&rt.platform, 1);
