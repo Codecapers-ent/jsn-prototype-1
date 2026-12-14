@@ -1,6 +1,7 @@
 //
 // Built-in area: regexp. RegExp.prototype's matching methods (ECMA-262 22.2.6): exec, test,
-// [Symbol.match], [Symbol.search], [Symbol.replace] and [Symbol.split], over the engine in
+// [Symbol.match], [Symbol.search], [Symbol.replace], [Symbol.split] and [Symbol.matchAll] with
+// %RegExpStringIteratorPrototype%, over the engine in
 // regexp-engine.zig; the constructor, RegExp.escape, get [Symbol.species], the flag getters,
 // source and toString.
 //
@@ -12,6 +13,7 @@ const define = @import("define.zig");
 const engine = @import("../regexp-engine.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const generator = @import("../generator.zig");
 const intern = @import("../intern.zig");
 const iterator_builtins = @import("iterator.zig");
 const object = @import("../object.zig");
@@ -59,7 +61,43 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_symbol_method(rt, prototype, .replace, symbol_replace, 2, configurable_writable);
     _ = define.define_symbol_method(rt, prototype, .split, symbol_split, 2, configurable_writable);
     _ = define.define_symbol_method(rt, prototype, .match_all, symbol_match_all, 1, configurable_writable);
+    const iterator_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .iterator_prototype));
+    define.set_intrinsic(rt, .regexp_string_iterator_prototype, iterator_prototype);
+    _ = define.define_method(rt, iterator_prototype, "next", regexp_string_iterator_next, 0);
+    define.define_string_tag(rt, iterator_prototype, "RegExp String Iterator");
 }
+
+//
+// An object of %RegExpStringIteratorPrototype% (22.2.9): what [Symbol.matchAll] returns. It
+// matches lazily, one match for each call of next.
+//
+pub const RegExpStringIteratorObject = extern struct {
+    object: object_layout.Object,
+
+    //
+    // The RegExp that matches, a copy of the one [Symbol.matchAll] was called on.
+    //
+    matcher: Value,
+
+    //
+    // The string matched against.
+    //
+    input: Value,
+
+    //
+    // regexp_string_iterator_flag bits: global, unicode and done.
+    //
+    flags: u64,
+};
+
+//
+// The bits of a RegExpStringIteratorObject's flags.
+//
+pub const regexp_string_iterator_flag = struct {
+    pub const global: u64 = 1 << 0;
+    pub const unicode: u64 = 1 << 1;
+    pub const done: u64 = 1 << 2;
+};
 
 //
 // One flag getter: its property name and flag letter, in the order get flags reads them.
@@ -343,9 +381,9 @@ pub fn regexp_to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// RegExp.prototype[Symbol.matchAll](string) (22.2.6.9): matches a copy of the RegExp (its source,
-// flags and lastIndex) against the string. The matches are collected up front and handed out by
-// an array iterator, so the copy's lastIndex moves before the first next() rather than with each.
+// RegExp.prototype[Symbol.matchAll](string) (22.2.6.9): makes a copy of the RegExp (its source,
+// flags and lastIndex) and returns a %RegExpStringIteratorPrototype% object that matches the copy
+// against the string, one match for each call of next.
 //
 pub fn symbol_match_all(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     try require_object(rt, call.this, "[Symbol.matchAll]");
@@ -356,24 +394,50 @@ pub fn symbol_match_all(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const last_index_key = define.key_of(rt, "lastIndex");
     const last_index = try conversions.to_length(rt, try object.get_property(rt, call.this, last_index_key));
     try object.set_property(rt, matcher, last_index_key, value_module.from_number(last_index));
-    const global = try flags_have(rt, matcher, 'g');
-    const unicode = try flags_have(rt, matcher, 'u') or try flags_have(rt, matcher, 'v');
-    const matches = array.create_array(rt, 0);
-    while (true) {
-        const match = try regexp_exec(rt, matcher, input);
-        if (match == null_value) {
-            break;
-        }
-        array.append(rt, matches, match);
-        if (!global) {
-            break;
-        }
-        const matched = try conversions.to_string(rt, try object.get_property(rt, match, define.key_of(rt, "0")));
-        if (string.length_of(matched) == 0) {
-            try bump_last_index(rt, matcher, input, unicode);
-        }
+    var iterator_flags: u64 = 0;
+    if (try flags_have(rt, matcher, 'g')) {
+        iterator_flags |= regexp_string_iterator_flag.global;
     }
-    return iterator_builtins.create_array_iterator(rt, matches, object_layout.iteration_kind.values);
+    if (try flags_have(rt, matcher, 'u') or try flags_have(rt, matcher, 'v')) {
+        iterator_flags |= regexp_string_iterator_flag.unicode;
+    }
+    const prototype = runtime_state.intrinsic(rt, .regexp_string_iterator_prototype);
+    const made = object.allocate_object(rt, RegExpStringIteratorObject, .regexp_string_iterator, prototype);
+    made.matcher = matcher;
+    made.input = input;
+    made.flags = iterator_flags;
+    return object_layout.value_of_object(&made.object);
+}
+
+//
+// %RegExpStringIteratorPrototype%.next() (22.2.9.2.1): the next match, or done once there is
+// none. Without the g flag it yields the first match alone; with it, an empty match moves
+// lastIndex on so the next match starts past it.
+//
+pub fn regexp_string_iterator_next(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const this = call.this;
+    if (!value_module.is_object(this) or object_layout.class_of(this) != .regexp_string_iterator) {
+        return iterator_builtins.incompatible_receiver(rt, "%RegExpStringIterator%.prototype.next", this);
+    }
+    const layout = object_layout.layout_of(RegExpStringIteratorObject, this);
+    if (layout.flags & regexp_string_iterator_flag.done != 0) {
+        return generator.create_iter_result(rt, undefined_value, true);
+    }
+    const match = try regexp_exec(rt, layout.matcher, layout.input);
+    if (match == null_value) {
+        layout.flags |= regexp_string_iterator_flag.done;
+        return generator.create_iter_result(rt, undefined_value, true);
+    }
+    if (layout.flags & regexp_string_iterator_flag.global == 0) {
+        layout.flags |= regexp_string_iterator_flag.done;
+        return generator.create_iter_result(rt, match, false);
+    }
+    const matched = try conversions.to_string(rt, try object.get_property(rt, match, define.key_of(rt, "0")));
+    if (string.length_of(matched) == 0) {
+        const unicode = layout.flags & regexp_string_iterator_flag.unicode != 0;
+        try bump_last_index(rt, layout.matcher, layout.input, unicode);
+    }
+    return generator.create_iter_result(rt, match, false);
 }
 
 //

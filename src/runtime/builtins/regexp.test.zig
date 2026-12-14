@@ -3,6 +3,9 @@
 //
 
 const std = @import("std");
+const define = @import("define.zig");
+const object = @import("../object.zig");
+const regexp = @import("regexp.zig");
 const test_runtime = @import("../test-runtime.zig");
 const value_module = @import("../value.zig");
 
@@ -53,4 +56,41 @@ test "RegExp constructor, getters, exec, test, toString and the symbol methods" 
     try test_runtime.expect_text(rt, call(rt, "RegExp.escape", undef, &.{t(rt, "a.b*c")}), "\\x61\\.b\\*c");
     try test_runtime.expect_thrown(rt, call(rt, "RegExp.escape", undef, &.{n(1)}), "TypeError");
     try test_runtime.expect_thrown(rt, call(rt, P ++ "exec", n(1), &.{t(rt, "a")}), "TypeError");
+}
+
+test "[Symbol.matchAll] returns a RegExp String Iterator that matches lazily" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const t = test_runtime.text;
+    const n = test_runtime.number;
+    const undef = value_module.undefined_value;
+    const native = struct {
+        fn of(this: value_module.Value) define.NativeCall {
+            return .{ .callee = undef, .this = this, .arguments = &.{}, .new_target = undef };
+        }
+    }.of;
+    const global = try test_runtime.call_value(rt, "RegExp", undef, &.{ t(rt, "\\d*"), t(rt, "gu") });
+    const matcher = try regexp.symbol_match_all(rt, &.{ .callee = undef, .this = global, .arguments = &.{t(rt, "a1")}, .new_target = undef });
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "Object.prototype.toString", matcher, &.{}), "[object RegExp String Iterator]");
+    // "\d*" on "a1" matches "" at 0, then "1" at 1, then "" at 2, then nothing.
+    const expected = [_][]const u8{ "", "1", "" };
+    for (expected) |text| {
+        const result = try regexp.regexp_string_iterator_next(rt, &native(matcher));
+        const match = try object.get_property(rt, result, define.key_of(rt, "value"));
+        try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, object.get_property(rt, match, define.key_of(rt, "0"))), text);
+    }
+    for (0..2) |_| {
+        const result = try regexp.regexp_string_iterator_next(rt, &native(matcher));
+        try test_runtime.expect_value(test_runtime.outcome_of(rt, object.get_property(rt, result, define.key_of(rt, "done"))), value_module.true_value);
+    }
+    const once = try test_runtime.call_value(rt, "RegExp", undef, &.{t(rt, "\\d")});
+    const single = try regexp.symbol_match_all(rt, &.{ .callee = undef, .this = once, .arguments = &.{t(rt, "1 2")}, .new_target = undef });
+    const first = try regexp.regexp_string_iterator_next(rt, &native(single));
+    try test_runtime.expect_value(test_runtime.outcome_of(rt, object.get_property(rt, first, define.key_of(rt, "done"))), value_module.false_value);
+    const after = try regexp.regexp_string_iterator_next(rt, &native(single));
+    try test_runtime.expect_value(test_runtime.outcome_of(rt, object.get_property(rt, after, define.key_of(rt, "done"))), value_module.true_value);
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, regexp.regexp_string_iterator_next(rt, &native(n(1)))), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, regexp.regexp_string_iterator_next(rt, &native(global))), "TypeError");
 }

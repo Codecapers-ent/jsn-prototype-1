@@ -65,6 +65,7 @@ pub const ObjectClass = enum(u8) {
     set_iterator,
     iterator_helper,
     wrap_for_valid_iterator,
+    regexp_string_iterator,
 };
 
 //
