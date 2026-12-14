@@ -2,8 +2,9 @@
 // Prints the order in which timers of different delays run, including timers set from inside
 // other timers. A timer runs when its delay since it was set has passed, so a timer set later
 // with a short delay can run before one set earlier with a long delay. The timers of the first
-// turn are set shortest first, and the delays differ by hundreds of milliseconds, so the order
-// holds even when the machine is too busy to run a timer on time.
+// turn are set shortest first, and every two timers whose order depends on their delays are due
+// a second or more apart, so the order holds even when a busy machine runs a timer, or the timers
+// it sets, hundreds of milliseconds late.
 //
 
 const started = []
@@ -26,25 +27,25 @@ schedule("immediate", 0, () => {
     console.log("a microtask from the immediate timer")
   })
 })
-schedule("fast", 20, () => {
-  schedule("fast's child", 20)
-  schedule("fast's late child", 1100)
+schedule("fast", 1000, () => {
+  schedule("fast's child", 1000)
+  schedule("fast's late child", 5000)
 })
 setTimeout(
   (first, second) => {
     console.log(`a timer passes on its extra arguments: ${first} and ${second}`)
   },
-  300,
+  3000,
   "alpha",
   "beta",
 )
 
-schedule("medium", 400, () => {
-  schedule("medium's child", 100, () => {
+schedule("medium", 4000, () => {
+  schedule("medium's child", 1000, () => {
     schedule("medium's grandchild", 0)
   })
 })
-schedule("slow", 900)
+schedule("slow", 7000)
 
 const cancelled = setTimeout(() => {
   console.log("a cancelled timer never runs")

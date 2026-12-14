@@ -1,14 +1,15 @@
 //
 // Output from synchronous code, promise reactions, queueMicrotask and timers, written to both
 // streams. The synchronous lines come first, then every microtask, then the timers in the order
-// of their delays.
+// of their delays. The delays are 1.5 s apart, so the order holds even when a busy machine stalls
+// the program between the two setTimeout calls.
 //
 
 console.log("sync: start")
 setTimeout(() => {
-  console.error("timer 100: error")
-  console.log("timer 100: log")
-}, 100)
+  console.error("timer 1500: error")
+  console.log("timer 1500: log")
+}, 1500)
 setTimeout(() => {
   console.warn("timer 0: warn")
   Promise.resolve().then(() => console.error("timer 0: microtask error"))
