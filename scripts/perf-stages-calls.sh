@@ -31,7 +31,17 @@ x86_64-windows    0.35  0.12     0.05    0.05      0.05  0.10
 "
 memory_target_kib=$((256 * 1024))
 
-perf_generate_call_program "$perf_work_directory" 1000 100 10
+#
+# The modules to generate. On aarch64 a call reaches 128 MiB at most, and a million calls make an
+# executable of about 200 MB, so aarch64 compiles half of the program: 500 modules, half a million
+# calls. docs/scope.md lists the limit.
+#
+case "$(uname -m)" in
+  aarch64 | arm64) module_count=500 ;;
+  *) module_count=1000 ;;
+esac
+
+perf_generate_call_program "$perf_work_directory" "$module_count" 100 10
 perf_measure_stages "$1" "$perf_work_directory/main.js" "$perf_work_directory/program"
 perf_check_stages "$stage_targets"
 perf_check "Peak memory" "$perf_peak_kib" "$memory_target_kib" KiB

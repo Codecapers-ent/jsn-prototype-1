@@ -69,5 +69,6 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 | The depth at which deep recursion overflows | jsn throws the same `RangeError` as node, but its frames are a different size, so it throws after a different number of calls. |
 | Node's report of an uncaught error or a crash | It holds the absolute file path, source lines and node's version, so the smoke tests leave it out of the comparison. The exit code is still compared. |
 | Windows on aarch64 | Not a target yet. |
+| aarch64 executables over 128 MiB | A call on aarch64 reaches 128 MiB at most, and jsn adds no jump islands to go further, so a program whose code passes 128 MiB, about 650,000 calls between modules, fails to compile there with an error. |
 
 The examples of the skipped features that node can run are in `examples/skipped/`, so they are ready when one of them is taken up. No smoke test checks them.
