@@ -1,17 +1,37 @@
 #!/usr/bin/env bash
 #
-# Runs diag/race.js under jsn and node, four copies of each at once for load, and prints every
-# run whose race outcome was wrong with its timer log.
+# Runs combinators.js, built with a jsn whose console reports each standard output write on
+# standard error, 400 times in fresh processes, and prints the write reports of every run whose
+# standard output differs from node's.
 #
 set -uo pipefail
-mkdir -p tmp/diag
-zig-out/bin/jsn diag/race.js tmp/diag/race.exe || exit 1
-for id in 1 2 3 4; do
-  tmp/diag/race.exe > tmp/diag/jsn.$id 2>&1 &
-  node diag/race.js > tmp/diag/node.$id 2>&1 &
-done
+work=tmp/diag
+mkdir -p "$work"
+example=examples/async/promise-combinators/combinators.js
+zig-out/bin/jsn "$example" "$work/c.exe" || exit 1
+root=$(pwd)
+(cd "$(dirname "$example")" && node combinators.js < /dev/null > "$root/$work/node.out" 2> /dev/null)
+worker() {
+  local id=$1 i
+  for i in $(seq 1 100); do
+    (cd "$(dirname "$example")" && "$root/$work/c.exe" < /dev/null > "$root/$work/out.$id.$i" 2> "$root/$work/err.$id.$i")
+    echo "exit $?" >> "$root/$work/err.$id.$i"
+  done
+}
+for id in 1 2 3 4; do worker "$id" & done
 wait
-for id in 1 2 3 4; do
-  echo "=== jsn $id"; cat tmp/diag/jsn.$id
-  echo "=== node $id"; cat tmp/diag/node.$id
+bad=0
+for out in "$work"/out.*; do
+  if ! cmp -s "$work/node.out" "$out"; then
+    bad=$((bad + 1))
+    if [ "$bad" -le 4 ]; then
+      echo "=== $out"
+      diff "$work/node.out" "$out"
+      echo "--- its write reports:"
+      cat "${out/out./err.}"
+    fi
+  fi
 done
+echo "differing runs: $bad of 400"
+echo "--- every report that is not ok=true:"
+cat "$work"/err.* | grep -v "ok=true" | sort | uniq -c
