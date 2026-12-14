@@ -1,12 +1,12 @@
 const std = @import("std");
+const test_runtime = @import("test-runtime.zig");
 const builtin = @import("builtin");
 const jit_memory = @import("jit-memory.zig");
 const platform_module = @import("platform.zig");
 
-const imports_none = [_]u64{0} ** 64;
 
 fn host_platform(platform: *platform_module.Platform) void {
-    platform_module.init_platform(platform, .linux, &imports_none);
+    test_runtime.init_host_platform(platform);
 }
 
 test "mapping_length_of rounds up to whole mappings" {
@@ -38,7 +38,9 @@ test "finish_code reports failure where executable memory is not wired" {
     host_platform(&platform);
     var mapping = jit_memory.map_code(&platform, 16).?;
     defer jit_memory.unmap_code(&platform, &mapping);
+    // Windows does not wire executable memory yet; the host's own system unmaps the mapping.
+    const host_os = platform.os;
     platform.os = .windows;
     try std.testing.expect(!jit_memory.finish_code(&platform, &mapping));
-    platform.os = .linux;
+    platform.os = host_os;
 }

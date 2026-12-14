@@ -3,6 +3,7 @@
 //
 
 const std = @import("std");
+const test_runtime = @import("test-runtime.zig");
 const platform_module = @import("platform.zig");
 const system_memory = @import("system-memory.zig");
 
@@ -10,7 +11,6 @@ const testing = std.testing;
 
 const Alignment = std.mem.Alignment;
 
-const imports_none: [1]u64 = .{0};
 
 test "size_class_of picks the smallest class that fits" {
     try testing.expectEqual(@as(?u32, 0), system_memory.size_class_of(1, .@"1"));
@@ -32,7 +32,7 @@ test "block_length_of and large_mapping_length_of round up" {
 
 test "the allocator reuses freed blocks and maps large ones" {
     var platform: platform_module.Platform = undefined;
-    platform_module.init_platform(&platform, .linux, &imports_none);
+    test_runtime.init_host_platform(&platform);
     var memory: system_memory.SystemMemory = undefined;
     system_memory.init_system_memory(&memory, &platform);
     const gpa = system_memory.allocator_of(&memory);
@@ -89,7 +89,7 @@ test "the allocator reuses freed blocks and maps large ones" {
 
 test "deinit_system_memory reports blocks still live" {
     var platform: platform_module.Platform = undefined;
-    platform_module.init_platform(&platform, .linux, &imports_none);
+    test_runtime.init_host_platform(&platform);
     var memory: system_memory.SystemMemory = undefined;
     system_memory.init_system_memory(&memory, &platform);
     const gpa = system_memory.allocator_of(&memory);

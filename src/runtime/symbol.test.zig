@@ -3,6 +3,7 @@
 //
 
 const std = @import("std");
+const test_runtime = @import("test-runtime.zig");
 const platform_module = @import("platform.zig");
 const realm = @import("realm.zig");
 const runtime_state = @import("runtime-state.zig");
@@ -14,13 +15,12 @@ const testing = std.testing;
 
 const Runtime = runtime_state.Runtime;
 
-const imports_none: [1]u64 = .{0};
 
 //
 // Makes a runtime on the host for one test.
 //
 pub fn create_test_runtime(platform: *platform_module.Platform) *Runtime {
-    platform_module.init_platform(platform, .linux, &imports_none);
+    test_runtime.init_host_platform(platform);
     return realm.create_runtime(platform, @frameAddress());
 }
 

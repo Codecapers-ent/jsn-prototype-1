@@ -3,6 +3,7 @@
 //
 
 const std = @import("std");
+const test_runtime = @import("test-runtime.zig");
 const platform_module = @import("platform.zig");
 const realm = @import("realm.zig");
 const runtime_state = @import("runtime-state.zig");
@@ -12,7 +13,6 @@ const value_module = @import("value.zig");
 
 const testing = std.testing;
 
-const imports_none: [1]u64 = .{0};
 
 test "runtime_mapping_length covers a Runtime in whole mapping units" {
     const length = realm.runtime_mapping_length();
@@ -22,7 +22,7 @@ test "runtime_mapping_length covers a Runtime in whole mapping units" {
 
 test "create_runtime fills names, well-known symbols and intrinsics; destroy frees all" {
     var platform: platform_module.Platform = undefined;
-    platform_module.init_platform(&platform, .linux, &imports_none);
+    test_runtime.init_host_platform(&platform);
     const rt = realm.create_runtime(&platform, @frameAddress());
     try testing.expectEqual(value_module.undefined_value, rt.pending_exception);
     try testing.expectEqual(@as(?*const @import("program-info.zig").ProgramInfo, null), rt.program);
@@ -42,7 +42,7 @@ test "create_runtime fills names, well-known symbols and intrinsics; destroy fre
 
 test "__create_runtime_seed keeps the first state word odd" {
     var platform: platform_module.Platform = undefined;
-    platform_module.init_platform(&platform, .linux, &imports_none);
+    test_runtime.init_host_platform(&platform);
     const rt = realm.create_runtime(&platform, @frameAddress());
     defer _ = realm.destroy_runtime(rt);
     for (0..4) |_| {

@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const function = @import("function.zig");
 const object = @import("object.zig");
 const platform_module = @import("platform.zig");
@@ -20,6 +21,41 @@ const Value = value_module.Value;
 const imports_none: [1]u64 = .{0};
 
 //
+// The imports table of the host on macOS and Windows: the address of each function the runtime
+// imports, in table order, filled by init_host_platform. Unused on Linux.
+//
+var host_imports: [@max(platform_module.macos_imports.len, platform_module.windows_imports.len)]u64 = undefined;
+
+//
+// Fills `platform` for the operating system the tests run on, so the runtime makes its system
+// calls the way an executable for that system does: on Linux with system calls, on macOS through
+// libSystem and on Windows through kernel32.dll and bcryptprimitives.dll, whose functions the
+// test binary links.
+//
+pub fn init_host_platform(platform: *platform_module.Platform) void {
+    switch (builtin.os.tag) {
+        .macos => {
+            inline for (platform_module.macos_imports, 0..) |function_import, index| {
+                const address = @extern(*const anyopaque, .{ .name = function_import.name });
+                host_imports[index] = @intFromPtr(address);
+            }
+            platform_module.init_platform(platform, .macos, &host_imports);
+        },
+        .windows => {
+            inline for (platform_module.windows_imports, 0..) |function_import, index| {
+                const library = comptime function_import.library[0 .. function_import.library.len - ".dll".len];
+                const address = @extern(*const anyopaque, .{ .name = function_import.name, .library_name = library });
+                host_imports[index] = @intFromPtr(address);
+            }
+            platform_module.init_platform(platform, .windows, &host_imports);
+        },
+        else => {
+            platform_module.init_platform(platform, .linux, &imports_none);
+        },
+    }
+}
+
+//
 // A runtime on the host and the platform it runs on. The platform lives in the struct, so a
 // TestRuntime must not move between init and deinit.
 //
@@ -32,7 +68,7 @@ pub const TestRuntime = struct {
     // the calling test's frame: the GC's conservative stack scan then covers the test's locals.
     //
     pub inline fn init(self: *TestRuntime) void {
-        platform_module.init_platform(&self.platform, .linux, &imports_none);
+        init_host_platform(&self.platform);
         self.rt = realm.create_runtime(&self.platform, @frameAddress());
     }
 
