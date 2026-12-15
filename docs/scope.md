@@ -39,10 +39,11 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 ### Built-ins of ECMAScript 2025
 
 - ✅ `Object`, `Function`, `Array`, `String`, `Number`, `Boolean`, `Symbol`, `BigInt` and `Math`.
-- ✅ The `Error` types.
-- ✅ `JSON`.
+- ✅ The `Error` types, with `Error.isError`.
+- ✅ `JSON`, with `JSON.rawJSON` and `JSON.isRawJSON`.
 - ✅ `Date`, with the local time zone.
-- ✅ `RegExp`, on jsn's own engine, with every flag, `v` included, and the `Symbol.match`, `search`, `matchAll`, `replace` and `split` methods.
+- ✅ `RegExp`, on jsn's own engine, with every flag, `v` included, the `Symbol.match`, `search`, `matchAll`, `replace` and `split` methods, and V8's legacy static accessors such as `RegExp.lastMatch`.
+- ✅ `Symbol.dispose` and `Symbol.asyncDispose`.
 - ✅ `Map`, `Set`, `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry`.
 - ✅ `Proxy` and `Reflect`.
 - ✅ `Iterator` and the iterator helpers.

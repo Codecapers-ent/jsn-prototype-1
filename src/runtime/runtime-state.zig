@@ -126,6 +126,7 @@ pub const Intrinsic = enum(u32) {
     array_buffer_constructor,
     shared_array_buffer_constructor,
     regexp_prototype_exec,
+    regexp_legacy_state,
 };
 
 //
@@ -150,6 +151,8 @@ pub const WellKnownSymbol = enum(u32) {
     to_primitive,
     to_string_tag,
     unscopables,
+    dispose,
+    async_dispose,
 };
 
 //

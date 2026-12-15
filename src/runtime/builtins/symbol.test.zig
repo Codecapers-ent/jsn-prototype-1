@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const object = @import("../object.zig");
+const runtime_state = @import("../runtime-state.zig");
 const test_runtime = @import("../test-runtime.zig");
 const value_module = @import("../value.zig");
 
@@ -49,4 +50,19 @@ test "Symbol.for registers a new key once" {
     const other = try test_runtime.call_value(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "other-key")});
     try testing.expect(first != other);
     try test_runtime.expect_value(call(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "other-key")}), other);
+}
+
+test "Symbol.dispose and Symbol.asyncDispose are well-known symbols with their descriptions" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const dispose = test_runtime.lookup(rt, "Symbol.dispose");
+    const async_dispose = test_runtime.lookup(rt, "Symbol.asyncDispose");
+    try std.testing.expect(value_module.is_symbol(dispose));
+    try std.testing.expect(value_module.is_symbol(async_dispose));
+    try std.testing.expect(dispose != async_dispose);
+    try std.testing.expectEqual(runtime_state.well_known_symbol(rt, .dispose), dispose);
+    try test_runtime.expect_text(rt, test_runtime.call_getter(rt, "Symbol.prototype.description", dispose), "Symbol.dispose");
+    try test_runtime.expect_text(rt, test_runtime.call_getter(rt, "Symbol.prototype.description", async_dispose), "Symbol.asyncDispose");
 }

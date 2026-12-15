@@ -43,6 +43,8 @@ pub const well_known_names = [_][]const u8{
     "toPrimitive",
     "toStringTag",
     "unscopables",
+    "dispose",
+    "asyncDispose",
 };
 
 comptime {

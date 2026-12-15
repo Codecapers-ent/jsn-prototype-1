@@ -3,7 +3,8 @@
 // [Symbol.match], [Symbol.search], [Symbol.replace], [Symbol.split] and [Symbol.matchAll] with
 // %RegExpStringIteratorPrototype%, over the engine in
 // regexp-engine.zig; the constructor, RegExp.escape, get [Symbol.species], the flag getters,
-// source and toString.
+// source and toString. regexp-legacy.zig adds the legacy static accessors such as
+// RegExp.lastMatch.
 //
 
 const std = @import("std");
@@ -19,6 +20,7 @@ const iterator_builtins = @import("iterator.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const promise_builtins = @import("promise.zig");
+const regexp_legacy = @import("regexp-legacy.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
@@ -46,6 +48,7 @@ pub fn install(rt: *Runtime) void {
     const constructor = define.create_constructor(rt, regexp_constructor, "RegExp", 2, prototype, 0);
     define.set_intrinsic(rt, .regexp_constructor, constructor);
     define.define_getter(rt, constructor, runtime_state.well_known_symbol(rt, .species), species_getter, null);
+    regexp_legacy.install(rt, constructor);
     _ = define.define_method(rt, constructor, "escape", regexp_escape, 1);
     define.define_getter(rt, prototype, define.key_of(rt, "flags"), regexp_flags, null);
     define.define_getter(rt, prototype, define.key_of(rt, "source"), regexp_source, null);
@@ -659,6 +662,7 @@ pub fn builtin_exec(rt: *Runtime, regexp: Value, input: Value) Thrown!Value {
     if (global_or_sticky) {
         try object.set_property(rt, regexp, last_index_key, value_module.from_number(@floatFromInt(captures[1])));
     }
+    regexp_legacy.record_match(rt, input, captures, program.capture_count);
     return build_match(rt, &program, input, captures);
 }
 
@@ -1145,6 +1149,8 @@ pub fn split_plain(rt: *Runtime, source: Value, flags: Value, input: Value, limi
     if (units.len == 0) {
         if (!engine.match_at(&program, units, 0, captures)) {
             array.append(rt, result, input);
+        } else {
+            regexp_legacy.record_match(rt, input, captures, program.capture_count);
         }
         return result;
     }
@@ -1152,7 +1158,14 @@ pub fn split_plain(rt: *Runtime, source: Value, flags: Value, input: Value, limi
     var position: usize = 0;
     var count: u32 = 0;
     while (position < units.len) {
-        if (!engine.match_at(&program, units, position, captures) or captures[1] == last or @as(usize, @intCast(captures[1])) > units.len) {
+        if (!engine.match_at(&program, units, position, captures)) {
+            position = advance_string_index(units, position, unicode);
+            continue;
+        }
+        // Every successful match is the last match the legacy accessors read, also one split
+        // skips because it ends where the last piece did.
+        regexp_legacy.record_match(rt, input, captures, program.capture_count);
+        if (captures[1] == last or @as(usize, @intCast(captures[1])) > units.len) {
             position = advance_string_index(units, position, unicode);
             continue;
         }

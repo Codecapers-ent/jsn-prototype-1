@@ -70,3 +70,16 @@ test "toString rejects primitives, captureStackTrace checks its target and stack
     const copied = try error_builtins.iterable_to_array(rt, list);
     try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, copied, object.key_from_bytes(rt, "length"))), 2);
 }
+
+test "Error.isError is true only for objects made by an error constructor" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const made = try test_runtime.call_value(rt, "TypeError", undefined_value, &.{test_runtime.text(rt, "m")});
+    try test_runtime.expect_value(call(rt, "Error.isError", undefined_value, &.{made}), true_value);
+    const plain = object.create_plain_object(rt);
+    try test_runtime.expect_value(call(rt, "Error.isError", undefined_value, &.{plain}), false_value);
+    try test_runtime.expect_value(call(rt, "Error.isError", undefined_value, &.{number(1)}), false_value);
+    try test_runtime.expect_value(call(rt, "Error.isError", undefined_value, &.{}), false_value);
+}

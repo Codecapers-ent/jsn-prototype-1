@@ -12,6 +12,14 @@ An object class of its own, such as a Map's entries or a Date's time, goes in `o
 
 `registry.zig` lists the steps for adding an area.
 
+## Well-known symbols
+
+The well-known symbols are made once, when the runtime starts, and kept in `Runtime.symbols`, indexed by `runtime_state.WellKnownSymbol`. Adding one takes three lists kept in the same order: the enum in `runtime-state.zig`, its description in `realm.zig` (`Symbol.dispose`) and its property name on `Symbol` in `builtins/symbol.zig` (`dispose`). A comptime check in each file fails the build when the lengths differ. New symbols go at the end, after `unscopables`, which is also where node lists `dispose` and `asyncDispose` among `Symbol`'s properties.
+
+## Error.isError
+
+`Error.isError` in `builtins/error.zig` answers from the object class: every error object, from an error constructor, a subclass's `super` call or the runtime, is of class `error`, which is the specification's [[ErrorData]] slot. So an object made with `Object.create(Error.prototype)` is not one, an error whose prototype was changed still is, and a proxy of an error is not, as in the specification.
+
 ## Map, Set, WeakMap and WeakSet
 
 `collection-table.zig` holds the table behind all four, and `builtins/collections.zig` the constructors, prototypes, iterators, `Map.groupBy` and the ES2025 Set methods.
@@ -116,6 +124,10 @@ The integer-indexed exotic object methods in `typed-array-object.zig` return nul
 The `toLocale` methods have no locale data: they write node's `en-US` form for every locale, and read only the `timeZone` option (UTC and its aliases, otherwise local time), `hour12`, `weekday`, `year`, `month`, `day`, `hour`, `minute` and `second`.
 
 **Parsing.** `Date.parse` and the constructor read the ISO format the specification defines with `parse_iso`, and otherwise the forms `toString` and `toUTCString` write, and similar ones, with `parse_legacy`. A date without a zone is local time, except an ISO date with no time, which is UTC, as the specification says.
+
+## JSON.rawJSON
+
+`JSON.rawJSON` and `JSON.isRawJSON` are in `builtins/json.zig`. `raw_json` checks its text with the same parser as `JSON.parse`: it must be one JSON primitive, a number, string, `true`, `false` or `null`, with no white space before or after it, so `{`, `[` and anything left over throw a `SyntaxError`. It makes a frozen object with no prototype and one property, `rawJSON`, of the object class `raw_json`, which is the specification's [[IsRawJSON]] slot, so `isRawJSON` reads the class and a look-alike object is not one. `serialize_property` writes such an object's `rawJSON` text as it is, at the step where it unwraps primitive wrappers, so a replacer or `toJSON` can return one. The object is frozen, so its `rawJSON` is still the text `raw_json` checked.
 
 ## Number formatting
 
