@@ -131,6 +131,8 @@ pub const Intrinsic = enum(u32) {
     regexp_legacy_state,
     disposable_stack_prototype,
     disposable_stack_constructor,
+    async_disposable_stack_prototype,
+    async_disposable_stack_constructor,
 };
 
 //

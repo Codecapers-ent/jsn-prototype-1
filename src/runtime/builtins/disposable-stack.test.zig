@@ -159,3 +159,93 @@ test "Iterator.prototype[Symbol.dispose] calls return when there is one" {
     try object.set_property(rt, iterator, object.key_from_bytes(rt, "return"), number(1));
     try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, dispose, iterator, &.{})), "TypeError");
 }
+
+//
+// Runs every queued job, then returns a promise's state and result.
+//
+fn settle(rt: *Runtime, promise_value: Value) !struct { state: u64, result: Value } {
+    const promise_core = @import("../promise.zig");
+    try testing.expectEqual(@as(?Value, null), promise_core.run_jobs(rt));
+    const layout = promise_core.promise_of(promise_value);
+    return .{ .state = layout.state, .result = layout.result };
+}
+
+test "disposeAsync awaits each resource, last first, and falls back to Symbol.dispose" {
+    const promise_state = @import("../object-layout.zig").promise_state;
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const record = recorder(rt);
+    const stack = test_runtime.construct(rt, "AsyncDisposableStack", &.{}).value;
+    try test_runtime.expect_thrown(rt, call(rt, "AsyncDisposableStack", undefined_value, &.{}), "TypeError");
+    const resource = object.create_plain_object(rt);
+    try object.set_property(rt, resource, runtime_state.well_known_symbol(rt, .dispose), record);
+    _ = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.use", stack, &.{resource});
+    _ = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.use", stack, &.{value_module.null_value});
+    _ = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.adopt", stack, &.{ number(5), record });
+    _ = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.defer", stack, &.{record});
+    const disposing = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.disposeAsync", stack, &.{});
+    try test_runtime.expect_value(test_runtime.call_getter(rt, "AsyncDisposableStack.prototype.disposed", stack), true_value);
+    try testing.expectEqual(@as(usize, 3), calls_of(record).len);
+    const outcome = try settle(rt, disposing);
+    try testing.expectEqual(promise_state.fulfilled, outcome.state);
+    try testing.expectEqual(undefined_value, outcome.result);
+    const expected = [_]Value{ undefined_value, number(0), undefined_value, undefined_value, number(1), number(5), resource, number(0), undefined_value };
+    try testing.expectEqualSlices(Value, &expected, calls_of(record));
+    const again = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.disposeAsync", stack, &.{});
+    try testing.expectEqual(promise_state.fulfilled, (try settle(rt, again)).state);
+    try test_runtime.expect_thrown(rt, call(rt, "AsyncDisposableStack.prototype.use", stack, &.{value_module.null_value}), "ReferenceError");
+}
+
+test "disposeAsync rejects with the errors joined, and for another receiver" {
+    const promise_state = @import("../object-layout.zig").promise_state;
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const record = recorder(rt);
+    const stack = test_runtime.construct(rt, "AsyncDisposableStack", &.{}).value;
+    const throwing = object.create_plain_object(rt);
+    try object.set_property(rt, throwing, runtime_state.well_known_symbol(rt, .dispose), record);
+    _ = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.adopt", stack, &.{ test_runtime.text(rt, "a"), record });
+    _ = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.adopt", stack, &.{ test_runtime.text(rt, "b"), record });
+    const disposing = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.disposeAsync", stack, &.{});
+    const outcome = try settle(rt, disposing);
+    try testing.expectEqual(promise_state.rejected, outcome.state);
+    try test_runtime.expect_text(rt, .{ .value = try object.get_property(rt, outcome.result, object.key_from_bytes(rt, "error")) }, "a");
+    try test_runtime.expect_text(rt, .{ .value = try object.get_property(rt, outcome.result, object.key_from_bytes(rt, "suppressed")) }, "b");
+    const wrong = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.disposeAsync", number(1), &.{});
+    try testing.expectEqual(promise_state.rejected, (try settle(rt, wrong)).state);
+    try test_runtime.expect_thrown(rt, call(rt, "AsyncDisposableStack.prototype.use", stack, &.{number(1)}), "ReferenceError");
+    const fresh = test_runtime.construct(rt, "AsyncDisposableStack", &.{}).value;
+    try test_runtime.expect_thrown(rt, call(rt, "AsyncDisposableStack.prototype.use", fresh, &.{object.create_plain_object(rt)}), "TypeError");
+    const moved = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.move", fresh, &.{});
+    try test_runtime.expect_value(test_runtime.call_getter(rt, "AsyncDisposableStack.prototype.disposed", fresh), true_value);
+    try test_runtime.expect_value(test_runtime.call_getter(rt, "AsyncDisposableStack.prototype.disposed", moved), false_value);
+}
+
+test "AsyncIterator.prototype[Symbol.asyncDispose] calls return with undefined and settles" {
+    const promise_state = @import("../object-layout.zig").promise_state;
+    const function = @import("../function.zig");
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const record = recorder(rt);
+    const async_iterator_prototype = runtime_state.intrinsic(rt, .async_iterator_prototype);
+    const dispose = try object.get_property(rt, async_iterator_prototype, runtime_state.well_known_symbol(rt, .async_dispose));
+    const iterator = object.create_plain_object(rt);
+    const without = try function.call(rt, dispose, iterator, &.{});
+    try testing.expectEqual(promise_state.fulfilled, (try settle(rt, without)).state);
+    try object.set_property(rt, iterator, object.key_from_bytes(rt, "return"), record);
+    const with_return = try function.call(rt, dispose, iterator, &.{});
+    const outcome = try settle(rt, with_return);
+    try testing.expectEqual(promise_state.fulfilled, outcome.state);
+    try testing.expectEqual(undefined_value, outcome.result);
+    const expected = [_]Value{ iterator, number(1), undefined_value };
+    try testing.expectEqualSlices(Value, &expected, calls_of(record));
+    try object.set_property(rt, iterator, object.key_from_bytes(rt, "return"), number(5));
+    const broken = try function.call(rt, dispose, iterator, &.{});
+    try testing.expectEqual(promise_state.rejected, (try settle(rt, broken)).state);
+}
