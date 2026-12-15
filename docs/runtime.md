@@ -78,7 +78,7 @@ Every generator, async function, async generator and async module body runs on a
 - **Generators.** Calling a generator function makes the generator object and its coroutine. `next()` switches to the coroutine, and `yield` switches back with the value. `throw()` and `return()` resume the coroutine with the exception value, so the body's own `catch` and `finally` code runs.
 - **Async functions.** Calling an async function makes its promise and runs the body on its coroutine until the first `await`. `await` switches back to the caller after it registers a reaction on the awaited promise. When the promise settles, a job resumes the coroutine with the value, or with the exception value for a rejection.
 - **Async generators.** An async generator keeps the queue of requests the specification gives it and combines both mechanisms.
-- **Stacks.** A finished coroutine's stack goes to a pool for the next coroutine, so a program that makes many short-lived generators maps few stacks.
+- **Stacks.** A finished coroutine's stack goes to a pool for the next coroutine, so a program that makes many short-lived generators maps few stacks. [stack-limits.md](stack-limits.md) explains how deep code may recurse on a coroutine stack and on the main stack, and how the runtime throws a `RangeError` before either runs out.
 
 ## The event loop
 
