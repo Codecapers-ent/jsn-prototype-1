@@ -3,10 +3,10 @@
 # every example against node v24 and checks the optimized compiler against its performance targets,
 # each suite on each platform in its own job, and checks on Linux x86_64 that the unit tests and a
 # compile run every line of src/, the compiler and the runtime. On Linux x86_64 it also measures
-# how much of ECMAScript, Node.js and TypeScript jsn gives, as three checklists that never fail
-# the run. It only reads the repository and changes nothing. It runs on every push to main and to
-# claude/project-thread-yrsdjz, on pull requests that change the compiler, its examples or its
-# tests, and by hand from the Actions tab.
+# how much of ECMAScript, its standard library, Node.js and TypeScript jsn gives, as four
+# checklists that never fail the run. It only reads the repository and changes nothing. It runs
+# on every push to main and to claude/project-thread-yrsdjz, on pull requests that change the
+# compiler, its examples or its tests, and by hand from the Actions tab.
 # docs/workflows/test-compiler.md describes it.
 #
 name: Test Compiler
@@ -724,9 +724,17 @@ jobs:
         run: scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm
 
       #
+      # Checks every built-in object, method and property that MDN's browser compatibility data
+      # lists as standard, and writes the checklist to the run summary.
+      #
+      - name: Check JavaScript standard library compatibility
+        if: ${{ !cancelled() }}
+        run: scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib
+
+      #
       # Checks every module, class, method and property that node's API documentation names, and
-      # the behaviour checks in compat/node, and writes the checklist to the run summary. It runs
-      # even when the ESM check could not, since the two are independent.
+      # the behaviour checks in compat/node, and writes the checklist to the run summary. Each
+      # check runs even when an earlier one could not, since they are independent.
       #
       - name: Check Node.js compatibility
         if: ${{ !cancelled() }}

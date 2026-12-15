@@ -73,6 +73,7 @@ The compatibility checks measure jsn against what a complete implementation give
 | Command | What it checks |
 | --- | --- |
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | ECMAScript, ES5 to ES2025 run as ES modules: every test of the [ECMAScript compatibility table](https://github.com/compat-table/compat-table), and the ES module checks in `compat/esm`. |
+| `scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib` | The JavaScript standard library: every built-in object, constructor, function, method and property that [MDN's browser compatibility data](https://github.com/mdn/browser-compat-data) lists as standard, including `Intl`, found where the specification puts it with the same kind as in node. |
 | `scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node` | Node.js v24 as an ES module sees it: every module, class, method and property that [node's API documentation](https://nodejs.org/docs/latest-v24.x/api/) names, checked to exist with node's type, and the behaviour checks in `compat/node`. |
 | `scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript` | TypeScript, which jsn does not compile yet: the checks in `compat/typescript`, one folder per chapter of the [TypeScript Handbook](https://www.typescriptlang.org/docs/handbook/), and every single-file [conformance test](https://github.com/microsoft/TypeScript/tree/v6.0.3/tests/cases/conformance) of TypeScript 6.0.3 that its compiler accepts and that is not plain JavaScript. TypeScript's compiler makes the JavaScript node runs as the reference. |
 

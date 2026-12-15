@@ -16,7 +16,7 @@
 #
 # A failed check never fails the script: it ends with code 0 once the checklist is written, and
 # with code 1 only when the check cannot run. compat-lib.sh holds the steps it shares with
-# check-compat-esm.sh and check-compat-typescript.sh.
+# check-compat-esm.sh, check-compat-stdlib.sh and check-compat-typescript.sh.
 #
 
 set -euo pipefail
