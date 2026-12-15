@@ -2,8 +2,9 @@
 # Tests the jsn compiler on every platform it supports: runs every unit test, runs the smoke test of
 # every example against node v24 and checks the optimized compiler against its performance targets,
 # each suite on each platform in its own job, and checks on Linux x86_64 that the unit tests and a
-# compile run every line of src/, the compiler and the runtime. It only reads the repository and
-# changes nothing. It runs on every push to main and to claude/project-thread-yrsdjz, on pull
+# compile run every line of src/, the compiler and the runtime. On Linux x86_64 it also measures
+# how much of ECMAScript jsn gives, as a checklist that never fails the run. It only reads the
+# repository and changes nothing. It runs on every push to main and to claude/project-thread-yrsdjz, on pull
 # requests that change the compiler, its examples or its tests, and by hand from the Actions tab.
 # docs/workflows/test-compiler.md describes it.
 #
@@ -18,6 +19,7 @@ on:
     paths:
       - "src/**"
       - "examples/**"
+      - "compat/**"
       - "scripts/**"
       - "build.zig"
       - "build.zig.zon"
@@ -671,3 +673,51 @@ jobs:
       #
       - name: Check the coverage
         run: scripts/test-coverage.sh tmp/coverage
+
+  #
+  # Builds the compiler and checks how much of ECMAScript, run as ES modules, jsn gives, on Linux
+  # on x86_64, the ubuntu-24.04 runner, and writes the result as a collapsible checklist to the run
+  # summary. Many checks are expected to fail until jsn covers more, so a failed check never fails
+  # the script, and continue-on-error keeps the run green even when the check itself cannot run,
+  # such as when GitHub cannot be reached. It needs no other job.
+  #
+  compatibility-x86_64-linux:
+    name: Compatibility (x86_64-linux)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Installs node v24, which runs every check as the reference.
+      #
+      - name: Install node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+
+      #
+      # Installs acorn into tmp/node-tools, which reads the compatibility table's tests.
+      #
+      - name: Install acorn
+        run: scripts/install-acorn.sh
+
+      #
+      # Runs every test of the ECMAScript compatibility table up to ES2025, and the ES module
+      # checks in compat/esm, and writes the checklist to the run summary.
+      #
+      - name: Check ESM JavaScript compatibility
+        run: scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm
