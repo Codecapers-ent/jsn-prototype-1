@@ -488,7 +488,7 @@ pub fn format_raw(rt: *Runtime, context: *Context, text: *Text, value: Value, re
     defer frame.open.deinit(gpa);
     var key_count: u64 = keys.count;
     if (class == .@"error") {
-        var extra: [4]Value = undefined;
+        var extra: [2]Value = undefined;
         key_count += try error_extra_keys(rt, value, &extra);
     }
     if (try __format_raw_frame(rt, context, text, value, &frame, constructor, tag, key_count)) {
@@ -519,7 +519,7 @@ pub fn format_raw(rt: *Runtime, context: *Context, text: *Text, value: Value, re
     }
     if (class == .@"error") {
         // formatError pushes its extra keys after the enumerable ones.
-        var extra: [4]Value = undefined;
+        var extra: [2]Value = undefined;
         const count = try error_extra_keys(rt, value, &extra);
         for (extra[0..count]) |key| {
             var entry: Text = .empty;
@@ -891,12 +891,13 @@ pub fn own_enumerable_keys(rt: *Runtime, value: Value, class: ObjectClass) Throw
 // and set entries, a promise's state, an error's cause.
 //
 //
-// formatError's extra keys: an error's own non-enumerable `cause`, `errors` (only when it is an
-// array, as on an AggregateError), `error` and `suppressed` (as on a SuppressedError), which
-// the enumerable keys leave out. Returns how many it wrote.
+// formatError's extra keys: an error's own non-enumerable `cause` and `errors` (only when it is
+// an array, as on an AggregateError), which the enumerable keys leave out. Returns how many it
+// wrote. Node 24.22, which CI compares with, prints no others; later node 24 releases also
+// print a SuppressedError's `error` and `suppressed`.
 //
-pub fn error_extra_keys(rt: *Runtime, value: Value, out: *[4]Value) Thrown!usize {
-    const names = [_][]const u8{ "cause", "errors", "error", "suppressed" };
+pub fn error_extra_keys(rt: *Runtime, value: Value, out: *[2]Value) Thrown!usize {
+    const names = [_][]const u8{ "cause", "errors" };
     var count: usize = 0;
     for (names) |name| {
         const key = object.key_from_bytes(rt, name);
