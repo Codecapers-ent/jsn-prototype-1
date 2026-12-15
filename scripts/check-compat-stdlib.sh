@@ -11,7 +11,7 @@
 # each of its members where the specification puts it, on the constructor or on its prototype,
 # and prints what it is: a function, an accessor, a value's type, or missing. It reads the
 # property's descriptor and never calls a getter. Node runs each program first, and a member node
-# v24 does not have, such as one of a proposal node does not ship yet, is left out. jsn passes a
+# v26 does not have, such as one of a proposal node does not ship yet, is left out. jsn passes a
 # check when its executable prints the same as node for that member.
 #
 # A failed check never fails the script: it ends with code 0 once the checklist is written, and

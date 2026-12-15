@@ -11,7 +11,7 @@ examples/programs/
     └── lib/                   The modules the entry module imports.
 ```
 
-Every `.js` file in a program's folder, searched recursively, is an example, and its smoke test checks each one against node live: node v24 runs the example as an ES module, jsn compiles it and the executable runs, both from the example's folder, and the two must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes, also when every write to standard output fails. A module that another example imports is checked as an entry too, since node runs it as one.
+Every `.js` file in a program's folder, searched recursively, is an example, and its smoke test checks each one against node live: node v26 runs the example as an ES module, jsn compiles it and the executable runs, both from the example's folder, and the two must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes, also when every write to standard output fails. A module that another example imports is checked as an entry too, since node runs it as one.
 
 ## Writing a program
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Smoke test: runs each .js file in examples/language/error-propagation and its subfolders with node
-# v24, compiles it with the jsn compiler given as the first argument and runs the executable. The
+# v26, compiles it with the jsn compiler given as the first argument and runs the executable. The
 # executable must give exactly node's standard output, standard error, order of lines with both
 # streams in one file, and exit codes, also when every write to standard output fails. The examples
 # cover a stack overflow from unbounded recursion, which throws a catchable RangeError, and errors

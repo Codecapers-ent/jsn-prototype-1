@@ -1,6 +1,6 @@
 //
-// The Function constructor and Function.prototype's methods: call, apply, bind, toString and
-// Symbol.hasInstance. Also CreateListFromArrayLike, which apply and Reflect use.
+// The Function constructor and Function.prototype's methods: call, apply, bind, toString, the
+// caller and arguments accessors and Symbol.hasInstance. Also CreateListFromArrayLike, which apply and Reflect use.
 //
 
 const std = @import("std");
@@ -39,6 +39,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, prototype, "bind", bind, 1);
     _ = define.define_method(rt, prototype, "call", call_method, 1);
     _ = define.define_method(rt, prototype, "toString", to_string, 0);
+    @import("fundamental.zig").add_restricted_function_properties(rt, prototype);
     _ = define.define_symbol_method(rt, prototype, .has_instance, has_instance, 1, 0);
 }
 

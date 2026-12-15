@@ -14,7 +14,7 @@
 #
 # - mode `marker`: node and the jsn executable each run <entry>, and each passes when its standard
 #   output has a line that is exactly PASS. node's result is kept beside jsn's, so the checklist can
-#   say when node v24 fails a check too.
+#   say when node v26 fails a check too.
 # - mode `compare`: node runs <entry> as the reference, and jsn passes when its executable writes
 #   the same standard output and ends with the same exit code.
 # - mode `typeof`: <expected> is a file of `<name> <tab> <result>` lines that node gave. The jsn
@@ -25,14 +25,14 @@
 #   executable writes the same standard output and ends with the same exit code. A program node
 #   cannot run to the end with exit code 0 is listed as one node fails too.
 #
-# Each program runs from the folder that holds it, with node v24 and with the executable jsn
+# Each program runs from the folder that holds it, with node v26 and with the executable jsn
 # compiles from it, with a time limit.
 #
 
 #
 # The node major version the checks run against. Node is the reference for every check.
 #
-compat_node_major_version=24
+compat_node_major_version=26
 
 #
 # The seconds a compile or a run may take. A program that takes longer fails.
@@ -40,7 +40,7 @@ compat_node_major_version=24
 compat_time_limit=${COMPAT_TIMEOUT:-10}
 
 #
-# Checks that node v24 and timeout are on the PATH. Prints FAIL with what is missing and
+# Checks that node v26 and timeout are on the PATH. Prints FAIL with what is missing and
 # returns 1 when one is not.
 #
 compat_require_tools() {
@@ -306,7 +306,7 @@ compat_write_checklist() {
       echo
       awk -F '\t' -v c="$category" '$5 == c {
           box = ($3 == "PASS") ? "[x]" : "[ ]"
-          note = ($4 == "FAIL") ? " (node v24 fails this too)" : ""
+          note = ($4 == "FAIL") ? " (node v26 fails this too)" : ""
           print box "\t" $6 "\t" note
         }' "$results_file" | while IFS=$'\t' read -r box name note; do
         echo "- $box $(printf '%s' "$name" | compat_escape_markdown)$note"

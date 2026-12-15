@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const console = @import("builtins/console.zig");
 const event_loop = @import("event-loop.zig");
 const inspect = @import("inspect.zig");
 const module_records = @import("module-records.zig");
@@ -55,6 +56,12 @@ pub fn run_program(rt: *Runtime) u8 {
         return report_uncaught(rt, promise.take_exception(rt));
     };
     const evaluation = module_records.evaluate(rt, 0);
+    // Node 26 evaluates an entry module whose graph has no top-level await synchronously, and
+    // runs its tick queue before the microtasks; a graph with one is evaluated inside a promise
+    // job, whose microtasks run first.
+    if (promise.promise_of(evaluation).state != object_layout.promise_state.pending) {
+        console.process_failed_writes(rt);
+    }
     const outcome = event_loop.run_event_loop(rt);
     switch (outcome) {
         .completed => {},

@@ -1,8 +1,8 @@
 # test-async-async-from-sync-close.sh
 
-A smoke test of async code. It compiles each example in `examples/async/async-from-sync-close` with the given compiler and runs the executable, and runs the same example live under node v24 as an ES module, both from the example's folder. It checks that the two print the same standard output, the same standard error and the same lines in the same order when both streams go to one file, and exit with the same code, also when every write to standard output fails. No stored output is read, so node must be on the PATH.
+A smoke test of async code. It compiles each example in `examples/async/async-from-sync-close` with the given compiler and runs the executable, and runs the same example live under node v26 as an ES module, both from the example's folder. It checks that the two print the same standard output, the same standard error and the same lines in the same order when both streams go to one file, and exit with the same code, also when every write to standard output fails. No stored output is read, so node must be on the PATH.
 
-The examples cover for await over a sync iterator that yields a rejected promise, where node v24's behaviour is the reference.
+The examples cover for await over a sync iterator that yields a rejected promise, where node v26's behaviour is the reference.
 
 ```sh
 zig build

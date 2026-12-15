@@ -1,7 +1,8 @@
 //
-// Function.prototype.caller and Function.prototype.arguments are accessors whose getter and setter
-// are both the %ThrowTypeError% function, so reading or writing them on a strict function throws a
-// TypeError. Strict functions, arrow functions and class methods have no own caller or arguments.
+// Function.prototype.caller and Function.prototype.arguments are accessors. In node 26 each has its
+// own getter and setter (named "get caller", "set caller" and so on), and reading or writing them
+// on a strict function throws a TypeError. Strict functions, arrow functions and class methods have
+// no own caller or arguments.
 //
 
 "use strict"
@@ -12,6 +13,8 @@ console.log(typeof callerDescriptor.get, callerDescriptor.get === callerDescript
 console.log(callerDescriptor.get === argumentsDescriptor.get)
 console.log(argumentsDescriptor.get === argumentsDescriptor.set)
 console.log(callerDescriptor.enumerable, callerDescriptor.configurable)
+console.log(callerDescriptor.get.name, callerDescriptor.set.name, argumentsDescriptor.get.name, argumentsDescriptor.set.name)
+console.log(callerDescriptor.get.length, callerDescriptor.set.length)
 
 const thrower = callerDescriptor.get
 console.log(thrower.length, Object.isFrozen(thrower), Object.isExtensible(thrower))

@@ -184,18 +184,21 @@ test "console.table formats cells and accepts primitives, objects and a column l
     try test_runtime.expect_value(test_runtime.call(rt, "console.dirxml", value_module.undefined_value, &.{t(rt, "plain")}), value_module.undefined_value);
 }
 
-test "note_failed_write ends the program only for a second failure once tasks run" {
+test "failed writes before a tick join one error, and the first error is ignored" {
     var harness: test_runtime.TestRuntime = undefined;
     harness.init();
     defer harness.deinit();
     const rt = harness.rt;
-    try std.testing.expect(!console.note_failed_write(rt));
-    try std.testing.expect(!console.note_failed_write(rt));
-    rt.running_tasks = true;
-    try std.testing.expect(console.note_failed_write(rt));
-    rt.standard_output_failed = false;
-    try std.testing.expect(!console.note_failed_write(rt));
-    try std.testing.expect(console.note_failed_write(rt));
+    console.process_failed_writes(rt);
+    try std.testing.expect(!rt.standard_output_error_emitted);
+    console.note_failed_write(rt);
+    console.note_failed_write(rt);
+    try std.testing.expect(rt.standard_output_failed);
+    console.process_failed_writes(rt);
+    try std.testing.expect(!rt.standard_output_failed);
+    try std.testing.expect(rt.standard_output_error_emitted);
+    console.process_failed_writes(rt);
+    try std.testing.expect(rt.standard_output_error_emitted);
 }
 
 test "console.error, count, countReset, a failing assert, trace and dir write to closed streams" {

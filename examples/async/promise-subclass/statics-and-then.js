@@ -3,7 +3,7 @@
 // finally on a subclass instance return the subclass, and so do the static methods resolve,
 // reject, all, allSettled, any, race and withResolvers when called on the subclass.
 // Promise.resolve returns its argument itself only when the argument's constructor is the one it
-// was called on. Promise.try is left out, because node v24 does not have it.
+// was called on. Promise.try is left out, because node v26 does not have it.
 //
 
 class Tracked extends Promise {}

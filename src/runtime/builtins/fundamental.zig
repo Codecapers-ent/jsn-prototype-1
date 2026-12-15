@@ -41,18 +41,23 @@ pub fn install(rt: *Runtime) void {
     const thrower = define.create_function(rt, throw_type_error, runtime_state.name_value(rt, .empty), 0);
     _ = object.set_integrity_level(rt, thrower, true) catch unreachable;
     define.set_intrinsic(rt, .throw_type_error, thrower);
-    add_restricted_function_properties(rt, function_prototype, thrower);
     assert(object.is_callable(function_prototype));
 }
 
 //
-// AddRestrictedFunctionProperties (10.2.4): `caller` and `arguments` accessors whose getter and
-// setter are both %ThrowTypeError%, configurable and not enumerable.
+// AddRestrictedFunctionProperties (10.2.4): `caller` and `arguments` accessors, configurable and
+// not enumerable. The specification uses %ThrowTypeError% for all four, but V8 14 (node 26)
+// gives each its own function, named `get caller`, `set caller`, `get arguments` and
+// `set arguments`, that is neither frozen nor shared. Every jsn function is strict, so all four
+// throw %ThrowTypeError%'s TypeError.
 //
-pub fn add_restricted_function_properties(rt: *Runtime, target: Value, thrower: Value) void {
+pub fn add_restricted_function_properties(rt: *Runtime, target: Value) void {
     const configurable = property_table.attribute.configurable;
-    object.define_accessor_with_attributes(rt, target, intern.intern_latin1(rt, "caller"), thrower, thrower, configurable);
-    object.define_accessor_with_attributes(rt, target, intern.intern_latin1(rt, "arguments"), thrower, thrower, configurable);
+    for ([_][]const u8{ "arguments", "caller" }) |name| {
+        const getter = define.create_function(rt, throw_type_error, define.key_of(rt, if (name[0] == 'c') "get caller" else "get arguments"), 0);
+        const setter = define.create_function(rt, throw_type_error, define.key_of(rt, if (name[0] == 'c') "set caller" else "set arguments"), 1);
+        object.define_accessor_with_attributes(rt, target, intern.intern_latin1(rt, name), getter, setter, configurable);
+    }
 }
 
 //

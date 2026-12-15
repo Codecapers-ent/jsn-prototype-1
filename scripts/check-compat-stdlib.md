@@ -22,7 +22,7 @@ The checks are every built-in object, constructor, function, method and property
 
 Each built-in is one category, such as `Array` or `Intl.Collator`, with the global functions and values, such as `parseInt` and `NaN`, in a category of their own. Its program looks up each member where the specification puts it, as the anchor of the member's specification link says: on the constructor, such as `Array.from`, or on its prototype, such as `Array.prototype.at`. Built-ins that are not global, such as `TypedArray` or `GeneratorFunction`, are reached from the objects that have them. For each member it prints what it finds from the property's descriptor, without calling a getter: `function`, `accessor`, the type of a data property's value, or `missing`.
 
-node v24 runs each program first, and a member node does not have, such as one of a proposal node does not ship yet, or an instance property no constructor or prototype has, is left out and counted in the description. A check passes when jsn's executable prints the same as node for that member. It writes the checklist with [compat-lib.sh](compat-lib.md), with the same parts as the other checklists, and prints each failed check with its reason first. It writes these files to the result directory:
+node v26 runs each program first, and a member node does not have, such as one of a proposal node does not ship yet, or an instance property no constructor or prototype has, is left out and counted in the description. A check passes when jsn's executable prints the same as node for that member. It writes the checklist with [compat-lib.sh](compat-lib.md), with the same parts as the other checklists, and prints each failed check with its reason first. It writes these files to the result directory:
 
 | File | What it holds |
 | --- | --- |
@@ -31,4 +31,4 @@ node v24 runs each program first, and a member node does not have, such as one o
 | `jobs.tsv` | The programs run, one per line. |
 | `programs/` | The program for each built-in, with node's output and the results jsn must match. |
 
-It exits with code 0 once the checklist is written, whatever the checks give, and with code 1 when it cannot run them: node v24, `curl`, `tar`, `sha256sum` and `timeout` must be on the PATH, and the npm registry must be reachable unless the result directory already has the data.
+It exits with code 0 once the checklist is written, whatever the checks give, and with code 1 when it cannot run them: node v26, `curl`, `tar`, `sha256sum` and `timeout` must be on the PATH, and the npm registry must be reachable unless the result directory already has the data.

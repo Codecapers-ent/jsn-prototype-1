@@ -2,7 +2,7 @@
 #
 # Smoke test of link errors: checks each entry module in examples/modules/link-errors against node,
 # live. Each entry imports a name that does not resolve: a name the module does not export, a name
-# that two `export *` declarations make ambiguous, or a name re-exported in a circle. node v24 finds
+# that two `export *` declarations make ambiguous, or a name re-exported in a circle. node v26 finds
 # the error when it links the modules, so it must exit with a code other than 0, print nothing on
 # standard output (no module runs) and print a SyntaxError on standard error. jsn finds the error
 # when it compiles the program, so the jsn compiler given as the first argument must exit with a

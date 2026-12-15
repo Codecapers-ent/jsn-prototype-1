@@ -18,7 +18,7 @@ scripts/test-syntax.sh zig-out/bin/jsn
 | --- | --- | --- |
 | `ACORN_DIRECTORY` | No | The directory whose `node_modules` holds acorn. The default is `tmp/node-tools` in the repository, where [install-acorn.sh](install-acorn.md) installs it. |
 
-It needs node v24 on the PATH and acorn in the acorn directory. It fails with a message that says what to install when node is missing or another version, and one that says to run `scripts/install-acorn.sh` when acorn is missing.
+It needs node v26 on the PATH and acorn in the acorn directory. It fails with a message that says what to install when node is missing or another version, and one that says to run `scripts/install-acorn.sh` when acorn is missing.
 
 It runs from the repository root with relative paths and compares bytes with `cmp`, so it runs the same on Linux, macOS and Git Bash on Windows. It writes both trees of each example to a temporary directory under `tmp/` and removes it when it ends. It prints `FAIL` for each example that acorn cannot parse, that `--parse` rejects, or whose two trees differ, with a unified diff from `acorn (node)` to `jsn`, and goes on after a failure. It exits with code 0 and prints `PASS` when every example passes, and exits with code 1 and prints `FAIL` with the number of failed examples otherwise.
 

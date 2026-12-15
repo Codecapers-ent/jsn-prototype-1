@@ -17,7 +17,7 @@
 #   libraries or output files.
 #
 # For each check, the TypeScript compiler's transpileModule makes the JavaScript, to ES2022 and ES
-# modules, and node v24 runs it as the reference. jsn compiles the TypeScript file itself, and
+# modules, and node v26 runs it as the reference. jsn compiles the TypeScript file itself, and
 # passes when its executable prints the same output and ends with the same exit code. A program
 # node cannot run to the end, such as a conformance test that only declares types for values
 # that do not exist, is listed as one node fails too and left out of the count.

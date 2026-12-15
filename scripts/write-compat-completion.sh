@@ -4,7 +4,7 @@
 # check-compat-esm.sh, check-compat-stdlib.sh, check-compat-node.sh and check-compat-typescript.sh
 # wrote: a heading, a line with how many of all their counted checks jsn passes and its percentage,
 # then a table with each checklist's own count and percentage. It counts the results files the
-# checklists were written from, with the same rule: a check node v24 fails itself is listed but not
+# checklists were written from, with the same rule: a check node v26 fails itself is listed but not
 # counted. It prints the completion, and also appends it to $GITHUB_STEP_SUMMARY when that is set,
 # so it shows on the run page after the checklists.
 #

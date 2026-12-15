@@ -1,7 +1,7 @@
 //
 // The ES2025 half-precision float support: Float16Array, Math.f16round and the DataView
-// getFloat16 and setFloat16 methods, which round to the nearest 16-bit float. Node v24 lacks
-// them, so node v24 printed the .out file.
+// getFloat16 and setFloat16 methods, which round to the nearest 16-bit float. Node v26 lacks
+// them, so node v26 printed the .out file.
 //
 
 const halves = new Float16Array([1.5, 0.1, 65504, 65520, 1e-8, -0, 2049])

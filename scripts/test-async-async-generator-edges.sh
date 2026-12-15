@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Smoke test: compiles each example in examples/async/async-generator-edges with the jsn compiler given as the
-# first argument, runs the executable and checks it against node v24 running the same example
+# first argument, runs the executable and checks it against node v26 running the same example
 # live: the same standard output, standard error, both streams in one file and exit code, also
 # when every write to standard output fails. The examples cover async generator edges: a yielded rejected promise thrown back in at the yield, return() with a pending or rejected promise, and yield* passing return() and throw() on to a hand-written async iterator, with a TypeError when it has no throw method.
 #

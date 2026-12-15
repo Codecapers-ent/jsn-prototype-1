@@ -11,7 +11,7 @@ examples/builtins/
 └── README.md               This file.
 ```
 
-Each area has a smoke test, `scripts/test-builtins-<area>.sh`, which checks every `.js` file in the folder, searched recursively, against node live: node v24 runs the example as an ES module, jsn compiles it and the executable runs, both from the example's folder, and the two must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes, also when every write to standard output fails. Other files in a folder, such as the JSON file the json area imports, are data the examples read.
+Each area has a smoke test, `scripts/test-builtins-<area>.sh`, which checks every `.js` file in the folder, searched recursively, against node live: node v26 runs the example as an ES module, jsn compiles it and the executable runs, both from the example's folder, and the two must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes, also when every write to standard output fails. Other files in a folder, such as the JSON file the json area imports, are data the examples read.
 
 ## Running the tests
 
@@ -29,14 +29,14 @@ scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/<area>/<name>.js
 An example is just its `.js` file.
 
 1. Write `examples/builtins/<area>/<name>.js`: a comment block that describes what the example shows, then code that prints with `console.log`.
-2. Check it against node v24, which the area's smoke test then does on every run:
+2. Check it against node v26, which the area's smoke test then does on every run:
 
    ```sh
    zig build
    scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/<area>/<name>.js
    ```
 
-3. Run the example with node v24 too, with `node <name>.js` from its folder, and check that it prints the same output. A difference shows output that depends on the node version, which the example must not use.
+3. Run the example with node v26 too, with `node <name>.js` from its folder, and check that it prints the same output. A difference shows output that depends on the node version, which the example must not use.
 
 ## What an example prints
 

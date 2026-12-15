@@ -18,7 +18,7 @@ if [ "$#" -gt 1 ] || [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   exit 2
 fi
 if ! command -v npm > /dev/null; then
-  echo "FAIL: Installing TypeScript needs npm, and npm is not on the PATH. Install node v24" \
+  echo "FAIL: Installing TypeScript needs npm, and npm is not on the PATH. Install node v26" \
     "(https://nodejs.org), which comes with npm, and run this again." >&2
   exit 1
 fi

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Smoke test: checks each example in examples/async/promise-combinator-edges against node, live.
-# node v24 runs the example, the jsn compiler given as the first argument compiles it and the
+# node v26 runs the example, the jsn compiler given as the first argument compiles it and the
 # executable runs, and the two must give the same standard output, standard error, both streams in
 # one file and exit code, also when every write to standard output fails. The examples cover the
 # combinators over thenables and over iterables that fail.

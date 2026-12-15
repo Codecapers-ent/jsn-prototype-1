@@ -102,7 +102,7 @@ The compiler parses each module one top-level item at a time, analyses its scope
 
 ## Test
 
-Install node v24 and run `zig build`, then run every smoke test with one command:
+Install node v26 and run `zig build`, then run every smoke test with one command:
 
 ```sh
 scripts/test-smoke.sh zig-out/bin/jsn
@@ -115,7 +115,7 @@ scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/date
 scripts/test-smoke.sh zig-out/bin/jsn examples/builtins/date/<name>.js
 ```
 
-Each smoke test runs every example live under node v24 and compiles and runs it with jsn, both from the example's folder. The jsn executable must match node exactly in these:
+Each smoke test runs every example live under node v26 and compiles and runs it with jsn, both from the example's folder. The jsn executable must match node exactly in these:
 
 | Compared | How |
 | --- | --- |
@@ -131,7 +131,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 | --- | --- |
 | `zig build test` | Every unit test, of the compiler and of the runtime. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
-| `scripts/test-smoke.sh zig-out/bin/jsn` | Every smoke test: runs each example under node v24 and compiled with jsn, and compares the two. Run `zig build` first. |
+| `scripts/test-smoke.sh zig-out/bin/jsn` | Every smoke test: runs each example under node v26 and compiled with jsn, and compares the two. Run `zig build` first. |
 | `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test, with each one's log and an overview of the results written to `tmp/examples`. Run `zig build` first. |
 | `scripts/test-performance.sh tmp/release/bin/jsn tmp/performance` | Every performance test, against the targets in [docs/performance.md](docs/performance.md). Run `zig build -Doptimize=ReleaseFast --prefix tmp/release` first. |
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | Checks the parser against Test262 and acorn, locally. |
