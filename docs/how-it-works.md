@@ -38,7 +38,9 @@ The linker runs once, on the calling thread, after every module has its machine 
 - **Runtime functions.** The linker finds each runtime function the generated code names in the image's symbol table. A name the image does not export is a compile error.
 - **Program info.** The linker writes a table of the program's modules, their functions, their imports and whether each body is async. The runtime reads it at startup to link and evaluate the module graph.
 - **Startup.** A small startup routine is the executable's entry point. On macOS and Windows it gathers the addresses of the system library functions the runtime calls, then it calls `jsn_runtime_start`, which never returns.
-- **File formats.** The linker writes an ELF file for Linux, a Mach-O file for macOS, with its imports from libSystem and an ad-hoc code signature, and a PE file for Windows, with its imports from kernel32.dll. It streams the parts of the file to disk in order.
+- **File formats.** The linker writes an ELF file for Linux, a Mach-O file for macOS, with its imports from libSystem and an ad-hoc code signature, and a PE file for Windows, with its imports from kernel32.dll and bcryptprimitives.dll. It streams the parts of the file to disk in order.
+
+[executables.md](executables.md) explains the layout, each file format, the startup routine and the platform layer for each operating system in full.
 
 ### Stage timings
 

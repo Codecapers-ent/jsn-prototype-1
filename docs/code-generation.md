@@ -1,6 +1,6 @@
 # Code generation
 
-This doc explains how jsn turns a module's syntax tree into machine code: the IR that lowering produces, how lowering maps JavaScript onto it, and how the x86-64 and aarch64 backends turn each IR instruction into instructions with jsn's own encoders. It is for someone about to change lowering, the IR, a backend or an encoder. [how-it-works.md](how-it-works.md) explains the whole pipeline and how the linker places the machine code in an executable for each operating system.
+This doc explains how jsn turns a module's syntax tree into machine code: the IR that lowering produces, how lowering maps JavaScript onto it, and how the x86-64 and aarch64 backends turn each IR instruction into instructions with jsn's own encoders. It is for someone about to change lowering, the IR, a backend or an encoder. [how-it-works.md](how-it-works.md) explains the whole pipeline, and [executables.md](executables.md) explains how the linker places the machine code in an executable for each operating system.
 
 There are two backends, one per processor. The machine code does not depend on the operating system: Linux, macOS and Windows on x86-64 get the same code, and Linux and macOS on aarch64 get the same code. Everything that differs between operating systems is in the executable writers, the startup routine and the runtime's platform layer.
 
