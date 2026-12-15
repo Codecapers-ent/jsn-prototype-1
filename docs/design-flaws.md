@@ -146,6 +146,12 @@ When work on jsn turns up another design flaw or weird behaviour that the new mo
 
 **Fix.** Round every Number from its shortest digits, in `format`, `formatToParts`, `formatRange` and `PluralRules.select` alike.
 
+### Durations joined by a colon after a unit's name
+
+**Problem.** `Intl.DurationFormat` joins a numeric unit to the unit before it with `:`, even when that unit is written with its name, so `new Intl.DurationFormat("en", { style: "long", seconds: "numeric" }).format({ minutes: 2, seconds: 3 })` is `2 minutes:3`.
+
+**Fix.** Join with `:` only between numeric units, and write a lone numeric unit with its name or as a list item.
+
 ### Ranges that look equal
 
 **Problem.** `formatRange` writes one approximate value, as `~0`, when its bounds compare equal as doubles before rounding, so `formatRange(-0, 0)` with `signDisplay: "never"` is `~0`, but `formatRange("0", -0)` is `0–0`, because the string `"0"` is an integer to ICU and `-0` a double.

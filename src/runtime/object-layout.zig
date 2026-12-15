@@ -74,6 +74,8 @@ pub const ObjectClass = enum(u8) {
     intl_locale,
     intl_number_format,
     intl_plural_rules,
+    intl_relative_time_format,
+    intl_duration_format,
 };
 
 //
