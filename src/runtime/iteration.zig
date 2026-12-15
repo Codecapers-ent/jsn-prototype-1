@@ -116,6 +116,38 @@ pub fn get_iterator_from_method(rt: *Runtime, value: Value, is_async: bool) Thro
 }
 
 //
+// GetIteratorFromMethod(value, method): the record of method.call(value), for a caller that
+// has already read the method. A plain array whose method is the original
+// Array.prototype.values and whose iterator's next is unchanged iterates without an iterator
+// object, as get_iterator does.
+//
+pub fn get_iterator_with_method(rt: *Runtime, value: Value, method: Value) Thrown!Value {
+    if (value_module.is_object(value) and object_layout.class_of(value) == .array and
+        method == runtime_state.intrinsic(rt, .array_prototype_values))
+    {
+        const prototype = runtime_state.intrinsic(rt, .array_iterator_prototype);
+        const next = try object.get_named(rt, prototype, .next);
+        if (next == runtime_state.intrinsic(rt, .array_iterator_prototype_next)) {
+            const record = create_record(rt, value, undefined_value, record_sync);
+            object_layout.layout_of(IteratorRecordObject, record).fast_array = 1;
+            return record;
+        }
+    }
+    if (!object.is_callable(method)) {
+        var message: errors.MessageText = .empty;
+        errors.append_value(rt, &message, value);
+        errors.append_text(rt, &message, " is not iterable");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    const iterator = try function.call(rt, method, value, &.{});
+    if (!value_module.is_object(iterator)) {
+        return errors.throw_type_error(rt, "Result of the Symbol.iterator method is not an object");
+    }
+    const next_method = try object.get_named(rt, iterator, .next);
+    return create_record(rt, iterator, next_method, record_sync);
+}
+
+//
 // Returns value[symbol], or UNDEFINED for undefined and null (so the caller throws "not
 // iterable").
 //

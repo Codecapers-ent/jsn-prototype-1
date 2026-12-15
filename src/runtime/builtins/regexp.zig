@@ -18,6 +18,7 @@ const intern = @import("../intern.zig");
 const iterator_builtins = @import("iterator.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
+const promise_builtins = @import("promise.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
@@ -53,7 +54,7 @@ pub fn install(rt: *Runtime) void {
     }
     _ = define.define_method(rt, prototype, "toString", regexp_to_string, 0);
     const configurable_writable = attribute.writable | attribute.configurable;
-    _ = define.define_method(rt, prototype, "exec", exec, 1);
+    define.set_intrinsic(rt, .regexp_prototype_exec, define.define_method(rt, prototype, "exec", exec, 1));
     _ = define.define_method(rt, prototype, "test", test_method, 1);
     _ = define.define_method(rt, prototype, "compile", regexp_compile, 2);
     _ = define.define_symbol_method(rt, prototype, .match, symbol_match, 1, configurable_writable);
@@ -395,10 +396,10 @@ pub fn symbol_match_all(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const last_index = try conversions.to_length(rt, try object.get_property(rt, call.this, last_index_key));
     try object.set_property(rt, matcher, last_index_key, value_module.from_number(last_index));
     var iterator_flags: u64 = 0;
-    if (try flags_have(rt, matcher, 'g')) {
+    if (text_has(rt, flags, 'g')) {
         iterator_flags |= regexp_string_iterator_flag.global;
     }
-    if (try flags_have(rt, matcher, 'u') or try flags_have(rt, matcher, 'v')) {
+    if (text_has(rt, flags, 'u') or text_has(rt, flags, 'v')) {
         iterator_flags |= regexp_string_iterator_flag.unicode;
     }
     const prototype = runtime_state.intrinsic(rt, .regexp_string_iterator_prototype);
@@ -772,9 +773,18 @@ pub fn require_object(rt: *Runtime, this: Value, name: []const u8) Thrown!void {
     return errors.throw_built(rt, .type_error, &message);
 }
 
-pub fn flags_have(rt: *Runtime, regexp: Value, letter: u8) Thrown!bool {
-    const flags = try conversions.to_string(rt, try object.get_property(rt, regexp, define.key_of(rt, "flags")));
-    const units = string.units_of(rt, flags);
+//
+// ToString(Get(regexp, "flags")), which the Symbol methods read once and test for each flag.
+//
+pub fn flags_of(rt: *Runtime, regexp: Value) Thrown!Value {
+    return conversions.to_string(rt, try object.get_property(rt, regexp, define.key_of(rt, "flags")));
+}
+
+//
+// Whether the string `text` holds the code unit `letter`.
+//
+pub fn text_has(rt: *Runtime, text: Value, letter: u8) bool {
+    const units = string.units_of(rt, text);
     for (0..string.units_length(units)) |index| {
         if (string.unit_at(units, index) == letter) {
             return true;
@@ -789,10 +799,11 @@ pub fn flags_have(rt: *Runtime, regexp: Value, letter: u8) Thrown!bool {
 pub fn symbol_match(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     try require_object(rt, call.this, "[Symbol.match]");
     const input = try conversions.to_string(rt, argument(call, 0));
-    if (!try flags_have(rt, call.this, 'g')) {
+    const flags = try flags_of(rt, call.this);
+    if (!text_has(rt, flags, 'g')) {
         return regexp_exec(rt, call.this, input);
     }
-    const unicode = try flags_have(rt, call.this, 'u') or try flags_have(rt, call.this, 'v');
+    const unicode = text_has(rt, flags, 'u') or text_has(rt, flags, 'v');
     const last_index_key = define.key_of(rt, "lastIndex");
     try object.set_property(rt, call.this, last_index_key, value_module.from_number(0));
     const result = array.create_array(rt, 0);
@@ -859,8 +870,9 @@ pub fn symbol_replace(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!functional) {
         replace_value = try conversions.to_string(rt, replace_value);
     }
-    const global = try flags_have(rt, call.this, 'g');
-    const unicode = try flags_have(rt, call.this, 'u') or try flags_have(rt, call.this, 'v');
+    const flags = try flags_of(rt, call.this);
+    const global = text_has(rt, flags, 'g');
+    const unicode = text_has(rt, flags, 'u') or text_has(rt, flags, 'v');
     if (global) {
         try object.set_property(rt, call.this, define.key_of(rt, "lastIndex"), value_module.from_number(0));
     }
@@ -1029,22 +1041,101 @@ pub fn get_substitution(
 }
 
 //
-// RegExp.prototype[Symbol.split](string, limit): splits with the engine directly, matching
-// sticky at each position as the spec's species splitter does.
+// RegExp.prototype[Symbol.split](string, limit) (22.2.6.14): makes a sticky splitter with
+// SpeciesConstructor(this, %RegExp%) and matches it at each position. When the splitter would be
+// a plain RegExp running the built-in exec, it splits with the engine directly, which gives the
+// same result without making the splitter.
 //
 pub fn symbol_split(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const layout = try this_regexp(rt, call.this, "[Symbol.split]");
+    try require_object(rt, call.this, "[Symbol.split]");
     const input = try conversions.to_string(rt, argument(call, 0));
+    const constructor = try promise_builtins.species_constructor(rt, call.this, .regexp_constructor);
+    const flags = try flags_of(rt, call.this);
+    const unicode = text_has(rt, flags, 'u') or text_has(rt, flags, 'v');
+    const plain = constructor == runtime_state.intrinsic(rt, .regexp_constructor) and
+        object_layout.class_of(call.this) == .regexp and
+        try object.get_property(rt, runtime_state.intrinsic(rt, .regexp_prototype), define.key_of(rt, "exec")) ==
+            runtime_state.intrinsic(rt, .regexp_prototype_exec);
+    if (plain) {
+        const layout = object_layout.layout_of(object_layout.RegExpObject, call.this);
+        var limit: u32 = std.math.maxInt(u32);
+        if (argument(call, 1) != undefined_value) {
+            limit = try conversions.to_uint32(rt, argument(call, 1));
+        }
+        return split_plain(rt, layout.source, flags, input, limit);
+    }
+    var new_flags = flags;
+    if (!text_has(rt, flags, 'y')) {
+        new_flags = try string.concat(rt, flags, string.string_from_latin1(rt, "y"));
+    }
+    const constructor_arguments = [_]Value{ call.this, new_flags };
+    const splitter = try function.construct(rt, constructor, &constructor_arguments, constructor);
+    const result = array.create_array(rt, 0);
     var limit: u32 = std.math.maxInt(u32);
     if (argument(call, 1) != undefined_value) {
         limit = try conversions.to_uint32(rt, argument(call, 1));
     }
+    if (limit == 0) {
+        return result;
+    }
+    const size = string.length_of(input);
+    if (size == 0) {
+        if (try regexp_exec(rt, splitter, input) == null_value) {
+            array.append(rt, result, input);
+        }
+        return result;
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    const units = units_copy(rt, gpa, input);
+    defer gpa.free(units);
+    const last_index_key = define.key_of(rt, "lastIndex");
+    var last: u32 = 0;
+    var position: u32 = 0;
+    var count: u32 = 0;
+    while (position < size) {
+        try object.set_property(rt, splitter, last_index_key, value_module.from_number(@floatFromInt(position)));
+        const match = try regexp_exec(rt, splitter, input);
+        if (match == null_value) {
+            position = @intCast(advance_string_index(units, position, unicode));
+            continue;
+        }
+        const end_number = try conversions.to_length(rt, try object.get_property(rt, splitter, last_index_key));
+        const end: u32 = @intFromFloat(@min(end_number, @as(f64, @floatFromInt(size))));
+        if (end == last) {
+            position = @intCast(advance_string_index(units, position, unicode));
+            continue;
+        }
+        array.append(rt, result, string.substring(rt, input, last, position));
+        count += 1;
+        if (count == limit) {
+            return result;
+        }
+        last = end;
+        const capture_total = try conversions.length_of_array_like(rt, match);
+        var index: usize = 1;
+        while (@as(f64, @floatFromInt(index)) < capture_total) : (index += 1) {
+            array.append(rt, result, try object.get_property(rt, match, index_key(rt, index)));
+            count += 1;
+            if (count == limit) {
+                return result;
+            }
+        }
+        position = last;
+    }
+    array.append(rt, result, string.substring(rt, input, last, size));
+    return result;
+}
+
+//
+// The split of a plain RegExp, with the engine matching sticky at each position.
+//
+pub fn split_plain(rt: *Runtime, source: Value, flags: Value, input: Value, limit: u32) Thrown!Value {
     const result = array.create_array(rt, 0);
     if (limit == 0) {
         return result;
     }
     const gpa = runtime_state.system_allocator(rt);
-    var program = try compile_regexp(rt, layout.source, layout.flags);
+    var program = try compile_regexp(rt, source, flags);
     defer free_program(gpa, &program);
     const units = units_copy(rt, gpa, input);
     defer gpa.free(units);
@@ -1066,10 +1157,6 @@ pub fn symbol_split(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             continue;
         }
         const end: usize = @intCast(captures[1]);
-        if (end == last) {
-            position = advance_string_index(units, position, unicode);
-            continue;
-        }
         array.append(rt, result, string.substring(rt, input, @intCast(last), @intCast(position)));
         count += 1;
         if (count == limit) {
