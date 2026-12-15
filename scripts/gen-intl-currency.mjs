@@ -40,6 +40,9 @@ lines.push("    narrow: Text,")
 lines.push("    one: Text,")
 lines.push("    other: Text,")
 lines.push("    display: Text,")
+lines.push("    // Whether a no-break space comes between the symbol (bit 0) or the narrow symbol (bit 1)")
+lines.push("    // and a digit: ICU adds one when the symbol does not end with a symbol character.")
+lines.push("    spaced: u8,")
 lines.push("};")
 lines.push("")
 let pool = Buffer.alloc(0)
@@ -53,13 +56,53 @@ function piece(value) {
   const { start, length } = pieces.get(value)
   return `.{ .start = ${start}, .length = ${length} }`
 }
-lines.push("pub const currencies = [_]Currency{")
-for (const code of Intl.supportedValuesOf("currency")) {
-  const digits = new Intl.NumberFormat("en", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits
-  const one = part(code, { currencyDisplay: "name", maximumFractionDigits: 0 }, 1)
-  const other = part(code, { currencyDisplay: "name", maximumFractionDigits: 0 }, 2)
-  lines.push(`    .{ .code = ${quote(code)}.*, .digits = ${digits}, .symbol = ${piece(part(code, {}, 1))}, .narrow = ${piece(part(code, { currencyDisplay: "narrowSymbol" }, 1))}, .one = ${piece(one)}, .other = ${piece(other)}, .display = ${piece(display.of(code))} },`)
+function spaced(code, options) {
+  const format = new Intl.NumberFormat("en", { style: "currency", currency: code, ...options })
+  return format.formatToParts(1)[1].type === "literal"
 }
+function facts(code) {
+  return {
+    spaced: (spaced(code, {}) ? 1 : 0) | (spaced(code, { currencyDisplay: "narrowSymbol" }) ? 2 : 0),
+    digits: new Intl.NumberFormat("en", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits,
+    symbol: part(code, {}, 1),
+    narrow: part(code, { currencyDisplay: "narrowSymbol" }, 1),
+    one: part(code, { currencyDisplay: "name", maximumFractionDigits: 0 }, 1),
+    other: part(code, { currencyDisplay: "name", maximumFractionDigits: 0 }, 2),
+    display: display.of(code),
+  }
+}
+function entry(code, fact) {
+  return `    .{ .code = ${quote(code)}.*, .digits = ${fact.digits}, .symbol = ${piece(fact.symbol)}, .narrow = ${piece(fact.narrow)}, .one = ${piece(fact.one)}, .other = ${piece(fact.other)}, .display = ${piece(fact.display)}, .spaced = ${fact.spaced} },`
+}
+const listed = Intl.supportedValuesOf("currency")
+lines.push("pub const currencies = [_]Currency{")
+for (const code of listed) lines.push(entry(code, facts(code)))
+lines.push("};")
+lines.push("")
+//
+// Any other well-formed code formats as itself, with two fraction digits, unless ICU has data for
+// it, as for a former currency such as DEM: those are listed here, though supportedValuesOf leaves
+// them out.
+//
+const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+const others = []
+for (const first of letters) {
+  for (const second of letters) {
+    for (const third of letters) {
+      const code = first + second + third
+      if (listed.includes(code)) continue
+      const fact = facts(code)
+      const plain = fact.digits === 2 && fact.spaced === 3 && [fact.symbol, fact.narrow, fact.one, fact.other, fact.display].every((text) => text === code)
+      if (!plain) others.push(entry(code, fact))
+    }
+  }
+}
+lines.push("//")
+lines.push("// The codes supportedValuesOf leaves out that do not format as themselves with two fraction")
+lines.push("// digits. Every other code does.")
+lines.push("//")
+lines.push("pub const other_currencies = [_]Currency{")
+lines.push(...others)
 lines.push("};")
 lines.push("")
 const characters = [...pool.toString("utf8")]
@@ -76,4 +119,4 @@ lines.push("    return text[piece.start..][0..piece.length];")
 lines.push("}")
 lines.push("")
 writeFileSync(output, lines.join("\n"))
-console.log(`Wrote ${Intl.supportedValuesOf("currency").length} currencies to ${output}.`)
+console.log(`Wrote ${listed.length} currencies and ${others.length} others to ${output}.`)

@@ -22,6 +22,8 @@ const global_object = @import("global-object.zig");
 const list_format = @import("intl-list-format.zig");
 const locale_service = @import("intl-locale.zig");
 const locale_tag = @import("intl-locale-tag.zig");
+const number_format = @import("intl-number-format.zig");
+const plural_rules = @import("intl-plural-rules.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const property_table = @import("../property-table.zig");
@@ -64,6 +66,8 @@ pub fn install(rt: *Runtime) void {
     define_service(rt, intl, "Collator", collator.install(rt));
     define_service(rt, intl, "ListFormat", list_format.install(rt));
     define_service(rt, intl, "Locale", locale_service.install(rt));
+    define_service(rt, intl, "NumberFormat", number_format.install(rt));
+    define_service(rt, intl, "PluralRules", plural_rules.install(rt));
     define.define_string_tag(rt, intl, "Intl");
     global_object.define_global(rt, "Intl", intl);
 }
@@ -545,4 +549,8 @@ test {
     _ = @import("intl-locale-tag.zig");
     _ = @import("intl-locale.zig");
     _ = @import("intl-locale-data.zig");
+    _ = @import("intl-decimal.zig");
+    _ = @import("intl-number-pattern.zig");
+    _ = @import("intl-number-format.zig");
+    _ = @import("intl-plural-rules.zig");
 }

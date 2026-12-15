@@ -134,6 +134,20 @@ When work on jsn turns up another design flaw or weird behaviour that the new mo
 
 ### Locale formatting ignores the locale
 
-**Problem.** jsn's `toLocaleString` methods give node's `en-US` form for every locale (see [scope.md](scope.md)), so a program that asks for another locale gets English formatting without an error.
+**Problem.** jsn's `Intl` and `toLocaleString` methods give English for every locale (see [scope.md](scope.md)), so a program that asks for another locale gets English formatting without an error.
 
 **Fix.** Throw a `RangeError` for a locale jsn has no data for, instead of falling back silently.
+
+## Numbers
+
+### Intl rounds the same Number two ways
+
+**Problem.** `Intl.NumberFormat` rounds a Number from its shortest digits, except with a `roundingIncrement` other than 1 or 5, where ICU starts from a fast approximation of the double. And `formatRange` always takes the exact digits. So `new Intl.NumberFormat("en", { roundingIncrement: 2 }).format(855669187053548.6)` gives `855,669,187,053,550`, while `formatRange` with the same Number as its start gives `855,669,187,053,548`.
+
+**Fix.** Round every Number from its shortest digits, in `format`, `formatToParts`, `formatRange` and `PluralRules.select` alike.
+
+### Ranges that look equal
+
+**Problem.** `formatRange` writes one approximate value, as `~0`, when its bounds compare equal as doubles before rounding, so `formatRange(-0, 0)` with `signDisplay: "never"` is `~0`, but `formatRange("0", -0)` is `0–0`, because the string `"0"` is an integer to ICU and `-0` a double.
+
+**Fix.** Decide on the rounded values alone, and treat a string and a Number with the same value the same way.

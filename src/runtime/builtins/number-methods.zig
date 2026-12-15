@@ -10,6 +10,7 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const global_functions = @import("global-functions.zig");
+const intl_number_format = @import("intl-number-format.zig");
 const number_format = @import("../number-format.zig");
 const primitive = @import("primitive.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -202,64 +203,11 @@ pub fn format_fixed(gpa: Allocator, number: f64, fraction: u32) Allocator.Error!
 }
 
 //
-// Number.prototype.toLocaleString([locales [, options]]). Without ECMA-402 the format is
-// implementation-defined; jsn writes node's en-US form for every locale and ignores the options:
-// integer digits grouped in threes with ",", at most three fraction digits (ties up), "∞", "NaN".
+// Number.prototype.toLocaleString([locales [, options]]): Intl.NumberFormat's format.
 //
 pub fn number_to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const number = try this_number(rt, call, "Number.prototype.toLocaleString");
-    const gpa = runtime_state.system_allocator(rt);
-    const text = format_locale(gpa, number) catch {
-        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    };
-    defer gpa.free(text);
-
-    return string.string_from_wtf8(rt, text);
-}
-
-//
-// Writes `number` in the en-US locale form as UTF-8 (see number_to_locale_string).
-//
-pub fn format_locale(gpa: Allocator, number: f64) Allocator.Error![]u8 {
-    if (std.math.isNan(number)) {
-        return gpa.dupe(u8, "NaN");
-    }
-    if (std.math.isInf(number)) {
-        return gpa.dupe(u8, if (number < 0) "-\u{221E}" else "\u{221E}");
-    }
-    const fixed = try format_fixed(gpa, @abs(number), 3);
-    defer gpa.free(fixed);
-
-    const point = std.mem.indexOfScalar(u8, fixed, '.').?;
-    var fraction = fixed[point + 1 ..];
-    while (fraction.len > 0 and fraction[fraction.len - 1] == '0') {
-        fraction = fraction[0 .. fraction.len - 1];
-    }
-    const negative = std.math.signbit(number);
-    return group_digits(gpa, negative, fixed[0..point], fraction);
-}
-
-//
-// Writes an optional "-", `integer` grouped in threes with ",", and "." `fraction` when it is not
-// empty.
-//
-pub fn group_digits(gpa: Allocator, negative: bool, integer: []const u8, fraction: []const u8) Allocator.Error![]u8 {
-    var output: std.ArrayList(u8) = .empty;
-    errdefer output.deinit(gpa);
-    if (negative) {
-        try output.append(gpa, '-');
-    }
-    for (integer, 0..) |digit, index| {
-        if (index > 0 and (integer.len - index) % 3 == 0) {
-            try output.append(gpa, ',');
-        }
-        try output.append(gpa, digit);
-    }
-    if (fraction.len > 0) {
-        try output.append(gpa, '.');
-        try output.appendSlice(gpa, fraction);
-    }
-    return output.toOwnedSlice(gpa);
+    return intl_number_format.to_locale_string(rt, value_module.from_number(number), define.argument(call, 0), define.argument(call, 1));
 }
 
 //
