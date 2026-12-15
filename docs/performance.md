@@ -64,7 +64,7 @@ The x86_64 macOS generate target is wider than the other platforms', because gen
 
 ## How the tests are measured
 
-- **The `measure` command.** `measure <output-file> <command> [<argument>...]` runs the command, waits for it and writes its wall time in seconds and its peak memory in KiB to the output file, on one line: `0.42 10240`. It exits with the command's exit code, or 1 when the command could not run or a signal ended it.
+- **The `measure` command.** `src/measure.zig` builds it. `measure <output-file> <command> [<argument>...]` runs the command, waits for it and writes its wall time in seconds and its peak memory in KiB to the output file, on one line: `0.42 10240`. It exits with the command's exit code, or 1 when the command could not run or a signal ended it.
 - **The same measure on every platform.** `measure` gets the peak memory from the operating system when the compile ends, the way Zig's own build runner does: the peak resident set size on Linux and macOS and the peak working set on Windows. So the memory targets mean the same on every platform, and the tests need no other tool.
 - **Optimized build.** The targets are for the compiler built with `-Doptimize=ReleaseFast`, the build a person would use. A debug build is many times slower and is not held to them.
 - **One at a time.** `scripts/test-performance.sh` runs the tests one after another, never at once, so one test does not slow another down.
