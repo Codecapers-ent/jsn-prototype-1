@@ -96,7 +96,7 @@ The realm holds every built-in object of ECMAScript 2025, from `Object` and `Arr
 
 The runtime also gives programs the globals of Node that JavaScript programs use most: `console` with `console.log` and its relatives, formatted the way Node's `util.inspect` formats them, and the timer functions. `console.log` writes each line with one write call, and a failed or short write ends the program with exit code 1.
 
-Regular expressions run on the runtime's own engine: a parser from the pattern to a tree and a backtracking matcher with every flag of ECMAScript 2025, `v` included. BigInts store their magnitude as 64-bit limbs and compute with Zig's big integer library.
+Regular expressions run on the runtime's own engine: a parser from the pattern to a tree and a backtracking matcher with every flag of ECMAScript 2025, `v` included. [regexp.md](regexp.md) explains the engine in full. BigInts store their magnitude as 64-bit limbs and compute with Zig's big integer library.
 
 ## eval and Function
 
