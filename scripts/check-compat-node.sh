@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+#
+# Checks how much of Node.js v24, as an ES module program sees it, jsn gives, and writes the
+# result as a collapsible checklist. The checks come from two places:
+#
+# - Node.js's own API documentation, the all.json of the node version on the PATH, which it
+#   fetches from nodejs.org: every module, class, method and property the docs name, such as
+#   fs.readFile, Buffer.from or import.meta.dirname, grouped by the module the docs page is about.
+#   Each is checked to exist with the same type as in node: one program per docs page reads every
+#   name the page documents and prints its typeof, or for a member of a class whether the class's
+#   prototype has it. Node runs each program first, and a name that node itself cannot reach from
+#   an ES module, such as require or __dirname, is left out.
+# - The behaviour checks in compat/node, one program per check, in a folder per module, whose
+#   output node gives as the reference. jsn passes one when its executable prints the same output
+#   and exit code.
+#
+# A failed check never fails the script: it ends with code 0 once the checklist is written, and
+# with code 1 only when the check cannot run. compat-lib.sh holds the steps it shares with
+# check-compat-esm.sh.
+#
+
+set -euo pipefail
+
+if [ "$#" -ne 2 ]; then
+  echo "Usage: scripts/check-compat-node.sh <compiler> <result-directory>" >&2
+  echo "Checks <compiler> against the Node.js API that node's documentation lists and the" >&2
+  echo "behaviour checks in compat/node, and writes the checklist and the results to" >&2
+  echo "<result-directory>." >&2
+  exit 2
+fi
+repository_root=$(cd "$(dirname "$0")/.." && pwd)
+source "$repository_root/scripts/compat-lib.sh"
+compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+mkdir -p "$2"
+result_directory=$(cd "$2" && pwd)
+
+compat_require_tools || exit 1
+if ! command -v curl > /dev/null; then
+  echo "FAIL: The check fetches node's API documentation with curl, and curl is not on the" \
+    "PATH." >&2
+  exit 1
+fi
+if [ ! -x "$compiler" ]; then
+  echo "FAIL: The compiler $compiler does not exist. Build it with zig build." >&2
+  exit 1
+fi
+
+#
+# Fetches the API documentation of the node on the PATH, unless the result directory has it from
+# an earlier run.
+#
+node_version=$(node --version)
+documentation_file="$result_directory/node-$node_version-all.json"
+if [ ! -s "$documentation_file" ]; then
+  echo "Fetching the API documentation of node $node_version..."
+  curl --fail --silent --show-error --location --retry 3 \
+    --output "$documentation_file.part" "https://nodejs.org/docs/$node_version/api/all.json"
+  mv "$documentation_file.part" "$documentation_file"
+fi
+
+programs_directory="$result_directory/programs"
+jobs_file="$result_directory/jobs.tsv"
+results_file="$result_directory/results.tsv"
+rm -rf "$programs_directory"
+mkdir -p "$programs_directory"
+printf '{\n  "type": "module"\n}\n' > "$programs_directory/package.json"
+
+#
+# Reads every section of the documentation and writes one program for each docs page that names
+# anything an ES module can reach, `<n>.js`, with its category in `<n>.category`.
+#
+echo "Listing the API that node's documentation names..."
+node --input-type=module - "$documentation_file" "$programs_directory" <<'EOF'
+import { readFileSync, writeFileSync } from "node:fs";
+import { builtinModules } from "node:module";
+import { join } from "node:path";
+
+const [documentationFile, programsDirectory] = process.argv.slice(2);
+const documentation = JSON.parse(readFileSync(documentationFile, "utf8"));
+
+const builtins = new Set(builtinModules.map(name => name.replace(/^node:/, ""))
+  .filter(name => !name.startsWith("_")));
+// The docs pages whose name is not the module they document.
+const pageModules = {
+  "asynchronous_context_tracking": "async_hooks", "Events": "events", "http/2": "http2",
+  "modules:_`node:module`_api": "module", "performance_measurement_apis": "perf_hooks",
+  "single_executable_applications": "sea", "test_runner": "test", "tls_(ssl)": "tls",
+  "webassembly_system_interface_(wasi)": "wasi", "Process": "process",
+};
+// The names the docs give some modules in their examples.
+const aliases = {
+  fsPromises: "fs/promises", dnsPromises: "dns/promises", timersPromises: "timers/promises",
+  readlinePromises: "readline/promises", streamPromises: "stream/promises",
+  perf_hooks: "perf_hooks", inspectorPromises: "inspector/promises",
+};
+const titles = { "Global objects": "Globals", "Modules: ECMAScript modules": "ECMAScript modules" };
+
+const namespaces = new Map();
+async function namespaceOf(id) {
+  if (!namespaces.has(id)) {
+    namespaces.set(id, await import("node:" + id).catch(() => null));
+  }
+  return namespaces.get(id);
+}
+
+// The name an entry documents, such as fs.readFile for "`fs.readFile(path, callback)`", or null
+// for an event, a constructor or a heading that names no API. Entries in the lists of classes,
+// methods and properties name an API with the first quoted name in their title. A section names
+// one only when its title is just a quoted name, such as "`process`".
+function documentedName(entry, list) {
+  const title = entry.textRaw ?? "";
+  if (["modules", "miscs", "globals"].includes(list)) {
+    const quoted = /^`([A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*)`$/.exec(title);
+    return quoted ? quoted[1] : null;
+  }
+  const quoted = /`([^`]+)`/.exec(title);
+  if (!quoted || quoted[1].startsWith("new ")) {
+    return null;
+  }
+  const name = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*/.exec(quoted[1]);
+  return name ? name[0] : null;
+}
+
+// Finds where a name is reached from in an ES module: a module, import.meta or the global
+// object, and the property path from there. Inside a class, a two-part name such as dir.close in
+// fs.Dir is a member of the class's prototype. Inside a section about an object, such as
+// navigator, a one-part name is a property of that object.
+async function resolve(name, pageModule, context) {
+  const parts = name.split(".");
+  if (parts[0] === "import" && parts[1] === "meta" && parts.length > 2) {
+    return { kind: "meta", root: "", path: parts.slice(2), how: "typeof", display: name };
+  }
+  const moduleId = aliases[parts[0]] ?? (builtins.has(parts[0]) ? parts[0] : null);
+  if (moduleId && parts.length > 1 && await namespaceOf(moduleId)) {
+    return { kind: "module", root: moduleId, path: parts.slice(1), how: "typeof", display: name };
+  }
+  if (parts[0] in globalThis) {
+    return { kind: "global", root: "", path: parts, how: "typeof", display: name };
+  }
+  const namespace = pageModule ? await namespaceOf(pageModule) : null;
+  if (namespace && parts[0] in namespace) {
+    return { kind: "module", root: pageModule, path: parts, how: "typeof", display: name };
+  }
+  if (context?.how === "class" && parts.length === 2) {
+    return {
+      ...context, path: [...context.path, "prototype", parts[1]], how: "in", display: name,
+    };
+  }
+  if (context?.how === "object" && parts.length === 1) {
+    return {
+      ...context, path: [...context.path, parts[0]], how: "typeof",
+      display: context.display + "." + parts[0],
+    };
+  }
+  return null;
+}
+
+const pages = [
+  ...documentation.globals.map(page => ({ page, id: pageModules[page.name] })),
+  ...documentation.miscs.map(page => ({ page, id: null })),
+  ...documentation.modules.map(page => ({
+    page, id: pageModules[page.name] ?? (builtins.has(page.name) ? page.name : null),
+  })),
+];
+const programs = new Map();
+for (const { page, id } of pages) {
+  const category = id ? "node:" + id : titles[page.textRaw] ?? page.textRaw;
+  if (!programs.has(category)) {
+    programs.set(category, { items: [], names: new Set() });
+  }
+  const program = programs.get(category);
+  const walk = async (section, context) => {
+    for (const list of ["modules", "miscs", "globals", "classes", "methods", "properties",
+      "classMethods"]) {
+      for (const entry of section[list] ?? []) {
+        const name = documentedName(entry, list);
+        let target = null;
+        if (name) {
+          target = await resolve(name, id, context);
+          if (target && !program.names.has(target.display)) {
+            program.names.add(target.display);
+            program.items.push([target.display, target.kind, target.root, target.path,
+              target.how]);
+          }
+        }
+        let inner = context;
+        if (list === "classes") {
+          inner = target ? { ...target, how: "class" } : null;
+        } else if (target && ["modules", "miscs", "globals"].includes(list)) {
+          inner = { ...target, how: "object" };
+        }
+        await walk(entry, inner);
+      }
+    }
+  };
+  if (id && await namespaceOf(id)) {
+    program.items.unshift(["import \"node:" + id + "\"", "module", id, [], "typeof"]);
+    program.names.add("import \"node:" + id + "\"");
+  }
+  await walk(page, null);
+}
+
+// Each program reads every item and prints `<name> <tab> <typeof or true/false>`, or `throws`
+// when reading it throws. Its import() calls name their modules with string literals.
+let count = 0;
+for (const [category, { items }] of [...programs].sort(([a], [b]) => {
+  const rank = name => name === "Globals" ? 0 : name === "ECMAScript modules" ? 1 :
+    name.startsWith("node:") ? 2 : 3;
+  return rank(a) - rank(b) || a.localeCompare(b);
+})) {
+  if (items.length === 0) {
+    continue;
+  }
+  count++;
+  const modules = [...new Set(items.filter(item => item[1] === "module").map(item => item[2]))];
+  const source = `const loaders = {
+${modules.map(id => `  ${JSON.stringify(id)}: () => import(${JSON.stringify("node:" + id)}),`)
+    .join("\n")}
+};
+const loaded = new Map();
+async function root(kind, id) {
+  if (kind === "module") {
+    if (!loaded.has(id)) {
+      loaded.set(id, loaders[id]().then(value => ({ value }), error => ({ error })));
+    }
+    const result = await loaded.get(id);
+    if (result.error) {
+      throw result.error;
+    }
+    return result.value;
+  }
+  return kind === "meta" ? import.meta : globalThis;
+}
+const items = ${JSON.stringify(items, null, 0).replaceAll("],[", "],\n  [")};
+for (const [name, kind, id, path, how] of items) {
+  let result;
+  try {
+    let value = await root(kind, id);
+    if (path.length === 0) {
+      result = typeof value;
+    } else {
+      for (const key of path.slice(0, -1)) {
+        value = value[key];
+      }
+      const last = path[path.length - 1];
+      result = how === "in" ? String(last in Object(value)) : typeof value[last];
+    }
+  } catch {
+    result = "throws";
+  }
+  console.log(name + "\\t" + result);
+}
+globalThis.process?.exit?.(0);
+`;
+  const file = join(programsDirectory, String(count).padStart(3, "0"));
+  writeFileSync(file + ".js", source);
+  writeFileSync(file + ".category", category + "\n");
+}
+console.log("Listed " + programs.size + " docs pages in " + count + " programs.");
+EOF
+
+#
+# Runs each program under node, which gives the expected result of each name, and keeps the
+# names node can reach: those whose type is not undefined, that do not throw, and whose class
+# prototype has them. Adds one `typeof` job for each program.
+#
+echo "Reading the API with node..."
+: > "$jobs_file"
+left_out=0
+for program in "$programs_directory"/*.js; do
+  (cd "$programs_directory" && timeout "$compat_time_limit" node "$(basename "$program")" \
+    > "${program%.js}.node" 2> /dev/null < /dev/null) || true
+  awk -F '\t' 'NF == 2 && $2 != "undefined" && $2 != "throws" && $2 != "false"' \
+    "${program%.js}.node" > "${program%.js}.expected"
+  left_out=$((left_out + $(wc -l < "${program%.js}.node") - $(wc -l < "${program%.js}.expected")))
+  printf 'typeof\t%s\t-\t%s\t%s\n' "$(cat "${program%.js}.category")" "$program" \
+    "${program%.js}.expected" >> "$jobs_file"
+done
+echo "Left out $left_out documented names that node does not give an ES module."
+
+#
+# Adds one `compare` job for each behaviour check in compat/node, in the category of the folder
+# it is in, named by its first line, a `// ` comment.
+#
+for entry in "$repository_root"/compat/node/*/*.js; do
+  [ -f "$entry" ] || continue
+  folder=$(basename "$(dirname "$entry")")
+  category="node:$folder"
+  if [ "$folder" = "globals" ]; then
+    category="Globals"
+  fi
+  name=$(head -n 1 "$entry" | sed 's|^// *||')
+  printf 'compare\t%s\t%s\t%s\n' "$category" "$name" "$entry" >> "$jobs_file"
+done
+
+compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
+docs_url="https://nodejs.org/docs/$node_version/api/"
+repository_url=$(compat_repository_url compat/node)
+description="The checks are every module, class, method and property that the"
+description+=" [Node.js $node_version API documentation]($docs_url) names and that an ES module can"
+description+=" reach in node, each checked to exist with the same type as in node, and the"
+description+=" behaviour checks in [compat/node]($repository_url), whose output and exit code must"
+description+=" match node's. $left_out documented names that node itself does not give an ES"
+description+=" module, such as \`require\`, are left out."
+compat_write_checklist "Node.js compatibility" "$description" "$results_file"

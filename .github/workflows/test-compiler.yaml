@@ -3,9 +3,10 @@
 # every example against node v24 and checks the optimized compiler against its performance targets,
 # each suite on each platform in its own job, and checks on Linux x86_64 that the unit tests and a
 # compile run every line of src/, the compiler and the runtime. On Linux x86_64 it also measures
-# how much of ECMAScript jsn gives, as a checklist that never fails the run. It only reads the
-# repository and changes nothing. It runs on every push to main and to claude/project-thread-yrsdjz, on pull
-# requests that change the compiler, its examples or its tests, and by hand from the Actions tab.
+# how much of ECMAScript and of Node.js jsn gives, as two checklists that never fail the run. It
+# only reads the repository and changes nothing. It runs on every push to main and to
+# claude/project-thread-yrsdjz, on pull requests that change the compiler, its examples or its
+# tests, and by hand from the Actions tab.
 # docs/workflows/test-compiler.md describes it.
 #
 name: Test Compiler
@@ -721,3 +722,12 @@ jobs:
       #
       - name: Check ESM JavaScript compatibility
         run: scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm
+
+      #
+      # Checks every module, class, method and property that node's API documentation names, and
+      # the behaviour checks in compat/node, and writes the checklist to the run summary. It runs
+      # even when the ESM check could not, since the two are independent.
+      #
+      - name: Check Node.js compatibility
+        if: ${{ !cancelled() }}
+        run: scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node

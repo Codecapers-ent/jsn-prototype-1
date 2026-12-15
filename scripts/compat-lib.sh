@@ -19,7 +19,7 @@
 #   the same standard output and ends with the same exit code.
 # - mode `typeof`: <expected> is a file of `<name> <tab> <result>` lines that node gave. The jsn
 #   executable prints the same kind of line for each item, and each item is its own check, which
-#   passes when jsn's line matches node's. <category> and <name> are unused.
+#   passes when jsn's line matches node's. <name> is unused, and is a dash.
 #
 # Each program runs from the folder that holds it, with node v24 and with the executable jsn
 # compiles from it, with a time limit.
@@ -71,7 +71,8 @@ compat_first_line() {
 }
 
 #
-# Runs one job and prints one result line for each check in it:
+# Runs one job and writes one result line for each check in it to <work-directory>/<index>.tsv,
+# a file of its own, since lines that several jobs print to one pipe at once can interleave:
 #
 #   <index> <tab> <item> <tab> <PASS|FAIL> <tab> <node: PASS|FAIL|REF> <tab> <category> <tab>
 #   <name> <tab> <reason>
@@ -84,6 +85,15 @@ compat_first_line() {
 compat_run_job() {
   local index mode category name entry expected
   IFS=$'\t' read -r index mode category name entry expected <<< "$1"
+  compat_run_one_job "$index" "$mode" "$category" "$name" "$entry" "$expected" \
+    > "$compat_work_directory/$index.tsv"
+}
+
+#
+# Runs one job and prints its result lines, as compat_run_job describes.
+#
+compat_run_one_job() {
+  local index=$1 mode=$2 category=$3 name=$4 entry=$5 expected=$6
   local folder
   folder=$(dirname "$entry")
   local work="$compat_work_directory/$index"
@@ -148,10 +158,9 @@ compat_run_job() {
         NR == FNR { got[$1] = $2; seen[$1] = 1; next }
         {
           item++
-          if (reason != "") {
-            status = "FAIL"; why = reason
-          } else if (!($1 in seen)) {
-            status = "FAIL"; why = "the program stopped before this check"
+          if (!($1 in seen)) {
+            status = "FAIL"
+            why = (reason != "") ? reason : "the program stopped before this check"
           } else if (got[$1] == $2) {
             status = "PASS"; why = ""
           } else {
@@ -181,13 +190,14 @@ compat_run_jobs() {
   rm -rf "$compat_work_directory"
   mkdir -p "$compat_work_directory"
   export compat_compiler compat_work_directory compat_time_limit
-  export -f compat_run_job compat_first_line
+  export -f compat_run_job compat_run_one_job compat_first_line
 
   local parallel_count
   parallel_count=$(getconf _NPROCESSORS_ONLN)
   echo "Running $(wc -l < "$jobs_file") programs, $parallel_count at a time..."
   awk '{ printf "%d\t%s%c", NR, $0, 0 }' "$jobs_file" |
-    xargs -0 -n 1 -P "$parallel_count" bash -c 'compat_run_job "$1"' _ |
+    xargs -0 -n 1 -P "$parallel_count" bash -c 'compat_run_job "$1"' _
+  find "$compat_work_directory" -maxdepth 1 -name '*.tsv' -exec cat {} + |
     sort -t "$(printf '\t')" -k1,1n -k2,2n > "$results_file"
   rm -rf "$compat_work_directory"
 }

@@ -73,8 +73,9 @@ The compatibility checks measure jsn against what a complete implementation give
 | Command | What it checks |
 | --- | --- |
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | ECMAScript, ES5 to ES2025 run as ES modules: every test of the [ECMAScript compatibility table](https://github.com/compat-table/compat-table), and the ES module checks in `compat/esm`. |
+| `scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node` | Node.js v24 as an ES module sees it: every module, class, method and property that [node's API documentation](https://nodejs.org/docs/latest-v24.x/api/) names, checked to exist with node's type, and the behaviour checks in `compat/node`. |
 
-[compat/README.md](../compat/README.md) explains how to write an ES module check.
+[compat/README.md](../compat/README.md) explains how to write an ES module check or a Node.js behaviour check.
 
 ## Continuous integration
 
