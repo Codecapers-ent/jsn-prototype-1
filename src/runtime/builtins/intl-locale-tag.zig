@@ -81,12 +81,34 @@ const legacy_tags = [_]struct { []const u8, []const u8 }{
 };
 
 //
-// Variant aliases: a variant that UTS #35 folds into the language or an extension.
+// CLDR's aliases for variants (supplementalMetadata.xml). A variant that names a language with a
+// language of its own becomes that language ("no-bokmal" is "nb"); a variant CLDR deprecated
+// without a replacement is dropped, and aaland gives the region AX when there is none.
 //
-const variant_aliases = [_]struct { language: []const u8, variant: []const u8, language_to: []const u8 }{
-    .{ .language = "hy", .variant = "arevela", .language_to = "hy" },
+const language_variant_aliases = [_]struct { language: []const u8, variant: []const u8, language_to: []const u8 }{
     .{ .language = "hy", .variant = "arevmda", .language_to = "hyw" },
+    .{ .language = "no", .variant = "bokmal", .language_to = "nb" },
+    .{ .language = "no", .variant = "nynorsk", .language_to = "nn" },
+    .{ .language = "aa", .variant = "saaho", .language_to = "ssy" },
+    .{ .language = "zh", .variant = "hakka", .language_to = "hak" },
+    .{ .language = "zh", .variant = "xiang", .language_to = "hsn" },
+    .{ .language = "zh", .variant = "guoyu", .language_to = "zh" },
+    .{ .language = "art", .variant = "lojban", .language_to = "jbo" },
 };
+const dropped_variants = [_][]const u8{ "arevmda", "arevela", "lojban", "saaho", "bokmal", "nynorsk", "hakka", "xiang" };
+const renamed_variants = [_]struct { []const u8, []const u8 }{ .{ "heploc", "alalc97" }, .{ "polytoni", "polyton" } };
+
+fn find_variant(variants: []const []const u8, name: []const u8) ?usize {
+    for (variants, 0..) |variant, index| {
+        if (std.mem.eql(u8, variant, name)) return index;
+    }
+    return null;
+}
+
+fn remove_variant(variants: *[max_subtags][]const u8, count: *usize, index: usize) void {
+    std.mem.copyForwards([]const u8, variants[index .. count.* - 1], variants[index + 1 .. count.*]);
+    count.* -= 1;
+}
 
 //
 // Unicode extension type aliases, by key.
@@ -370,23 +392,48 @@ pub fn write_canonical(gpa: Allocator, tag: *Tag) Allocator.Error![]u8 {
     var region = tag.region;
     var variants: [max_subtags][]const u8 = undefined;
     var variant_count: usize = 0;
+    @memcpy(variants[0..tag.variant_count], tag.variants[0..tag.variant_count]);
+    variant_count = tag.variant_count;
+    // hepburn with heploc is alalc97; heploc alone is too.
+    if (find_variant(variants[0..variant_count], "hepburn")) |hepburn| {
+        if (find_variant(variants[0..variant_count], "heploc") != null) remove_variant(&variants, &variant_count, hepburn);
+    }
+    for (variants[0..variant_count]) |*variant| {
+        for (renamed_variants) |entry| {
+            if (std.mem.eql(u8, variant.*, entry[0])) variant.* = entry[1];
+        }
+    }
+    folding: while (true) {
+        for (language_variant_aliases) |alias| {
+            if (!std.mem.eql(u8, alias.language, language)) continue;
+            const index = find_variant(variants[0..variant_count], alias.variant) orelse continue;
+            remove_variant(&variants, &variant_count, index);
+            language = alias.language_to;
+            continue :folding;
+        }
+        break;
+    }
+    if (find_variant(variants[0..variant_count], "aaland")) |index| {
+        remove_variant(&variants, &variant_count, index);
+        if (region.len == 0) region = "ax";
+    }
+    for (dropped_variants) |dropped| {
+        while (find_variant(variants[0..variant_count], dropped)) |index| remove_variant(&variants, &variant_count, index);
+    }
+    // A renamed variant can repeat one already there.
+    var unique: usize = 0;
+    for (variants[0..variant_count]) |variant| {
+        if (find_variant(variants[0..unique], variant) == null) {
+            variants[unique] = variant;
+            unique += 1;
+        }
+    }
+    variant_count = unique;
+    // posix alone becomes the keyword va-posix.
     var posix = false;
-    for (tag.variants[0..tag.variant_count]) |variant| {
-        var folded = false;
-        for (variant_aliases) |alias| {
-            if (std.mem.eql(u8, alias.language, language) and std.mem.eql(u8, alias.variant, variant)) {
-                language = alias.language_to;
-                folded = true;
-            }
-        }
-        if (std.mem.eql(u8, variant, "posix")) {
-            posix = true;
-            folded = true;
-        }
-        if (!folded) {
-            variants[variant_count] = variant;
-            variant_count += 1;
-        }
+    if (variant_count == 1 and std.mem.eql(u8, variants[0], "posix")) {
+        posix = true;
+        variant_count = 0;
     }
     var language_buffer: [3]u8 = undefined;
     var region_buffer: [3]u8 = undefined;

@@ -201,7 +201,7 @@ pub fn this_stack(rt: *Runtime, this: Value, class: ObjectClass, method: []const
     errors.append_text(rt, &message, "Method ");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");
-    errors.append_value(rt, &message, this);
+    errors.append_plain_value(rt, &message, this);
     return errors.throw_built(rt, .type_error, &message);
 }
 

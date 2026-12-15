@@ -13,6 +13,7 @@ const data_view = @import("builtins/data-view.zig");
 const date = @import("builtins/date.zig");
 const define = @import("builtins/define.zig");
 const function_info = @import("function-info.zig");
+const function_module = @import("function.zig");
 const number_format = @import("number-format.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
@@ -1698,6 +1699,9 @@ pub fn append_side_effect_free_string(rt: *Runtime, text: *Text, value: Value) v
         return append_primitive_text(rt, text, value);
     }
     const class = object_layout.class_of(value);
+    if (object.is_callable(value) and class != .proxy) {
+        return append_function_source(rt, text, value);
+    }
     const to_string = __data_property(rt, value, object.key_from_bytes(rt, "toString"));
     const error_to_string = __data_property(rt, runtime_state.intrinsic(rt, .error_prototype), object.key_from_bytes(rt, "toString"));
     if (class == .@"error" or to_string == error_to_string) {
@@ -1743,10 +1747,40 @@ pub fn append_side_effect_free_string(rt: *Runtime, text: *Text, value: Value) v
             .boolean_wrapper => "Boolean",
             .number_wrapper => "Number",
             .string_wrapper => "String",
+            .typed_array => typed_array_elements.constructor_name(typed_array_object.element_type_of(typed_array_object.typed_array_of(value))),
             else => if (object.is_callable(value)) "Function" else "Object",
         });
     }
     append_bytes(rt, text, "]");
+}
+
+//
+// V8's NoSideEffectsToString of a function: its source text, with the middle of a text longer
+// than 128 units cut to "...<omitted>...", else `function name() { [native code] }` (or
+// `class name { }`) for a function without source.
+//
+fn append_function_source(rt: *Runtime, text: *Text, value: Value) void {
+    if (object_layout.class_of(value) == .function) {
+        if (function_module.info_of(value)) |info| {
+            if (function_info.source_of(info)) |source| {
+                const whole = string.string_from_wtf8(rt, source);
+                const length = string.length_of(whole);
+                if (length <= 128) return append_string_units(rt, text, whole);
+                append_string_units(rt, text, string.substring(rt, whole, 0, 111));
+                append_bytes(rt, text, "...<omitted>...");
+                return append_string_units(rt, text, string.substring(rt, whole, length - 2, length));
+            }
+        }
+    }
+    if (object_layout.class_of(value) == .bound_function) {
+        return append_bytes(rt, text, "function () { [native code] }");
+    }
+    const name = __data_property(rt, value, runtime_state.name_value(rt, .name));
+    const flags = object_layout.object_of(value).header.flags;
+    const is_class = flags & object_layout.object_flag.class_constructor != 0;
+    append_bytes(rt, text, if (is_class) "class " else "function ");
+    if (value_module.is_string(name)) append_string_units(rt, text, name);
+    append_bytes(rt, text, if (is_class) " { }" else "() { [native code] }");
 }
 
 //

@@ -115,7 +115,7 @@ pub fn throw_incompatible(rt: *Runtime, method: []const u8, receiver: Value) Thr
     errors.append_text(rt, &message, "Method Promise.prototype.");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");
-    errors.append_value(rt, &message, receiver);
+    errors.append_plain_value(rt, &message, receiver);
     return errors.throw_built(rt, .type_error, &message);
 }
 

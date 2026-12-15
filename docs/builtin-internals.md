@@ -43,6 +43,7 @@ An object class of its own, such as a Map's entries or a Date's time, goes in `o
 | `regexp.zig`, `regexp-legacy.zig` | `RegExp`, its prototype and its legacy static accessors. |
 | `date.zig` | `Date`. |
 | `typed-arrays.zig`, `typed-array-methods.zig`, `data-view.zig`, `atomics.zig` | The buffers, typed arrays, `DataView` and `Atomics`. |
+| `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |
 
 ## Well-known symbols
 
@@ -121,7 +122,7 @@ The `Function` constructors and the global `eval` throw an `EvalError`, because 
 
 ## Iterator helpers
 
-`map`, `filter`, `take`, `drop` and `flatMap` return an object of class `iterator_helper` that holds the helper's closure as plain words: the underlying iterator record, the callback, `flatMap`'s inner iterator, the remaining count for `take` and `drop`, the counter it passes to the callback, and a state that plays the part of the specification's generator state. Its `next` and `return` run one step of the helper directly, with no coroutine. `reduce`, `toArray`, `forEach`, `some`, `every` and `find` consume the iterator at once. `Iterator.from` wraps an iterator that doesn't inherit from `%Iterator.prototype%` in a `wrap_for_valid_iterator` object.
+`map`, `filter`, `take`, `drop` and `flatMap` return an object of class `iterator_helper` that holds the helper's closure as plain words: the underlying iterator record, the callback, `flatMap`'s inner iterator, the remaining count for `take` and `drop`, the counter it passes to the callback, and a state that plays the part of the specification's generator state. Its `next` and `return` run one step of the helper directly, with no coroutine. `reduce`, `toArray`, `forEach`, `some`, `every` and `find` consume the iterator at once. `Iterator.from` wraps an iterator that doesn't inherit from `%Iterator.prototype%` in a `wrap_for_valid_iterator` object. `Iterator.concat` checks every argument is an object with a callable `Symbol.iterator` method up front and keeps the method and iterable pairs in an array, then its helper opens each iterable only when the one before it is done. A `next` that throws closes the iterator it came from, as V8 does, and `return` closes only the iterator that is open.
 
 ## Map, Set, WeakMap and WeakSet
 
@@ -169,6 +170,8 @@ flowchart LR
 
 An iterator that is never run to the end, for example one a `for...of` loop leaves with `break`, never lowers the count, because Map and Set iterators have no `return` method and nothing lowers it when the iterator is collected. From then on that collection's deleted pairs are never dropped: `__reserve` grows the entries array instead, and `clear` empties the pairs without resetting `used`. A collection used as a queue after such a loop keeps growing.
 
+**`getOrInsert` and `getOrInsertComputed`.** `Map` and `WeakMap` have both. They look the key up first and return its value when it is there. `getOrInsertComputed` checks its callback is callable before the lookup (a `WeakMap` checks the key can be held weakly before that), calls it with the key alone, then sets the key to the result even when the callback already set it, as the proposal asks.
+
 **`clear`.** Marks every pair EMPTY. When no iterator runs, it also resets `used` to 0 and empties the index; otherwise running iterators keep their position and see entries added later.
 
 **The weak kinds.** WeakMap and WeakSet use the same table. The collector treats their entries as ephemerons and clears dead ones, as [garbage-collection.md](garbage-collection.md#weak-references-and-finalization) explains. The comment at the top of `builtins/collections.zig` still says the weak kinds hold their keys strongly because the collector has no ephemeron pass; that is out of date.
@@ -207,6 +210,29 @@ A program runs on one agent, so a SharedArrayBuffer is an ordinary buffer that i
 **Typed arrays.** A typed array holds its `buffer`, `byte_offset`, `array_length`, an element type and a length-tracking flag. A view made on a resizable buffer without a length tracks the buffer: its length is worked out from the buffer's current `byte_length` each time. `is_out_of_bounds` and `length_of` implement IsTypedArrayOutOfBounds and TypedArrayLength, so a view whose buffer shrank below it reads as length 0.
 
 Elements are read and written as raw bits through `load_element_bits` and `store_element_bits`, in little-endian order, the order of both targets. `number_to_bits` and `bits_to_number` do NumericToRawBytes and RawBytesToNumeric, with modular integers for the integer types, clamping for `Uint8ClampedArray` and Float16 conversion. BigInt64 and BigUint64 store the 64-bit pattern the caller computed with `BigInt.asIntN` or `asUintN`. DataView uses the same functions with the byte order the call asks for.
+
+**Base64 and hex.** `uint8-base64.zig` adds the six methods while `typed-arrays.zig` makes `Uint8Array`, so they sit after `BYTES_PER_ELEMENT` as in V8. They read the string's Latin-1 or UTF-16 units directly. Encoding writes Latin-1 text. `decode_base64` is the specification's FromBase64 with one difference that V8 has: where the specification stops as soon as the target of `setFromBase64` is full, V8 reads on. A whole chunk of 4 digits that doesn't fit ends the decode at the last chunk that did, but a bad character, a bad `=` or a bad last chunk met before that is still a SyntaxError, and trailing whitespace counts as read. The `setFrom` methods write the bytes decoded before an error, then throw. `fromBase64` and `fromHex` always make a plain `Uint8Array`, even when a subclass calls them. A receiver that is a typed array of another type is named `undefined` in the TypeError, which is what V8 writes.
+
+```mermaid
+flowchart TD
+    A[Skip whitespace] --> B{End of input?}
+    B -- yes --> C{Partial chunk?}
+    C -- no --> D[Return all read]
+    C -- yes --> E{lastChunkHandling}
+    E -- stop-before-partial --> F[Return read so far]
+    E -- strict, or 1 digit --> G[SyntaxError]
+    E -- loose --> H{Bytes fit?}
+    H -- no --> F
+    H -- yes --> D
+    B -- no --> I{Character}
+    I -- "=" --> J[Check padding, then fit] --> D
+    I -- digit --> K[Add to chunk] --> L{4 digits?}
+    L -- no --> A
+    L -- yes --> M{3 bytes fit?}
+    M -- no --> F
+    M -- yes --> N[Write them, mark read] --> A
+    I -- other --> G
+```
 
 The integer-indexed exotic object methods in `typed-array-object.zig` return null for a key that isn't a canonical numeric string, so `object.zig` falls back to the ordinary method for other keys.
 
@@ -252,6 +278,7 @@ The defaults are node's: depth 2, break length 80, compact 3, at most 100 array 
 - **Layout.** Each object's entries are formatted first. `reduce_to_single_string` puts them on one line when they fit in the break length and the object is within the compact levels, and otherwise one per line. Arrays of more than six short items are laid out in aligned columns.
 - **What it reads.** It reads own properties and the constructor name and `Symbol.toStringTag` through ordinary property gets, which can run getters on the prototype chain, so it can throw. It doesn't call getters of the value's own accessor properties; it writes `[Getter]`, `[Setter]` or `[Getter/Setter]` for them, as node does.
 - **Errors.** An error prints its stack, then its enumerable keys, then, as node's `formatError` adds them, its own non-enumerable `cause`, `errors` (only when it is an array, as on an `AggregateError`), `error` and `suppressed` (as on a `SuppressedError`). `error_extra_keys` finds them, and `format_raw` counts them before it decides that an error with no keys prints as its stack alone.
+- **Error messages.** `append_side_effect_free_string` is V8's NoSideEffectsToString, which V8 uses for the value in `called on incompatible receiver` messages and some others: a string without quotes, a plain object as `#<Object>`, an array as `[object Array]`, a typed array as `[object Int8Array]`, an error as its name and message, and a function as its source text. Compiled functions keep no source, so a function is written as the same placeholder `Function.prototype.toString` gives, such as `function f() { [native code] }`, and a bound function as `function () { [native code] }`. The other error messages use `append_message_value`, which quotes strings.
 - **Memory.** The text is built in memory from the runtime's system allocator, and running out of memory there ends the process.
 
 Depth 2 keeps the recursion short, which is why `inspect` needs no stack check of its own.

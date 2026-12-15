@@ -186,7 +186,7 @@ pub fn string_iterator_next(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     if (!value_module.is_object(this) or object_layout.class_of(this) != .string_iterator) {
         var message: errors.MessageText = .empty;
         errors.append_text(rt, &message, "Method String Iterator.prototype.next called on incompatible receiver ");
-        errors.append_value(rt, &message, this);
+        errors.append_plain_value(rt, &message, this);
         return errors.throw_built(rt, .type_error, &message);
     }
     const layout = object_layout.layout_of(ArrayIteratorObject, this);

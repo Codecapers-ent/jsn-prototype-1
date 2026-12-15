@@ -9,6 +9,7 @@
 //
 
 const std = @import("std");
+const uint8_base64 = @import("uint8-base64.zig");
 const buffer_module = @import("../typed-array-buffer.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
@@ -111,6 +112,7 @@ pub fn install_typed_arrays(rt: *Runtime) void {
         const size = value_module.from_number(@floatFromInt(elements.element_size(element_type)));
         define.define_value(rt, made, "BYTES_PER_ELEMENT", size, 0);
         define.define_value(rt, own_prototype, "BYTES_PER_ELEMENT", size, 0);
+        if (element_type == .uint8) uint8_base64.install(rt, made, own_prototype);
         define.define_value(rt, global, name, made, property_attributes);
     }
 }

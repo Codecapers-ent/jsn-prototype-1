@@ -24,6 +24,7 @@ const locale_service = @import("intl-locale.zig");
 const locale_tag = @import("intl-locale-tag.zig");
 const number_format = @import("intl-number-format.zig");
 const plural_rules = @import("intl-plural-rules.zig");
+const display_names = @import("intl-display-names.zig");
 const duration_format = @import("intl-duration-format.zig");
 const relative_time_format = @import("intl-relative-time-format.zig");
 const object = @import("../object.zig");
@@ -65,13 +66,15 @@ pub fn install(rt: *Runtime) void {
     const intl = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     _ = define.define_method(rt, intl, "getCanonicalLocales", get_canonical_locales, 1);
     _ = define.define_method(rt, intl, "supportedValuesOf", supported_values_of, 1);
-    define_service(rt, intl, "Collator", collator.install(rt));
-    define_service(rt, intl, "DurationFormat", duration_format.install(rt));
-    define_service(rt, intl, "ListFormat", list_format.install(rt));
-    define_service(rt, intl, "Locale", locale_service.install(rt));
+    // In node's order.
     define_service(rt, intl, "NumberFormat", number_format.install(rt));
+    define_service(rt, intl, "Collator", collator.install(rt));
     define_service(rt, intl, "PluralRules", plural_rules.install(rt));
     define_service(rt, intl, "RelativeTimeFormat", relative_time_format.install(rt));
+    define_service(rt, intl, "ListFormat", list_format.install(rt));
+    define_service(rt, intl, "Locale", locale_service.install(rt));
+    define_service(rt, intl, "DisplayNames", display_names.install(rt));
+    define_service(rt, intl, "DurationFormat", duration_format.install(rt));
     define.define_string_tag(rt, intl, "Intl");
     global_object.define_global(rt, "Intl", intl);
 }
@@ -559,5 +562,6 @@ test {
     _ = @import("intl-plural-rules.zig");
     _ = @import("intl-relative-time-format.zig");
     _ = @import("intl-duration-format.zig");
+    _ = @import("intl-display-names.zig");
     _ = @import("duration-record.zig");
 }

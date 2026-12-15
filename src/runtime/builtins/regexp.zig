@@ -249,8 +249,7 @@ pub fn this_regexp_getter(rt: *Runtime, this: Value, name: []const u8) Thrown!*o
     var message: errors.MessageText = .empty;
     errors.append_text(rt, &message, "RegExp.prototype.");
     errors.append_text(rt, &message, name);
-    errors.append_text(rt, &message, " getter called on non-object ");
-    errors.append_value(rt, &message, this);
+    errors.append_text(rt, &message, " getter called on non-RegExp object");
     return errors.throw_built(rt, .type_error, &message);
 }
 
@@ -261,7 +260,7 @@ pub fn regexp_flags(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(call.this)) {
         var message: errors.MessageText = .empty;
         errors.append_text(rt, &message, "RegExp.prototype.flags getter called on non-object ");
-        errors.append_value(rt, &message, call.this);
+        errors.append_plain_value(rt, &message, call.this);
         return errors.throw_built(rt, .type_error, &message);
     }
     var letters: [flag_getters.len]u8 = undefined;
@@ -347,6 +346,23 @@ pub fn append_units(rt: *Runtime, gpa: Allocator, list: *std.ArrayList(u16), uni
 // Returns the getter of one flag: whether the RegExp's flags hold its letter (undefined on
 // RegExp.prototype itself).
 //
+//
+// The property name of a flag's getter, as V8 names it in the getter's TypeError.
+//
+fn flag_property_name(comptime letter: u8) []const u8 {
+    return switch (letter) {
+        'd' => "hasIndices",
+        'g' => "global",
+        'i' => "ignoreCase",
+        'm' => "multiline",
+        's' => "dotAll",
+        'u' => "unicode",
+        'v' => "unicodeSets",
+        'y' => "sticky",
+        else => @compileError("unknown RegExp flag"),
+    };
+}
+
 pub fn regexp_flag_getter(comptime letter: u8) define.NativeBody {
     const Getter = struct {
         //
@@ -356,7 +372,7 @@ pub fn regexp_flag_getter(comptime letter: u8) define.NativeBody {
             if (call.this == runtime_state.intrinsic(rt, .regexp_prototype)) {
                 return undefined_value;
             }
-            const regexp = try this_regexp_getter(rt, call.this, &.{letter});
+            const regexp = try this_regexp_getter(rt, call.this, comptime flag_property_name(letter));
             const units = string.units_of(rt, regexp.flags);
             for (0..string.units_length(units)) |position| {
                 if (string.unit_at(units, position) == letter) {
@@ -374,7 +390,10 @@ pub fn regexp_flag_getter(comptime letter: u8) define.NativeBody {
 //
 pub fn regexp_to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(call.this)) {
-        return errors.throw_type_error(rt, "RegExp.prototype.toString requires that 'this' be an Object");
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Method RegExp.prototype.toString called on incompatible receiver ");
+        errors.append_plain_value(rt, &message, call.this);
+        return errors.throw_built(rt, .type_error, &message);
     }
     const source = try conversions.to_string(rt, try object.get_property(rt, call.this, define.key_of(rt, "source")));
     const flags = try conversions.to_string(rt, try object.get_property(rt, call.this, define.key_of(rt, "flags")));
@@ -390,11 +409,15 @@ pub fn regexp_to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // against the string, one match for each call of next.
 //
 pub fn symbol_match_all(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    try require_object(rt, call.this, "[Symbol.matchAll]");
+    try require_object(rt, call.this, "@@matchAll");
     const input = try conversions.to_string(rt, argument(call, 0));
+    const constructor = try promise_builtins.species_constructor(rt, call.this, .regexp_constructor);
     const flags = try conversions.to_string(rt, try object.get_property(rt, call.this, define.key_of(rt, "flags")));
-    const source = try conversions.to_string(rt, try object.get_property(rt, call.this, define.key_of(rt, "source")));
-    const matcher = try create_regexp(rt, runtime_state.intrinsic(rt, .regexp_prototype), source, flags);
+    const plain = constructor == runtime_state.intrinsic(rt, .regexp_constructor) and object_layout.class_of(call.this) == .regexp;
+    const matcher = if (plain) fast: {
+        const source = object_layout.layout_of(object_layout.RegExpObject, call.this).source;
+        break :fast try create_regexp(rt, runtime_state.intrinsic(rt, .regexp_prototype), source, flags);
+    } else try function.construct(rt, constructor, &.{ call.this, flags }, constructor);
     const last_index_key = define.key_of(rt, "lastIndex");
     const last_index = try conversions.to_length(rt, try object.get_property(rt, call.this, last_index_key));
     try object.set_property(rt, matcher, last_index_key, value_module.from_number(last_index));
@@ -602,10 +625,10 @@ pub fn this_regexp(rt: *Runtime, this: Value, name: []const u8) Thrown!*object_l
         return object_layout.layout_of(object_layout.RegExpObject, this);
     }
     var message: errors.MessageText = .empty;
-    errors.append_text(rt, &message, "RegExp.prototype.");
+    errors.append_text(rt, &message, "Method RegExp.prototype.");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, " called on incompatible receiver ");
-    errors.append_value(rt, &message, this);
+    errors.append_plain_value(rt, &message, this);
     return errors.throw_built(rt, .type_error, &message);
 }
 
@@ -770,10 +793,10 @@ pub fn require_object(rt: *Runtime, this: Value, name: []const u8) Thrown!void {
         return;
     }
     var message: errors.MessageText = .empty;
-    errors.append_text(rt, &message, "RegExp.prototype.");
+    errors.append_text(rt, &message, "Method RegExp.prototype.");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, " called on incompatible receiver ");
-    errors.append_value(rt, &message, this);
+    errors.append_plain_value(rt, &message, this);
     return errors.throw_built(rt, .type_error, &message);
 }
 
@@ -801,7 +824,7 @@ pub fn text_has(rt: *Runtime, text: Value, letter: u8) bool {
 // RegExp.prototype[Symbol.match](string).
 //
 pub fn symbol_match(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    try require_object(rt, call.this, "[Symbol.match]");
+    try require_object(rt, call.this, "@@match");
     const input = try conversions.to_string(rt, argument(call, 0));
     const flags = try flags_of(rt, call.this);
     if (!text_has(rt, flags, 'g')) {
@@ -844,7 +867,7 @@ pub fn bump_last_index(rt: *Runtime, regexp: Value, input: Value, unicode: bool)
 // RegExp.prototype[Symbol.search](string).
 //
 pub fn symbol_search(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    try require_object(rt, call.this, "[Symbol.search]");
+    try require_object(rt, call.this, "@@search");
     const input = try conversions.to_string(rt, argument(call, 0));
     const last_index_key = define.key_of(rt, "lastIndex");
     const previous = try object.get_property(rt, call.this, last_index_key);
@@ -867,7 +890,7 @@ pub fn symbol_search(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // RegExp.prototype[Symbol.replace](string, replaceValue).
 //
 pub fn symbol_replace(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    try require_object(rt, call.this, "[Symbol.replace]");
+    try require_object(rt, call.this, "@@replace");
     const input = try conversions.to_string(rt, argument(call, 0));
     var replace_value = argument(call, 1);
     const functional = object.is_callable(replace_value);
@@ -1051,7 +1074,7 @@ pub fn get_substitution(
 // same result without making the splitter.
 //
 pub fn symbol_split(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    try require_object(rt, call.this, "[Symbol.split]");
+    try require_object(rt, call.this, "@@split");
     const input = try conversions.to_string(rt, argument(call, 0));
     const constructor = try promise_builtins.species_constructor(rt, call.this, .regexp_constructor);
     const flags = try flags_of(rt, call.this);
