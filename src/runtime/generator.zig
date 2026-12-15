@@ -67,9 +67,10 @@ pub fn create_iter_result(rt: *Runtime, value: Value, done: bool) Value {
 pub fn generator_resume(rt: *Runtime, generator_value: Value, kind: u64, value: Value, method: []const u8) Thrown!Value {
     if (!value_module.is_object(generator_value) or object_layout.class_of(generator_value) != .generator) {
         var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Method ");
         errors.append_text(rt, &message, method);
-        errors.append_text(rt, &message, " method called on incompatible receiver ");
-        errors.append_value(rt, &message, generator_value);
+        errors.append_text(rt, &message, " called on incompatible receiver ");
+        errors.append_plain_value(rt, &message, generator_value);
         return errors.throw_built(rt, .type_error, &message);
     }
     const layout = object_layout.layout_of(CoroutineObject, generator_value);

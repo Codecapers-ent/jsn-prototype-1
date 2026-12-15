@@ -196,7 +196,7 @@ pub fn array_iterator_next(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(this) or object_layout.class_of(this) != .array_iterator) {
         var message: errors.MessageText = .empty;
         errors.append_text(rt, &message, "Method Array Iterator.prototype.next called on incompatible receiver ");
-        errors.append_value(rt, &message, this);
+        errors.append_plain_value(rt, &message, this);
         return errors.throw_built(rt, .type_error, &message);
     }
     const layout = object_layout.layout_of(ArrayIteratorObject, this);
@@ -286,12 +286,13 @@ pub const IteratorHelperObject = extern struct {
     underlying: Value,
 
     //
-    // The mapper or predicate, or undefined for take and drop.
+    // The mapper or predicate, or undefined for take and drop. For concat, an array of each
+    // iterable's iterator method followed by the iterable.
     //
     callback: Value,
 
     //
-    // flatMap's current inner iterator record, or undefined.
+    // flatMap's or concat's current inner iterator record, or undefined.
     //
     inner: Value,
 
@@ -301,7 +302,7 @@ pub const IteratorHelperObject = extern struct {
     remaining: Value,
 
     //
-    // The index passed to the callback.
+    // The index passed to the callback, or concat's next iterable.
     //
     counter: u64,
 
@@ -325,6 +326,7 @@ pub const helper_kind = struct {
     pub const take: u64 = 2;
     pub const drop: u64 = 3;
     pub const flat_map: u64 = 4;
+    pub const concat: u64 = 5;
 };
 
 //
@@ -358,6 +360,7 @@ pub fn install_iterator_constructor(rt: *Runtime, iterator_prototype: Value) voi
     const constructor = define.create_constructor(rt, iterator_constructor, "Iterator", 0, iterator_prototype, 0);
     define.set_intrinsic(rt, .iterator_constructor, constructor);
     _ = define.define_method(rt, constructor, "from", iterator_from, 1);
+    _ = define.define_method(rt, constructor, "concat", iterator_concat, 0);
     //
     // create_constructor linked prototype.constructor as a data property; the spec makes it an
     // accessor, so the data property goes before the getter is defined.
@@ -550,7 +553,7 @@ pub fn incompatible_receiver(rt: *Runtime, method: []const u8, this: Value) Thro
     errors.append_text(rt, &message, "Method ");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");
-    errors.append_value(rt, &message, this);
+    errors.append_plain_value(rt, &message, this);
     return errors.throw_built(rt, .type_error, &message);
 }
 
@@ -724,15 +727,34 @@ pub fn helper_return(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (helper.inner != undefined_value) {
         const inner = helper.inner;
         helper.inner = undefined_value;
-        iteration.close_iterator(rt, inner) catch {
-            iteration.close_on_throw(rt, helper.underlying);
+        close_helper_iterator(rt, inner) catch {
+            if (helper.underlying != undefined_value) iteration.close_on_throw(rt, helper.underlying);
             helper.state = helper_state.completed;
             return error.Thrown;
         };
     }
     helper.state = helper_state.completed;
-    try iteration.close_iterator(rt, helper.underlying);
+    // concat has no underlying iterator, only the inner one.
+    if (helper.underlying != undefined_value) try close_helper_iterator(rt, helper.underlying);
     return generator.create_iter_result(rt, undefined_value, true);
+}
+
+//
+// IteratorClose from a helper's return(): V8 names the method when `return` gives a non-object.
+//
+fn close_helper_iterator(rt: *Runtime, record_value: Value) Thrown!void {
+    const record = object_layout.layout_of(object_layout.IteratorRecordObject, record_value);
+    if (record.done != 0 or record.fast_array != 0) {
+        record.done = 1;
+        return;
+    }
+    record.done = 1;
+    const method = try conversions.get_method(rt, record.iterator, runtime_state.name_value(rt, .@"return"));
+    if (method == undefined_value) return;
+    const result = try function.call(rt, method, record.iterator, &.{});
+    if (!value_module.is_object(result)) {
+        return errors.throw_type_error(rt, "return called on non-object");
+    }
 }
 
 //
@@ -803,6 +825,7 @@ pub fn helper_step(rt: *Runtime, helper: *IteratorHelperObject) Thrown!Value {
             }
             return iteration.step(rt, record);
         },
+        helper_kind.concat => return concat_step(rt, helper),
         else => {
             assert(helper.kind == helper_kind.flat_map);
             while (true) {
@@ -830,6 +853,81 @@ pub fn helper_step(rt: *Runtime, helper: *IteratorHelperObject) Thrown!Value {
                 helper.counter += 1;
             }
         },
+    }
+}
+
+//
+// Iterator.concat(...items): checks that each item is an object with an iterator method, and
+// returns a helper that iterates each one in turn, opening it only when it is reached.
+//
+pub fn iterator_concat(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const items = array.create_array(rt, call.arguments.len * 2);
+    for (call.arguments) |item| {
+        if (!value_module.is_object(item)) {
+            return errors.throw_type_error(rt, "Iterator.concat called on non-object");
+        }
+        const method = try object.get(rt, item, runtime_state.well_known_symbol(rt, .iterator), item);
+        if (!value_module.is_nullish(method) and !object.is_callable(method)) {
+            var message: errors.MessageText = .empty;
+            errors.append_text(rt, &message, "'");
+            errors.append_plain_value(rt, &message, method);
+            errors.append_text(rt, &message, "' returned for property 'Symbol(Symbol.iterator)' of object '");
+            errors.append_value(rt, &message, item);
+            errors.append_text(rt, &message, "' is not a function");
+            return errors.throw_built(rt, .type_error, &message);
+        }
+        if (value_module.is_nullish(method)) {
+            var message: errors.MessageText = .empty;
+            errors.append_value(rt, &message, item);
+            errors.append_text(rt, &message, " is not iterable");
+            return errors.throw_built(rt, .type_error, &message);
+        }
+        array.append(rt, items, method);
+        array.append(rt, items, item);
+    }
+    const prototype = runtime_state.intrinsic(rt, .iterator_helper_prototype);
+    const made = object.allocate_object(rt, IteratorHelperObject, .iterator_helper, prototype);
+    made.underlying = undefined_value;
+    made.callback = items;
+    made.inner = undefined_value;
+    made.remaining = undefined_value;
+    made.counter = 0;
+    made.kind = helper_kind.concat;
+    made.state = helper_state.suspended_start;
+    return object_layout.value_of_object(&made.object);
+}
+
+//
+// One resumption of concat: the next value of the current iterable, opening the next one when it
+// is done. Like V8, it closes an iterator whose step throws.
+//
+fn concat_step(rt: *Runtime, helper: *IteratorHelperObject) Thrown!Value {
+    while (true) {
+        if (helper.inner != undefined_value) {
+            const inner = helper.inner;
+            const value = iteration.step(rt, inner) catch {
+                object_layout.layout_of(object_layout.IteratorRecordObject, inner).done = 0;
+                helper.inner = undefined_value;
+                iteration.close_on_throw(rt, inner);
+                return error.Thrown;
+            };
+            if (value != empty_value) return value;
+            helper.inner = undefined_value;
+            continue;
+        }
+        const items = array.dense_elements_of(helper.callback);
+        if (helper.counter * 2 >= items.len) return empty_value;
+        const method = items[helper.counter * 2];
+        const iterable = items[helper.counter * 2 + 1];
+        helper.counter += 1;
+        const iterator = try function.call(rt, method, iterable, &.{});
+        if (!value_module.is_object(iterator)) {
+            var message: errors.MessageText = .empty;
+            errors.append_value(rt, &message, iterator);
+            errors.append_text(rt, &message, " is not iterable");
+            return errors.throw_built(rt, .type_error, &message);
+        }
+        helper.inner = try get_iterator_direct(rt, iterator);
     }
 }
 

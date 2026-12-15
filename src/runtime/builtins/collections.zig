@@ -158,6 +158,8 @@ pub fn install_map(rt: *Runtime) void {
     _ = define.define_method(rt, prototype, "keys", map_keys, 0);
     define.define_getter(rt, prototype, define.key_of(rt, "size"), map_size, null);
     _ = define.define_method(rt, prototype, "values", map_values, 0);
+    _ = define.define_method(rt, prototype, "getOrInsert", map_get_or_insert, 2);
+    _ = define.define_method(rt, prototype, "getOrInsertComputed", map_get_or_insert_computed, 2);
     const iterator_key = runtime_state.well_known_symbol(rt, .iterator);
     object.define_builtin_property(rt, prototype, iterator_key, entries);
     define.define_string_tag(rt, prototype, "Map");
@@ -211,6 +213,8 @@ pub fn install_weak_map(rt: *Runtime) void {
     _ = define.define_method(rt, prototype, "get", weak_map_get, 1);
     _ = define.define_method(rt, prototype, "set", weak_map_set, 2);
     _ = define.define_method(rt, prototype, "has", weak_map_has, 1);
+    _ = define.define_method(rt, prototype, "getOrInsert", weak_map_get_or_insert, 2);
+    _ = define.define_method(rt, prototype, "getOrInsertComputed", weak_map_get_or_insert_computed, 2);
     define.define_string_tag(rt, prototype, "WeakMap");
     __define_global(rt, "WeakMap", constructor);
 }
@@ -287,7 +291,7 @@ pub fn this_table(rt: *Runtime, this: Value, class: ObjectClass, method: []const
     errors.append_text(rt, &message, "Method ");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");
-    errors.append_value(rt, &message, this);
+    errors.append_plain_value(rt, &message, this);
     return errors.throw_built(rt, .type_error, &message);
 }
 
@@ -453,6 +457,35 @@ pub fn map_set(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
+// Map.prototype.getOrInsert(key, value): the key's value, after setting it to `value` if the
+// map does not have the key.
+//
+pub fn map_get_or_insert(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const table = try this_table(rt, call.this, .map, "Map.prototype.getOrInsert");
+    const key = canonical_key(argument(call, 0));
+    if (collection_table.get(rt, table, key)) |found| return found;
+    collection_table.put(rt, call.this, key, argument(call, 1));
+    return argument(call, 1);
+}
+
+//
+// Map.prototype.getOrInsertComputed(key, callback): the key's value, or else callback(key),
+// which is then set as the key's value even if the callback set it meanwhile.
+//
+pub fn map_get_or_insert_computed(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const table = try this_table(rt, call.this, .map, "Map.prototype.getOrInsertComputed");
+    const callback = argument(call, 1);
+    if (!object.is_callable(callback)) {
+        return errors.throw_type_error(rt, "Map.prototype.getOrInsertComputed is not a function");
+    }
+    const key = canonical_key(argument(call, 0));
+    if (collection_table.get(rt, table, key)) |found| return found;
+    const value = try function.call(rt, callback, undefined_value, &.{key});
+    collection_table.put(rt, call.this, key, value);
+    return value;
+}
+
+//
 // Map.prototype.has(key).
 //
 pub fn map_has(rt: *Runtime, call: *const NativeCall) Thrown!Value {
@@ -573,7 +606,7 @@ pub fn iterator_next(rt: *Runtime, call: *const NativeCall, class: ObjectClass, 
         errors.append_text(rt, &message, "Method ");
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, ".prototype.next called on incompatible receiver ");
-        errors.append_value(rt, &message, this);
+        errors.append_plain_value(rt, &message, this);
         return errors.throw_built(rt, .type_error, &message);
     }
     const layout = object_layout.layout_of(CollectionIteratorObject, this);
@@ -1034,6 +1067,39 @@ pub fn weak_map_set(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
+// WeakMap.prototype.getOrInsert(key, value): as Map's, for a key that can be held weakly.
+//
+pub fn weak_map_get_or_insert(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const table = try this_table(rt, call.this, .weak_map, "WeakMap.prototype.getOrInsert");
+    const key = argument(call, 0);
+    if (!can_be_held_weakly(rt, key)) {
+        return throw_invalid_weak(rt, "as weak map key");
+    }
+    if (collection_table.get(rt, table, key)) |found| return found;
+    collection_table.put(rt, call.this, key, argument(call, 1));
+    return argument(call, 1);
+}
+
+//
+// WeakMap.prototype.getOrInsertComputed(key, callback): the key is checked before the callback.
+//
+pub fn weak_map_get_or_insert_computed(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const table = try this_table(rt, call.this, .weak_map, "WeakMap.prototype.getOrInsertComputed");
+    const key = argument(call, 0);
+    if (!can_be_held_weakly(rt, key)) {
+        return throw_invalid_weak(rt, "as weak map key");
+    }
+    const callback = argument(call, 1);
+    if (!object.is_callable(callback)) {
+        return errors.throw_type_error(rt, "WeakMap.prototype.getOrInsertComputed is not a function");
+    }
+    if (collection_table.get(rt, table, key)) |found| return found;
+    const value = try function.call(rt, callback, undefined_value, &.{key});
+    collection_table.put(rt, call.this, key, value);
+    return value;
+}
+
+//
 // WeakMap.prototype.has(key).
 //
 pub fn weak_map_has(rt: *Runtime, call: *const NativeCall) Thrown!Value {
@@ -1102,7 +1168,7 @@ pub fn weak_ref_deref(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!object_layout.is_class(call.this, .weak_ref)) {
         var message: errors.MessageText = .empty;
         errors.append_text(rt, &message, "Method WeakRef.prototype.deref called on incompatible receiver ");
-        errors.append_value(rt, &message, call.this);
+        errors.append_plain_value(rt, &message, call.this);
         return errors.throw_built(rt, .type_error, &message);
     }
     return object_layout.layout_of(WeakRefObject, call.this).target;
@@ -1136,7 +1202,7 @@ pub fn this_registry(rt: *Runtime, this: Value, method: []const u8) Thrown!*Regi
     errors.append_text(rt, &message, "Method FinalizationRegistry.prototype.");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");
-    errors.append_value(rt, &message, this);
+    errors.append_plain_value(rt, &message, this);
     return errors.throw_built(rt, .type_error, &message);
 }
 
