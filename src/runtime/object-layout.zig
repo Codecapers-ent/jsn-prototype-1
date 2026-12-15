@@ -71,6 +71,7 @@ pub const ObjectClass = enum(u8) {
     async_disposable_stack,
     intl_collator,
     intl_list_format,
+    intl_locale,
 };
 
 //

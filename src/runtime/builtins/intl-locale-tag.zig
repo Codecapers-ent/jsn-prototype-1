@@ -2,16 +2,16 @@
 // Built-in area: Intl, language tags (ECMA-402 6.2 and UTS #35). Checks that text is a
 // structurally valid Unicode BCP 47 locale identifier and writes its canonical form: the case of
 // each subtag, the variants in order, the extensions in order with the Unicode extension's
-// keywords sorted, and the common aliases of languages, regions, variants and keyword values
+// keywords sorted, and the aliases of languages, scripts, regions, variants and keyword values
 // replaced (iw becomes he, en-BU becomes en-MM, ca-islamicc becomes ca-islamic-civil).
 //
 // It works on ASCII bytes and knows nothing of the runtime, so the Intl built-ins and their tests
-// share it. jsn keeps no locale data beyond English, so the alias tables hold the replacements
-// people meet in practice, not CLDR's whole list: a tag with an alias missing from them keeps
-// that subtag as it was written.
+// share it. The language, script and region aliases are CLDR's whole list, from the generated
+// tables of intl-locale-data.zig; the variant and keyword aliases are the ones people meet.
 //
 
 const std = @import("std");
+const locale_data = @import("intl-locale-data.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -78,44 +78,6 @@ pub const Keyword = struct {
 const legacy_tags = [_]struct { []const u8, []const u8 }{
     .{ "art-lojban", "jbo" },    .{ "cel-gaulish", "xtg" }, .{ "zh-guoyu", "zh" },
     .{ "zh-hakka", "hak" },      .{ "zh-xiang", "hsn" },
-};
-
-//
-// Language aliases: deprecated codes and ISO 639-2 codes that have a two-letter form.
-//
-const language_aliases = [_]struct { []const u8, []const u8 }{
-    .{ "iw", "he" },  .{ "in", "id" },  .{ "ji", "yi" },  .{ "jw", "jv" },  .{ "mo", "ro" },
-    .{ "tl", "fil" }, .{ "sh", "sr-Latn" }, .{ "cmn", "zh" }, .{ "aar", "aa" }, .{ "eng", "en" },
-    .{ "fra", "fr" }, .{ "fre", "fr" }, .{ "deu", "de" }, .{ "ger", "de" }, .{ "spa", "es" },
-    .{ "por", "pt" }, .{ "rus", "ru" }, .{ "jpn", "ja" }, .{ "zho", "zh" }, .{ "chi", "zh" },
-    .{ "ara", "ar" }, .{ "ita", "it" }, .{ "kor", "ko" }, .{ "hin", "hi" }, .{ "nld", "nl" },
-    .{ "dut", "nl" }, .{ "swe", "sv" }, .{ "pol", "pl" }, .{ "tur", "tr" }, .{ "ell", "el" },
-    .{ "gre", "el" }, .{ "heb", "he" }, .{ "dan", "da" }, .{ "fin", "fi" }, .{ "nor", "no" },
-    .{ "ces", "cs" }, .{ "cze", "cs" }, .{ "hun", "hu" }, .{ "ukr", "uk" }, .{ "vie", "vi" },
-    .{ "tha", "th" }, .{ "ind", "id" }, .{ "msa", "ms" }, .{ "may", "ms" }, .{ "fas", "fa" },
-    .{ "per", "fa" }, .{ "ron", "ro" }, .{ "rum", "ro" }, .{ "bul", "bg" }, .{ "cat", "ca" },
-    .{ "hrv", "hr" }, .{ "slk", "sk" }, .{ "slo", "sk" }, .{ "slv", "sl" }, .{ "srp", "sr" },
-    .{ "lit", "lt" }, .{ "lav", "lv" }, .{ "est", "et" }, .{ "isl", "is" }, .{ "ice", "is" },
-    .{ "gle", "ga" }, .{ "cym", "cy" }, .{ "wel", "cy" }, .{ "eus", "eu" }, .{ "baq", "eu" },
-    .{ "glg", "gl" }, .{ "afr", "af" }, .{ "swa", "sw" }, .{ "ben", "bn" }, .{ "tam", "ta" },
-    .{ "tel", "te" }, .{ "urd", "ur" }, .{ "kat", "ka" }, .{ "geo", "ka" }, .{ "hye", "hy" },
-    .{ "arm", "hy" }, .{ "mkd", "mk" }, .{ "mac", "mk" }, .{ "sqi", "sq" }, .{ "alb", "sq" },
-    .{ "mya", "my" }, .{ "bur", "my" }, .{ "khm", "km" }, .{ "lao", "lo" }, .{ "mon", "mn" },
-    .{ "nep", "ne" }, .{ "sin", "si" }, .{ "kaz", "kk" }, .{ "uzb", "uz" }, .{ "aze", "az" },
-    .{ "bel", "be" }, .{ "bos", "bs" }, .{ "lat", "la" }, .{ "epo", "eo" }, .{ "yid", "yi" },
-};
-
-//
-// Region aliases: retired codes and the UN M.49 numbers of common countries.
-//
-const region_aliases = [_]struct { []const u8, []const u8 }{
-    .{ "BU", "MM" },  .{ "CS", "RS" },  .{ "DD", "DE" },  .{ "FX", "FR" },  .{ "SU", "RU" },
-    .{ "TP", "TL" },  .{ "UK", "GB" },  .{ "YD", "YE" },  .{ "YU", "RS" },  .{ "ZR", "CD" },
-    .{ "840", "US" }, .{ "826", "GB" }, .{ "276", "DE" }, .{ "250", "FR" }, .{ "724", "ES" },
-    .{ "380", "IT" }, .{ "392", "JP" }, .{ "156", "CN" }, .{ "356", "IN" }, .{ "076", "BR" },
-    .{ "124", "CA" }, .{ "036", "AU" }, .{ "484", "MX" }, .{ "643", "RU" }, .{ "410", "KR" },
-    .{ "528", "NL" }, .{ "752", "SE" }, .{ "756", "CH" }, .{ "040", "AT" }, .{ "056", "BE" },
-    .{ "554", "NZ" }, .{ "372", "IE" }, .{ "620", "PT" }, .{ "616", "PL" }, .{ "792", "TR" },
 };
 
 //
@@ -329,13 +291,6 @@ fn parse_transformed(parts: []const []const u8, start: usize) TagError!usize {
     return index;
 }
 
-fn lookup(comptime Table: anytype, key: []const u8) ?[]const u8 {
-    for (Table) |entry| {
-        if (std.ascii.eqlIgnoreCase(entry[0], key)) return entry[1];
-    }
-    return null;
-}
-
 fn less_text(_: void, left: []const u8, right: []const u8) bool {
     return std.mem.lessThan(u8, left, right);
 }
@@ -395,8 +350,8 @@ pub fn canonicalize(gpa: Allocator, text: []const u8) TagError![]u8 {
     for (legacy_tags) |entry| {
         if (std.mem.eql(u8, entry[0], lowered)) return gpa.dupe(u8, entry[1]);
     }
-    if (std.mem.eql(u8, lowered, "en-gb-oed") or std.mem.startsWith(u8, lowered, "sgn-")) {
-        return error.Unsupported;
+    for ([_][]const u8{ "en-gb-oed", "sgn-be-fr", "sgn-be-nl", "sgn-ch-de" }) |irregular| {
+        if (std.mem.eql(u8, lowered, irregular)) return error.Unsupported;
     }
     var subtags: [max_subtags][]const u8 = undefined;
     var tag: Tag = .{};
@@ -433,17 +388,32 @@ pub fn write_canonical(gpa: Allocator, tag: *Tag) Allocator.Error![]u8 {
             variant_count += 1;
         }
     }
-    if (lookup(language_aliases, language)) |replacement| {
-        const dash = std.mem.indexOfScalar(u8, replacement, '-');
-        if (dash) |position| {
-            language = replacement[0..position];
-            if (script.len == 0) script = replacement[position + 1 ..];
-        } else {
-            language = replacement;
+    var language_buffer: [3]u8 = undefined;
+    var region_buffer: [3]u8 = undefined;
+    const has_more = script.len > 0 or region.len > 0 or tag.variant_count > 0 or tag.extension_count > 0 or
+        tag.has_unicode or tag.private_use.len > 0;
+    if (std.mem.eql(u8, language, "sgn") and region.len > 0) {
+        if (locale_data.sign_language(region)) |sign| {
+            language = locale_data.decode_language(sign, &language_buffer);
+            region = "";
+        }
+    } else if (has_more) {
+        if (locale_data.subtag_language_alias(language)) |replacement| {
+            language = locale_data.decode_language(replacement, &language_buffer);
         }
     }
-    if (lookup(region_aliases, region)) |replacement| {
-        region = replacement;
+    if (locale_data.language_alias(language)) |alias| {
+        language = locale_data.decode_language(alias.language, &language_buffer);
+        if (script.len == 0) script = locale_data.decode_script(alias.script);
+        if (region.len == 0 and alias.region != 0) region = locale_data.decode_region(alias.region, &region_buffer);
+    }
+    if (locale_data.script_alias(script)) |replacement| {
+        script = replacement;
+    }
+    if (region.len > 0) {
+        if (locale_data.region_alias(region, language, script)) |replacement| {
+            region = locale_data.decode_region(replacement, &region_buffer);
+        }
     }
     try output.appendSlice(gpa, language);
     if (script.len > 0) {

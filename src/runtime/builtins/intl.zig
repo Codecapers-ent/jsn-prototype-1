@@ -20,6 +20,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const global_object = @import("global-object.zig");
 const list_format = @import("intl-list-format.zig");
+const locale_service = @import("intl-locale.zig");
 const locale_tag = @import("intl-locale-tag.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
@@ -62,6 +63,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, intl, "supportedValuesOf", supported_values_of, 1);
     define_service(rt, intl, "Collator", collator.install(rt));
     define_service(rt, intl, "ListFormat", list_format.install(rt));
+    define_service(rt, intl, "Locale", locale_service.install(rt));
     define.define_string_tag(rt, intl, "Intl");
     global_object.define_global(rt, "Intl", intl);
 }
@@ -221,8 +223,7 @@ pub fn canonicalize_locale_list(rt: *Runtime, locales: Value) Thrown!LocaleList 
 // count as their tag wherever a locale is read.
 //
 fn tag_of_locale_object(value: Value) ?Value {
-    _ = value;
-    return null;
+    return locale_service.tag_of(value);
 }
 
 fn append_locale(rt: *Runtime, list: *LocaleList, element: Value) Thrown!void {
@@ -542,4 +543,6 @@ pub fn supported_values_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 test {
     _ = @import("intl.test.zig");
     _ = @import("intl-locale-tag.zig");
+    _ = @import("intl-locale.zig");
+    _ = @import("intl-locale-data.zig");
 }

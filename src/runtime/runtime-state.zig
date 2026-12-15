@@ -135,6 +135,7 @@ pub const Intrinsic = enum(u32) {
     async_disposable_stack_constructor,
     intl_collator_prototype,
     intl_list_format_prototype,
+    intl_locale_prototype,
 };
 
 //
