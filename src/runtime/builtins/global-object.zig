@@ -54,6 +54,7 @@ pub const constructor_globals = [_]ConstructorGlobal{
     .{ .name = "EvalError", .intrinsic = .eval_error_constructor },
     .{ .name = "URIError", .intrinsic = .uri_error_constructor },
     .{ .name = "AggregateError", .intrinsic = .aggregate_error_constructor },
+    .{ .name = "SuppressedError", .intrinsic = .suppressed_error_constructor },
     .{ .name = "Promise", .intrinsic = .promise_constructor },
     .{ .name = "Symbol", .intrinsic = .symbol_constructor },
     .{ .name = "String", .intrinsic = .string_constructor },

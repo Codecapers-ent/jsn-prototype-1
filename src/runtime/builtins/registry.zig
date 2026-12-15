@@ -41,6 +41,7 @@ const proxy_reflect_builtins = @import("proxy-reflect.zig");
 const typed_arrays_builtins = @import("typed-arrays.zig");
 const typed_array_methods_builtins = @import("typed-array-methods.zig");
 const data_view_builtins = @import("data-view.zig");
+const disposable_stack_builtins = @import("disposable-stack.zig");
 const atomics_builtins = @import("atomics.zig");
 const string_methods_builtins = @import("string-methods.zig");
 const number_methods_builtins = @import("number-methods.zig");
@@ -68,6 +69,7 @@ pub fn install_builtins(rt: *Runtime) void {
     error_builtins.install(rt);
     iterator_builtins.install(rt);
     array_builtins.install(rt);
+    disposable_stack_builtins.install(rt);
     primitive_builtins.install(rt);
     promise_builtins.install(rt);
     timer_builtins.install(rt);

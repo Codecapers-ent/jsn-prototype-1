@@ -486,7 +486,12 @@ pub fn format_raw(rt: *Runtime, context: *Context, text: *Text, value: Value, re
     var frame: Frame = .{ .class = class };
     defer frame.base.deinit(gpa);
     defer frame.open.deinit(gpa);
-    if (try __format_raw_frame(rt, context, text, value, &frame, constructor, tag, keys.count)) {
+    var key_count: u64 = keys.count;
+    if (class == .@"error") {
+        var extra: [4]Value = undefined;
+        key_count += try error_extra_keys(rt, value, &extra);
+    }
+    if (try __format_raw_frame(rt, context, text, value, &frame, constructor, tag, key_count)) {
         return;
     }
     if (recurse_times > context.depth) {
@@ -511,6 +516,16 @@ pub fn format_raw(rt: *Runtime, context: *Context, text: *Text, value: Value, re
         var entry: Text = .empty;
         try format_property(rt, context, &entry, value, key, level, .object_entries);
         __append_entry(rt, &entries, entry);
+    }
+    if (class == .@"error") {
+        // formatError pushes its extra keys after the enumerable ones.
+        var extra: [4]Value = undefined;
+        const count = try error_extra_keys(rt, value, &extra);
+        for (extra[0..count]) |key| {
+            var entry: Text = .empty;
+            try format_property(rt, context, &entry, value, key, level, .object_entries);
+            __append_entry(rt, &entries, entry);
+        }
     }
     keys.count = 0;
     _ = context.seen.pop();
@@ -875,6 +890,40 @@ pub fn own_enumerable_keys(rt: *Runtime, value: Value, class: ObjectClass) Throw
 // Formats the entries an object's class adds before its keys: array items with hole runs, map
 // and set entries, a promise's state, an error's cause.
 //
+//
+// formatError's extra keys: an error's own non-enumerable `cause`, `errors` (only when it is an
+// array, as on an AggregateError), `error` and `suppressed` (as on a SuppressedError), which
+// the enumerable keys leave out. Returns how many it wrote.
+//
+pub fn error_extra_keys(rt: *Runtime, value: Value, out: *[4]Value) Thrown!usize {
+    const names = [_][]const u8{ "cause", "errors", "error", "suppressed" };
+    var count: usize = 0;
+    for (names) |name| {
+        const key = object.key_from_bytes(rt, name);
+        var descriptor: object.PropertyDescriptor = .{};
+        if (!try object.get_own_property(rt, value, key, &descriptor)) {
+            continue;
+        }
+        if (descriptor.fields & object.descriptor_field.enumerable != 0) {
+            continue;
+        }
+        if (std.mem.eql(u8, name, "errors")) {
+            // A getter that throws hides `errors`, as node's try/catch does.
+            const errors_value = object.get_property(rt, value, key) catch {
+                rt.pending_exception = value_module.undefined_value;
+                rt.pending_is_return = 0;
+                continue;
+            };
+            if (!object.is_array(errors_value)) {
+                continue;
+            }
+        }
+        out[count] = key;
+        count += 1;
+    }
+    return count;
+}
+
 pub fn format_entries(rt: *Runtime, context: *Context, entries: *std.ArrayList(Text), value: Value, class: ObjectClass, level: u64) Thrown!void {
     switch (class) {
         .array, .arguments => {
@@ -923,17 +972,6 @@ pub fn format_entries(rt: *Runtime, context: *Context, entries: *std.ArrayList(T
                 try format_value(rt, context, &entry, promise.result, level);
             }
             __append_entry(rt, entries, entry);
-        },
-        .@"error" => {
-            const key = runtime_state.name_value(rt, .cause);
-            var descriptor: object.PropertyDescriptor = .{};
-            if (try object.get_own_property(rt, value, key, &descriptor)) {
-                if (descriptor.fields & object.descriptor_field.enumerable == 0) {
-                    var entry: Text = .empty;
-                    try format_property(rt, context, &entry, value, key, level, .object_entries);
-                    __append_entry(rt, entries, entry);
-                }
-            }
         },
         else => {},
     }
@@ -1609,6 +1647,98 @@ pub fn append_message_value(rt: *Runtime, text: *Text, value: Value) void {
         append_bytes(rt, text, "Object");
     }
     append_bytes(rt, text, ">");
+}
+
+//
+// V8's NoSideEffectsToString, the text some messages give a value, such as DisposableStack's
+// "x is not a function": a primitive as String gives it (a symbol as Symbol(description)), an
+// error as "name: message", an object whose toString is Object.prototype.toString as
+// #<Constructor>, and any other object as [object Tag]. It reads only data properties, so it
+// runs no getter and no proxy trap.
+//
+pub fn append_side_effect_free_string(rt: *Runtime, text: *Text, value: Value) void {
+    if (!value_module.is_object(value)) {
+        if (value_module.is_number(value) and value_module.to_number_unchecked(value) == 0) {
+            return append_bytes(rt, text, "0");
+        }
+        if (value_module.is_bigint(value)) {
+            return append_string_units(rt, text, bigint.to_string(rt, value, 10));
+        }
+        return append_primitive_text(rt, text, value);
+    }
+    const class = object_layout.class_of(value);
+    const to_string = __data_property(rt, value, object.key_from_bytes(rt, "toString"));
+    const error_to_string = __data_property(rt, runtime_state.intrinsic(rt, .error_prototype), object.key_from_bytes(rt, "toString"));
+    if (class == .@"error" or to_string == error_to_string) {
+        const name = __data_property(rt, value, runtime_state.name_value(rt, .name));
+        const message = __data_property(rt, value, object.key_from_bytes(rt, "message"));
+        const has_name = value_module.is_string(name) and string.length_of(name) > 0;
+        const has_message = value_module.is_string(message) and string.length_of(message) > 0;
+        if (has_name) {
+            append_string_units(rt, text, name);
+        }
+        if (has_name and has_message) {
+            append_bytes(rt, text, ": ");
+        }
+        if (has_message) {
+            append_string_units(rt, text, message);
+        }
+        return;
+    }
+    const object_to_string = __data_property(rt, runtime_state.intrinsic(rt, .object_prototype), object.key_from_bytes(rt, "toString"));
+    if (to_string == object_to_string) {
+        const constructor = __data_property(rt, value, runtime_state.name_value(rt, .constructor));
+        if (object.is_callable(constructor)) {
+            const name = __data_property(rt, constructor, runtime_state.name_value(rt, .name));
+            if (value_module.is_string(name) and string.length_of(name) > 0) {
+                append_bytes(rt, text, "#<");
+                append_string_units(rt, text, name);
+                append_bytes(rt, text, ">");
+                return;
+            }
+        }
+    }
+    append_bytes(rt, text, "[object ");
+    const tag = __data_property(rt, value, runtime_state.well_known_symbol(rt, .to_string_tag));
+    if (value_module.is_string(tag)) {
+        append_string_units(rt, text, tag);
+    } else {
+        append_bytes(rt, text, switch (class) {
+            .array => "Array",
+            .arguments => "Arguments",
+            .@"error" => "Error",
+            .date => "Date",
+            .regexp => "RegExp",
+            .boolean_wrapper => "Boolean",
+            .number_wrapper => "Number",
+            .string_wrapper => "String",
+            else => if (object.is_callable(value)) "Function" else "Object",
+        });
+    }
+    append_bytes(rt, text, "]");
+}
+
+//
+// V8's GetDataProperty: a data property found along the prototype chain without running a
+// getter or a proxy trap; undefined for an accessor, a proxy or a missing property.
+//
+pub fn __data_property(rt: *Runtime, value: Value, key: Value) Value {
+    var current = value;
+    var steps: u64 = 0;
+    while (value_module.is_object(current) and steps < 10000) : (steps += 1) {
+        if (object_layout.class_of(current) == .proxy) {
+            return value_module.undefined_value;
+        }
+        var descriptor: object.PropertyDescriptor = .{};
+        if (object.ordinary_get_own_property(rt, current, key, &descriptor)) {
+            if (object.is_data_descriptor(&descriptor)) {
+                return descriptor.value;
+            }
+            return value_module.undefined_value;
+        }
+        current = object_layout.object_of(current).prototype;
+    }
+    return value_module.undefined_value;
 }
 
 test {

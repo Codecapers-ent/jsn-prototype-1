@@ -303,3 +303,29 @@ test "strings inspect with escapes, surrogates and a length limit" {
     try expect_inspect_end(rt, text_of(rt, long), "aaa'... 2 more characters");
     try expect_inspect_end(rt, text_of(rt, long[0..10001]), "aaa'... 1 more character");
 }
+
+test "errors inspect their cause, errors, error and suppressed after their other keys" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const suppressed = try make(rt, "SuppressedError", &.{ number(1), number(2), text_of(rt, "m") });
+    try put(rt, suppressed, "stack", text_of(rt, "S"));
+    try expect_inspect(rt, suppressed, "[S] { [error]: 1, [suppressed]: 2 }");
+    const list = try call(rt, "Array.of", undefined_value, &.{number(3)});
+    const aggregate = try make(rt, "AggregateError", &.{ list, text_of(rt, "a") });
+    try put(rt, aggregate, "stack", text_of(rt, "A"));
+    try put(rt, aggregate, "extra", number(4));
+    try expect_inspect(rt, aggregate, "[A] { extra: 4, [errors]: [ 3 ] }");
+    _ = try call(rt, "Object.defineProperty", undefined_value, &.{ aggregate, text_of(rt, "errors"), try descriptor_of(rt, number(5)) });
+    try expect_inspect(rt, aggregate, "[A] { extra: 4 }");
+}
+
+//
+// A data descriptor object { value }, non-enumerable as defineProperty leaves it.
+//
+fn descriptor_of(rt: *Runtime, value: Value) !Value {
+    const made = try make(rt, "Object", &.{});
+    try put(rt, made, "value", value);
+    return made;
+}

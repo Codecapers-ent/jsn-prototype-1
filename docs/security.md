@@ -1,0 +1,67 @@
+# Security concerns
+
+jsn supports these features because they are part of JavaScript and the compatibility checks expect them. Each one has a known security downside. A stricter security mode is planned that turns off or narrows everything on this list, so each entry says what the feature is, why it is a risk, where jsn implements it and what that mode could do about it.
+
+When work on jsn turns up a new security concern, add it here as it is found (see [CLAUDE.md](../CLAUDE.md)).
+
+Code that runs from a string at run time (`eval`, the `Function` constructors) is not on this list because jsn never supports it at all; [scope.md](scope.md) and [CLAUDE.md](../CLAUDE.md) explain why.
+
+## `__proto__`
+
+**What it is.** The `Object.prototype.__proto__` accessor reads and sets an object's prototype, and `__proto__: value` in an object literal sets the new object's prototype.
+
+**Why it is a risk.** It is the most common route for prototype pollution. Code that copies keys from untrusted data, such as parsed JSON, into an object with `target[key] = value` can be fed the key `__proto__` and end up changing `Object.prototype`, which every object in the program inherits from. That can change how unrelated code behaves, including checks like `if (options.isAdmin)`.
+
+**Where it is.** The accessor is in `src/runtime/builtins/object.zig` (`proto_getter`, `proto_setter`). The object literal form is lowered by the compiler (`src/lib/lower-expressions.zig`).
+
+**What a stricter mode could do.** Leave the accessor off `Object.prototype`, so `obj["__proto__"] = x` makes an ordinary property, and make the object literal form a compile error. `Object.getPrototypeOf` and `Object.setPrototypeOf` stay, since code has to name them on purpose.
+
+## `__defineGetter__`, `__defineSetter__`, `__lookupGetter__` and `__lookupSetter__`
+
+**What it is.** Legacy `Object.prototype` methods that define or read accessors, older forms of `Object.defineProperty` and `Object.getOwnPropertyDescriptor`.
+
+**Why it is a risk.** Every object inherits them, so code that calls a method by a name taken from untrusted input can be steered into defining a getter or setter on an object it did not mean to change. They are rarely used in new code, so they mostly add reach for an attacker.
+
+**Where it is.** `src/runtime/builtins/object.zig` (`define_getter_method`, `define_setter_method`, `lookup_getter_method`, `lookup_setter_method`).
+
+**What a stricter mode could do.** Leave all four off `Object.prototype`.
+
+## `SharedArrayBuffer` and `Atomics`
+
+**What it is.** Memory that several threads (agents) can share, and atomic operations on it.
+
+**Why it is a risk.** Shared memory with a thread that counts in a loop makes a very precise timer, which is what Spectre-style timing attacks need to read memory they should not see. Browsers only offer it on isolated pages for that reason. A jsn program runs on one agent, so today a `SharedArrayBuffer` is an ordinary buffer and the risk only grows if jsn ever adds workers.
+
+**Where it is.** `src/runtime/typed-array-buffer.zig`, `src/runtime/builtins/typed-arrays.zig` and `src/runtime/builtins/atomics.zig`; [builtin-internals.md](builtin-internals.md) explains them.
+
+**What a stricter mode could do.** Leave `SharedArrayBuffer` and `Atomics` off the global object, or keep them only while the program has no other agents.
+
+## `WeakRef` and `FinalizationRegistry`
+
+**What it is.** A reference that does not keep its target alive, and callbacks that run after an object has been collected.
+
+**Why it is a risk.** What these return depends on when the garbage collector runs, so the same program can behave differently from run to run. That makes bugs hard to reproduce, and code that leaks the timing of collection can reveal how much memory other parts of the program use.
+
+**Where it is.** `src/runtime/builtins/collections.zig` and the weak pass of the collector in `src/runtime/gc.zig`; [garbage-collection.md](garbage-collection.md) explains them.
+
+**What a stricter mode could do.** Leave both off the global object, or make `deref` always return the target and never run cleanup callbacks, so a program's behaviour does not depend on the collector.
+
+## `RegExp.prototype.compile`
+
+**What it is.** A legacy method that replaces the pattern and flags of an existing regular expression in place.
+
+**Why it is a risk.** A regular expression that one part of the program built and checked can be changed under it by any code that holds a reference, including to a pattern that takes exponential time to match (a denial of service). It also rebuilds a pattern from a string at run time, which is close to the dynamic code jsn otherwise bans, though it only ever produces a regular expression.
+
+**Where it is.** `src/runtime/builtins/regexp.zig` (`regexp_compile`); [regexp.md](regexp.md) explains the engine.
+
+**What a stricter mode could do.** Leave `compile` off `RegExp.prototype`.
+
+## The `RegExp` legacy static accessors
+
+**What it is.** `RegExp.input` (`$_`), `lastMatch` (`$&`), `lastParen` (`$+`), `leftContext`, `rightContext` and `$1` to `$9`: accessors on the `RegExp` constructor that give the input and the result of the last successful match made anywhere in the program.
+
+**Why it is a risk.** They let any code read the last string matched by any other code, such as a token or a password that was checked with a regular expression, without being handed it. `RegExp.input` can also be set by any code.
+
+**Where it is.** `src/runtime/builtins/regexp-legacy.zig`, which `exec` and `split` in `src/runtime/builtins/regexp.zig` update; [regexp.md](regexp.md) explains them.
+
+**What a stricter mode could do.** Leave the accessors off the `RegExp` constructor and stop recording matches.
