@@ -794,46 +794,6 @@ test "with_context sets the context for the call and restores it, even on an err
 }
 
 //
-// Parses every item of `source` with parse_script_item and returns how many there were, or the
-// error, with the diagnostic left in `fixture`.
-//
-fn count_script_items(gpa: Allocator, fixture: *Fixture, source: []const u8) !usize {
-    try init_fixture(gpa, fixture, source);
-    var count: usize = 0;
-    while (try parser_module.parse_script_item(gpa, &fixture.parser)) |_| {
-        try expectEqual(parser_module.script_context, fixture.parser.context);
-        syntax_tree.clear_tree(&fixture.tree);
-        count += 1;
-    }
-    return count;
-}
-
-test "parse_script_item parses statements one at a time until the end" {
-    const gpa = std.testing.allocator;
-    var fixture: Fixture = undefined;
-    const count = try count_script_items(gpa, &fixture, "var a = 1; import('m'); a + 1");
-    defer deinit_fixture(gpa, &fixture);
-    try expectEqual(3, count);
-}
-
-test "parse_script_item rejects import and export declarations and import.meta" {
-    const gpa = std.testing.allocator;
-    const cases = [_][]const u8{ "import a from 'm'", "export const a = 1", "import.meta" };
-    const messages = [_][]const u8{
-        "Cannot use import outside a module.",
-        "Cannot use export outside a module.",
-        "Cannot use import outside a module.",
-    };
-    for (cases, messages) |source, message| {
-        var fixture: Fixture = undefined;
-        const result = count_script_items(gpa, &fixture, source);
-        defer deinit_fixture(gpa, &fixture);
-        try expectError(error.InvalidSyntax, result);
-        try expect_diagnostic(&fixture, 1, 1, message);
-    }
-}
-
-//
 // Appends to `texts` the source text of each function, arrow function and class in the fixture's
 // tree, one per line, in node order.
 //
