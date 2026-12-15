@@ -213,13 +213,14 @@ jobs:
         run: zig build
 
       #
-      # Installs node v26, which every smoke test runs each example under, live, to compare its
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. Every smoke test runs each example under it, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26'
+          node-version: '26.15.0'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -265,13 +266,14 @@ jobs:
         run: zig build
 
       #
-      # Installs node v26, which every smoke test runs each example under, live, to compare its
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. Every smoke test runs each example under it, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26'
+          node-version: '26.15.0'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -317,13 +319,14 @@ jobs:
         run: zig build
 
       #
-      # Installs node v26, which every smoke test runs each example under, live, to compare its
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. Every smoke test runs each example under it, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26'
+          node-version: '26.15.0'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -369,13 +372,14 @@ jobs:
         run: zig build
 
       #
-      # Installs node v26, which every smoke test runs each example under, live, to compare its
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. Every smoke test runs each example under it, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26'
+          node-version: '26.15.0'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -429,13 +433,14 @@ jobs:
         run: zig build
 
       #
-      # Installs node v26, which every smoke test runs each example under, live, to compare its
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. Every smoke test runs each example under it, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26'
+          node-version: '26.15.0'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -704,12 +709,13 @@ jobs:
         run: zig build
 
       #
-      # Installs node v26, which runs every check as the reference.
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. It runs every check as the reference.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26'
+          node-version: '26.15.0'
 
       #
       # Installs acorn into tmp/node-tools, which reads the compatibility table's tests.
