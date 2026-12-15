@@ -44,13 +44,31 @@ pub fn install(rt: *Runtime) void {
 }
 
 //
-// Function(...parameters, body): CreateDynamicFunction with kind normal. With no arguments an
-// empty anonymous function.
+// Function(...parameters, body): CreateDynamicFunction with kind normal. With no arguments there
+// is no source text to compile, and it makes an empty function named "anonymous", as
+// CreateDynamicFunction does for an empty body: its [[Prototype]] comes from new.target's
+// "prototype" (GetPrototypeFromConstructor), it is a constructor, and its own "prototype" is a
+// new object whose "constructor" is the function (MakeConstructor).
 //
 pub fn function_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (call.arguments.len == 0) {
+        var new_target = call.new_target;
+        if (new_target == undefined_value) {
+            new_target = call.callee;
+        }
+        if (!value_module.is_object(new_target)) {
+            new_target = runtime_state.intrinsic(rt, .function_constructor);
+        }
+        const prototype = try function.prototype_from_constructor(rt, new_target, .function_prototype);
         const name = string.string_from_latin1(rt, "anonymous");
-        return define.create_function(rt, empty_function, name, 0);
+        const made = function.create_native_function(rt, define.native_code(empty_function), name, 0, .{
+            .constructor = true,
+            .prototype = prototype,
+        });
+        const instance_prototype = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+        object.define_property_with_attributes(rt, made, runtime_state.name_value(rt, .prototype), instance_prototype, attribute.writable);
+        object.define_builtin_property(rt, instance_prototype, runtime_state.name_value(rt, .constructor), made);
+        return made;
     }
     return create_dynamic_function(rt, call, .normal);
 }
@@ -108,9 +126,11 @@ pub fn out_of_memory(rt: *Runtime) noreturn {
 // The body of `new Function()`: returns undefined.
 //
 pub fn empty_function(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = rt;
-    _ = call;
-    return undefined_value;
+    if (call.new_target == undefined_value) {
+        return undefined_value;
+    }
+    const prototype = try function.prototype_from_constructor(rt, call.new_target, .object_prototype);
+    return object.create_object(rt, prototype);
 }
 
 //

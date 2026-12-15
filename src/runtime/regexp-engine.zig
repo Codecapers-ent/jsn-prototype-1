@@ -146,6 +146,9 @@ pub const Parser = struct {
     group_total: u32 = 0,
     has_names: bool = false,
     message: []const u8 = "",
+    // Whether ignoreCase is in force where the parser is: the program's flag, changed inside a
+    // modifier group. null until a modifier group sets it, when the program's flag holds.
+    ignore_case_here: ?bool = null,
 
     pub fn fail(parser: *Parser, message: []const u8) Error {
         parser.message = message;
@@ -181,6 +184,10 @@ pub const Parser = struct {
 
     pub fn unicode_mode(parser: *const Parser) bool {
         return parser.program.flags.unicode or parser.program.flags.unicode_sets;
+    }
+
+    pub fn ignore_case(parser: *const Parser) bool {
+        return parser.ignore_case_here orelse parser.program.flags.ignore_case;
     }
 };
 
@@ -615,7 +622,10 @@ pub fn parse_modifier_group(parser: *Parser) Error!u32 {
     if (count == 0) {
         return parser.fail("Invalid group");
     }
+    const outer_ignore_case = parser.ignore_case_here;
+    parser.ignore_case_here = (parser.ignore_case() or add.ignore_case) and !remove.ignore_case;
     const child = try parse_disjunction(parser);
+    parser.ignore_case_here = outer_ignore_case;
     if (!parser.eat(')')) {
         return parser.fail("Unterminated group");
     }
@@ -680,6 +690,12 @@ const word_ranges = [_]Range{
     .{ .low = '0', .high = '9' }, .{ .low = 'A', .high = 'Z' }, .{ .low = '_', .high = '_' },
     .{ .low = 'a', .high = 'z' },
 };
+// WordCharacters with the u or v flag and ignoreCase (22.2.2.9.4): also ſ (U+017F) and the
+// Kelvin sign (U+212A), which case-fold to s and k, so \W leaves them out.
+const folded_word_ranges = [_]Range{
+    .{ .low = '0', .high = '9' }, .{ .low = 'A', .high = 'Z' }, .{ .low = '_', .high = '_' },
+    .{ .low = 'a', .high = 'z' }, .{ .low = 0x17F, .high = 0x17F }, .{ .low = 0x212A, .high = 0x212A },
+};
 const space_ranges = [_]Range{
     .{ .low = 9, .high = 13 },           .{ .low = 0x20, .high = 0x20 },     .{ .low = 0xA0, .high = 0xA0 },
     .{ .low = 0x1680, .high = 0x1680 },  .{ .low = 0x2000, .high = 0x200A }, .{ .low = 0x2028, .high = 0x2029 },
@@ -714,7 +730,10 @@ pub fn parse_class_escape(parser: *Parser, in_class: bool) Error!?u21 {
     parser.position += 1;
     switch (unit) {
         'd', 'D' => try append_set(parser, &digit_ranges, unit == 'D'),
-        'w', 'W' => try append_set(parser, &word_ranges, unit == 'W'),
+        'w', 'W' => {
+            const set: []const Range = if (parser.unicode_mode() and parser.ignore_case()) &folded_word_ranges else &word_ranges;
+            try append_set(parser, set, unit == 'W');
+        },
         's', 'S' => try append_set(parser, &space_ranges, unit == 'S'),
         'p', 'P' => {
             if (!parser.unicode_mode()) {
