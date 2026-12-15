@@ -4,8 +4,9 @@
 # each suite on each platform in its own job, and checks on Linux x86_64 that the unit tests and a
 # compile run every line of src/, the compiler and the runtime. On Linux x86_64 it also measures
 # how much of ECMAScript, its standard library, Node.js and TypeScript jsn gives, as four
-# checklists that never fail the run. It only reads the repository and changes nothing. It runs
-# on every push to main and to claude/project-thread-yrsdjz, on pull requests that change the
+# checklists that never fail the run, and the project's completion worked out from them. It only
+# reads the repository and changes nothing. It runs on every push to main and to
+# claude/project-thread-yrsdjz, on pull requests that change the
 # compiler, its examples or its tests, and by hand from the Actions tab.
 # docs/workflows/test-compiler.md describes it.
 #
@@ -756,3 +757,14 @@ jobs:
       - name: Check TypeScript compatibility
         if: ${{ !cancelled() }}
         run: scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
+
+      #
+      # Works out the project's completion from the four checklists above, the share of all their
+      # counted checks that jsn passes, and writes it to the run summary after them. It runs even
+      # when a check could not, and leaves out any checklist that was not written.
+      #
+      - name: Write the project completion
+        if: ${{ !cancelled() }}
+        run: >-
+          scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node
+          tmp/compat-typescript
