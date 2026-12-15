@@ -1,6 +1,6 @@
 # Built-in internals
 
-Most built-ins are short Zig functions that follow the specification's steps. A few have data structures or behaviour that someone about to change them needs to know first. This doc covers those: the Map and Set tables, Proxy, typed arrays and buffers, Date and local time, number formatting and `inspect`. [regexp.md](regexp.md) covers regular expressions, and [garbage-collection.md](garbage-collection.md) covers how WeakMap, WeakSet, WeakRef and FinalizationRegistry are traced.
+Most built-ins are short Zig functions that follow the specification's steps. This doc lists every area, then explains what someone about to change one needs to know first: the console, errors, strings, Math, the global functions, arrays, JSON, functions, symbols and iterator helpers, the Map and Set tables, Proxy, typed arrays and buffers, Date and local time, number formatting and `inspect`. [regexp.md](regexp.md) covers regular expressions, [async.md](async.md) promises and timers, [values-and-objects.md](values-and-objects.md) the values and objects every area works on, and [garbage-collection.md](garbage-collection.md) how WeakMap, WeakSet, WeakRef and FinalizationRegistry are traced.
 
 ## How a built-in area is put together
 
@@ -11,6 +11,38 @@ An area makes its functions with `define.zig`. A native body is a Zig function o
 An object class of its own, such as a Map's entries or a Date's time, goes in `object_layout.ObjectClass` with a layout struct after the four common object words. Its extra words may only be values, raw heap pointers or integers, so the collector needs no new tracing (see [garbage-collection.md](garbage-collection.md#objects)).
 
 `registry.zig` lists the steps for adding an area.
+
+## Every area
+
+| File in `src/runtime/builtins` | What it installs |
+| --- | --- |
+| `registry.zig` | Nothing of its own: `install_builtins` calls each area's `install` in order. |
+| `define.zig` | Nothing of its own: the helpers every area makes functions and properties with. |
+| `fundamental.zig` | `Object.prototype`, `Function.prototype`, the global object and `%ThrowTypeError%`, before anything else. |
+| `global-object.zig` | `globalThis`, `NaN`, `Infinity` and `undefined`, and `define_global`, which puts each area's names on the global object. |
+| `object.zig` | `Object`, its static functions and `Object.prototype`, with the `__proto__` accessor. |
+| `function.zig` | `Function` and `Function.prototype`: `call`, `apply`, `bind`, `toString` and `Symbol.hasInstance`. |
+| `eval.zig` | The global `eval`, which throws. |
+| `symbol.zig` | `Symbol`, its registry, the well-known symbols and `Symbol.prototype`. |
+| `error.zig` | `Error`, the native error types, `AggregateError` and `SuppressedError`. |
+| `primitive.zig` | `String`, `Number`, `Boolean` and `BigInt` with their prototypes, the String iterator, and `Number`'s constants and predicates. |
+| `string-methods.zig` | The rest of `String` and `String.prototype`, the Annex B HTML methods included. |
+| `number-methods.zig` | `toFixed`, `toExponential`, `toPrecision`, `toLocaleString`, and `Number.parseInt` and `parseFloat`. |
+| `bigint-methods.zig` | `BigInt.asIntN` and `BigInt.asUintN`. |
+| `global-functions.zig` | `parseInt`, `parseFloat`, `isNaN`, `isFinite`, the URI functions, `escape` and `unescape`. |
+| `math.zig` | `Math`. |
+| `array.zig` | `Array` and every `Array.prototype` method. |
+| `iterator.zig` | The iterator prototypes, the `Iterator` helpers, and the prototypes of generators, async generators and async functions. |
+| `json.zig` | `JSON`, with `rawJSON` and `isRawJSON`. |
+| `promise.zig` | `Promise` and its combinators. |
+| `timer.zig` | Node's timer functions and `queueMicrotask`. |
+| `console.zig` | Node's `console`. |
+| `collections.zig` | `Map`, `Set`, `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry`. |
+| `disposable-stack.zig` | `DisposableStack`, `AsyncDisposableStack` and the iterator dispose methods. |
+| `proxy-reflect.zig` | `Proxy` and `Reflect`. |
+| `regexp.zig`, `regexp-legacy.zig` | `RegExp`, its prototype and its legacy static accessors. |
+| `date.zig` | `Date`. |
+| `typed-arrays.zig`, `typed-array-methods.zig`, `data-view.zig`, `atomics.zig` | The buffers, typed arrays, `DataView` and `Atomics`. |
 
 ## Well-known symbols
 
@@ -36,6 +68,60 @@ The well-known symbols are made once, when the runtime starts, and kept in `Runt
 **AsyncDisposableStack.** `use` reads `[Symbol.asyncDispose]` and, when the value has none, `[Symbol.dispose]`, kept as a `sync_method` resource: calling it gives a promise of `undefined`, or a rejected one when it throws, as the closure the specification makes does. `use(null)` and `use(undefined)` add a resource with no method, which only makes disposing await once at the end if nothing else awaited (the specification's needsAwait and hasAwaited). `disposeAsync`, also `[Symbol.asyncDispose]`, returns a promise and runs DisposeResources as a loop that can stop and pick up again: its progress (the promise, the resources, how many are left, the error so far and the two flags) is in an internal array, `continue_async_dispose` calls resources until one returns, then awaits that value with `PromiseResolve` and `perform_then`, and the fulfill and reject closures hold the array and call it again. So each await takes the same microtask turns as node's. A receiver that is not an `AsyncDisposableStack` rejects the promise rather than throwing. V8 says `already-disposed DisposableStack` for both kinds, and jsn copies it.
 
 `Iterator.prototype[Symbol.dispose]` reads the iterator's `return` method and calls it with no arguments when there is one, then returns `undefined`. `AsyncIterator.prototype[Symbol.asyncDispose]` calls `return` with one `undefined` argument and returns a promise that fulfills with `undefined` once what `return` gave has settled. A `return` that is not callable gives V8's `'x' returned for property 'return' of object 'y' is not a function`.
+
+## The console
+
+`console.zig` installs Node's `console`. `log`, `info`, `debug` and `dirxml` write to standard output, and `error`, `warn` and `trace` to standard error. `assert`, `dir`, `table`, `group`, `groupCollapsed`, `groupEnd`, `count` and `countReset` work as in Node. There is no `console.time`.
+
+- **Formatting.** `format_arguments` is Node's `util.format`: when the first argument is a string, its `%s`, `%d`, `%i`, `%f`, `%j`, `%o`, `%O`, `%c` and `%%` directives take the next arguments, then every argument left follows after a space, strings as they are and anything else through `inspect`.
+- **One write.** Each call builds its whole text in memory and writes it with one write call, every line indented by two columns for each open group. The group depth is a global variable, because one runtime runs in each process.
+- **Failed writes.** Node ignores a failed write to standard output while the entry module and its microtasks run. Once the event loop runs callbacks, a failed write after an earlier one prints Node's unhandled `'error'` event text to standard error and ends the program with exit code 1. `note_failed_write` keeps that rule.
+- **Tables.** `console.table` draws Node's box table, with each column as wide as its widest cell, counting one column per code point.
+
+## Errors
+
+`error.zig` makes each error constructor from one body. A call makes an object of class `error` from `new.target`'s prototype, defines `message` when one is given, `cause` when the options object has one, and the `stack` accessor that [values-and-objects.md](values-and-objects.md#errors) explains. `AggregateError` also defines `errors` from an iterable. `Error.captureStackTrace` gives any object the same `stack` accessor. `Error.prototype.toString` gives `name: message`, with the defaults `Error` and the empty string.
+
+## Strings
+
+`primitive.zig` holds the `String` constructor, `String.prototype`'s `toString` and `valueOf`, and the String iterator, which steps by code point. `string-methods.zig` holds the rest. Each method copies the string's UTF-16 units and works on the copy.
+
+- **RegExp methods.** `match`, `matchAll`, `replace`, `replaceAll`, `search` and `split` call the argument's `Symbol.match` and the other symbol methods when it has them, as the specification says, so a RegExp handles its own case. Otherwise `match`, `matchAll` and `search` make a new RegExp from the argument and call its method, while `replace`, `replaceAll` and `split` search the units for the string directly.
+- **Case.** `toUpperCase` and `toLowerCase` use the full Unicode mappings of [values-and-objects.md](values-and-objects.md#unicode-tables), with the Final_Sigma rule for capital sigma. The `toLocale` forms do the same, because jsn has no locale data.
+- **localeCompare** compares by code unit, with no locale data, so it can order strings differently from Node's ICU collation.
+- **normalize** runs full decomposition, canonical ordering and, for NFC and NFKC, canonical composition over the tables in `unicode-normalization.zig`, computing Hangul syllables instead of listing them. Lone surrogates pass through as starters.
+
+## Math
+
+`math.zig` takes most functions from Zig's `std.math` and float builtins, which compile into a freestanding image. `Math.cosh` and `Math.exp` follow fdlibm, as V8 does, because `std.math` gives a different last bit for some arguments, such as 1. `Math.round` rounds ties toward +Infinity and keeps -0, `max` and `min` order -0 below +0, and `hypot` lets Infinity win over NaN.
+
+`Math.random` runs xorshift128+ over two words of the runtime state and returns the top 53 bits of each step as a number in [0, 1). `realm.zig` seeds the state from the platform's random source when the runtime starts.
+
+## Global functions
+
+`parseInt` and `parseFloat` are the same function objects as `Number.parseInt` and `Number.parseFloat`, which `number-methods.zig` makes first. Both skip leading white space and line terminators and read the longest prefix that forms a number. `encodeURI`, `encodeURIComponent`, `decodeURI` and `decodeURIComponent` percent-encode the UTF-8 bytes of each code point with uppercase hex, throw a `URIError` for a lone surrogate or a malformed escape, and keep the escapes of reserved characters when decoding with `decodeURI`. `escape` and `unescape` follow Annex B, with `%uXXXX` above 255.
+
+## Arrays
+
+Every `Array.prototype` method in `array.zig` works on any array-like `this` through property reads and writes, as the specification writes it, and keeps holes. `sort` and `toSorted` collect the elements and run a stable merge sort with a scratch copy, putting `undefined` last and leaving holes at the end. `flat` counts its depth of nesting as the runtime's own recursion, so very deep nesting throws a `RangeError` (see [stack-limits.md](stack-limits.md)).
+
+## JSON
+
+`json.zig` parses with its own recursive-descent parser over the string's units, which builds ordinary objects with CreateDataProperty and arrays, then walks the result with the reviver from the leaves up. `parse_value` counts each level of nesting as the runtime's own recursion. `JSON.stringify` keeps a stack of the objects it is inside and throws a `TypeError` on a cycle, reads the replacer as a function or a property list, and takes up to ten units of indent. Strings are quoted with the escapes JSON needs, and lone surrogates are written as `\uXXXX` escapes.
+
+## Functions and eval
+
+`Function.prototype.toString` returns the source text of a compiled function or class when its `FunctionInfo` carries it, `class Name { }` for a class constructor that doesn't, and `function name() { [native code] }` for anything else. Lowering never embeds source today, so every compiled function gets one of the placeholders (see [runtime-abi.md](runtime-abi.md#things-to-know)). `bind` makes a bound function object, and `apply` reads its argument list with CreateListFromArrayLike.
+
+The `Function` constructors and the global `eval` throw an `EvalError`, because jsn never compiles code at run time. [runtime.md](runtime.md#eval-and-function) gives the messages.
+
+## Symbols
+
+`Symbol.for` keeps its registry in the runtime state as a list of key and symbol pairs and looks a key up by walking the list, so a program that registers many symbols pays a linear search for each lookup. `Symbol.keyFor` walks the same list.
+
+## Iterator helpers
+
+`map`, `filter`, `take`, `drop` and `flatMap` return an object of class `iterator_helper` that holds the helper's closure as plain words: the underlying iterator record, the callback, `flatMap`'s inner iterator, the remaining count for `take` and `drop`, the counter it passes to the callback, and a state that plays the part of the specification's generator state. Its `next` and `return` run one step of the helper directly, with no coroutine. `reduce`, `toArray`, `forEach`, `some`, `every` and `find` consume the iterator at once. `Iterator.from` wraps an iterator that doesn't inherit from `%Iterator.prototype%` in a `wrap_for_valid_iterator` object.
 
 ## Map, Set, WeakMap and WeakSet
 
@@ -116,7 +202,7 @@ A call through a trap goes through `invoke_code` and its stack check, but forwar
 
 A resizable buffer allocates all `max_byte_length` bytes when it is created, so its data never moves and every view keeps one data address. `resize` only changes `byte_length`. Shrinking zeroes the bytes it drops, so growing again reads zeros, as the specification asks. Detaching (`transfer`) drops the data cell and sets both lengths to 0.
 
-A program runs on one agent, so a SharedArrayBuffer is an ordinary buffer that is never detached and only grows, and Atomics operations are ordinary reads and writes. `Atomics.wait` can never be woken by another agent, and `notify` wakes only this agent's `waitAsync` waiters.
+A program runs on one agent, so a SharedArrayBuffer is an ordinary buffer that is never detached and only grows, and Atomics operations are ordinary reads and writes. `Atomics.wait` can never be woken by another agent, so it returns `"timed-out"` at once when the value matches, without waiting for the timeout. `waitAsync` with a finite timeout fulfills its promise with `"timed-out"` at once too, and with an infinite one joins the buffer's waiter list, which only `notify` on this agent wakes.
 
 **Typed arrays.** A typed array holds its `buffer`, `byte_offset`, `array_length`, an element type and a length-tracking flag. A view made on a resizable buffer without a length tracks the buffer: its length is worked out from the buffer's current `byte_length` each time. `is_out_of_bounds` and `length_of` implement IsTypedArrayOutOfBounds and TypedArrayLength, so a view whose buffer shrank below it reads as length 0.
 
