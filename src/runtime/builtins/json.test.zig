@@ -202,3 +202,32 @@ test "hex_value reads hexadecimal digits" {
     try testing.expectEqual(@as(?u16, 9), json.hex_value('9'));
     try testing.expectEqual(@as(?u16, null), json.hex_value('g'));
 }
+
+//
+// Checks that JSON.rawJSON throws a SyntaxError for the text, and drops the exception.
+//
+pub fn expect_raw_json_error(rt: *Runtime, text: []const u8) !void {
+    try testing.expectError(error.Thrown, call_body(rt, json.raw_json, &.{string.string_from_latin1(rt, text)}));
+    try testing.expect(errors.is_error(rt.pending_exception));
+    rt.pending_exception = value_module.undefined_value;
+}
+
+test "rawJSON takes one JSON primitive, isRawJSON knows its objects and stringify writes them as they are" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const raw = try call_body(rt, json.raw_json, &.{string.string_from_latin1(rt, "1e1000")});
+    try testing.expectEqual(value_module.true_value, try call_body(rt, json.is_raw_json, &.{raw}));
+    try testing.expectEqual(value_module.false_value, try call_body(rt, json.is_raw_json, &.{object.create_plain_object(rt)}));
+    try testing.expectEqual(value_module.false_value, try call_body(rt, json.is_raw_json, &.{}));
+    try expect_stringify(rt, "1e1000", &.{raw});
+    const list = array.create_array_from(rt, &.{ raw, try call_body(rt, json.raw_json, &.{string.string_from_latin1(rt, "\"x\"")}) });
+    try expect_stringify(rt, "[1e1000,\"x\"]", &.{list});
+    const from_number = try call_body(rt, json.raw_json, &.{value_module.from_number(12)});
+    try expect_stringify(rt, "12", &.{from_number});
+    for ([_][]const u8{ "", " 1", "1 ", "\t1", "1\n", "{}", "[1]", "1x", "nul", "\"a" }) |text| {
+        try expect_raw_json_error(rt, text);
+    }
+    try testing.expect(json.is_json_white_space('\r'));
+    try testing.expect(!json.is_json_white_space('a'));
+}

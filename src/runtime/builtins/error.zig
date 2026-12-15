@@ -90,6 +90,7 @@ pub fn install(rt: *Runtime) void {
     define.set_intrinsic(rt, .error_constructor, error_constructor);
     _ = define.define_method(rt, error_prototype, "toString", to_string, 0);
     _ = define.define_method(rt, error_constructor, "captureStackTrace", capture_stack_trace, 2);
+    _ = define.define_method(rt, error_constructor, "isError", is_error, 1);
     define.define_value(rt, error_constructor, "stackTraceLimit", value_module.from_number(10), attribute.default_data);
     inline for (native_error_types) |error_type| {
         const prototype = make_prototype(rt, error_prototype, error_type.name);
@@ -236,6 +237,15 @@ pub fn capture_stack_trace(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     try errors.install_stack(rt, target);
     return undefined_value;
+}
+
+//
+// Error.isError(value): whether the value is an object with [[ErrorData]], one made by an error
+// constructor or the runtime, whatever its prototype. A proxy of an error is not one.
+//
+pub fn is_error(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    return value_module.from_boolean(errors.is_error(argument(call, 0)));
 }
 
 //

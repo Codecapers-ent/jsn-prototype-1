@@ -1,6 +1,7 @@
 //
 // The JSON object (ECMA-262 25.5): JSON.parse with its reviver, JSON.stringify with its
-// replacer function or property list, its indent and toJSON, and JSON[Symbol.toStringTag].
+// replacer function or property list, its indent and toJSON, JSON.rawJSON and JSON.isRawJSON
+// (ES2026), and JSON[Symbol.toStringTag].
 //
 
 const std = @import("std");
@@ -34,6 +35,8 @@ pub fn install(rt: *Runtime) void {
     const json = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     _ = define.define_method(rt, json, "parse", parse, 2);
     _ = define.define_method(rt, json, "stringify", stringify, 3);
+    _ = define.define_method(rt, json, "rawJSON", raw_json, 1);
+    _ = define.define_method(rt, json, "isRawJSON", is_raw_json, 1);
     define.define_string_tag(rt, json, "JSON");
     global_object.define_global(rt, "JSON", json);
 }
@@ -85,6 +88,56 @@ pub fn parse(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const empty = string.string_from_latin1(rt, "");
     try object.create_data_property_or_throw(rt, root, object.key_from_string(rt, empty), result);
     return internalize(rt, root, object.key_from_string(rt, empty), reviver);
+}
+
+//
+// JSON.rawJSON(text): a frozen null-prototype object with [[IsRawJSON]] and one property,
+// `rawJSON`, the text. The text must be one JSON primitive (a number, string, boolean or null)
+// with no white space before or after it; JSON.stringify writes it as it is.
+//
+pub fn raw_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const text = try conversions.to_string(rt, argument(call, 0));
+    const units = string.units_of(rt, text);
+    const length = string.units_length(units);
+    if (length == 0 or is_json_white_space(string.unit_at(units, 0)) or is_json_white_space(string.unit_at(units, length - 1))) {
+        return errors.throw_syntax_error(rt, "Invalid value for JSON.rawJSON");
+    }
+    const first = string.unit_at(units, 0);
+    if (first == '{' or first == '[') {
+        return errors.throw_syntax_error(rt, "Invalid value for JSON.rawJSON");
+    }
+    var parser: Parser = .{
+        .rt = rt,
+        .units = units,
+        .length = length,
+        .position = 0,
+        .buffer = .empty,
+    };
+    defer parser.buffer.deinit(runtime_state.system_allocator(rt));
+    _ = try parse_value(&parser);
+    if (parser.position < parser.length) {
+        return errors.throw_syntax_error(rt, "Invalid value for JSON.rawJSON");
+    }
+    const made = object.allocate_object(rt, object_layout.Object, .raw_json, value_module.null_value);
+    const result = object_layout.value_of_object(made);
+    try object.create_data_property_or_throw(rt, result, define.key_of(rt, "rawJSON"), text);
+    _ = try object.set_integrity_level(rt, result, true);
+    return result;
+}
+
+//
+// JSON.isRawJSON(value): whether the value is an object JSON.rawJSON made.
+//
+pub fn is_raw_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    return value_module.from_boolean(object_layout.is_class(argument(call, 0), .raw_json));
+}
+
+//
+// Returns whether a unit is JSON white space: tab, line feed, carriage return or space.
+//
+pub fn is_json_white_space(unit: u16) bool {
+    return unit == ' ' or unit == '\t' or unit == '\n' or unit == '\r';
 }
 
 //
@@ -638,6 +691,15 @@ pub fn serialize_property(serializer: *Serializer, key: Value, holder: Value) Th
             },
             .boolean_wrapper, .bigint_wrapper => {
                 value = object_layout.layout_of(object_layout.WrapperObject, value).primitive;
+            },
+            .raw_json => {
+                // The object is frozen, so rawJSON is still the string JSON.rawJSON checked.
+                const raw = try object.get_property(rt, value, define.key_of(rt, "rawJSON"));
+                const units = string.units_of(rt, raw);
+                for (0..string.units_length(units)) |index| {
+                    write_units(serializer, &.{string.unit_at(units, index)});
+                }
+                return true;
             },
             else => {},
         }

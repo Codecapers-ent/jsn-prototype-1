@@ -37,6 +37,8 @@ pub const well_known_descriptions = [_][]const u8{
     "Symbol.toPrimitive",
     "Symbol.toStringTag",
     "Symbol.unscopables",
+    "Symbol.dispose",
+    "Symbol.asyncDispose",
 };
 
 comptime {
