@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 #
-# Runs the smoke test of every example, all at once, with the jsn compiler given as the first
-# argument, saves each one's output to a log and writes the overview of the results with
-# scripts/write-test-overview.sh. The smoke tests are the scripts/test-*.sh scripts other than
-# this one, test-unit.sh, test-coverage.sh, test-performance.sh and test-smoke.sh, which checks the
-# examples it is given and would run every smoke test a second time. Exits with code 1, after
+# Runs the smoke test of every example, as many at once as the machine has processors, with the
+# jsn compiler given as the first argument, saves each one's output to a log and writes the
+# overview of the results with scripts/write-test-overview.sh. The smoke tests are the
+# scripts/test-*.sh scripts other than this one, test-unit.sh, test-coverage.sh,
+# test-performance.sh and test-smoke.sh, which checks the examples it is given and would run every
+# smoke test a second time. Exits with code 1, after
 # printing the log of each failed smoke test, when any smoke test fails. Any further arguments name
 # smoke tests to leave out, such as test-targets, which CI leaves out.
 #
@@ -40,24 +41,29 @@ for script in "$repository_root"/scripts/test-*.sh; do
 done
 
 #
-# Each smoke test works in its own temporary directory, so they all run at once.
+# Each smoke test works in its own temporary directory, so they can run side by side. They run as
+# many at once as the machine has processors, as scripts/test-smoke.sh runs them: starting all of
+# them at once puts over a hundred compiles and runs on a runner with a few processors, and an
+# example can then stall for hundreds of milliseconds between two timers, so its timers fire in
+# another order than under node and its output differs. Each one writes its exit code to
+# <name>.status next to its log.
 #
-process_ids=()
 for script in "${smoke_tests[@]}"; do
-  name=$(basename "$script" .sh)
-  "$script" "$compiler" > "$log_directory/$name.log" 2>&1 &
-  process_ids+=("$!")
+  rm -f "$log_directory/$(basename "$script" .sh).status"
 done
+job_count=$(getconf _NPROCESSORS_ONLN 2> /dev/null || sysctl -n hw.ncpu 2> /dev/null || echo 4)
+printf '%s\n' "${smoke_tests[@]}" | xargs -P "$job_count" -I {} bash -c \
+  'name=$(basename "$1" .sh); status=0; "$1" "$2" > "$3/$name.log" 2>&1 || status=$?; \
+    echo "$status" > "$3/$name.status"' _ {} "$compiler" "$log_directory"
 
 : > "$results_file"
 failed=0
 for index in "${!smoke_tests[@]}"; do
   name=$(basename "${smoke_tests[$index]}" .sh)
-  status=0
-  wait "${process_ids[$index]}" || status=$?
+  status=$(cat "$log_directory/$name.status" 2> /dev/null || echo 1)
   #
   # A smoke test that failed without writing a line never ran its examples: Git Bash on Windows
-  # can fail to start a script when over a hundred start at once. It runs once more, alone.
+  # can fail to start a script when many start at once. It runs once more, alone.
   #
   if [ "$status" -ne 0 ] && [ ! -s "$log_directory/$name.log" ]; then
     echo "--- $name failed with exit code $status and an empty log, so it runs once more" >&2
