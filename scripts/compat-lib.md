@@ -1,6 +1,6 @@
 # compat-lib.sh
 
-The steps that [check-compat-esm.sh](check-compat-esm.md), [check-compat-node.sh](check-compat-node.md) and [check-compat-typescript.sh](check-compat-typescript.md) share. A check sources it, writes a jobs file, then calls `compat_run_jobs` and `compat_write_checklist`. It is not run on its own.
+The steps that [check-compat-esm.sh](check-compat-esm.md), [check-compat-stdlib.sh](check-compat-stdlib.md), [check-compat-node.sh](check-compat-node.md) and [check-compat-typescript.sh](check-compat-typescript.md) share. A check sources it, writes a jobs file, then calls `compat_run_jobs` and `compat_write_checklist`. It is not run on its own.
 
 | Function | What it does |
 | --- | --- |
