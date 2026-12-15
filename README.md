@@ -138,6 +138,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 | `scripts/check-test262.sh tmp/release/bin/jsn tmp/test262` | Checks the compiler and the runtime against Test262's runtime tests, locally. |
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | Checks how much of ECMAScript jsn gives, against the ECMAScript compatibility table and `compat/esm`, as a checklist. A failed check never fails it. |
 | `scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node` | Checks how much of Node.js jsn gives, against node's API documentation and `compat/node`, as a checklist. A failed check never fails it. |
+| `scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript` | Checks how much of TypeScript jsn gives, against the TypeScript Handbook's chapters in `compat/typescript` and TypeScript's conformance tests, as a checklist. A failed check never fails it. |
 
 [docs/testing.md](docs/testing.md) explains every kind of test and how to add one. Each script has a `.md` file beside it with its arguments. The [Test Compiler workflow](docs/workflows/test-compiler.md) runs the unit, smoke and performance tests on every platform, and the coverage check, on every push to `main` and on pull requests.
 
