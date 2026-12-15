@@ -3,8 +3,8 @@
 # every example against node v24 and checks the optimized compiler against its performance targets,
 # each suite on each platform in its own job, and checks on Linux x86_64 that the unit tests and a
 # compile run every line of src/, the compiler and the runtime. On Linux x86_64 it also measures
-# how much of ECMAScript and of Node.js jsn gives, as two checklists that never fail the run. It
-# only reads the repository and changes nothing. It runs on every push to main and to
+# how much of ECMAScript, Node.js and TypeScript jsn gives, as three checklists that never fail
+# the run. It only reads the repository and changes nothing. It runs on every push to main and to
 # claude/project-thread-yrsdjz, on pull requests that change the compiler, its examples or its
 # tests, and by hand from the Actions tab.
 # docs/workflows/test-compiler.md describes it.
@@ -731,3 +731,20 @@ jobs:
       - name: Check Node.js compatibility
         if: ${{ !cancelled() }}
         run: scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node
+
+      #
+      # Installs TypeScript 6.0.3 into tmp/node-tools, whose compiler makes the JavaScript that
+      # node runs as the reference for each TypeScript check.
+      #
+      - name: Install TypeScript
+        if: ${{ !cancelled() }}
+        run: scripts/install-typescript.sh
+
+      #
+      # Checks the TypeScript checks in compat/typescript, one folder per chapter of the
+      # TypeScript Handbook, and TypeScript's own conformance tests, and writes the checklist to
+      # the run summary. jsn does not compile TypeScript yet, so most checks fail.
+      #
+      - name: Check TypeScript compatibility
+        if: ${{ !cancelled() }}
+        run: scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
