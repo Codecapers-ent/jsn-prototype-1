@@ -44,7 +44,7 @@ The output must be the same on every run and on every platform, so the examples 
 
 - A random value prints only as the result of a check on it, such as whether it lies in range.
 - Dates use `Date.UTC`, the `getUTC` and `setUTC` methods and ISO strings with a zone, so the time zone of the machine leaves the output unchanged.
-- Text comes from the methods whose output the specification fixes, which leaves out the locale methods such as `toLocaleString`.
+- Text comes from the methods whose output the specification fixes, or from `Intl` with an English locale, which is the only locale data jsn has. The `toLocaleString` methods stay out.
 - A `Math` function whose last bits vary between math libraries prints through `toFixed(10)`.
 - An error prints its message, its name, or the first line of its stack, since the rest of the stack names files and lines.
 - `Function.prototype.toString` prints only functions written in the example, whose text the specification fixes.

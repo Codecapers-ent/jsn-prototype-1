@@ -10,6 +10,7 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const intl_collator = @import("intl-collator.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -44,7 +45,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, prototype, "indexOf", index_of, 1);
     _ = define.define_method(rt, prototype, "isWellFormed", is_well_formed, 0);
     _ = define.define_method(rt, prototype, "lastIndexOf", last_index_of, 1);
-    _ = define.define_method(rt, prototype, "localeCompare", locale_compare, 1);
+    _ = define.define_method(rt, prototype, "localeCompare", intl_collator.locale_compare, 1);
     _ = define.define_method(rt, prototype, "match", match, 1);
     _ = define.define_method(rt, prototype, "matchAll", match_all, 1);
     _ = define.define_method(rt, prototype, "normalize", normalize, 0);
@@ -511,19 +512,6 @@ pub fn to_well_formed(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         position += found.count;
     }
     return string.string_from_utf16(rt, units);
-}
-
-//
-// String.prototype.localeCompare(that): code unit order (no locale data).
-//
-pub fn locale_compare(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const text = try this_string(rt, call, "localeCompare");
-    const that = try conversions.to_string(rt, argument(call, 0));
-    return switch (string.compare(rt, text, that)) {
-        .lt => value_module.from_number(-1),
-        .eq => value_module.from_number(0),
-        .gt => value_module.from_number(1),
-    };
 }
 
 //

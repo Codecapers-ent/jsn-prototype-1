@@ -42,6 +42,7 @@ const typed_arrays_builtins = @import("typed-arrays.zig");
 const typed_array_methods_builtins = @import("typed-array-methods.zig");
 const data_view_builtins = @import("data-view.zig");
 const disposable_stack_builtins = @import("disposable-stack.zig");
+const intl_builtins = @import("intl.zig");
 const atomics_builtins = @import("atomics.zig");
 const string_methods_builtins = @import("string-methods.zig");
 const number_methods_builtins = @import("number-methods.zig");
@@ -88,6 +89,7 @@ pub fn install_builtins(rt: *Runtime) void {
     bigint_methods_builtins.install(rt);
     global_functions_builtins.install(rt);
     eval_builtins.install(rt);
+    intl_builtins.install(rt);
     console_builtins.install(rt);
     global_object.install(rt);
     for (rt.intrinsics) |intrinsic| {
