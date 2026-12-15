@@ -1,6 +1,6 @@
 # The jsn runtime
 
-Every executable jsn writes holds the jsn runtime: the Zig program in `src/runtime` that gives compiled JavaScript its values, memory, objects, built-ins and event loop. [how-it-works.md](how-it-works.md) explains how the compiler builds the executable and links the runtime into it. This doc explains how the runtime works, for someone about to change it.
+Every executable jsn writes holds the jsn runtime: the Zig program in `src/runtime` that gives compiled JavaScript its values, memory, objects, built-ins and event loop. [how-it-works.md](how-it-works.md) explains how the compiler builds the executable and links the runtime into it. [front-end.md](front-end.md) explains how the compiler reads, parses and links the program's modules. This doc explains how the runtime works, for someone about to change it.
 
 ## State
 
