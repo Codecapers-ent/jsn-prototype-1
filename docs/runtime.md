@@ -4,7 +4,7 @@ Every executable jsn writes holds the jsn runtime: the Zig program in `src/runti
 
 ## State
 
-`jsn_runtime_start`, the function the executable's startup code calls, allocates one runtime state and passes it as the first argument of every runtime function and every compiled function. The runtime has no global variables and no thread-local storage, because the image is placed at an address the linker picks and runs on operating systems with different conventions for both. The state holds the heap, the intern table, the realm's built-ins, the module records, the job queue, the timers and the pending exception.
+`jsn_runtime_start`, the function the executable's startup code calls, allocates one runtime state and passes it as the first argument of every runtime function and every compiled function. The runtime keeps its state there and not in global variables or thread-local storage, because the image is placed at an address the linker picks and runs on operating systems with different conventions for both. The one global variable is the collector's list of weak containers, which [garbage-collection.md](garbage-collection.md#clearing) explains. The state holds the heap, the intern table, the realm's built-ins, the module records, the job queue, the timers and the pending exception.
 
 The runtime keeps two kinds of memory. The heap holds every JavaScript value that needs memory, and the garbage collector frees it. System memory holds the runtime's own tables and queues, such as the intern table, the job queue and the module records, and the runtime frees each block itself. Both take their pages from the platform layer.
 
@@ -35,12 +35,14 @@ Numbers are always f64. The empty value marks a binding before its declaration r
 
 ## Garbage collector
 
-The collector is a non-moving mark-sweep collector that stops the program while it runs. Because cells never move, compiled code and runtime functions can hold raw pointers into the heap in registers and on the stack.
+The collector is a non-moving mark-sweep collector that stops the program while it runs. Because cells never move, compiled code and runtime functions can hold raw pointers into the heap in registers and on the stack. [garbage-collection.md](garbage-collection.md) explains it in full.
 
-- **Heap.** Small cells come from blocks of one cell size each. A block's header gives its cell size, so any address inside a cell finds the start of the cell. Large cells are mapped one at a time.
-- **Roots.** The collector marks from the runtime state, every global cell of the program and the native stacks. It scans the stack of the running code from the current stack pointer to the base recorded at startup, after saving the callee-saved registers to it, and the stack of every suspended coroutine.
-- **Conservative stacks, precise cells.** A word on a stack marks a cell when it is a NaN-boxed pointer value or a raw pointer into a cell, interior pointers included. Inside a cell, the collector knows the layout of each kind of cell and traces exactly the words that hold values or pointers.
-- **Sweep.** Every cell left unmarked goes back on its block's free list. Weak tables, such as the intern table and the entries of a `WeakMap`, drop the cells only they reach.
+- **Heap.** Small cells come from 64 KiB blocks of one cell size each, in 36 size classes up to 16 KiB. A block's header gives its cell size, so any address inside a cell finds the start of the cell. Larger cells are mapped one at a time.
+- **When it runs.** An allocation collects first once more than the threshold has been allocated since the last collection: the bytes live after that collection, and at least 8 MiB.
+- **Roots.** The collector marks from every word of the runtime state, its job, timer and immediate queues, the symbol registry, the module records and every global cell of the program. Then it saves the general-purpose registers to the stack and scans the stack of the running code up to its top, and the stacks of the coroutines that resumed it.
+- **Conservative stacks.** A word on a stack marks a cell when it is a NaN-boxed pointer value or a raw pointer into a cell, interior pointers included. Inside a cell, the collector knows where each kind of cell keeps its pointers, and scans the words an object class adds after the four common ones the same way it scans a stack.
+- **Sweep.** Every cell left unmarked goes back on its size class's free list, an empty block goes back to the unused blocks and a dead large cell is unmapped. A dead generator or async function gives its coroutine stack back.
+- **Weak references.** The intern table, `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry` drop the cells only they reach. `WeakMap` values are ephemerons, and `FinalizationRegistry` callbacks run as jobs.
 
 Stores into heap cells are plain stores, because the collector marks the whole heap each time.
 

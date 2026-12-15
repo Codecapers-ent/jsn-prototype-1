@@ -77,11 +77,11 @@ Compiled code and the runtime meet at one calling convention, the C ABI of the t
 - **Generators and async functions.** A generator, an async function, an async generator and a module body with top-level `await` each run their ordinary compiled code on a coroutine stack of their own. `yield` and `await` are runtime calls that switch stacks. So lowering compiles these bodies like any other function.
 - **The stack.** Compiled code never checks the stack depth. Unbounded recursion ends the process the way the operating system ends any native program that runs out of stack.
 
-[runtime.md](runtime.md) explains each part of the runtime: the garbage collector, strings, objects and prototypes, environments, exceptions, coroutines, the event loop and the built-ins.
+[runtime.md](runtime.md) explains each part of the runtime: the garbage collector, which [garbage-collection.md](garbage-collection.md) explains in full, strings, objects and prototypes, environments, exceptions, coroutines, the event loop and the built-ins.
 
 ## The runtime image
 
-The runtime is ordinary Zig, compiled for a freestanding target as a static position-independent executable, one for x86_64 and one for aarch64. It has no global variables and no thread-local storage: `jsn_runtime_start` allocates the runtime state and passes it as the first argument of every runtime function and every compiled function. It reaches the operating system through one platform layer: raw system calls on Linux, libSystem functions on macOS and kernel32 functions on Windows. So one image per processor serves every operating system.
+The runtime is ordinary Zig, compiled for a freestanding target as a static position-independent executable, one for x86_64 and one for aarch64. It has no thread-local storage and only one global variable, the collector's list of weak containers: `jsn_runtime_start` allocates the runtime state and passes it as the first argument of every runtime function and every compiled function. It reaches the operating system through one platform layer: raw system calls on Linux, libSystem functions on macOS and kernel32 functions on Windows. So one image per processor serves every operating system.
 
 ## eval and Function
 
