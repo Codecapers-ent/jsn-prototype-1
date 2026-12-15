@@ -71,8 +71,6 @@ pub const macos_index = struct {
     pub const nanosleep: u32 = 6;
     pub const getentropy: u32 = 7;
     pub const localtime_r: u32 = 8;
-    pub const pthread_jit_write_protect_np: u32 = 9;
-    pub const sys_icache_invalidate: u32 = 10;
 };
 
 //
@@ -115,14 +113,6 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "localtime_r",
     },
-    .{
-        .library = libsystem_path,
-        .name = "pthread_jit_write_protect_np",
-    },
-    .{
-        .library = libsystem_path,
-        .name = "sys_icache_invalidate",
-    },
 };
 
 //
@@ -135,16 +125,14 @@ pub const windows_index = struct {
     pub const VirtualAlloc: u32 = 2;
     pub const VirtualFree: u32 = 3;
     pub const VirtualProtect: u32 = 4;
-    pub const FlushInstructionCache: u32 = 5;
-    pub const GetCurrentProcess: u32 = 6;
-    pub const ExitProcess: u32 = 7;
-    pub const QueryPerformanceCounter: u32 = 8;
-    pub const QueryPerformanceFrequency: u32 = 9;
-    pub const GetSystemTimePreciseAsFileTime: u32 = 10;
-    pub const Sleep: u32 = 11;
-    pub const GetTimeZoneInformation: u32 = 12;
-    pub const SystemTimeToTzSpecificLocalTime: u32 = 13;
-    pub const ProcessPrng: u32 = 14;
+    pub const ExitProcess: u32 = 5;
+    pub const QueryPerformanceCounter: u32 = 6;
+    pub const QueryPerformanceFrequency: u32 = 7;
+    pub const GetSystemTimePreciseAsFileTime: u32 = 8;
+    pub const Sleep: u32 = 9;
+    pub const GetTimeZoneInformation: u32 = 10;
+    pub const SystemTimeToTzSpecificLocalTime: u32 = 11;
+    pub const ProcessPrng: u32 = 12;
 };
 
 //
@@ -171,14 +159,6 @@ pub const windows_imports = [_]ImportedFunction{
     .{
         .library = "kernel32.dll",
         .name = "VirtualProtect",
-    },
-    .{
-        .library = "kernel32.dll",
-        .name = "FlushInstructionCache",
-    },
-    .{
-        .library = "kernel32.dll",
-        .name = "GetCurrentProcess",
     },
     .{
         .library = "kernel32.dll",
@@ -215,7 +195,7 @@ pub const windows_imports = [_]ImportedFunction{
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.sys_icache_invalidate + 1);
+    assert(macos_imports.len == macos_index.localtime_r + 1);
     assert(windows_imports.len == windows_index.ProcessPrng + 1);
 }
 

@@ -159,9 +159,9 @@ An executable compiled and run on the same Mac runs as it is. One that is downlo
 
 macOS has no stable system call interface, so the runtime calls libSystem functions through the `__got`, whose address the stub passes as the imports table. `platform-macos.zig` calls them with the C convention. The table, in order:
 
-`write`, `mmap`, `munmap`, `mprotect`, `exit`, `clock_gettime`, `nanosleep`, `getentropy`, `localtime_r`, `pthread_jit_write_protect_np`, `sys_icache_invalidate`.
+`write`, `mmap`, `munmap`, `mprotect`, `exit`, `clock_gettime`, `nanosleep`, `getentropy`, `localtime_r`.
 
-The last two are there for `jit-memory.zig`; nothing else in the runtime calls them. Local time comes from `localtime_r`'s `tm_gmtoff`, so `Date` follows the machine's time zone.
+`mprotect` makes the guard pages below each coroutine's stack. Local time comes from `localtime_r`'s `tm_gmtoff`, so `Date` follows the machine's time zone.
 
 ## Windows: PE
 
@@ -178,10 +178,10 @@ The import data sits at the start of the data segment: the import directory, one
 
 `platform-windows.zig` calls the functions with the Microsoft x64 convention. The table, in order:
 
-- From kernel32.dll: `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `FlushInstructionCache`, `GetCurrentProcess`, `ExitProcess`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetSystemTimePreciseAsFileTime`, `Sleep`, `GetTimeZoneInformation`, `SystemTimeToTzSpecificLocalTime`.
+- From kernel32.dll: `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `ExitProcess`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetSystemTimePreciseAsFileTime`, `Sleep`, `GetTimeZoneInformation`, `SystemTimeToTzSpecificLocalTime`.
 - From bcryptprimitives.dll: `ProcessPrng`, the random source Windows 10 and later document for user-mode programs.
 
-`FlushInstructionCache` and `GetCurrentProcess` are there for `jit-memory.zig`; nothing else in the runtime calls them. The local time offset converts the moment's UTC time with `SystemTimeToTzSpecificLocalTime`, which applies the daylight saving rules of that year, and compares the two. Years before 1601 are clamped to 1601, the first year the conversion accepts.
+`VirtualProtect` makes the guard pages below each coroutine's stack. The local time offset converts the moment's UTC time with `SystemTimeToTzSpecificLocalTime`, which applies the daylight saving rules of that year, and compares the two. Years before 1601 are clamped to 1601, the first year the conversion accepts.
 
 ## The platform interface
 

@@ -90,14 +90,6 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "localtime_r",
     },
-    .{
-        .library = libsystem_path,
-        .name = "pthread_jit_write_protect_np",
-    },
-    .{
-        .library = libsystem_path,
-        .name = "sys_icache_invalidate",
-    },
 };
 
 //
@@ -123,14 +115,6 @@ pub const windows_imports = [_]ImportedFunction{
     .{
         .library = "kernel32.dll",
         .name = "VirtualProtect",
-    },
-    .{
-        .library = "kernel32.dll",
-        .name = "FlushInstructionCache",
-    },
-    .{
-        .library = "kernel32.dll",
-        .name = "GetCurrentProcess",
     },
     .{
         .library = "kernel32.dll",
