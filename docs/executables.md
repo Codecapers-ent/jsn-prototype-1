@@ -143,6 +143,18 @@ macOS on Apple silicon runs only signed code, so every macOS executable ends wit
 
 Anything that changes the file after the signature is written makes macOS refuse to run it.
 
+#### What the signature leaves out
+
+The signature is the least macOS needs to run the file on the machine that compiled it, and nothing more:
+
+- **No entitlements.** The CodeDirectory has no special slots (`nSpecialSlots` is 0) and the SuperBlob holds no other blob, so jsn can't embed an entitlements plist. Zig's linker can, with `-entitlements`, as a second blob whose hash goes in one of the CodeDirectory's special slots, and jsn has no option for it.
+- **No requirements blob.** The SuperBlob holds the CodeDirectory alone, with no designated requirements, as Apple's `ld` writes for an ad-hoc signature.
+- **No certificate.** The signature is ad-hoc only: no CMS signature blob, no Developer ID certificate and no team identifier (`teamOffset` is 0).
+- **No hardened runtime.** The flags are `CS_ADHOC | CS_LINKER_SIGNED` alone, without `CS_RUNTIME`.
+- **No notarization.** Apple notarizes only files signed with a Developer ID certificate and the hardened runtime, so a jsn executable can't be notarized as it comes out of the compiler.
+
+An executable compiled and run on the same Mac runs as it is. One that is downloaded gets the quarantine attribute, and Gatekeeper may refuse to open it. To ship one, sign it again with Apple's tools after jsn writes it: `codesign --force --sign` with a Developer ID Application certificate and `--options runtime`, adding `--entitlements` with a plist if the program needs one, then submit it with `xcrun notarytool`. With `--force`, `codesign` replaces the ad-hoc signature jsn wrote.
+
 ### The platform layer on macOS
 
 macOS has no stable system call interface, so the runtime calls libSystem functions through the `__got`, whose address the stub passes as the imports table. `platform-macos.zig` calls them with the C convention. The table, in order:
@@ -157,6 +169,7 @@ The last two are there for `jit-memory.zig`; nothing else in the runtime calls t
 
 - The image loads at `0x140000000`, above 4 GiB so a truncated 32-bit pointer faults. It has no base relocations and `DYNAMIC_BASE` is off, so it loads there or not at all, and the absolute addresses the linker wrote hold.
 - `NX_COMPAT` and `LARGE_ADDRESS_AWARE` are set, and the subsystem is the console (`WINDOWS_CUI`), version 6.0.
+- The file is unsigned. Of the data directories only the import directory and the import address table are filled, so the certificate table that would hold an Authenticode signature is empty, and the optional header's checksum is 0. Windows runs unsigned console programs, but SmartScreen may warn before it opens one that was downloaded. To ship one, sign it after jsn writes it with Microsoft's `signtool sign` and a code-signing certificate.
 - The loader reserves 8 MiB for the main thread's stack, the same as Linux and macOS, so a program recurses as deep on Windows. Only one page is committed at first, and the guard page below it grows the stack as it is touched.
 
 The import data sits at the start of the data segment: the import directory, one import lookup table and one import address table per library, the hint/name entries and the library names. Each hint is 0, so the loader looks every name up in the library's export table. The loader overwrites each address table entry with the function's address, and the startup stub copies the address tables into one contiguous table after the import data.
