@@ -49,9 +49,11 @@ async function runAll(jobs, limit) {
 }
 
 //
-// Makes a job that waits the delay in milliseconds and returns its name in capitals. The delays
-// lie hundreds of milliseconds apart, so the order the jobs end in never depends on how fast the
-// machine runs.
+// Makes a job that waits the delay in milliseconds and returns its name in capitals. Worker 2 runs
+// resize, compress and upload one after another while worker 1 waits on download, and each of
+// those timers starts only when the one before it fires, so a stall on a loaded machine pushes the
+// whole chain later. Download waits well over a second longer than the chain, so the chain still
+// ends first and the order the jobs end in never depends on how fast the machine runs.
 //
 function makeJob(name, milliseconds) {
   return {
@@ -64,7 +66,7 @@ function makeJob(name, milliseconds) {
 }
 
 const jobs = [
-  makeJob("download", 600),
+  makeJob("download", 2000),
   makeJob("resize", 200),
   makeJob("compress", 200),
   makeJob("upload", 1),
