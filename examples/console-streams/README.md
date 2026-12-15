@@ -18,14 +18,14 @@ scripts/test-console-streams.sh zig-out/bin/jsn
 scripts/test-smoke.sh zig-out/bin/jsn examples/console-streams/<name>.js
 ```
 
-The smoke test runs each example with node v24 as an ES module, compiles it with jsn and runs the executable, both from the example's folder, and compares standard output, standard error, both streams in one file and the exit codes. [test-smoke.sh](../../scripts/test-smoke.md) checks one example, as above, or runs every smoke test when given only the compiler.
+The smoke test runs each example with node v26 as an ES module, compiles it with jsn and runs the executable, both from the example's folder, and compares standard output, standard error, both streams in one file and the exit codes. [test-smoke.sh](../../scripts/test-smoke.md) checks one example, as above, or runs every smoke test when given only the compiler.
 
 ## Adding an example
 
 An example is just its `.js` file.
 
 1. Write `examples/console-streams/<name>.js`: a comment block that describes what the example shows, then code that writes to both streams.
-2. Check it against node v24 with `scripts/test-smoke.sh zig-out/bin/jsn examples/console-streams/<name>.js`, after `zig build`.
+2. Check it against node v26 with `scripts/test-smoke.sh zig-out/bin/jsn examples/console-streams/<name>.js`, after `zig build`.
 3. Run it a few times with `node <name>.js 2>&1` from its folder and check that the order of the lines never changes. When it changes between runs, the example must change.
 
 The output must not hold a stack trace, a file path or a time, since those differ between machines. Timers whose callbacks print in a set order have delays at least 100 ms apart when set in the same callback.

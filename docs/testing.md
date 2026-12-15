@@ -1,6 +1,6 @@
 # Testing jsn
 
-jsn's tests are unit tests of every function in `src/`, smoke tests that run each example under node v24 and compiled with jsn and compare the two, performance tests of the compiler, checks against Test262 and acorn that run locally, and compatibility checks that measure how much of a complete implementation jsn gives. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
+jsn's tests are unit tests of every function in `src/`, smoke tests that run each example under node v26 and compiled with jsn and compare the two, performance tests of the compiler, checks against Test262 and acorn that run locally, and compatibility checks that measure how much of a complete implementation jsn gives. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
 
 Build the compiler first. Every smoke test runs `zig-out/bin/jsn`:
 
@@ -25,7 +25,7 @@ The performance targets are looser in CI too: [performance.md](performance.md#ta
 
 ## Smoke tests
 
-Each example in `examples/` is a `.js` file: a program, or a module of a program made of several modules. Its smoke test checks it against node live: node v24 runs the example as an ES module, jsn compiles it for the platform the test runs on and the executable runs, both from the example's folder. The executable must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes as node, also when every write to standard output fails. Node is the only reference, and the smoke tests read no stored output. Every `.js` file in a smoke test's folder is checked as an entry, the modules that other examples import included, since node runs each one as an entry. The examples in `examples/skipped/` cover features that [scope.md](scope.md) skips on purpose, and no smoke test checks them.
+Each example in `examples/` is a `.js` file: a program, or a module of a program made of several modules. Its smoke test checks it against node live: node v26 runs the example as an ES module, jsn compiles it for the platform the test runs on and the executable runs, both from the example's folder. The executable must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes as node, also when every write to standard output fails. Node is the only reference, and the smoke tests read no stored output. Every `.js` file in a smoke test's folder is checked as an entry, the modules that other examples import included, since node runs each one as an entry. The examples in `examples/skipped/` cover features that [scope.md](scope.md) skips on purpose, and no smoke test checks them.
 
 The examples are grouped by area:
 
@@ -64,17 +64,17 @@ Two scripts measure jsn against the published references. They run locally, beca
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | The parser, with `jsn --parse`, against the Test262 parser tests and the syntax tests of Test262. Each file that must parse must print acorn's exact tree, and each file that must fail must be rejected. |
 | `scripts/check-test262.sh tmp/release/bin/jsn tmp/test262` | The compiler and the runtime, against the runtime tests of Test262. It compiles each test with the Test262 harness, runs the executable and counts the tests that finish without an uncaught error. |
 
-Each script's `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. Node v24, run live by every smoke test, is the reference for every example, and acorn gives the tree of every syntax example, so a difference from either is a bug in jsn. The syntax tests need acorn, which `scripts/install-acorn.sh` installs.
+Each script's `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. Node v26, run live by every smoke test, is the reference for every example, and acorn gives the tree of every syntax example, so a difference from either is a bug in jsn. The syntax tests need acorn, which `scripts/install-acorn.sh` installs.
 
 ## Compatibility checks
 
-The compatibility checks measure jsn against what a complete implementation gives, beyond jsn's [scope](scope.md), so many of them fail and a failed check never fails a script or CI. Each writes a collapsible checklist, with a ticked box for each check jsn passes, to the run summary in CI and to standard output locally. They run node v24 as the reference.
+The compatibility checks measure jsn against what a complete implementation gives, beyond jsn's [scope](scope.md), so many of them fail and a failed check never fails a script or CI. Each writes a collapsible checklist, with a ticked box for each check jsn passes, to the run summary in CI and to standard output locally. They run node v26 as the reference.
 
 | Command | What it checks |
 | --- | --- |
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | ECMAScript, ES5 to ES2025 run as ES modules: every test of the [ECMAScript compatibility table](https://github.com/compat-table/compat-table), and the ES module checks in `compat/esm`. |
 | `scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib` | The JavaScript standard library: every built-in object, constructor, function, method and property that [MDN's browser compatibility data](https://github.com/mdn/browser-compat-data) lists as standard, including `Intl`, found where the specification puts it with the same kind as in node. |
-| `scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node` | Node.js v24 as an ES module sees it: every module, class, method and property that [node's API documentation](https://nodejs.org/docs/latest-v24.x/api/) names, checked to exist with node's type, and the behaviour checks in `compat/node`. |
+| `scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node` | Node.js v26 as an ES module sees it: every module, class, method and property that [node's API documentation](https://nodejs.org/docs/latest-v26.x/api/) names, checked to exist with node's type, and the behaviour checks in `compat/node`. |
 | `scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript` | TypeScript, which jsn does not compile yet: the checks in `compat/typescript`, one folder per chapter of the [TypeScript Handbook](https://www.typescriptlang.org/docs/handbook/), and every single-file [conformance test](https://github.com/microsoft/TypeScript/tree/v6.0.3/tests/cases/conformance) of TypeScript 6.0.3 that its compiler accepts and that is not plain JavaScript. TypeScript's compiler makes the JavaScript node runs as the reference. |
 
 [compat/README.md](../compat/README.md) explains how to write an ES module check, a Node.js behaviour check or a TypeScript check.

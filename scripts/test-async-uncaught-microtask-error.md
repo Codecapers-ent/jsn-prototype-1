@@ -1,6 +1,6 @@
 # test-async-uncaught-microtask-error.sh
 
-A smoke test of async code. It compiles each example in `examples/async/uncaught-microtask-error` with the given compiler and runs the executable, and runs the same example live under node v24 as an ES module, both from the example's folder. It checks that the two print the same standard output, the same standard error and the same lines in the same order when both streams go to one file, and exit with the same code, also when every write to standard output fails. No stored output is read, so node must be on the PATH.
+A smoke test of async code. It compiles each example in `examples/async/uncaught-microtask-error` with the given compiler and runs the executable, and runs the same example live under node v26 as an ES module, both from the example's folder. It checks that the two print the same standard output, the same standard error and the same lines in the same order when both streams go to one file, and exit with the same code, also when every write to standard output fails. No stored output is read, so node must be on the PATH.
 
 The examples cover an error thrown in a queueMicrotask callback that nothing catches, which ends the program with exit code 1 before any timer runs.
 

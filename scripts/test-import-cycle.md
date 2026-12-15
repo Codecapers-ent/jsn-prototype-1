@@ -2,7 +2,7 @@
 
 A smoke test of `examples/import-cycle/main.js`. Two of its modules import each other, and their functions call across the cycle.
 
-It runs the example live under node v24 as an ES module (examples/package.json sets `"type": "module"`), from the example's folder, compiles it with the given compiler and runs the executable from the same folder. It then compares the executable with node directly: standard output, standard error, both streams written to one file (which shows the order of their lines), and the exit code of each run, also of a run where every write to standard output fails, with the standard error of that run. No stored output is read: node is the reference. It needs node v24 on the `PATH`.
+It runs the example live under node v26 as an ES module (examples/package.json sets `"type": "module"`), from the example's folder, compiles it with the given compiler and runs the executable from the same folder. It then compares the executable with node directly: standard output, standard error, both streams written to one file (which shows the order of their lines), and the exit code of each run, also of a run where every write to standard output fails, with the standard error of that run. No stored output is read: node is the reference. It needs node v26 on the `PATH`.
 
 ```sh
 zig build

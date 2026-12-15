@@ -134,4 +134,4 @@ There is no I/O: no sockets or files wait in the loop, and there is no `process.
 
 ## Tests
 
-Each runtime file here has unit tests in the file of the same name ending in `.test.zig`. The event loop's tests set the loop's clock themselves rather than wait. The examples in `examples/async/` and `examples/async-functions/` run in the smoke tests on every platform and must write exactly what node v24 writes, in the same order, with the same exit code. [testing.md](testing.md) explains each kind of test.
+Each runtime file here has unit tests in the file of the same name ending in `.test.zig`. The event loop's tests set the loop's clock themselves rather than wait. The examples in `examples/async/` and `examples/async-functions/` run in the smoke tests on every platform and must write exactly what node v26 writes, in the same order, with the same exit code. [testing.md](testing.md) explains each kind of test.

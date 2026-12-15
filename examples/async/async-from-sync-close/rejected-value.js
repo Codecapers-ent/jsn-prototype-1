@@ -3,7 +3,7 @@
 // awaits each value, so the rejection is thrown out of the loop and caught after it.
 //
 // AsyncFromSyncIteratorContinuation closes the sync iterator when a value it yields is a rejected
-// promise, so the loop prints "sync return called" before "caught bad", as node v24 does.
+// promise, so the loop prints "sync return called" before "caught bad", as node v26 does.
 //
 
 //

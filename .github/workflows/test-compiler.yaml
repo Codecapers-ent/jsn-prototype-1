@@ -1,6 +1,6 @@
 #
 # Tests the jsn compiler on every platform it supports: runs every unit test, runs the smoke test of
-# every example against node v24 and checks the optimized compiler against its performance targets,
+# every example against node v26 and checks the optimized compiler against its performance targets,
 # each suite on each platform in its own job, and checks on Linux x86_64 that the unit tests and a
 # compile run every line of src/, the compiler and the runtime. On Linux x86_64 it also measures
 # how much of ECMAScript, its standard library, Node.js and TypeScript jsn gives, as four
@@ -186,7 +186,7 @@ jobs:
 
   #
   # Builds the compiler and runs the smoke test of every example on Linux on x86_64, the
-  # ubuntu-24.04 runner: run it under node v24, compile it for this platform, run the executable
+  # ubuntu-24.04 runner: run it under node v26, compile it for this platform, run the executable
   # and check that its output and exit codes are the same as node's. It needs no other job.
   #
   smoke-tests-x86_64-linux:
@@ -213,13 +213,13 @@ jobs:
         run: zig build
 
       #
-      # Installs node v24, which every smoke test runs each example under, live, to compare its
+      # Installs node v26, which every smoke test runs each example under, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -238,7 +238,7 @@ jobs:
 
   #
   # Builds the compiler and runs the smoke test of every example on Linux on aarch64, the
-  # ubuntu-24.04-arm runner: run it under node v24, compile it for this platform, run the executable
+  # ubuntu-24.04-arm runner: run it under node v26, compile it for this platform, run the executable
   # and check that its output and exit codes are the same as node's. It needs no other job.
   #
   smoke-tests-aarch64-linux:
@@ -265,13 +265,13 @@ jobs:
         run: zig build
 
       #
-      # Installs node v24, which every smoke test runs each example under, live, to compare its
+      # Installs node v26, which every smoke test runs each example under, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -290,7 +290,7 @@ jobs:
 
   #
   # Builds the compiler and runs the smoke test of every example on macOS on x86_64, the
-  # macos-15-intel runner: run it under node v24, compile it for this platform, run the executable
+  # macos-15-intel runner: run it under node v26, compile it for this platform, run the executable
   # and check that its output and exit codes are the same as node's. It needs no other job.
   #
   smoke-tests-x86_64-macos:
@@ -317,13 +317,13 @@ jobs:
         run: zig build
 
       #
-      # Installs node v24, which every smoke test runs each example under, live, to compare its
+      # Installs node v26, which every smoke test runs each example under, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -342,7 +342,7 @@ jobs:
 
   #
   # Builds the compiler and runs the smoke test of every example on macOS on aarch64, the
-  # macos-15 runner: run it under node v24, compile it for this platform, run the executable
+  # macos-15 runner: run it under node v26, compile it for this platform, run the executable
   # and check that its output and exit codes are the same as node's. It needs no other job.
   #
   smoke-tests-aarch64-macos:
@@ -369,13 +369,13 @@ jobs:
         run: zig build
 
       #
-      # Installs node v24, which every smoke test runs each example under, live, to compare its
+      # Installs node v26, which every smoke test runs each example under, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -394,7 +394,7 @@ jobs:
 
   #
   # Builds the compiler and runs the smoke test of every example on Windows on x86_64, the
-  # windows-2025 runner: run it under node v24, compile it for this platform, run the executable
+  # windows-2025 runner: run it under node v26, compile it for this platform, run the executable
   # and check that its output and exit codes are the same as node's. It needs no other job.
   #
   smoke-tests-x86_64-windows:
@@ -429,13 +429,13 @@ jobs:
         run: zig build
 
       #
-      # Installs node v24, which every smoke test runs each example under, live, to compare its
+      # Installs node v26, which every smoke test runs each example under, live, to compare its
       # output and exit codes with those of the executable jsn compiles from it.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
 
       #
       # Installs acorn into tmp/node-tools, which the syntax smoke test compares the parser's
@@ -704,12 +704,12 @@ jobs:
         run: zig build
 
       #
-      # Installs node v24, which runs every check as the reference.
+      # Installs node v26, which runs every check as the reference.
       #
       - name: Install node
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
 
       #
       # Installs acorn into tmp/node-tools, which reads the compatibility table's tests.

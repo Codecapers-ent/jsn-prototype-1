@@ -5,6 +5,7 @@
 const std = @import("std");
 const define = @import("define.zig");
 const fundamental = @import("fundamental.zig");
+const function = @import("../function.zig");
 const object = @import("../object.zig");
 const runtime_state = @import("../runtime-state.zig");
 const test_runtime = @import("../test-runtime.zig");
@@ -12,6 +13,7 @@ const value_module = @import("../value.zig");
 
 const testing = std.testing;
 const undefined_value = value_module.undefined_value;
+const Value = value_module.Value;
 
 test "Function.prototype returns undefined and %ThrowTypeError% throws" {
     var host: test_runtime.TestRuntime = undefined;
@@ -29,7 +31,7 @@ test "Function.prototype returns undefined and %ThrowTypeError% throws" {
     try testing.expect(fundamental.try_prevent_extensions(rt, object.create_object(rt, value_module.null_value)));
 }
 
-test "Function.prototype.caller and .arguments are %ThrowTypeError% accessors and it is frozen" {
+test "Function.prototype.caller and .arguments have their own throwing accessors and %ThrowTypeError% is frozen" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
@@ -37,11 +39,18 @@ test "Function.prototype.caller and .arguments are %ThrowTypeError% accessors an
     const function_prototype = runtime_state.intrinsic(rt, .function_prototype);
     const thrower = runtime_state.intrinsic(rt, .throw_type_error);
     try testing.expect(!(try object.is_extensible(rt, thrower)));
-    for ([_][]const u8{ "caller", "arguments" }) |name| {
+    var accessors: [4]Value = undefined;
+    for ([_][]const u8{ "caller", "arguments" }, 0..) |name, index| {
         var descriptor: object.PropertyDescriptor = .{};
         try testing.expect(try object.get_own_property(rt, function_prototype, define.key_of(rt, name), &descriptor));
-        try testing.expectEqual(thrower, descriptor.getter);
-        try testing.expectEqual(thrower, descriptor.setter);
+        accessors[index * 2] = descriptor.getter;
+        accessors[index * 2 + 1] = descriptor.setter;
+        try testing.expect(try object.is_extensible(rt, descriptor.getter));
+    }
+    for (accessors, 0..) |accessor, index| {
+        try testing.expect(accessor != thrower);
+        for (accessors[index + 1 ..]) |other| try testing.expect(accessor != other);
     }
     try test_runtime.expect_thrown(rt, test_runtime.call_getter(rt, "Function.prototype.caller", function_prototype), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, accessors[3], function_prototype, &.{undefined_value})), "TypeError");
 }

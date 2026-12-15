@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Checks how much of Node.js v24, as an ES module program sees it, jsn gives, and writes the
+# Checks how much of Node.js v26, as an ES module program sees it, jsn gives, and writes the
 # result as a collapsible checklist. The checks come from two places:
 #
 # - Node.js's own API documentation, the all.json of the node version on the PATH, which it

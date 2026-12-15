@@ -13,9 +13,9 @@ scripts/test-syntax-errors.sh zig-out/bin/jsn
 | --- | --- | --- |
 | `<compiler>` | Yes | The path of the jsn compiler to test. |
 
-It needs node v24 on the PATH, and fails with a message that says what to install when node is missing or another version.
+It needs node v26 on the PATH, and fails with a message that says what to install when node is missing or another version.
 
-An example that node v24 accepts fails, since node then cannot confirm its error. V8 leaves out a few early errors of ECMAScript 2025, such as `++f()`, which it throws only when the line runs. The test lists every such example at the end.
+An example that node v26 accepts fails, since node then cannot confirm its error. V8 leaves out a few early errors of ECMAScript 2025, such as `++f()`, which it throws only when the line runs. The test lists every such example at the end.
 
 It runs from the repository root with relative paths, so it runs the same on Linux, macOS and Git Bash on Windows. It writes each error to a temporary directory under `tmp/` and removes it when it ends. It prints `FAIL` with both errors for each example that node accepts, that jsn does not reject with exit code 1, or whose error is on another line in node and in jsn, and goes on after a failure. It exits with code 0 and prints `PASS` when every example passes, and exits with code 1 and prints `FAIL` with the number of failed examples otherwise.
 

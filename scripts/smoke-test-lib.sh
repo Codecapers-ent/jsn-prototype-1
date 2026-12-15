@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Shared steps for the smoke tests of the examples. A smoke test sources this file. Every example
-# is checked against node, live: node v24 runs the example as an ES module, jsn compiles it and the
+# is checked against node, live: node v26 runs the example as an ES module, jsn compiles it and the
 # executable runs, both from the example's folder, and the two must give the same standard output,
 # the same standard error, the same lines in the same order when both streams go to one file, and
 # the same exit code, also when every write to standard output fails. No stored output is read.
@@ -15,7 +15,7 @@
 # The node major version the examples are checked against. Another version can print other
 # output, such as a new built-in in an inspected object, so the tests run with this one only.
 #
-smoke_test_node_major_version=24
+smoke_test_node_major_version=26
 
 #
 # The seconds a compile or a run may take, where the `timeout` command is there. A run that takes
@@ -24,7 +24,7 @@ smoke_test_node_major_version=24
 smoke_test_time_limit=60
 
 #
-# Checks that node v24 is on the PATH. Prints FAIL with how to get it and returns 1 when it is
+# Checks that node v26 is on the PATH. Prints FAIL with how to get it and returns 1 when it is
 # not, since every smoke test compares with node.
 #
 smoke_test_require_node() {
@@ -164,7 +164,7 @@ smoke_test_compare_result() {
 }
 
 #
-# Checks one example against node. Runs it with node v24 as an ES module, compiles it with jsn,
+# Checks one example against node. Runs it with node v26 as an ES module, compiles it with jsn,
 # runs the executable, and compares standard output, standard error, both streams in one file and
 # every exit code. Prints PASS, or FAIL with each difference, and returns 0 or 1.
 #

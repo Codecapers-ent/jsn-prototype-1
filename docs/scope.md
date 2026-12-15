@@ -1,6 +1,6 @@
 # Scope of jsn
 
-This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ marks a feature that is complete: its examples in `examples/` behave exactly like node v24 in the smoke tests, on every platform in the [README](../README.md#platforms). Every feature in scope is complete.
+This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ marks a feature that is complete: its examples in `examples/` behave exactly like node v26 in the smoke tests, on every platform in the [README](../README.md#platforms). Every feature in scope is complete.
 
 ## In scope
 

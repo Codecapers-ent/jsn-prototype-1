@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const array = @import("array.zig");
+const console = @import("builtins/console.zig");
 const function = @import("function.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
@@ -63,13 +64,25 @@ pub fn update_loop_time(rt: *Runtime) f64 {
 }
 
 //
-// Runs the microtask queue until it is empty, then checks for rejections nothing handled, as
-// Node's processTicksAndRejections does.
+// Node's processTicksAndRejections: the tick queue, the microtask queue until it is empty, the
+// tick queue again, then the rejections nothing handled. jsn's only next ticks are the 'error'
+// events of failed writes.
 //
 pub fn drain_microtasks(rt: *Runtime) Outcome {
+    console.process_failed_writes(rt);
+    return drain_microtasks_after_ticks(rt);
+}
+
+//
+// drain_microtasks without the first turn of the tick queue: the microtasks right after the
+// entry module, which node runs before any tick (run_program runs the ticks first when the
+// entry module was evaluated synchronously).
+//
+pub fn drain_microtasks_after_ticks(rt: *Runtime) Outcome {
     if (promise.run_jobs(rt)) |thrown| {
         return .{ .uncaught = thrown };
     }
+    console.process_failed_writes(rt);
     if (rt.unhandled_rejections.items.len > 0) {
         const rejected = rt.unhandled_rejections.items[0];
         return .{ .unhandled_rejection = promise.promise_of(rejected).result };
@@ -577,11 +590,10 @@ pub fn is_alive(rt: *const Runtime) bool {
 // and immediates, until nothing keeps the loop alive or a callback throws.
 //
 pub fn run_event_loop(rt: *Runtime) Outcome {
-    var outcome = drain_microtasks(rt);
+    var outcome = drain_microtasks_after_ticks(rt);
     if (outcome != .completed) {
         return outcome;
     }
-    rt.running_tasks = true;
     outcome = run_timers(rt, update_loop_time(rt));
     while (outcome == .completed and is_alive(rt)) {
         if (!has_pending_immediates(rt) and rt.timer_queue.items.len > 0) {

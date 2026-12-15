@@ -25,3 +25,7 @@ try {
   console.log(error.name, error.message)
   console.log(error.error.message, error.suppressed.message)
 }
+
+const shown = new SuppressedError("new", "old", "shown")
+shown.stack = "SuppressedError: shown"
+console.log(shown)

@@ -304,14 +304,14 @@ test "strings inspect with escapes, surrogates and a length limit" {
     try expect_inspect_end(rt, text_of(rt, long[0..10001]), "aaa'... 1 more character");
 }
 
-test "errors inspect their cause and errors after their other keys" {
+test "errors inspect their cause, errors, error and suppressed after their other keys" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
     const suppressed = try make(rt, "SuppressedError", &.{ number(1), number(2), text_of(rt, "m") });
     try put(rt, suppressed, "stack", text_of(rt, "S"));
-    try expect_inspect(rt, suppressed, "[S]");
+    try expect_inspect(rt, suppressed, "[S] { [error]: 1, [suppressed]: 2 }");
     const list = try call(rt, "Array.of", undefined_value, &.{number(3)});
     const aggregate = try make(rt, "AggregateError", &.{ list, text_of(rt, "a") });
     try put(rt, aggregate, "stack", text_of(rt, "A"));

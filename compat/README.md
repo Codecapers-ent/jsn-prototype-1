@@ -21,7 +21,7 @@ compat/
 
 ## Writing a check
 
-A check is checked against node live, as an example is: node v24 runs `main.js` from the check's folder, jsn compiles it and the executable runs from the same folder, and the check passes when the two write the same standard output and end with the same exit code. So a check prints the same output on every run and every platform, prints an error's constructor name rather than its message, and prints only the end of a path or URL. Its first line names the check as the checklist shows it, such as `// Live bindings`.
+A check is checked against node live, as an example is: node v26 runs `main.js` from the check's folder, jsn compiles it and the executable runs from the same folder, and the check passes when the two write the same standard output and end with the same exit code. So a check prints the same output on every run and every platform, prints an error's constructor name rather than its message, and prints only the end of a path or URL. Its first line names the check as the checklist shows it, such as `// Live bindings`.
 
 A Node.js behaviour check is one file in the folder of the module it uses, `globals` for what needs no import, and is checked against node the same way, from its folder. Its first line names the behaviour, such as `// Behaviour: writing, reading, listing and removing files synchronously`. It writes only to a temporary directory it makes with `mkdtemp` under `os.tmpdir()` and removes, listens only on `127.0.0.1` with port 0, and ends on its own, so it can run beside every other check.
 

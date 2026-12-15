@@ -7,7 +7,7 @@
 #   commit COMPAT_TABLE_COMMIT names: every test of its ES5, ES6 (ES2015) and ES2016+ pages, with
 #   its categories, up to the 2025 features. It is cloned into the result directory, and its data
 #   files are read with acorn, never run. Each test becomes one program that prints PASS when the
-#   test returns true or calls asyncTestPassed, and node v24 runs it too, so the checklist marks
+#   test returns true or calls asyncTestPassed, and node v26 runs it too, so the checklist marks
 #   the tests node fails itself, such as those that need sloppy mode, which no module has. Tests
 #   that run source text, with eval or a Function constructor, are left out: jsn bans both.
 # - The ES module checks in compat/esm, one folder per check, whose main.js node runs as the

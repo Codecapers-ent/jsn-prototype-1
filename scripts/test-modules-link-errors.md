@@ -6,7 +6,7 @@ A smoke test of link errors in modules. It checks each entry module in `examples
 - `ambiguous-star-export.js` imports a name that the module gets from two `export *` declarations, from two modules that each export it, so the name is ambiguous.
 - `circular-re-export.js` imports a name that two modules re-export from each other, so resolving it goes round in a circle.
 
-node v24 runs each entry as an ES module from the folder. It finds the error when it links the modules, so it must exit with a code other than 0, print nothing on standard output, since no module runs, not even one that the entry imports, and print a `SyntaxError` on standard error. jsn finds the same errors when it compiles the program, so the given compiler must exit with a code other than 0 and write no executable. The outputs of node and jsn are not compared byte for byte, since node reports the error when the program runs and jsn when it is compiled. No stored output is read, so the folder holds only the `.js` files.
+node v26 runs each entry as an ES module from the folder. It finds the error when it links the modules, so it must exit with a code other than 0, print nothing on standard output, since no module runs, not even one that the entry imports, and print a `SyntaxError` on standard error. jsn finds the same errors when it compiles the program, so the given compiler must exit with a code other than 0 and write no executable. The outputs of node and jsn are not compared byte for byte, since node reports the error when the program runs and jsn when it is compiled. No stored output is read, so the folder holds only the `.js` files.
 
 Only the `.js` files directly in the folder are entries. The modules in `lib/` are what the entries import: run alone, each either links, or fails for the same reason as the entry that imports it.
 
@@ -19,6 +19,6 @@ scripts/test-modules-link-errors.sh zig-out/bin/jsn
 | --- | --- | --- |
 | `<compiler>` | Yes | The path of the jsn compiler to test. |
 
-It uses `smoke_test_require_node`, `smoke_test_run_with_time_limit` and `smoke_test_make_work_directory` from the shared steps in [smoke-test-lib.sh](smoke-test-lib.md). It needs node v24 on the `PATH`. It prints `PASS` for each entry with the first line jsn printed, or `FAIL` with what went wrong, and goes on after a failure. It exits with code 0 and prints `PASS` when every entry fails to link under both node and jsn, and exits with code 1 and prints `FAIL` with the number of failed entries otherwise.
+It uses `smoke_test_require_node`, `smoke_test_run_with_time_limit` and `smoke_test_make_work_directory` from the shared steps in [smoke-test-lib.sh](smoke-test-lib.md). It needs node v26 on the `PATH`. It prints `PASS` for each entry with the first line jsn printed, or `FAIL` with what went wrong, and goes on after a failure. It exits with code 0 and prints `PASS` when every entry fails to link under both node and jsn, and exits with code 1 and prints `FAIL` with the number of failed entries otherwise.
 
 [test-smoke.sh](test-smoke.md) runs this script with every other smoke test. Given the folder `examples/modules/link-errors` itself, `test-smoke.sh` would compare each module with node byte for byte, which fails for a link error, so check this folder with this script.

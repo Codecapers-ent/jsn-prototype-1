@@ -534,16 +534,16 @@ pub const Runtime = struct {
     loop_milliseconds: f64,
 
     //
-    // Whether a write to standard output has failed. Node ignores failed writes while the entry
-    // module runs, and ends the program when one fails in a later task after an earlier one did.
+    // Whether a write to standard output has failed since node's tick queue last ran, so an
+    // 'error' event waits to be emitted (see console.process_failed_writes).
     //
     standard_output_failed: bool = false,
 
     //
-    // Whether the event loop has started running tasks (timers and immediates) after the entry
-    // module and its microtasks.
+    // Whether console has already had an 'error' event on standard output, which makes the next
+    // one unhandled.
     //
-    running_tasks: bool = false,
+    standard_output_error_emitted: bool = false,
 
     //
     // The monotonic clock reading the loop's milliseconds count from.

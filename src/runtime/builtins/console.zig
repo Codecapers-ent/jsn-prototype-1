@@ -225,7 +225,7 @@ pub fn write_line(rt: *Runtime, stream: platform_module.Stream, arguments: []con
 
 //
 // Writes formatted text and a line break to `stream` in one write, every line indented by the
-// open groups. Failed writes are handled as Node handles them (see note_failed_write).
+// open groups. Failed writes are handled as Node handles them (see process_failed_writes).
 //
 pub fn write_text(rt: *Runtime, stream: platform_module.Stream, bytes: []const u8) void {
     var line: inspect.Text = .empty;
@@ -239,9 +239,8 @@ pub fn write_text(rt: *Runtime, stream: platform_module.Stream, bytes: []const u
     }
     inspect.append_bytes(rt, &line, "\n");
     if (!platform_module.write_bytes(&rt.platform, stream, line.items)) {
-        if (stream == .standard_output and note_failed_write(rt)) {
-            _ = platform_module.write_bytes(&rt.platform, .standard_error, unhandled_write_error_text);
-            platform_module.exit_process(&rt.platform, 1);
+        if (stream == .standard_output) {
+            note_failed_write(rt);
         }
     }
 }
@@ -250,23 +249,40 @@ pub fn write_text(rt: *Runtime, stream: platform_module.Stream, bytes: []const u
 // What Node prints on standard error when a failed write ends the program.
 //
 pub const unhandled_write_error_text =
-    \\node:events:497
-    \\      throw er; // Unhandled 'error' event
-    \\      ^
+    \\node:events:505
+    \\    throw er; // Unhandled 'error' event
+    \\    ^
     \\
     \\Error: ENOSPC: no space left on device, write
     \\
 ;
 
 //
-// Records a failed write to standard output and returns whether it ends the program. Node ignores
-// failed writes while the entry module and its microtasks run; once the event loop runs tasks, a
-// write that fails after an earlier one failed raises an unhandled error and ends the program.
+// Records a failed write to standard output. In node the write marks process.stdout errored and
+// queues the 'error' event on the next tick, so further writes before that tick join the same
+// error (see process_failed_writes).
 //
-pub fn note_failed_write(rt: *Runtime) bool {
-    const ends_program = rt.running_tasks and rt.standard_output_failed;
+pub fn note_failed_write(rt: *Runtime) void {
     rt.standard_output_failed = true;
-    return ends_program;
+}
+
+//
+// Node's tick queue, for failed writes: runs where node processes its next ticks, which is after
+// the entry module, after each turn of the microtask queue and after each timer or immediate.
+// The first error console emits on process.stdout finds the no-op listener console adds, and
+// is ignored. Once one has been emitted, console no longer adds the listener, so the next
+// failed write raises an unhandled 'error' event and ends the program with exit code 1.
+//
+pub fn process_failed_writes(rt: *Runtime) void {
+    if (!rt.standard_output_failed) {
+        return;
+    }
+    rt.standard_output_failed = false;
+    if (rt.standard_output_error_emitted) {
+        _ = platform_module.write_bytes(&rt.platform, .standard_error, unhandled_write_error_text);
+        platform_module.exit_process(&rt.platform, 1);
+    }
+    rt.standard_output_error_emitted = true;
 }
 
 //

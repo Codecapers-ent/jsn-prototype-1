@@ -1,6 +1,6 @@
 # test-async-no-async-iterator-helpers.sh
 
-A smoke test of async code. It compiles each example in `examples/async/no-async-iterator-helpers` with the given compiler and runs the executable, and runs the same example live under node v24 as an ES module, both from the example's folder. It checks that the two print the same standard output, the same standard error and the same lines in the same order when both streams go to one file, and exit with the same code, also when every write to standard output fails. No stored output is read, so node must be on the PATH.
+A smoke test of async code. It compiles each example in `examples/async/no-async-iterator-helpers` with the given compiler and runs the executable, and runs the same example live under node v26 as an ES module, both from the example's folder. It checks that the two print the same standard output, the same standard error and the same lines in the same order when both streams go to one file, and exit with the same code, also when every write to standard output fails. No stored output is read, so node must be on the PATH.
 
 The examples cover the async iterator helpers that ES2025 does not have: no global AsyncIterator, no map, filter or take on an async generator, and Iterator.from wrapping an async generator as a sync iterator.
 

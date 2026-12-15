@@ -1,6 +1,6 @@
 //
 // Promise.try, added in ES2025, calls a function at once and wraps its result, its returned
-// promise or its thrown error in a promise. Node v24 lacks Promise.try, so node v24 printed the
+// promise or its thrown error in a promise. Node v26 lacks Promise.try, so node v26 printed the
 // .out file.
 //
 
