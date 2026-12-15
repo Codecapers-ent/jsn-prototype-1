@@ -73,16 +73,16 @@ A runtime function or compiled function that throws stores the thrown value in t
 
 ## Coroutines: generators and async functions
 
-Every generator, async function, async generator and async module body runs on a coroutine: a stack of its own, mapped from the platform with an inaccessible guard page below it. A small assembly routine switches stacks by saving the callee-saved registers and the stack pointer of one stack and loading those of another.
+Every generator, async function, async generator and async module body runs on a coroutine: a stack of its own, mapped from the platform with an inaccessible guard page below it. A small assembly routine switches stacks by saving the callee-saved registers and the stack pointer of one stack and loading those of another. [async.md](async.md) explains coroutines, generators, async functions, iteration, promises and the event loop in full.
 
-- **Generators.** Calling a generator function makes the generator object and its coroutine. `next()` switches to the coroutine, and `yield` switches back with the value. `throw()` and `return()` resume the coroutine with the exception value, so the body's own `catch` and `finally` code runs.
+- **Generators.** Calling a generator function makes the generator object, and the first `next()` makes its coroutine. `next()` switches to the coroutine, and `yield` switches back with the value. `throw()` resumes the coroutine with the exception value and `return()` with a return completion, so the body's own `catch` and `finally` code runs.
 - **Async functions.** Calling an async function makes its promise and runs the body on its coroutine until the first `await`. `await` switches back to the caller after it registers a reaction on the awaited promise. When the promise settles, a job resumes the coroutine with the value, or with the exception value for a rejection.
 - **Async generators.** An async generator keeps the queue of requests the specification gives it and combines both mechanisms.
 - **Stacks.** A finished coroutine's stack goes to a pool for the next coroutine, so a program that makes many short-lived generators maps few stacks. [stack-limits.md](stack-limits.md) explains how deep code may recurse on a coroutine stack and on the main stack, and how the runtime throws a `RangeError` before either runs out.
 
 ## The event loop
 
-The event loop follows Node's, which is built on libuv, so a program prints its lines in the order Node prints them.
+The event loop follows Node's, which is built on libuv, so a program prints its lines in the order Node prints them. [async.md](async.md#the-event-loop) explains each turn in full.
 
 - **Microtasks.** Promise jobs and `queueMicrotask` callbacks wait in one queue. The runtime drains it after the module graph has evaluated, and after every timer and immediate callback.
 - **Timers.** `setTimeout` and `setInterval` timers with the same duration wait in one list, in the order they started. The lists wait in a heap ordered by their next expiry. Each turn runs every timer that is due, list by list, as Node does.
