@@ -25,7 +25,7 @@ jsn runs on each of these platforms and writes executables for each of them. The
 
 jsn does not run on Windows on aarch64 and writes no executables for it.
 
-The target names are the ones Zig's own `-target` option uses. [docs/how-it-works.md](docs/how-it-works.md#the-executable) explains how jsn writes each executable.
+The target names are the ones Zig's own `-target` option uses. [docs/executables.md](docs/executables.md) explains how jsn writes each executable.
 
 ## Build
 
@@ -73,7 +73,7 @@ jsn --parse <source.js>
 | `<source.js>` | Yes | The entry module of the jsn program to compile, or the file to parse with `--parse`. |
 | `<executable>` | Yes, without `--parse` | The file to write the executable to. jsn sets its executable permission on Linux and macOS. On Windows, give the name an `.exe` ending to run it from the Command Prompt or PowerShell. Git Bash runs it without one. |
 
-jsn streams each source file and never holds a whole file in memory, so a file can be any size. It exits with code 0 when it writes the executable, 1 when a file cannot be read or written or the program has a syntax or link error, and 2 when the arguments are wrong, including a `--parallel` count that is not a whole number from 1 to 256 or a `--target` that is not in [Platforms](#platforms). An error in the program is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the module the error is in.
+jsn streams each source file and never holds a whole file in memory, so a file can be any size. A JSON module, and a module with an `await` that it reads again for its source lines, are the exceptions. It exits with code 0 when it writes the executable, 1 when a file cannot be read or written or the program has a syntax or link error, and 2 when the arguments are wrong, including a `--parallel` count that is not a whole number from 1 to 256 or a `--target` that is not in [Platforms](#platforms). An error in the program is printed as `<file>:<line>:<column>: <message>`, where `<file>` is the module the error is in.
 
 ## Limitations
 

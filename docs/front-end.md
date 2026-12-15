@@ -1,0 +1,174 @@
+# The front end
+
+The front end is everything the compiler does before lowering: it finds every module of the program, reads each one through the tokenizer and the parser into a syntax tree, works out the scopes of each module and, once every module is loaded, links the modules' imports and exports to each other. [how-it-works.md](how-it-works.md) gives the whole pipeline, and [code-generation.md](code-generation.md) takes over at lowering. This doc explains how the front end works, for someone about to change it.
+
+## Where the code is
+
+| File | What it holds |
+| --- | --- |
+| `src/lib/compiler.zig` | The driver: the queue of files, the load workers and their messages, JSON modules, load order and the error report. |
+| `src/lib/worker-allocator.zig` | The allocator each load worker makes for itself. |
+| `src/lib/tokenizer.zig` | The tokenizer, which reads a stream and hands out one token at a time. |
+| `src/lib/unicode-identifiers.zig` | The Unicode 17.0 `ID_Start` and `ID_Continue` tables outside ASCII. |
+| `src/lib/parser.zig` | The parser's state and the helpers every grammar rule uses. |
+| `src/lib/parse-<area>.zig` | The grammar rules, one file per area: `statements`, `control-flow`, `operators`, `member-call`, `primary`, `functions`, `classes`, `patterns`, `modules`, and `scopes` for the early errors that depend on scopes. |
+| `src/lib/syntax-tree.zig` | The syntax tree: ESTree's node types in three flat lists. |
+| `src/lib/scope-analysis.zig` | Scope analysis, which lowering runs first on the whole module. |
+| `src/lib/module-linker.zig` | Links the modules' imports, re-exports and namespaces on the calling thread. |
+| `src/lib/diagnostic.zig` | `SyntaxError`, `ProgramError`, `SourceLocation` and `Diagnostic`, the shape of every compile error. |
+| `src/lib/syntax-tree-printer.zig` | The printer behind `jsn --parse`. |
+| `src/lib/chunked-reader.zig` | A stream for the unit tests only, which hands out a few bytes at a time. |
+
+`src/main.zig` reads the command line, opens files on disk for the compiler through a file opener and runs `--parse`. The compiler itself only sees streams and the paths it asks the file opener for.
+
+## Loading a program
+
+`compile` in `compiler.zig` loads every module, puts the modules in load order and hands them to the linker. The calling thread keeps the queue of files. It is the only thread that touches the queue, so nothing in it is locked.
+
+```mermaid
+sequenceDiagram
+    participant C as Calling thread
+    participant J as Jobs queue
+    participant W as Load worker
+    participant R as Reports queue
+    C->>C: Queue the entry file
+    loop Until no file waits and no job is out
+        C->>J: LoadJob: file index and path
+        J->>W: Take a job
+        W->>W: Open, tokenize, parse, lower, make machine code
+        W->>R: LoadReport: the file's LoadResult
+        R->>C: Take a report
+        C->>C: Record the outcome, queue each import not seen before
+    end
+    C->>J: Close, so every worker stops
+    C->>C: Put the files in load order
+    C->>C: Link the modules and write the executable
+```
+
+- **Workers.** `__compile_start_workers` starts up to `--parallel` workers, 10 by default and 256 at most, as concurrent tasks of one `std.Io.Group`. If the system can't start them all, it runs with the ones it started. If it starts none, the calling thread loads each file itself through the same functions.
+- **Messages.** The calling thread and the workers talk through two queues, `LoadChannels.jobs` and `LoadChannels.reports`, each sized to hold one message for each worker. A `LoadJob` is a file's index and path. A `LoadReport` is the index and a pointer to the worker's `LoadResult`, or null when the worker ran out of memory. The calling thread puts at most one job out for each worker at a time.
+- **One file in a worker.** `__compile_load_file` opens the file with the file opener and a 64 KiB read buffer of the worker's own, runs the tokenizer and the parser over the stream, lowers the module, records each file that only an `import("...")` with a string literal names, and makes the module's machine code with `linker.compile_module_code`. The outcome is one of `compiled`, `invalid_syntax`, `missing_runtime_function`, `not_found` or `unreadable`.
+- **Imports.** The parser hands each module specifier of a static `import` or `export ... from` to a `ModuleRequestListener` as soon as it reads it. The compiler's listener, `__compile_load_file_on_import`, resolves it and adds it to the file's `LoadResult`. So the imports a file read before a syntax error are still recorded and checked. The calling thread queues the imports when the worker's report comes back, after the whole file is compiled, so a module's imports start loading once the module itself is done.
+- **Each file once.** `__compile_queue_file` keeps a map from path to file index, so a file that many modules import, or a cycle, is loaded once.
+- **Memory.** Every `LoadResult` and everything in it, the module's machine code included, belongs to the worker that made it and stays until the executable is written. The calling thread only reads it. Then closing the jobs queue tells every worker to free what it made and stop, on its own thread, with its own allocator.
+
+### Module paths
+
+`__compile_resolve_specifier` resolves a specifier against the directory of the importing file with `std.fs.path.resolvePosix`, and the entry path is normalized the same way, so two paths to one file are equal. Every specifier is a path: there is no package lookup, so `import "lodash"` names a file called `lodash` beside the importer.
+
+### JSON modules
+
+A path that ends in `.json` is read whole and wrapped as the module `export default (<the JSON text>\n);`, which the tokenizer and the parser then read like any other module. JSON text is a JavaScript expression with the same value, so nothing else in the compiler knows about JSON modules.
+
+### Load order
+
+When every file is loaded, `__compile_load_order` walks the imports breadth first from the entry file, in the order each file declares them, with a file's static imports before the files its `import()` calls name. Workers finish in any order, but the modules are linked in this order, so the executable is the same byte for byte for any `--parallel` count.
+
+The same walk finds the error to report. It reports the first problem in load order, and within a file it checks the file's imports before the file's own syntax error, because the parser recorded those imports before it reached the error. A static import of a file that doesn't exist or can't be read is a compile error at the import. A file that only `import()` names and that can't be loaded is left out instead, and the `import()` rejects when it runs.
+
+### Top-level await
+
+When a module never settles a top-level `await`, the runtime prints node's warning with the `await`'s source line. The tokenizer doesn't keep the source, so `__compile_load_file_lower` reads the file a second time, whole, for a module whose tree has an `await` expression anywhere, and lowering takes the lines it needs from that copy. If the second read fails, the warning just has no source line.
+
+## The worker allocator
+
+Each worker allocates from a `WorkerAllocator` of its own, so no two threads share an allocator and none waits on another to allocate.
+
+- **Small blocks.** Blocks up to half a slab come from slabs of 64 KiB (or the largest page size, if that is larger), each cut into blocks of one power-of-two size. A freed block goes on its size's free list. Slabs are kept until the allocator is deinitialized.
+- **Slab alignment.** A slab is aligned to its own length, so the allocator finds a block's slab from its address alone. It gets that alignment by reserving two slabs' worth of pages and using the aligned part, because Zig's page allocator can't align past 64 KiB on Windows. The pages of the reservation that the slab doesn't use are never touched.
+- **Large blocks.** A larger block comes from the backing allocator at its own length, rounded to a page and aligned to at least 16 bytes. Slabs stay small so that these blocks, which are mostly the machine code and data a worker keeps until the executable is written, aren't rounded up to a power of two.
+- **The large cache.** A freed large block is kept, up to 4 MiB a worker, and handed out again for a block of about its length, so a worker that loads one file after another reuses pages it already touched. When no job is waiting, the worker calls `trim_worker_allocator`, which gives the cache back, so idle workers don't add to peak memory while the executable is linked.
+- **Leaks.** The allocator counts live blocks, and `deinit_worker_allocator` reports a leak when the count isn't zero.
+
+## The tokenizer
+
+`tokenizer.zig` reads the source from a `std.Io.Reader` through the reader's own buffer, so no file is held whole. It peeks at bytes in the buffer and takes whole runs at a time where it can, such as a run of ASCII whitespace or the body of a string, so most bytes aren't handled one by one.
+
+- **Tokens.** A `Token` has its kind, the line and column of its first byte, its byte offsets in the source, whether a line terminator came before it (for automatic semicolon insertion), the keyword its name spells, whether the name had a `\u` escape (which keeps it from being a keyword) and its text: a name or a string's value with its escapes applied, as WTF-8, or the source text of a number, a BigInt or a regular expression.
+- **Two buffers.** A token's text lives in one of two buffers used in turn, so the text of the current token is still there when the parser reads one token ahead. A template part keeps its raw text in a second pair of buffers.
+- **What only the parser can tell.** A `/` can be division or start a regular expression, and a `}` can end a block or continue a template. The tokenizer always gives `/`, `/=` and `}` as punctuators, and the parser asks for the other reading with `rescan_regular_expression` or `rescan_template_continuation` when it expects an expression or is inside a template substitution. A regular expression's pattern and flags are checked with `regexp_validator.check_literal` there, so a bad pattern is a syntax error at compile time. [regexp.md](regexp.md) explains the validator.
+- **Lines.** It counts lines and columns as it reads, so every token carries its place for an error. A `#!` line at the very start is skipped.
+- **Names.** ASCII names are checked byte by byte. Outside ASCII, `unicode-identifiers.zig` decides which characters can start or continue a name by halving through sorted ranges of code points.
+
+## The parser
+
+The parser is a recursive-descent parser with one function for each rule of the grammar in [language.md](language.md). `parser.zig` holds its state and the helpers every rule uses; the rules themselves are in the `parse-<area>.zig` files.
+
+- **One token ahead.** The parser keeps the current token and, when a rule calls `peek`, the one after. No list of tokens is ever built.
+- **One item at a time.** `parse_module_item` parses the next top-level item and returns its node, or null at the end of the module. The caller decides what to keep. The compiler keeps every item in one tree, because lowering needs the whole module. `jsn --parse` prints each item and clears the tree before the next one.
+- **Context.** `Parser.context` says what the code around the parser's place allows: whether it is in a function, async, a generator, parameters, a static block, a loop or a switch, and whether `super.x`, `super()`, `new.target` and `arguments` may stand there. Each rule for a function, class or loop sets the context and restores it after.
+- **Covers.** Some forms read the same as an expression until a later token: an arrow function's parameters before `=>` and an assignment pattern before `=`. The parser reads them as an expression first, then `parse-patterns.zig` turns the nodes into patterns in place. Two things are only valid once that happens, a `{ a = 1 }` shorthand and an `await` or `yield` in arrow parameters, so the parser keeps the location of the first one and reports it if the expression stays an expression.
+- **Lists.** A rule pushes the children of a list onto a scratch stack and turns them into a `NodeList` with `finish_list`, so building a list allocates only when the stack grows.
+- **Function source.** The parser keeps the offset of each line's start, so it can turn a node's location into a byte offset and mark the source range of each function and class for `Function.prototype.toString`.
+
+### Early errors
+
+The parser makes the early-error checks ECMAScript 2025 gives a module as it reads, so an error points at the token that breaks the rule. The rules for each area check their own, such as one constructor at most in a class and `"use strict"` only in a function with simple parameters. `parse-scopes.zig` checks those that depend on scopes: a name declared twice where the grammar forbids it, an export name used twice and an export of a name the module never declares. It keeps the names of the module scope until the end of the module, because a later item can clash with an earlier one, and lets the names of an item's inner scopes go when the item ends. `check_module_end` reports an `export { name }` whose name the module never declares, once the whole module is read. Private names are checked when each top-level item is whole, because a method can use a name its class declares after it.
+
+## The syntax tree
+
+`syntax-tree.zig` has one node type for each node type of ESTree, the format acorn uses, with the fields ESTree gives it, 75 in all. The tree keeps everything in three lists, so building it takes a few large allocations instead of one per node:
+
+```mermaid
+flowchart LR
+    node["Tree.nodes<br>location, is_parenthesized, data"] -->|"NodeList: start, count"| extra["Tree.extra<br>child node indexes, list after list"]
+    node -->|"StringReference: start, length"| strings["Tree.strings<br>bytes of names and values"]
+    extra -->|"NodeIndex"| node
+```
+
+- **Indexes, not pointers.** A child is a `NodeIndex` into `nodes`, because the list moves when it grows. A list of children is a range of `extra`, and a name or a value is a range of `strings`, 64-bit so a value can be as large as the file.
+- **Children first.** The parser adds a node after its children, so a declaration's node comes before every node of the code after it. Scope analysis relies on this to tell whether a read comes after a binding's declaration.
+- **Parentheses.** ESTree keeps no node for parentheses, but `(a) = 1` is an assignment where `({a}) = 1` isn't, and `??` only mixes with `||` in parentheses, so each node has an `is_parenthesized` flag.
+
+## Scope analysis
+
+`lower_module` runs `analyse_module` on the whole module before it emits any code, so lowering knows where every value lives. It walks the tree twice: once over the statements of each scope to declare what the scope holds, hoisting the way ECMA-262 instantiates scopes, and once over every node to resolve names.
+
+- **Scopes.** Each `Scope` has a kind: the module, a function, a function body whose parameters have expressions (which ECMA-262 keeps apart), a block, a switch, a catch clause, a for head, a class body, a class's field initializer and a static block.
+- **Where a binding lives.** A binding at the top level of the module gets a program cell. A binding that only its own function uses gets a frame slot. A binding that another function uses is marked captured and gets a slot in its scope's heap environment, numbered by `assign_environment_slots` in the order of declaration. Each function between the use and the binding is marked as reading its closure's environment. A name that resolves to no binding is a global.
+- **The temporal dead zone.** Each binding notes the node after which a read in its own function needs no check for EMPTY. Every other read, and every read in a switch, is checked.
+- **Hidden bindings.** An arrow function reads `this`, `new.target`, `arguments` and `super` through hidden bindings of the function around it, and a derived constructor's arrow reaches `super(...)` through the active function. A class keeps its computed field keys and private methods in hidden bindings for its initializers. `export default <expression>` stores its value in a hidden binding too.
+- **Imports.** Imported names come first, with placeholder ids that the module linker later points at the exporter's own cell, then the module's namespace cell, then its top-level bindings.
+
+[code-generation.md](code-generation.md) explains how lowering turns the result into IR.
+
+## The module linker
+
+When every module is lowered, `link_modules` in `module-linker.zig` runs on the calling thread, in load order:
+
+- **Program ids.** It gives each module a base for its functions, data blobs and global cells, so every module-local id maps to one program-wide id.
+- **Resolving names.** It resolves every import and re-export with ECMA-262's ResolveExport, through a module's own exports, its indirect exports and its `export *` entries. A name that resolves to nothing, or to two different bindings through `export *`, is the `SyntaxError` the specification throws when it links the module graph, so it is a compile error at the import or export that names it. An imported binding becomes the exporter's own cell, so the importer always sees the current value.
+- **Order.** It checks modules in the order the specification initializes their environments: depth first through the static imports from the entry module, each module after the modules it requests, then every module only `import()` reaches, in load order.
+- **Namespaces.** It points each `import * as ns` at the namespace cell of the module it names before any name is resolved, because a module can re-export such a binding. It lists each module's namespace names, sorted by UTF-16 code units, leaving out a name that resolves to nothing or is ambiguous, as GetModuleNamespace does.
+
+[code-generation.md](code-generation.md) and [executables.md](executables.md) explain the rest of linking.
+
+## Errors
+
+Every stage reports a compile error the same way. The tokenizer and the parser fill in a `Diagnostic`, a `SourceLocation` (line and byte column, from 1) and a message, and return `error.InvalidSyntax`. The stages that work on every module at once fill in a `ModuleDiagnostic`, which adds the module's index in load order, and return `error.InvalidProgram`. The compiler prints `<file>:<line>:<column>: <message>`. Because load order fixes which error comes first, the same files always give the same error.
+
+## jsn --parse
+
+`jsn --parse <file>` reads one file through the parser alone and prints its tree in the format [language.md](language.md) gives, which `scripts/acorn-tree.mjs` also writes from acorn's tree, so the tests compare the two byte for byte. `print_module` prints `Program`, then each top-level item as soon as the parser has read it, and clears the tree before the next item. So the items before a syntax error are printed when the error comes, and memory stays at the size of the largest item. It walks a tree with its own stack of tasks rather than by recursion, so a deep tree such as a long chain of `+` can't run the native stack out.
+
+## Memory
+
+- The tokenizer holds only the reader's buffer and its token buffers, so `--parse` memory grows with the largest top-level item, not with the file. perf-parse holds it to that.
+- Compiling keeps one module's whole syntax tree while the module is lowered, then frees the tree before the backend runs, so a worker's peak grows with its largest module.
+- Two kinds of file are read whole: a JSON module, which is wrapped as JavaScript in memory, and the second read of a module that has an `await`.
+
+## Limits
+
+- **Deep nesting.** The parser, scope analysis and lowering recurse once for each level of nesting, and nothing limits the depth or checks the stack, so the deepest code the compiler accepts depends on the worker's native stack. A long left-leaning chain such as `a + b + c + ...` is built by a loop in the parser but walked by recursion in scope analysis and lowering. Only the `--parse` printer avoids recursion.
+- **Stale comments.** A few comments still describe an older design, in which the compiler lowered one item at a time: the headers of `syntax-tree.zig` and `parse_module_item` say the tree holds one item, and `parser.zig` and `parse-modules.zig` say the compiler starts loading an import while the parser carries on, which the queue doesn't do.
+
+## Changing it
+
+- **A new grammar rule.** Add it to the `parse-<area>.zig` file for its area, with any node type to `syntax-tree.zig` with ESTree's name and fields, to the printer in acorn's field order and to the grammar in [language.md](language.md). Add an example to `examples/syntax/`, and one to `examples/syntax-errors/` for each early error.
+- **A new early error.** Check it where the parser reads the token it points at, through `fail`, so the error lands on the line node reports.
+- **A new kind of binding.** Add a `BindingKind` and decide its first value and whether it can be assigned or needs a check, then teach lowering where it lives.
+- **A change to loading.** Keep the calling thread the only owner of the queue, keep each worker's memory its own until the workers stop, and keep load order independent of worker timing, so the executable stays the same for any `--parallel` count.
+
+## Tests
+
+Every front-end file but `diagnostic.zig`, which holds only types, has a `.test.zig` beside it, and the coverage check holds each to 100% of its lines. The tokenizer, parser and compiler tests read their sources through `ChunkedReader`, which hands out a few bytes at a time, so every token is tested across the edge of a read. It can also fail at a chosen byte, to test a file that can't be read, and wait before its first byte, to test that two files load at once. The compiler tests cover loading in parallel and with one worker, fewer workers than asked for, cycles, JSON modules, the order of errors and every allocation failing in turn. `examples/syntax/` and `examples/syntax-errors/` check the parser against acorn and node in the smoke tests, and `scripts/check-test262-parser.sh` checks it against Test262 locally. [testing.md](testing.md) explains each.
