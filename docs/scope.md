@@ -59,7 +59,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 | Feature | Why it is skipped |
 | --- | --- |
 | `eval` | jsn compiles ahead of time, so there is no compiler at run time to run source text. A direct `eval(...)` is a compile-time error, and the global `eval` throws an `EvalError`. |
-| The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors | They compile source text at run time, as `eval` does. They throw an `EvalError`. |
+| The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors | They compile source text at run time, as `eval` does. They throw an `EvalError`. `eval` and these constructors are banned, so the [ESM compatibility check](../scripts/check-compat-esm.md) leaves out the tests that run source text with them. |
 | The full JavaScript and Node.js standard libraries | Not wanted yet. jsn gives the ECMAScript built-ins above and the Node globals that programs use most. There is no `process`, `Buffer`, `require` or Node module such as `fs`. |
 | `Intl` and locale data | It would put large data in every executable. The `toLocaleString` family writes node's `en-US` form. |
 | `Function.prototype.toString` giving a function's source text | It would put the text of every function into the executable. It gives a placeholder such as `function name() { [native code] }`. |
