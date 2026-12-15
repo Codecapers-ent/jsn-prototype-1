@@ -1,0 +1,27 @@
+# Node.js module examples
+
+Small programs that each use one of the built-in Node.js modules jsn gives, such as `node:path`, and print what they found with `console.log`. Each one is compiled by jsn to a native executable, and its smoke test checks that the executable behaves exactly like node running the same program. [docs/node-modules.md](../../docs/node-modules.md) explains how jsn builds these modules into a program.
+
+## Layout
+
+```
+examples/node/
+├── <module>/               One folder per module, such as path.
+│   └── <name>.js           An example: an ES module that is the entry of one program.
+└── README.md               This file.
+```
+
+Each module has a smoke test, `scripts/test-node-<module>.sh`, which checks every `.js` file in the folder, searched recursively, against node live: node v26 runs the example as an ES module, jsn compiles it and the executable runs, both from the example's folder, and the two must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes, also when every write to standard output fails.
+
+## Running the tests
+
+```sh
+zig build
+scripts/test-node-path.sh zig-out/bin/jsn
+scripts/test-node-querystring.sh zig-out/bin/jsn
+scripts/test-smoke.sh zig-out/bin/jsn examples/node/path/posix.js
+```
+
+## Adding an example
+
+An example is just its `.js` file. It must print the same on every platform the smoke tests run on, so it prints only the end of a path that depends on where it runs, and uses `path.posix` or `path.win32` rather than `path` where the two differ. `node:punycode` has no folder, because node prints a deprecation warning holding its process id when a program loads it, which no executable could match. A new module's folder needs its own smoke test script with its `.md` file, copied from `scripts/test-node-path.sh` and its `.md` file.

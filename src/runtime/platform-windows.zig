@@ -105,6 +105,11 @@ pub const SleepFunction = *const fn (u32) callconv(windows_call) void;
 pub const ToLocalTimeFunction = *const fn (?*anyopaque, *const SystemTime, *SystemTime) callconv(windows_call) i32;
 
 //
+// The signature of GetCurrentDirectoryW.
+//
+pub const GetCurrentDirectoryFunction = *const fn (u32, [*]u16) callconv(windows_call) u32;
+
+//
 // The signature of ProcessPrng.
 //
 pub const ProcessPrngFunction = *const fn ([*]u8, u64) callconv(windows_call) i32;
@@ -324,6 +329,40 @@ pub fn epoch_minutes_of(time: *const SystemTime) i64 {
     const day_of_era = year_of_era * 365 + @divFloor(year_of_era, 4) - @divFloor(year_of_era, 100) + day_of_year;
     const days = era * 146_097 + day_of_era - 719_468;
     return days * 24 * 60 + @as(i64, time.hour) * 60 + time.minute;
+}
+
+//
+// Writes the current directory's absolute path into `buffer` as WTF-8 and returns it, or returns
+// null when it does not fit or cannot be read. GetCurrentDirectoryW writes UTF-16 into a part of
+// the stack, which is then converted, lone surrogates included, into `buffer`.
+//
+pub fn current_directory(imports: [*]const u64, buffer: []u8) ?[]u8 {
+    assert(buffer.len > 0);
+    var wide: [1024]u16 = undefined;
+    const function = imported(GetCurrentDirectoryFunction, imports, windows_index.GetCurrentDirectoryW);
+    const length = function(wide.len, &wide);
+    if (length == 0 or length >= wide.len) {
+        return null;
+    }
+    var written: usize = 0;
+    var index: usize = 0;
+    while (index < length) {
+        var code_point: u21 = wide[index];
+        index += 1;
+        if (code_point >= 0xD800 and code_point < 0xDC00 and index < length and
+            wide[index] >= 0xDC00 and wide[index] < 0xE000)
+        {
+            code_point = 0x10000 + ((code_point - 0xD800) << 10) + (wide[index] - 0xDC00);
+            index += 1;
+        }
+        const size = std.unicode.utf8CodepointSequenceLength(code_point) catch unreachable;
+        if (written + size > buffer.len) {
+            return null;
+        }
+        _ = std.unicode.wtf8Encode(code_point, buffer[written..][0..size]) catch unreachable;
+        written += size;
+    }
+    return buffer[0..written];
 }
 
 test {

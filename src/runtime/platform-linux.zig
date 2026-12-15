@@ -22,6 +22,7 @@ pub const SystemCallNumbers = struct {
     clock_gettime: u64,
     nanosleep: u64,
     getrandom: u64,
+    getcwd: u64,
 };
 
 //
@@ -36,6 +37,7 @@ pub const x86_64_numbers: SystemCallNumbers = .{
     .clock_gettime = 228,
     .nanosleep = 35,
     .getrandom = 318,
+    .getcwd = 79,
 };
 
 //
@@ -50,6 +52,7 @@ pub const aarch64_numbers: SystemCallNumbers = .{
     .clock_gettime = 113,
     .nanosleep = 101,
     .getrandom = 278,
+    .getcwd = 17,
 };
 
 //
@@ -228,6 +231,24 @@ pub fn fill_random(buffer: []u8) void {
     assert(buffer.len <= 256);
     const result = system_call(numbers.getrandom, @intFromPtr(buffer.ptr), buffer.len, 0, 0, 0, 0);
     assert(result == buffer.len);
+}
+
+//
+// Writes the current directory's absolute path into `buffer` with getcwd and returns it, without
+// the zero byte the kernel ends it with, or returns null when it does not fit or the directory
+// was removed.
+//
+pub fn current_directory(buffer: []u8) ?[]u8 {
+    assert(buffer.len > 0);
+    const result = system_call(numbers.getcwd, @intFromPtr(buffer.ptr), buffer.len, 0, 0, 0, 0);
+    if (is_error(result) or result == 0) {
+        return null;
+    }
+    const length = std.mem.indexOfScalar(u8, buffer[0..result], 0) orelse result;
+    if (length == 0 or buffer[0] != '/') {
+        return null;
+    }
+    return buffer[0..length];
 }
 
 test {

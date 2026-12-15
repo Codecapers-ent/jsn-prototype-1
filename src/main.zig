@@ -30,6 +30,7 @@ const macho_code_signature = @import("lib/macho-code-signature.zig");
 const macho_file = @import("lib/macho-file.zig");
 const measure = @import("measure.zig");
 const module_linker = @import("lib/module-linker.zig");
+const node_modules = @import("lib/node-modules.zig");
 const os_imports = @import("lib/os-imports.zig");
 const parse_classes = @import("lib/parse-classes.zig");
 const parse_control_flow = @import("lib/parse-control-flow.zig");
@@ -699,6 +700,7 @@ test {
     _ = macho_file;
     _ = measure;
     _ = module_linker;
+    _ = node_modules;
     _ = os_imports;
     _ = parse_classes;
     _ = parse_control_flow;

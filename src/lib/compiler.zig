@@ -17,6 +17,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
 const lower_module = @import("lower-module.zig");
+const node_modules = @import("node-modules.zig");
 const parser_module = @import("parser.zig");
 const runtime_image = @import("runtime-image.zig");
 const stage_clock_module = @import("stage-clock.zig");
@@ -452,7 +453,10 @@ pub fn __compile_link_request(
 // Returns the path of the file `specifier` names when the module at `importer_path` requests it:
 // resolved against the directory of the importer and normalized, so two paths to the same file
 // are equal. A path with no directory part is in the directory the entry path is relative to.
-// The caller owns the result.
+// A specifier that names a built-in Node.js module, such as `node:path` or `path`, gives the
+// module path `node:<name>`, which open_module serves from the compiler itself. A file whose
+// resolved path would start with `node:` keeps a leading `./`, so it is never read as one. The
+// caller owns the result.
 //
 pub fn __compile_resolve_specifier(
     gpa: Allocator,
@@ -461,10 +465,58 @@ pub fn __compile_resolve_specifier(
 ) Allocator.Error![]u8 {
     assert(importer_path.len > 0);
 
-    const directory = std.fs.path.dirnamePosix(importer_path) orelse "";
+    if (node_modules.module_path(specifier)) |builtin_path| {
+        return gpa.dupe(u8, builtin_path);
+    }
+    const directory = if (node_modules.is_builtin_path(importer_path))
+        ""
+    else
+        std.fs.path.dirnamePosix(importer_path) orelse "";
     const path = try std.fs.path.resolvePosix(gpa, &.{ directory, specifier });
     assert(path.len > 0);
+    if (node_modules.is_builtin_path(path)) {
+        defer gpa.free(path);
+        return std.mem.concat(gpa, u8, &.{ "./", path });
+    }
     return path;
+}
+
+//
+// Opens the module at `path` as open_file does: a built-in Node.js module from the compiler's
+// own copy of its source, and any other path with `file_opener`. Close the stream with
+// close_module.
+//
+pub fn open_module(
+    file_opener: FileOpener,
+    gpa: Allocator,
+    path: []const u8,
+    buffer: []u8,
+) OpenFileError!*std.Io.Reader {
+    assert(path.len > 0);
+
+    if (node_modules.is_builtin_path(path)) {
+        const source = node_modules.source_of(path) orelse return error.FileNotFound;
+        const reader = try gpa.create(std.Io.Reader);
+        reader.* = std.Io.Reader.fixed(source);
+        return reader;
+    }
+    return file_opener.open_file(file_opener.context, gpa, path, buffer);
+}
+
+//
+// Closes a stream open_module returned for the module at `path`.
+//
+pub fn close_module(
+    file_opener: FileOpener,
+    gpa: Allocator,
+    path: []const u8,
+    reader: *std.Io.Reader,
+) void {
+    if (node_modules.is_builtin_path(path)) {
+        gpa.destroy(reader);
+        return;
+    }
+    file_opener.close_file(file_opener.context, gpa, reader);
 }
 
 //
@@ -993,8 +1045,7 @@ pub fn __compile_load_file_lower(
     assert(load_result.outcome == .waiting);
     assert(load_job.path.len > 0);
 
-    const context = file_opener.context;
-    const reader = file_opener.open_file(context, gpa, load_job.path, buffer) catch |err| {
+    const reader = open_module(file_opener, gpa, load_job.path, buffer) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.FileNotFound => {
@@ -1006,7 +1057,7 @@ pub fn __compile_load_file_lower(
         }
         return false;
     };
-    defer file_opener.close_file(context, gpa, reader);
+    defer close_module(file_opener, gpa, load_job.path, reader);
 
     // A JSON module (`with { type: "json" }`) is the module `export default (<the JSON text>);`:
     // JSON text is a JavaScript expression with the same value.
@@ -1090,14 +1141,13 @@ pub fn __compile_load_file_read_source(
     const buffer = try gpa.alloc(u8, 4096);
     defer gpa.free(buffer);
 
-    const context = file_opener.context;
-    const reader = file_opener.open_file(context, gpa, path, buffer) catch |err| {
+    const reader = open_module(file_opener, gpa, path, buffer) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return &.{},
         }
     };
-    defer file_opener.close_file(context, gpa, reader);
+    defer close_module(file_opener, gpa, path, reader);
 
     return reader.allocRemaining(gpa, .unlimited) catch |err| {
         switch (err) {

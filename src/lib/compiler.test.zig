@@ -1988,3 +1988,86 @@ fn __read_source_fails(gpa: Allocator, opener: compiler.FileOpener) !void {
     const source = try compiler.__compile_load_file_read_source(gpa, opener, "main.js");
     gpa.free(source);
 }
+
+//
+// Checks __compile_resolve_specifier gives a built-in module's path for `node:<name>` and the
+// bare name from any importer, resolves a relative import of a built-in module against no
+// directory, and keeps the `./` of a file whose path would start with `node:`.
+//
+test "__compile_resolve_specifier resolves built-in Node.js modules" {
+    const gpa = std.testing.allocator;
+    const cases = [_][3][]const u8{
+        .{ "app/main.js", "node:path", "node:path" },
+        .{ "app/main.js", "path", "node:path" },
+        .{ "main.js", "path/posix", "node:path/posix" },
+        .{ "node:path/posix", "node:path", "node:path" },
+        .{ "node:path", "./a.js", "a.js" },
+        .{ "main.js", "./node:path", "./node:path" },
+        .{ "app/main.js", "./lib.js", "app/lib.js" },
+    };
+    for (cases) |case| {
+        const path = try compiler.__compile_resolve_specifier(gpa, case[0], case[1]);
+        defer gpa.free(path);
+        try expectEqualStrings(case[2], path);
+    }
+    try std.testing.checkAllAllocationFailures(gpa, __resolve_builtin_fails, .{});
+}
+
+//
+// Resolves a built-in module's specifier and a file named like one with the allocator under
+// test, for checkAllAllocationFailures.
+//
+fn __resolve_builtin_fails(gpa: Allocator) !void {
+    const builtin_path = try compiler.__compile_resolve_specifier(gpa, "main.js", "path");
+    gpa.free(builtin_path);
+    const file_path = try compiler.__compile_resolve_specifier(gpa, "main.js", "./node:x");
+    gpa.free(file_path);
+}
+
+//
+// Checks open_module serves a built-in module's source from the compiler and any other path
+// from the file opener, that an unknown `node:` module is a missing file, and that close_module
+// frees both kinds of stream.
+//
+test "open_module and close_module" {
+    const gpa = std.testing.allocator;
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = &.{
+            .{ .path = "main.js", .source = "import path from \"node:path\"\n" },
+        },
+        .open_count = &open_count,
+    };
+    const opener = memory_file_opener(&memory_files);
+    var buffer: [64]u8 = undefined;
+
+    const builtin = try compiler.open_module(opener, gpa, "node:path", &buffer);
+    const source = try builtin.allocRemaining(gpa, .unlimited);
+    defer gpa.free(source);
+    compiler.close_module(opener, gpa, "node:path", builtin);
+    try std.testing.expect(std.mem.indexOf(u8, source, "export default path") != null);
+    try expectEqual(@as(u32, 0), open_count.load(.monotonic));
+
+    const file = try compiler.open_module(opener, gpa, "main.js", &buffer);
+    compiler.close_module(opener, gpa, "main.js", file);
+    try expectEqual(@as(u32, 1), open_count.load(.monotonic));
+
+    try expectError(error.FileNotFound, compiler.open_module(opener, gpa, "node:no-such", &buffer));
+    try expectError(error.OutOfMemory, compiler.open_module(opener, std.testing.failing_allocator, "node:path", &buffer));
+}
+
+//
+// Checks compile builds node:path and the modules it reaches into a program that imports it by
+// both names, opening only the program's own file.
+//
+test "compile loads a built-in Node.js module" {
+    const files = [_]MemoryFile{
+        .{
+            .path = "main.js",
+            .source = "import path from \"node:path\"\nimport { posix } from \"path/posix\"\n" ++
+                "console.log(path.join(\"a\", \"b\"), posix.sep)\n",
+        },
+    };
+    const count = try expect_compile_loads(std.testing.io, "main.js", &files, 2);
+    try expectEqual(1, count);
+}
