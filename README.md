@@ -136,6 +136,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 | `scripts/test-performance.sh tmp/release/bin/jsn tmp/performance` | Every performance test, against the targets in [docs/performance.md](docs/performance.md). Run `zig build -Doptimize=ReleaseFast --prefix tmp/release` first. |
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | Checks the parser against Test262 and acorn, locally. |
 | `scripts/check-test262.sh tmp/release/bin/jsn tmp/test262` | Checks the compiler and the runtime against Test262's runtime tests, locally. |
+| `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | Checks how much of ECMAScript jsn gives, against the ECMAScript compatibility table and `compat/esm`, as a checklist. A failed check never fails it. |
 
 [docs/testing.md](docs/testing.md) explains every kind of test and how to add one. Each script has a `.md` file beside it with its arguments. The [Test Compiler workflow](docs/workflows/test-compiler.md) runs the unit, smoke and performance tests on every platform, and the coverage check, on every push to `main` and on pull requests.
 

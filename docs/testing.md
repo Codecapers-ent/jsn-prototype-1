@@ -1,6 +1,6 @@
 # Testing jsn
 
-jsn's tests are unit tests of every function in `src/`, smoke tests that run each example under node v24 and compiled with jsn and compare the two, performance tests of the compiler, and checks against Test262 and acorn that run locally. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
+jsn's tests are unit tests of every function in `src/`, smoke tests that run each example under node v24 and compiled with jsn and compare the two, performance tests of the compiler, checks against Test262 and acorn that run locally, and compatibility checks that measure how much of a complete implementation jsn gives. This doc says what each one checks and how to run it. Each script has a `.md` file beside it in `scripts/` with its arguments.
 
 Build the compiler first. Every smoke test runs `zig-out/bin/jsn`:
 
@@ -66,6 +66,16 @@ Two scripts measure jsn against the published references. They run locally, beca
 
 Each script's `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. Node v24, run live by every smoke test, is the reference for every example, and acorn gives the tree of every syntax example, so a difference from either is a bug in jsn. The syntax tests need acorn, which `scripts/install-acorn.sh` installs.
 
+## Compatibility checks
+
+The compatibility checks measure jsn against what a complete implementation gives, beyond jsn's [scope](scope.md), so many of them fail and a failed check never fails a script or CI. Each writes a collapsible checklist, with a ticked box for each check jsn passes, to the run summary in CI and to standard output locally. They run node v24 as the reference.
+
+| Command | What it checks |
+| --- | --- |
+| `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | ECMAScript, ES5 to ES2025 run as ES modules: every test of the [ECMAScript compatibility table](https://github.com/compat-table/compat-table), and the ES module checks in `compat/esm`. |
+
+[compat/README.md](../compat/README.md) explains how to write an ES module check.
+
 ## Continuous integration
 
-The [Test Compiler workflow](workflows/test-compiler.md) runs the unit tests, the smoke tests and the performance tests on every platform, and the coverage check on Linux x86_64, on every push to `main` and on pull requests, and shows an overview of each on the run page.
+The [Test Compiler workflow](workflows/test-compiler.md) runs the unit tests, the smoke tests and the performance tests on every platform, and the coverage check and the compatibility checks on Linux x86_64, on every push to `main` and on pull requests, and shows an overview of each on the run page.
