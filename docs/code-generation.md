@@ -180,7 +180,7 @@ Both backends give a function a frame of `frame_size(slot_count)`: 8 bytes a slo
 
 A frame of 4 KiB or more is reserved one 4 KiB page at a time, touching each page in order: Windows commits its stack one guard page at a time, and on every system a runaway recursion must fault on the guard page below the stack rather than skip past it. A smaller frame is reserved with one subtraction.
 
-Compiled code itself never checks how deep the stack is. The runtime checks before it runs a function's code (`stack_limit.check_stack`, called by `invoke_code` in `function.zig`), and throws a `RangeError` when the stack is nearly used up.
+Compiled code itself never checks how deep the stack is. The runtime checks before it runs a function's code (`stack_limit.check_stack`, called by `invoke_code` in `function.zig`), and throws a `RangeError` when the stack is nearly used up, as [stack-limits.md](stack-limits.md) explains.
 
 ### x86-64
 

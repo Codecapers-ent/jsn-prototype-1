@@ -104,7 +104,7 @@ The addresses are fixups that the linker patches like any other relocation.
 
 1. Fills the `Platform` record with the operating system and the imports table. On Windows it fetches the standard output and standard error handles once.
 2. Calls `apply_relocations` from `program-info.zig`. The slide is the placed runtime base minus the base the linker linked it at. On Linux and Windows the executable loads where it was linked, so the slide is 0 and nothing happens. On macOS the executable is position independent and may load anywhere, so the linker wrote a relocation table in the data segment that lists every slot holding an absolute address, the runtime image's relocated slots and the program's own, and this step adds the slide to each one.
-3. Creates the runtime with `@frameAddress()` as the base of the main stack, which `stack-limit.zig` measures the stack's depth from.
+3. Creates the runtime with `@frameAddress()` as the base of the main stack, which [stack-limits.md](stack-limits.md) measures the stack's depth from.
 4. Links and evaluates the module graph, runs the event loop and exits with its status: 0, 1 after an uncaught exception or unhandled rejection, or 13 when the entry module's top-level await never settled.
 
 ## Linux: ELF

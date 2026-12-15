@@ -77,7 +77,7 @@ Compiled code and the runtime meet at one calling convention, the C ABI of the t
 - **Exceptions.** A function that throws stores the thrown value in the runtime state and returns the exception value. The caller checks each result that can throw and jumps to its `catch` or `finally` code, or returns the exception value itself.
 - **Closures.** A captured binding lives in a heap environment with a fixed layout: a header, the parent environment, then one slot per binding. Compiled code reads and writes the slots with plain loads and stores. A `let`, `const` or `class` binding starts empty, and a read that finds it empty throws a `ReferenceError`.
 - **Generators and async functions.** A generator, an async function, an async generator and a module body with top-level `await` each run their ordinary compiled code on a coroutine stack of their own. `yield` and `await` are runtime calls that switch stacks. So lowering compiles these bodies like any other function.
-- **The stack.** Compiled code never checks the stack depth. Unbounded recursion ends the process the way the operating system ends any native program that runs out of stack.
+- **The stack.** Compiled code never checks the stack depth itself. It calls every JavaScript function through the runtime, which checks the stack pointer against a limit first and throws a catchable `RangeError` when the stack is nearly used up, as [stack-limits.md](stack-limits.md) explains.
 
 [runtime.md](runtime.md) explains each part of the runtime: the garbage collector, which [garbage-collection.md](garbage-collection.md) explains in full, strings, objects and prototypes, environments, exceptions, coroutines, the event loop and the built-ins.
 
