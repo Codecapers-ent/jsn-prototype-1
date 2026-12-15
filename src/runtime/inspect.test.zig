@@ -6,6 +6,8 @@ const std = @import("std");
 const inspect = @import("inspect.zig");
 const object = @import("object.zig");
 const runtime_state = @import("runtime-state.zig");
+const string = @import("string.zig");
+const symbol = @import("symbol.zig");
 const test_runtime = @import("test-runtime.zig");
 const typed_array_buffer = @import("typed-array-buffer.zig");
 const value_module = @import("value.zig");
@@ -14,6 +16,8 @@ const testing = std.testing;
 const Runtime = runtime_state.Runtime;
 const Value = value_module.Value;
 const number = test_runtime.number;
+const text_of = test_runtime.text;
+const undefined_value = value_module.undefined_value;
 
 //
 // Constructs the built-in at `path`; a throw fails the test.
@@ -74,4 +78,228 @@ test "array buffers and data views inspect their contents" {
     try testing.expect(std.mem.endsWith(u8, text.items, "00 ... 1 more byte>,\n  [byteLength]: 101\n}"));
     typed_array_buffer.detach(typed_array_buffer.buffer_of(buffer));
     try expect_inspect(rt, buffer, "ArrayBuffer { (detached), [byteLength]: 0 }");
+}
+
+//
+// Calls the built-in at `path`; a throw fails the test.
+//
+fn call(rt: *Runtime, path: []const u8, this: Value, arguments: []const Value) !Value {
+    return test_runtime.call_value(rt, path, this, arguments);
+}
+
+//
+// Sets the property `key` of `target` to `value`.
+//
+fn put(rt: *Runtime, target: Value, key: []const u8, value: Value) !void {
+    _ = try object.set(rt, target, object.key_from_bytes(rt, key), value, target);
+}
+
+//
+// Returns an array of the values, made by Array.of.
+//
+fn array_of(rt: *Runtime, values: []const Value) !Value {
+    return call(rt, "Array.of", undefined_value, values);
+}
+
+//
+// Checks that the inspect text of a value ends with `suffix`.
+//
+fn expect_inspect_end(rt: *Runtime, value: Value, suffix: []const u8) !void {
+    var text: inspect.Text = .empty;
+    defer text.deinit(runtime_state.system_allocator(rt));
+    try inspect.inspect(rt, &text, value);
+    try testing.expect(std.mem.endsWith(u8, text.items, suffix));
+}
+
+test "arrays inspect with holes, groups, extra keys and a depth limit" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    try expect_inspect(rt, try array_of(rt, &.{ number(1), text_of(rt, "a"), value_module.true_value }), "[ 1, 'a', true ]");
+    try expect_inspect(rt, try make(rt, "Array", &.{number(5)}), "[ <5 empty items> ]");
+    const holes = try make(rt, "Array", &.{});
+    _ = try object.set(rt, holes, object.key_from_number(rt, 2), number(1), holes);
+    _ = try object.set(rt, holes, object.key_from_number(rt, 5), number(2), holes);
+    try expect_inspect(rt, holes, "[ <2 empty items>, 1, <2 empty items>, 2 ]");
+    var numbers: [30]Value = undefined;
+    for (&numbers, 0..) |*item, index| {
+        item.* = number(@floatFromInt(index * 7));
+    }
+    try expect_inspect(rt, try array_of(rt, &numbers),
+        \\[
+        \\    0,   7,  14,  21,  28,  35,  42,  49,
+        \\   56,  63,  70,  77,  84,  91,  98, 105,
+        \\  112, 119, 126, 133, 140, 147, 154, 161,
+        \\  168, 175, 182, 189, 196, 203
+        \\]
+    );
+    const words = [_][]const u8{ "alpha", "be", "c", "delta", "e", "foxtrot", "g", "hh", "iii", "j" };
+    var strings: [words.len]Value = undefined;
+    for (&strings, words) |*item, word| {
+        item.* = text_of(rt, word);
+    }
+    try expect_inspect(rt, try array_of(rt, &strings),
+        \\[
+        \\  'alpha', 'be',
+        \\  'c',     'delta',
+        \\  'e',     'foxtrot',
+        \\  'g',     'hh',
+        \\  'iii',   'j'
+        \\]
+    );
+    var ones: [120]Value = undefined;
+    for (&ones) |*item| {
+        item.* = number(1);
+    }
+    try expect_inspect_end(rt, try array_of(rt, &ones), "\n  1, 1, 1, 1,\n  ... 20 more items\n]");
+    const innermost = try array_of(rt, &.{number(1)});
+    const nested = try array_of(rt, &.{try array_of(rt, &.{try array_of(rt, &.{innermost})})});
+    try expect_inspect(rt, nested, "[ [ [ [Array] ] ] ]");
+    const with_key = try array_of(rt, &.{number(1)});
+    try put(rt, with_key, "extra", number(2));
+    try expect_inspect(rt, with_key, "[ 1, extra: 2 ]");
+    try expect_inspect(rt, try call(rt, "Array.prototype.values", nested, &.{}), "Object [Array Iterator] {}");
+}
+
+test "objects inspect keys, cycles, symbols, getters and null prototypes" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const target = try make(rt, "Object", &.{});
+    try put(rt, target, "a", number(1));
+    try put(rt, target, "b-c", text_of(rt, "it's"));
+    try put(rt, target, "q", text_of(rt, "say \"hi\" it's"));
+    try put(rt, target, "r", text_of(rt, "a'b\"c`d"));
+    try put(rt, target, "self", target);
+    try expect_inspect(rt, target,
+        \\<ref *1> {
+        \\  a: 1,
+        \\  'b-c': "it's",
+        \\  q: `say "hi" it's`,
+        \\  r: 'a\'b"c`d',
+        \\  self: [Circular *1]
+        \\}
+    );
+    const tag = symbol.create_symbol(rt, text_of(rt, "tag"));
+    try expect_inspect(rt, tag, "Symbol(tag)");
+    const keyed = try make(rt, "Object", &.{});
+    _ = try object.set(rt, keyed, tag, number(2), keyed);
+    try expect_inspect(rt, keyed, "{ [Symbol(tag)]: 2 }");
+    try expect_inspect(rt, try make(rt, "Proxy", &.{ keyed, try make(rt, "Object", &.{}) }), "{ [Symbol(tag)]: 2 }");
+    try expect_inspect(rt, try call(rt, "Object.create", undefined_value, &.{value_module.null_value}), "[Object: null prototype] {}");
+    const primitives = try make(rt, "Object", &.{});
+    try put(rt, primitives, "n", value_module.null_value);
+    try put(rt, primitives, "u", undefined_value);
+    try put(rt, primitives, "neg", number(-0.0));
+    try put(rt, primitives, "big", try call(rt, "BigInt", undefined_value, &.{number(5)}));
+    try expect_inspect(rt, primitives, "{ n: null, u: undefined, neg: -0, big: 5n }");
+    const with_getter = try make(rt, "Object", &.{});
+    const descriptor = try make(rt, "Object", &.{});
+    try put(rt, descriptor, "get", test_runtime.lookup(rt, "Math.random"));
+    try put(rt, descriptor, "enumerable", value_module.true_value);
+    _ = try call(rt, "Object.defineProperty", undefined_value, &.{ with_getter, text_of(rt, "g"), descriptor });
+    try expect_inspect(rt, with_getter, "{ g: [Getter] }");
+    const deep = try make(rt, "Object", &.{});
+    const level_1 = try make(rt, "Object", &.{});
+    const level_2 = try make(rt, "Object", &.{});
+    const level_3 = try make(rt, "Object", &.{});
+    try put(rt, level_3, "d", number(1));
+    try put(rt, level_2, "c", level_3);
+    try put(rt, level_1, "b", level_2);
+    try put(rt, deep, "a", level_1);
+    try expect_inspect(rt, deep, "{ a: { b: { c: [Object] } } }");
+    try expect_inspect(rt, test_runtime.lookup(rt, "Math"), "Object [Math] {}");
+    try expect_inspect(rt, test_runtime.lookup(rt, "JSON"), "Object [JSON] {}");
+    const long_text = try make(rt, "Object", &.{});
+    try put(rt, long_text, "text", text_of(rt, "line one is here\nline two is here and is longer than the rest of it, much longer than eighty\nthree"));
+    try expect_inspect(rt, long_text,
+        \\{
+        \\  text: 'line one is here\n' +
+        \\    'line two is here and is longer than the rest of it, much longer than eighty\n' +
+        \\    'three'
+        \\}
+    );
+}
+
+test "collections, their iterators and weak references inspect their entries" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const keyed = try make(rt, "Object", &.{});
+    _ = try object.set(rt, keyed, symbol.create_symbol(rt, text_of(rt, "tag")), number(2), keyed);
+    const map = try make(rt, "Map", &.{});
+    _ = try call(rt, "Map.prototype.set", map, &.{ text_of(rt, "k"), number(1) });
+    _ = try call(rt, "Map.prototype.set", map, &.{ keyed, map });
+    try expect_inspect(rt, map, "<ref *1> Map(2) { 'k' => 1, { [Symbol(tag)]: 2 } => [Circular *1] }");
+    try expect_inspect(rt, try call(rt, "Map.prototype.keys", map, &.{}), "[Map Iterator] { 'k', { [Symbol(tag)]: 2 } }");
+    try expect_inspect(rt, try make(rt, "Map", &.{}), "Map(0) {}");
+    const small = try make(rt, "Map", &.{});
+    _ = try call(rt, "Map.prototype.set", small, &.{ text_of(rt, "k"), number(1) });
+    try expect_inspect(rt, try call(rt, "Map.prototype.entries", small, &.{}), "[Map Entries] { [ 'k', 1 ] }");
+    const set = try make(rt, "Set", &.{});
+    _ = try call(rt, "Set.prototype.add", set, &.{number(1)});
+    _ = try call(rt, "Set.prototype.add", set, &.{text_of(rt, "x")});
+    try expect_inspect(rt, set, "Set(2) { 1, 'x' }");
+    try expect_inspect(rt, try make(rt, "Set", &.{}), "Set(0) {}");
+    try expect_inspect(rt, try call(rt, "Set.prototype.values", set, &.{}), "[Set Iterator] { 1, 'x' }");
+    const one = try make(rt, "Set", &.{});
+    _ = try call(rt, "Set.prototype.add", one, &.{number(1)});
+    try expect_inspect(rt, try call(rt, "Set.prototype.entries", one, &.{}), "[Set Entries] { [ 1, 1 ] }");
+    try expect_inspect(rt, try make(rt, "WeakMap", &.{}), "WeakMap { <items unknown> }");
+    try expect_inspect(rt, try make(rt, "WeakSet", &.{}), "WeakSet { <items unknown> }");
+    try expect_inspect(rt, try make(rt, "WeakRef", &.{keyed}), "WeakRef {}");
+}
+
+test "functions, wrappers, dates, regular expressions, promises and errors inspect their base" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    try expect_inspect(rt, test_runtime.lookup(rt, "Math.max"), "[Function: max]");
+    try expect_inspect(rt, test_runtime.lookup(rt, "Array"), "[Function: Array]");
+    const sign = test_runtime.lookup(rt, "Math.sign");
+    _ = try call(rt, "Object.setPrototypeOf", undefined_value, &.{ sign, value_module.null_value });
+    try expect_inspect(rt, sign, "[Function (null prototype): sign]");
+    try expect_inspect(rt, try make(rt, "Number", &.{number(-0.0)}), "[Number: -0]");
+    try expect_inspect(rt, try make(rt, "String", &.{text_of(rt, "hey")}), "[String: 'hey']");
+    try expect_inspect(rt, try make(rt, "Boolean", &.{value_module.false_value}), "[Boolean: false]");
+    try expect_inspect(rt, try call(rt, "Object", undefined_value, &.{symbol.create_symbol(rt, text_of(rt, "tag"))}), "[Symbol: Symbol(tag)]");
+    try expect_inspect(rt, try call(rt, "Object", undefined_value, &.{try call(rt, "BigInt", undefined_value, &.{number(12)})}), "[BigInt: 12n]");
+    const orphan = try make(rt, "Number", &.{number(3)});
+    _ = try call(rt, "Object.setPrototypeOf", undefined_value, &.{ orphan, value_module.null_value });
+    try expect_inspect(rt, orphan, "[Number (null prototype): 3]");
+    try expect_inspect(rt, try make(rt, "Date", &.{number(0)}), "1970-01-01T00:00:00.000Z");
+    try expect_inspect(rt, try make(rt, "Date", &.{number(std.math.nan(f64))}), "Invalid Date");
+    try expect_inspect(rt, try make(rt, "RegExp", &.{ text_of(rt, "a+"), text_of(rt, "gi") }), "/a+/gi");
+    const promise_constructor = test_runtime.lookup(rt, "Promise");
+    try expect_inspect(rt, try call(rt, "Promise.resolve", promise_constructor, &.{number(4)}), "Promise { 4 }");
+    try expect_inspect(rt, try call(rt, "Promise.reject", promise_constructor, &.{number(4)}), "Promise { <rejected> 4 }");
+    try expect_inspect(rt, try make(rt, "TypeError", &.{text_of(rt, "bad")}), "TypeError: bad\n    at <anonymous>");
+    const no_stack = try make(rt, "RangeError", &.{text_of(rt, "m")});
+    const stack_descriptor = try make(rt, "Object", &.{});
+    try put(rt, stack_descriptor, "value", undefined_value);
+    _ = try call(rt, "Object.defineProperty", undefined_value, &.{ no_stack, text_of(rt, "stack"), stack_descriptor });
+    try expect_inspect(rt, no_stack, "[RangeError: m]");
+}
+
+test "strings inspect with escapes, surrogates and a length limit" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    try expect_inspect(rt, text_of(rt, "a\x01b\x7fc\x85d"), "'a\\x01b\\x7Fc\\x85d'");
+    try expect_inspect(rt, string.string_from_utf16(rt, &.{ 'x', 0xD800, 'y' }), "'x\\ud800y'");
+    try expect_inspect(rt, string.string_from_utf16(rt, &.{ 0xD83D, 0xDE00 }), "'\u{1F600}'");
+    try expect_inspect(rt, text_of(rt, "'\"${x}"), "'\\'\"${x}'");
+    try expect_inspect(rt, text_of(rt, "'\"`"), "'\\'\"`'");
+    try expect_inspect(rt, text_of(rt, "line one is here\nline two is here and is longer than the rest of it\nthree"), "'line one is here\\nline two is here and is longer than the rest of it\\nthree'");
+    const gpa = runtime_state.system_allocator(rt);
+    const long = try gpa.alloc(u8, 10002);
+    defer gpa.free(long);
+    @memset(long, 'a');
+    try expect_inspect_end(rt, text_of(rt, long), "aaa'... 2 more characters");
+    try expect_inspect_end(rt, text_of(rt, long[0..10001]), "aaa'... 1 more character");
 }

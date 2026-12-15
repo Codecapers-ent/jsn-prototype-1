@@ -222,3 +222,92 @@ test "String.prototype.split, match, matchAll and String.raw" {
     try test_runtime.expect_thrown(rt, call(rt, P ++ "matchAll", t(rt, "a1"), &.{plain}), "TypeError");
     try test_runtime.expect_thrown(rt, call(rt, P ++ "replaceAll", t(rt, "a1"), &.{ plain, t(rt, "") }), "TypeError");
 }
+
+//
+// Checks that a call returned the string of exactly these UTF-16 code units.
+//
+fn expect_units(rt: anytype, outcome: test_runtime.Outcome, units: []const u16) !void {
+    var codes: [16]value_module.Value = undefined;
+    for (units, 0..) |unit, index| codes[index] = test_runtime.number(@floatFromInt(unit));
+    const expected = try test_runtime.call_value(rt, "String.fromCharCode", value_module.undefined_value, codes[0..units.len]);
+    switch (outcome) {
+        .value => |value| try test_runtime.expect_value(test_runtime.call(rt, "Object.is", value_module.undefined_value, &.{ value, expected }), value_module.true_value),
+        .thrown => return error.TestUnexpectedThrow,
+    }
+}
+
+test "String.raw, normalize forms, astral code points and final sigma" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const t = test_runtime.text;
+    const n = test_runtime.number;
+    const call = test_runtime.call;
+    const undef = value_module.undefined_value;
+    const P = "String.prototype.";
+    const json = struct {
+        fn parse(runtime: anytype, source: []const u8) !value_module.Value {
+            return test_runtime.call_value(runtime, "JSON.parse", value_module.undefined_value, &.{test_runtime.text(runtime, source)});
+        }
+    }.parse;
+    // String.raw interleaves the substitutions it has between the raw segments.
+    try test_runtime.expect_text(rt, call(rt, "String.raw", undef, &.{ try json(rt, "{\"raw\":[\"a\",\"b\",\"c\"]}"), n(1), n(2) }), "a1b2c");
+    try test_runtime.expect_text(rt, call(rt, "String.raw", undef, &.{try json(rt, "{\"raw\":[\"x\",\"y\"]}")}), "xy");
+    try test_runtime.expect_text(rt, call(rt, "String.raw", undef, &.{try json(rt, "{\"raw\":{\"length\":0}}")}), "");
+    try test_runtime.expect_text(rt, call(rt, "String.raw", undef, &.{ try json(rt, "{\"raw\":\"abc\"}"), t(rt, "-"), t(rt, "+") }), "a-b+c");
+    try test_runtime.expect_thrown(rt, call(rt, "String.raw", undef, &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "String.raw", undef, &.{try json(rt, "{}")}), "TypeError");
+    // normalize in each form.
+    const decomposed = try test_runtime.call_value(rt, "String.fromCharCode", undef, &.{ n('e'), n(0x301) });
+    try expect_units(rt, call(rt, P ++ "normalize", t(rt, "\xe9"), &.{t(rt, "NFD")}), &.{ 'e', 0x301 });
+    try test_runtime.expect_text(rt, call(rt, P ++ "normalize", decomposed, &.{t(rt, "NFC")}), "\xe9");
+    try test_runtime.expect_text(rt, call(rt, P ++ "normalize", decomposed, &.{}), "\xe9");
+    try test_runtime.expect_text(rt, call(rt, P ++ "normalize", t(rt, "\xaa"), &.{t(rt, "NFKC")}), "a");
+    try expect_units(rt, call(rt, P ++ "normalize", t(rt, "\xbd"), &.{t(rt, "NFKD")}), &.{ '1', 0x2044, '2' });
+    try expect_units(rt, call(rt, P ++ "normalize", t(rt, "\xe9"), &.{t(rt, "NFKD")}), &.{ 'e', 0x301 });
+    try test_runtime.expect_text(rt, call(rt, P ++ "normalize", t(rt, "\xe9"), &.{t(rt, "NFC")}), "\xe9");
+    // A code point above U+FFFF becomes a surrogate pair.
+    try expect_units(rt, call(rt, "String.fromCodePoint", undef, &.{n(0x1F600)}), &.{ 0xD83D, 0xDE00 });
+    // Capital sigma lowers to the final form only at the end of a word.
+    const word = try test_runtime.call_value(rt, "String.fromCharCode", undef, &.{ n(0x391), n(0x3A3) });
+    try expect_units(rt, call(rt, P ++ "toLowerCase", word, &.{}), &.{ 0x3B1, 0x3C2 });
+    const inside = try test_runtime.call_value(rt, "String.fromCharCode", undef, &.{ n(0x391), n(0x3A3), n(0x391) });
+    try expect_units(rt, call(rt, P ++ "toLowerCase", inside, &.{}), &.{ 0x3B1, 0x3C3, 0x3B1 });
+    try expect_units(rt, call(rt, P ++ "toLowerCase", try test_runtime.call_value(rt, "String.fromCharCode", undef, &.{n(0x3A3)}), &.{}), &.{0x3C3});
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "padEnd", t(rt, "a"), &.{n(1e10)}), "RangeError");
+}
+
+test "String.prototype.replace with a function and literal dollars, includes of an object, matchAll of a string" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const t = test_runtime.text;
+    const call = test_runtime.call;
+    const undef = value_module.undefined_value;
+    const P = "String.prototype.";
+    const object = @import("../object.zig");
+    const define = @import("define.zig");
+    const of = test_runtime.lookup(rt, "Array.of");
+    try test_runtime.expect_text(rt, call(rt, P ++ "replace", t(rt, "abc"), &.{ t(rt, "b"), t(rt, "$x") }), "a$xc");
+    try test_runtime.expect_text(rt, call(rt, P ++ "replace", t(rt, "abc"), &.{ t(rt, "b"), t(rt, "$") }), "a$c");
+    try test_runtime.expect_text(rt, call(rt, P ++ "replace", t(rt, "abcb"), &.{ t(rt, "b"), of }), "ab,1,abcbcb");
+    try test_runtime.expect_text(rt, call(rt, P ++ "replaceAll", t(rt, "abcb"), &.{ t(rt, "b"), of }), "ab,1,abcbcb,3,abcb");
+    try test_runtime.expect_text(rt, call(rt, P ++ "replace", t(rt, "abc"), &.{ t(rt, "z"), t(rt, "y") }), "abc");
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "replace", t(rt, "abc"), &.{ t(rt, "b"), test_runtime.lookup(rt, "BigInt") }), "SyntaxError");
+    // An object without Symbol.match is searched for as its string.
+    const plain = try test_runtime.call_value(rt, "JSON.parse", undef, &.{t(rt, "{}")});
+    try test_runtime.expect_value(call(rt, P ++ "includes", t(rt, "abc[object Object]"), &.{plain}), value_module.true_value);
+    // matchAll of a string makes a global RegExp of it.
+    const iterator = try test_runtime.call_value(rt, P ++ "matchAll", t(rt, "a1b2"), &.{t(rt, "\\d")});
+    const matches = try test_runtime.call_value(rt, "Array.from", undef, &.{iterator});
+    try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, matches, define.key_of(rt, "length"))), 2);
+    // A RegExp-like argument with null flags is a TypeError.
+    const like = try test_runtime.call_value(rt, "JSON.parse", undef, &.{t(rt, "{\"flags\":null}")});
+    try object.set_property(rt, like, test_runtime.lookup(rt, "Symbol.match"), value_module.true_value);
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "matchAll", t(rt, "a"), &.{like}), "TypeError");
+    // Splitting the empty string on a non-empty separator gives one empty string.
+    const parts = try test_runtime.call_value(rt, P ++ "split", t(rt, ""), &.{t(rt, ",")});
+    try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, parts, define.key_of(rt, "length"))), 1);
+}

@@ -197,3 +197,76 @@ test "note_failed_write ends the program only for a second failure once tasks ru
     try std.testing.expect(!console.note_failed_write(rt));
     try std.testing.expect(console.note_failed_write(rt));
 }
+
+test "console.error, count, countReset, a failing assert, trace and dir write to closed streams" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    // console.count keeps its labels in a process-wide table whose memory this runtime owns.
+    defer console.counters = .empty;
+    const rt = harness.rt;
+    rt.platform.standard_output = 999_999;
+    rt.platform.standard_error = 999_999;
+    const t = test_runtime.text;
+    const n = test_runtime.number;
+    const undef = value_module.undefined_value;
+    const nested = try test_runtime.call_value(rt, "JSON.parse", undef, &.{t(rt, "{\"a\":[1,2]}")});
+    const calls = [_]struct { []const u8, []const value_module.Value }{
+        .{ "console.error", &.{ t(rt, "e"), n(1) } },
+        .{ "console.warn", &.{} },
+        .{ "console.count", &.{} },
+        .{ "console.count", &.{} },
+        .{ "console.count", &.{t(rt, "coverage-label")} },
+        .{ "console.countReset", &.{} },
+        .{ "console.countReset", &.{t(rt, "coverage-label")} },
+        .{ "console.countReset", &.{t(rt, "coverage-missing")} },
+        .{ "console.count", &.{} },
+        .{ "console.assert", &.{} },
+        .{ "console.assert", &.{ value_module.false_value, t(rt, "message %d"), n(3) } },
+        .{ "console.assert", &.{ n(0), nested } },
+        .{ "console.trace", &.{} },
+        .{ "console.trace", &.{ t(rt, "where"), nested } },
+        .{ "console.dir", &.{} },
+        .{ "console.dir", &.{nested} },
+        .{ "console.dir", &.{t(rt, "quoted")} },
+        .{ "console.groupCollapsed", &.{t(rt, "group")} },
+        .{ "console.log", &.{t(rt, "two\nlines")} },
+        .{ "console.groupEnd", &.{} },
+    };
+    for (calls) |entry| {
+        try test_runtime.expect_value(test_runtime.call(rt, entry[0], undef, entry[1]), undef);
+    }
+    try std.testing.expectEqual(@as(u64, 0), console.group_indentation);
+    try std.testing.expectEqual(@as(u64, 1), console.counters.get("default").?);
+    try std.testing.expectEqual(@as(u64, 0), console.counters.get("coverage-label").?);
+    try std.testing.expect(console.counters.get("coverage-missing") == null);
+    // A label that cannot become a string throws.
+    const symbol = try test_runtime.call_value(rt, "Symbol", undef, &.{});
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "console.count", undef, &.{symbol}), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "console.countReset", undef, &.{symbol}), "TypeError");
+}
+
+test "console.table rejects a column list whose length is not a number, and __table_keys skips primitives and symbols" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.platform.standard_output = 999_999;
+    const t = test_runtime.text;
+    const undef = value_module.undefined_value;
+    const gpa = runtime_state.system_allocator(rt);
+    const object = @import("../object.zig");
+    const rows = try test_runtime.call_value(rt, "JSON.parse", undef, &.{t(rt, "[{\"a\":1}]")});
+    const columns = try test_runtime.call_value(rt, "JSON.parse", undef, &.{t(rt, "{}")});
+    const symbol = try test_runtime.call_value(rt, "Symbol", undef, &.{});
+    try object.set_property(rt, columns, define.key_of(rt, "length"), symbol);
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "console.table", undef, &.{ rows, columns }), "TypeError");
+    var keys: std.ArrayList(value_module.Value) = .empty;
+    defer keys.deinit(gpa);
+    try console.__table_keys(rt, test_runtime.number(1), &keys);
+    try std.testing.expectEqual(@as(usize, 0), keys.items.len);
+    const keyed = try test_runtime.call_value(rt, "JSON.parse", undef, &.{t(rt, "{\"b\":2}")});
+    try object.set_property(rt, keyed, symbol, test_runtime.number(3));
+    try console.__table_keys(rt, keyed, &keys);
+    try std.testing.expectEqual(@as(usize, 1), keys.items.len);
+}
