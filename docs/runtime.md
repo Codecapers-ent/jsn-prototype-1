@@ -69,7 +69,7 @@ An environment is a heap cell with a header, a pointer to its parent environment
 
 ## Exceptions
 
-A runtime function or compiled function that throws stores the thrown value in the runtime state and returns the exception value. Its caller checks the result and jumps to its handler, or returns the exception value to its own caller. `catch` takes the pending value out of the runtime state. A `finally` block runs for a normal completion, a thrown exception, a `return`, a `break` and a `continue`, and so does the `return()` of a generator, which the runtime delivers as a special pending completion. Error objects record a stack text when they are created, which `Uncaught` output prints.
+A runtime function or compiled function that throws stores the thrown value in the runtime state and returns the exception value. Its caller checks the result and jumps to its handler, or returns the exception value to its own caller. `catch` takes the pending value out of the runtime state. A `finally` block runs for a normal completion, a thrown exception, a `return`, a `break` and a `continue`, and so does the `return()` of a generator, which the runtime delivers as a special pending completion. Error objects record a stack text when they are created, which `Uncaught` output prints. [code-generation.md](code-generation.md#exceptions) explains how compiled code checks for an exception after each call and how it lowers `try`, `catch` and `finally`.
 
 ## Coroutines: generators and async functions
 
