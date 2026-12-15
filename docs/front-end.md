@@ -11,7 +11,16 @@ The front end is everything the compiler does before lowering: it finds every mo
 | `src/lib/tokenizer.zig` | The tokenizer, which reads a stream and hands out one token at a time. |
 | `src/lib/unicode-identifiers.zig` | The Unicode 17.0 `ID_Start` and `ID_Continue` tables outside ASCII. |
 | `src/lib/parser.zig` | The parser's state and the helpers every grammar rule uses. |
-| `src/lib/parse-<area>.zig` | The grammar rules, one file per area: `statements`, `control-flow`, `operators`, `member-call`, `primary`, `functions`, `classes`, `patterns`, `modules`, and `scopes` for the early errors that depend on scopes. |
+| `src/lib/parse-statements.zig` | Statements, blocks and variable declarations: the items of a module, a block or a function body. It hands control flow, functions and classes to the files below. |
+| `src/lib/parse-control-flow.zig` | `if`, `switch`, every kind of loop, `break`, `continue` and `try`, with the context and scopes they open. |
+| `src/lib/parse-operators.zig` | Expressions from the comma operator down to unary and update expressions: assignment, `yield`, the conditional, binary and logical operators by precedence climbing, `**`, `await`, `++` and `--`. |
+| `src/lib/parse-member-call.zig` | Left-hand-side expressions: member access, calls, optional chains in one `ChainExpression`, tagged templates, `new`, `super`, `import()`, `import.meta`, async arrow functions, argument lists and template literals. |
+| `src/lib/parse-primary.zig` | Primary expressions: `this`, names, literals, regular expressions, array and object literals, parentheses, function and class expressions, arrow functions, and property names. |
+| `src/lib/parse-functions.zig` | Functions, arrow functions and methods: parameters, bodies, their early errors and the context that says where `await`, `yield`, `return`, `super`, `new.target` and `arguments` may stand. |
+| `src/lib/parse-classes.zig` | Classes: methods, fields, static blocks and private names, with their early errors. |
+| `src/lib/parse-patterns.zig` | Binding patterns, and the step that turns an expression already read into an assignment pattern or parameters once the parser reaches `=` or `=>`. |
+| `src/lib/parse-modules.zig` | `import` and `export` declarations, which hand each module specifier to the compiler. |
+| `src/lib/parse-scopes.zig` | The early errors that depend on scopes: a name declared twice, an export of an undeclared name and an export name used twice. |
 | `src/lib/syntax-tree.zig` | The syntax tree: ESTree's node types in three flat lists. |
 | `src/lib/scope-analysis.zig` | Scope analysis, which lowering runs first on the whole module. |
 | `src/lib/module-linker.zig` | Links the modules' imports, re-exports and namespaces on the calling thread. |
@@ -92,7 +101,7 @@ Each worker allocates from a `WorkerAllocator` of its own, so no two threads sha
 
 ## The parser
 
-The parser is a recursive-descent parser with one function for each rule of the grammar in [language.md](language.md). `parser.zig` holds its state and the helpers every rule uses; the rules themselves are in the `parse-<area>.zig` files.
+The parser is a recursive-descent parser with one function for each rule of the grammar in [language.md](language.md). `parser.zig` holds its state and the helpers every rule uses; the rules themselves are in the `parse-` files in the table above.
 
 - **One token ahead.** The parser keeps the current token and, when a rule calls `peek`, the one after. No list of tokens is ever built.
 - **One item at a time.** `parse_module_item` parses the next top-level item and returns its node, or null at the end of the module. The caller decides what to keep. The compiler keeps every item in one tree, because lowering needs the whole module. `jsn --parse` prints each item and clears the tree before the next one.
