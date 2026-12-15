@@ -79,7 +79,7 @@ Compiled code and the runtime meet at one calling convention, the C ABI of the t
 - **Generators and async functions.** A generator, an async function, an async generator and a module body with top-level `await` each run their ordinary compiled code on a coroutine stack of their own. `yield` and `await` are runtime calls that switch stacks. So lowering compiles these bodies like any other function.
 - **The stack.** Compiled code never checks the stack depth itself. It calls every JavaScript function through the runtime, which checks the stack pointer against a limit first and throws a catchable `RangeError` when the stack is nearly used up, as [stack-limits.md](stack-limits.md) explains.
 
-[runtime.md](runtime.md) explains each part of the runtime: the garbage collector, which [garbage-collection.md](garbage-collection.md) explains in full, strings, objects and prototypes, environments, exceptions, coroutines, the event loop and the built-ins.
+[runtime.md](runtime.md) explains each part of the runtime: the garbage collector, which [garbage-collection.md](garbage-collection.md) explains in full, strings, objects and prototypes, environments, exceptions, coroutines, the event loop and the built-ins, whose internals [builtin-internals.md](builtin-internals.md) explains.
 
 ## The runtime image
 
