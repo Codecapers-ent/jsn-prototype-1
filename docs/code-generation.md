@@ -130,7 +130,7 @@ A runtime function that throws stores the thrown value in the runtime state and 
 | 16 | `length` | The expected argument count. |
 | 20 | `name_length` | The byte length of the name that follows the record. |
 | 24 | `module_index` | The module's index in load order, filled in by the linker. |
-| 32 | `source_address` | The module's source text, for `Function.prototype.toString`. |
+| 32 | `source_address` | The module's source text, for `Function.prototype.toString`. Lowering never embeds a module's source, so it is always 0 and `toString` gives a placeholder. |
 | 40 | `source_start` and `source_length` | Where the function's source text is in the module's. |
 
 The prologue, from `emit_prologue`, reads the closure environment if the function needs it, opens the function's scope, keeps `this`, `new.target`, the home object and the function itself where its arrow functions can read them, creates the `arguments` object, binds the parameters with their defaults, patterns and rest, opens the body scope and creates the hoisted functions. A derived class constructor starts with `this` empty until `super(...)` runs.
