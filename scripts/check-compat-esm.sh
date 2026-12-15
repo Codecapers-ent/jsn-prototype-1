@@ -8,7 +8,8 @@
 #   its categories, up to the 2025 features. It is cloned into the result directory, and its data
 #   files are read with acorn, never run. Each test becomes one program that prints PASS when the
 #   test returns true or calls asyncTestPassed, and node v24 runs it too, so the checklist marks
-#   the tests node fails itself, such as those that need sloppy mode, which no module has.
+#   the tests node fails itself, such as those that need sloppy mode, which no module has. Tests
+#   that run source text, with eval or a Function constructor, are left out: jsn bans both.
 # - The ES module checks in compat/esm, one folder per check, whose main.js node runs as the
 #   reference. jsn passes one when its executable prints the same output and exit code.
 #
@@ -81,13 +82,14 @@ printf '{\n  "type": "module"\n}\n' > "$programs_directory/package.json"
 # whose subtests are made here the same way.
 #
 echo "Listing the tests of the compatibility table..."
+removed_file="$result_directory/removed.tsv"
 node --input-type=module - "$acorn_directory/node_modules/acorn/dist/acorn.mjs" \
-  "$compat_table_directory" "$programs_directory" "$jobs_file" <<'EOF'
+  "$compat_table_directory" "$programs_directory" "$jobs_file" "$removed_file" <<'EOF'
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [acornPath, tableDirectory, programsDirectory, jobsFile] = process.argv.slice(2);
+const [acornPath, tableDirectory, programsDirectory, jobsFile, removedFile] = process.argv.slice(2);
 const acorn = await import(pathToFileURL(acornPath).href);
 
 // The data files, with the label of each and how its categories become checklist categories.
@@ -168,10 +170,52 @@ function oneLine(value) {
   return value.replace(/[\t\r\n]+/g, " ").trim();
 }
 
+// Whether a test's code runs source text: it calls eval, calls or constructs Function with
+// arguments, constructs a subclass of Function, calls the constructor of a function expression
+// (AsyncFunction, GeneratorFunction or AsyncGeneratorFunction) with arguments, or gives Function
+// to Reflect.construct. jsn bans eval and these constructors (docs/scope.md), so such tests are
+// left out. Function() with no arguments runs no source text and stays in.
+function runsSourceText(code) {
+  let tree;
+  try {
+    tree = acorn.parse("function __compatTest() {\n" + code + "\n}", { ecmaVersion: "latest" });
+  } catch {
+    return false;
+  }
+  const isName = (node, name) => node?.type === "Identifier" && node.name === name;
+  const runs = node => {
+    if (node.type === "CallExpression" || node.type === "NewExpression") {
+      const callee = node.callee;
+      if (isName(callee, "eval") || (isName(callee, "Function") && node.arguments.length > 0)) {
+        return true;
+      }
+      if (callee.type === "MemberExpression" && !callee.computed && node.arguments.length > 0 &&
+        callee.property.name === "constructor" && /Function/.test(callee.object.type)) {
+        return true;
+      }
+      if (callee.type === "MemberExpression" && isName(callee.object, "Reflect") &&
+        callee.property.name === "construct" && isName(node.arguments[0], "Function")) {
+        return true;
+      }
+    }
+    return (node.type === "ClassDeclaration" || node.type === "ClassExpression") &&
+      isName(node.superClass, "Function");
+  };
+  const visit = node => runs(node) || Object.values(node).some(value =>
+    Array.isArray(value) ? value.some(item => typeof item?.type === "string" && visit(item)) :
+      typeof value?.type === "string" && visit(value));
+  return visit(tree);
+}
+
 const jobs = [];
 let count = 0;
 let order = 0;
+let leftOut = 0;
 function addTest(category, name, code) {
+  if (runsSourceText(code)) {
+    leftOut++;
+    return;
+  }
   count++;
   const file = join(programsDirectory, String(count).padStart(5, "0") + ".js");
   writeFileSync(file, prelude + "function __compatTest() {\n" + code +
@@ -246,7 +290,9 @@ for (const { file, category, order: orderOf } of files) {
 }
 jobs.sort((first, second) => first.order - second.order);
 writeFileSync(jobsFile, jobs.map(job => job.line).join("\n") + "\n");
-console.log("Listed " + count + " tests.");
+writeFileSync(removedFile, "`eval` and the `Function`, `AsyncFunction` and `GeneratorFunction`" +
+  " constructors\t" + leftOut + "\n");
+console.log("Listed " + count + " tests, leaving out " + leftOut + " that run source text.");
 EOF
 
 #
@@ -265,4 +311,6 @@ description+=" for ES5 to ES2025, run as an ES module, and the ES module checks 
 description+=" [compat/esm]($(compat_repository_url compat/esm)), each run under node"
 description+=" v$compat_node_major_version and compiled with jsn. A test of the table passes when"
 description+=" it returns true; a module check passes when jsn's output and exit code match node's."
+description+=" The table's tests that run source text, with eval or a Function constructor, are left"
+description+=" out, because jsn bans both ([docs/scope.md]($(compat_repository_url docs/scope.md)))."
 compat_write_checklist "ESM JavaScript compatibility" "$description" "$results_file"

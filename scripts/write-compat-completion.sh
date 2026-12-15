@@ -35,6 +35,7 @@ percent() {
 all_passed=0
 all_counted=0
 rows=""
+removed=""
 missing=""
 for result_directory in "$@"; do
   results_file="$result_directory/results.tsv"
@@ -49,6 +50,15 @@ for result_directory in "$@"; do
   all_passed=$((all_passed + passed))
   all_counted=$((all_counted + counted))
   rows="$rows| $title | $passed of $counted | $(percent "$passed" "$counted")% |"$'\n'
+  #
+  # removed.tsv, when a check writes one, names each feature whose checks were taken out of the
+  # checklist and how many: the feature, then the number of checks, separated by a tab.
+  #
+  if [ -s "$result_directory/removed.tsv" ]; then
+    while IFS=$'\t' read -r feature removed_count; do
+      removed="$removed| $title | $feature | $removed_count |"$'\n'
+    done < "$result_directory/removed.tsv"
+  fi
 done
 
 if [ -z "$rows" ]; then
@@ -67,6 +77,16 @@ trap 'rm -f "$completion_file"' EXIT
   echo "| Checklist | Checks passed | Completion |"
   echo "| --- | --- | --- |"
   printf '%s' "$rows"
+  if [ -n "$removed" ]; then
+    echo
+    echo "#### Features removed from the checklists"
+    echo
+    echo "These features are banned in jsn, so their checks are taken out and not counted."
+    echo
+    echo "| Checklist | Feature | Checks removed |"
+    echo "| --- | --- | --- |"
+    printf '%s' "$removed"
+  fi
   if [ -n "$missing" ]; then
     echo
     echo "Left out, since their check wrote no checklist:$missing"
