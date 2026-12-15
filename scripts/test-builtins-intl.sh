@@ -4,7 +4,7 @@
 # compiles it with the jsn compiler given as the first argument and runs the executable. The
 # executable must give exactly node's standard output, standard error, order of lines with both
 # streams in one file, and exit codes, also when every write to standard output fails. The examples
-# cover the Intl object, Intl.Collator, String.prototype.localeCompare and Intl.ListFormat,
+# cover the Intl object, its services, String.prototype.localeCompare and toLocaleString,
 # with English locales only.
 #
 

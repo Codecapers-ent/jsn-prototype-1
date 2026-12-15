@@ -140,7 +140,7 @@ fn throw_out_of_range(rt: *Runtime, comptime name: []const u8) Thrown {
 //
 // DefaultNumberOption: undefined as `fallback`, else a number from minimum to maximum, floored.
 //
-fn default_number_option(rt: *Runtime, value: Value, minimum: u32, maximum: u32, fallback: ?u32, comptime name: []const u8) Thrown!?u32 {
+pub fn default_number_option(rt: *Runtime, value: Value, minimum: u32, maximum: u32, fallback: ?u32, comptime name: []const u8) Thrown!?u32 {
     if (value == undefined_value) return fallback;
     const number = try conversions.to_number(rt, value);
     if (std.math.isNan(number) or number < @as(f64, @floatFromInt(minimum)) or number > @as(f64, @floatFromInt(maximum))) {
@@ -253,6 +253,22 @@ fn throw_invalid_unit(rt: *Runtime, kind: errors.ErrorKind, unit: Value) Thrown 
 }
 
 //
+// The numberingSystem option: V8's RangeError for a value that is not a Unicode type sequence,
+// and "latn", the one system jsn has, as the option ResolveLocale takes; any other is ignored.
+//
+pub fn read_numbering_system(rt: *Runtime, options: Value) Thrown!?[]const u8 {
+    const numbering_system = try intl.get_text_option(rt, options, "numberingSystem");
+    if (numbering_system == undefined_value) return null;
+    if (!collator.is_type_sequence(rt, numbering_system)) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Invalid numberingSystem : ");
+        errors.append_string(rt, &message, numbering_system);
+        return errors.throw_built(rt, .range_error, &message);
+    }
+    return if (string.equals_latin1(rt, numbering_system, "latn")) "latn" else null;
+}
+
+//
 // InitializeNumberFormat(numberFormat, locales, options).
 //
 pub fn initialize(rt: *Runtime, number_format_object: Value, locales: Value, options_argument: Value) Thrown!void {
@@ -264,17 +280,7 @@ pub fn initialize(rt: *Runtime, number_format_object: Value, locales: Value, opt
     }
     const options = try intl.coerce_options(rt, options_argument);
     try intl.read_locale_matcher(rt, options, owner);
-    const numbering_system = try intl.get_text_option(rt, options, "numberingSystem");
-    var numbering_option: ?[]const u8 = null;
-    if (numbering_system != undefined_value) {
-        if (!collator.is_type_sequence(rt, numbering_system)) {
-            var message: errors.MessageText = .empty;
-            errors.append_text(rt, &message, "Invalid numberingSystem : ");
-            errors.append_string(rt, &message, numbering_system);
-            return errors.throw_built(rt, .range_error, &message);
-        }
-        if (string.equals_latin1(rt, numbering_system, "latn")) numbering_option = "latn";
-    }
+    const numbering_option = try read_numbering_system(rt, options);
     const resolved = intl.resolve_locale(&requested, &.{.{ .key = "nu", .supported = &intl.supported_numbering_systems, .option = numbering_option }});
 
     // SetNumberFormatUnitOptions.
@@ -476,7 +482,7 @@ pub fn format_value(rt: *Runtime, number_format_object: Value, value: Value) Thr
     return string_of_parts(rt, arena, parts.items);
 }
 
-fn make_part(rt: *Runtime, part: pattern.Part, with_source: bool) Thrown!Value {
+pub fn make_part(rt: *Runtime, part: pattern.Part, with_source: bool) Thrown!Value {
     const made = object.create_plain_object(rt);
     try put(rt, made, "type", string.string_from_latin1(rt, part.kind.name()));
     try put(rt, made, "value", string.string_from_wtf8(rt, part.text));

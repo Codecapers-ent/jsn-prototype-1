@@ -139,6 +139,8 @@ pub const Intrinsic = enum(u32) {
     intl_number_format_prototype,
     intl_number_format_constructor,
     intl_plural_rules_prototype,
+    intl_relative_time_format_prototype,
+    intl_duration_format_prototype,
 };
 
 //
