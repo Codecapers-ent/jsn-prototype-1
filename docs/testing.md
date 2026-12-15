@@ -40,7 +40,7 @@ The examples are grouped by area:
 
 | Command | What it runs |
 | --- | --- |
-| `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test at once, with an overview of the results. |
+| `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test, as many at once as the machine has processors, with an overview of the results. |
 | `scripts/test-<name>.sh zig-out/bin/jsn` | One smoke test, such as `scripts/test-hello-world.sh` or `scripts/test-language-classes.sh`. |
 | `scripts/test-targets.sh zig-out/bin/jsn` | Compiles `examples/hello.js` for every target and checks each executable's file format and processor. Run it before a push: the workflows build and test each platform on its own runner. |
 

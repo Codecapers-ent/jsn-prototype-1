@@ -225,8 +225,9 @@ jobs:
         run: scripts/install-acorn.sh
 
       #
-      # Runs every smoke test at once but test-targets, which writes executables for other
-      # platforms and runs only by hand, and writes the overview to the run summary.
+      # Runs every smoke test but test-targets, which writes executables for other platforms and
+      # runs only by hand, as many at once as the runner has processors, and writes the overview to
+      # the run summary.
       #
       - name: Run the smoke tests
         run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
@@ -276,8 +277,9 @@ jobs:
         run: scripts/install-acorn.sh
 
       #
-      # Runs every smoke test at once but test-targets, which writes executables for other
-      # platforms and runs only by hand, and writes the overview to the run summary.
+      # Runs every smoke test but test-targets, which writes executables for other platforms and
+      # runs only by hand, as many at once as the runner has processors, and writes the overview to
+      # the run summary.
       #
       - name: Run the smoke tests
         run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
@@ -327,8 +329,9 @@ jobs:
         run: scripts/install-acorn.sh
 
       #
-      # Runs every smoke test at once but test-targets, which writes executables for other
-      # platforms and runs only by hand, and writes the overview to the run summary.
+      # Runs every smoke test but test-targets, which writes executables for other platforms and
+      # runs only by hand, as many at once as the runner has processors, and writes the overview to
+      # the run summary.
       #
       - name: Run the smoke tests
         run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
@@ -378,8 +381,9 @@ jobs:
         run: scripts/install-acorn.sh
 
       #
-      # Runs every smoke test at once but test-targets, which writes executables for other
-      # platforms and runs only by hand, and writes the overview to the run summary.
+      # Runs every smoke test but test-targets, which writes executables for other platforms and
+      # runs only by hand, as many at once as the runner has processors, and writes the overview to
+      # the run summary.
       #
       - name: Run the smoke tests
         run: scripts/test-examples.sh zig-out/bin/jsn tmp/examples test-targets
@@ -439,7 +443,8 @@ jobs:
         run: scripts/install-acorn.sh
 
       #
-      # Runs every smoke test at once and writes the overview to the run summary.
+      # Runs every smoke test, as many at once as the runner has processors, and writes the
+      # overview to the run summary.
       # Git Bash runs it, because the default shell on Windows is PowerShell.
       #
       - name: Run the smoke tests
