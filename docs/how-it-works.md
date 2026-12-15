@@ -89,7 +89,7 @@ The runtime is ordinary Zig, compiled for a freestanding target as a static posi
 
 jsn does not support `eval`. It compiles programs ahead of time, and a direct `eval` runs source text in the scope of its caller, which would need a compiler at run time and every binding the caller can see kept by name. So the parser reports a direct call `eval(...)` as a compile-time error, `eval is not supported: jsn compiles programs ahead of time`, with file, line and column, and the global `eval` function, reached by an indirect call, throws an `EvalError` with the same message.
 
-For the same reason the `Function` constructors are not supported: `new Function`, `Function(...)` and the generator and async function constructors throw an `EvalError` for source text, with a message such as `Function is not supported: jsn compiles programs ahead of time`. With no arguments, `Function` makes an empty function.
+For the same reason the `Function` constructors are not supported: `new Function`, `Function(...)` and the generator and async function constructors throw an `EvalError` for source text, with a message such as `Function is not supported: jsn compiles programs ahead of time`. With no arguments, `Function` makes an empty function. The runtime has no code that could compile at run time: no parser or lowering for source text and no executable memory, so all of a program's machine code is in the executable when it starts.
 
 ## Memory
 
