@@ -31,6 +31,8 @@ Every JavaScript value is a 64-bit word, NaN-boxed. A word whose top 16 bits are
 | `0xFFFD` | A BigInt. | The address of its heap cell. |
 | `0xFFFE` | An object, of any class. | The address of its heap cell. |
 
+[values-and-objects.md](values-and-objects.md) explains values, conversions, operators, strings, objects and functions in full.
+
 Numbers are always f64. The empty value marks a binding before its declaration runs, a hole in an array and a finished iterator. The exception value is what a function returns when it throws, with the thrown value in the runtime state.
 
 ## Garbage collector
@@ -58,7 +60,7 @@ Every object starts with four words: a header, its prototype, its property table
 
 - **Properties.** A property table stores an object's own properties in insertion order, with the key, the value or getter, the setter and the attributes of each. A table with many properties adds a hash index. Keys are interned strings, symbols or array indexes, so two keys are equal exactly when their words are equal.
 - **Elements.** An array keeps its indexed values in a dense value array, with the empty value for holes, while every element is an ordinary writable, enumerable and configurable data property. An element with other attributes, an accessor element or an index far past the end moves every element into the property table.
-- **Internal methods.** The runtime implements the essential internal methods of the specification, such as `[[Get]]`, `[[Set]]` and `[[DefineOwnProperty]]`, with the ordinary algorithms. Each exotic class, such as arrays, string wrappers, module namespaces, typed arrays, arguments objects and proxies, overrides the methods the specification gives it.
+- **Internal methods.** The runtime implements the essential internal methods of the specification, such as `[[Get]]`, `[[Set]]` and `[[DefineOwnProperty]]`, with the ordinary algorithms. Each exotic class, such as arrays, string wrappers, module namespaces, typed arrays and proxies, overrides the methods the specification gives it. Arguments objects are ordinary, because a module's code is strict and they are never mapped.
 - **Prototypes.** A property read walks the prototype chain from the object up. The realm creates every intrinsic prototype at startup, and classes and `Object.create` link new objects into the chain.
 
 ## Functions, closures and environments
@@ -69,7 +71,7 @@ An environment is a heap cell with a header, a pointer to its parent environment
 
 ## Exceptions
 
-A runtime function or compiled function that throws stores the thrown value in the runtime state and returns the exception value. Its caller checks the result and jumps to its handler, or returns the exception value to its own caller. `catch` takes the pending value out of the runtime state. A `finally` block runs for a normal completion, a thrown exception, a `return`, a `break` and a `continue`, and so does the `return()` of a generator, which the runtime delivers as a special pending completion. Error objects record a stack text when they are created, which `Uncaught` output prints. [code-generation.md](code-generation.md#exceptions) explains how compiled code checks for an exception after each call and how it lowers `try`, `catch` and `finally`.
+A runtime function or compiled function that throws stores the thrown value in the runtime state and returns the exception value. Its caller checks the result and jumps to its handler, or returns the exception value to its own caller. `catch` takes the pending value out of the runtime state. A `finally` block runs for a normal completion, a thrown exception, a `return`, a `break` and a `continue`, and so does the `return()` of a generator, which the runtime delivers as a special pending completion. Error objects have a `stack` accessor that builds the text on its first read, which `Uncaught` output prints. [code-generation.md](code-generation.md#exceptions) explains how compiled code checks for an exception after each call and how it lowers `try`, `catch` and `finally`.
 
 ## Coroutines: generators and async functions
 
@@ -94,7 +96,7 @@ The event loop follows Node's, which is built on libuv, so a program prints its 
 
 The realm holds every built-in object of ECMAScript 2025, from `Object` and `Array` to `Promise`, `Proxy`, the iterator helpers and the typed arrays. Each area of built-ins is one file in `src/runtime/builtins`, and the registry installs each one on the realm at startup. [builtin-internals.md](builtin-internals.md) explains how an area is put together and the internals of the Map and Set tables, Proxy, typed arrays, Date, number formatting and `inspect`.
 
-The runtime also gives programs the globals of Node that JavaScript programs use most: `console` with `console.log` and its relatives, formatted the way Node's `util.inspect` formats them, and the timer functions. `console.log` writes each line with one write call, and a failed or short write ends the program with exit code 1.
+The runtime also gives programs the globals of Node that JavaScript programs use most: `console` with `console.log` and its relatives, formatted the way Node's `util.inspect` formats them, and the timer functions. `console.log` writes each line with one write call. As in Node, a failed write to standard output is ignored while the module graph runs, and once the event loop runs callbacks, a failed write after an earlier one ends the program with exit code 1.
 
 Regular expressions run on the runtime's own engine: a parser from the pattern to a tree and a backtracking matcher with every flag of ECMAScript 2025, `v` included. [regexp.md](regexp.md) explains the engine in full. BigInts store their magnitude as 64-bit limbs and compute with Zig's big integer library.
 
