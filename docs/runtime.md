@@ -92,7 +92,7 @@ The event loop follows Node's, which is built on libuv, so a program prints its 
 
 ## The built-ins
 
-The realm holds every built-in object of ECMAScript 2025, from `Object` and `Array` to `Promise`, `Proxy`, the iterator helpers and the typed arrays. Each area of built-ins is one file in `src/runtime/builtins`, and the registry installs each one on the realm at startup.
+The realm holds every built-in object of ECMAScript 2025, from `Object` and `Array` to `Promise`, `Proxy`, the iterator helpers and the typed arrays. Each area of built-ins is one file in `src/runtime/builtins`, and the registry installs each one on the realm at startup. [builtin-internals.md](builtin-internals.md) explains how an area is put together and the internals of the Map and Set tables, Proxy, typed arrays, Date, number formatting and `inspect`.
 
 The runtime also gives programs the globals of Node that JavaScript programs use most: `console` with `console.log` and its relatives, formatted the way Node's `util.inspect` formats them, and the timer functions. `console.log` writes each line with one write call, and a failed or short write ends the program with exit code 1.
 

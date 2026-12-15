@@ -1,0 +1,145 @@
+# Built-in internals
+
+Most built-ins are short Zig functions that follow the specification's steps. A few have data structures or behaviour that someone about to change them needs to know first. This doc covers those: the Map and Set tables, Proxy, typed arrays and buffers, Date and local time, number formatting and `inspect`. [regexp.md](regexp.md) covers regular expressions, and [garbage-collection.md](garbage-collection.md) covers how WeakMap, WeakSet, WeakRef and FinalizationRegistry are traced.
+
+## How a built-in area is put together
+
+Each area of built-ins is one file in `src/runtime/builtins` with an `install` function. `registry.zig` calls every area's `install` in an order where each finds the intrinsics it builds on: the fundamental objects first, constructors after `Function.prototype`, iterators after `%IteratorPrototype%`.
+
+An area makes its functions with `define.zig`. A native body is a Zig function of the runtime and one `NativeCall` that returns `Thrown!Value`, so a throw is a Zig error. `define.zig` wraps it into a function with the compiled-function signature, so the runtime calls native and compiled functions the same way, and gives methods, getters, constants and constructors the attributes the specification gives built-ins.
+
+An object class of its own, such as a Map's entries or a Date's time, goes in `object_layout.ObjectClass` with a layout struct after the four common object words. Its extra words may only be values, raw heap pointers or integers, so the collector needs no new tracing (see [garbage-collection.md](garbage-collection.md#objects)).
+
+`registry.zig` lists the steps for adding an area.
+
+## Map, Set, WeakMap and WeakSet
+
+`collection-table.zig` holds the table behind all four, and `builtins/collections.zig` the constructors, prototypes, iterators, `Map.groupBy` and the ES2025 Set methods.
+
+A collection object has four words after the common ones, and a fifth for the table:
+
+| Word | Holds |
+| --- | --- |
+| `entries` | a value array of key and value pairs, in insertion order |
+| `used` | the pairs written so far, deleted ones included |
+| `size` | the live entries |
+| `index` | a byte array cell holding the hash index, or 0 before the first entry |
+| `active_iterators` | the iterators and `forEach` loops running over the collection |
+
+A Set stores each value as a key and ignores the value half of the pair.
+
+```mermaid
+flowchart LR
+    subgraph index["Hash index: u32 slots"]
+        s0["0: free"]
+        s1["1: entry 2"]
+        s2["2: entry 0"]
+        s3["3: entry 1, deleted"]
+    end
+    subgraph entries["Entries: key, value pairs in insertion order"]
+        e0["0: 'a', 1"]
+        e1["1: EMPTY, undefined"]
+        e2["2: 'c', 3"]
+    end
+    s2 --> e0
+    s3 --> e1
+    s1 --> e2
+```
+
+**The index.** An open-addressing hash table with linear probing. Each slot is a `u32` holding an entry position plus one, or 0 when free. Its size is a power of two, at least 8, and at least four times the entries it was built for, so it stays under half full. `rebuild_index` makes a new one when an insert would take it past half full.
+
+**Hashing.** Keys compare with SameValueZero, so the hash agrees with it: every NaN hashes the same, `-0` the same as `+0`, a string by its contents (`string.hash_of`), a BigInt by its number value, and anything else, objects and symbols included, by the bits of the value itself. That last rule uses the object's address, which works because the collector never moves a cell.
+
+**Deleting.** `remove` writes the special EMPTY value over the key and `undefined` over the value, and leaves the index slot where it is. Probing walks past it, because the slot still points at a position, and `find` skips any position whose key is EMPTY. Iterators skip EMPTY keys too.
+
+**Compacting.** When the entries array is full and more than half of the pairs written are deleted, `__reserve` drops the deleted pairs and rebuilds the index. It compacts only when `active_iterators` is 0, because an iterator holds a position in the entries array, and moving the pairs would make it skip or repeat entries.
+
+**Iterators.** A Map or Set iterator holds the collection, a position and a kind (keys, values or entries). Creating one raises `active_iterators`, and it is lowered when `next` runs off the end. `forEach` and the Set methods that loop raise it for the length of the loop. Because iteration is by position, an entry added during iteration is seen, and one deleted before the iterator reaches it is not, as the specification asks.
+
+An iterator that is never run to the end, for example one a `for...of` loop leaves with `break`, never lowers the count, because Map and Set iterators have no `return` method and nothing lowers it when the iterator is collected. From then on that collection's deleted pairs are never dropped: `__reserve` grows the entries array instead, and `clear` empties the pairs without resetting `used`. A collection used as a queue after such a loop keeps growing.
+
+**`clear`.** Marks every pair EMPTY. When no iterator runs, it also resets `used` to 0 and empties the index; otherwise running iterators keep their position and see entries added later.
+
+**The weak kinds.** WeakMap and WeakSet use the same table. The collector treats their entries as ephemerons and clears dead ones, as [garbage-collection.md](garbage-collection.md#weak-references-and-finalization) explains. The comment at the top of `builtins/collections.zig` still says the weak kinds hold their keys strongly because the collector has no ephemeron pass; that is out of date.
+
+## Proxy
+
+`proxy.zig` holds the Proxy exotic object and its thirteen internal methods, and `builtins/proxy-reflect.zig` the `Proxy` constructor, `Proxy.revocable` and `Reflect`.
+
+A proxy object has two words after the common ones: `target` and `handler`. `create` copies the target's callable and constructor flags onto the proxy, so a proxy of a function can be called. Revoking sets both words to null.
+
+`object.zig` and `function.zig` switch on the object class, and their `.proxy` cases call `proxy.zig`. Each internal method:
+
+1. Calls `get_trap`, which throws a `TypeError` for a revoked proxy, reads the trap from the handler with an ordinary property get, and throws if it is neither callable nor `undefined` or `null`.
+2. With no trap, does the same operation on the target, through `object.zig`, so a chain of proxies with no traps is a chain of Zig calls.
+3. With a trap, calls it through `function.call` and checks the result against the target's invariants, as section 10.5 lists for each method. A broken invariant throws a `TypeError` naming the trap, with V8's message.
+
+A call through a trap goes through `invoke_code` and its stack check, but forwarding to a target with no trap doesn't, so a very long chain of proxies with no traps is not covered by the checks in [stack-limits.md](stack-limits.md).
+
+## ArrayBuffer, typed arrays and DataView
+
+| File | What it does |
+| --- | --- |
+| `typed-array-buffer.zig` | The ArrayBuffer and SharedArrayBuffer layout, allocation, detaching and resizing. |
+| `typed-array-elements.zig` | The twelve element types, their sizes, and the conversion between numbers and raw bytes in either byte order. |
+| `typed-array-object.zig` | The typed array layout, bounds and length rules, and the integer-indexed exotic object's internal methods. |
+| `builtins/typed-arrays.zig`, `builtins/typed-array-methods.zig` | The constructors, `%TypedArray%` and its prototype methods. |
+| `builtins/data-view.zig` | DataView. |
+| `builtins/atomics.zig` | Atomics. |
+
+**Buffers.** A buffer object holds `data`, a byte array cell with the bytes after its 8-byte header, or 0 when the buffer is empty or detached; `byte_length`; `max_byte_length`; and flags for resizable, detached and shared. A buffer is limited to 4 GiB; a larger length throws `RangeError: Array buffer allocation failed`.
+
+A resizable buffer allocates all `max_byte_length` bytes when it is created, so its data never moves and every view keeps one data address. `resize` only changes `byte_length`. Shrinking zeroes the bytes it drops, so growing again reads zeros, as the specification asks. Detaching (`transfer`) drops the data cell and sets both lengths to 0.
+
+A program runs on one agent, so a SharedArrayBuffer is an ordinary buffer that is never detached and only grows, and Atomics operations are ordinary reads and writes. `Atomics.wait` can never be woken by another agent, and `notify` wakes only this agent's `waitAsync` waiters.
+
+**Typed arrays.** A typed array holds its `buffer`, `byte_offset`, `array_length`, an element type and a length-tracking flag. A view made on a resizable buffer without a length tracks the buffer: its length is worked out from the buffer's current `byte_length` each time. `is_out_of_bounds` and `length_of` implement IsTypedArrayOutOfBounds and TypedArrayLength, so a view whose buffer shrank below it reads as length 0.
+
+Elements are read and written as raw bits through `load_element_bits` and `store_element_bits`, in little-endian order, the order of both targets. `number_to_bits` and `bits_to_number` do NumericToRawBytes and RawBytesToNumeric, with modular integers for the integer types, clamping for `Uint8ClampedArray` and Float16 conversion. BigInt64 and BigUint64 store the 64-bit pattern the caller computed with `BigInt.asIntN` or `asUintN`. DataView uses the same functions with the byte order the call asks for.
+
+The integer-indexed exotic object methods in `typed-array-object.zig` return null for a key that isn't a canonical numeric string, so `object.zig` falls back to the ordinary method for other keys.
+
+## Date and local time
+
+`builtins/date.zig` holds `Date`. A Date object is a wrapper whose primitive is its time value: milliseconds since 1970-01-01T00:00:00Z, or NaN. Time values are limited to 100,000,000 days either side of the epoch.
+
+**Local time.** `local_offset_milliseconds` asks the platform for the offset of local time from UTC at a given moment, as [executables.md](executables.md#the-platform-interface) explains:
+
+- Linux answers 0, so on Linux every Date method works in UTC, whatever the machine's time zone.
+- macOS answers from `localtime_r`'s `tm_gmtoff`.
+- Windows converts the moment with `SystemTimeToTzSpecificLocalTime`, which applies that year's daylight saving rules.
+
+`local_time` adds the offset. `utc_time` goes the other way, which needs the offset at a moment not yet known, so it guesses with the offset at the local time read as UTC, then uses the offset at that guess. That gives the right answer except in the hour a daylight saving change skips or repeats.
+
+**String forms.** `toString`, `toDateString`, `toTimeString` and `toUTCString` follow the specification's formats. The zone is written as `GMT+hhmm`. At offset 0 it adds ` (Coordinated Universal Time)`, as V8 does, but at any other offset it writes no zone name, where node writes one such as `(Australian Eastern Daylight Time)`. So `toString` differs from node's in any zone but UTC.
+
+The `toLocale` methods have no locale data: they write node's `en-US` form for every locale, and read only the `timeZone` option (UTC and its aliases, otherwise local time), `hour12`, `weekday`, `year`, `month`, `day`, `hour`, `minute` and `second`.
+
+**Parsing.** `Date.parse` and the constructor read the ISO format the specification defines with `parse_iso`, and otherwise the forms `toString` and `toUTCString` write, and similar ones, with `parse_legacy`. A date without a zone is local time, except an ISO date with no time, which is UTC, as the specification says.
+
+## Number formatting
+
+`number-format.zig` converts numbers to strings and back, and `builtins/number-methods.zig` holds `toFixed`, `toExponential`, `toPrecision` and `toLocaleString`.
+
+- **Number to string.** `shortest_digits` gets the fewest decimal digits that read back as the same number, with Zig's Ryu implementation in `std.fmt.float`. `format_number` lays them out as Number::toString says: plain digits when the decimal exponent is from -6 to 21, and exponent form outside that, so `1e21` and `1e-7` print with an exponent.
+- **Other radixes.** `format_number_radix` follows V8's DoubleToRadixCString, writing fraction digits until the rest is shorter than half the distance to the next number, so `toString(2)` and the like give the same digits as node.
+- **String to number.** `string_to_number` trims white space and line terminators, then reads the StringNumericLiteral grammar: `Infinity`, decimal literals checked by `is_decimal_literal` and read with `std.fmt.parseFloat`, and `0x`, `0o` and `0b` integers. Integers of any length round correctly to the nearest number, ties to even: past 64 bits, `__parse_integer_digits_wide` keeps the leading bits and a sticky bit for the rest.
+- **`toFixed`, `toExponential`, `toPrecision`.** These need the exact decimal value of the number, not the shortest digits, so they compute with Zig's big integers: `round_scaled` gives round(number × 10^scale) exactly, ties rounding up, and the digits come from that.
+- **`toLocaleString`.** No locale data: node's `en-US` form for every locale, with the options ignored. The integer digits are grouped in threes with `,`, there are at most three fraction digits, and infinity is `∞`.
+
+## inspect
+
+`inspect.zig` formats values the way node's `util.inspect` does with its default options. `console.log` uses it for every argument that isn't a string, the uncaught error report uses it, and error messages use it to name values.
+
+The defaults are node's: depth 2, break length 80, compact 3, at most 100 array items and strings of at most 10,000 units. The functions follow node's own (`formatValue`, `formatRaw`, `reduceToSingleString`, `groupArrayElements` and so on), and keep node's names in their comments, so a difference from node can be traced to the matching step of node's code.
+
+- **Cycles.** A `Context` keeps the objects being formatted. Meeting one again writes `[Circular *n]`, and the object it leads back to gets `<ref *n>` in front.
+- **Layout.** Each object's entries are formatted first. `reduce_to_single_string` puts them on one line when they fit in the break length and the object is within the compact levels, and otherwise one per line. Arrays of more than six short items are laid out in aligned columns.
+- **What it reads.** It reads own properties and the constructor name and `Symbol.toStringTag` through ordinary property gets, which can run getters on the prototype chain, so it can throw. It doesn't call getters of the value's own accessor properties; it writes `[Getter]`, `[Setter]` or `[Getter/Setter]` for them, as node does.
+- **Memory.** The text is built in memory from the runtime's system allocator, and running out of memory there ends the process.
+
+Depth 2 keeps the recursion short, which is why `inspect` needs no stack check of its own.
+
+## Tests
+
+Each built-in area has a `<area>.test.zig` beside it that calls its native bodies through a test runtime, and `collection-table.test.zig`, `typed-array-*.test.zig` and `number-format.test.zig` test the files above directly. The examples in `examples/builtins` cover each area, and the smoke tests compare their output with node's.
