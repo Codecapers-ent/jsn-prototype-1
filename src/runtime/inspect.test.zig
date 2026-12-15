@@ -329,3 +329,16 @@ fn descriptor_of(rt: *Runtime, value: Value) !Value {
     try put(rt, made, "value", value);
     return made;
 }
+
+test "a tag that ends with a dot and the constructor's name replaces the constructor" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    try expect_inspect(rt, try make(rt, "Intl.Collator", &.{}), "Intl.Collator {}");
+    try expect_inspect(rt, try make(rt, "Intl.ListFormat", &.{}), "Intl.ListFormat {}");
+    const map = try make(rt, "Map", &.{});
+    const tag = runtime_state.well_known_symbol(rt, .to_string_tag);
+    object.define_builtin_property(rt, map, tag, text_of(rt, "X.Map"));
+    try expect_inspect(rt, map, "X.Map(0) {}");
+}

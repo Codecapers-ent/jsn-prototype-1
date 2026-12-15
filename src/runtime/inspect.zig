@@ -480,8 +480,14 @@ pub const Frame = struct {
 pub fn format_raw(rt: *Runtime, context: *Context, text: *Text, value: Value, recurse_times: u64) Thrown!void {
     const gpa = runtime_state.system_allocator(rt);
     const class = object_layout.class_of(value);
-    const constructor = try constructor_name_of(rt, value);
-    const tag = try string_tag_of(rt, value, constructor);
+    var constructor = try constructor_name_of(rt, value);
+    var tag = try string_tag_of(rt, value, constructor);
+    if (tag) |tag_text| {
+        if (__tag_qualifies_name(rt, tag_text, constructor)) {
+            constructor = tag_text;
+            tag = null;
+        }
+    }
     var keys = try own_enumerable_keys(rt, value, class);
     var frame: Frame = .{ .class = class };
     defer frame.base.deinit(gpa);
@@ -830,6 +836,31 @@ pub fn __is_instance(rt: *Runtime, value: Value, constructor: Value) Thrown!bool
         current = try object.get_prototype_of(rt, current);
     }
     return false;
+}
+
+//
+// Node prints a tag such as `Intl.Collator` in place of the constructor name `Collator` when the
+// tag ends with a dot followed by that name.
+//
+pub fn __tag_qualifies_name(rt: *Runtime, tag: Value, constructor: ?Value) bool {
+    const name = constructor orelse return false;
+    const tag_units = string.units_of(rt, tag);
+    const name_units = string.units_of(rt, name);
+    const tag_length = string.units_length(tag_units);
+    const name_length = string.units_length(name_units);
+    if (tag_length <= name_length) {
+        return false;
+    }
+    const start = tag_length - name_length;
+    if (string.unit_at(tag_units, start - 1) != '.') {
+        return false;
+    }
+    for (0..name_length) |index| {
+        if (string.unit_at(tag_units, start + index) != string.unit_at(name_units, index)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 //
