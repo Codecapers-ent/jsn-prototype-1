@@ -233,3 +233,122 @@ test "component_of and is_utc_zone read option values" {
     try expect(!date.is_utc_zone("America/New_York"));
     try expect(!date.is_utc_zone("Europe/Amsterdam/Long"));
 }
+
+test "local time getters, setters, setYear and Date.parse agree with the time zone offset" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const n = test_runtime.number;
+    const nan = std.math.nan(f64);
+    const call = test_runtime.call;
+    const P = "Date.prototype.";
+    // new Date(2000, 0, 1) is local midnight: its fields read back in any time zone.
+    const local = test_runtime.construct(rt, "Date", &.{ n(2000), n(0), n(1) }).value;
+    const local_getters = [_]struct { []const u8, f64 }{
+        .{ "getFullYear", 2000 }, .{ "getMonth", 0 },   .{ "getDate", 1 },         .{ "getDay", 6 },
+        .{ "getHours", 0 },       .{ "getMinutes", 0 }, .{ "getSeconds", 0 },      .{ "getMilliseconds", 0 },
+        .{ "getYear", 100 },
+    };
+    inline for (local_getters) |entry| {
+        try test_runtime.expect_number(call(rt, P ++ entry[0], local, &.{}), entry[1]);
+    }
+    const midnight = value_module.to_number_unchecked(try test_runtime.call_value(rt, P ++ "getTime", local, &.{}));
+    const offset = value_module.to_number_unchecked(try test_runtime.call_value(rt, P ++ "getTimezoneOffset", local, &.{}));
+    try expectEqual(@as(f64, 946684800000), midnight - offset * 60000);
+    // Date.parse of a date-time with no offset reads local time.
+    try test_runtime.expect_number(call(rt, "Date.parse", value_module.undefined_value, &.{test_runtime.text(rt, "2000-01-01T00:00")}), midnight);
+    // Local setters.
+    const target = test_runtime.construct(rt, "Date", &.{ n(2000), n(0), n(1) }).value;
+    _ = try test_runtime.call_value(rt, P ++ "setHours", target, &.{ n(5), n(6), n(7), n(8) });
+    try test_runtime.expect_number(call(rt, P ++ "getHours", target, &.{}), 5);
+    try test_runtime.expect_number(call(rt, P ++ "getMinutes", target, &.{}), 6);
+    try test_runtime.expect_number(call(rt, P ++ "getSeconds", target, &.{}), 7);
+    try test_runtime.expect_number(call(rt, P ++ "getMilliseconds", target, &.{}), 8);
+    _ = try test_runtime.call_value(rt, P ++ "setMonth", target, &.{ n(1), n(3) });
+    try test_runtime.expect_number(call(rt, P ++ "getMonth", target, &.{}), 1);
+    try test_runtime.expect_number(call(rt, P ++ "getDate", target, &.{}), 3);
+    _ = try test_runtime.call_value(rt, P ++ "setFullYear", target, &.{n(2010)});
+    try test_runtime.expect_number(call(rt, P ++ "getFullYear", target, &.{}), 2010);
+    try test_runtime.expect_number(call(rt, P ++ "setFullYear", target, &.{n(std.math.inf(f64))}), nan);
+    const invalid = test_runtime.construct(rt, "Date", &.{n(nan)}).value;
+    try test_runtime.expect_number(call(rt, P ++ "setHours", invalid, &.{n(1)}), nan);
+    try test_runtime.expect_number(call(rt, P ++ "setFullYear", invalid, &.{n(2000)}), midnight);
+    // setYear: two-digit years are 19xx; NaN makes the date invalid; an invalid date starts at +0.
+    const year = test_runtime.construct(rt, "Date", &.{ n(2000), n(0), n(1) }).value;
+    const in_1999 = value_module.to_number_unchecked(try test_runtime.call_value(rt, "Date.prototype.valueOf", test_runtime.construct(rt, "Date", &.{ n(1999), n(0), n(1) }).value, &.{}));
+    try test_runtime.expect_number(call(rt, P ++ "setYear", year, &.{n(99)}), in_1999);
+    try test_runtime.expect_number(call(rt, P ++ "getFullYear", year, &.{}), 1999);
+    try test_runtime.expect_number(call(rt, P ++ "getYear", year, &.{}), 99);
+    _ = try test_runtime.call_value(rt, P ++ "setYear", year, &.{n(2005.7)});
+    try test_runtime.expect_number(call(rt, P ++ "getFullYear", year, &.{}), 2005);
+    try test_runtime.expect_number(call(rt, P ++ "setYear", year, &.{n(nan)}), nan);
+    try test_runtime.expect_number(call(rt, P ++ "getTime", year, &.{}), nan);
+    _ = try test_runtime.call_value(rt, P ++ "setYear", year, &.{n(2000)});
+    try test_runtime.expect_number(call(rt, P ++ "getFullYear", year, &.{}), 2000);
+    try test_runtime.expect_number(call(rt, P ++ "getMonth", year, &.{}), 0);
+    try test_runtime.expect_number(call(rt, P ++ "getDate", year, &.{}), 1);
+    try test_runtime.expect_number(call(rt, P ++ "getHours", year, &.{}), 0);
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "setYear", n(1), &.{n(2000)}), "TypeError");
+}
+
+test "toLocaleString reads its options and Symbol.toPrimitive orders its conversions" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const n = test_runtime.number;
+    const t = test_runtime.text;
+    const undef = value_module.undefined_value;
+    const call = test_runtime.call;
+    const object = @import("../object.zig");
+    const function = @import("../function.zig");
+    const define = @import("define.zig");
+    const P = "Date.prototype.";
+    const options = struct {
+        fn of(runtime: anytype, json: []const u8) !value_module.Value {
+            return test_runtime.call_value(runtime, "JSON.parse", value_module.undefined_value, &.{test_runtime.text(runtime, json)});
+        }
+    }.of;
+    const time = test_runtime.construct(rt, "Date", &.{n(1706738709000)}).value; // 2024-01-31T22:05:09Z
+    const en = t(rt, "en-US");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toLocaleString", time, &.{ en, try options(rt, "{\"timeZone\":\"UTC\"}") }), "1/31/2024, 10:05:09 PM");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toLocaleDateString", time, &.{ en, try options(rt, "{\"timeZone\":\"utc\",\"month\":\"long\",\"day\":\"numeric\"}") }), "January 31");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toLocaleTimeString", time, &.{ en, try options(rt, "{\"timeZone\":\"Etc/UTC\",\"hour12\":false}") }), "22:05:09");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toLocaleString", time, &.{ en, try options(rt, "{\"timeZone\":\"UTC\",\"year\":\"2-digit\",\"month\":\"2-digit\",\"day\":\"2-digit\"}") }), "01/31/24");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toLocaleTimeString", time, &.{ en, try options(rt, "{\"timeZone\":\"UTC\",\"hour\":\"2-digit\",\"minute\":\"2-digit\"}") }), "10:05 PM");
+    try test_runtime.expect_text(rt, call(rt, P ++ "toLocaleDateString", time, &.{ en, try options(rt, "{\"timeZone\":\"zulu\",\"weekday\":\"long\",\"month\":\"short\",\"day\":\"numeric\"}") }), "Wednesday, Jan 31");
+    const bad_options = [_][]const u8{ "{\"month\":\"wide\"}", "{\"year\":\"num\\u00e9rique\"}", "{\"day\":\"aaaaaaaaaaaaaaaaaaaaaaaa\"}" };
+    for (bad_options) |json| {
+        try test_runtime.expect_thrown(rt, call(rt, P ++ "toLocaleString", time, &.{ en, try options(rt, json) }), "RangeError");
+    }
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "toLocaleString", time, &.{ en, value_module.null_value }), "TypeError");
+    const symbol_option = try options(rt, "{}");
+    try object.set_property(rt, symbol_option, define.key_of(rt, "month"), try test_runtime.call_value(rt, "Symbol", undef, &.{}));
+    try test_runtime.expect_thrown(rt, call(rt, P ++ "toLocaleString", time, &.{ en, symbol_option }), "TypeError");
+    const invalid = test_runtime.construct(rt, "Date", &.{n(std.math.nan(f64))}).value;
+    inline for (.{ "toLocaleString", "toLocaleDateString", "toLocaleTimeString" }) |name| {
+        try test_runtime.expect_text(rt, call(rt, P ++ name, invalid, &.{}), "Invalid Date");
+    }
+    // Date.prototype[Symbol.toPrimitive].
+    const prototype = test_runtime.lookup(rt, "Date.prototype");
+    const method = try object.get_property(rt, prototype, test_runtime.lookup(rt, "Symbol.toPrimitive"));
+    const epoch = test_runtime.construct(rt, "Date", &.{n(0)}).value;
+    try test_runtime.expect_number(test_runtime.outcome_of(rt, function.call(rt, method, epoch, &.{t(rt, "number")})), 0);
+    inline for (.{ "string", "default" }) |hint| {
+        switch (test_runtime.outcome_of(rt, function.call(rt, method, epoch, &.{t(rt, hint)}))) {
+            .value => |value| try expect(value_module.is_string(value)),
+            .thrown => return error.TestUnexpectedThrow,
+        }
+    }
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, method, epoch, &.{t(rt, "bad")})), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, method, epoch, &.{})), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, method, epoch, &.{n(1)})), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, method, n(1), &.{t(rt, "number")})), "TypeError");
+    // valueOf of a plain object returns the object, so "number" falls back to toString.
+    const plain = try options(rt, "{}");
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, function.call(rt, method, plain, &.{t(rt, "number")})), "[object Object]");
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, function.call(rt, method, plain, &.{t(rt, "string")})), "[object Object]");
+    const unconvertible = try options(rt, "{\"toString\":1,\"valueOf\":2}");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, method, unconvertible, &.{t(rt, "number")})), "TypeError");
+}

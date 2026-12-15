@@ -122,3 +122,195 @@ test "the GeneratorFunction, AsyncGeneratorFunction and AsyncFunction constructo
     try testing.expectEqual(expected, try object.get_prototype_of(rt, rt.pending_exception));
     rt.pending_exception = undefined_value;
 }
+
+const object_module = @import("../object.zig");
+const define_module = @import("define.zig");
+
+//
+// Reads a property of an object; a throw fails the test.
+//
+fn get(rt: anytype, target: value_module.Value, name: []const u8) !value_module.Value {
+    return object_module.get_property(rt, target, define_module.key_of(rt, name)) catch error.TestUnexpectedThrow;
+}
+
+//
+// Checks an iterator result: its done flag and, when given, its value.
+//
+fn expect_result(rt: anytype, outcome: test_runtime.Outcome, value: ?value_module.Value, done: bool) !void {
+    const result = switch (outcome) {
+        .value => |result| result,
+        .thrown => return error.TestUnexpectedThrow,
+    };
+    try testing.expectEqual(value_module.from_boolean(done), try get(rt, result, "done"));
+    try testing.expectEqual(value orelse undefined_value, try get(rt, result, "value"));
+}
+
+//
+// Calls the getter or setter of an accessor of Iterator.prototype.
+//
+fn call_accessor(rt: anytype, key: value_module.Value, setter: bool, this: value_module.Value, arguments: []const value_module.Value) test_runtime.Outcome {
+    var descriptor: object_module.PropertyDescriptor = .{};
+    const found = object_module.get_own_property(rt, test_runtime.lookup(rt, "Iterator.prototype"), key, &descriptor) catch false;
+    std.debug.assert(found);
+    const function = @import("../function.zig");
+    return test_runtime.outcome_of(rt, function.call(rt, if (setter) descriptor.setter else descriptor.getter, this, arguments));
+}
+
+test "Iterator as a base class and the Iterator.prototype accessor setters" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const prototype = test_runtime.lookup(rt, "Iterator.prototype");
+    // Reflect.construct(Iterator, [], Array): new.target is not Iterator, so it constructs.
+    const made = try test_runtime.call_value(rt, "Reflect.construct", undefined_value, &.{
+        test_runtime.lookup(rt, "Iterator"),
+        try test_runtime.call_value(rt, "Array.of", undefined_value, &.{}),
+        test_runtime.lookup(rt, "Array"),
+    });
+    try test_runtime.expect_value(call(rt, "Object.getPrototypeOf", undefined_value, &.{made}), test_runtime.lookup(rt, "Array.prototype"));
+    try test_runtime.expect_value(call(rt, "Array.isArray", undefined_value, &.{made}), false_value);
+    const constructor_key = define_module.key_of(rt, "constructor");
+    const tag_key = test_runtime.lookup(rt, "Symbol.toStringTag");
+    try test_runtime.expect_text(rt, call_accessor(rt, tag_key, false, number(1), &.{}), "Iterator");
+    for ([_]value_module.Value{ constructor_key, tag_key }) |key| {
+        try test_runtime.expect_thrown(rt, call_accessor(rt, key, true, number(1), &.{number(1)}), "TypeError");
+        try test_runtime.expect_thrown(rt, call_accessor(rt, key, true, prototype, &.{number(1)}), "TypeError");
+    }
+    // On another object the setters define an own data property, then set it.
+    const target = try test_runtime.call_value(rt, "JSON.parse", undefined_value, &.{test_runtime.text(rt, "{}")});
+    try test_runtime.expect_value(call_accessor(rt, constructor_key, true, target, &.{number(5)}), undefined_value);
+    try test_runtime.expect_value(call_accessor(rt, tag_key, true, target, &.{test_runtime.text(rt, "T")}), undefined_value);
+    try testing.expectEqual(number(5), try get(rt, target, "constructor"));
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, object_module.get_property(rt, target, tag_key)), "T");
+    try test_runtime.expect_value(call(rt, "Object.prototype.propertyIsEnumerable", target, &.{constructor_key}), true_value);
+    try test_runtime.expect_value(call_accessor(rt, constructor_key, true, target, &.{number(6)}), undefined_value);
+    try testing.expectEqual(number(6), try get(rt, target, "constructor"));
+}
+
+test "Iterator.from wraps an iterator that does not inherit from Iterator.prototype" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const inner = try values_of(rt, &.{ number(1), number(2), number(3) });
+    const bound_next = try test_runtime.call_value(rt, "Function.prototype.bind", try get(rt, inner, "next"), &.{inner});
+    const plain = try test_runtime.call_value(rt, "Object.create", undefined_value, &.{value_module.null_value});
+    try object_module.set_property(rt, plain, define_module.key_of(rt, "next"), bound_next);
+    const wrapped = try test_runtime.call_value(rt, "Iterator.from", undefined_value, &.{plain});
+    try testing.expect(wrapped != plain);
+    const next = try get(rt, wrapped, "next");
+    const @"return" = try get(rt, wrapped, "return");
+    const function = @import("../function.zig");
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, next, wrapped, &.{})), number(1), false);
+    // No return method on the wrapped iterator: done.
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, @"return", wrapped, &.{})), null, true);
+    // With one, its result is passed on.
+    try object_module.set_property(rt, plain, define_module.key_of(rt, "return"), bound_next);
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, @"return", wrapped, &.{})), number(2), false);
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, next, number(1), &.{})), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, @"return", plain, &.{})), "TypeError");
+}
+
+test "Iterator helper return, infinite limits and throwing callbacks" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const function = @import("../function.zig");
+    const pair = [_]value_module.Value{ number(1), number(2) };
+    // return before the first next closes the underlying iterator; after that the helper is done.
+    const mapped = try test_runtime.call_value(rt, "Iterator.prototype.map", try values_of(rt, &pair), &.{test_runtime.lookup(rt, "Number")});
+    const helper_return = try get(rt, mapped, "return");
+    const helper_next = try get(rt, mapped, "next");
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, helper_return, mapped, &.{})), null, true);
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, helper_next, mapped, &.{})), null, true);
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, helper_return, mapped, &.{})), null, true);
+    // return in the middle of flatMap closes the inner iterator too.
+    const flat = try test_runtime.call_value(rt, "Iterator.prototype.flatMap", try values_of(rt, &pair), &.{test_runtime.lookup(rt, "Array.of")});
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, helper_next, flat, &.{})), number(1), false);
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, helper_return, flat, &.{})), null, true);
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, helper_next, flat, &.{})), null, true);
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, helper_next, number(1), &.{})), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, helper_return, try values_of(rt, &pair), &.{})), "TypeError");
+    // take(Infinity), drop(Infinity) and drop past the end.
+    const join = "Array.prototype.join";
+    const all = try test_runtime.call_value(rt, "Iterator.prototype.take", try values_of(rt, &pair), &.{number(std.math.inf(f64))});
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Iterator.prototype.toArray", all, &.{}), &.{}), "1,2");
+    const none = try test_runtime.call_value(rt, "Iterator.prototype.drop", try values_of(rt, &pair), &.{number(std.math.inf(f64))});
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Iterator.prototype.toArray", none, &.{}), &.{}), "");
+    const past = try test_runtime.call_value(rt, "Iterator.prototype.drop", try values_of(rt, &pair), &.{number(5)});
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Iterator.prototype.toArray", past, &.{}), &.{}), "");
+    // A limit that cannot become a number, and a map callback that throws.
+    const symbol = try test_runtime.call_value(rt, "Symbol", undefined_value, &.{});
+    try test_runtime.expect_thrown(rt, call(rt, "Iterator.prototype.take", try values_of(rt, &pair), &.{symbol}), "TypeError");
+    const throwing = try test_runtime.call_value(rt, "Iterator.prototype.map", try values_of(rt, &.{number(0.5)}), &.{test_runtime.lookup(rt, "BigInt")});
+    try test_runtime.expect_thrown(rt, call(rt, "Iterator.prototype.toArray", throwing, &.{}), "RangeError");
+}
+
+test "Array iterators over array-likes and an incompatible receiver" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const over_string = try test_runtime.call_value(rt, "Array.prototype.values", test_runtime.text(rt, "ab"), &.{});
+    const letters = try test_runtime.call_value(rt, "Array.from", undefined_value, &.{over_string});
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", letters, &.{}), "a,b");
+    const entries = try test_runtime.call_value(rt, "Array.prototype.entries", test_runtime.text(rt, "ab"), &.{});
+    const pairs = try test_runtime.call_value(rt, "Array.from", undefined_value, &.{entries});
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", pairs, &.{test_runtime.text(rt, "|")}), "0,a|1,b");
+    const next = try get(rt, over_string, "next");
+    const function = @import("../function.zig");
+    const plain = try test_runtime.call_value(rt, "JSON.parse", undefined_value, &.{test_runtime.text(rt, "{}")});
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, next, plain, &.{})), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, next, number(1), &.{})), "TypeError");
+}
+
+test "flatMap closes the underlying iterator when the inner iterator throws" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const function = @import("../function.zig");
+    const bind = "Function.prototype.bind";
+    // A next or return that throws: BigInt("x") is a SyntaxError.
+    const throwing = try test_runtime.call_value(rt, bind, test_runtime.lookup(rt, "BigInt"), &.{ undefined_value, test_runtime.text(rt, "x") });
+    const failing_next = try test_runtime.call_value(rt, "JSON.parse", undefined_value, &.{test_runtime.text(rt, "{}")});
+    try object_module.set_property(rt, failing_next, define_module.key_of(rt, "next"), throwing);
+    // Object.bind(undefined, holder) returns holder whatever it is called with.
+    const returns_failing_next = try test_runtime.call_value(rt, bind, test_runtime.lookup(rt, "Object"), &.{ undefined_value, failing_next });
+    const pair = [_]value_module.Value{ number(1), number(2) };
+    const flat = try test_runtime.call_value(rt, "Iterator.prototype.flatMap", try values_of(rt, &pair), &.{returns_failing_next});
+    try test_runtime.expect_thrown(rt, call(rt, "Iterator.prototype.toArray", flat, &.{}), "SyntaxError");
+    // An inner iterator whose return throws: the helper's return throws and the helper is done.
+    const step = try test_runtime.call_value(rt, "JSON.parse", undefined_value, &.{test_runtime.text(rt, "{\"done\":false,\"value\":7}")});
+    const failing_return = try test_runtime.call_value(rt, "JSON.parse", undefined_value, &.{test_runtime.text(rt, "{}")});
+    try object_module.set_property(rt, failing_return, define_module.key_of(rt, "next"), try test_runtime.call_value(rt, bind, test_runtime.lookup(rt, "Object"), &.{ undefined_value, step }));
+    try object_module.set_property(rt, failing_return, define_module.key_of(rt, "return"), throwing);
+    const returns_failing_return = try test_runtime.call_value(rt, bind, test_runtime.lookup(rt, "Object"), &.{ undefined_value, failing_return });
+    const closing = try test_runtime.call_value(rt, "Iterator.prototype.flatMap", try values_of(rt, &pair), &.{returns_failing_return});
+    const helper_next = try get(rt, closing, "next");
+    const helper_return = try get(rt, closing, "return");
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, helper_next, closing, &.{})), number(7), false);
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, helper_return, closing, &.{})), "SyntaxError");
+    try expect_result(rt, test_runtime.outcome_of(rt, function.call(rt, helper_next, closing, &.{})), null, true);
+}
+
+test "Generator and AsyncGenerator methods reject an incompatible receiver" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const function = @import("../function.zig");
+    const runtime_state = @import("../runtime-state.zig");
+    const generator_prototype = runtime_state.intrinsic(rt, .generator_prototype);
+    const async_generator_prototype = runtime_state.intrinsic(rt, .async_generator_prototype);
+    inline for (.{ "next", "return", "throw" }) |name| {
+        const method = try get(rt, generator_prototype, name);
+        try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, method, number(1), &.{})), "TypeError");
+        // The async methods return a promise rejected with a TypeError instead of throwing.
+        const async_method = try get(rt, async_generator_prototype, name);
+        const promise = test_runtime.outcome_of(rt, function.call(rt, async_method, number(1), &.{})).value;
+        try test_runtime.expect_text(rt, call(rt, "Object.prototype.toString", promise, &.{}), "[object Promise]");
+    }
+}

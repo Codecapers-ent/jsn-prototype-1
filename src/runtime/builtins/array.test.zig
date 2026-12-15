@@ -5,6 +5,9 @@
 
 const std = @import("std");
 const object = @import("../object.zig");
+const object_layout = @import("../object-layout.zig");
+const promise = @import("../promise.zig");
+const runtime_state = @import("../runtime-state.zig");
 const test_runtime = @import("../test-runtime.zig");
 const value_module = @import("../value.zig");
 
@@ -126,4 +129,208 @@ test "Array methods that change the array in place" {
     try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.push", frozen, &.{number(1)}), "TypeError");
     try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.pop", frozen, &.{}), "TypeError");
     _ = object;
+}
+
+test "Array.of and Array.from on another constructor, from array-likes and with a map function" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const join = "Array.prototype.join";
+    const object_constructor = test_runtime.lookup(rt, "Object");
+    const floor = test_runtime.lookup(rt, "Math.floor");
+    const pair = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(1), number(2) });
+
+    // Array.of.call(Object, 1, 2) and Array.from.call(Object, [1, 2]): array-likes, not arrays.
+    const of_made = try test_runtime.call_value(rt, "Array.of", object_constructor, &.{ number(1), number(2) });
+    try test_runtime.expect_value(call(rt, "Array.isArray", undefined_value, &.{of_made}), false_value);
+    try test_runtime.expect_text(rt, call(rt, join, of_made, &.{}), "1,2");
+    const from_made = try test_runtime.call_value(rt, "Array.from", object_constructor, &.{pair});
+    try test_runtime.expect_value(call(rt, "Array.isArray", undefined_value, &.{from_made}), false_value);
+    try test_runtime.expect_text(rt, call(rt, join, from_made, &.{}), "1,2");
+
+    try test_runtime.expect_thrown(rt, call(rt, "Array.from", undefined_value, &.{undefined_value}), "TypeError");
+    const halves = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(1.5), number(2.5) });
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Array.from", undefined_value, &.{ halves, floor }), &.{}), "1,2");
+    const like = object.create_plain_object(rt);
+    try object.set_property(rt, like, object.key_from_bytes(rt, "length"), number(2));
+    try object.set_property(rt, like, object.index_key(0), number(1.5));
+    try object.set_property(rt, like, object.index_key(1), number(2.7));
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Array.from", undefined_value, &.{ like, floor }), &.{}), "1,2");
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Array.from", undefined_value, &.{like}), &.{}), "1.5,2.7");
+    // A map function that throws (join with an undefined this) stops Array.from.
+    try test_runtime.expect_thrown(rt, call(rt, "Array.from", undefined_value, &.{ pair, test_runtime.lookup(rt, join) }), "TypeError");
+
+    // Symbol.species on the array's constructor: map with Object makes new Object(2), a Number
+    // wrapper; a species that is not a constructor throws.
+    const truthy = test_runtime.lookup(rt, "Boolean");
+    const species_holder = object.create_plain_object(rt);
+    try object.set_property(rt, species_holder, runtime_state.well_known_symbol(rt, .species), object_constructor);
+    try object.set_property(rt, pair, object.key_from_bytes(rt, "constructor"), species_holder);
+    const mapped = try test_runtime.call_value(rt, "Array.prototype.map", pair, &.{truthy});
+    try test_runtime.expect_value(call(rt, "Array.isArray", undefined_value, &.{mapped}), false_value);
+    try test_runtime.expect_text(rt, call(rt, "Object.prototype.toString", mapped, &.{}), "[object Number]");
+    try testing.expectEqual(true_value, try object.get_property(rt, mapped, object.index_key(1)));
+    try object.set_property(rt, species_holder, runtime_state.well_known_symbol(rt, .species), test_runtime.lookup(rt, "Math.max"));
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.map", pair, &.{truthy}), "TypeError");
+}
+
+test "Array methods on holes, cycles, array-likes and edge arguments" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const join = "Array.prototype.join";
+    const truthy = test_runtime.lookup(rt, "Boolean");
+
+    // push on an array-like object.
+    const like = object.create_plain_object(rt);
+    try object.set_property(rt, like, object.key_from_bytes(rt, "length"), number(0));
+    try test_runtime.expect_number(call(rt, "Array.prototype.push", like, &.{ number(1), number(2) }), 2);
+    try test_runtime.expect_text(rt, call(rt, join, like, &.{}), "1,2");
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.toString", object.create_plain_object(rt), &.{}), "[object Object]");
+
+    // shift of one element; splice with one argument and with fewer items than it removes.
+    const single = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{number(5)});
+    try test_runtime.expect_number(call(rt, "Array.prototype.shift", single, &.{}), 5);
+    try test_runtime.expect_text(rt, call(rt, join, single, &.{}), "");
+    const three = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(1), number(2), number(3) });
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Array.prototype.splice", three, &.{number(1)}), &.{}), "2,3");
+    try test_runtime.expect_text(rt, call(rt, join, three, &.{}), "1");
+    const four = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(1), number(2), number(3), number(4) });
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Array.prototype.splice", four, &.{ number(1), number(2) }), &.{}), "2,3");
+    try test_runtime.expect_text(rt, call(rt, join, four, &.{}), "1,4");
+
+    // An array that contains itself joins it as "".
+    const cycle = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{number(1)});
+    _ = try test_runtime.call_value(rt, "Array.prototype.push", cycle, &.{cycle});
+    try test_runtime.expect_text(rt, call(rt, join, cycle, &.{}), "1,");
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.toLocaleString", cycle, &.{}), "1,");
+
+    // reverse moves holes: [1, , ] becomes [ , , 1] and back.
+    const holes = test_runtime.construct(rt, "Array", &.{number(3)}).value;
+    try object.set_property(rt, holes, object.index_key(0), number(1));
+    _ = try test_runtime.call_value(rt, "Array.prototype.reverse", holes, &.{});
+    try test_runtime.expect_text(rt, call(rt, join, holes, &.{}), ",,1");
+    try test_runtime.expect_value(call(rt, "Object.hasOwn", undefined_value, &.{ holes, number(0) }), false_value);
+    _ = try test_runtime.call_value(rt, "Array.prototype.reverse", holes, &.{});
+    try test_runtime.expect_text(rt, call(rt, join, holes, &.{}), "1,,");
+    try test_runtime.expect_value(call(rt, "Object.hasOwn", undefined_value, &.{ holes, number(2) }), false_value);
+
+    // Searches that find nothing, with a fromIndex, or on an empty array.
+    const array = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(3), number(1), number(2) });
+    try test_runtime.expect_number(call(rt, "Array.prototype.lastIndexOf", array, &.{ number(3), number(1) }), 0);
+    try test_runtime.expect_number(call(rt, "Array.prototype.lastIndexOf", array, &.{ number(2), number(1) }), -1);
+    const empty = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{});
+    try test_runtime.expect_value(call(rt, "Array.prototype.includes", empty, &.{number(1)}), false_value);
+    const zeros = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(0), number(0) });
+    try test_runtime.expect_value(call(rt, "Array.prototype.find", zeros, &.{truthy}), undefined_value);
+    try test_runtime.expect_number(call(rt, "Array.prototype.findIndex", zeros, &.{truthy}), -1);
+    try test_runtime.expect_value(call(rt, "Array.prototype.findLast", zeros, &.{truthy}), undefined_value);
+    try test_runtime.expect_number(call(rt, "Array.prototype.findLastIndex", zeros, &.{truthy}), -1);
+    try test_runtime.expect_value(call(rt, "Array.prototype.some", zeros, &.{truthy}), false_value);
+}
+
+test "Array sorting, copying and flattening edge cases" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const join = "Array.prototype.join";
+
+    // sort puts undefined after the values and holes after undefined.
+    const sparse = test_runtime.construct(rt, "Array", &.{number(4)}).value;
+    try object.set_property(rt, sparse, object.index_key(0), number(3));
+    try object.set_property(rt, sparse, object.index_key(1), undefined_value);
+    try object.set_property(rt, sparse, object.index_key(2), number(1));
+    _ = try test_runtime.call_value(rt, "Array.prototype.sort", sparse, &.{});
+    try test_runtime.expect_text(rt, call(rt, join, sparse, &.{}), "1,3,,");
+    try test_runtime.expect_value(call(rt, "Object.hasOwn", undefined_value, &.{ sparse, number(2) }), true_value);
+    try test_runtime.expect_value(call(rt, "Object.hasOwn", undefined_value, &.{ sparse, number(3) }), false_value);
+
+    // A comparator that calls every pair equal (Object.is gives false, that is 0) keeps the order.
+    const array = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(3), number(1), number(2) });
+    _ = try test_runtime.call_value(rt, "Array.prototype.sort", array, &.{test_runtime.lookup(rt, "Object.is")});
+    try test_runtime.expect_text(rt, call(rt, join, array, &.{}), "3,1,2");
+    const with_undefined = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(3), undefined_value, number(1) });
+    const sorted = try test_runtime.call_value(rt, "Array.prototype.toSorted", with_undefined, &.{});
+    try test_runtime.expect_text(rt, call(rt, join, sorted, &.{}), "1,3,");
+    try test_runtime.expect_value(call(rt, "Array.prototype.at", sorted, &.{number(2)}), undefined_value);
+
+    // copyWithin over an overlapping range copies from the end.
+    const five = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(1), number(2), number(3), number(4), number(5) });
+    _ = try test_runtime.call_value(rt, "Array.prototype.copyWithin", five, &.{ number(1), number(0) });
+    try test_runtime.expect_text(rt, call(rt, join, five, &.{}), "1,1,2,3,4");
+
+    // flatMap flattens a callback result that is an array: [5].flatMap(Array.of) is [5, 0, [5]].
+    const single = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{number(5)});
+    const flattened = try test_runtime.call_value(rt, "Array.prototype.flatMap", single, &.{test_runtime.lookup(rt, "Array.of")});
+    try test_runtime.expect_text(rt, call(rt, join, flattened, &.{}), "5,0,5");
+    try test_runtime.expect_number(call(rt, "Array.prototype.at", flattened, &.{number(1)}), 0);
+
+    // toSpliced with one argument, and with a start, a count and an item.
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Array.prototype.toSpliced", array, &.{number(1)}), &.{}), "3");
+    try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Array.prototype.toSpliced", array, &.{ number(1), number(1), number(9) }), &.{}), "3,9,2");
+}
+
+//
+// Runs the promise jobs and returns the state of a promise.
+//
+fn settle(rt: *@import("../runtime-state.zig").Runtime, made: value_module.Value) !u64 {
+    try testing.expectEqual(@as(?value_module.Value, null), promise.run_jobs(rt));
+    return promise.promise_of(made).state;
+}
+
+test "Array.fromAsync reads iterables, async iterables and array-likes" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const join = "Array.prototype.join";
+    const state = object_layout.promise_state;
+    const floor = test_runtime.lookup(rt, "Math.floor");
+    const halves = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(1.5), number(2.5) });
+    const like = object.create_plain_object(rt);
+    try object.set_property(rt, like, object.key_from_bytes(rt, "length"), number(2));
+    try object.set_property(rt, like, object.index_key(0), number(1.5));
+    try object.set_property(rt, like, object.index_key(1), number(2.7));
+    // An array whose Symbol.asyncIterator is Array.prototype.values: next() gives plain results.
+    const async_items = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(7), number(8) });
+    try object.set_property(rt, async_items, runtime_state.well_known_symbol(rt, .async_iterator), test_runtime.lookup(rt, "Array.prototype.values"));
+    const cases = [_]struct { arguments: []const value_module.Value, expected: []const u8 }{
+        .{ .arguments = &.{halves}, .expected = "1.5,2.5" },
+        .{ .arguments = &.{ halves, floor }, .expected = "1,2" },
+        .{ .arguments = &.{like}, .expected = "1.5,2.7" },
+        .{ .arguments = &.{ like, floor }, .expected = "1,2" },
+        .{ .arguments = &.{async_items}, .expected = "7,8" },
+        .{ .arguments = &.{ async_items, floor }, .expected = "7,8" },
+    };
+    for (cases) |entry| {
+        const made = try test_runtime.call_value(rt, "Array.fromAsync", undefined_value, entry.arguments);
+        try testing.expectEqual(state.fulfilled, try settle(rt, made));
+        try test_runtime.expect_text(rt, call(rt, join, promise.promise_of(made).result, &.{}), entry.expected);
+    }
+
+    // Rejections: no input, a map function that is not callable or throws, a rejected element.
+    const one = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{number(1)});
+    const throwing = test_runtime.lookup(rt, join);
+    const refused = try test_runtime.call_value(rt, "Promise.reject", test_runtime.lookup(rt, "Promise"), &.{number(5)});
+    const with_refused = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{refused});
+    const failures = [_][]const value_module.Value{
+        &.{undefined_value},
+        &.{ one, number(1) },
+        &.{ one, throwing },
+        &.{ async_items, throwing },
+    };
+    for (failures) |arguments| {
+        const made = try test_runtime.call_value(rt, "Array.fromAsync", undefined_value, arguments);
+        try testing.expectEqual(state.rejected, try settle(rt, made));
+        try test_runtime.expect_text(rt, call(rt, "Object.prototype.toString", promise.promise_of(made).result, &.{}), "[object Error]");
+        promise.untrack_rejection(rt, made);
+    }
+    const made = try test_runtime.call_value(rt, "Array.fromAsync", undefined_value, &.{with_refused});
+    try testing.expectEqual(state.rejected, try settle(rt, made));
+    try testing.expectEqual(@as(f64, 5), value_module.to_number_unchecked(promise.promise_of(made).result));
+    promise.untrack_rejection(rt, made);
+    rt.unhandled_rejections.clearRetainingCapacity();
 }
