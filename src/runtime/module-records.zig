@@ -13,6 +13,7 @@ const function = @import("function.zig");
 const gc = @import("gc.zig");
 const inspect = @import("inspect.zig");
 const module_namespace = @import("module-namespace.zig");
+const node_native = @import("builtins/node-native.zig");
 const object = @import("object.zig");
 const program_info = @import("program-info.zig");
 const promise = @import("promise.zig");
@@ -589,6 +590,8 @@ pub fn __dynamic_import_fulfilled(rt: *Runtime, callee: Value, this: Value, argu
 
 //
 // Returns module `index`'s import.meta object: null prototype, `url` the file URL of its path.
+// A built-in Node.js module, whose path starts with `node:`, also gets `jsn`, the native
+// functions of node-native.zig, which no module of the program itself can reach.
 //
 pub fn import_meta_of(rt: *Runtime, index: u64) Value {
     const record = record_of(rt, index);
@@ -606,6 +609,10 @@ pub fn import_meta_of(rt: *Runtime, index: u64) Value {
     define.slots_of(resolve)[0] = url_value;
     object.add_property(rt, meta, resolve_key, resolve, undefined_value, property_table.attribute.default_data);
     object.add_property(rt, meta, runtime_state.name_value(rt, .url), url_value, undefined_value, property_table.attribute.default_data);
+    if (std.mem.startsWith(u8, program_info.path_of(info_of(rt, index)), "node:")) {
+        const native = node_native.create_native_object(rt);
+        object.add_property(rt, meta, define.key_of(rt, "jsn"), native, undefined_value, property_table.attribute.default_data);
+    }
     record.import_meta = meta;
     return meta;
 }

@@ -88,6 +88,11 @@ pub const NanosleepFunction = *const fn (*const Timespec, ?*Timespec) callconv(.
 pub const GetentropyFunction = *const fn ([*]u8, u64) callconv(.c) i32;
 
 //
+// The signature of getcwd.
+//
+pub const GetcwdFunction = *const fn ([*]u8, u64) callconv(.c) ?[*]u8;
+
+//
 // The signature of localtime_r.
 //
 pub const LocaltimeFunction = *const fn (*const i64, *Tm) callconv(.c) ?*Tm;
@@ -207,6 +212,22 @@ pub fn local_offset_minutes(imports: [*]const u64, epoch_milliseconds: i64) i32 
     }
     assert(@abs(broken_down.offset_seconds) < 24 * 60 * 60);
     return @intCast(@divTrunc(broken_down.offset_seconds, 60));
+}
+
+//
+// Writes the current directory's absolute path into `buffer` with getcwd and returns it, without
+// its zero byte, or returns null when it does not fit or cannot be read.
+//
+pub fn current_directory(imports: [*]const u64, buffer: []u8) ?[]u8 {
+    assert(buffer.len > 0);
+    const function = imported(GetcwdFunction, imports, macos_index.getcwd);
+    const result = function(buffer.ptr, buffer.len) orelse return null;
+    assert(result == buffer.ptr);
+    const length = std.mem.indexOfScalar(u8, buffer, 0) orelse return null;
+    if (length == 0) {
+        return null;
+    }
+    return buffer[0..length];
 }
 
 test {

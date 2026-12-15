@@ -71,6 +71,7 @@ pub const macos_index = struct {
     pub const nanosleep: u32 = 6;
     pub const getentropy: u32 = 7;
     pub const localtime_r: u32 = 8;
+    pub const getcwd: u32 = 9;
 };
 
 //
@@ -113,6 +114,10 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "localtime_r",
     },
+    .{
+        .library = libsystem_path,
+        .name = "getcwd",
+    },
 };
 
 //
@@ -132,7 +137,8 @@ pub const windows_index = struct {
     pub const Sleep: u32 = 9;
     pub const GetTimeZoneInformation: u32 = 10;
     pub const SystemTimeToTzSpecificLocalTime: u32 = 11;
-    pub const ProcessPrng: u32 = 12;
+    pub const GetCurrentDirectoryW: u32 = 12;
+    pub const ProcessPrng: u32 = 13;
 };
 
 //
@@ -189,13 +195,17 @@ pub const windows_imports = [_]ImportedFunction{
         .name = "SystemTimeToTzSpecificLocalTime",
     },
     .{
+        .library = "kernel32.dll",
+        .name = "GetCurrentDirectoryW",
+    },
+    .{
         .library = "bcryptprimitives.dll",
         .name = "ProcessPrng",
     },
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.localtime_r + 1);
+    assert(macos_imports.len == macos_index.getcwd + 1);
     assert(windows_imports.len == windows_index.ProcessPrng + 1);
 }
 
@@ -433,6 +443,26 @@ pub fn local_offset_minutes(platform: *const Platform, epoch_milliseconds: i64) 
         },
         .windows => {
             return platform_windows.local_offset_minutes(platform.imports, epoch_milliseconds);
+        },
+    }
+}
+
+//
+// Writes the absolute path of the program's current directory into `buffer`, as WTF-8, and
+// returns it, or returns null when it does not fit or cannot be read, for process.cwd and
+// path.resolve.
+//
+pub fn current_directory(platform: *const Platform, buffer: []u8) ?[]u8 {
+    assert(buffer.len > 0);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.current_directory(buffer);
+        },
+        .macos => {
+            return platform_macos.current_directory(platform.imports, buffer);
+        },
+        .windows => {
+            return platform_windows.current_directory(platform.imports, buffer);
         },
     }
 }

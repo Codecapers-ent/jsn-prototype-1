@@ -90,6 +90,10 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "localtime_r",
     },
+    .{
+        .library = libsystem_path,
+        .name = "getcwd",
+    },
 };
 
 //
@@ -143,6 +147,10 @@ pub const windows_imports = [_]ImportedFunction{
     .{
         .library = "kernel32.dll",
         .name = "SystemTimeToTzSpecificLocalTime",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetCurrentDirectoryW",
     },
     .{
         .library = "bcryptprimitives.dll",

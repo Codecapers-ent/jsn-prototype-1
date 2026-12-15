@@ -55,13 +55,21 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `console` with `console.log` and its relatives, formatted as node's `util.inspect` formats them, and node's behaviour when a write to standard output fails.
 - ✅ `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, on an event loop with node's order.
 
+### Node modules
+
+[node-modules.md](node-modules.md) explains how jsn builds these into a program that imports them, as `node:<name>` or by the bare name.
+
+- ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
+- ✅ `node:punycode`, without node's deprecation warning.
+- ✅ `node:querystring`, whose `unescapeBuffer` gives a `Uint8Array` until jsn has `Buffer`.
+
 ## Skipped on purpose
 
 | Feature | Why it is skipped |
 | --- | --- |
 | `eval` | jsn compiles ahead of time, so there is no compiler at run time to run source text. A direct `eval(...)` is a compile-time error, and the global `eval` throws an `EvalError`. |
 | The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors | They compile source text at run time, as `eval` does. They throw an `EvalError`. `eval` and these constructors are banned, so the [ESM compatibility check](../scripts/check-compat-esm.md) leaves out the tests that run source text with them. |
-| The full JavaScript and Node.js standard libraries | Not wanted yet. jsn gives the ECMAScript built-ins above and the Node globals that programs use most. There is no `process`, `Buffer`, `require` or Node module such as `fs`. |
+| The rest of the Node.js standard library | Not done yet. jsn gives the ECMAScript built-ins above, the Node globals that programs use most and the Node modules listed above. There is no `process`, `Buffer`, `require` or Node module such as `fs` yet. |
 | Locale data for languages other than English | It would put large data in every executable. `Intl` and the `toLocaleString` family give node's English (`en-US`) output for every locale, as [intl.md](intl.md) explains. `Intl.Locale`, which only describes tags, knows every locale. |
 | `Function.prototype.toString` giving a function's source text | It would put the text of every function into the executable. It gives a placeholder such as `function name() { [native code] }`. |
 | `Atomics.waitAsync` settling in node's order | Node settles a waiter in a task that runs after the due timers, so its promise settles later than jsn's, which settles in a microtask. |
