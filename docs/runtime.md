@@ -112,9 +112,9 @@ The runtime reaches the operating system only through its platform layer: writin
 | --- | --- |
 | Linux | Raw system calls. |
 | macOS | Functions in libSystem, whose addresses the startup code passes in a table. |
-| Windows | Functions in kernel32.dll, whose addresses the startup code passes in a table, called with the Windows x64 calling convention. |
+| Windows | Functions in kernel32.dll and `ProcessPrng` in bcryptprimitives.dll, whose addresses the startup code passes in a table, called with the Windows x64 calling convention. |
 
-The executable writers import exactly the functions the platform layer names, in its order, so the table and the imports always agree.
+The executable writers import exactly the functions the platform layer names, in its order, so the table and the imports always agree. [executables.md](executables.md#the-platform-interface) explains each operating system's side in full.
 
 ## Tests
 

@@ -1,0 +1,208 @@
+# Executables and the platform layer
+
+jsn writes a native executable for five targets: x86-64 Linux, macOS and Windows, and aarch64 Linux and macOS. The machine code for a processor is the same on every operating system, as [code-generation.md](code-generation.md) explains. What changes between operating systems is everything around it: the file format, how the program starts, and how the runtime reaches the operating system. This doc explains those three, for someone about to change them.
+
+| Target | Format | Loads at | Page size | Reaches the system through |
+| --- | --- | --- | --- | --- |
+| x86-64 Linux | static ELF | `0x400000`, fixed | 4 KiB | raw system calls |
+| aarch64 Linux | static ELF | `0x400000`, fixed | 64 KiB | raw system calls |
+| x86-64 macOS | Mach-O, signed | anywhere (PIE), linked at `0x100000000` | 4 KiB | libSystem functions bound by dyld |
+| aarch64 macOS | Mach-O, signed | anywhere (PIE), linked at `0x100000000` | 16 KiB | libSystem functions bound by dyld |
+| x86-64 Windows | PE32+ console program | `0x140000000`, fixed | 4 KiB | kernel32.dll and bcryptprimitives.dll functions bound by the loader |
+
+Windows on aarch64 is not a target: `target.zig` refuses it, and `startup-stub.zig` asserts it never sees it.
+
+## Where the code is
+
+In `src/lib`, the compiler side:
+
+- `target.zig`: the five targets, and which processor and operating system each one is.
+- `linker.zig`: lays the executable out, places the runtime image, patches every reference, writes ProgramInfo and calls the format writers.
+- `executable.zig`: the executable as a list of byte runs at file offsets, which borrow bytes where nothing changes, and the segment description the format writers read.
+- `elf-header.zig`, `macho-file.zig`, `macho-code-signature.zig` and `pe-file.zig`: the format writers.
+- `startup-stub.zig`: the few instructions at the entry point.
+- `os-imports.zig`: the library functions a macOS or Windows executable imports, in table order.
+- `runtime-image.zig`: reads the runtime image, the ELF file built from `src/runtime`, so the linker can place it.
+
+In `src/runtime`, the executable side:
+
+- `runtime.zig`: `jsn_runtime_start`, which the startup stub calls.
+- `program-info.zig`: the ProgramInfo record the linker writes, and the slide for macOS.
+- `platform.zig`: the one interface the runtime uses to reach the operating system, with `platform-linux.zig`, `platform-macos.zig` and `platform-windows.zig` behind it.
+
+`build.zig` builds the two runtime images, and `src/main.zig` embeds them in the compiler with `@embedFile`.
+
+## The runtime image
+
+The runtime is compiled once per processor, not once per target. `build.zig` builds `src/runtime/runtime.zig` for `freestanding` into a static, position-independent ELF executable, always with `ReleaseFast`, whatever `-Doptimize` says, because every compiled program runs it. The options keep the code free of anything an operating system would have to supply:
+
+- `single_threaded`, so there is no thread-local storage.
+- No stack protector, because it reads its canary from thread-local storage.
+- No red zone, because the runtime switches stacks for coroutines.
+- On aarch64, x18 reserved, because macOS owns it. On x86-64, the baseline processor.
+- Stripped of debug information and `.symtab`, but with every `jsn_` function exported in `.dynsym`, so the linker can find each one by name.
+- The entry point is `jsn_runtime_start`.
+
+`runtime-image.zig` reads the image without copying it. It checks that the file is a 64-bit little-endian ELF executable for x86-64 or aarch64, reads the `PT_LOAD` segments in address order, builds a name-to-address map from `.dynsym` (or `.symtab` when the image is not stripped), and reads every relocation. Every relocation must be `R_X86_64_RELATIVE` or `R_AARCH64_RELATIVE` and name an 8-byte slot in a writable segment, because those are the only ones jsn can apply without a dynamic linker. Anything else makes `read_runtime_image` return `error.InvalidRuntimeImage`.
+
+When the linker places the image, it borrows the bytes of each segment that has no relocated slot, and makes a patched copy of each one that does, with every slot set to the image's placed address plus its addend. The executable then holds the image as it will be in memory.
+
+## The layout
+
+Every executable has the same layout from its base address, whatever the format. A file offset in it is the same as the distance from the base address, so the file reads like memory.
+
+```mermaid
+flowchart TB
+    subgraph text["text: read and execute"]
+        direction TB
+        headers["format headers"] --> stub["startup stub"] --> code["each module's code, in load order"] --> rodata["linker read-only data, then each module's read-only data"] --> rtcode["runtime image's read-only and executable segments, from the next page"]
+    end
+    subgraph rtdata["runtime: read and write"]
+        rtw["runtime image's writable segments, with relocated slots patched"]
+    end
+    subgraph data["data: read and write"]
+        direction TB
+        imports["import table of the format"] --> info["ProgramInfo, module and export records"] --> reltable["relocation table, macOS only"] --> mdata["each module's writable data"] --> globals["global cells, which take no room in the file"]
+    end
+    text --> rtdata --> data
+```
+
+The runtime segment is there only when the image has a writable segment; otherwise the executable has two segments. The format writers name the segments for their format: `text`, `rtdata` and `data` on Linux, `__TEXT`, `__RTDATA` and `__DATA` on macOS, `.text`, `.rtdata` and `.data` on Windows.
+
+Each segment starts on a page of the runtime image's alignment, which must be at least the format's page size. The startup stub and each module's code and data are aligned to the linker's block alignment inside their segment.
+
+`plan_layout` computes every offset before anything is written, and `check_size_limits` rejects a program too big for the relocations the code uses (the limits are in [code-generation.md](code-generation.md#relocations)). `write_program` then fills in the parts: the runtime image, ProgramInfo, the relocation table, each module's code and data with every reference patched, the startup stub, and last the format's own headers.
+
+The executable is held as parts, not one buffer. A part either borrows bytes that outlive it, such as the runtime image's code, or owns a buffer. Gaps between parts are zeros. `write_executable` streams the parts to the file, 8 MiB at most per write, because one write of a 100 MiB file takes about 0.66 s on the Windows runner and the same bytes in 8 MiB writes take about 0.03 s.
+
+## Starting the program
+
+```mermaid
+sequenceDiagram
+    participant OS as Kernel or loader
+    participant Stub as Startup stub
+    participant RT as jsn_runtime_start
+    OS->>Stub: jump to the entry point
+    Note over Stub: Windows only: copy each DLL's import address table into one table
+    Stub->>RT: call (os, imports, runtime base, ProgramInfo)
+    Note over RT: set up the platform, apply the macOS slide, create the runtime
+    RT->>RT: link and evaluate the modules, run the event loop
+    RT->>OS: exit with the status
+```
+
+The three systems start a program differently. Linux jumps to the entry with the stack aligned and no return address. macOS's dyld calls it like a C function. Windows calls it with the Win64 convention. The stub in `startup-stub.zig` hides all of that:
+
+1. On x86-64 Linux, `xor ebp, ebp` marks the outermost frame for debuggers. On aarch64 Linux, x29 and x30 are zeroed for the same reason.
+2. On x86-64 it aligns the stack to 16 bytes with `and rsp, -16`. aarch64 needs no alignment, because the stack is always 16-byte aligned there.
+3. On Windows, each DLL's import address table ends with a zero entry, so the stub copies the tables one after another, with `rep movsq`, into one table in the data segment that the runtime can index.
+4. It puts four arguments in registers with the runtime image's C convention (System V on x86-64, AAPCS64 on aarch64): the operating system number, the address of the imports table (0 on Linux), the address of the runtime image's first byte, and the address of ProgramInfo.
+5. It calls `jsn_runtime_start`, followed by `ud2` on x86-64 or `brk #0` on aarch64 in case it ever returns.
+
+The addresses are fixups that the linker patches like any other relocation.
+
+`jsn_runtime_start` in `runtime.zig`:
+
+1. Fills the `Platform` record with the operating system and the imports table. On Windows it fetches the standard output and standard error handles once.
+2. Calls `apply_relocations` from `program-info.zig`. The slide is the placed runtime base minus the base the linker linked it at. On Linux and Windows the executable loads where it was linked, so the slide is 0 and nothing happens. On macOS the executable is position independent and may load anywhere, so the linker wrote a relocation table in the data segment that lists every slot holding an absolute address, the runtime image's relocated slots and the program's own, and this step adds the slide to each one.
+3. Creates the runtime with `@frameAddress()` as the base of the main stack, which `stack-limit.zig` measures the stack's depth from.
+4. Links and evaluates the module graph, runs the event loop and exits with its status: 0, 1 after an uncaught exception or unhandled rejection, or 13 when the entry module's top-level await never settled.
+
+## Linux: ELF
+
+`elf-header.zig` writes the file header, one `PT_LOAD` program header per segment and a `PT_GNU_STACK` header that keeps the stack from being executable. The file is a static executable that is not position independent, so the kernel maps it at `0x400000`, where Linux linkers put such executables, and there is no dynamic linker, no imports and no relocation at load time.
+
+On aarch64 the segments are laid out on 64 KiB pages, the largest page size aarch64 Linux uses, so the same file loads whatever page size the kernel was built with.
+
+The runtime reaches Linux with raw system calls only, because the executable links no C library: `syscall` on x86-64 and `svc #0` on aarch64, in `platform-linux.zig`. The calls it makes are `write`, `mmap`, `munmap`, `mprotect`, `exit_group`, `clock_gettime`, `nanosleep` and `getrandom`, with each processor's numbers from the kernel's tables.
+
+A Linux executable runs in UTC: `local_offset_minutes` returns 0, so `Date`'s local time functions give UTC times.
+
+## macOS: Mach-O and the code signature
+
+`macho-file.zig` writes the Mach-O header and load commands, and the `__LINKEDIT` data after the segments. The segments are:
+
+- `__PAGEZERO`: the low 4 GiB, unmapped, so a null or truncated pointer faults.
+- `__TEXT`: from the start of the file, with a `__text` section from the end of the headers to the end of the runtime's code.
+- The linker's writable segments. The last one holds the `__got` at its start, one 8-byte entry per import.
+- `__LINKEDIT`: the bind opcodes, the symbol table, the indirect symbol table, the string table and the code signature.
+
+The header sets `MH_PIE`, so the kernel loads the program at a random address, which is why the runtime applies the slide. The other load commands are `LC_DYLD_INFO_ONLY`, `LC_SYMTAB`, `LC_DYSYMTAB`, `LC_LOAD_DYLINKER` (`/usr/lib/dyld`), `LC_MAIN` (with the stub as the entry), `LC_BUILD_VERSION` (macOS 11.0 as both minimum and SDK, the first version that runs on Apple silicon), `LC_UUID`, `LC_LOAD_DYLIB` (`/usr/lib/libSystem.B.dylib`) and `LC_CODE_SIGNATURE`.
+
+dyld fills the `__got` by running the bind opcodes. Every import is weak, so dyld starts the program even on a macOS whose libSystem lacks one of the functions; that entry is then 0. The runtime asserts that an entry is not 0 when it calls it.
+
+The UUID is two 64-bit XxHash3 hashes of the file's parts, with seeds 0 and 1, and the RFC 4122 version and variant bits set. The same program always gets the same UUID.
+
+### The code signature
+
+macOS on Apple silicon runs only signed code, so every macOS executable ends with an ad-hoc signature, which needs no certificate. `macho-code-signature.zig` writes it as Apple's `ld` and Zig's linker do for a program with no entitlements: a SuperBlob holding one CodeDirectory, flagged `CS_ADHOC | CS_LINKER_SIGNED`, which lists the SHA-256 hash of every 4 KiB page of the file before the signature. Every field is big-endian.
+
+- The page size is 4 KiB on both processors, as `codesign` uses, even though aarch64 macOS has 16 KiB memory pages.
+- The identifier is always `jsn-executable`, because the compiler writes the bytes before it knows the output file name, and a fixed name keeps an executable's bytes the same wherever it is written.
+- The CodeDirectory names `__TEXT` as the executable segment of the main program.
+- The signature hashes every byte before it, so it is written last. Hashing is most of the time a macOS compile takes on a processor without SHA-256 instructions, so the pages are split across up to 8 tasks, each at least 1 MiB of pages. A file smaller than two such runs is hashed on the calling thread.
+
+Anything that changes the file after the signature is written makes macOS refuse to run it.
+
+### The platform layer on macOS
+
+macOS has no stable system call interface, so the runtime calls libSystem functions through the `__got`, whose address the stub passes as the imports table. `platform-macos.zig` calls them with the C convention. The table, in order:
+
+`write`, `mmap`, `munmap`, `mprotect`, `exit`, `clock_gettime`, `nanosleep`, `getentropy`, `localtime_r`, `pthread_jit_write_protect_np`, `sys_icache_invalidate`.
+
+The last two are there for `jit-memory.zig`; nothing else in the runtime calls them. Local time comes from `localtime_r`'s `tm_gmtoff`, so `Date` follows the machine's time zone.
+
+## Windows: PE
+
+`pe-file.zig` writes the DOS header, the PE signature, the COFF file header, the PE32+ optional header and one section header per segment, all in the first 512 bytes. Each segment becomes a section, and the first one starts one 4 KiB page after the base. The sections follow each other in memory with no gaps, as the Windows loader needs. In the file, sections are aligned to 512 bytes, the smallest the format allows.
+
+- The image loads at `0x140000000`, above 4 GiB so a truncated 32-bit pointer faults. It has no base relocations and `DYNAMIC_BASE` is off, so it loads there or not at all, and the absolute addresses the linker wrote hold.
+- `NX_COMPAT` and `LARGE_ADDRESS_AWARE` are set, and the subsystem is the console (`WINDOWS_CUI`), version 6.0.
+- The loader reserves 8 MiB for the main thread's stack, the same as Linux and macOS, so a program recurses as deep on Windows. Only one page is committed at first, and the guard page below it grows the stack as it is touched.
+
+The import data sits at the start of the data segment: the import directory, one import lookup table and one import address table per library, the hint/name entries and the library names. Each hint is 0, so the loader looks every name up in the library's export table. The loader overwrites each address table entry with the function's address, and the startup stub copies the address tables into one contiguous table after the import data.
+
+### The platform layer on Windows
+
+`platform-windows.zig` calls the functions with the Microsoft x64 convention. The table, in order:
+
+- From kernel32.dll: `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `FlushInstructionCache`, `GetCurrentProcess`, `ExitProcess`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetSystemTimePreciseAsFileTime`, `Sleep`, `GetTimeZoneInformation`, `SystemTimeToTzSpecificLocalTime`.
+- From bcryptprimitives.dll: `ProcessPrng`, the random source Windows 10 and later document for user-mode programs.
+
+`FlushInstructionCache` and `GetCurrentProcess` are there for `jit-memory.zig`; nothing else in the runtime calls them. The local time offset converts the moment's UTC time with `SystemTimeToTzSpecificLocalTime`, which applies the daylight saving rules of that year, and compares the two. Years before 1601 are clamped to 1601, the first year the conversion accepts.
+
+## The platform interface
+
+`platform.zig` is the runtime's only way to the operating system. Everything else in `src/runtime` calls these functions, which switch on the operating system the stub passed:
+
+| Function | Used for |
+| --- | --- |
+| `write_bytes` | standard output and standard error, in one call |
+| `map_pages`, `unmap_pages` | the heap's chunks and large cells, coroutine stacks |
+| `protect_pages_none` | coroutine stack guard pages |
+| `exit_process` | ending the process with a status |
+| `monotonic_nanoseconds` | `performance.now` and timers |
+| `wall_clock_nanoseconds` | `Date.now` |
+| `sleep_nanoseconds` | the event loop waiting for its next timer |
+| `fill_random` | seeding `Math.random` and symbols' hash codes |
+| `local_offset_minutes` | `Date`'s local time |
+
+Every mapping is a multiple of 64 KiB and aligned to it, because Windows reserves address space in 64 KiB granules and 64 KiB is a multiple of every page size Linux and macOS use.
+
+## Adding to the platform
+
+To give the runtime a new operating system function:
+
+1. Add it to `platform.zig`, with a case for each operating system.
+2. On Linux, add the system call number for both processors to `platform-linux.zig`.
+3. On macOS or Windows, add the function to the end of the table in `platform.zig` (`macos_imports` and `macos_index`, or `windows_imports` and `windows_index`) and to the same place in `os-imports.zig`'s list. The two lists must match entry for entry. The comment in `os-imports.zig` says `main.test.zig` checks this, but no test does today, so compare them by hand. On Windows, a function from a new library starts a new run in the table, which adds an import directory entry and a copy in the startup stub.
+
+The format writers size their tables from `os-imports.zig`, so they need no change.
+
+## Tests
+
+- `elf-header.test.zig`, `macho-file.test.zig`, `macho-code-signature.test.zig` and `pe-file.test.zig` check the headers each writer produces.
+- `startup-stub.test.zig` checks the stub's bytes and fixups for each target.
+- `runtime-image.test.zig` builds small ELF files in memory and checks the segments, symbols and relocations read from them, and that files the linker cannot place are refused.
+- `executable.test.zig` checks the parts, the gaps and streaming.
+- `linker.test.zig` links programs and checks the layout and patching.
+- The smoke tests in CI compile programs for each target and run them on a machine of that target, which is the real test that each format loads and starts.
