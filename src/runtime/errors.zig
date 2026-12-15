@@ -33,6 +33,7 @@ pub const ErrorKind = enum {
     eval_error,
     uri_error,
     aggregate_error,
+    suppressed_error,
 };
 
 //
@@ -69,6 +70,9 @@ pub fn prototype_of_kind(kind: ErrorKind) runtime_state.Intrinsic {
         },
         .aggregate_error => {
             return .aggregate_error_prototype;
+        },
+        .suppressed_error => {
+            return .suppressed_error_prototype;
         },
     }
 }
@@ -236,6 +240,13 @@ pub fn append_key(rt: *Runtime, message: *MessageText, key: Value) void {
 //
 pub fn append_value(rt: *Runtime, message: *MessageText, value: Value) void {
     inspect.append_message_value(rt, message, value);
+}
+
+//
+// Appends a value as V8's NoSideEffectsToString writes it, as some messages quote it.
+//
+pub fn append_plain_value(rt: *Runtime, message: *MessageText, value: Value) void {
+    inspect.append_side_effect_free_string(rt, message, value);
 }
 
 //

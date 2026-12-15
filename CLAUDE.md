@@ -11,3 +11,12 @@ Every feature added to jsn needs its implementation documented in `docs/`, in th
 ## Diagrams
 
 Diagrams in `.md` files are Mermaid diagrams, in a fenced code block marked `mermaid`, so GitHub draws them and they stay text that a diff can show.
+
+## Security concerns and JavaScript design flaws
+
+A stricter mode is planned that fixes the known security and usability problems of JavaScript. Two docs collect what it should fix:
+
+- [docs/security.md](docs/security.md) lists the features jsn keeps for compatibility that carry a security risk, such as `__proto__` and the RegExp legacy statics.
+- [docs/design-flaws.md](docs/design-flaws.md) lists JavaScript's design flaws and weird behaviours, such as `==` coercion, `typeof null` and automatic semicolon insertion.
+
+Keep both up to date: when work on jsn turns up a new security concern, design flaw or weird behaviour, add it to the right doc as you find it, with what it is, why it is a problem, where jsn implements it if it does and what the stricter mode could do about it.

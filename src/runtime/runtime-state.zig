@@ -66,6 +66,8 @@ pub const Intrinsic = enum(u32) {
     uri_error_constructor,
     aggregate_error_prototype,
     aggregate_error_constructor,
+    suppressed_error_prototype,
+    suppressed_error_constructor,
     promise_prototype,
     promise_constructor,
     symbol_prototype,
@@ -127,6 +129,8 @@ pub const Intrinsic = enum(u32) {
     shared_array_buffer_constructor,
     regexp_prototype_exec,
     regexp_legacy_state,
+    disposable_stack_prototype,
+    disposable_stack_constructor,
 };
 
 //

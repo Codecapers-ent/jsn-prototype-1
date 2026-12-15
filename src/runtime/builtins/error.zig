@@ -1,6 +1,6 @@
 //
 // Error, the native error types (TypeError, RangeError, ReferenceError, SyntaxError, EvalError,
-// URIError) and AggregateError: constructors with the `cause` option, Error.prototype.toString,
+// URIError), AggregateError and SuppressedError: constructors with the `cause` option, Error.prototype.toString,
 // the prototypes' name and message, V8's Error.captureStackTrace and the lazy `stack` accessor
 // every error starts with.
 //
@@ -109,6 +109,17 @@ pub fn install(rt: *Runtime) void {
     );
     define.set_intrinsic(rt, .aggregate_error_prototype, aggregate_prototype);
     define.set_intrinsic(rt, .aggregate_error_constructor, aggregate_constructor);
+    const suppressed_prototype = make_prototype(rt, error_prototype, "SuppressedError");
+    const suppressed_constructor = define.create_constructor(
+        rt,
+        suppressed_error_body,
+        "SuppressedError",
+        3,
+        suppressed_prototype,
+        error_constructor,
+    );
+    define.set_intrinsic(rt, .suppressed_error_prototype, suppressed_prototype);
+    define.set_intrinsic(rt, .suppressed_error_constructor, suppressed_constructor);
 }
 
 //
@@ -200,6 +211,44 @@ pub fn aggregate_error_body(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     const list = try iterable_to_array(rt, argument(call, 0));
     object.define_builtin_property(rt, error_value, runtime_state.name_value(rt, .errors), list);
     return error_value;
+}
+
+//
+// SuppressedError(error, suppressed, message): an error that reports `error`, thrown while
+// `suppressed` was already being thrown, as `error` and `suppressed` properties. It has no
+// options argument, so no `cause`.
+//
+pub fn suppressed_error_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    var new_target = call.new_target;
+    if (new_target == undefined_value) {
+        new_target = call.callee;
+    }
+    const prototype = try function.prototype_from_constructor(rt, new_target, .suppressed_error_prototype);
+    var message = argument(call, 2);
+    if (message != undefined_value) {
+        message = try conversions.to_string(rt, message);
+    }
+    const error_value = try errors.create_error_object(rt, prototype, message);
+    define_suppressed_parts(rt, error_value, argument(call, 0), argument(call, 1));
+    return error_value;
+}
+
+//
+// Defines a SuppressedError's `error` and `suppressed`, non-enumerable like its message.
+//
+pub fn define_suppressed_parts(rt: *Runtime, error_value: Value, error_part: Value, suppressed: Value) void {
+    object.define_builtin_property(rt, error_value, define.key_of(rt, "error"), error_part);
+    object.define_builtin_property(rt, error_value, define.key_of(rt, "suppressed"), suppressed);
+}
+
+//
+// Makes the SuppressedError that disposing throws when a dispose step throws `error` while
+// `suppressed` was already thrown, with V8's message.
+//
+pub fn create_suppressed_error(rt: *Runtime, error_part: Value, suppressed: Value) Value {
+    const made = errors.create_error(rt, .suppressed_error, "An error was suppressed during disposal");
+    define_suppressed_parts(rt, made, error_part, suppressed);
+    return made;
 }
 
 //

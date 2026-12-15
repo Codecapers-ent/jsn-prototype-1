@@ -20,6 +20,21 @@ The well-known symbols are made once, when the runtime starts, and kept in `Runt
 
 `Error.isError` in `builtins/error.zig` answers from the object class: every error object, from an error constructor, a subclass's `super` call or the runtime, is of class `error`, which is the specification's [[ErrorData]] slot. So an object made with `Object.create(Error.prototype)` is not one, an error whose prototype was changed still is, and a proxy of an error is not, as in the specification.
 
+## SuppressedError
+
+`SuppressedError` is in `builtins/error.zig`, made like the other error constructors but with the arguments `(error, suppressed, message)` and no options. Its `error` and `suppressed` properties are own, non-enumerable data properties, defined after `message`, so its own keys come out in node's order. `create_suppressed_error` makes one from Zig with V8's message, `An error was suppressed during disposal`, for `DisposableStack`.
+
+## DisposableStack and Iterator.prototype[Symbol.dispose]
+
+`builtins/disposable-stack.zig` holds `DisposableStack` and `Iterator.prototype[Symbol.dispose]`. A stack is an object of class `disposable_stack` with two words: `resources`, an internal array of three values for each resource (a `resource_kind`, the value and the function to call), and `disposed`, 0 or 1.
+
+- **Adding.** `use` reads the value's `[Symbol.dispose]` method once, when it is added, and keeps it, so changing the method later changes nothing. `null` and `undefined` add nothing. `adopt` keeps the value and its callback, `defer` only the callback. Each checks the receiver first, then whether the stack is disposed (a `ReferenceError` in V8's words), then the argument.
+- **Disposing.** `dispose`, which is also `[Symbol.dispose]` (the same function, as in node), marks the stack disposed, takes the array and calls the resources from last to first: a `use` resource as `method.call(value)`, an `adopt` one as `callback(value)` and a `defer` one as `callback()`. When a call throws, disposing goes on, and each later error becomes a `SuppressedError` whose `error` is the new error and whose `suppressed` is what was thrown before, so the newest error is outermost. Disposing a disposed stack does nothing.
+- **Moving.** `move` gives the array to a new stack whose prototype is always `%DisposableStack.prototype%`, even for a subclass, and leaves the old stack disposed without disposing of anything.
+- **Messages.** A callback that is not callable gives V8's `x is not a function`, with the value written by `inspect.append_side_effect_free_string` (V8's NoSideEffectsToString: a string without quotes, `{}` as `#<Object>`, an array as `[object Array]`), not the quoted form other messages use.
+
+`Iterator.prototype[Symbol.dispose]` reads the iterator's `return` method and calls it with no arguments when there is one, then returns `undefined`.
+
 ## Map, Set, WeakMap and WeakSet
 
 `collection-table.zig` holds the table behind all four, and `builtins/collections.zig` the constructors, prototypes, iterators, `Map.groupBy` and the ES2025 Set methods.
@@ -148,6 +163,7 @@ The defaults are node's: depth 2, break length 80, compact 3, at most 100 array 
 - **Cycles.** A `Context` keeps the objects being formatted. Meeting one again writes `[Circular *n]`, and the object it leads back to gets `<ref *n>` in front.
 - **Layout.** Each object's entries are formatted first. `reduce_to_single_string` puts them on one line when they fit in the break length and the object is within the compact levels, and otherwise one per line. Arrays of more than six short items are laid out in aligned columns.
 - **What it reads.** It reads own properties and the constructor name and `Symbol.toStringTag` through ordinary property gets, which can run getters on the prototype chain, so it can throw. It doesn't call getters of the value's own accessor properties; it writes `[Getter]`, `[Setter]` or `[Getter/Setter]` for them, as node does.
+- **Errors.** An error prints its stack, then its enumerable keys, then, as node's `formatError` adds them, its own non-enumerable `cause`, `errors` (only when it is an array, as on an `AggregateError`), `error` and `suppressed` (as on a `SuppressedError`). `error_extra_keys` finds them, and `format_raw` counts them before it decides that an error with no keys prints as its stack alone.
 - **Memory.** The text is built in memory from the runtime's system allocator, and running out of memory there ends the process.
 
 Depth 2 keeps the recursion short, which is why `inspect` needs no stack check of its own.

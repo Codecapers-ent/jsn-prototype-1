@@ -97,7 +97,7 @@ For the same reason the `Function` constructors are not supported: `new Function
 - Lowering keeps what each module needs for hoisting and linking, and the generated code. So the memory a compile takes grows with the generated code, not with the size of the source.
 - The linker streams the executable to disk part by part. It hands the file at most 8 MiB at a time, because on Windows one write of a whole 100 MiB executable takes about 0.66 s while the same bytes in 8 MiB writes take about 0.03 s, and the smaller writes cost nothing on the other platforms.
 
-[performance.md](performance.md) lists the time and memory targets the performance tests hold the compiler to.
+[performance.md](performance.md) lists the time and memory targets the performance tests hold the compiler to. [security.md](security.md) and [design-flaws.md](design-flaws.md) list the security risks and design flaws of JavaScript that a planned stricter mode would fix.
 
 ## Errors
 

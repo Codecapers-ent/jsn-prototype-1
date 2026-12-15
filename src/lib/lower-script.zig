@@ -1,7 +1,7 @@
 //
 // Parses a script, the code a Function constructor runs, and lowers its syntax
-// tree to IR, reusing the module lowering. The runtime compiles the result at run time
-// (jit-compiler.zig) to native code.
+// tree to IR, reusing the module lowering. Nothing uses it: jsn never compiles source text at
+// run time (CLAUDE.md), so the Function constructor throws an EvalError instead.
 //
 // A script has no module record. lower_script analyses it as a module with no imports or exports,
 // so its top-level bindings get cells of their own, then compiles ONE entry function that gives

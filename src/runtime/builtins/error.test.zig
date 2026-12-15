@@ -83,3 +83,21 @@ test "Error.isError is true only for objects made by an error constructor" {
     try test_runtime.expect_value(call(rt, "Error.isError", undefined_value, &.{number(1)}), false_value);
     try test_runtime.expect_value(call(rt, "Error.isError", undefined_value, &.{}), false_value);
 }
+
+test "SuppressedError keeps its error and suppressed values and a message" {
+    const error_builtins = @import("error.zig");
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const made = test_runtime.construct(rt, "SuppressedError", &.{ number(1), number(2), test_runtime.text(rt, "m") }).value;
+    try testing.expectEqual(number(1), try object.get_property(rt, made, object.key_from_bytes(rt, "error")));
+    try testing.expectEqual(number(2), try object.get_property(rt, made, object.key_from_bytes(rt, "suppressed")));
+    try test_runtime.expect_text(rt, call(rt, "Error.prototype.toString", made, &.{}), "SuppressedError: m");
+    const called = try test_runtime.call_value(rt, "SuppressedError", undefined_value, &.{});
+    try test_runtime.expect_text(rt, call(rt, "Error.prototype.toString", called, &.{}), "SuppressedError");
+    try testing.expectEqual(undefined_value, try object.get_property(rt, called, object.key_from_bytes(rt, "error")));
+    const built = error_builtins.create_suppressed_error(rt, number(3), number(4));
+    try test_runtime.expect_text(rt, call(rt, "Error.prototype.toString", built, &.{}), "SuppressedError: An error was suppressed during disposal");
+    try test_runtime.expect_value(call(rt, "Error.isError", undefined_value, &.{built}), true_value);
+}

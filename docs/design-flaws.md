@@ -1,0 +1,139 @@
+# JavaScript design flaws
+
+jsn runs JavaScript as the specification defines it, so it keeps every quirk below, and the compatibility checks expect it to. A future mode is planned that fixes the known security and usability problems of JavaScript. [security.md](security.md) lists the security concerns. This doc lists the usability ones: behaviour that surprises people and causes bugs, each with the problem, an example of what JavaScript does today and a fix the new mode could make.
+
+Many fixes can be compile errors, since jsn sees the whole program ahead of time. The others change what a built-in does at run time.
+
+When work on jsn turns up another design flaw or weird behaviour that the new mode could fix, add it here as you find it (see [CLAUDE.md](../CLAUDE.md)).
+
+## Equality and conversions
+
+### Loose equality, `==` and `!=`
+
+**Problem.** `==` converts its operands to a common type first, with rules few people remember: `"" == 0`, `"0" == false` and `[] == false` are all true, yet `null == 0` is false.
+
+**Fix.** Make `==` and `!=` a compile error, except `x == null` and `x != null`, the one common idiom, which tests for `null` or `undefined`. Programs use `===` and `!==`.
+
+### Implicit conversions in operators
+
+**Problem.** Arithmetic and comparison operators convert whatever they get: `"5" * "2"` is `10` but `"5" + 2` is `"52"`, `[] + {}` is `"[object Object]"`, and `null >= 0` is true while `null > 0` and `null == 0` are false.
+
+**Fix.** Throw a `TypeError` when `+` mixes a string with a non-string, when `-`, `*`, `/`, `%` and `**` get anything but numbers or BigInts, and when `<`, `>`, `<=` and `>=` compare values of different types. Template literals and `String(x)` stay the way to build strings.
+
+### `NaN`
+
+**Problem.** `NaN === NaN` is false, so `[NaN].indexOf(NaN)` is `-1` while `[NaN].includes(NaN)` is true. The global `isNaN("x")` converts its argument and says true, where `Number.isNaN("x")` says false.
+
+**Fix.** Make the global `isNaN` and `isFinite` compile errors in favour of `Number.isNaN` and `Number.isFinite`, and warn at compile time about `=== NaN` and `!== NaN`, which are always false and true.
+
+### `typeof null`
+
+**Problem.** `typeof null` is `"object"`, a bug from the first version of JavaScript, so `typeof x === "object"` lets `null` through.
+
+**Fix.** Make `typeof null` return `"null"`.
+
+## Declarations and syntax
+
+### `var`
+
+**Problem.** `var` is scoped to the whole function, not the block, and is hoisted, so a variable can be read before its declaration as `undefined`, and closures made in a loop share one variable.
+
+**Fix.** Make `var` a compile error. `let` and `const` cover every use.
+
+### Automatic semicolon insertion
+
+**Problem.** A line break ends a statement only sometimes. `return` followed by a line break returns `undefined`, and a line that starts with `(`, `[`, `/` or a template literal continues the line before it, so `a = b` followed by `(f)()` calls `b`. jsn's own examples have hit the `/` case.
+
+**Fix.** Make a missing semicolon a compile error where the two parses differ: after `return`, `throw`, `break`, `continue` and `yield` followed by a line break and an expression, and before a line that starts with `(`, `[`, `/`, `+`, `-` or a template literal.
+
+### Implicit globals and `with`
+
+**Problem.** Outside strict code, assigning to an undeclared name makes a global variable, and `with` makes what a name refers to depend on run-time values. ES modules, which is all jsn compiles, are already strict code, so jsn already rejects both.
+
+**Fix.** None needed while jsn compiles only modules. Keep it that way if scripts are ever added.
+
+### `arguments`
+
+**Problem.** `arguments` looks like an array but isn't one, and arrow functions take it from the function around them.
+
+**Fix.** Make `arguments` a compile error in favour of rest parameters, `(...args)`.
+
+## Numbers
+
+### Floating point for everything
+
+**Problem.** Every number is a 64-bit float, so `0.1 + 0.2` is `0.30000000000000004` and integers past 2^53 lose precision silently: `Number.MAX_SAFE_INTEGER + 2` is `9007199254740992`.
+
+**Fix.** Throw a `RangeError` when integer arithmetic leaves the safe range, so programs switch to `BigInt` instead of getting a wrong answer. Decimal fractions need a decimal type, which JavaScript doesn't have yet.
+
+### `parseInt`
+
+**Problem.** `parseInt` converts its argument to a string first, so `parseInt(0.0000005)` is `5` (from `"5e-7"`), and it takes a radix as its second argument, so `[1, 2, 3].map(parseInt)` is `[1, NaN, NaN]`.
+
+**Fix.** Throw a `TypeError` when `parseInt` gets something that isn't a string, and require the radix. `Number(text)` stays the strict way to parse.
+
+### `Math.max()` and `Math.min()` with no arguments
+
+**Problem.** They return `-Infinity` and `Infinity`, which then flow into later arithmetic without an error.
+
+**Fix.** Throw a `RangeError` when they get no arguments.
+
+## Arrays and strings
+
+### `Array.prototype.sort` compares strings
+
+**Problem.** With no compare function, `sort` converts the items to strings, so `[10, 9, 1].sort()` is `[1, 10, 9]`.
+
+**Fix.** Sort numbers as numbers and BigInts as BigInts when every item is one, and throw a `TypeError` when the items are of mixed types and there is no compare function.
+
+### Holes and `Array(n)`
+
+**Problem.** `Array(3)` makes an array of three holes, which `map` and `forEach` skip, and `[, 1]` has a hole too, so `Array(3).map(() => 0)` is still three holes.
+
+**Fix.** Make `Array(n)` fill the array with `undefined`, and make holes in array literals a compile error.
+
+### String length counts UTF-16 units
+
+**Problem.** `"😀".length` is `2`, and indexing or `slice` can cut a character in half.
+
+**Fix.** Keep `length` for compatibility but make a compile-time warning point to `[...text].length` or `Intl.Segmenter` when a program uses `length` or index access on text it reads from outside. A full fix needs a new string API.
+
+## Objects and classes
+
+### Primitive wrapper objects
+
+**Problem.** `new Number(1)`, `new String("")` and `new Boolean(false)` make objects, so `typeof new Number(1)` is `"object"` and `new Boolean(false)` is truthy.
+
+**Fix.** Make `new Number`, `new String` and `new Boolean` a `TypeError`, as `new Symbol` and `new BigInt` already are. Calling them without `new` to convert stays.
+
+### `Symbol.species`
+
+**Problem.** Built-in methods such as `Array.prototype.map`, `Promise.prototype.then` and `ArrayBuffer.prototype.slice` read `this.constructor[Symbol.species]` to decide what to create, so a subclass or any object can make a built-in method construct and run code nobody expected. It also slows every call.
+
+**Fix.** Ignore `Symbol.species`: built-in methods always make the base type (an `Array`, a `Promise`, an `ArrayBuffer`).
+
+### `this` in functions
+
+**Problem.** In a plain function, `this` depends on how it is called, so passing `obj.method` as a callback loses `obj`.
+
+**Fix.** Warn at compile time when a method that uses `this` is read without being called, and suggest an arrow function or `bind`.
+
+## Dates
+
+### Months from zero
+
+**Problem.** `new Date(2024, 0, 31)` is 31 January: months count from 0 while days count from 1, and `new Date(2024, 1, 31)` rolls over to 2 March without an error.
+
+**Fix.** Throw a `RangeError` when a field is out of range. A new date API ([Temporal](https://tc39.es/proposal-temporal/)) is the full fix.
+
+### Date-only strings are UTC
+
+**Problem.** `new Date("2024-01-01")` is midnight UTC, but `new Date("2024-01-01T00:00")` is midnight local time, so the same day can print as the day before.
+
+**Fix.** Make `Date` parse both forms the same way, as local time, or throw for a date-only string and require a time zone.
+
+### Locale formatting ignores the locale
+
+**Problem.** jsn's `toLocaleString` methods give node's `en-US` form for every locale (see [scope.md](scope.md)), so a program that asks for another locale gets English formatting without an error.
+
+**Fix.** Throw a `RangeError` for a locale jsn has no data for, instead of falling back silently.

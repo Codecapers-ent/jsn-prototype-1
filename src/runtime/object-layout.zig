@@ -67,6 +67,7 @@ pub const ObjectClass = enum(u8) {
     wrap_for_valid_iterator,
     regexp_string_iterator,
     raw_json,
+    disposable_stack,
 };
 
 //
