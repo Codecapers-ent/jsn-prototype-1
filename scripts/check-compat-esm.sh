@@ -259,6 +259,10 @@ for entry in "$repository_root"/compat/esm/*/main.js; do
 done
 
 compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
-compat_write_checklist "ESM JavaScript compatibility" \
-  "The checks are every test of the [ECMAScript compatibility table](https://github.com/compat-table/compat-table/tree/$compat_table_commit) for ES5 to ES2025, run as an ES module, and the ES module checks in [compat/esm]($(compat_repository_url compat/esm)), each run under node v$compat_node_major_version and compiled with jsn. A test of the table passes when it returns true; a module check passes when jsn's output and exit code match node's." \
-  "$results_file"
+table_url="https://github.com/compat-table/compat-table/tree/$compat_table_commit"
+description="The checks are every test of the [ECMAScript compatibility table]($table_url)"
+description+=" for ES5 to ES2025, run as an ES module, and the ES module checks in"
+description+=" [compat/esm]($(compat_repository_url compat/esm)), each run under node"
+description+=" v$compat_node_major_version and compiled with jsn. A test of the table passes when"
+description+=" it returns true; a module check passes when jsn's output and exit code match node's."
+compat_write_checklist "ESM JavaScript compatibility" "$description" "$results_file"

@@ -29,7 +29,7 @@ It writes the checklist with [compat-lib.sh](compat-lib.md): a heading, how many
 
 | File | What it holds |
 | --- | --- |
-| `results.tsv` | One line for each check: the job, jsn's result, node's result (`REF` when node is the reference), the category, the name and the reason a check failed, separated by tabs. |
+| `results.tsv` | One line for each check: the job, the check's place in the job, jsn's result, node's result (`REF` when node is the reference), the category, the name and the reason a check failed, separated by tabs. |
 | `results.tsv.md` | The checklist, as Markdown. |
 | `jobs.tsv` | The programs run, one per line. |
 | `programs/` | The program written for each test of the table. |
