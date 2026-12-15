@@ -125,6 +125,7 @@ pub const Intrinsic = enum(u32) {
     regexp_string_iterator_prototype,
     array_buffer_constructor,
     shared_array_buffer_constructor,
+    regexp_prototype_exec,
 };
 
 //

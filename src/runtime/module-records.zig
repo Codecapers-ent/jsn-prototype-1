@@ -6,6 +6,8 @@
 
 const std = @import("std");
 const async_function = @import("async-function.zig");
+const conversions = @import("conversions.zig");
+const define = @import("builtins/define.zig");
 const errors = @import("errors.zig");
 const function = @import("function.zig");
 const gc = @import("gc.zig");
@@ -599,9 +601,139 @@ pub fn import_meta_of(rt: *Runtime, index: u64) Value {
     defer url.deinit(gpa);
     append_file_url(rt, &url, program_info.path_of(info_of(rt, index)));
     const url_value = string.string_from_wtf8(rt, url.items);
+    const resolve_key = define.key_of(rt, "resolve");
+    const resolve = define.create_function(rt, import_meta_resolve, resolve_key, 1);
+    define.slots_of(resolve)[0] = url_value;
+    object.add_property(rt, meta, resolve_key, resolve, undefined_value, property_table.attribute.default_data);
     object.add_property(rt, meta, runtime_state.name_value(rt, .url), url_value, undefined_value, property_table.attribute.default_data);
     record.import_meta = meta;
     return meta;
+}
+
+//
+// import.meta.resolve(specifier): the URL a specifier names, as node resolves it, against the
+// module's URL, which the function's first slot holds. A relative or absolute path is resolved
+// against it, with `.` and `..` segments removed and the characters a URL path cannot hold
+// percent-escaped. A specifier with a URL scheme, such as `node:fs` or `file:///a.js`, is its
+// own URL. A bare specifier names a package, and jsn has none, so it throws as node does for a
+// package it cannot find.
+//
+pub fn import_meta_resolve(rt: *Runtime, call: *const define.NativeCall) Thrown!Value {
+    const base = define.slots_of(call.callee)[0];
+    const specifier = try conversions.to_string(rt, define.argument(call, 0));
+    const gpa = runtime_state.system_allocator(rt);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    string.append_utf8(rt, &text, gpa, specifier, false) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    const path = text.items;
+    const relative = std.mem.startsWith(u8, path, "./") or std.mem.startsWith(u8, path, "../") or
+        std.mem.eql(u8, path, ".") or std.mem.eql(u8, path, "..");
+    if (!relative and !std.mem.startsWith(u8, path, "/")) {
+        if (has_url_scheme(path)) {
+            return specifier;
+        }
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Cannot find package '");
+        errors.append_string(rt, &message, specifier);
+        errors.append_text(rt, &message, "' imported from ");
+        errors.append_string(rt, &message, base);
+        return errors.throw_built(rt, .@"error", &message);
+    }
+    var url: std.ArrayList(u8) = .empty;
+    defer url.deinit(gpa);
+    string.append_utf8(rt, &url, gpa, base, false) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    const prefix = "file://";
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(gpa);
+    if (path[0] == '/') {
+        append_url_path(rt, &joined, path);
+    } else {
+        const directory_end = std.mem.lastIndexOfScalar(u8, url.items, '/').? + 1;
+        joined.appendSlice(gpa, url.items[prefix.len..directory_end]) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        append_url_path(rt, &joined, path);
+    }
+    var resolved: std.ArrayList(u8) = .empty;
+    defer resolved.deinit(gpa);
+    resolved.appendSlice(gpa, prefix) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    remove_dot_segments(rt, &resolved, joined.items);
+    return string.string_from_wtf8(rt, resolved.items);
+}
+
+//
+// Whether a specifier starts with a URL scheme of two or more letters, digits, `+`, `-` or `.`,
+// the first a letter, and a colon. One letter is a Windows drive, not a scheme.
+//
+pub fn has_url_scheme(text: []const u8) bool {
+    const colon = std.mem.indexOfScalar(u8, text, ':') orelse return false;
+    if (colon < 2 or !std.ascii.isAlphabetic(text[0])) {
+        return false;
+    }
+    for (text[1..colon]) |byte| {
+        if (!std.ascii.isAlphanumeric(byte) and byte != '+' and byte != '-' and byte != '.') {
+            return false;
+        }
+    }
+    return true;
+}
+
+//
+// Appends a path to a URL path, percent-escaping the bytes the URL path set escapes: controls,
+// space, `"`, `<`, `>`, a backtick, `{`, `}` and every byte above 0x7E. A `?` or `#` and what
+// follows are kept as they are.
+//
+pub fn append_url_path(rt: *Runtime, url: *std.ArrayList(u8), path: []const u8) void {
+    const gpa = runtime_state.system_allocator(rt);
+    const escaped = " \"<>`{}";
+    var in_path = true;
+    for (path) |byte| {
+        if (byte == '?' or byte == '#') {
+            in_path = false;
+        }
+        var buffer: [3]u8 = undefined;
+        buffer[0] = byte;
+        var piece: []const u8 = buffer[0..1];
+        if (in_path and (byte < 0x20 or byte > 0x7E or std.mem.indexOfScalar(u8, escaped, byte) != null)) {
+            piece = std.fmt.bufPrint(&buffer, "%{X:0>2}", .{byte}) catch unreachable;
+        }
+        url.appendSlice(gpa, piece) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    }
+}
+
+//
+// Appends a URL path that starts with `/`, with its `.` and `..` segments removed as the URL
+// parser removes them. A query or fragment after the path is kept as it is.
+//
+pub fn remove_dot_segments(rt: *Runtime, output: *std.ArrayList(u8), path: []const u8) void {
+    const gpa = runtime_state.system_allocator(rt);
+    const path_end = std.mem.indexOfAny(u8, path, "?#") orelse path.len;
+    var segments: std.ArrayList([]const u8) = .empty;
+    defer segments.deinit(gpa);
+    var pieces = std.mem.splitScalar(u8, path[1..path_end], '/');
+    while (pieces.next()) |segment| {
+        const last = pieces.peek() == null;
+        if (std.mem.eql(u8, segment, ".") or std.ascii.eqlIgnoreCase(segment, "%2e")) {
+            if (last) {
+                segments.append(gpa, "") catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+            }
+        } else if (std.mem.eql(u8, segment, "..") or std.ascii.eqlIgnoreCase(segment, ".%2e") or
+            std.ascii.eqlIgnoreCase(segment, "%2e.") or std.ascii.eqlIgnoreCase(segment, "%2e%2e"))
+        {
+            _ = segments.pop();
+            if (last) {
+                segments.append(gpa, "") catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+            }
+        } else {
+            segments.append(gpa, segment) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        }
+    }
+    for (segments.items) |segment| {
+        output.append(gpa, '/') catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        output.appendSlice(gpa, segment) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    }
+    if (segments.items.len == 0) {
+        output.append(gpa, '/') catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    }
+    output.appendSlice(gpa, path[path_end..]) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
 }
 
 //

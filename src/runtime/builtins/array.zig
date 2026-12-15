@@ -304,34 +304,30 @@ pub fn species_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // Array.from(items, mapFn, thisArg): from an iterable, else from an array-like.
 //
 pub fn array_from(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const plain = try array_from_plain(rt, call);
-    const items = argument(call, 0);
-    const iterable = !value_module.is_nullish(items) and
-        try conversions.get_method(rt, items, runtime_state.well_known_symbol(rt, .iterator)) != undefined_value;
-    return adopt_into_constructor(rt, call.this, plain, !iterable);
-}
-
-pub fn array_from_plain(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const constructor = call.this;
     const items = argument(call, 0);
     const map_function = argument(call, 1);
     const this_argument = argument(call, 2);
     if (map_function != undefined_value) {
         try require_callable(rt, map_function);
     }
-    const result = array.create_array(rt, 0);
     if (value_module.is_nullish(items)) {
         var message: errors.MessageText = .empty;
         errors.append_value(rt, &message, items);
         errors.append_text(rt, &message, " is not iterable (cannot read property Symbol(Symbol.iterator))");
         return errors.throw_built(rt, .type_error, &message);
     }
+    const use_constructor = object.is_constructor(constructor) and
+        constructor != runtime_state.intrinsic(rt, .array_constructor);
     const method = try conversions.get_method(rt, items, runtime_state.well_known_symbol(rt, .iterator));
     if (method != undefined_value) {
-        const record = try iteration.get_iterator(rt, items, false);
+        const result = if (use_constructor) try function.construct(rt, constructor, &.{}, constructor) else array.create_array(rt, 0);
+        const record = try iteration.get_iterator_with_method(rt, items, method);
         var index: f64 = 0;
         while (true) {
             var next = try iteration.step(rt, record);
             if (next == value_module.empty_value) {
+                try set_length(rt, result, index);
                 return result;
             }
             if (map_function != undefined_value) {
@@ -341,12 +337,26 @@ pub fn array_from_plain(rt: *Runtime, call: *const NativeCall) Thrown!Value {
                     return thrown;
                 };
             }
-            array.append(rt, result, next);
+            if (use_constructor) {
+                _ = object.create_data_property(rt, result, key_at(rt, index), next) catch |thrown| {
+                    iteration.close_on_throw(rt, record);
+                    return thrown;
+                };
+            } else {
+                array.append(rt, result, next);
+            }
             index += 1;
         }
     }
     const source = try conversions.to_object(rt, items);
     const length = try conversions.length_of_array_like(rt, source);
+    var result: Value = undefined;
+    if (use_constructor) {
+        const arguments = [_]Value{value_module.from_number(length)};
+        result = try function.construct(rt, constructor, &arguments, constructor);
+    } else {
+        result = try array_create(rt, length);
+    }
     var index: f64 = 0;
     while (index < length) : (index += 1) {
         var element = try get_at(rt, source, index);
@@ -354,8 +364,9 @@ pub fn array_from_plain(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             const arguments = [_]Value{ element, value_module.from_number(index) };
             element = try function.call(rt, map_function, this_argument, &arguments);
         }
-        array.append(rt, result, element);
+        _ = try object.create_data_property(rt, result, key_at(rt, index), element);
     }
+    try set_length(rt, result, length);
     return result;
 }
 
@@ -544,7 +555,7 @@ pub fn slice(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const receiver = try receiver_of(rt, call);
     const start = try relative_index(rt, argument(call, 0), receiver.length, 0);
     const end = try relative_index(rt, argument(call, 1), receiver.length, receiver.length);
-    const result = array.create_array(rt, 0);
+    const result = try array_species_create(rt, receiver.target, @max(end - start, 0));
     var index = start;
     var written: f64 = 0;
     while (index < end) : (index += 1) {
@@ -579,7 +590,7 @@ pub fn splice(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (length + item_count - delete_count > safe_length_max) {
         return errors.throw_type_error(rt, "Invalid array length");
     }
-    const removed = array.create_array(rt, 0);
+    const removed = try array_species_create(rt, receiver.target, delete_count);
     var offset: f64 = 0;
     while (offset < delete_count) : (offset += 1) {
         if (try has_at(rt, receiver.target, start + offset)) {
@@ -626,7 +637,7 @@ pub fn is_concat_spreadable(rt: *Runtime, value: Value) Thrown!bool {
 //
 pub fn concat(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const first = try conversions.to_object(rt, call.this);
-    const result = array.create_array(rt, 0);
+    const result = try array_species_create(rt, first, 0);
     var written: f64 = 0;
     var position: usize = 0;
     while (position <= call.arguments.len) : (position += 1) {
