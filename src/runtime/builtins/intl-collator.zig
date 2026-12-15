@@ -131,7 +131,7 @@ pub fn initialize(rt: *Runtime, collator: Value, locales: Value, options_argumen
 // Whether a string is a Unicode extension type: one or more subtags of 3 to 8 letters or
 // digits, joined by "-".
 //
-fn is_type_sequence(rt: *Runtime, text: Value) bool {
+pub fn is_type_sequence(rt: *Runtime, text: Value) bool {
     const units = string.units_of(rt, text);
     const length = string.units_length(units);
     var run: usize = 0;

@@ -240,7 +240,7 @@ The `toLocale` methods have no locale data: they write node's `en-US` form for e
 - **Other radixes.** `format_number_radix` follows V8's DoubleToRadixCString, writing fraction digits until the rest is shorter than half the distance to the next number, so `toString(2)` and the like give the same digits as node.
 - **String to number.** `string_to_number` trims white space and line terminators, then reads the StringNumericLiteral grammar: `Infinity`, decimal literals checked by `is_decimal_literal` and read with `std.fmt.parseFloat`, and `0x`, `0o` and `0b` integers. Integers of any length round correctly to the nearest number, ties to even: past 64 bits, `__parse_integer_digits_wide` keeps the leading bits and a sticky bit for the rest.
 - **`toFixed`, `toExponential`, `toPrecision`.** These need the exact decimal value of the number, not the shortest digits, so they compute with Zig's big integers: `round_scaled` gives round(number × 10^scale) exactly, ties rounding up, and the digits come from that.
-- **`toLocaleString`.** No locale data: node's `en-US` form for every locale, with the options ignored. The integer digits are grouped in threes with `,`, there are at most three fraction digits, and infinity is `∞`.
+- **`toLocaleString`.** Makes an `Intl.NumberFormat` from its arguments and formats with it, so every option works, in English for every locale. [intl.md](intl.md) explains the formatter.
 
 ## inspect
 

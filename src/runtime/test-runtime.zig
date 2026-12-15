@@ -226,6 +226,16 @@ pub fn expect_text(rt: *Runtime, outcome: Outcome, expected: []const u8) !void {
 }
 
 //
+// Checks that a call returned a string equal to the UTF-8 text `expected`.
+//
+pub fn expect_unicode_text(rt: *Runtime, outcome: Outcome, expected: []const u8) !void {
+    switch (outcome) {
+        .value => |value| try std.testing.expect(string.equals(rt, value, string.string_from_wtf8(rt, expected))),
+        .thrown => return error.TestUnexpectedThrow,
+    }
+}
+
+//
 // Checks that a call returned exactly the value `expected`.
 //
 pub fn expect_value(outcome: Outcome, expected: Value) !void {

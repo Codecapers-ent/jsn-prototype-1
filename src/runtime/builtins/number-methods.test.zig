@@ -122,35 +122,6 @@ test "format helpers: negative, zero and long values" {
     try expect_precision("1e+2", 99.9, 1);
 }
 
-fn expect_locale(expected: []const u8, number: f64) !void {
-    const text = try number_methods.format_locale(testing.allocator, number);
-    defer testing.allocator.free(text);
-    try testing.expectEqualStrings(expected, text);
-}
-
-test "format_locale writes node's en-US form" {
-    try expect_locale("0", 0);
-    try expect_locale("-0", -0.0);
-    try expect_locale("999", 999);
-    try expect_locale("1,000", 1000);
-    try expect_locale("-1,234,567", -1234567);
-    try expect_locale("1,234.568", 1234.5678);
-    try expect_locale("0.3", 0.1 + 0.2);
-    try expect_locale("2.001", 2.0005);
-    try expect_locale("-0.25", -0.25);
-    try expect_locale("1,000,000,000,000,000,000,000", 1e21);
-    try expect_locale("9,007,199,254,740,991", 9007199254740991);
-    try expect_locale("NaN", std.math.nan(f64));
-    try expect_locale("\u{221E}", std.math.inf(f64));
-    try expect_locale("-\u{221E}", -std.math.inf(f64));
-}
-
-test "group_digits writes the fraction after the point" {
-    const text = try number_methods.group_digits(testing.allocator, false, "1234", "5");
-    defer testing.allocator.free(text);
-    try testing.expectEqualStrings("1,234.5", text);
-}
-
 test "format_precision and format_exponential correct a low exponent estimate" {
     try expect_precision("10", 9.96, 2);
     try expect_precision("1e+3", 999.9, 1);

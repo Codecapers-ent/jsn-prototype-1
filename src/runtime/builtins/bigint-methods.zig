@@ -8,6 +8,7 @@ const bigint = @import("../bigint.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
+const intl_number_format = @import("intl-number-format.zig");
 const number_methods = @import("number-methods.zig");
 const primitive = @import("primitive.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -35,23 +36,13 @@ pub fn install(rt: *Runtime) void {
 }
 
 //
-// BigInt.prototype.toLocaleString([locales [, options]]): node's en-US form for every locale, the
-// decimal digits grouped in threes with ",". The arguments are ignored (no ECMA-402).
+// BigInt.prototype.toLocaleString([locales [, options]]): Intl.NumberFormat's format.
 //
 pub fn bigint_to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const value = primitive.this_primitive(call.this, .bigint_wrapper) orelse {
         return primitive.throw_incompatible(rt, "BigInt.prototype.toLocaleString", "BigInt");
     };
-    const decimal = string.flat_of(rt, bigint.to_string(rt, value, 10));
-    const text = string.latin1_units_of(decimal);
-    const negative = text.len > 0 and text[0] == '-';
-    const gpa = runtime_state.system_allocator(rt);
-    const grouped = number_methods.group_digits(gpa, negative, text[@intFromBool(negative)..], "") catch {
-        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    };
-    defer gpa.free(grouped);
-
-    return string.string_from_latin1(rt, grouped);
+    return intl_number_format.to_locale_string(rt, value, define.argument(call, 0), define.argument(call, 1));
 }
 
 //
