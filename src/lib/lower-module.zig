@@ -424,7 +424,7 @@ pub fn lower_module(
 // Moves the finished functions, blobs, patches, requests and records of `module` and `records`
 // into `lowered`, leaving both empty.
 //
-pub fn finish_lowered_module(
+fn finish_lowered_module(
     gpa: Allocator,
     module: *ModuleLowering,
     records: *ModuleRecords,
