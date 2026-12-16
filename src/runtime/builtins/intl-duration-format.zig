@@ -160,11 +160,19 @@ pub fn construct(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (call.new_target == undefined_value) {
         return intl.throw_requires_new(rt, "DurationFormat");
     }
-    const made = try intl.create_service_object(rt, .intl_duration_format, call.new_target, .intl_duration_format_prototype, field.count);
+    return create(rt, call.new_target, argument(call, 0), argument(call, 1));
+}
+
+//
+// A DurationFormat for `locales` and `options`, its prototype from new_target or, when that is
+// undefined, Intl.DurationFormat.prototype. Temporal.Duration.prototype.toLocaleString makes one.
+//
+pub fn create(rt: *Runtime, new_target: Value, locales: Value, options_argument: Value) Thrown!Value {
+    const made = try intl.create_service_object(rt, .intl_duration_format, new_target, .intl_duration_format_prototype, field.count);
     const gpa = runtime_state.system_allocator(rt);
-    var requested = try intl.canonicalize_locale_list(rt, argument(call, 0));
+    var requested = try intl.canonicalize_locale_list(rt, locales);
     defer requested.deinit(gpa);
-    const options = try intl.get_options_object(rt, argument(call, 1));
+    const options = try intl.get_options_object(rt, options_argument);
     try intl.read_locale_matcher(rt, options, owner);
     const numbering_option = try number_format.read_numbering_system(rt, options);
     const resolved = intl.resolve_locale(&requested, &.{.{ .key = "nu", .supported = &intl.supported_numbering_systems, .option = numbering_option }});
@@ -434,8 +442,15 @@ fn list_of_numbers(builder: *Builder, settings: *const Settings, record: *const 
 // PartitionDurationFormatPattern: the list's elements, which English's unit lists join with
 // ", ", or with a space in the narrow style.
 //
-fn partition(rt: *Runtime, arena: Allocator, format_object: Value, duration: Value) Thrown!struct { elements: []const Element, separator: []const u8 } {
+const Partitioned = struct { elements: []const Element, separator: []const u8 };
+
+fn partition(rt: *Runtime, arena: Allocator, format_object: Value, duration: Value) Thrown!Partitioned {
     const record = try duration_record.to_duration(rt, duration);
+    return partition_record(rt, arena, format_object, &record);
+}
+
+fn partition_record(rt: *Runtime, arena: Allocator, format_object: Value, record_pointer: *const Record) Partitioned {
+    const record = record_pointer.*;
     const settings = Settings.of(format_object);
     var builder: Builder = .{ .arena = arena, .negative = record.sign() == -1 };
     list_of_numbers(&builder, &settings, &record) catch out_of_memory(rt);
@@ -455,6 +470,20 @@ pub fn format(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const result = try partition(rt, arena, format_object, argument(call, 0));
+    return joined(rt, arena, result);
+}
+
+//
+// The format of a duration record: what format() gives for a Temporal.Duration.
+//
+pub fn format_record(rt: *Runtime, format_object: Value, record: *const Record) Thrown!Value {
+    var arena_state = std.heap.ArenaAllocator.init(runtime_state.system_allocator(rt));
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    return joined(rt, arena, partition_record(rt, arena, format_object, record));
+}
+
+fn joined(rt: *Runtime, arena: Allocator, result: Partitioned) Thrown!Value {
     var text: std.ArrayList(u8) = .empty;
     for (result.elements, 0..) |element, index| {
         if (index > 0) text.appendSlice(arena, result.separator) catch out_of_memory(rt);
