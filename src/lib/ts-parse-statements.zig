@@ -13,6 +13,7 @@ const parse_functions = @import("ts-parse-functions.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_patterns = @import("ts-parse-patterns.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
+const parse_types = @import("ts-parse-types.zig");
 const parser_module = @import("ts-parser.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
@@ -373,10 +374,11 @@ pub fn parse_block_body(gpa: Allocator, parser: *Parser) ParseError!NodeList {
 //
 // Parses a `var`, `let` or `const` declaration from its keyword, the current token, to the end of
 // its last declarator, and leaves the `;` to the caller, since a `for` statement has none. Each
-// name is declared as a `var` or as lexical. With `allow_in` false, as in the head of a `for`
-// statement, the initializers cannot use the `in` operator outside parentheses. A `const` and a
-// pattern need an initializer, except as the binding of a for-in or for-of statement, which
-// `is_for_binding` allows when `in` or `of` follows the binding.
+// name is declared as a `var` or as lexical, and a type annotation after it is erased. With
+// `allow_in` false, as in the head of a `for` statement, the initializers cannot use the `in`
+// operator outside parentheses. A `const` and a pattern need an initializer, except as the binding
+// of a for-in or for-of statement, which `is_for_binding` allows when `in` or `of` follows the
+// binding.
 //
 pub fn parse_variable_declaration(
     gpa: Allocator,
@@ -407,6 +409,9 @@ pub fn parse_variable_declaration(
     while (true) {
         const declarator_location = parser.current.location;
         const id = try parse_patterns.parse_binding_target(gpa, parser, binding_kind);
+        if (parser.current.kind == .colon) {
+            try parse_types.parse_type_annotation(gpa, parser);
+        }
         var init: ?NodeIndex = null;
         if (try parser_module.eat(gpa, parser, .equal)) {
             init = try parse_operators.parse_assignment_expression(gpa, parser, allow_in);

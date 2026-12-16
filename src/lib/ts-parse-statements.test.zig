@@ -739,6 +739,48 @@ test "parse_variable_declaration parses each declarator" {
     );
 }
 
+test "parse_variable_declaration erases the type annotation of each declarator" {
+    try expect_parse("let a: number = 1, [b]: T = c, d: Date", parse_declaration,
+        \\VariableDeclaration kind=let
+        \\  declarations:
+        \\    VariableDeclarator
+        \\      id: Identifier a
+        \\      init: Literal 1
+        \\    VariableDeclarator
+        \\      id: ArrayPattern
+        \\        elements:
+        \\          Identifier b
+        \\      init: Identifier c
+        \\    VariableDeclarator
+        \\      id: Identifier d
+        \\
+    );
+    try expect_parse("const { a }: any = b", parse_declaration,
+        \\VariableDeclaration kind=const
+        \\  declarations:
+        \\    VariableDeclarator
+        \\      id: ObjectPattern
+        \\        properties:
+        \\          Property shorthand kind=init
+        \\            key: Identifier a
+        \\            value: Identifier a
+        \\      init: Identifier b
+        \\
+    );
+}
+
+test "parse_variable_declaration refuses a bad type annotation" {
+    try expect_parse_error("let a: = 1", parse_declaration, 1, 8, "Expected a type here.");
+    try expect_parse_error("let a, b: 1 = 2", parse_declaration, 1, 11, "Expected a type here.");
+    try expect_parse_error(
+        "const a: string;",
+        parse_declaration,
+        1,
+        7,
+        "A `const` declaration needs an initializer, `= value`.",
+    );
+}
+
 test "parse_variable_declaration stops before `in` in the head of a for statement" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;
@@ -864,7 +906,7 @@ fn parse_items(gpa: Allocator, source: []const u8) !void {
 
 test "parse_statement_list_item frees everything when an allocation fails" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, parse_items, .{
-        \\a: b: { let c = 1, [d] = e; var f; ; debugger; }
+        \\a: b: { let c: number = 1, [d] = e; var f: string; ; debugger; }
         \\async function g() { return h; }
         \\class C {}
         \\throw i;

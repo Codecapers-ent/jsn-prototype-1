@@ -605,6 +605,8 @@ function_expression       = [ "async" ] , "function" , [ "*" ] , [ identifier ] 
 parameter                 = binding_target , [ type_annotation ] ,
                             [ "=" , assignment_expression ]
                           | "..." , binding_target ;
+variable_declaration      = binding_target , [ type_annotation ] ,
+                            [ "=" , assignment_expression ] ;
 method_definition         = [ "async" ] , [ "*" ] , class_element_name , parameters ,
                             [ type_annotation ] , function_body
                           | "get" , class_element_name , "(" , ")" , [ type_annotation ] ,
@@ -613,7 +615,7 @@ method_definition         = [ "async" ] , [ "*" ] , class_element_name , paramet
                             [ type_annotation ] , function_body ;
 ```
 
-`ts-parse-types.zig` reads the types, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter and `__parse_function_parts` the type a function or method returns. An arrow function, a rest parameter, a variable and a class field take no type annotation yet. `jsn --parse` reads every file with the JavaScript parser.
+`ts-parse-types.zig` reads the types, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter, `__parse_function_parts` the type a function or method returns and `parse_variable_declaration` in `ts-parse-statements.zig` the type of a variable. An arrow function, a rest parameter and a class field take no type annotation yet. `jsn --parse` reads every file with the JavaScript parser.
 
 ## What compiles
 
