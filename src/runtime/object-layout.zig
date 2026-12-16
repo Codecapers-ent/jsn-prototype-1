@@ -78,6 +78,9 @@ pub const ObjectClass = enum(u8) {
     intl_relative_time_format,
     intl_duration_format,
     intl_display_names,
+    intl_segmenter,
+    intl_segments,
+    intl_segment_iterator,
 };
 
 //
