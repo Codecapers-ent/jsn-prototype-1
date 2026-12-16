@@ -13,6 +13,7 @@ const parse_functions = @import("ts-parse-functions.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_patterns = @import("ts-parse-patterns.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
+const parse_type_declarations = @import("ts-parse-type-declarations.zig");
 const parse_types = @import("ts-parse-types.zig");
 const parser_module = @import("ts-parser.zig");
 const syntax_tree = @import("syntax-tree.zig");
@@ -28,8 +29,9 @@ const SourceLocation = @import("diagnostic.zig").SourceLocation;
 
 //
 // Parses one item of a statement list: a function, async function or class declaration, a `let`
-// or `const` declaration, or any statement. A module item, a block and a function body are lists
-// of these.
+// or `const` declaration, an interface or type alias, or any statement. A module item, a block
+// and a function body are lists of these. An interface or type alias is erased, and an empty
+// statement takes its place in the tree.
 //
 pub fn parse_statement_list_item(
     gpa: Allocator,
@@ -54,6 +56,12 @@ pub fn parse_statement_list_item(
         try parser_module.advance(gpa, parser);
         assert(parser_module.is_keyword(parser, .function));
         return parse_functions.parse_function(gpa, parser, .declaration, true, location);
+    }
+    if (parser.current.kind == .identifier) {
+        if (try parse_type_declarations.is_type_declaration_start(gpa, parser)) {
+            try parse_type_declarations.parse_type_declaration(gpa, parser);
+            return parser_module.add_node(gpa, parser, location, .empty_statement);
+        }
     }
     return parse_statement(gpa, parser);
 }

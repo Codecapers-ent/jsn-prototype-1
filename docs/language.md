@@ -658,9 +658,21 @@ method_definition         = [ "async" ] , [ "*" ] , class_element_name , paramet
                             [ return_type_annotation ] , function_body
                           | "set" , class_element_name , "(" , parameter , ")" ,
                             [ return_type_annotation ] , function_body ;
+
+declaration               = function_declaration | class_declaration | lexical_declaration
+                          | type_alias_declaration | interface_declaration ;
+                            (* "type" and "interface" start a declaration only when a name
+                               that is no reserved word follows them on their line. *)
+type_alias_declaration    = "type" , identifier , [ type_parameters ] , "=" , type , ";" ;
+interface_declaration     = "interface" , identifier , [ type_parameters ] ,
+                            [ "extends" , type_reference , { "," , type_reference } ] ,
+                            object_type ;
+type_parameters           = "<" , type_parameter , { "," , type_parameter } , [ "," ] , ">" ;
+type_parameter            = [ "const" ] , identifier , [ "extends" , type ] ,
+                            [ "=" , type ] ;
 ```
 
-`ts-parse-types.zig` reads the types, one function for each rule from `type_annotation` to `tuple_element`, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter, `__parse_function_parts` the type a function or method returns and `parse_variable_declaration` in `ts-parse-statements.zig` the type of a variable. A function type and a parenthesized type both start with `(`, and the parameters of a function type can be patterns, which read like object and tuple types, so `parse_parenthesized_type` reads what is between the parentheses as signature parameters and decides by whether `=>` follows: a cover grammar, which works because the parser erases both. Conditional, mapped, template literal and constructor types, generic type parameters, `infer`, `unique`, `asserts` and computed names in an object type are not read yet. An arrow function, a rest parameter and a class field take no type annotation yet. `jsn --parse` reads every file with the JavaScript parser.
+`ts-parse-types.zig` reads the types, one function for each rule from `type_annotation` to `tuple_element`, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter, `__parse_function_parts` the type a function or method returns and `parse_variable_declaration` in `ts-parse-statements.zig` the type of a variable. `ts-parse-type-declarations.zig` reads interfaces and type aliases, one function for each rule from `type_alias_declaration` to `type_parameter`. `parse_statement_list_item` in `ts-parse-statements.zig` and `parse_export_declaration` in `ts-parse-modules.zig` call it when `interface` or `type` starts a declaration, and put an empty statement in its place, since nothing of it runs, so `export interface` and `export type` export nothing. A function type and a parenthesized type both start with `(`, and the parameters of a function type can be patterns, which read like object and tuple types, so `parse_parenthesized_type` reads what is between the parentheses as signature parameters and decides by whether `=>` follows: a cover grammar, which works because the parser erases both. Conditional, mapped, template literal and constructor types, type parameters on functions, classes and methods, `in` and `out` on a type parameter, `infer`, `unique`, `asserts` and computed names in an object type are not read yet. An arrow function, a rest parameter and a class field take no type annotation yet. `jsn --parse` reads every file with the JavaScript parser.
 
 ## What compiles
 

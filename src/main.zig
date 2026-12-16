@@ -63,6 +63,7 @@ const ts_parse_patterns = @import("lib/ts-parse-patterns.zig");
 const ts_parse_primary = @import("lib/ts-parse-primary.zig");
 const ts_parse_scopes = @import("lib/ts-parse-scopes.zig");
 const ts_parse_statements = @import("lib/ts-parse-statements.zig");
+const ts_parse_type_declarations = @import("lib/ts-parse-type-declarations.zig");
 const ts_parse_types = @import("lib/ts-parse-types.zig");
 const ts_parser = @import("lib/ts-parser.zig");
 const worker_allocator = @import("lib/worker-allocator.zig");
@@ -764,6 +765,7 @@ test {
     _ = ts_parse_primary;
     _ = ts_parse_scopes;
     _ = ts_parse_statements;
+    _ = ts_parse_type_declarations;
     _ = ts_parse_types;
     _ = ts_parser;
     _ = worker_allocator;

@@ -549,6 +549,25 @@ test "parse_export_declaration parses exported declarations" {
     );
 }
 
+test "parse_export_declaration erases an exported interface or type alias" {
+    const export_declaration = parse_modules.parse_export_declaration;
+    try expect_parse("export interface I { a: string }", export_declaration,
+        \\EmptyStatement
+        \\
+    );
+    try expect_parse("export type T = I | null;", export_declaration,
+        \\EmptyStatement
+        \\
+    );
+    try expect_parse_error(
+        "export type = 1;",
+        export_declaration,
+        1,
+        8,
+        "Expected a declaration, `default`, `{` or `*` after `export`.",
+    );
+}
+
 test "parse_export_declaration exports each name a declaration binds" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;
@@ -794,6 +813,8 @@ test "imports and exports free everything when an allocation fails" {
         \\export default class {}
         \\export let [s, t] = u;
         \\export function v() {}
+        \\export interface w { x: m }
+        \\export type y = w;
         \\var m;
     });
 }

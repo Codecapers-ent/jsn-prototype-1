@@ -202,6 +202,24 @@ test "parse_statement_list_item parses function, class and lexical declarations"
     );
 }
 
+test "parse_statement_list_item erases an interface or a type alias" {
+    try expect_parse("interface I { a: string }", parse_statements.parse_statement_list_item,
+        \\EmptyStatement
+        \\
+    );
+    try expect_parse("type T<U> = U[];", parse_statements.parse_statement_list_item,
+        \\EmptyStatement
+        \\
+    );
+    try expect_parse("type = 1;", parse_statements.parse_statement_list_item,
+        \\ExpressionStatement
+        \\  expression: AssignmentExpression operator==
+        \\    left: Identifier type
+        \\    right: Literal 1
+        \\
+    );
+}
+
 test "parse_statement_list_item parses `async` before a line break as an expression" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;
@@ -908,6 +926,8 @@ test "parse_statement_list_item frees everything when an allocation fails" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, parse_items, .{
         \\a: b: { let c: number = 1, [d] = e; var f: string; ; debugger; }
         \\async function g() { return h; }
+        \\interface I { a: string }
+        \\type T = I[];
         \\class C {}
         \\throw i;
     });
