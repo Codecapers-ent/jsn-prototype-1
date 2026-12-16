@@ -173,6 +173,39 @@ pub const Label = struct {
 };
 
 //
+// An identifier reference read while a rule records references, with what the rule needs to know
+// to rewrite it.
+//
+pub const RecordedReference = struct {
+    //
+    // The Identifier node.
+    //
+    node: NodeIndex,
+
+    //
+    // The depth of the innermost scope that declared the name when it was read, 0 for the
+    // module scope or none.
+    //
+    declared_depth: u32,
+};
+
+//
+// A class constructor's parameter property, `public x`, as parse_parameter reads it, which
+// ts-parse-parameter-properties.zig turns into a field and an assignment.
+//
+pub const ParameterProperty = struct {
+    //
+    // The parameter's name.
+    //
+    name: StringReference,
+
+    //
+    // Where the name is.
+    //
+    location: SourceLocation,
+};
+
+//
 // Where the parser is in the module. Every parse function takes it, so they share one place in
 // the tokens and one tree.
 //
@@ -303,6 +336,31 @@ pub const Parser = struct {
     // module, so a program's own code can never name it.
     //
     allows_internal_syntax: bool = false,
+
+    //
+    // The identifier references read while an enum's members or a namespace's body are read, so
+    // the rule can turn those that name a member or an export into member expressions once it
+    // knows every name. ts-build-nodes.zig's begin_recording and rewrite_references use it.
+    //
+    references: std.ArrayList(RecordedReference) = .empty,
+
+    //
+    // How many rules are recording references now. parse_identifier_reference records only
+    // when it is more than 0.
+    //
+    records_references: u32 = 0,
+
+    //
+    // The parameter properties of the constructors being read, innermost last. A class takes its
+    // constructor's off the end once the constructor is read.
+    //
+    parameter_properties: std.ArrayList(ParameterProperty) = .empty,
+
+    //
+    // Whether the next parameters parse_parameters reads are a class constructor's, which can be
+    // parameter properties. parse_parameters clears it.
+    //
+    reads_constructor_parameters: bool = false,
 };
 
 //
@@ -350,6 +408,8 @@ pub fn deinit_parser(gpa: Allocator, parser: *Parser) void {
     assert(parser.labels.items.len <= parser.labels.capacity);
 
     parser.scratch.deinit(gpa);
+    parser.references.deinit(gpa);
+    parser.parameter_properties.deinit(gpa);
     parser.labels.deinit(gpa);
     parser.line_starts.deinit(gpa);
     parse_scopes.deinit_scope_state(gpa, &parser.scope_state);
@@ -732,7 +792,44 @@ pub fn parse_identifier_reference(gpa: Allocator, parser: *Parser) ParseError!No
     const location = parser.current.location;
     const name = try add_token_text(gpa, parser);
     try advance(gpa, parser);
-    return add_node(gpa, parser, location, .{ .identifier = name });
+    const node = try add_node(gpa, parser, location, .{ .identifier = name });
+    if (parser.records_references > 0) {
+        try record_reference(gpa, parser, node);
+    }
+    return node;
+}
+
+//
+// Records the Identifier `node` for the rules recording references, with the depth of the
+// innermost scope that declares its name now.
+//
+pub fn record_reference(gpa: Allocator, parser: *Parser, node: NodeIndex) ParseError!void {
+    assert(parser.records_references > 0);
+
+    const name = syntax_tree.string_bytes(parser.tree, syntax_tree.node_at(parser.tree, node)
+        .data.identifier);
+    assert(name.len > 0);
+    try parser.references.append(gpa, .{
+        .node = node,
+        .declared_depth = parse_scopes.innermost_declaring_depth(parser, name),
+    });
+}
+
+//
+// Drops the record of the Identifier `node`, which turned out to be a parameter of an arrow
+// function rather than a reference, so no rule rewrites it.
+//
+pub fn forget_reference(parser: *Parser, node: NodeIndex) void {
+    assert(node < parser.tree.nodes.items.len);
+
+    var index = parser.references.items.len;
+    while (index > 0) {
+        index -= 1;
+        if (parser.references.items[index].node == node) {
+            _ = parser.references.orderedRemove(index);
+            return;
+        }
+    }
 }
 
 //

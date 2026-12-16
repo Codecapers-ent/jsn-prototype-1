@@ -230,6 +230,13 @@ jobs:
         run: scripts/install-acorn.sh
 
       #
+      # Installs TypeScript into tmp/node-tools, whose JavaScript for the TypeScript features
+      # that emit code, such as enums, node runs as the smoke tests' reference.
+      #
+      - name: Install TypeScript
+        run: scripts/install-typescript.sh
+
+      #
       # Runs every smoke test but test-targets, which writes executables for other platforms and
       # runs only by hand, as many at once as the runner has processors, and writes the overview to
       # the run summary.
@@ -281,6 +288,13 @@ jobs:
       #
       - name: Install acorn
         run: scripts/install-acorn.sh
+
+      #
+      # Installs TypeScript into tmp/node-tools, whose JavaScript for the TypeScript features
+      # that emit code, such as enums, node runs as the smoke tests' reference.
+      #
+      - name: Install TypeScript
+        run: scripts/install-typescript.sh
 
       #
       # Runs every smoke test but test-targets, which writes executables for other platforms and
@@ -336,6 +350,13 @@ jobs:
         run: scripts/install-acorn.sh
 
       #
+      # Installs TypeScript into tmp/node-tools, whose JavaScript for the TypeScript features
+      # that emit code, such as enums, node runs as the smoke tests' reference.
+      #
+      - name: Install TypeScript
+        run: scripts/install-typescript.sh
+
+      #
       # Runs every smoke test but test-targets, which writes executables for other platforms and
       # runs only by hand, as many at once as the runner has processors, and writes the overview to
       # the run summary.
@@ -387,6 +408,13 @@ jobs:
       #
       - name: Install acorn
         run: scripts/install-acorn.sh
+
+      #
+      # Installs TypeScript into tmp/node-tools, whose JavaScript for the TypeScript features
+      # that emit code, such as enums, node runs as the smoke tests' reference.
+      #
+      - name: Install TypeScript
+        run: scripts/install-typescript.sh
 
       #
       # Runs every smoke test but test-targets, which writes executables for other platforms and
@@ -450,6 +478,15 @@ jobs:
       - name: Install acorn
         shell: bash
         run: scripts/install-acorn.sh
+
+      #
+      # Installs TypeScript into tmp/node-tools, whose JavaScript for the TypeScript features
+      # that emit code, such as enums, node runs as the smoke tests' reference.
+      # Git Bash runs it, because the default shell on Windows is PowerShell.
+      #
+      - name: Install TypeScript
+        shell: bash
+        run: scripts/install-typescript.sh
 
       #
       # Runs every smoke test, as many at once as the runner has processors, and writes the

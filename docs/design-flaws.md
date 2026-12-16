@@ -216,3 +216,21 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 **Problem.** `declare const x: number`, `declare function f(): void` and `declare class C {}` tell the type checker a value exists with a type, and emit nothing, so nothing checks that the value exists or has that type when the program runs. A wrong `declare` gives a `ReferenceError` or a `TypeError` far from the declaration. jsn reads and erases these in `ts-parse-ambient.zig`, as TypeScript does.
 
 **Fix.** Allow `declare` only in `.d.ts` files, and check each ambient value against the global it names when the program starts.
+
+### Numeric enums accept any number and map both ways
+
+**Problem.** A numeric enum's object maps each name to its number and each number back to its name, so `Object.keys(E)` lists the numbers too, `E[5]` gives `undefined` for a number no member has, and a function that takes an `E` accepts any number, since the checker treats a numeric enum as a number. A member with no initializer counts on from the member before, so inserting a member renumbers every member after it, and a value stored or sent elsewhere changes meaning. A `const enum` is inlined by tsc but built as an object by tools that read one file at a time, as jsn and `transpileModule` do. jsn builds the object in `ts-parse-enums.zig`, as TypeScript emits it.
+
+**Fix.** Require an initializer on every member, refuse a number that is no member's value where an enum is expected, and drop the reverse mapping, or use a union of string literals instead.
+
+### Namespaces are a second module system
+
+**Problem.** A namespace is a function that runs once and fills an object, from before ES modules. Declaring a namespace again adds to the same object, and one can add to a function, class or enum of the same name, so what a name holds depends on the order of declarations across the file. A name the body exports is read and written as a property of the object, so `x` inside a namespace means `N.x`, which a reader cannot tell from the code. jsn builds this in `ts-parse-namespaces.zig`, as TypeScript emits it.
+
+**Fix.** Refuse namespaces that hold code, which `erasableSyntaxOnly` already does, and use ES modules instead.
+
+### Parameter properties hide fields
+
+**Problem.** `constructor(private x: number)` declares a field and sets it from the parameter, so the class body does not list all the fields, and the field is set after `super(...)` but before the rest of the constructor runs, in an order the code does not show. A modifier word followed by something other than a name, as in `constructor(readonly: boolean)`, is the parameter's name instead. jsn builds the fields and the assignments in `ts-parse-parameter-properties.zig`, as TypeScript emits them.
+
+**Fix.** Refuse parameter properties, as `erasableSyntaxOnly` does, and declare each field in the class body.

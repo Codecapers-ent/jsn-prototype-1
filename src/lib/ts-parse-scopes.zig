@@ -10,11 +10,13 @@
 
 const std = @import("std");
 const parser_module = @import("ts-parser.zig");
+const syntax_tree = @import("syntax-tree.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const ParseError = parser_module.ParseError;
 const Parser = parser_module.Parser;
+const StringReference = syntax_tree.StringReference;
 const SourceLocation = @import("diagnostic.zig").SourceLocation;
 const SyntaxError = @import("diagnostic.zig").SyntaxError;
 
@@ -337,6 +339,63 @@ pub const ScopeState = struct {
     // too.
     //
     is_exporting: bool,
+
+    //
+    // The members each enum and namespace declaration has given its object so far, so a later
+    // declaration of the same name in the same scope, which merges with it, can read them as
+    // properties of the object. Ordered by depth, as an entry deeper than the scope being read is
+    // dropped when its scope ends.
+    //
+    remembered_members: std.ArrayList(RememberedMember) = .empty,
+
+    //
+    // The bytes of the names of remembered_members.
+    //
+    remembered_bytes: std.ArrayList(u8) = .empty,
+};
+
+//
+// The kind of declaration that gives a RememberedMember.
+//
+pub const MemberOwnerKind = enum {
+    enum_declaration,
+    namespace_declaration,
+};
+
+//
+// A member an enum or a namespace declaration gave its object, for remember_members.
+//
+pub const RememberedMember = struct {
+    //
+    // The depth of the scope that holds the declaration.
+    //
+    depth: u32,
+
+    //
+    // Whether an enum or a namespace declaration gave the member, as a namespace's body cannot
+    // name an enum's members, nor an enum's initializers a namespace's exports.
+    //
+    owner_kind: MemberOwnerKind,
+
+    //
+    // Where the name of the enum or namespace starts in remembered_bytes.
+    //
+    owner_offset: u32,
+
+    //
+    // The length of that name.
+    //
+    owner_length: u32,
+
+    //
+    // Where the member's name starts in remembered_bytes.
+    //
+    member_offset: u32,
+
+    //
+    // The length of the member's name.
+    //
+    member_length: u32,
 };
 
 //
@@ -378,6 +437,8 @@ pub fn deinit_scope_state(gpa: Allocator, state: *ScopeState) void {
     state.export_name_bytes.deinit(gpa);
     state.pending_exports.deinit(gpa);
     state.pending_export_bytes.deinit(gpa);
+    state.remembered_members.deinit(gpa);
+    state.remembered_bytes.deinit(gpa);
 }
 
 //
@@ -439,6 +500,7 @@ pub fn exit_scope(gpa: Allocator, parser: *Parser) ParseError!void {
 
     const depth: u32 = @intCast(state.scopes.items.len);
     const scope = state.scopes.pop().?;
+    forget_members(state, depth - 1);
     const context: NameContext = .{
         .bytes = &state.item_name_bytes,
     };
@@ -698,6 +760,141 @@ pub fn is_module_name(parser: *const Parser, name: []const u8) bool {
     }) orelse return false;
     assert(@as(u8, @bitCast(flags)) != 0);
     return true;
+}
+
+//
+// Returns the depth of the innermost scope that declares `name` now, or 0, the module scope's
+// depth, when only the module scope declares it or none does. A rule that records references uses
+// it to tell a name a nested function or block declares from the one it rewrites.
+//
+pub fn innermost_declaring_depth(parser: *const Parser, name: []const u8) u32 {
+    assert(name.len > 0);
+
+    const state = &parser.scope_state;
+    var current = state.item_names.getAdapted(name, NameAdapter{
+        .bytes = &state.item_name_bytes,
+    }) orelse return 0;
+    while (current != no_entry) {
+        const entry = &state.item_entries.items[current];
+        assert(entry.depth >= 1);
+        if (@as(u8, @bitCast(entry.flags)) != 0) {
+            return entry.depth;
+        }
+        current = entry.next;
+    }
+    return 0;
+}
+
+//
+// Remembers that the declaration of `owner_kind` of the current scope named `owner` gives its
+// object each of `members`, so a later declaration of that kind that merges with it can read them
+// with add_remembered_members. The names are copied, as the tree goes when the item ends.
+//
+pub fn remember_members(
+    gpa: Allocator,
+    parser: *Parser,
+    owner_kind: MemberOwnerKind,
+    owner: StringReference,
+    members: []const StringReference,
+) ParseError!void {
+    assert(owner.length > 0);
+    const state = &parser.scope_state;
+    const count_before = state.remembered_members.items.len;
+
+    const depth: u32 = @intCast(state.scopes.items.len);
+    for (members) |member| {
+        const owner_offset: u32 = @intCast(state.remembered_bytes.items.len);
+        try state.remembered_bytes.appendSlice(gpa, syntax_tree.string_bytes(parser.tree, owner));
+        const member_offset: u32 = @intCast(state.remembered_bytes.items.len);
+        try state.remembered_bytes.appendSlice(gpa, syntax_tree.string_bytes(parser.tree, member));
+        try state.remembered_members.append(gpa, .{
+            .depth = depth,
+            .owner_kind = owner_kind,
+            .owner_offset = owner_offset,
+            .owner_length = @intCast(owner.length),
+            .member_offset = member_offset,
+            .member_length = @intCast(member.length),
+        });
+    }
+    assert(state.remembered_members.items.len == count_before + members.len);
+}
+
+//
+// Appends to `names` each member that earlier declarations of `owner_kind` of the current scope
+// named `owner` gave their object, as strings of the current tree.
+//
+pub fn add_remembered_members(
+    gpa: Allocator,
+    parser: *Parser,
+    owner_kind: MemberOwnerKind,
+    owner: StringReference,
+    names: *std.ArrayList(StringReference),
+) ParseError!void {
+    assert(owner.length > 0);
+    const state = &parser.scope_state;
+
+    const depth: u32 = @intCast(state.scopes.items.len);
+    const owner_bytes = syntax_tree.string_bytes(parser.tree, owner);
+    var index: usize = 0;
+    while (index < state.remembered_members.items.len) : (index += 1) {
+        const member = state.remembered_members.items[index];
+        if (member.depth != depth or member.owner_kind != owner_kind) {
+            continue;
+        }
+        const bytes = state.remembered_bytes.items;
+        const owner_name = bytes[member.owner_offset..][0..member.owner_length];
+        if (!std.mem.eql(u8, owner_name, owner_bytes)) {
+            continue;
+        }
+        const member_name = bytes[member.member_offset..][0..member.member_length];
+        const name = try syntax_tree.add_string(gpa, parser.tree, member_name);
+        try names.append(gpa, name);
+    }
+    assert(index == state.remembered_members.items.len);
+}
+
+//
+// Drops the remembered members of the scopes deeper than `depth`, which end, for exit_scope.
+//
+pub fn forget_members(state: *ScopeState, depth: u32) void {
+    const members = &state.remembered_members;
+    var kept = members.items.len;
+    while (kept > 0 and members.items[kept - 1].depth > depth) {
+        kept -= 1;
+    }
+    if (kept < members.items.len) {
+        state.remembered_bytes.shrinkRetainingCapacity(members.items[kept].owner_offset);
+    }
+    members.shrinkRetainingCapacity(kept);
+    assert(kept == 0 or members.items[kept - 1].depth <= depth);
+}
+
+//
+// Returns whether the innermost scope already declares `name`, in any way, so an enum or a
+// namespace of that name adds to what is there rather than declaring it again.
+//
+pub fn is_declared_in_current_scope(parser: *const Parser, name: []const u8) bool {
+    assert(name.len > 0);
+
+    const state = &parser.scope_state;
+    const depth: u32 = @intCast(state.scopes.items.len);
+    if (depth == 0) {
+        return is_module_name(parser, name);
+    }
+    var current = state.item_names.getAdapted(name, NameAdapter{
+        .bytes = &state.item_name_bytes,
+    }) orelse return false;
+    while (current != no_entry) {
+        const entry = &state.item_entries.items[current];
+        if (entry.depth == depth) {
+            return @as(u8, @bitCast(entry.flags)) != 0;
+        }
+        if (entry.depth < depth) {
+            return false;
+        }
+        current = entry.next;
+    }
+    return false;
 }
 
 //

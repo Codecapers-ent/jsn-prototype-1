@@ -1212,3 +1212,45 @@ test "check_local_exports called on a list of specifiers notes or refuses each l
         try expectEqual(case.pending, parser.scope_state.pending_exports.items.len);
     }
 }
+
+//
+// Parses every item of `source` and checks that their kinds are `expected`, joined with spaces.
+//
+fn expect_item_kinds(source: []const u8, expected: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    var buffer: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    while (try parser_module.parse_module_item(gpa, &fixture.parser)) |node| {
+        if (writer.buffered().len > 0) {
+            try writer.writeAll(" ");
+        }
+        try writer.writeAll(@tagName(syntax_tree.node_at(&fixture.tree, node).data));
+        syntax_tree.clear_tree(&fixture.tree);
+    }
+    try expectEqualStrings(expected, writer.buffered());
+}
+
+test "parse_export_declaration exports an enum or a namespace and merges a second one" {
+    try expect_item_kinds("export enum E { A }", "export_named_declaration");
+    try expect_item_kinds("export const enum E { A }", "export_named_declaration");
+    try expect_item_kinds("export namespace N { f(); }", "export_named_declaration");
+    try expect_item_kinds("export namespace N { type T = 1; }", "empty_statement");
+    try expect_item_kinds(
+        "export enum E { A } export enum E { B = 2 }",
+        "export_named_declaration expression_statement",
+    );
+    try expect_item_kinds(
+        "export namespace N { f(); } export namespace N { g(); }",
+        "export_named_declaration expression_statement",
+    );
+    try expect_module_ok("export enum E { A } E.A;");
+    try expect_module_error(
+        "export namespace\nN {}",
+        1,
+        8,
+        "Expected a declaration, `default`, `{` or `*` after `export`.",
+    );
+}

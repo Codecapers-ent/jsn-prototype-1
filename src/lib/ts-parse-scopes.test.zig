@@ -548,6 +548,183 @@ test "is_module_name finds only names of the module scope" {
     try expect(!parse_scopes.is_module_name(&fixture.parser, "b"));
 }
 
+test "innermost_declaring_depth finds the deepest scope that declares a name" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture);
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+
+    try parse_scopes.declare(gpa, parser, "a", .lexical, at(1));
+    try parse_scopes.enter_scope(gpa, parser, .function);
+    try parse_scopes.declare(gpa, parser, "b", .lexical, at(2));
+    try parse_scopes.enter_scope(gpa, parser, .block);
+    try parse_scopes.declare(gpa, parser, "b", .lexical, at(3));
+    try expectEqual(0, parse_scopes.innermost_declaring_depth(parser, "a"));
+    try expectEqual(2, parse_scopes.innermost_declaring_depth(parser, "b"));
+    try expectEqual(0, parse_scopes.innermost_declaring_depth(parser, "c"));
+    try parse_scopes.exit_scope(gpa, parser);
+    try expectEqual(1, parse_scopes.innermost_declaring_depth(parser, "b"));
+    try parse_scopes.exit_scope(gpa, parser);
+}
+
+test "is_declared_in_current_scope looks only at the innermost scope" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture);
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+
+    try parse_scopes.declare(gpa, parser, "a", .lexical, at(1));
+    try expect(parse_scopes.is_declared_in_current_scope(parser, "a"));
+    try expect(!parse_scopes.is_declared_in_current_scope(parser, "b"));
+    try parse_scopes.enter_scope(gpa, parser, .function);
+    try parse_scopes.declare(gpa, parser, "b", .lexical, at(2));
+    try parse_scopes.enter_scope(gpa, parser, .block);
+    try parse_scopes.declare(gpa, parser, "c", .lexical, at(3));
+    try expect(!parse_scopes.is_declared_in_current_scope(parser, "a"));
+    try expect(!parse_scopes.is_declared_in_current_scope(parser, "b"));
+    try expect(parse_scopes.is_declared_in_current_scope(parser, "c"));
+    try expect(!parse_scopes.is_declared_in_current_scope(parser, "d"));
+    try parse_scopes.exit_scope(gpa, parser);
+    try expect(parse_scopes.is_declared_in_current_scope(parser, "b"));
+    try parse_scopes.exit_scope(gpa, parser);
+}
+
+//
+// Returns the members add_remembered_members gives for `owner` of `kind`, joined with spaces,
+// in `buffer`.
+//
+fn remembered_names(
+    gpa: Allocator,
+    parser: *Parser,
+    kind: parse_scopes.MemberOwnerKind,
+    owner: []const u8,
+    buffer: []u8,
+) ![]const u8 {
+    var names: std.ArrayList(syntax_tree.StringReference) = .empty;
+    defer names.deinit(gpa);
+    const reference = try syntax_tree.add_string(gpa, parser.tree, owner);
+    try parse_scopes.add_remembered_members(gpa, parser, kind, reference, &names);
+    var writer: std.Io.Writer = .fixed(buffer);
+    for (names.items, 0..) |name, index| {
+        if (index > 0) {
+            try writer.writeAll(" ");
+        }
+        try writer.writeAll(syntax_tree.string_bytes(parser.tree, name));
+    }
+    return writer.buffered();
+}
+
+//
+// Remembers `members` for `owner` of `kind` in the current scope of `parser`.
+//
+fn remember(
+    gpa: Allocator,
+    parser: *Parser,
+    kind: parse_scopes.MemberOwnerKind,
+    owner: []const u8,
+    members: []const []const u8,
+) !void {
+    var references: std.ArrayList(syntax_tree.StringReference) = .empty;
+    defer references.deinit(gpa);
+    for (members) |member| {
+        try references.append(gpa, try syntax_tree.add_string(gpa, parser.tree, member));
+    }
+    const reference = try syntax_tree.add_string(gpa, parser.tree, owner);
+    try parse_scopes.remember_members(gpa, parser, kind, reference, references.items);
+}
+
+test "remember_members keeps members apart by owner, kind and scope" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture);
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    var buffer: [128]u8 = undefined;
+
+    try remember(gpa, parser, .enum_declaration, "E", &.{ "A", "B" });
+    try remember(gpa, parser, .namespace_declaration, "E", &.{"x"});
+    try remember(gpa, parser, .enum_declaration, "F", &.{"C"});
+    try remember(gpa, parser, .enum_declaration, "E", &.{"D"});
+    try expectEqualStrings("A B D", try remembered_names(
+        gpa,
+        parser,
+        .enum_declaration,
+        "E",
+        &buffer,
+    ));
+    try expectEqualStrings("x", try remembered_names(
+        gpa,
+        parser,
+        .namespace_declaration,
+        "E",
+        &buffer,
+    ));
+    try parse_scopes.enter_scope(gpa, parser, .function);
+    try expectEqualStrings("", try remembered_names(gpa, parser, .enum_declaration, "E", &buffer));
+    try remember(gpa, parser, .enum_declaration, "E", &.{"G"});
+    try expectEqualStrings("G", try remembered_names(gpa, parser, .enum_declaration, "E", &buffer));
+    try parse_scopes.exit_scope(gpa, parser);
+    try expectEqual(5, parser.scope_state.remembered_members.items.len);
+    try expectEqualStrings("A B D", try remembered_names(
+        gpa,
+        parser,
+        .enum_declaration,
+        "E",
+        &buffer,
+    ));
+}
+
+test "forget_members drops the members of deeper scopes and their bytes" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture);
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const state = &parser.scope_state;
+
+    try remember(gpa, parser, .enum_declaration, "E", &.{"A"});
+    const bytes = state.remembered_bytes.items.len;
+    try parse_scopes.enter_scope(gpa, parser, .function);
+    try remember(gpa, parser, .enum_declaration, "F", &.{ "B", "C" });
+    try expectEqual(3, state.remembered_members.items.len);
+    parse_scopes.forget_members(state, 1);
+    try expectEqual(3, state.remembered_members.items.len);
+    parse_scopes.forget_members(state, 0);
+    try expectEqual(1, state.remembered_members.items.len);
+    try expectEqual(bytes, state.remembered_bytes.items.len);
+    try parse_scopes.exit_scope(gpa, parser);
+    parse_scopes.forget_members(state, 0);
+    try expectEqual(1, state.remembered_members.items.len);
+}
+
+//
+// Remembers and reads back members with `gpa`, for checkAllAllocationFailures.
+//
+fn remember_members_with_allocator(gpa: Allocator) !void {
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture);
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    var buffer: [128]u8 = undefined;
+
+    try remember(gpa, parser, .enum_declaration, "E", &.{ "A", "B" });
+    try parse_scopes.enter_scope(gpa, parser, .block);
+    try remember(gpa, parser, .namespace_declaration, "N", &.{"x"});
+    _ = try remembered_names(gpa, parser, .namespace_declaration, "N", &buffer);
+    try parse_scopes.exit_scope(gpa, parser);
+    _ = try remembered_names(gpa, parser, .enum_declaration, "E", &buffer);
+}
+
+test "remember_members frees everything when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(
+        std.testing.allocator,
+        remember_members_with_allocator,
+        .{},
+    );
+}
+
 test "add_export_name refuses a name exported twice" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;
