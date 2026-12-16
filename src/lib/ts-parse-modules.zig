@@ -12,6 +12,7 @@ const parse_functions = @import("ts-parse-functions.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
+const parse_type_declarations = @import("ts-parse-type-declarations.zig");
 const parser_module = @import("ts-parser.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
@@ -285,7 +286,8 @@ pub fn module_export_name_text(parser: *Parser, node_index: NodeIndex) []const u
 //
 // Parses an export declaration from its `export`, the current token: `export * from`, `export *
 // as name from`, `export default`, `export { names }` with or without `from`, or `export` and a
-// declaration. Each export name is noted, so one used twice is a syntax error.
+// declaration. Each export name is noted, so one used twice is a syntax error. An exported
+// interface or type alias is erased with its `export`, and an empty statement takes its place.
 //
 pub fn parse_export_declaration(
     gpa: Allocator,
@@ -303,6 +305,12 @@ pub fn parse_export_declaration(
     }
     if (parser.current.kind == .left_brace) {
         return parse_export_named_specifiers(gpa, parser, location);
+    }
+    if (parser.current.kind == .identifier) {
+        if (try parse_type_declarations.is_type_declaration_start(gpa, parser)) {
+            try parse_type_declarations.parse_type_declaration(gpa, parser);
+            return parser_module.add_node(gpa, parser, location, .empty_statement);
+        }
     }
     const is_declaration = parser_module.is_keyword(parser, .@"var") or
         parser_module.is_keyword(parser, .let) or
