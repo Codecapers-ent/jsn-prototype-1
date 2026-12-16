@@ -239,6 +239,16 @@ pub const CompileOptions = struct {
     // the linker marks the resolve, layout and generate stages. The caller marks the rest.
     //
     stage_clock: ?*stage_clock_module.StageClock = null,
+
+    //
+    // Whether compile gives back the memory of the loaded modules, their code and data, once the
+    // executable is written. main.zig turns it off, because the process exits right after and the
+    // operating system takes the memory back at once, while giving it back first costs thousands
+    // of munmap calls made by every worker at the same time, each waiting for the other
+    // processors to flush their address caches: from 0.07 s to over 1 s on a shared CI runner.
+    // The unit tests keep it on, so they still find every leak.
+    //
+    frees_modules: bool = true,
 };
 
 //
@@ -310,6 +320,7 @@ pub fn compile(
         .runtime = options.runtime,
         .module_rules = options.module_rules,
         .parent_depth = __compile_parent_depth(options.base_directory),
+        .frees_modules = options.frees_modules,
     };
     var group: std.Io.Group = .init;
     const worker_count = __compile_start_workers(
@@ -322,10 +333,14 @@ pub fn compile(
     defer __compile_stop_workers(io, &group, &channels);
 
     var own_results: std.ArrayList(*LoadResult) = .empty;
-    defer __compile_free_load_results(gpa, &own_results);
+    defer if (options.frees_modules) {
+        __compile_free_load_results(gpa, &own_results);
+    };
 
     var load_state: LoadState = .empty;
-    defer __compile_free_load_state(gpa, &load_state);
+    defer if (options.frees_modules) {
+        __compile_free_load_state(gpa, &load_state);
+    };
 
     try __compile_load_files(
         gpa,
@@ -410,6 +425,11 @@ pub const WorkerSettings = struct {
     // How many folders above the folder the paths are relative to the resolver may look in.
     //
     parent_depth: u32 = 0,
+
+    //
+    // Whether each worker gives back its memory when it stops, from CompileOptions.frees_modules.
+    //
+    frees_modules: bool = true,
 };
 
 //
@@ -1001,8 +1021,8 @@ pub fn __compile_stop_workers(
 
 //
 // One worker. It makes its own allocator, then takes jobs from `channels` and loads each file,
-// until the queue of jobs is closed. Then it frees everything it made, with the allocator that made
-// it, on its own thread.
+// until the queue of jobs is closed. Then, when `worker_settings.frees_modules` is set, it frees
+// everything it made, with the allocator that made it, on its own thread.
 //
 pub fn __compile_load_worker(
     io: std.Io,
@@ -1011,14 +1031,16 @@ pub fn __compile_load_worker(
 ) void {
     var worker_allocator: worker_allocator_module.WorkerAllocator = undefined;
     worker_allocator_module.init_worker_allocator(&worker_allocator, std.heap.page_allocator);
-    defer {
+    defer if (worker_settings.frees_modules) {
         const check = worker_allocator_module.deinit_worker_allocator(&worker_allocator);
         assert(check == .ok);
-    }
+    };
     const worker_gpa = worker_allocator_module.allocator_of(&worker_allocator);
 
     var load_results: std.ArrayList(*LoadResult) = .empty;
-    defer __compile_free_load_results(worker_gpa, &load_results);
+    defer if (worker_settings.frees_modules) {
+        __compile_free_load_results(worker_gpa, &load_results);
+    };
 
     var buffer: [read_buffer_size]u8 = undefined;
     while (true) {

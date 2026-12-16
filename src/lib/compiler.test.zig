@@ -490,6 +490,41 @@ test "compile loads a program from imported modules" {
 }
 
 //
+// Checks compile still writes the executable, with every worker count, when it leaves the modules'
+// memory to the caller with frees_modules off, as main.zig does. The main thread's allocations go
+// to an arena the test frees, and the workers' pages stay with the page allocator.
+//
+test "compile writes the executable when it keeps the modules' memory" {
+    const parallel_counts = [_]u32{ 1, 2, compiler.parallel_max };
+    for (parallel_counts) |parallel| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        var open_count: std.atomic.Value(u32) = .init(0);
+        const memory_files: MemoryFiles = .{
+            .files = &imports_files,
+            .open_count = &open_count,
+        };
+        var error_report: compiler.ErrorReport = undefined;
+        var output_count: u32 = 0;
+        try compiler.compile(
+            arena.allocator(),
+            std.testing.io,
+            "imports/main.js",
+            memory_file_opener(&memory_files),
+            .{
+                .parallel = parallel,
+                .runtime = test_runtime(),
+                .frees_modules = false,
+            },
+            counting_output(&output_count),
+            &error_report,
+        );
+        try expectEqual(1, output_count);
+        try expectEqual(3, open_count.load(.monotonic));
+    }
+}
+
+//
 // Checks compile loads a JSON file as a module whose default export is its value.
 //
 test "compile loads a JSON module" {
