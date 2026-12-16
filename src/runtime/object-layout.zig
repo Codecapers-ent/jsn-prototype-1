@@ -81,6 +81,7 @@ pub const ObjectClass = enum(u8) {
     intl_segmenter,
     intl_segments,
     intl_segment_iterator,
+    temporal_duration,
 };
 
 //
