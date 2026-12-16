@@ -51,3 +51,30 @@ test "a named default class export" {
 test "a named default function export binds its own name" {
     try check_allocation_failures("export default function named() { return named; }\n");
 }
+
+//
+// Checks a lowered module keeps the mask of the modules that define the globals its code reads,
+// writes or takes the typeof of, that a binding of the same name is no global, and that
+// globalThis needs every such module.
+//
+test "a lowered module notes the modules that define the globals it names" {
+    const std = @import("std");
+    const lower_module = @import("lower-module.zig");
+    const node_modules = @import("node-modules.zig");
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { source: []const u8, mask: u64 }{
+        .{
+            .source = "new AbortController();\ntypeof TextEncoder;\natob = 1;\nconsole.log(1);\n",
+            .mask = node_modules.global_module_mask("AbortSignal") |
+                node_modules.global_module_mask("TextDecoder"),
+        },
+        .{ .source = "const EventTarget = 1;\nEventTarget;\n", .mask = 0 },
+        .{ .source = "globalThis.Event;\n", .mask = node_modules.all_global_modules },
+    };
+    for (cases) |case| {
+        var lowered: lower_module.LoweredModule = undefined;
+        try fixture_module.lower_source(gpa, case.source, &lowered);
+        defer lower_module.free_lowered_module(gpa, &lowered);
+        try std.testing.expectEqual(case.mask, lowered.global_modules);
+    }
+}

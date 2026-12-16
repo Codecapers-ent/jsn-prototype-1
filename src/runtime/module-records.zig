@@ -17,6 +17,7 @@ const node_native = @import("builtins/node-native.zig");
 const object = @import("object.zig");
 const program_info = @import("program-info.zig");
 const promise = @import("promise.zig");
+const object_layout = @import("object-layout.zig");
 const property_table = @import("property-table.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
@@ -222,6 +223,25 @@ pub fn link_modules(rt: *Runtime) Thrown!void {
     const program = rt.program.?;
     for (program_info.modules_of(program)) |*module| {
         _ = try call_module_function(rt, module.instantiate_info);
+    }
+}
+
+//
+// Evaluates every module that defines globals, in load order, so the globals are on the global
+// object before the entry module runs. Such a module has no top-level await, so its evaluation
+// settles at once; throws what one of them threw.
+//
+pub fn evaluate_global_modules(rt: *Runtime) Thrown!void {
+    const modules = program_info.modules_of(rt.program.?);
+    for (modules, 0..) |*module, index| {
+        if (module.flags & program_info.module_flag_globals == 0) {
+            continue;
+        }
+        assert(module.flags & program_info.module_flag_async == 0);
+        const evaluated = promise.promise_of(evaluate(rt, index));
+        if (evaluated.state == object_layout.promise_state.rejected) {
+            return runtime_state.throw_value(rt, evaluated.result);
+        }
     }
 }
 

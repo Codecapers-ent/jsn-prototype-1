@@ -351,6 +351,7 @@ pub fn lower_identifier(
         try constant(gpa, function, destination, @bitCast(std.math.inf(f64)));
         return;
     }
+    lower_context.note_global(function.module, name);
     const mark = slot_mark(function);
     const key = new_slot(function);
     try lower_context.load_string(gpa, function, key, name);
@@ -1453,6 +1454,7 @@ pub fn lower_typeof(
     const data = lower_context.node_of(function, argument).data;
     if (data == .identifier and function.module.analysis.node_map[argument] == no_index) {
         const name = lower_context.string_of(function, data.identifier);
+        lower_context.note_global(function.module, name);
         const mark = slot_mark(function);
         const key = new_slot(function);
         try lower_context.load_string(gpa, function, key, name);

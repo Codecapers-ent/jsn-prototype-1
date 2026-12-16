@@ -1,5 +1,5 @@
-// node:events: EventEmitter and its helpers, as node gives them, without what node deprecates:
-// the static events.listenerCount(emitter, name) (DEP0033).
+// node:events: EventEmitter and its helpers, as node gives them. The helpers that take an
+// EventTarget read its listeners through node:internal/globals/event-target.
 
 import {
   AbortError,
@@ -13,6 +13,7 @@ import {
   validateNumber,
   validateObject,
 } from "node:internal/errors";
+import { targetListeners } from "node:internal/globals/event-target";
 
 const kCapture = Symbol("kCapture");
 const kShapeMode = Symbol("shapeMode");
@@ -420,6 +421,22 @@ export function getEventListeners(emitterOrTarget, type) {
   if (typeof emitterOrTarget?.listeners === "function") {
     return emitterOrTarget.listeners(type);
   }
+  const listeners = targetListeners(emitterOrTarget, type);
+  if (listeners !== null) {
+    return listeners;
+  }
+  throw new ERR_INVALID_ARG_TYPE("emitter", ["EventEmitter", "EventTarget"], emitterOrTarget);
+}
+
+// How many listeners of `type` an EventEmitter or an EventTarget has.
+export function listenerCount(emitterOrTarget, type) {
+  if (typeof emitterOrTarget.listenerCount === "function") {
+    return emitterOrTarget.listenerCount(type);
+  }
+  const listeners = targetListeners(emitterOrTarget, type);
+  if (listeners !== null) {
+    return listeners.length;
+  }
   throw new ERR_INVALID_ARG_TYPE("emitter", ["EventEmitter", "EventTarget"], emitterOrTarget);
 }
 
@@ -685,6 +702,7 @@ EventEmitter.errorMonitor = errorMonitor;
 EventEmitter.once = once;
 EventEmitter.on = on;
 EventEmitter.getEventListeners = getEventListeners;
+EventEmitter.listenerCount = listenerCount;
 EventEmitter.getMaxListeners = getMaxListeners;
 EventEmitter.setMaxListeners = setMaxListeners;
 EventEmitter.addAbortListener = addAbortListener;

@@ -55,12 +55,15 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 - ✅ `console` with `console.log` and its relatives, formatted as node's `util.inspect` formats them, and node's behaviour when a write to standard output fails.
 - ✅ `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, on an event loop with node's order.
+- ✅ `global`, `EventTarget`, `Event`, `CustomEvent`, `AbortController`, `AbortSignal` and `DOMException`, as [node-modules.md](node-modules.md#globals-written-in-javascript) explains.
+- ✅ `TextEncoder` and `TextDecoder`, for UTF-8, UTF-16LE and windows-1252, which node also names latin1 and ascii. `TextDecoder` throws `ERR_ENCODING_NOT_SUPPORTED` for the other encodings node's full ICU reads, such as Shift_JIS.
+- ✅ `atob`, `btoa` and `structuredClone`. `structuredClone` copies what V8 copies, but it cannot tell a `Proxy` from its target, and it can transfer only ArrayBuffers.
 
 ### Node modules
 
 [node-modules.md](node-modules.md) explains how jsn builds these into a program that imports them, as `node:<name>` or by the bare name.
 
-- ✅ `node:events`, with `EventEmitter` and its helpers, but `EventEmitterAsyncResource`, which waits for `node:async_hooks`, and the `MaxListenersExceededWarning`, which waits for `process.emitWarning`.
+- ✅ `node:events`, with `EventEmitter` and its helpers, which also take an `EventTarget`, but `EventEmitterAsyncResource`, which waits for `node:async_hooks`, and the `MaxListenersExceededWarning`, which waits for `process.emitWarning`.
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:querystring`, whose `unescapeBuffer` gives a `Uint8Array` until jsn has `Buffer`.

@@ -29,6 +29,11 @@ pub const modules = [_]NodeModule{
     .{ .name = "events", .source = @embedFile("../node/events.js") },
     .{ .name = "internal/commonjs", .source = @embedFile("../node/internal/commonjs.js"), .is_internal = true },
     .{ .name = "internal/errors", .source = @embedFile("../node/internal/errors.js"), .is_internal = true },
+    .{ .name = "internal/globals/abort", .source = @embedFile("../node/internal/globals/abort.js"), .is_internal = true },
+    .{ .name = "internal/globals/clone", .source = @embedFile("../node/internal/globals/clone.js"), .is_internal = true },
+    .{ .name = "internal/globals/dom-exception", .source = @embedFile("../node/internal/globals/dom-exception.js"), .is_internal = true },
+    .{ .name = "internal/globals/encoding", .source = @embedFile("../node/internal/globals/encoding.js"), .is_internal = true },
+    .{ .name = "internal/globals/event-target", .source = @embedFile("../node/internal/globals/event-target.js"), .is_internal = true },
     .{ .name = "module", .source = @embedFile("../node/module.js") },
     .{ .name = "path", .source = @embedFile("../node/path.js") },
     .{ .name = "path/posix", .source = @embedFile("../node/path-posix.js") },
@@ -40,6 +45,86 @@ pub const modules = [_]NodeModule{
 // The prefix of the module path of every built-in module, and of the specifiers that name one.
 //
 pub const scheme = "node:";
+
+//
+// The start of the module path of every internal module that defines globals: a module that
+// puts names such as EventTarget or atob on the global object when it runs. The runtime runs
+// each one the program holds before its entry module.
+//
+pub const globals_prefix = scheme ++ "internal/globals/";
+
+//
+// A module that defines globals: its name without the `node:` scheme, and the global names it
+// defines.
+//
+pub const GlobalModule = struct {
+    name: []const u8,
+    globals: []const []const u8,
+};
+
+//
+// Every module that defines globals. A program holds one when one of its modules names one of
+// its globals, or names globalThis or global, through which code can reach any of them. The
+// bit of global_modules[i] in a mask is 1 << i.
+//
+pub const global_modules = [_]GlobalModule{
+    .{ .name = "internal/globals/abort", .globals = &.{ "AbortController", "AbortSignal" } },
+    .{ .name = "internal/globals/clone", .globals = &.{"structuredClone"} },
+    .{ .name = "internal/globals/dom-exception", .globals = &.{"DOMException"} },
+    .{ .name = "internal/globals/encoding", .globals = &.{ "TextEncoder", "TextDecoder", "atob", "btoa" } },
+    .{ .name = "internal/globals/event-target", .globals = &.{ "Event", "EventTarget", "CustomEvent" } },
+};
+
+//
+// A mask with the bit of every module in global_modules.
+//
+pub const all_global_modules: u64 = (1 << global_modules.len) - 1;
+
+//
+// Returns the mask of the modules a program needs when its code names the global `name`: the
+// bit of the module that defines it, every bit for globalThis and global, or 0 for a name none
+// defines.
+//
+pub fn global_module_mask(name: []const u8) u64 {
+    if (std.mem.eql(u8, name, "globalThis") or std.mem.eql(u8, name, "global")) {
+        return all_global_modules;
+    }
+    for (global_modules, 0..) |global_module, index| {
+        for (global_module.globals) |global_name| {
+            if (std.mem.eql(u8, global_name, name)) {
+                return @as(u64, 1) << @intCast(index);
+            }
+        }
+    }
+    return 0;
+}
+
+//
+// Returns the module path of global_modules[index], `node:` and its name.
+//
+pub fn global_module_path(index: usize) []const u8 {
+    assert(index < global_modules.len);
+    return global_paths[index];
+}
+
+//
+// Returns whether the module at `path` is one that defines globals.
+//
+pub fn defines_globals(path: []const u8) bool {
+    return std.mem.startsWith(u8, path, globals_prefix);
+}
+
+//
+// The module path of each module in global_modules, in its order.
+//
+const global_paths = blk: {
+    assert(global_modules.len <= 64);
+    var result: [global_modules.len][]const u8 = undefined;
+    for (global_modules, 0..) |global_module, index| {
+        result[index] = scheme ++ global_module.name;
+    }
+    break :blk result;
+};
 
 //
 // Returns the module path of the built-in module `specifier` names, `node:<name>`, when it

@@ -1,5 +1,6 @@
 //
-// The global object's own value properties: globalThis, NaN, Infinity and undefined, and
+// The global object's own value properties: globalThis, node's global, NaN, Infinity and
+// undefined, and
 // define_global, which built-in areas use to put their names on it.
 //
 
@@ -14,12 +15,14 @@ const Runtime = runtime_state.Runtime;
 const Value = value_module.Value;
 
 //
-// Puts globalThis, NaN, Infinity and undefined on the global object.
+// Puts globalThis, global, NaN, Infinity and undefined on the global object. Node gives
+// `global`, the global object again, as an enumerable property.
 //
 pub fn install(rt: *Runtime) void {
     const global = runtime_state.intrinsic(rt, .global_object);
     assert(value_module.is_object(global));
     define_global(rt, "globalThis", global);
+    define.define_value(rt, global, "global", global, property_table.attribute.default_data);
     define.define_value(rt, global, "NaN", value_module.from_number(std.math.nan(f64)), 0);
     define.define_value(rt, global, "Infinity", value_module.from_number(std.math.inf(f64)), 0);
     define.define_value(rt, global, "undefined", value_module.undefined_value, 0);
