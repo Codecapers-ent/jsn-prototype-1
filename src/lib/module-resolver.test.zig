@@ -275,6 +275,24 @@ test "format_of_extension reads a file's extension" {
 }
 
 //
+// Checks is_typescript_path gives true for each TypeScript extension and false for JavaScript,
+// JSON and a name that only contains `ts` or ends in another letter.
+//
+test "is_typescript_path reads a TypeScript file's extension" {
+    try expect(resolver.is_typescript_path("a.ts"));
+    try expect(resolver.is_typescript_path("src/a.mts"));
+    try expect(resolver.is_typescript_path("/b/a.cts"));
+    try expect(resolver.is_typescript_path("a.tsx"));
+    try expect(resolver.is_typescript_path("a.d.ts"));
+    try expect(!resolver.is_typescript_path("a.js"));
+    try expect(!resolver.is_typescript_path("a.mjs"));
+    try expect(!resolver.is_typescript_path("a.json"));
+    try expect(!resolver.is_typescript_path("ts/a.js"));
+    try expect(!resolver.is_typescript_path("a.tsv"));
+    try expect(!resolver.is_typescript_path("a.ts.js"));
+}
+
+//
 // Checks package_type reads the nearest package.json's "type", and gives null when it has none,
 // is not valid JSON or no package.json is found.
 //

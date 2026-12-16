@@ -27,6 +27,7 @@ const stage_clock_module = @import("stage-clock.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const target_module = @import("target.zig");
 const tokenizer_module = @import("tokenizer.zig");
+const ts_parser_module = @import("ts-parser.zig");
 const worker_allocator_module = @import("worker-allocator.zig");
 
 const assert = std.debug.assert;
@@ -1832,7 +1833,9 @@ fn json_module_source(gpa: Allocator, reader: *std.Io.Reader) (Allocator.Error |
 // item and adding each one's node to `items`, because lowering needs the whole module. It passes
 // each module request to __compile_load_file_on_import with `import_context`, and fills in the
 // LoadResult's diagnostic on a syntax error. With `allows_internal_syntax` the module may use
-// `import.require`, which only the source the compiler writes around a CommonJS module does.
+// `import.require`, which only the source the compiler writes around a CommonJS module does. A
+// module whose file is TypeScript, by its extension, goes to the TypeScript parser in
+// ts-parser.zig with __compile_load_file_parse_typescript, and every other one to parser.zig.
 //
 pub fn __compile_load_file_parse(
     gpa: Allocator,
@@ -1845,6 +1848,16 @@ pub fn __compile_load_file_parse(
     assert(tree.nodes.items.len == 0);
     assert(items.items.len == 0);
 
+    if (module_resolver.is_typescript_path(import_context.importer_path)) {
+        return __compile_load_file_parse_typescript(
+            gpa,
+            tokenizer,
+            tree,
+            items,
+            import_context,
+            allows_internal_syntax,
+        );
+    }
     var parser: parser_module.Parser = undefined;
     try parser_module.init_parser(
         gpa,
@@ -1861,6 +1874,43 @@ pub fn __compile_load_file_parse(
     parser.allows_internal_syntax = allows_internal_syntax;
 
     while (try parser_module.parse_module_item(gpa, &parser)) |item| {
+        assert(item < tree.nodes.items.len);
+        try items.append(gpa, item);
+    }
+}
+
+//
+// Parses a TypeScript module for __compile_load_file_parse, the same way but with the
+// TypeScript parser in ts-parser.zig, which reads TypeScript's types and erases them, so the
+// tree holds only the JavaScript that runs.
+//
+pub fn __compile_load_file_parse_typescript(
+    gpa: Allocator,
+    tokenizer: *tokenizer_module.Tokenizer,
+    tree: *syntax_tree.Tree,
+    items: *std.ArrayList(syntax_tree.NodeIndex),
+    import_context: *ImportContext,
+    allows_internal_syntax: bool,
+) ts_parser_module.ParseError!void {
+    assert(tree.nodes.items.len == 0);
+    assert(module_resolver.is_typescript_path(import_context.importer_path));
+
+    var parser: ts_parser_module.Parser = undefined;
+    try ts_parser_module.init_parser(
+        gpa,
+        &parser,
+        tokenizer,
+        tree,
+        &import_context.load_result.diagnostic,
+        .{
+            .context = import_context,
+            .on_module_request = __compile_load_file_on_import,
+        },
+    );
+    defer ts_parser_module.deinit_parser(gpa, &parser);
+    parser.allows_internal_syntax = allows_internal_syntax;
+
+    while (try ts_parser_module.parse_module_item(gpa, &parser)) |item| {
         assert(item < tree.nodes.items.len);
         try items.append(gpa, item);
     }

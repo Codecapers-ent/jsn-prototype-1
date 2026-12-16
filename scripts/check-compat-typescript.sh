@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # Checks how much of TypeScript jsn gives, and writes the result as a collapsible checklist. jsn
-# does not compile TypeScript yet, so the checklist measures how far it has to go. The checks come
-# from two places:
+# compiles part of TypeScript with its TypeScript parser, so the checklist measures how far it has
+# come and how far it has to go. The checks come from two places:
 #
 # - The TypeScript checks in compat/typescript, a folder per chapter of the TypeScript Handbook
 #   (https://www.typescriptlang.org/docs/handbook/), such as everyday-types or enums, with one

@@ -21,6 +21,8 @@ The front end is everything the compiler does before lowering: it finds every mo
 | `src/lib/parse-patterns.zig` | Binding patterns, and the step that turns an expression already read into an assignment pattern or parameters once the parser reaches `=` or `=>`. |
 | `src/lib/parse-modules.zig` | `import` and `export` declarations, which hand each module specifier to the compiler. |
 | `src/lib/parse-scopes.zig` | The early errors that depend on scopes: a name declared twice, an export of an undeclared name and an export name used twice. |
+| `src/lib/ts-parser.zig` and the `src/lib/ts-parse-` files | The TypeScript parser: a copy of `parser.zig` and each `parse-` file above, changed to read TypeScript, which shares no code with the JavaScript parser. [The TypeScript parser](#the-typescript-parser) explains it. |
+| `src/lib/ts-parse-types.zig` | TypeScript's types, which the TypeScript parser reads and erases. |
 | `src/lib/syntax-tree.zig` | The syntax tree: ESTree's node types in three flat lists. |
 | `src/lib/scope-analysis.zig` | Scope analysis, which lowering runs first on the whole module. |
 | `src/lib/module-linker.zig` | Links the modules' imports, re-exports and namespaces on the calling thread. |
@@ -110,6 +112,26 @@ The parser is a recursive-descent parser with one function for each rule of the 
 - **Lists.** A rule pushes the children of a list onto a scratch stack and turns them into a `NodeList` with `finish_list`, so building a list allocates only when the stack grows.
 - **Function source.** The parser keeps the offset of each line's start, so it can turn a node's location into a byte offset and mark the source range of each function and class for `Function.prototype.toString`.
 
+### The TypeScript parser
+
+The compiler reads a TypeScript module with a second parser, `ts-parser.zig` and its `ts-parse-` files, and every other module with `parser.zig`. `__compile_load_file_parse` in `compiler.zig` asks `is_typescript_path` in `module-resolver.zig` whether the file's path ends in `.ts`, `.mts`, `.cts` or `.tsx`, and hands a TypeScript module to `__compile_load_file_parse_typescript`, which runs the TypeScript parser over the same tokenizer and builds the same syntax tree. Lowering and everything after it see JavaScript only, because the TypeScript parser reads every type and adds no node for it.
+
+```mermaid
+flowchart LR
+    file["A module's file"] --> check{"is_typescript_path"}
+    check -->|".ts .mts .cts .tsx"| ts["ts-parser.zig and ts-parse-*.zig"]
+    check -->|"any other"| js["parser.zig and parse-*.zig"]
+    ts --> tree["The syntax tree, with the types erased"]
+    js --> tree
+    tree --> lower["Scope analysis and lowering"]
+```
+
+- **A copy, not a shared parser.** The TypeScript parser began as a copy of each file of the JavaScript parser, its imports pointed at the `ts-` copies, and grows by changing the copies. The two share the tokenizer, the syntax tree and the diagnostics, and no parser code. A change to JavaScript's grammar goes into both.
+- **Recursive descent.** Each rule of [The TypeScript parser's grammar](language.md#the-typescript-parsers-grammar) is one function, as in the JavaScript parser. `ts-parse-types.zig` holds the rules for types: `parse_type_annotation`, `parse_type` and `parse_type_reference`. A rule that takes a type, such as `parse_parameter` in `ts-parse-functions.zig`, calls `parse_type_annotation` when it reads a `:` where the grammar allows one.
+- **Erasing types.** A type rule moves past the tokens of the type and adds no node, and asserts that the tree has as many nodes after it as before. So the tree of a TypeScript module is the tree of the JavaScript TypeScript would emit for it, when the module uses only types.
+- **Growing it.** [The full TypeScript grammar](language.md#the-full-typescript-grammar) is the target. Add a feature by adding its rules to the `ts-` file for its area, with its tests, then move the rules from the full grammar into [The TypeScript parser's grammar](language.md#the-typescript-parsers-grammar), and add an example to `examples/typescript/`. `scripts/check-compat-typescript.sh` measures how much of TypeScript the parser covers.
+- **Where it stops.** `jsn --parse` reads every file with the JavaScript parser. A `.cts` file goes to the TypeScript parser as an ES module only: the step that reads a CommonJS module's syntax before the compiler wraps it uses the JavaScript parser.
+
 ### Early errors
 
 The parser makes the early-error checks ECMAScript 2025 gives a module as it reads, so an error points at the token that breaks the rule. The rules for each area check their own, such as one constructor at most in a class and `"use strict"` only in a function with simple parameters. `parse-scopes.zig` checks those that depend on scopes: a name declared twice where the grammar forbids it, an export name used twice and an export of a name the module never declares. It keeps the names of the module scope until the end of the module, because a later item can clash with an earlier one, and lets the names of an item's inner scopes go when the item ends. `check_module_end` reports an `export { name }` whose name the module never declares, once the whole module is read. Private names are checked when each top-level item is whole, because a method can use a name its class declares after it.
@@ -173,6 +195,7 @@ Every stage reports a compile error the same way. The tokenizer and the parser f
 
 ## Changing it
 
+- **A new TypeScript rule.** Add it to the `ts-parse-<area>.zig` file for its area and to [The TypeScript parser's grammar](language.md#the-typescript-parsers-grammar), as [The TypeScript parser](#the-typescript-parser) says. Leave the JavaScript parser's files as they are.
 - **A new grammar rule.** Add it to the `parse-<area>.zig` file for its area, with any node type to `syntax-tree.zig` with ESTree's name and fields, to the printer in acorn's field order and to the grammar in [language.md](language.md). Add an example to `examples/syntax/`, and one to `examples/syntax-errors/` for each early error.
 - **A new early error.** Check it where the parser reads the token it points at, through `fail`, so the error lands on the line node reports.
 - **A new kind of binding.** Add a `BindingKind` and decide its first value and whether it can be assigned or needs a check, then teach lowering where it lives.
