@@ -2094,3 +2094,55 @@ test "each syntax error of ts-parse-classes.zig gives its own message" {
         "This private name is not declared by a class around it.",
     );
 }
+
+//
+// Reads the auto-accessor `source` with parse_class_element in a class named `K` and returns how
+// many nodes it pushed onto the scratch stack, checking what it returned.
+//
+fn parse_auto_accessor_element(gpa: Allocator, source: []const u8, expects_setter: bool) !usize {
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+    const parser = &test_parser.parser;
+
+    var class_state: ClassState = .{
+        .has_super_class = false,
+        .has_constructor = false,
+        .private_names = .empty,
+        .name = try syntax_tree.add_string(gpa, parser.tree, "K"),
+    };
+    defer class_state.private_names.deinit(gpa);
+    defer class_state.auto_accessors.deinit(gpa);
+
+    const scratch_start = parser.scratch.items.len;
+    const element = try parse_classes.parse_class_element(gpa, parser, &class_state);
+    try expectEqual(.end_of_file, parser.current.kind);
+    try expectEqual(expects_setter, element != null);
+    if (element) |node| {
+        const data = syntax_tree.node_at(parser.tree, node).data;
+        try expectEqual(syntax_tree.MethodKind.set, data.method_definition.kind);
+        try expectEqual(1, class_state.auto_accessors.items.len);
+    }
+    return parser.scratch.items.len - scratch_start;
+}
+
+test "parse_class_element reads an auto-accessor after the modifiers and pushes its first parts" {
+    const gpa = std.testing.allocator;
+    try expectEqual(2, try parse_auto_accessor_element(gpa, "accessor a = 1;", true));
+    try expectEqual(2, try parse_auto_accessor_element(gpa, "private static accessor b", true));
+    try expectEqual(0, try parse_auto_accessor_element(gpa, "abstract accessor c;", false));
+    try expectEqual(0, try parse_auto_accessor_element(gpa, "static declare accessor d", false));
+}
+
+test "parse_class notes the class's name and names the auto-accessors' fields" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    const dump = try parse_class_source(
+        gpa,
+        "class N { static accessor #v = 1; static m() { return N.#v; } }",
+        .declaration,
+        &buffer,
+    );
+    try expect(std.mem.indexOf(u8, dump, "private_identifier:v_accessor_storage") != null);
+    try expect(std.mem.indexOf(u8, dump, "object=identifier:N property") != null);
+}

@@ -1,6 +1,6 @@
 # transpile-typescript.mjs
 
-Writes the JavaScript that the TypeScript compiler makes from a TypeScript file, with `transpileModule` and the options [check-compat-typescript.sh](check-compat-typescript.md) uses: ES2022 and ES modules. The smoke tests of the TypeScript features that emit code, such as [test-typescript-enums.sh](test-typescript-enums.md), run its output with node as the reference, since node v26 runs a `.ts` file only by erasing its types and refuses enums, namespaces and parameter properties. [smoke-test-lib.sh](smoke-test-lib.md) runs it when `smoke_test_node_runs_transpiled` is 1.
+Writes the JavaScript that the TypeScript compiler makes from a TypeScript file, with `transpileModule` and the options [check-compat-typescript.sh](check-compat-typescript.md) uses: ES2022 and ES modules. The smoke tests of the TypeScript features that emit code, such as [test-typescript-enums.sh](test-typescript-enums.md), run its output with node as the reference, since node v26 runs a `.ts` file only by erasing its types and refuses enums, namespaces, parameter properties and auto-accessors. [smoke-test-lib.sh](smoke-test-lib.md) runs it when `smoke_test_node_runs_transpiled` is 1.
 
 ```sh
 scripts/install-typescript.sh
