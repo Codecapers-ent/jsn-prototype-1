@@ -22,6 +22,7 @@ scripts/test-node-buffer.sh zig-out/bin/jsn
 scripts/test-node-events.sh zig-out/bin/jsn
 scripts/test-node-globals.sh zig-out/bin/jsn
 scripts/test-node-path.sh zig-out/bin/jsn
+scripts/test-node-process.sh zig-out/bin/jsn
 scripts/test-node-querystring.sh zig-out/bin/jsn
 scripts/test-node-string-decoder.sh zig-out/bin/jsn
 scripts/test-node-timers.sh zig-out/bin/jsn

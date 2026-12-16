@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const console = @import("builtins/console.zig");
+const node_process = @import("builtins/node-process.zig");
 const event_loop = @import("event-loop.zig");
 const inspect = @import("inspect.zig");
 const module_records = @import("module-records.zig");
@@ -47,11 +48,25 @@ pub export fn jsn_runtime_start(os: u64, imports: u64, image_base: u64, program:
 }
 
 //
-// Links and evaluates the module graph, then runs the event loop. Returns the exit status: 0,
-// 1 after an uncaught exception or an unhandled rejection, which it reports, or 13 when the entry
-// module's evaluation never settled, after node's warning about the awaits still waiting.
+// Runs the program and emits the process's 'exit' event, which can change the exit status.
+// Returns the exit status: run_program_status's, or the one an 'exit' listener set, or 1 when
+// a listener threw.
 //
 pub fn run_program(rt: *Runtime) u8 {
+    const status = run_program_status(rt);
+    return node_process.run_exit(rt, status) catch {
+        return report_uncaught(rt, promise.take_exception(rt));
+    };
+}
+
+//
+// Links and evaluates the module graph, then runs the event loop, emitting the process's
+// 'beforeExit' event each time it empties, until a listener leaves it empty. Returns the exit
+// status: 0, 1 after an uncaught exception or an unhandled rejection, which it reports, or 13
+// when the entry module's evaluation never settled, after node's warning about the awaits still
+// waiting.
+//
+pub fn run_program_status(rt: *Runtime) u8 {
     module_records.link_modules(rt) catch {
         return report_uncaught(rt, promise.take_exception(rt));
     };
@@ -64,16 +79,26 @@ pub fn run_program(rt: *Runtime) u8 {
     // job, whose microtasks run first.
     if (promise.promise_of(evaluation).state != object_layout.promise_state.pending) {
         console.process_failed_writes(rt);
+        _ = node_process.run_ticks(rt) catch {
+            return report_uncaught(rt, promise.take_exception(rt));
+        };
     }
-    const outcome = event_loop.run_event_loop(rt);
-    switch (outcome) {
-        .completed => {},
-        .uncaught => |thrown| {
-            return report_uncaught(rt, thrown);
-        },
-        .unhandled_rejection => |reason| {
-            return report_uncaught(rt, reason);
-        },
+    while (true) {
+        if (report_outcome(rt, event_loop.run_event_loop(rt))) |status| {
+            return status;
+        }
+        if (rt.before_exit_hook == value_module.undefined_value) {
+            break;
+        }
+        node_process.run_before_exit(rt) catch {
+            return report_uncaught(rt, promise.take_exception(rt));
+        };
+        if (report_outcome(rt, event_loop.drain_microtasks(rt))) |status| {
+            return status;
+        }
+        if (!event_loop.is_alive(rt)) {
+            break;
+        }
     }
     const evaluated = promise.promise_of(evaluation);
     if (evaluated.state == object_layout.promise_state.rejected) {
@@ -89,6 +114,18 @@ pub fn run_program(rt: *Runtime) u8 {
         return 13;
     }
     return 0;
+}
+
+//
+// Reports an uncaught exception or unhandled rejection and returns exit status 1, or returns
+// null when the work completed.
+//
+pub fn report_outcome(rt: *Runtime, outcome: event_loop.Outcome) ?u8 {
+    return switch (outcome) {
+        .completed => null,
+        .uncaught => |thrown| report_uncaught(rt, thrown),
+        .unhandled_rejection => |reason| report_uncaught(rt, reason),
+    };
 }
 
 //

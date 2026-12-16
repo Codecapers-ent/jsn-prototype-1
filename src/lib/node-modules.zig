@@ -39,6 +39,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/globals/dom-exception", .source = @embedFile("../node/internal/globals/dom-exception.js"), .is_internal = true },
     .{ .name = "internal/globals/encoding", .source = @embedFile("../node/internal/globals/encoding.js"), .is_internal = true },
     .{ .name = "internal/globals/event-target", .source = @embedFile("../node/internal/globals/event-target.js"), .is_internal = true },
+    .{ .name = "internal/globals/process", .source = @embedFile("../node/internal/globals/process.js"), .is_internal = true },
     .{ .name = "internal/mime", .source = @embedFile("../node/internal/mime.js"), .is_internal = true },
     .{ .name = "internal/primordials", .source = @embedFile("../node/internal/primordials.js"), .is_internal = true },
     .{ .name = "internal/util/colors", .source = @embedFile("../node/internal/util/colors.js"), .is_internal = true },
@@ -54,6 +55,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "path", .source = @embedFile("../node/path.js") },
     .{ .name = "path/posix", .source = @embedFile("../node/path-posix.js") },
     .{ .name = "path/win32", .source = @embedFile("../node/path-win32.js") },
+    .{ .name = "process", .source = @embedFile("../node/process.js") },
     .{ .name = "querystring", .source = @embedFile("../node/querystring.js") },
     .{ .name = "string_decoder", .source = @embedFile("../node/string-decoder.js") },
     .{ .name = "timers", .source = @embedFile("../node/timers.js") },
@@ -95,6 +97,7 @@ pub const global_modules = [_]GlobalModule{
     .{ .name = "internal/globals/dom-exception", .globals = &.{"DOMException"} },
     .{ .name = "internal/globals/encoding", .globals = &.{ "TextEncoder", "TextDecoder", "atob", "btoa" } },
     .{ .name = "internal/globals/event-target", .globals = &.{ "Event", "EventTarget", "CustomEvent" } },
+    .{ .name = "internal/globals/process", .globals = &.{"process"} },
 };
 
 //

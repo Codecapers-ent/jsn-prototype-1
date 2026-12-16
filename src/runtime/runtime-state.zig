@@ -624,6 +624,16 @@ pub const Runtime = struct {
     // never calls as one; undefined before.
     //
     inspect_function: Value,
+
+    //
+    // The process global's hooks, set through setProcessHooks once it has loaded, and undefined
+    // before: the function that runs its tick queue, the one that emits 'beforeExit' and the one
+    // that emits 'exit' and gives the exit code, and the one that hears of a failed console write.
+    //
+    tick_hook: Value,
+    before_exit_hook: Value,
+    exit_hook: Value,
+    write_failed_hook: Value,
 };
 
 //
