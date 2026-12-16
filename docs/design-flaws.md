@@ -158,6 +158,19 @@ When work on jsn turns up another design flaw or weird behaviour that the new mo
 
 **Fix.** Decide on the rounded values alone, and treat a string and a Number with the same value the same way.
 
+## Events
+
+### An "error" event with no listener throws
+
+**Problem.** An EventEmitter that emits `"error"` with no listener for it throws the error from `emit`, so an emitter that works while someone listens crashes the program when the listener is removed or was never added. A value that is not an `Error` becomes an `ERR_UNHANDLED_ERROR` with the value inside its message.
+
+```js
+import { EventEmitter } from "node:events"
+new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
+```
+
+**Fix.** Make a missing `"error"` listener a compile error where the compiler can see the emitter, and give every emitter a default listener that reports the error without ending the program.
+
 ## Modules
 
 ### Two module systems

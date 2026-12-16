@@ -48,6 +48,26 @@ test "create_native_object gives cwd and platform" {
 }
 
 //
+// Checks inspect gives the text node's util.inspect gives with its default options: a string
+// quoted, a number as it is, and undefined when it has no argument.
+//
+test "inspect gives a value as util.inspect does" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+
+    const native = node_native.create_native_object(rt);
+    const inspect = try object.get_property(rt, native, define.key_of(rt, "inspect"));
+    const quoted = function.call(rt, inspect, value_module.undefined_value, &.{test_runtime.text(rt, "x")});
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, quoted), "'x'");
+    const number = function.call(rt, inspect, value_module.undefined_value, &.{test_runtime.number(42)});
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, number), "42");
+    const nothing = function.call(rt, inspect, value_module.undefined_value, &.{});
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, nothing), "undefined");
+}
+
+//
 // Checks each operating system's name is the one node's process.platform gives.
 //
 test "platform_name" {

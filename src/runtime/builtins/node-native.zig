@@ -19,6 +19,7 @@ const promise = @import("../promise.zig");
 const platform_module = @import("../platform.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
+const inspect = @import("../inspect.zig");
 const string = @import("../string.zig");
 const value_module = @import("../value.zig");
 
@@ -42,6 +43,7 @@ pub fn create_native_object(rt: *Runtime) Value {
     _ = define.define_method(rt, native, "modulePath", module_path, 1);
     _ = define.define_method(rt, native, "evaluateModule", evaluate_module, 1);
     _ = define.define_method(rt, native, "requireFacade", require_facade, 1);
+    _ = define.define_method(rt, native, "inspect", inspect_value, 1);
     const platform_text = string.string_from_latin1(rt, platform_name(rt.platform.os));
     object.add_property(
         rt,
@@ -139,6 +141,19 @@ pub fn module_index_of_path(rt: *Runtime, call: *const NativeCall) Thrown!Value 
 pub fn module_path(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const index = try __module_index_argument(rt, call);
     return string.string_from_wtf8(rt, program_info.path_of(module_records.info_of(rt, index)));
+}
+
+//
+// inspect(value): `value` as node's util.inspect gives it with its default options, the text
+// console.log writes for it, for a built-in module's messages.
+//
+pub fn inspect_value(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const value = if (call.arguments.len > 0) call.arguments[0] else value_module.undefined_value;
+    const gpa = runtime_state.system_allocator(rt);
+    var text: inspect.Text = .empty;
+    defer text.deinit(gpa);
+    try inspect.inspect(rt, &text, value);
+    return string.string_from_wtf8(rt, text.items);
 }
 
 //

@@ -60,6 +60,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 [node-modules.md](node-modules.md) explains how jsn builds these into a program that imports them, as `node:<name>` or by the bare name.
 
+- ✅ `node:events`, with `EventEmitter` and its helpers, but `EventEmitterAsyncResource`, which waits for `node:async_hooks`, and the `MaxListenersExceededWarning`, which waits for `process.emitWarning`.
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:querystring`, whose `unescapeBuffer` gives a `Uint8Array` until jsn has `Buffer`.
