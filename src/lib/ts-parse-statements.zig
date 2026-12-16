@@ -7,6 +7,7 @@
 //
 
 const std = @import("std");
+const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_control_flow = @import("ts-parse-control-flow.zig");
 const parse_functions = @import("ts-parse-functions.zig");
@@ -65,6 +66,10 @@ pub fn parse_statement_list_item(
         if (try is_abstract_class_start(gpa, parser)) {
             try parser_module.advance(gpa, parser);
             return parse_classes.parse_class(gpa, parser, .declaration);
+        }
+        if (try parse_ambient.is_ambient_declaration_start(gpa, parser)) {
+            try parse_ambient.parse_ambient_declaration(gpa, parser);
+            return parser_module.add_node(gpa, parser, location, .empty_statement);
         }
     }
     return parse_statement(gpa, parser);

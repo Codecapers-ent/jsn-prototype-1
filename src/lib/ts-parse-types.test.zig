@@ -145,6 +145,65 @@ fn expect_type_error(
 }
 
 //
+// Calls parse_type_member on `source` and checks that it moves past the member to a current
+// token of `kind` at `column` on line 1 and returns `is_mapped`.
+//
+fn expect_member(
+    source: []const u8,
+    is_mapped: bool,
+    kind: tokenizer_module.Token.Kind,
+    column: u64,
+) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    try expectEqual(is_mapped, try parse_types.parse_type_member(gpa, &test_parser.parser));
+    try expectEqual(kind, test_parser.parser.current.kind);
+    try expectEqual(1, test_parser.parser.current.location.line);
+    try expectEqual(column, test_parser.parser.current.location.column);
+    try expectEqual(0, test_parser.tree.nodes.items.len);
+}
+
+//
+// Calls parse_type_member on `source`, for expect_type_error, which needs a function that
+// returns nothing.
+//
+fn parse_type_member_only(gpa: Allocator, parser: *Parser) parser_module.ParseError!void {
+    _ = try parse_types.parse_type_member(gpa, parser);
+}
+
+//
+// Calls __parse_type_member_bracket on `source` and checks that it returns `expected` and moves
+// to a current token of `kind` at `column` on line 1.
+//
+fn expect_bracket(
+    source: []const u8,
+    expected: parse_types.BracketMember,
+    kind: tokenizer_module.Token.Kind,
+    column: u64,
+) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const member = try parse_types.__parse_type_member_bracket(gpa, &test_parser.parser);
+    try expectEqual(expected, member);
+    try expectEqual(kind, test_parser.parser.current.kind);
+    try expectEqual(column, test_parser.parser.current.location.column);
+    try expectEqual(0, test_parser.tree.nodes.items.len);
+}
+
+//
+// Calls __parse_type_member_bracket on `source`, for expect_type_error.
+//
+fn parse_bracket_only(gpa: Allocator, parser: *Parser) parser_module.ParseError!void {
+    _ = try parse_types.__parse_type_member_bracket(gpa, parser);
+}
+
+//
 // Parses `source` as a type with the allocator under test, for checkAllAllocationFailures.
 //
 fn parse_type_with_allocator(gpa: Allocator, source: []const u8) !void {
@@ -550,24 +609,69 @@ test "parse_object_type reads members separated by semicolons, commas or line br
 }
 
 test "parse_type_member reads each kind of member" {
-    const function = parse_types.parse_type_member;
-    try expect_erased("(a: T): R;", function, .semicolon, 1, 10);
-    try expect_erased("new (a: T): R;", function, .semicolon, 1, 14);
-    try expect_erased("new: T;", function, .semicolon, 1, 7);
-    try expect_erased("readonly a: T;", function, .semicolon, 1, 14);
-    try expect_erased("readonly: T;", function, .semicolon, 1, 12);
-    try expect_erased("readonly [k: string]: T;", function, .semicolon, 1, 24);
-    try expect_erased("[k: string]: T;", function, .semicolon, 1, 15);
-    try expect_erased("\"a b\": T;", function, .semicolon, 1, 9);
-    try expect_erased("1?: T;", function, .semicolon, 1, 6);
-    try expect_erased("m?<T>(a: T): T;", function, .semicolon, 1, 15);
-    try expect_erased("<T>(a: T): T;", function, .semicolon, 1, 13);
-    try expect_erased("new <T>(): T;", function, .semicolon, 1, 13);
+    try expect_member("(a: T): R;", false, .semicolon, 10);
+    try expect_member("new (a: T): R;", false, .semicolon, 14);
+    try expect_member("new: T;", false, .semicolon, 7);
+    try expect_member("readonly a: T;", false, .semicolon, 14);
+    try expect_member("readonly: T;", false, .semicolon, 12);
+    try expect_member("readonly [k: string]: T;", false, .semicolon, 24);
+    try expect_member("[k: string]: T;", false, .semicolon, 15);
+    try expect_member("\"a b\": T;", false, .semicolon, 9);
+    try expect_member("1?: T;", false, .semicolon, 6);
+    try expect_member("m?<T>(a: T): T;", false, .semicolon, 15);
+    try expect_member("<T>(a: T): T;", false, .semicolon, 13);
+    try expect_member("new <T>(): T;", false, .semicolon, 13);
+    try expect_member("m?(): T;", false, .semicolon, 8);
+    try expect_member("class;", false, .semicolon, 6);
+    try expect_member("[Symbol.iterator](): T;", false, .semicolon, 23);
+    try expect_member("[\"a\"]?: T;", false, .semicolon, 10);
+    try expect_member("[K in keyof T]: T[K] }", true, .right_brace, 22);
+    try expect_member("-readonly [K in A]-?: B }", true, .right_brace, 25);
+    try expect_member("+readonly [K in A]+?: B }", true, .right_brace, 25);
+    const function = parse_type_member_only;
     try expect_type_error("m<T>;", function, 1, 5, "Expected `(` here.");
-    try expect_erased("m?(): T;", function, .semicolon, 1, 8);
-    try expect_erased("class;", function, .semicolon, 1, 6);
     try expect_type_error(")", function, 1, 1, "Expected a type member here.");
     try expect_type_error("a: ;", function, 1, 4, "Expected a type here.");
+    try expect_type_error("-a: T", function, 1, 2, "Expected `readonly` here.");
+    try expect_type_error(
+        "-readonly a: T",
+        function,
+        1,
+        11,
+        "Only a mapped type's member can add or remove `readonly`.",
+    );
+    try expect_type_error(
+        "+readonly [k: T]: U",
+        function,
+        1,
+        11,
+        "Only a mapped type's member can add or remove `readonly`.",
+    );
+}
+
+test "__parse_type_member_bracket tells index signatures, mapped types and names apart" {
+    try expect_bracket("[k: string]: T;", .index_signature, .semicolon, 15);
+    try expect_bracket("[K in A]: B }", .mapped, .right_brace, 13);
+    try expect_bracket("[Symbol.iterator]()", .computed_name, .left_parenthesis, 18);
+    try expect_bracket("[a]: T", .computed_name, .colon, 4);
+    try expect_bracket("[\"a\"]: T", .computed_name, .colon, 6);
+    try expect_bracket("[1]: T", .computed_name, .colon, 4);
+    const function = parse_bracket_only;
+    try expect_type_error("[(a)]", function, 1, 2, "Expected a name here.");
+    try expect_type_error("[a.b: T]", function, 1, 5, "Expected `]` here.");
+    try expect_type_error("[1 : T]", function, 1, 4, "Expected `]` here.");
+    try expect_type_error("[class]", function, 1, 2, "This reserved word cannot name a type.");
+}
+
+test "parse_mapped_type_member_rest reads the keys, `as`, `?` and the type" {
+    const function = parse_types.parse_mapped_type_member_rest;
+    try expect_erased("K in keyof T]: T[K] }", function, .right_brace, 1, 21);
+    try expect_erased("K in A as `x${K}`]?: B }", function, .right_brace, 1, 24);
+    try expect_erased("K in A] }", function, .right_brace, 1, 9);
+    try expect_erased("K in A]-?: B }", function, .right_brace, 1, 14);
+    try expect_type_error("K in A]-: B", function, 1, 9, "Expected `?` here.");
+    try expect_type_error("K in A: B", function, 1, 7, "Expected `]` here.");
+    try expect_type_error("in in A]", function, 1, 1, "This reserved word cannot name a type.");
 }
 
 test "__parse_type_member_is_name is true for names, strings and numbers" {
@@ -589,13 +693,75 @@ test "parse_call_signature reads parameters and what the call returns" {
     try expect_type_error("<T>: R", function, 1, 4, "Expected `(` here.");
 }
 
-test "parse_index_signature reads a name, its type and the type of the values" {
-    const function = parse_types.parse_index_signature;
-    try expect_erased("[key: string]: unknown;", function, .semicolon, 1, 23);
-    try expect_type_error("[1]", function, 1, 2, "Expected a name here.");
-    try expect_type_error("[k]: T", function, 1, 3, "Expected `:` here.");
-    try expect_type_error("[k: T: T", function, 1, 6, "Expected `]` here.");
-    try expect_type_error("[k: T];", function, 1, 7, "Expected `:` here.");
+test "parse_index_signature_rest reads a name, its type and the type of the values" {
+    const function = parse_types.parse_index_signature_rest;
+    try expect_erased("key: string]: unknown;", function, .semicolon, 1, 22);
+    try expect_type_error("k]: T", function, 1, 2, "Expected `:` here.");
+    try expect_type_error("k: T: T", function, 1, 5, "Expected `]` here.");
+    try expect_type_error("k: T];", function, 1, 6, "Expected `:` here.");
+}
+
+test "parse_type reads conditional types, with `extends` on the checked type's line" {
+    const function = parse_types.parse_type;
+    try expect_erased("T extends U ? X : Y)", function, .right_parenthesis, 1, 20);
+    try expect_erased("A | B extends C ? D : E)", function, .right_parenthesis, 1, 24);
+    try expect_erased(
+        "T extends A ? B : T extends C ? D : E)",
+        function,
+        .right_parenthesis,
+        1,
+        38,
+    );
+    try expect_erased(
+        "T extends (A extends B ? C : D) ? E : F)",
+        function,
+        .right_parenthesis,
+        1,
+        40,
+    );
+    try expect_erased(
+        "T extends A ? B extends C ? D : E : F)",
+        function,
+        .right_parenthesis,
+        1,
+        38,
+    );
+    try expect_erased("T\nextends", function, .identifier, 2, 1);
+    try expect_type_error("T extends A extends B ? C : D", function, 1, 13, "Expected `?` here.");
+    try expect_type_error("T extends A ? B ;", function, 1, 17, "Expected `:` here.");
+}
+
+test "__parse_type_conditional_rest reads `extends`, `?` and `:` with a type after each" {
+    const function = parse_types.__parse_type_conditional_rest;
+    try expect_erased("extends U ? X : Y)", function, .right_parenthesis, 1, 18);
+    try expect_erased("extends (infer E)[] ? E : never)", function, .right_parenthesis, 1, 32);
+    try expect_type_error("extends U : X", function, 1, 11, "Expected `?` here.");
+}
+
+test "parse_infer_type reads `infer`, a name and a constraint" {
+    const function = parse_types.parse_infer_type;
+    try expect_erased("infer E)", function, .right_parenthesis, 1, 8);
+    try expect_erased("infer E extends string)", function, .right_parenthesis, 1, 23);
+    try expect_erased("infer E extends A ? B : C", function, .question, 1, 19);
+    try expect_type_error("infer class", function, 1, 7, "This reserved word cannot name a type.");
+}
+
+test "parse_type_operator reads `infer` and `unique` before a type on their line" {
+    const function = parse_types.parse_type_operator;
+    try expect_erased("unique symbol;", function, .semicolon, 1, 14);
+    try expect_erased("infer U;", function, .semicolon, 1, 8);
+    try expect_erased("infer;", function, .semicolon, 1, 6);
+    try expect_erased("infer\nU", function, .identifier, 2, 1);
+    try expect_erased("unique\nU", function, .identifier, 2, 1);
+}
+
+test "parse_template_literal_type reads each part and the type in each substitution" {
+    const function = parse_types.parse_template_literal_type;
+    try expect_erased("`a`;", function, .semicolon, 1, 4);
+    try expect_erased("`a${T}b`;", function, .semicolon, 1, 9);
+    try expect_erased("`${A}-${B | C}`;", function, .semicolon, 1, 16);
+    try expect_erased("`${`${A}`}`;", function, .semicolon, 1, 12);
+    try expect_type_error("`${A B}`", function, 1, 6, "Expected `}` here.");
 }
 
 test "parse_tuple_type reads elements with and without labels" {
@@ -612,6 +778,8 @@ test "ts-parse-types.zig frees everything when memory runs out" {
     const gpa = std.testing.allocator;
     try std.testing.checkAllAllocationFailures(gpa, parse_type_with_allocator, .{
         "{ a: Map<string, T[]>; [k: string]: [x: A, ...B[]] } | ((a?: T) => typeof b)" ++
+            " | (T extends (infer E extends A)[] ? `a${E}` : unique symbol)" ++
+            " | { -readonly [K in keyof T as `k${K}`]-?: T[K] } | { [Symbol.iterator](): T }" ++
             " | { <U>(a: U): U; new <V = T>(): V } | (<W extends T>(w: W) => W)" ++
             " | (abstract new () => T)",
     });

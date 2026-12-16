@@ -81,15 +81,43 @@ pub fn is_contextual_word(token: *const Token, word: []const u8) bool {
 
 //
 // Parses a type, from its first token to past its last, and erases it. A type is a union type,
-// or a function type, which starts with `(` like a parenthesized type and so is read by
-// parse_primary_type.
+// which may be the checked type of a conditional type, `checked extends type ? type : type`, or
+// a function type, which starts with `(` like a parenthesized type and so is read by
+// parse_primary_type. The type after `extends` cannot be a conditional type itself, unless it is
+// in brackets, and parser.next_type_is_extends_operand says when the type is that one.
 //
 pub fn parse_type(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.location.line >= 1);
 
     const node_count = parser.tree.nodes.items.len;
+    const saved = parser.type_is_extends_operand;
+    defer parser.type_is_extends_operand = saved;
+    parser.type_is_extends_operand = parser.next_type_is_extends_operand;
+    parser.next_type_is_extends_operand = false;
     try parse_union_type(gpa, parser);
+    const is_conditional = !parser.type_is_extends_operand and
+        parser_module.is_keyword(parser, .extends) and !parser.current.newline_before;
+    if (is_conditional) {
+        try __parse_type_conditional_rest(gpa, parser);
+    }
     assert(parser.tree.nodes.items.len == node_count);
+}
+
+//
+// Parses the rest of a conditional type after its checked type, from `extends` to past the type
+// after the `:`, and erases it.
+//
+pub fn __parse_type_conditional_rest(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser_module.is_keyword(parser, .extends));
+
+    try parser_module.advance(gpa, parser);
+    parser.next_type_is_extends_operand = true;
+    try parse_type(gpa, parser);
+    _ = try parser_module.expect(gpa, parser, .question, "Expected `?` here.");
+    try parse_type(gpa, parser);
+    _ = try parser_module.expect(gpa, parser, .colon, "Expected `:` here.");
+    try parse_type(gpa, parser);
+    assert(!parser.next_type_is_extends_operand);
 }
 
 //
@@ -123,15 +151,16 @@ pub fn parse_intersection_type(gpa: Allocator, parser: *Parser) ParseError!void 
 }
 
 //
-// Parses a type operator, `keyof` or `readonly` before a type operator, or a postfix type, and
-// erases it. Each word is an operator only when a type follows it on the same line, since it can
-// also name a type.
+// Parses a type operator, `keyof`, `readonly` or `unique` before a type operator, an `infer`
+// type, or a postfix type, and erases it. Each word is an operator only when a type follows it on
+// the same line, since it can also name a type.
 //
 pub fn parse_type_operator(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.location.line >= 1);
 
     const is_operator = is_contextual_word(&parser.current, "keyof") or
-        is_contextual_word(&parser.current, "readonly");
+        is_contextual_word(&parser.current, "readonly") or
+        is_contextual_word(&parser.current, "unique");
     if (is_operator) {
         const next = try parser_module.peek(gpa, parser);
         if (!next.newline_before and is_type_start(next)) {
@@ -139,8 +168,39 @@ pub fn parse_type_operator(gpa: Allocator, parser: *Parser) ParseError!void {
             return parse_type_operator(gpa, parser);
         }
     }
+    if (is_contextual_word(&parser.current, "infer")) {
+        const next = try parser_module.peek(gpa, parser);
+        if (!next.newline_before and next.kind == .identifier) {
+            return parse_infer_type(gpa, parser);
+        }
+    }
     try parse_postfix_type(gpa, parser);
     assert(parser.previous_end > 0);
+}
+
+//
+// Parses an `infer` type, `infer`, the name of a type it declares and an optional constraint,
+// `extends type`, and erases it. The constraint cannot be a conditional type unless it is in
+// brackets.
+//
+pub fn parse_infer_type(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(is_contextual_word(&parser.current, "infer"));
+
+    try parser_module.advance(gpa, parser);
+    if (tokenizer_module.is_reserved_word(parser.current.keyword)) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "This reserved word cannot name a type.",
+        );
+    }
+    try parser_module.advance(gpa, parser);
+    if (parser_module.is_keyword(parser, .extends)) {
+        try parser_module.advance(gpa, parser);
+        parser.next_type_is_extends_operand = true;
+        try parse_type(gpa, parser);
+    }
+    assert(!parser.next_type_is_extends_operand);
 }
 
 //
@@ -159,6 +219,8 @@ pub fn is_type_start(token: *const Token) bool {
         .bigint_literal,
         .minus,
         .less,
+        .template_full,
+        .template_head,
         => true,
         else => false,
     };
@@ -199,6 +261,7 @@ pub fn parse_primary_type(gpa: Allocator, parser: *Parser) ParseError!void {
         .string_literal, .numeric_literal, .bigint_literal, .minus => {
             return parse_literal_type(gpa, parser);
         },
+        .template_full, .template_head => return parse_template_literal_type(gpa, parser),
         .identifier => {},
         else => return parser_module.fail(parser, token.location, "Expected a type here."),
     }
@@ -243,6 +306,26 @@ pub fn parse_literal_type(gpa: Allocator, parser: *Parser) ParseError!void {
     }
     try parser_module.advance(gpa, parser);
     assert(parser.previous_end == token.end);
+}
+
+//
+// Parses a template literal type, such as `${Prefix}_${number}`, and erases it: the parts of the
+// template with a type in each substitution. The tokenizer reads the `}` that ends a substitution
+// again as the next part of the template.
+//
+pub fn parse_template_literal_type(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .template_full or parser.current.kind == .template_head);
+
+    while (parser.current.kind != .template_full and parser.current.kind != .template_tail) {
+        try parser_module.advance(gpa, parser);
+        try parse_type(gpa, parser);
+        if (parser.current.kind != .right_brace) {
+            return parser_module.fail(parser, parser.current.location, "Expected `}` here.");
+        }
+        try parser_module.rescan_template_continuation(gpa, parser);
+    }
+    try parser_module.advance(gpa, parser);
+    assert(parser.previous_end > 0);
 }
 
 //
@@ -497,8 +580,31 @@ pub fn parse_object_type(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.kind == .left_brace);
 
     try parser_module.advance(gpa, parser);
+    var member_count: u32 = 0;
     while (parser.current.kind != .right_brace) {
-        try parse_type_member(gpa, parser);
+        const member_location = parser.current.location;
+        const is_mapped = try parse_type_member(gpa, parser);
+        member_count += 1;
+        if (is_mapped and member_count > 1) {
+            return parser_module.fail(
+                parser,
+                member_location,
+                "A mapped type cannot stand beside other members.",
+            );
+        }
+        if (is_mapped) {
+            if (!try parser_module.eat(gpa, parser, .semicolon)) {
+                _ = try parser_module.eat(gpa, parser, .comma);
+            }
+            if (parser.current.kind != .right_brace) {
+                return parser_module.fail(
+                    parser,
+                    parser.current.location,
+                    "A mapped type cannot stand beside other members.",
+                );
+            }
+            break;
+        }
         var ends = try parser_module.eat(gpa, parser, .semicolon);
         if (!ends) {
             ends = try parser_module.eat(gpa, parser, .comma);
@@ -517,20 +623,32 @@ pub fn parse_object_type(gpa: Allocator, parser: *Parser) ParseError!void {
 
 //
 // Parses one member of an object type and erases it: an index signature, `[name: type]: type`,
-// a call signature, a construct signature with `new`, a property signature or a method
-// signature. A property or method may be `readonly` and its name may be followed by `?`.
+// the one member of a mapped type, `[name in type]: type`, a call signature, a construct
+// signature with `new`, a property signature or a method signature. A property or method may be
+// `readonly`, its name may be computed, `[name.name]`, and may be followed by `?`. Returns
+// whether the member is a mapped type's.
 //
-pub fn parse_type_member(gpa: Allocator, parser: *Parser) ParseError!void {
+pub fn parse_type_member(gpa: Allocator, parser: *Parser) ParseError!bool {
     assert(parser.current.kind != .right_brace);
 
     if (parser.current.kind == .left_parenthesis or parser.current.kind == .less) {
-        return parse_call_signature(gpa, parser);
+        try parse_call_signature(gpa, parser);
+        return false;
     }
     if (parser_module.is_keyword(parser, .new)) {
         const next = try parser_module.peek(gpa, parser);
         if (next.kind == .left_parenthesis or next.kind == .less) {
             try parser_module.advance(gpa, parser);
-            return parse_call_signature(gpa, parser);
+            try parse_call_signature(gpa, parser);
+            return false;
+        }
+    }
+    // A `+` or `-` before `readonly` adds or removes it in a mapped type.
+    const has_sign = parser.current.kind == .plus or parser.current.kind == .minus;
+    if (has_sign) {
+        try parser_module.advance(gpa, parser);
+        if (!is_contextual_word(&parser.current, "readonly")) {
+            return parser_module.fail(parser, parser.current.location, "Expected `readonly` here.");
         }
     }
     if (is_contextual_word(&parser.current, "readonly")) {
@@ -539,16 +657,122 @@ pub fn parse_type_member(gpa: Allocator, parser: *Parser) ParseError!void {
             try parser_module.advance(gpa, parser);
         }
     }
+    const name_location = parser.current.location;
+    var member: BracketMember = .computed_name;
     if (parser.current.kind == .left_bracket) {
-        return parse_index_signature(gpa, parser);
+        member = try __parse_type_member_bracket(gpa, parser);
+    } else if (__parse_type_member_is_name(&parser.current)) {
+        try parser_module.advance(gpa, parser);
+    } else {
+        return parser_module.fail(parser, name_location, "Expected a type member here.");
     }
-    if (!__parse_type_member_is_name(&parser.current)) {
-        return parser_module.fail(parser, parser.current.location, "Expected a type member here.");
+    if (has_sign and member != .mapped) {
+        return parser_module.fail(
+            parser,
+            name_location,
+            "Only a mapped type's member can add or remove `readonly`.",
+        );
     }
-    try parser_module.advance(gpa, parser);
+    if (member != .computed_name) {
+        return member == .mapped;
+    }
     _ = try parser_module.eat(gpa, parser, .question);
     if (parser.current.kind == .left_parenthesis or parser.current.kind == .less) {
-        return parse_call_signature(gpa, parser);
+        try parse_call_signature(gpa, parser);
+        return false;
+    }
+    if (parser.current.kind == .colon) {
+        try parse_type_annotation(gpa, parser);
+    }
+    assert(parser.current.kind != .colon);
+    return false;
+}
+
+//
+// What a type member that starts with `[` turned out to be, for parse_type_member.
+//
+pub const BracketMember = enum {
+    //
+    // An index signature, which __parse_type_member_bracket read whole.
+    //
+    index_signature,
+
+    //
+    // The member of a mapped type, which __parse_type_member_bracket read whole.
+    //
+    mapped,
+
+    //
+    // A computed property name, which __parse_type_member_bracket read up to past its `]`.
+    //
+    computed_name,
+};
+
+//
+// Parses a type member that starts with `[` for parse_type_member: an index signature or a
+// mapped type's member, whole, or a computed property name up to past its `]`, and erases it. A
+// name followed by `:` starts an index signature and a name followed by `in` a mapped type's
+// member; otherwise the name, a string, a number or a name with properties, `[Symbol.iterator]`,
+// is a computed property name.
+//
+pub fn __parse_type_member_bracket(gpa: Allocator, parser: *Parser) ParseError!BracketMember {
+    assert(parser.current.kind == .left_bracket);
+
+    const next = try parser_module.peek(gpa, parser);
+    if (next.kind == .string_literal or next.kind == .numeric_literal) {
+        try parser_module.advance(gpa, parser);
+        try parser_module.advance(gpa, parser);
+        _ = try parser_module.expect(gpa, parser, .right_bracket, "Expected `]` here.");
+        return .computed_name;
+    }
+    if (next.kind != .identifier) {
+        return parser_module.fail(parser, next.location, "Expected a name here.");
+    }
+    try parser_module.advance(gpa, parser);
+    const after = try parser_module.peek(gpa, parser);
+    if (after.kind == .colon) {
+        try parse_index_signature_rest(gpa, parser);
+        return .index_signature;
+    }
+    if (after.kind == .identifier and after.keyword == .in and !after.is_escaped) {
+        try parse_mapped_type_member_rest(gpa, parser);
+        return .mapped;
+    }
+    try parse_type_name(gpa, parser);
+    _ = try parser_module.expect(gpa, parser, .right_bracket, "Expected `]` here.");
+    assert(parser.previous_end > 0);
+    return .computed_name;
+}
+
+//
+// Parses the member of a mapped type after its `[`, from the name of the type parameter it
+// declares: `in` and a type, an optional `as` and a type, the `]`, an optional `?` with an
+// optional `+` or `-` before it, and an optional type annotation, and erases it.
+//
+pub fn parse_mapped_type_member_rest(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .identifier);
+
+    if (tokenizer_module.is_reserved_word(parser.current.keyword)) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "This reserved word cannot name a type.",
+        );
+    }
+    try parser_module.advance(gpa, parser);
+    assert(parser_module.is_keyword(parser, .in));
+    try parser_module.advance(gpa, parser);
+    try parse_type(gpa, parser);
+    if (is_contextual_word(&parser.current, "as")) {
+        try parser_module.advance(gpa, parser);
+        try parse_type(gpa, parser);
+    }
+    _ = try parser_module.expect(gpa, parser, .right_bracket, "Expected `]` here.");
+    if (parser.current.kind == .plus or parser.current.kind == .minus) {
+        try parser_module.advance(gpa, parser);
+        _ = try parser_module.expect(gpa, parser, .question, "Expected `?` here.");
+    } else {
+        _ = try parser_module.eat(gpa, parser, .question);
     }
     if (parser.current.kind == .colon) {
         try parse_type_annotation(gpa, parser);
@@ -588,14 +812,13 @@ pub fn parse_call_signature(gpa: Allocator, parser: *Parser) ParseError!void {
 }
 
 //
-// Parses an index signature, `[`, a name, a type annotation, `]` and a type annotation, and
-// erases it.
+// Parses an index signature after its `[`, from its name: a type annotation, `]` and a type
+// annotation, and erases it. A class's index signature ends here too.
 //
-pub fn parse_index_signature(gpa: Allocator, parser: *Parser) ParseError!void {
-    assert(parser.current.kind == .left_bracket);
+pub fn parse_index_signature_rest(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .identifier);
 
     try parser_module.advance(gpa, parser);
-    _ = try parser_module.expect(gpa, parser, .identifier, "Expected a name here.");
     if (parser.current.kind != .colon) {
         return parser_module.fail(parser, parser.current.location, "Expected `:` here.");
     }

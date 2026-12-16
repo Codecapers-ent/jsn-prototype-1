@@ -7,12 +7,14 @@
 //
 
 const std = @import("std");
+const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
 const parse_type_declarations = @import("ts-parse-type-declarations.zig");
+const parse_types = @import("ts-parse-types.zig");
 const parser_module = @import("ts-parser.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
@@ -28,6 +30,9 @@ const SourceLocation = @import("diagnostic.zig").SourceLocation;
 //
 // Parses an import declaration from its `import`, the current token: a default binding, a
 // namespace binding, named bindings or none, the module specifier, its attributes and the `;`.
+// TypeScript erases a type-only import, `import type ...`, and one whose named bindings are all
+// marked `type`, as in `import { type A } from "m"`: an empty statement takes its place and the
+// module is never loaded.
 //
 pub fn parse_import_declaration(
     gpa: Allocator,
@@ -37,10 +42,23 @@ pub fn parse_import_declaration(
     assert(parser_module.is_keyword(parser, .import));
 
     try parser_module.advance(gpa, parser);
+    if (try is_type_only_start(gpa, parser)) {
+        try parser_module.advance(gpa, parser);
+        try __parse_import_declaration_type_only(gpa, parser);
+        return parser_module.add_node(gpa, parser, location, .empty_statement);
+    }
     const start = parser_module.begin_list(parser);
+    var is_erased = false;
     if (parser.current.kind != .string_literal) {
-        try __parse_import_declaration_clause(gpa, parser);
+        is_erased = try __parse_import_declaration_clause(gpa, parser);
         _ = try parser_module.expect_keyword(gpa, parser, .from, "Expected `from` here.");
+    }
+    if (is_erased) {
+        _ = try parser_module.finish_list(gpa, parser, start);
+        try skip_module_specifier(gpa, parser);
+        _ = try parse_import_attributes(gpa, parser);
+        try parser_module.consume_semicolon(gpa, parser);
+        return parser_module.add_node(gpa, parser, location, .empty_statement);
     }
     const source = try parse_module_specifier(gpa, parser);
     const specifiers = try parser_module.finish_list(gpa, parser, start);
@@ -56,10 +74,103 @@ pub fn parse_import_declaration(
 }
 
 //
-// Parses the bindings of an import declaration up to its `from`, pushing each specifier onto the
-// scratch stack and declaring each name it binds, for parse_import_declaration.
+// Returns whether the current token is the `type` that makes an import, an export or one named
+// binding of either type-only: an unescaped `type` followed by `{`, `*`, a string or a name other
+// than `from` and `as`. `import type from "m"` imports a default binding named `type`, and
+// `{ type as b }` a binding named `type`.
 //
-pub fn __parse_import_declaration_clause(gpa: Allocator, parser: *Parser) ParseError!void {
+pub fn is_type_only_start(gpa: Allocator, parser: *Parser) ParseError!bool {
+    if (!parse_types.is_contextual_word(&parser.current, "type")) {
+        return false;
+    }
+    const next = try parser_module.peek(gpa, parser);
+    if (next.kind == .left_brace or next.kind == .star or next.kind == .string_literal) {
+        return true;
+    }
+    const is_word = next.kind == .identifier and next.is_escaped == false;
+    const is_from_or_as = is_word and (next.keyword == .from or next.keyword == .as);
+    assert(parser.current.kind == .identifier);
+    return next.kind == .identifier and !is_from_or_as;
+}
+
+//
+// Parses the rest of a type-only import after its `type`, which TypeScript erases: a default
+// binding, `* as` and a name or named bindings, `from`, the module specifier, its attributes and
+// the `;`. It declares no name and tells the module request listener nothing.
+//
+pub fn __parse_import_declaration_type_only(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.location.line >= 1);
+
+    if (parser.current.kind == .star) {
+        try parser_module.advance(gpa, parser);
+        _ = try parser_module.expect_keyword(gpa, parser, .as, "Expected `as` here.");
+        _ = try parser_module.expect(gpa, parser, .identifier, "Expected a name here.");
+    } else if (parser.current.kind == .left_brace) {
+        try skip_type_only_specifiers(gpa, parser);
+    } else {
+        _ = try parser_module.expect(gpa, parser, .identifier, "Expected a name here.");
+    }
+    _ = try parser_module.expect_keyword(gpa, parser, .from, "Expected `from` here.");
+    try skip_module_specifier(gpa, parser);
+    _ = try parse_import_attributes(gpa, parser);
+    try parser_module.consume_semicolon(gpa, parser);
+    assert(parser.previous_end > 0);
+}
+
+//
+// Reads the names between `{` and `}` of a type-only import or export, each a name or a string
+// with an optional `as` and a name or a string, and erases them.
+//
+pub fn skip_type_only_specifiers(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .left_brace);
+
+    try parser_module.advance(gpa, parser);
+    while (parser.current.kind != .right_brace) {
+        try skip_module_export_name(gpa, parser);
+        if (try parser_module.eat_keyword(gpa, parser, .as)) {
+            try skip_module_export_name(gpa, parser);
+        }
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            break;
+        }
+    }
+    _ = try parser_module.expect(gpa, parser, .right_brace, "Expected `,` or `}` here.");
+    assert(parser.previous_end > 0);
+}
+
+//
+// Reads one name of a type-only import or export specifier, an identifier name or a string, and
+// erases it.
+//
+pub fn skip_module_export_name(gpa: Allocator, parser: *Parser) ParseError!void {
+    const location = parser.current.location;
+    if (parser.current.kind != .identifier and parser.current.kind != .string_literal) {
+        return parser_module.fail(parser, location, "Expected a name or a string here.");
+    }
+    try parser_module.advance(gpa, parser);
+    assert(parser.previous_end > 0);
+}
+
+//
+// Reads the module specifier of an erased import or export, a string, without telling the module
+// request listener, so the module is never loaded.
+//
+pub fn skip_module_specifier(gpa: Allocator, parser: *Parser) ParseError!void {
+    const location = parser.current.location;
+    if (parser.current.kind != .string_literal) {
+        return parser_module.fail(parser, location, "Expected the module's path as a string here.");
+    }
+    try parser_module.advance(gpa, parser);
+    assert(parser.previous_end > 0);
+}
+
+//
+// Parses the bindings of an import declaration up to its `from`, pushing each specifier onto the
+// scratch stack and declaring each name it binds, for parse_import_declaration. A named binding
+// marked `type` is erased. Returns whether the whole import is erased: it has named bindings,
+// every one marked `type`, and no default or namespace binding.
+//
+pub fn __parse_import_declaration_clause(gpa: Allocator, parser: *Parser) ParseError!bool {
     const list_start = parser.scratch.items.len;
 
     if (parser.current.kind == .identifier) {
@@ -70,7 +181,7 @@ pub fn __parse_import_declaration_clause(gpa: Allocator, parser: *Parser) ParseE
         });
         try parser_module.push_list_item(gpa, parser, specifier);
         if (!try parser_module.eat(gpa, parser, .comma)) {
-            return;
+            return false;
         }
     }
     if (parser.current.kind == .star) {
@@ -82,7 +193,7 @@ pub fn __parse_import_declaration_clause(gpa: Allocator, parser: *Parser) ParseE
             .import_namespace_specifier = local,
         });
         try parser_module.push_list_item(gpa, parser, specifier);
-        return;
+        return false;
     }
     if (parser.current.kind != .left_brace) {
         return parser_module.fail(
@@ -91,16 +202,22 @@ pub fn __parse_import_declaration_clause(gpa: Allocator, parser: *Parser) ParseE
             "Expected a name, `*` or `{` here.",
         );
     }
+    const has_default = parser.scratch.items.len > list_start;
+    var type_only_count: u32 = 0;
     try parser_module.advance(gpa, parser);
     while (parser.current.kind != .right_brace) {
-        const specifier = try parse_import_specifier(gpa, parser);
-        try parser_module.push_list_item(gpa, parser, specifier);
+        if (try parse_import_specifier(gpa, parser)) |specifier| {
+            try parser_module.push_list_item(gpa, parser, specifier);
+        } else {
+            type_only_count += 1;
+        }
         if (!try parser_module.eat(gpa, parser, .comma)) {
             break;
         }
     }
     _ = try parser_module.expect(gpa, parser, .right_brace, "Expected `,` or `}` here.");
     assert(parser.scratch.items.len >= list_start);
+    return type_only_count > 0 and !has_default and parser.scratch.items.len == list_start;
 }
 
 //
@@ -118,10 +235,19 @@ pub fn parse_imported_binding(gpa: Allocator, parser: *Parser) ParseError!NodeIn
 
 //
 // Parses one specifier of an import's `{ }`: `name`, or `exported as name` where `exported` is any
-// identifier name or a string.
+// identifier name or a string. A specifier marked `type`, `type name`, is erased and declares
+// nothing, and then it returns null.
 //
-pub fn parse_import_specifier(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+pub fn parse_import_specifier(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex {
     const location = parser.current.location;
+    if (try is_type_only_start(gpa, parser)) {
+        try parser_module.advance(gpa, parser);
+        try skip_module_export_name(gpa, parser);
+        if (try parser_module.eat_keyword(gpa, parser, .as)) {
+            try skip_module_export_name(gpa, parser);
+        }
+        return null;
+    }
     var imported: NodeIndex = undefined;
     if (parser.current.kind == .string_literal) {
         imported = try parse_module_export_name(gpa, parser);
@@ -136,7 +262,7 @@ pub fn parse_import_specifier(gpa: Allocator, parser: *Parser) ParseError!NodeIn
         const after = try parser_module.peek(gpa, parser);
         if (after.kind != .identifier or after.keyword != .as or after.is_escaped) {
             const local = try parse_imported_binding(gpa, parser);
-            return parser_module.add_node(gpa, parser, location, .{
+            return try parser_module.add_node(gpa, parser, location, .{
                 .import_specifier = .{
                     .imported = local,
                     .local = local,
@@ -147,7 +273,7 @@ pub fn parse_import_specifier(gpa: Allocator, parser: *Parser) ParseError!NodeIn
         try parser_module.advance(gpa, parser);
     }
     const local = try parse_imported_binding(gpa, parser);
-    return parser_module.add_node(gpa, parser, location, .{
+    return try parser_module.add_node(gpa, parser, location, .{
         .import_specifier = .{
             .imported = imported,
             .local = local,
@@ -287,8 +413,8 @@ pub fn module_export_name_text(parser: *Parser, node_index: NodeIndex) []const u
 // Parses an export declaration from its `export`, the current token: `export * from`, `export *
 // as name from`, `export default`, `export { names }` with or without `from`, or `export` and a
 // declaration. Each export name is noted, so one used twice is a syntax error. An exported
-// interface, type alias or overload signature is erased with its `export`, and an empty statement
-// takes its place.
+// interface, type alias, ambient declaration or overload signature is erased with its `export`,
+// and an empty statement takes its place, as is a type-only export, `export type { A }`.
 //
 pub fn parse_export_declaration(
     gpa: Allocator,
@@ -298,6 +424,14 @@ pub fn parse_export_declaration(
     assert(parser_module.is_keyword(parser, .@"export"));
 
     try parser_module.advance(gpa, parser);
+    if (parser.current.kind == .identifier and try is_type_only_start(gpa, parser)) {
+        const next = try parser_module.peek(gpa, parser);
+        if (next.kind == .left_brace or next.kind == .star) {
+            try parser_module.advance(gpa, parser);
+            try __parse_export_declaration_type_only(gpa, parser);
+            return parser_module.add_node(gpa, parser, location, .empty_statement);
+        }
+    }
     if (parser.current.kind == .star) {
         return parse_export_all_declaration(gpa, parser, location);
     }
@@ -310,6 +444,10 @@ pub fn parse_export_declaration(
     if (parser.current.kind == .identifier) {
         if (try parse_type_declarations.is_type_declaration_start(gpa, parser)) {
             try parse_type_declarations.parse_type_declaration(gpa, parser);
+            return parser_module.add_node(gpa, parser, location, .empty_statement);
+        }
+        if (try parse_ambient.is_ambient_declaration_start(gpa, parser)) {
+            try parse_ambient.parse_ambient_declaration(gpa, parser);
             return parser_module.add_node(gpa, parser, location, .empty_statement);
         }
     }
@@ -345,6 +483,37 @@ pub fn parse_export_declaration(
             .attributes = syntax_tree.empty_node_list,
         },
     });
+}
+
+//
+// Parses the rest of a type-only export after its `type`, which TypeScript erases: `*` with an
+// optional `as` and a name, or names between `{` and `}`, then `from` and the module specifier
+// with its attributes, which `{ }` can leave out, and the `;`. It notes no export name and tells
+// the module request listener nothing.
+//
+pub fn __parse_export_declaration_type_only(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .star or parser.current.kind == .left_brace);
+
+    var needs_from = false;
+    if (parser.current.kind == .star) {
+        try parser_module.advance(gpa, parser);
+        if (try parser_module.eat_keyword(gpa, parser, .as)) {
+            try skip_module_export_name(gpa, parser);
+        }
+        needs_from = true;
+    } else {
+        try skip_type_only_specifiers(gpa, parser);
+    }
+    const has_from = try parser_module.eat_keyword(gpa, parser, .from);
+    if (needs_from and !has_from) {
+        return parser_module.fail(parser, parser.current.location, "Expected `from` here.");
+    }
+    if (has_from) {
+        try skip_module_specifier(gpa, parser);
+        _ = try parse_import_attributes(gpa, parser);
+    }
+    try parser_module.consume_semicolon(gpa, parser);
+    assert(parser.previous_end > 0);
 }
 
 //
@@ -435,7 +604,8 @@ pub fn parse_export_default_declaration(
 // Parses `export { names }` from the `{`, with `from "module"` and attributes if it re-exports,
 // and its `;`. Without `from`, each name it exports is the module's own binding, so it must be a
 // name that is no reserved word, never a string, and the module must declare it somewhere.
-// `location` is where its `export` is.
+// A name marked `type`, `type name`, is erased, and when every name is, so is the whole export,
+// and an empty statement takes its place. `location` is where its `export` is.
 //
 pub fn parse_export_named_specifiers(
     gpa: Allocator,
@@ -446,7 +616,20 @@ pub fn parse_export_named_specifiers(
 
     try parser_module.advance(gpa, parser);
     const start = parser_module.begin_list(parser);
+    var type_only_count: u32 = 0;
     while (parser.current.kind != .right_brace) {
+        if (try is_type_only_start(gpa, parser)) {
+            try parser_module.advance(gpa, parser);
+            try skip_module_export_name(gpa, parser);
+            if (try parser_module.eat_keyword(gpa, parser, .as)) {
+                try skip_module_export_name(gpa, parser);
+            }
+            type_only_count += 1;
+            if (!try parser_module.eat(gpa, parser, .comma)) {
+                break;
+            }
+            continue;
+        }
         const specifier_location = parser.current.location;
         const local = try parse_module_export_name(gpa, parser);
         var exported = local;
@@ -474,6 +657,14 @@ pub fn parse_export_named_specifiers(
     }
     _ = try parser_module.expect(gpa, parser, .right_brace, "Expected `,` or `}` here.");
     const specifiers = try parser_module.finish_list(gpa, parser, start);
+    if (type_only_count > 0 and specifiers.count == 0) {
+        if (try parser_module.eat_keyword(gpa, parser, .from)) {
+            try skip_module_specifier(gpa, parser);
+            _ = try parse_import_attributes(gpa, parser);
+        }
+        try parser_module.consume_semicolon(gpa, parser);
+        return parser_module.add_node(gpa, parser, location, .empty_statement);
+    }
     var source: ?NodeIndex = null;
     var attributes = syntax_tree.empty_node_list;
     if (try parser_module.eat_keyword(gpa, parser, .from)) {
