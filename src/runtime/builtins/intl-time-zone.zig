@@ -63,6 +63,15 @@ pub const Transition = struct {
 // units through `unit_at`.
 //
 pub fn find(id: []const u8) ?u16 {
+    const entry = find_entry(id) orelse return null;
+    return table.ids[entry].zone;
+}
+
+//
+// The position in the table's ID list of the ID that matches `id` ignoring ASCII case. Every
+// alias has its own entry, so the entry keeps the ID's own spelling, which Temporal shows.
+//
+pub fn find_entry(id: []const u8) ?u16 {
     var low: usize = 0;
     var high: usize = table.ids.len;
     while (low < high) {
@@ -71,10 +80,21 @@ pub fn find(id: []const u8) ?u16 {
         switch (compare_folded(name, id)) {
             .lt => low = middle + 1,
             .gt => high = middle,
-            .eq => return table.ids[middle].zone,
+            .eq => return @intCast(middle),
         }
     }
     return null;
+}
+
+//
+// An ID entry's spelling and the zone it names.
+//
+pub fn entry_name(entry: u16) []const u8 {
+    return table.text_of(table.ids[entry].name);
+}
+
+pub fn entry_zone(entry: u16) TimeZone {
+    return .{ .zone = table.ids[entry].zone };
 }
 
 fn compare_folded(left: []const u8, right: []const u8) std.math.Order {

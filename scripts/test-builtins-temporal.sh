@@ -5,7 +5,9 @@
 # executable must give exactly node's standard output, standard error, order of lines with both
 # streams in one file, and exit codes, also when every write to standard output fails. The examples
 # cover Temporal.Duration: making durations, arithmetic, comparing, rounding, totals, strings
-# and the errors for bad fields, options and receivers.
+# and the errors for bad fields, options and receivers; and Temporal.Instant, Temporal.Now and
+# Date.prototype.toTemporalInstant: epochs, parsing, arithmetic, differences, rounding, strings
+# in time zones and their errors.
 #
 
 set -euo pipefail

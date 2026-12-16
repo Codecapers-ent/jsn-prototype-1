@@ -95,6 +95,19 @@ pub const RoundingMode = enum(u4) {
     half_even,
 };
 
+//
+// NegateRoundingMode(roundingMode): the mode that rounds a negated number the same way.
+//
+pub fn negate_mode(mode: RoundingMode) RoundingMode {
+    return switch (mode) {
+        .ceil => .floor,
+        .floor => .ceil,
+        .half_ceil => .half_floor,
+        .half_floor => .half_ceil,
+        else => mode,
+    };
+}
+
 pub const rounding_mode_names = [_][]const u8{
     "ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven",
 };
