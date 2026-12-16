@@ -16,6 +16,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 const parse_classes = @import("ts-parse-classes.zig");
+const parse_import_aliases = @import("ts-parse-import-aliases.zig");
 const parse_modules = @import("ts-parse-modules.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
@@ -474,6 +475,9 @@ pub fn __parse_module_item_tree(gpa: Allocator, parser: *Parser) ParseError!Node
     assert(parser.context.label_base == 0);
 
     if (is_keyword(parser, .import)) {
+        if (try parse_import_aliases.is_import_alias_start(gpa, parser)) {
+            return try parse_import_aliases.parse_import_alias(gpa, parser);
+        }
         const after = try peek(gpa, parser);
         if (after.kind != .left_parenthesis and after.kind != .period) {
             return try parse_modules.parse_import_declaration(gpa, parser);

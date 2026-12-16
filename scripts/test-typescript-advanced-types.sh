@@ -4,8 +4,9 @@
 # node v26, which erases TypeScript's types itself, compiles it with the jsn compiler given as the
 # first argument and runs the executable. The executable must give exactly node's standard output,
 # standard error, order of lines with both streams in one file, and exit codes, also when every
-# write to standard output fails. The examples cover conditional types with `infer`, mapped types,
-# template literal types, `unique symbol` and computed names in object types.
+# write to standard output fails. The examples cover conditional types with `infer`, also with a
+# constraint as the checked type of a conditional type, mapped types, template literal types,
+# `unique symbol` and computed names in object types.
 #
 
 set -euo pipefail

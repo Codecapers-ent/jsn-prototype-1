@@ -10,12 +10,12 @@ examples/typescript/
     └── <example>.ts           A program that uses the feature and prints what it computes.
 ```
 
-Every `.ts` file in a feature folder, searched recursively, is an example, and the feature's smoke test, `scripts/test-typescript-<feature>.sh`, checks each one against node live: node v26 runs the example as an ES module (for enums, namespaces, parameter properties and auto-accessors, which node v26 refuses, it runs the JavaScript the TypeScript compiler makes from the example, with [transpile-typescript.mjs](../../scripts/transpile-typescript.md)), jsn compiles it and the executable runs, both from the example's folder, and the two must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes, also when every write to standard output fails.
+Every `.ts` file in a feature folder, searched recursively, is an example, and the feature's smoke test, `scripts/test-typescript-<feature>.sh`, checks each one against node live: node v26 runs the example as an ES module (for enums, namespaces, import aliases, parameter properties and auto-accessors, which node v26 refuses, it runs the JavaScript the TypeScript compiler makes from the example, with [transpile-typescript.mjs](../../scripts/transpile-typescript.md)), jsn compiles it and the executable runs, both from the example's folder, and the two must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes, also when every write to standard output fails.
 
 | Folder | Smoke test | What the examples cover |
 | --- | --- | --- |
-| `advanced-types` | [test-typescript-advanced-types.sh](../../scripts/test-typescript-advanced-types.md) | Conditional types with `infer`, mapped types, template literal types and `unique symbol`. |
-| `ambient-declarations` | [test-typescript-ambient-declarations.sh](../../scripts/test-typescript-ambient-declarations.md) | Ambient declarations: `declare` before variables, functions, classes, enums, namespaces and `global`. |
+| `advanced-types` | [test-typescript-advanced-types.sh](../../scripts/test-typescript-advanced-types.md) | Conditional types with `infer`, also as the checked type of a conditional type, mapped types, template literal types and `unique symbol`. |
+| `ambient-declarations` | [test-typescript-ambient-declarations.sh](../../scripts/test-typescript-ambient-declarations.md) | Ambient declarations: `declare` before variables, also with binding patterns, functions, classes, enums, namespaces and `global`. |
 | `arrow-functions` | [test-typescript-arrow-functions.sh](../../scripts/test-typescript-arrow-functions.md) | Arrow functions with typed and optional parameters, return types and type parameters. |
 | `auto-accessors` | [test-typescript-auto-accessors.sh](../../scripts/test-typescript-auto-accessors.md) | Auto-accessors, `accessor` class members, static or not, with any kind of name. |
 | `class-fields` | [test-typescript-class-fields.sh](../../scripts/test-typescript-class-fields.md) | Type annotations on class fields, and the `?` and `!` after a field's name. |
@@ -23,12 +23,13 @@ Every `.ts` file in a feature folder, searched recursively, is an example, and t
 | `enums` | [test-typescript-enums.sh](../../scripts/test-typescript-enums.md) | Numeric, string and `const` enums, computed members, reverse mappings and enums declared again. |
 | `generics` | [test-typescript-generics.sh](../../scripts/test-typescript-generics.md) | Type parameters on functions, methods and classes, `implements`, and generic types. |
 | `index-signatures` | [test-typescript-index-signatures.sh](../../scripts/test-typescript-index-signatures.md) | Index signatures in classes, also `static` and `readonly`, interfaces and object types. |
-| `interfaces-and-type-aliases` | [test-typescript-interfaces-and-type-aliases.sh](../../scripts/test-typescript-interfaces-and-type-aliases.md) | Interfaces and type aliases, generic or not, exported or not. |
+| `import-aliases` | [test-typescript-import-aliases.sh](../../scripts/test-typescript-import-aliases.md) | Import aliases, `import a = A.B;`, at the top level and in namespaces, exported or not. |
+| `interfaces-and-type-aliases` | [test-typescript-interfaces-and-type-aliases.sh](../../scripts/test-typescript-interfaces-and-type-aliases.md) | Interfaces and type aliases, generic or not, exported or not, with `get` and `set` accessor signatures. |
 | `namespaces` | [test-typescript-namespaces.sh](../../scripts/test-typescript-namespaces.md) | Namespaces, nested and dotted, declared again, and added to functions, classes and enums. |
 | `overloads` | [test-typescript-overloads.sh](../../scripts/test-typescript-overloads.md) | Overload signatures of functions, methods and constructors. |
 | `parameter-properties` | [test-typescript-parameter-properties.sh](../../scripts/test-typescript-parameter-properties.md) | Constructor parameters with `public`, `private`, `protected`, `readonly` or `override`. |
 | `parameters` | [test-typescript-parameters.sh](../../scripts/test-typescript-parameters.md) | Optional parameters, typed rest parameters and the `this` parameter. |
-| `type-annotations` | [test-typescript-type-annotations.sh](../../scripts/test-typescript-type-annotations.md) | Type annotations on parameters, on variables and on what functions and methods return. |
+| `type-annotations` | [test-typescript-type-annotations.sh](../../scripts/test-typescript-type-annotations.md) | Type annotations on parameters, on variables and on what functions and methods return, also assertion signatures. |
 | `type-arguments` | [test-typescript-type-arguments.sh](../../scripts/test-typescript-type-arguments.md) | Type arguments in calls, `new`, tagged templates and optional calls, and instantiation expressions. |
 | `type-assertions` | [test-typescript-type-assertions.sh](../../scripts/test-typescript-type-assertions.md) | Type assertions with `as`, `as const` and `satisfies`, and the non-null assertion `!`. |
 | `type-only-imports` | [test-typescript-type-only-imports.sh](../../scripts/test-typescript-type-only-imports.md) | `import type`, `export type { }` and `export { type X }`, which load nothing. |

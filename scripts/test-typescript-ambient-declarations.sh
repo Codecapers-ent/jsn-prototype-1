@@ -4,7 +4,8 @@
 # with node v26, which erases TypeScript's types itself, compiles it with the jsn compiler given
 # as the first argument and runs the executable. The executable must give exactly node's standard
 # output, standard error, order of lines with both streams in one file, and exit codes, also when
-# every write to standard output fails. The examples cover ambient declarations with `declare`.
+# every write to standard output fails. The examples cover ambient declarations with `declare`,
+# also variables that bind array and object patterns.
 #
 
 set -euo pipefail

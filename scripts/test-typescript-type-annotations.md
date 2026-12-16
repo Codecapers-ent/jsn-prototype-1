@@ -2,7 +2,7 @@
 
 A smoke test of TypeScript's type annotations. It runs each `.ts` file in `examples/typescript/type-annotations` and its subfolders with node v26, which erases the types itself, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails.
 
-The examples cover type annotations on variables, on the parameters of function declarations, function expressions and methods, with a default and on a pattern, and on what function declarations, function expressions, generators, methods, static methods, getters and object literal methods return. jsn reads each one with its TypeScript parser, which erases the types.
+The examples cover type annotations on variables, on the parameters of function declarations, function expressions and methods, with a default and on a pattern, and on what function declarations, function expressions, generators, methods, static methods, getters and object literal methods return, and assertion signatures, `asserts value`, `asserts value is Type` and `asserts this is Type`, on functions, methods and function types. jsn reads each one with its TypeScript parser, which erases the types.
 
 ```sh
 zig build

@@ -123,16 +123,17 @@ pub fn parse_ambient_element(gpa: Allocator, parser: *Parser) ParseError!void {
 }
 
 //
-// Parses an ambient variable declaration, `var`, `let` or `const` and a list of names, each with
-// an optional type annotation and an optional `=` and a string or a number, then the `;`, and
-// erases it.
+// Parses an ambient variable declaration, `var`, `let` or `const` and a list of names or binding
+// patterns, each with an optional type annotation and an optional `=` and a string or a number,
+// then the `;`, and erases it. TypeScript reports a binding pattern here as an error but emits
+// nothing for it, as for any ambient declaration.
 //
 pub fn parse_ambient_variable_declaration(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.kind == .identifier);
 
     try parser_module.advance(gpa, parser);
     while (true) {
-        try __parse_ambient_name(gpa, parser);
+        try parse_ambient_binding_target(gpa, parser);
         if (parser.current.kind == .colon) {
             try parse_types.parse_type_annotation(gpa, parser);
         }
@@ -145,6 +146,91 @@ pub fn parse_ambient_variable_declaration(gpa: Allocator, parser: *Parser) Parse
     }
     try parser_module.consume_semicolon(gpa, parser);
     assert(parser.previous_end > 0);
+}
+
+//
+// Parses what an ambient variable binds, a name or an array or object binding pattern, and
+// erases it.
+//
+pub fn parse_ambient_binding_target(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.location.line >= 1);
+
+    switch (parser.current.kind) {
+        .left_bracket => try parse_ambient_array_pattern(gpa, parser),
+        .left_brace => try parse_ambient_object_pattern(gpa, parser),
+        else => try __parse_ambient_name(gpa, parser),
+    }
+    assert(parser.previous_end > 0);
+}
+
+//
+// Parses an array binding pattern of an ambient variable, `[a, , ...rest]`, and erases it.
+//
+pub fn parse_ambient_array_pattern(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .left_bracket);
+
+    try parser_module.advance(gpa, parser);
+    while (parser.current.kind != .right_bracket) {
+        if (try parser_module.eat(gpa, parser, .comma)) {
+            continue;
+        }
+        _ = try parser_module.eat(gpa, parser, .ellipsis);
+        try parse_ambient_binding_target(gpa, parser);
+        if (parser.current.kind != .right_bracket) {
+            _ = try parser_module.expect(gpa, parser, .comma, "Expected `,` or `]` here.");
+        }
+    }
+    try parser_module.advance(gpa, parser);
+    assert(parser.previous_end > 0);
+}
+
+//
+// Parses an object binding pattern of an ambient variable, `{ a, b: c, ...rest }`, and erases
+// it. A property's name is an identifier name, a string or a number, and a name that stands
+// alone must be an identifier.
+//
+pub fn parse_ambient_object_pattern(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .left_brace);
+
+    try parser_module.advance(gpa, parser);
+    while (parser.current.kind != .right_brace) {
+        if (try parser_module.eat(gpa, parser, .ellipsis)) {
+            try __parse_ambient_name(gpa, parser);
+        } else {
+            try __parse_ambient_object_pattern_property(gpa, parser);
+        }
+        if (parser.current.kind != .right_brace) {
+            _ = try parser_module.expect(gpa, parser, .comma, "Expected `,` or `}` here.");
+        }
+    }
+    try parser_module.advance(gpa, parser);
+    assert(parser.previous_end > 0);
+}
+
+//
+// Parses one property of an ambient object binding pattern, a name with `:` and what it binds,
+// or a name alone, and erases it.
+//
+pub fn __parse_ambient_object_pattern_property(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!void {
+    assert(parser.current.kind != .right_brace);
+
+    const token = parser.current;
+    const is_name = token.kind == .identifier or token.kind == .string_literal or
+        token.kind == .numeric_literal;
+    if (!is_name) {
+        return parser_module.fail(parser, token.location, "Expected a property name here.");
+    }
+    const next = try parser_module.peek(gpa, parser);
+    if (next.kind != .colon) {
+        try __parse_ambient_name(gpa, parser);
+        return;
+    }
+    try parser_module.advance(gpa, parser);
+    try parser_module.advance(gpa, parser);
+    try parse_ambient_binding_target(gpa, parser);
 }
 
 //

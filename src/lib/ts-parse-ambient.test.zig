@@ -259,8 +259,55 @@ test "parse_ambient_variable_declaration reads names, types and literal initiali
     try expect_erased("let a: string, b, c = -1n;", function, .end_of_file, 1, 27);
     try expect_erased("const a = \"x\"\nb", function, .identifier, 2, 1);
     try expect_type_error("var a = b;", function, 1, 9, "Expected a number here.");
-    try expect_type_error("var [a] = b;", function, 1, 5, "Expected a name here.");
+    try expect_erased("var [a], { b }: T;", function, .end_of_file, 1, 19);
+    try expect_type_error("var [a] = b;", function, 1, 11, "Expected a number here.");
+    try expect_type_error("var (a);", function, 1, 5, "Expected a name here.");
     try expect_type_error("var a b", function, 1, 7, "Expected `;` or a new line here.");
+}
+
+test "parse_ambient_binding_target reads a name or a binding pattern" {
+    const function = parse_ambient.parse_ambient_binding_target;
+    try expect_erased("a: T", function, .colon, 1, 2);
+    try expect_erased("[a, [B]] = 1", function, .equal, 1, 10);
+    try expect_erased("{ a, b: { N } };", function, .semicolon, 1, 16);
+    try expect_type_error("class", function, 1, 1, "This reserved word cannot name a declaration.");
+}
+
+test "parse_ambient_array_pattern reads elements, holes and a rest element" {
+    const function = parse_ambient.parse_ambient_array_pattern;
+    try expect_erased("[];", function, .semicolon, 1, 3);
+    try expect_erased("[, a, , ...B,];", function, .semicolon, 1, 15);
+    try expect_erased("[{ a }, [N]]\nb", function, .identifier, 2, 1);
+    try expect_type_error("[a b]", function, 1, 4, "Expected `,` or `]` here.");
+    try expect_type_error("[a", function, 1, 3, "Expected `,` or `]` here.");
+    try expect_type_error("[...1]", function, 1, 5, "Expected a name here.");
+}
+
+test "parse_ambient_object_pattern reads properties and a rest property" {
+    const function = parse_ambient.parse_ambient_object_pattern;
+    try expect_erased("{};", function, .semicolon, 1, 3);
+    try expect_erased("{ a, B: [N], ...c, };", function, .semicolon, 1, 21);
+    try expect_erased("{ \"x\": a, 1: { B } }\nb", function, .identifier, 2, 1);
+    try expect_type_error("{ a b }", function, 1, 5, "Expected `,` or `}` here.");
+    try expect_type_error("{ ...[a] }", function, 1, 6, "Expected a name here.");
+    try expect_type_error("{ a", function, 1, 4, "Expected `,` or `}` here.");
+}
+
+test "__parse_ambient_object_pattern_property reads a name alone or a name and a target" {
+    const function = parse_ambient.__parse_ambient_object_pattern_property;
+    try expect_erased("a }", function, .right_brace, 1, 3);
+    try expect_erased("a: [B] }", function, .right_brace, 1, 8);
+    try expect_erased("1: N,", function, .comma, 1, 5);
+    try expect_type_error("[a]: b", function, 1, 1, "Expected a property name here.");
+    try expect_type_error("\"x\" }", function, 1, 1, "Expected a name here.");
+    try expect_type_error(
+        "class }",
+        function,
+        1,
+        1,
+        "This reserved word cannot name a declaration.",
+    );
+    try expect_type_error("a: 1", function, 1, 4, "Expected a name here.");
 }
 
 test "__parse_ambient_name reads a name that is no reserved word" {
@@ -384,6 +431,7 @@ test "ts-parse-ambient.zig frees everything when memory runs out" {
         "declare module \"m\" { import a = require(\"n\"); export = a;" ++
             " export class B<T> extends a<T> { m(): T; [k: string]: T }" ++
             " export namespace N.O { function f(x?: T): x is T; let y: 1 }" ++
-            " export default interface I {} const enum E { A = 1 << 2 } }",
+            " export default interface I {} const enum E { A = 1 << 2 }" ++
+            " let [p, , ...q], { r, s: [t], ...u }: any; }",
     });
 }

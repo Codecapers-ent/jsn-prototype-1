@@ -2,7 +2,7 @@
 
 A smoke test of TypeScript's ambient declarations with `declare`. It runs each `.ts` file in `examples/typescript/ambient-declarations` and its subfolders with node v26, which erases the types itself, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails.
 
-The examples cover `declare` before `var`, `let`, `const`, `function`, `class`, `enum`, `const enum`, `namespace` and `global`. jsn erases each ambient declaration and declares no name for it, so the example only names those values in types and `typeof` checks, which work whether or not the value exists.
+The examples cover `declare` before `var`, `let`, `const`, `function`, `class`, `enum`, `const enum`, `namespace` and `global`, and ambient variables that bind array and object patterns, with holes, rest elements, renamed properties and nested patterns. jsn erases each ambient declaration and declares no name for it, so the example only names those values in types and `typeof` checks, which work whether or not the value exists.
 
 ```sh
 zig build

@@ -2,7 +2,7 @@
 
 A smoke test of TypeScript's interfaces and type aliases. It runs each `.ts` file in `examples/typescript/interfaces-and-type-aliases` and its subfolders with node v26, which erases the types itself, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails.
 
-The examples cover interfaces with optional and `readonly` properties, method signatures and `extends` lists, generic interfaces with a default type argument, type aliases of unions, literals, tuples, object and function types, generic aliases with a constrained type parameter, exported interfaces and aliases, and a variable named `type`, which stays a variable. jsn reads each declaration with its TypeScript parser and erases it.
+The examples cover interfaces with optional and `readonly` properties, method signatures and `extends` lists, generic interfaces with a default type argument, type aliases of unions, literals, tuples, object and function types, generic aliases with a constrained type parameter, exported interfaces and aliases, `get` and `set` accessor signatures beside members named `get` and `set` that are no accessors, and a variable named `type`, which stays a variable. jsn reads each declaration with its TypeScript parser and erases it.
 
 ```sh
 zig build

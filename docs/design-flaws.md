@@ -246,3 +246,15 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 **Problem.** `accessor x = 1` declares a getter and a setter and a private field that holds the value, so the class has a field its source never names. TypeScript names it `#x_accessor_storage`, or `#x_1_accessor_storage` when that name is taken, and `#_a_accessor_storage` for a name such as `"k"` or `5`, so the name an error message shows depends on what else the file declares. A static one reads its field through the class's name, so a subclass reaches the parent's field, but a class expression with no name needs a variable TypeScript adds. A computed name, `accessor [key()]`, needs a variable too, since the getter and the setter would each run it. `accessor` followed by no name on its line is the element's own name. jsn builds the field, the getter and the setter in `ts-parse-auto-accessors.zig`, as TypeScript emits them, and refuses the computed and the unnamed static cases.
 
 **Fix.** Keep the ECMAScript decorators proposal's auto-accessors, whose storage has no name a program can reach, and refuse a computed name that is not a literal.
+
+### Import aliases are kept or dropped by how they are used
+
+**Problem.** `import a = A.B;` makes a variable that holds `A.B`, but tsc emits it only when the program reads `a` as a value. An alias that only types use disappears, so `import a = NotAValue.B;` works while `a` names a type and throws a `ReferenceError` once a line reads it as a value. `import a = require("m")` looks the same and loads a CommonJS module instead. `export import a = A.B;` inside a namespace sets a property of the namespace's object, so the alias is a variable in one place and a property in another. jsn builds every alias into `var a = A.B;` in `ts-parse-import-aliases.zig`, whether or not a value reads it, and refuses `require`.
+
+**Fix.** Refuse import aliases, as `erasableSyntaxOnly` does, and use `const a = A.B;` for a value and `type a = A.B;` for a type.
+
+### `asserts`, `get` and `set` change meaning with the token after them
+
+**Problem.** `asserts` is a type's name in `(): asserts` and starts an assertion signature in `(): asserts value`, and a line break between the two turns the signature back into a type's name. In an interface, `get(): number` is a method named `get` and `get size(): number` is an accessor signature, and `get: number` is a property. A reader has to look past the word to know which one it is. jsn decides as TypeScript does, in `parse_return_type` and `__parse_type_member_is_accessor` in `ts-parse-types.zig`.
+
+**Fix.** Make these words reserved in types, so `asserts`, `get` and `set` always mean the same thing there.

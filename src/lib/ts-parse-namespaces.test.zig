@@ -590,6 +590,20 @@ test "parse_namespace_element counts what runs code and collects exported names"
     );
 }
 
+test "parse_namespace_element reads import aliases, exported or not" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    try expectEqualStrings(
+        "[variable_declaration{ kind=var declarations=[variable_declarator{ id=identifier:a " ++
+            "init=identifier:A }] } " ++ comptime std.mem.trimEnd(u8, property_set(
+                "N",
+                "b",
+                "member_expression{ object=identifier:A property=identifier:C }",
+            ), " ") ++ "] 2 b |",
+        try parse_elements_source(gpa, "import a = A; export import b = A.C;", &buffer),
+    );
+}
+
 test "parse_namespace_element collects exported enums and namespaces as members" {
     const gpa = std.testing.allocator;
     var buffer: [4096]u8 = undefined;
@@ -615,6 +629,26 @@ test "parse_namespace_exported_variables sets each declarator with a value" {
             "property=identifier:s })] right=identifier:o })] 1 a b p r s |",
         try parse_elements_source(gpa, "export var a = 1, b, { p, q: [r], ...s } = o;", &buffer),
     );
+}
+
+test "push_exported_declarators sets a property for each declarator with a value" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "var a = 1, b;");
+    defer deinit_test_parser(gpa, &test_parser);
+    const parser = &test_parser.parser;
+
+    const namespace = try syntax_tree.add_string(gpa, &test_parser.tree, "N");
+    var exported: std.ArrayList(StringReference) = .empty;
+    defer exported.deinit(gpa);
+    const declaration = try parse_statements.parse_variable_declaration(gpa, parser, true, false);
+    const start = parser_module.begin_list(parser);
+    try parse_namespaces.push_exported_declarators(gpa, parser, declaration, namespace, &exported);
+    const statements = try parser_module.finish_list(gpa, parser, start);
+    try expectEqual(1, statements.count);
+    try expectEqual(2, exported.items.len);
+    try expect_tree(&test_parser, syntax_tree.node_list_items(&test_parser.tree, statements)[0],
+        std.mem.trimEnd(u8, property_set("N", "a", "numeric_literal:1"), " "));
 }
 
 test "to_namespace_target reaches the names of defaults and leaves holes alone" {
@@ -717,7 +751,8 @@ fn parse_namespaces_with_allocator(gpa: Allocator) !void {
         gpa,
         &test_parser,
         "namespace A.B { export var { x, y: [z] } = o; export function f() {} } " ++
-            "namespace A { export enum E { K } export namespace C { f(); } x; } " ++
+            "namespace A { export enum E { K } export namespace C { f(); } x; " ++
+            "import a = A.E; export import b = C; } " ++
             "namespace T { type U = 1; }",
     );
     defer deinit_test_parser(gpa, &test_parser);

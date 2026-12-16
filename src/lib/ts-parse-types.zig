@@ -48,8 +48,10 @@ pub fn parse_return_type_annotation(gpa: Allocator, parser: *Parser) ParseError!
 }
 
 //
-// Parses what a function or function type returns, a type predicate, `name is type`, or a type,
-// and erases it. The name of a predicate is a parameter's name or `this`.
+// Parses what a function or function type returns, a type predicate, `name is type`, an
+// assertion predicate, `asserts name` or `asserts name is type`, or a type, and erases it. The
+// name of a predicate is a parameter's name or `this`. `asserts` starts an assertion predicate
+// only when a name follows it on its line, and is a type's name otherwise.
 //
 pub fn parse_return_type(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.location.line >= 1);
@@ -60,10 +62,32 @@ pub fn parse_return_type(gpa: Allocator, parser: *Parser) ParseError!void {
         if (is_contextual_word(next, "is") and !next.newline_before) {
             try parser_module.advance(gpa, parser);
             try parser_module.advance(gpa, parser);
+        } else if (is_contextual_word(&parser.current, "asserts") and
+            next.kind == .identifier and !next.newline_before)
+        {
+            try __parse_return_type_asserts(gpa, parser);
+            assert(parser.tree.nodes.items.len == node_count);
+            return;
         }
     }
     try parse_type(gpa, parser);
     assert(parser.tree.nodes.items.len == node_count);
+}
+
+//
+// Parses an assertion predicate, `asserts name` with `is type` after it when `is` follows on
+// the name's line, from the `asserts`, and erases it.
+//
+pub fn __parse_return_type_asserts(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(is_contextual_word(&parser.current, "asserts"));
+
+    try parser_module.advance(gpa, parser);
+    assert(parser.current.kind == .identifier);
+    try parser_module.advance(gpa, parser);
+    if (is_contextual_word(&parser.current, "is") and !parser.current.newline_before) {
+        try parser_module.advance(gpa, parser);
+        try parse_type(gpa, parser);
+    }
 }
 
 //
@@ -181,7 +205,9 @@ pub fn parse_type_operator(gpa: Allocator, parser: *Parser) ParseError!void {
 //
 // Parses an `infer` type, `infer`, the name of a type it declares and an optional constraint,
 // `extends type`, and erases it. The constraint cannot be a conditional type unless it is in
-// brackets.
+// brackets. Where a conditional type may stand, a `?` after the constraint makes the `infer`
+// type the checked type of a conditional type, `infer U extends number ? 1 : 0`, as TypeScript
+// reads it, so the rest of the conditional type is read too.
 //
 pub fn parse_infer_type(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(is_contextual_word(&parser.current, "infer"));
@@ -199,6 +225,12 @@ pub fn parse_infer_type(gpa: Allocator, parser: *Parser) ParseError!void {
         try parser_module.advance(gpa, parser);
         parser.next_type_is_extends_operand = true;
         try parse_type(gpa, parser);
+        if (parser.current.kind == .question and !parser.type_is_extends_operand) {
+            try parser_module.advance(gpa, parser);
+            try parse_type(gpa, parser);
+            _ = try parser_module.expect(gpa, parser, .colon, "Expected `:` here.");
+            try parse_type(gpa, parser);
+        }
     }
     assert(!parser.next_type_is_extends_operand);
 }
@@ -622,11 +654,32 @@ pub fn parse_object_type(gpa: Allocator, parser: *Parser) ParseError!void {
 }
 
 //
+// Returns whether the current token is the `get` or `set` of an accessor signature in an object
+// type: a name or a `[` follows it on its line.
+//
+pub fn __parse_type_member_is_accessor(gpa: Allocator, parser: *Parser) ParseError!bool {
+    assert(parser.current.kind != .right_brace);
+
+    if (!is_contextual_word(&parser.current, "get") and
+        !is_contextual_word(&parser.current, "set"))
+    {
+        return false;
+    }
+    const next = try parser_module.peek(gpa, parser);
+    if (next.newline_before) {
+        return false;
+    }
+    return __parse_type_member_is_name(next) or next.kind == .left_bracket;
+}
+
+//
 // Parses one member of an object type and erases it: an index signature, `[name: type]: type`,
 // the one member of a mapped type, `[name in type]: type`, a call signature, a construct
 // signature with `new`, a property signature or a method signature. A property or method may be
-// `readonly`, its name may be computed, `[name.name]`, and may be followed by `?`. Returns
-// whether the member is a mapped type's.
+// `readonly`, its name may be computed, `[name.name]`, and may be followed by `?`. A `get` or
+// `set` with a name after it on its line makes a get or set accessor signature,
+// `get size(): number`, which must have parameters. Returns whether the member is a mapped
+// type's.
 //
 pub fn parse_type_member(gpa: Allocator, parser: *Parser) ParseError!bool {
     assert(parser.current.kind != .right_brace);
@@ -657,6 +710,10 @@ pub fn parse_type_member(gpa: Allocator, parser: *Parser) ParseError!bool {
             try parser_module.advance(gpa, parser);
         }
     }
+    const is_accessor = !has_sign and try __parse_type_member_is_accessor(gpa, parser);
+    if (is_accessor) {
+        try parser_module.advance(gpa, parser);
+    }
     const name_location = parser.current.location;
     var member: BracketMember = .computed_name;
     if (parser.current.kind == .left_bracket) {
@@ -674,9 +731,15 @@ pub fn parse_type_member(gpa: Allocator, parser: *Parser) ParseError!bool {
         );
     }
     if (member != .computed_name) {
+        if (is_accessor) {
+            return parser_module.fail(parser, name_location, "Expected the accessor's name here.");
+        }
         return member == .mapped;
     }
     _ = try parser_module.eat(gpa, parser, .question);
+    if (is_accessor and parser.current.kind != .left_parenthesis) {
+        return parser_module.fail(parser, parser.current.location, "Expected `(` here.");
+    }
     if (parser.current.kind == .left_parenthesis or parser.current.kind == .less) {
         try parse_call_signature(gpa, parser);
         return false;

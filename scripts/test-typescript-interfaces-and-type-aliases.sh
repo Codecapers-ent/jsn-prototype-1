@@ -5,7 +5,8 @@
 # compiler given as the first argument and runs the executable. The executable must give exactly
 # node's standard output, standard error, order of lines with both streams in one file, and exit
 # codes, also when every write to standard output fails. The examples cover interfaces and type
-# aliases, generic or not, exported or not, and a variable named `type`, which stays a variable.
+# aliases, generic or not, exported or not, `get` and `set` accessor signatures, and a variable
+# named `type`, which stays a variable.
 #
 
 set -euo pipefail
