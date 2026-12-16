@@ -13,6 +13,7 @@ const console = @import("console.zig");
 const errors = @import("../errors.zig");
 const function_info = @import("../function-info.zig");
 const module_namespace = @import("../module-namespace.zig");
+const node_buffer = @import("node-buffer.zig");
 const module_records = @import("../module-records.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
@@ -52,6 +53,7 @@ pub fn create_native_object(rt: *Runtime) Value {
     _ = define.define_method(rt, native, "typeTag", type_tag, 1);
     _ = define.define_method(rt, native, "pid", pid, 0);
     _ = define.define_method(rt, native, "monotonicMilliseconds", monotonic_milliseconds, 0);
+    node_buffer.install(rt, native);
     const platform_text = string.string_from_latin1(rt, platform_name(rt.platform.os));
     object.add_property(
         rt,

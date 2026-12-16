@@ -57,16 +57,21 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, on an event loop with node's order.
 - ✅ `global`, `EventTarget`, `Event`, `CustomEvent`, `AbortController`, `AbortSignal` and `DOMException`, as [node-modules.md](node-modules.md#globals-written-in-javascript) explains.
 - ✅ `TextEncoder` and `TextDecoder`, for UTF-8, UTF-16LE and windows-1252, which node also names latin1 and ascii. `TextDecoder` throws `ERR_ENCODING_NOT_SUPPORTED` for the other encodings node's full ICU reads, such as Shift_JIS.
+- ✅ `Buffer`, the `Buffer` of `node:buffer`.
 - ✅ `atob`, `btoa` and `structuredClone`. `structuredClone` copies what V8 copies, but it cannot tell a `Proxy` from its target, and it can transfer only ArrayBuffers.
 
 ### Node modules
 
 [node-modules.md](node-modules.md) explains how jsn builds these into a program that imports them, as `node:<name>` or by the bare name.
 
+- ✅ `node:buffer`, node's own code, but these parts:
+  - `transcode` is undefined, as in a node built without ICU, and `Blob`, `File` and `resolveObjectURL` are not there yet.
+  - `kMaxLength` and `constants.MAX_LENGTH` are 4294967296, the largest `ArrayBuffer` jsn makes, where node's are 2⁵³ - 1, so `Buffer.alloc` names that limit in its errors.
+  - `Buffer.allocUnsafe` gives zeros, because jsn always clears new memory.
 - ✅ `node:events`, with `EventEmitter` and its helpers, which also take an `EventTarget`, but `EventEmitterAsyncResource`, which waits for `node:async_hooks`, and the `MaxListenersExceededWarning`, which waits for `process.emitWarning`.
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
-- ✅ `node:querystring`, whose `unescapeBuffer` gives a `Uint8Array` until jsn has `Buffer`.
+- ✅ `node:querystring`.
 - ✅ `node:timers` and `node:timers/promises`.
 - ✅ `node:util` and `node:util/types`, but these parts:
   - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and passed to custom inspect methods, but do not change the text. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
@@ -94,7 +99,28 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 | `util.types.isNativeError()` | DEP0197 | Not there. `Error.isError()` does the same. |
 | Calling `util.promisify` on a function that returns a promise | DEP0174 | It still works, and warns as node does. |
 | `timers.active()`, `timers.enroll()`, `timers.unenroll()` and `timers._unrefActive()` | DEP0126, DEP0095, DEP0096, DEP0127 | Not there. `setTimeout`, `clearTimeout` and a timer's `refresh()` and `unref()` do the same. |
+| Calling `Buffer()` or `new Buffer()` | DEP0005 | It throws a `TypeError` that names `Buffer.alloc()`, `Buffer.allocUnsafe()` and `Buffer.from()`, which do the same. |
+| `buf.slice()` | DEP0158 | A Buffer has no `slice` of its own, so `buf.slice()` is `Uint8Array.prototype.slice()`, which copies the bytes where node's gave a view of them. `buf.subarray()` gives the view. |
+| `SlowBuffer` and the `noAssert` argument of the read and write methods | DEP0030, DEP0102 | Not there, as in node 26, which removed them. `Buffer.allocUnsafeSlow()` does what `SlowBuffer` did. |
 | `constants`, `domain`, `sys`, `_tls_common`, `_tls_wrap` and the `_http_*` modules | DEP0008, DEP0032, DEP0025, DEP0192, DEP0199 | Not in `builtinModules`, and `isBuiltin` gives `false`. jsn does not give the modules either. |
+
+## What comes next for Node.js
+
+The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 16 December 2026 jsn passed 283 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
+
+1. `node:string_decoder` (5): node's `StringDecoder` on top of `node:buffer`'s natives.
+2. The `process` global and `node:process` (51, and most of the 56 failing global checks): `argv`, `env`, `exit`, `nextTick`, `emitWarning`, `platform`, `hrtime`, `memoryUsage`, the standard streams. Much of the rest waits on it, such as `util.debuglog`, `util.parseArgs` without `args` and `util.callbackify`'s timing.
+3. `node:os` (22) and `node:assert` (22): `assert` can reuse `node:internal/util/comparisons` and `myers_diff`, which are already here.
+4. `URL`, `URLSearchParams` and `node:url` (31, and global checks).
+5. `node:console` (25), and what is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (11: `Blob`, `File`, `resolveObjectURL`, `transcode`).
+6. `node:stream` and the Web Streams API (57 and 49), then `node:readline` (19), `node:tty` (13), `node:perf_hooks` (35) and `node:diagnostics_channel` (9).
+7. The file system, `node:fs` and `fs/promises` (161), the biggest area.
+8. `node:crypto` and the Web Crypto API (107 and 23), and `node:zlib` (104).
+9. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
+10. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.
+11. The rest: `node:test`, `node:sqlite`, `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
+
+`node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as the next section says.
 
 ## Skipped on purpose
 
@@ -102,7 +128,8 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 | --- | --- |
 | `eval` | jsn compiles ahead of time, so there is no compiler at run time to run source text. A direct `eval(...)` is a compile-time error, and the global `eval` throws an `EvalError`. |
 | The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors | They compile source text at run time, as `eval` does. They throw an `EvalError`. `eval` and these constructors are banned, so the [ESM compatibility check](../scripts/check-compat-esm.md) leaves out the tests that run source text with them. |
-| The rest of the Node.js standard library | Not done yet. jsn gives the ECMAScript built-ins above, the Node globals that programs use most and the Node modules listed above. There is no `process`, `Buffer` or Node module such as `fs` yet. |
+| `node:vm` and `node:repl` | They compile and run source text at run time, as `eval` does. |
+| The rest of the Node.js standard library | Not done yet. jsn gives the ECMAScript built-ins above, the Node globals that programs use most and the Node modules listed above. There is no `process` or Node module such as `fs` yet. |
 | `require` of a file the compiler cannot see | jsn compiles every module ahead of time, so `require` with a specifier computed at run time finds only a module the program also names with a literal, and never reads a file from disk, as [module-formats.md](module-formats.md) explains. |
 | Locale data for languages other than English | It would put large data in every executable. `Intl` and the `toLocaleString` family give node's English (`en-US`) output for every locale, as [intl.md](intl.md) explains. `Intl.Locale`, which only describes tags, knows every locale. |
 | `Function.prototype.toString` giving a function's source text | It would put the text of every function into the executable. It gives a placeholder such as `function name() { [native code] }`. |
