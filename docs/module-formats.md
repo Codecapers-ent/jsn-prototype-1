@@ -9,7 +9,7 @@ The examples in [examples/module-formats](../examples/module-formats) check ever
 | Feature | How jsn handles it |
 | --- | --- |
 | ES modules | `import`, `export`, `import()` and `import.meta`, as [language.md](language.md) gives. |
-| CommonJS modules | `require`, `module`, `exports`, `__filename` and `__dirname`, `module.exports` replaced or added to, `require.resolve`, `require.cache`, `require.main` and `module.children`. |
+| CommonJS modules | `require`, `module`, `exports`, `__filename` and `__dirname`, `module.exports` replaced or added to, `require.resolve`, `require.cache`, `require.main` and `module.children`. What node deprecates, such as `module.parent`, is left out. |
 | JSON | `import data from "./data.json" with { type: "json" }` in an ES module, and `require("./data.json")`. |
 | ES modules and CommonJS together | `import` of a CommonJS module gives `module.exports` as the default export and the names the compiler finds as named exports, as node's cjs-module-lexer finds them. `require` of an ES module gives its namespace, with `__esModule` added when it has a default export, as node does. |
 | `createRequire` | `import { createRequire } from "node:module"` makes a `require` in an ES module. |
@@ -67,6 +67,25 @@ A CommonJS module is not an ES module, so the compiler writes an ES module aroun
 - **Exports.** The names a module assigns to `exports.name`, `module.exports.name` or `module.exports = { ... }`, and `Object.defineProperty(exports, "name", ...)`, the forms node's cjs-module-lexer finds. These become the named exports an ES module can import.
 - **`import.meta`**, which is a syntax error in a CommonJS module, as in node.
 
+### Reading the file from disk
+
+The compiler never holds a whole CommonJS module in memory, so a large module compiles in the same small memory as a large ES module. `FramedReader` in `src/lib/framed-reader.zig` is a reader that gives the text before the module (`check_prefix`, or `wrapper_head`), then the module's file as it reads it through a small buffer, with a `#!` line at its start turned into a `//` comment, then the text after it (`check_suffix`, or `wrapper_tail`). The tokenizer reads through it as it reads any file. A CommonJS module's file is read twice: once to check it and find its requires and exports, and once to compile what the compiler writes around it. A `.js` file with no `"type"` is read a third time, first as an ES module to detect its format. An ES module that makes requires with `createRequire` is read again with `esm_require_head` before it.
+
+```mermaid
+sequenceDiagram
+    participant Compiler
+    participant Framed as FramedReader
+    participant File as the module's file
+    Compiler->>Framed: read
+    Framed-->>Compiler: wrapper_head
+    loop each buffer of the file
+        Framed->>File: read
+        File-->>Framed: the next bytes
+        Framed-->>Compiler: the bytes, a #! line as //
+    end
+    Framed-->>Compiler: wrapper_tail, then the end
+```
+
 The module the compiler writes looks like this, with the module's own source on the first line, so line numbers in errors stay the module's own:
 
 ```js
@@ -82,7 +101,7 @@ const __jsn_export_0 = __jsn_loader.named(__jsn_exports, "x"); export { __jsn_ex
 ```
 
 - **The require table** maps each specifier the compiler found to the index of the module it resolved to. `import.require("...")` is syntax only the compiler can write: it makes a request of the `require` kind, which the linker links like any other, and lowers to `jsn_module_index_number`, the module's index in the program, or -1 when the specifier names no file. It loads nothing and runs nothing.
-- **The module's code is a function** the loader runs with `this` the module's exports, as node runs it. The loader keeps the function, so a module whose code threw runs again the next time it is required, as in node.
+- **The module's code is a function** the loader runs with `this` undefined: node binds `this` to the module's exports, which it deprecates (DEP0092), and jsn leaves out what node deprecates, as [scope.md](scope.md) lists with the other deprecated parts of `require`, such as `module.parent` and `require.extensions`. The loader keeps the function, so a module whose code threw runs again the next time it is required, as in node.
 - **The ES module's own imports** are only the loader, so a CommonJS module's requires run when its code reaches them, in the order node runs them, and not before the module as an ES module's imports would.
 
 ## require at run time
@@ -128,7 +147,7 @@ An ES module makes a `require` with `createRequire(import.meta.url)` from `node:
 import { registerRequires as __jsn_register_requires } from "node:internal/commonjs"; __jsn_register_requires(import.meta, (__jsn_specifier) => { switch (__jsn_specifier) { case "./a.cjs": return import.require("./a.cjs"); } return -2; }); /* the module's source */
 ```
 
-`createRequire` finds the table by the module's path, so its `require` finds those modules. The table is only a map of names to modules, so it changes nothing when a call named `require` is something else.
+`createRequire` finds the table by the module's path, so its `require` finds those modules. The compiler writes every module's path with `/` between its folders on every platform, so on Windows the loader turns a `file:///C:/...` URL into `C:/...` and the `\` of a path that `node:path` builds into `/` before it looks a path up. The table is only a map of names to modules, so it changes nothing when a call named `require` is something else.
 
 ## What jsn cannot do
 

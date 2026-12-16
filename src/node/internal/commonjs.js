@@ -37,18 +37,19 @@ export function registerRequires(meta, table) {
 }
 
 // The built-in modules a program can require, as node:module's builtinModules lists them.
-// node's own list, which names the modules node has, whether jsn gives them yet or not.
+// Node 26's list of its built-in modules, whether jsn gives them yet or not, without those node
+// deprecates, which jsn leaves out: _http_* (DEP0199),
+// _tls_common and _tls_wrap (DEP0192), constants (DEP0008), domain (DEP0032), punycode (DEP0040)
+// and sys (DEP0025).
 export const builtinModules = [
-  "_http_agent", "_http_client", "_http_common", "_http_incoming", "_http_outgoing", "_http_server",
   "_stream_duplex", "_stream_passthrough", "_stream_readable", "_stream_transform", "_stream_wrap",
-  "_stream_writable", "_tls_common", "_tls_wrap", "assert", "assert/strict", "async_hooks",
-  "buffer", "child_process", "cluster", "console", "constants", "crypto", "dgram",
-  "diagnostics_channel", "dns", "dns/promises", "domain", "events", "fs", "fs/promises", "http",
-  "http2", "https", "inspector", "inspector/promises", "module", "net", "os", "path",
-  "path/posix", "path/win32", "perf_hooks", "process", "punycode", "querystring", "readline",
-  "readline/promises", "repl", "stream", "stream/consumers", "stream/promises", "stream/web",
-  "string_decoder", "sys", "timers", "timers/promises", "tls", "trace_events", "tty", "url",
-  "util", "util/types", "v8", "vm", "wasi", "worker_threads", "zlib",
+  "_stream_writable", "assert", "assert/strict", "async_hooks", "buffer", "child_process",
+  "cluster", "console", "crypto", "dgram", "diagnostics_channel", "dns", "dns/promises", "events",
+  "fs", "fs/promises", "http", "http2", "https", "inspector", "inspector/promises", "module",
+  "net", "os", "path", "path/posix", "path/win32", "perf_hooks", "process", "querystring",
+  "readline", "readline/promises", "repl", "stream", "stream/consumers", "stream/promises",
+  "stream/web", "string_decoder", "timers", "timers/promises", "tls", "trace_events", "tty",
+  "url", "util", "util/types", "v8", "vm", "wasi", "worker_threads", "zlib",
 ];
 
 // The modules node has only under the node: scheme.
@@ -73,6 +74,9 @@ function invalidArgType(name, expected, actual) {
   return error;
 }
 
+// The module that first required each module.
+const parents = new WeakMap();
+
 // node's Module.
 export function Module(id = "", parent) {
   this.id = id;
@@ -82,7 +86,9 @@ export function Module(id = "", parent) {
   this.loaded = false;
   this.children = [];
   updateChildren(parent, this, false);
-  Object.defineProperty(this, "parent", { value: parent, writable: true, configurable: true, enumerable: false });
+  // node's module.parent is deprecated (DEP0144), so jsn keeps the parent to itself, for the
+  // require stack of an error.
+  parents.set(this, parent);
 }
 
 Module.prototype.require = function require(id) {
@@ -99,7 +105,6 @@ Module.prototype.require = function require(id) {
 
 Module._cache = cache;
 Module.builtinModules = builtinModules;
-Module._extensions = { __proto__: null, ".js": null, ".json": null, ".node": null };
 
 function updateChildren(parent, child, scan) {
   const children = parent?.children;
@@ -108,9 +113,15 @@ function updateChildren(parent, child, scan) {
   }
 }
 
+// `file` with every separator a "/", as the compiler writes the paths of the modules it compiles
+// in on every platform, so a path that node:path builds with "\\" on Windows still finds them.
+function slashes(file) {
+  return path.sep === "\\" ? file.replaceAll("\\", "/") : file;
+}
+
 // node's Module._nodeModulePaths: the node_modules folders a module in `from` looks in.
 export function nodeModulePaths(from) {
-  from = path.resolve(from);
+  from = slashes(path.resolve(from));
   if (from === "/") {
     return ["/node_modules"];
   }
@@ -162,9 +173,10 @@ function createModule(index, table) {
   return module;
 }
 
-// Runs a CommonJS module's code with `this` its exports, as node does.
+// Runs a CommonJS module's code. Node runs it with `this` its exports, which it deprecates
+// (DEP0092), so jsn leaves `this` undefined, as in an ES module.
 function runFactory(module, factory) {
-  factory.call(module.exports, module.exports, makeRequireFunction(module), module, module.filename, module.path);
+  factory.call(undefined, module.exports, makeRequireFunction(module), module, module.filename, module.path);
 }
 
 // Takes module `index`, whose code threw, out of the cache and out of its parent's children.
@@ -220,7 +232,6 @@ function makeRequireFunction(module) {
   };
   require.resolve = resolve;
   require.main = mainModule;
-  require.extensions = Module._extensions;
   require.cache = cache;
   return require;
 }
@@ -260,8 +271,8 @@ function resolveAtRunTime(parent, request) {
   const isPath = request.startsWith("./") || request.startsWith("../") || request.startsWith("/") ||
     request === "." || request === "..";
   const bases = isPath
-    ? [path.resolve(parent.path ?? native.cwd(), request)]
-    : (parent.paths ?? nodeModulePaths(native.cwd())).map((folder) => path.join(folder, request));
+    ? [slashes(path.resolve(parent.path ?? native.cwd(), request))]
+    : (parent.paths ?? nodeModulePaths(native.cwd())).map((folder) => slashes(path.join(folder, request)));
   for (const base of bases) {
     for (const candidate of [base, base + ".js", base + ".json", base + "/index.js", base + "/index.json"]) {
       const index = native.moduleIndexOfPath(candidate);
@@ -275,7 +286,7 @@ function resolveAtRunTime(parent, request) {
 
 function requireStackOf(parent) {
   const stack = [];
-  for (let module = parent; module; module = module.parent) {
+  for (let module = parent; module; module = parents.get(module)) {
     if (module.filename) {
       stack.push(module.filename);
     }
@@ -378,11 +389,16 @@ export function createRequire(filename) {
   }
   if (file.startsWith("file://")) {
     file = decodeURIComponent(file.slice(7));
+    if (/^\/[A-Za-z]:\//.test(file)) {
+      // A Windows file: URL, file:///C:/..., names the path C:/...
+      file = file.slice(1);
+    }
   } else if (!path.isAbsolute(file)) {
     const error = new TypeError(`The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received ${JSON.stringify(filename)}`);
     error.code = "ERR_INVALID_ARG_VALUE";
     throw error;
   }
+  file = slashes(file);
   const directory = file.endsWith("/") ? file : path.dirname(file);
   const module = new Module(file);
   module.filename = file;

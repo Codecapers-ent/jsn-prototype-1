@@ -52,6 +52,8 @@ const project_files = [_]File{
     .{ "node_modules/old/extra.js", "" },
     .{ "node_modules/nomain/package.json", "{}" },
     .{ "node_modules/nomain/index.js", "" },
+    .{ "node_modules/badmain/package.json", "{ \"main\": \"gone\" }" },
+    .{ "node_modules/badmain/index.js", "" },
     .{ "node_modules/@scope/pkg/package.json", "{ \"exports\": \"./index.js\" }" },
     .{ "node_modules/@scope/pkg/index.js", "" },
     .{ "node_modules/plain/index.js", "" },
@@ -161,6 +163,9 @@ test "resolve finds packages" {
         .{ "main.js", "old/extra.js", .import, "node_modules/old/extra.js" },
         .{ "main.js", "old/extra", .import, "node_modules/old/extra" },
         .{ "main.js", "nomain", .import, "node_modules/nomain/index.js" },
+        // A "main" that names no file finds nothing, not the index file node falls back to
+        // (DEP0128).
+        .{ "main.js", "badmain", .require, "node_modules/badmain" },
         .{ "main.js", "arrayjson", .import, "node_modules/arrayjson/index.js" },
         .{ "main.js", "@scope/pkg", .import, "node_modules/@scope/pkg/index.js" },
         .{ "main.js", "@scope/pkg/other", .import, "node_modules/@scope/pkg/other" },

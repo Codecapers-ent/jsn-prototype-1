@@ -4,7 +4,7 @@ Programs that mix ES modules, CommonJS modules and JSON, the way a Node.js progr
 
 | Folder | What it checks |
 | --- | --- |
-| `commonjs` | A CommonJS program (`"type": "commonjs"`): `require` of CommonJS, JSON, a folder's `index.js`, an ES module (`.mjs`) and a cycle, `module.exports`, `this` at the top level, `require.cache`, `require.main` and `module.children`. |
+| `commonjs` | A CommonJS program (`"type": "commonjs"`): `require` of CommonJS, JSON, a folder's `index.js`, an ES module (`.mjs`) and a cycle, `module.exports`, `require.cache`, `require.main` and `module.children`. |
 | `esm` | An ES module program (`"type": "module"`): named and default imports of CommonJS modules (`.cjs`), `createRequire`, `require` of an ES module, `isBuiltin` and `builtinModules`. |
 | `detect` | A `.js` program with no `"type"`, whose files are ES modules or CommonJS by their syntax. |
 | `packages` | Packages in `node_modules`: `"exports"` with conditions and subpath patterns, `"imports"`, `"main"`, scoped packages, a package with no `package.json`, and a package that names itself. |

@@ -426,8 +426,10 @@ pub fn __load_index(gpa: Allocator, file_system: FileSystem, path: []const u8) A
 
 //
 // Returns the file `require` finds for the folder at `path`: the file its package.json "main"
-// names, tried as a file and as a folder's index, then the folder's own index file, or null.
-// The caller owns the result.
+// names, tried as a file and as a folder's index, or with no "main" the folder's own index file,
+// or null. A "main" that names no file finds nothing: node falls back to the index file there,
+// which it deprecates (DEP0128), and jsn leaves out what node deprecates. The caller owns the
+// result.
 //
 pub fn __load_as_directory(gpa: Allocator, file_system: FileSystem, path: []const u8) Allocator.Error!?[]u8 {
     if (try read_package(gpa, file_system, path)) |parsed_value| {
@@ -439,9 +441,7 @@ pub fn __load_as_directory(gpa: Allocator, file_system: FileSystem, path: []cons
             if (try __load_as_file(gpa, file_system, main_path)) |found| {
                 return found;
             }
-            if (try __load_index(gpa, file_system, main_path)) |found| {
-                return found;
-            }
+            return __load_index(gpa, file_system, main_path);
         }
     }
     return __load_index(gpa, file_system, path);

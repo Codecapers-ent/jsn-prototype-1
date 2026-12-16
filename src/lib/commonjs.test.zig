@@ -231,6 +231,48 @@ fn __wrapper_fails(gpa: Allocator, analysis: *const commonjs.Analysis) !void {
 }
 
 //
+// Checks wrapper_head and wrapper_tail are what wrapper_source writes before and after the
+// module's text, and esm_require_head what esm_require_source writes before it, so a module the
+// compiler streams from its file compiles as the same source.
+//
+test "wrapper_head, wrapper_tail and esm_require_head frame a module's text" {
+    const gpa = std.testing.allocator;
+    var analysis: commonjs.Analysis = .empty;
+    defer commonjs.free_analysis(gpa, &analysis);
+    try commonjs.__add_unique(gpa, &analysis.require_specifiers, "./a.js");
+    try commonjs.__add_export(gpa, &analysis, "x");
+
+    const whole = try commonjs.wrapper_source(gpa, "body", &analysis);
+    defer gpa.free(whole);
+    const head = try commonjs.wrapper_head(gpa, &analysis);
+    defer gpa.free(head);
+    const tail = try commonjs.wrapper_tail(gpa, &analysis);
+    defer gpa.free(tail);
+    try expect(std.mem.startsWith(u8, whole, head));
+    try expect(std.mem.endsWith(u8, whole, tail));
+    try expectEqualStrings("body", whole[head.len .. whole.len - tail.len]);
+
+    var a = "./a.cjs".*;
+    const specifiers = [_][]u8{&a};
+    const esm_whole = try commonjs.esm_require_source(gpa, "body", &specifiers);
+    defer gpa.free(esm_whole);
+    const esm_head = try commonjs.esm_require_head(gpa, &specifiers);
+    defer gpa.free(esm_head);
+    try expectEqualStrings(esm_whole[0 .. esm_whole.len - "body".len], esm_head);
+
+    try std.testing.checkAllAllocationFailures(gpa, __frame_fails, .{ &analysis, @as([]const []u8, &specifiers) });
+}
+
+fn __frame_fails(gpa: Allocator, analysis: *const commonjs.Analysis, specifiers: []const []u8) !void {
+    const head = try commonjs.wrapper_head(gpa, analysis);
+    defer gpa.free(head);
+    const tail = try commonjs.wrapper_tail(gpa, analysis);
+    defer gpa.free(tail);
+    const esm_head = try commonjs.esm_require_head(gpa, specifiers);
+    gpa.free(esm_head);
+}
+
+//
 // Checks esm_require_source puts the require table of an ES module before its text, on the same
 // line, with its hashbang a comment, and writes no switch when the module requires nothing.
 //

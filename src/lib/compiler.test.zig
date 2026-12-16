@@ -1964,12 +1964,12 @@ test "__compile_load_file_read_source reads the whole file, or nothing when it f
         .open_count = &open_count,
     };
     const opener = memory_file_opener(&memory_files);
-    const source = try compiler.__compile_load_file_read_source(gpa, opener, "main.js");
+    const source = try compiler.__compile_load_file_read_source(gpa, opener, "main.js", "");
     defer gpa.free(source);
     try expectEqualStrings("await new Promise(() => {})\n", source);
-    const missing = try compiler.__compile_load_file_read_source(gpa, opener, "missing.js");
+    const missing = try compiler.__compile_load_file_read_source(gpa, opener, "missing.js", "");
     try expectEqual(@as(usize, 0), missing.len);
-    const broken = try compiler.__compile_load_file_read_source(gpa, opener, "broken.js");
+    const broken = try compiler.__compile_load_file_read_source(gpa, opener, "broken.js", "");
     try expectEqual(@as(usize, 0), broken.len);
     try std.testing.checkAllAllocationFailures(gpa, __read_source_fails, .{opener});
 }
@@ -1978,7 +1978,7 @@ test "__compile_load_file_read_source reads the whole file, or nothing when it f
 // Reads main.js once with the allocator under test and frees it, for checkAllAllocationFailures.
 //
 fn __read_source_fails(gpa: Allocator, opener: compiler.FileOpener) !void {
-    const source = try compiler.__compile_load_file_read_source(gpa, opener, "main.js");
+    const source = try compiler.__compile_load_file_read_source(gpa, opener, "main.js", "");
     gpa.free(source);
 }
 
@@ -2235,6 +2235,39 @@ test "compile detects the format of a .js module from its syntax" {
         defer compiler.free_error_report(gpa, &report);
         std.debug.print("{s}: {s}\n", .{ report.module_path, report.message });
         return error.TestUnexpectedResult;
+    }
+}
+
+//
+// Checks CommonJS and detected modules stream from their files: a hashbang stays a comment, a
+// CommonJS module and a detected one whose file fails to read partway report the file as
+// unreadable, and an ES module with requires and a top-level await compiles.
+//
+test "compile streams CommonJS and detected modules from their files" {
+    const gpa = std.testing.allocator;
+    const good = [_]MemoryFile{
+        .{ .path = "main.mjs", .source = "import \"./a.cjs\"; import \"./b.js\"; import { createRequire } from \"node:module\";\nconst require = createRequire(import.meta.url);\nrequire(\"./a.cjs\");\nawait 1;\n" },
+        .{ .path = "a.cjs", .source = "#!/usr/bin/env node\nmodule.exports = 1;\n" },
+        .{ .path = "b.js", .source = "#!/usr/bin/env node\nexports.b = require(\"./a.cjs\");\n" },
+    };
+    if (try compile_node_program(gpa, "main.mjs", &good)) |report_value| {
+        var report = report_value;
+        defer compiler.free_error_report(gpa, &report);
+        std.debug.print("{s}: {s}\n", .{ report.module_path, report.message });
+        return error.TestUnexpectedResult;
+    }
+
+    const broken_paths = [_][]const u8{ "broken.cjs", "broken.js" };
+    for (broken_paths) |broken_path| {
+        var import_text: [64]u8 = undefined;
+        const main_source = try std.fmt.bufPrint(&import_text, "import \"./{s}\";", .{broken_path});
+        const files = [_]MemoryFile{
+            .{ .path = "main.mjs", .source = main_source },
+            .{ .path = broken_path, .source = "module.exports = 1;\nexports.a = 2;\n", .failure_position = 10 },
+        };
+        var report = (try compile_node_program(gpa, "main.mjs", &files)) orelse return error.TestUnexpectedResult;
+        defer compiler.free_error_report(gpa, &report);
+        try expectEqualStrings(compiler.file_unreadable_message, report.message);
     }
 }
 
