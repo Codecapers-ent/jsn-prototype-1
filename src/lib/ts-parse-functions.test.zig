@@ -753,7 +753,7 @@ test "__parse_function_parts reads and erases the type annotation of what a func
 }
 
 test "__parse_function_parts refuses a return type annotation with no type" {
-    try expect_function_parts_error("(): {}", 1, 5);
+    try expect_function_parts_error("(): {", 1, 6);
     try expect_function_parts_error("(): string string {}", 1, 12);
 }
 
@@ -922,7 +922,7 @@ test "parse_parameters reads and erases the type annotation of each parameter" {
 test "parse_parameters refuses a type annotation with no type" {
     try expect_parameters_error("(a: )", 1, 5);
     try expect_parameters_error("(a: string b)", 1, 12);
-    try expect_parameters_error("(a, b: 1)", 1, 8);
+    try expect_parameters_error("(a, b: =)", 1, 8);
 }
 
 //

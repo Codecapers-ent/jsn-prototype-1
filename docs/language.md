@@ -594,28 +594,73 @@ The TypeScript parser reads [The parser's grammar](#the-parsers-grammar) with th
 
 ```ebnf
 type_annotation           = ":" , type ;
-type                      = type_reference ;
-type_reference            = identifier ;
-                            (* The name is no reserved word. *)
+return_type_annotation    = ":" , return_type ;
+return_type               = [ ( identifier | "this" ) , "is" ] , type ;
+                            (* No line terminator comes before "is". *)
+
+type                      = union_type ;
+union_type                = [ "|" ] , intersection_type , { "|" , intersection_type } ;
+intersection_type         = [ "&" ] , type_operator , { "&" , type_operator } ;
+type_operator             = ( "keyof" | "readonly" ) , type_operator
+                          | postfix_type ;
+                            (* "keyof" and "readonly" are operators only when a type
+                               follows them on their line, and names otherwise. *)
+postfix_type              = primary_type , { "[" , [ type ] , "]" } ;
+                            (* No line terminator comes before the "[". *)
+primary_type              = parenthesized_type | function_type | object_type | tuple_type
+                          | literal_type | type_query | "void" | "null" | "this" | "true"
+                          | "false" | type_reference ;
+literal_type              = string_literal | [ "-" ] , ( numeric_literal | bigint_literal ) ;
+type_reference            = type_name , [ type_arguments ] ;
+                            (* No line terminator comes before the "<". *)
+type_name                 = identifier , { "." , identifier_name } ;
+                            (* The first name is no reserved word. *)
+type_arguments            = "<" , type , { "," , type } , [ "," ] , ">" ;
+                            (* The ">" may be the first character of ">>", ">>>", ">=",
+                               ">>=" or ">>>=". *)
+type_query                = "typeof" , identifier_name , { "." , identifier_name } ,
+                            [ type_arguments ] ;
+parenthesized_type        = "(" , type , ")" ;
+function_type             = signature_parameters , "=>" , return_type ;
+signature_parameters      = "(" , [ signature_parameter , { "," , signature_parameter } ,
+                            [ "," ] ] , ")" ;
+signature_parameter       = [ "..." ] , type , [ "?" ] , [ type_annotation ] ;
+                            (* A parameter's name, "this" and its patterns read as types,
+                               so a parenthesized type is the signature parameters of one
+                               type with no "=>" after them. *)
+object_type               = "{" , { type_member , [ ";" | "," ] } , "}" ;
+                            (* A member ends with ";", "," or a line terminator, and the
+                               last needs none. *)
+type_member               = call_signature | "new" , call_signature | index_signature
+                          | [ "readonly" ] , property_name , [ "?" ] ,
+                            ( call_signature | [ type_annotation ] ) ;
+property_name             = identifier_name | string_literal | numeric_literal ;
+call_signature            = signature_parameters , [ return_type_annotation ] ;
+index_signature           = [ "readonly" ] , "[" , identifier , type_annotation , "]" ,
+                            type_annotation ;
+tuple_type                = "[" , [ tuple_element , { "," , tuple_element } , [ "," ] ] , "]" ;
+tuple_element             = [ "..." ] , type , [ "?" ] , [ type_annotation ] ;
+                            (* A label reads as a type, so "name: type" and "name?: type"
+                               are an element with a label. *)
 
 function_declaration      = [ "async" ] , "function" , [ "*" ] , identifier ,
-                            parameters , [ type_annotation ] , function_body ;
+                            parameters , [ return_type_annotation ] , function_body ;
 function_expression       = [ "async" ] , "function" , [ "*" ] , [ identifier ] ,
-                            parameters , [ type_annotation ] , function_body ;
+                            parameters , [ return_type_annotation ] , function_body ;
 parameter                 = binding_target , [ type_annotation ] ,
                             [ "=" , assignment_expression ]
                           | "..." , binding_target ;
 variable_declaration      = binding_target , [ type_annotation ] ,
                             [ "=" , assignment_expression ] ;
 method_definition         = [ "async" ] , [ "*" ] , class_element_name , parameters ,
-                            [ type_annotation ] , function_body
-                          | "get" , class_element_name , "(" , ")" , [ type_annotation ] ,
-                            function_body
+                            [ return_type_annotation ] , function_body
+                          | "get" , class_element_name , "(" , ")" ,
+                            [ return_type_annotation ] , function_body
                           | "set" , class_element_name , "(" , parameter , ")" ,
-                            [ type_annotation ] , function_body ;
+                            [ return_type_annotation ] , function_body ;
 ```
 
-`ts-parse-types.zig` reads the types, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter, `__parse_function_parts` the type a function or method returns and `parse_variable_declaration` in `ts-parse-statements.zig` the type of a variable. An arrow function, a rest parameter and a class field take no type annotation yet. `jsn --parse` reads every file with the JavaScript parser.
+`ts-parse-types.zig` reads the types, one function for each rule from `type_annotation` to `tuple_element`, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter, `__parse_function_parts` the type a function or method returns and `parse_variable_declaration` in `ts-parse-statements.zig` the type of a variable. A function type and a parenthesized type both start with `(`, and the parameters of a function type can be patterns, which read like object and tuple types, so `parse_parenthesized_type` reads what is between the parentheses as signature parameters and decides by whether `=>` follows: a cover grammar, which works because the parser erases both. Conditional, mapped, template literal and constructor types, generic type parameters, `infer`, `unique`, `asserts` and computed names in an object type are not read yet. An arrow function, a rest parameter and a class field take no type annotation yet. `jsn --parse` reads every file with the JavaScript parser.
 
 ## What compiles
 
