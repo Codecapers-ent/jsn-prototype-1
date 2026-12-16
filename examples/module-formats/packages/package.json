@@ -1,0 +1,10 @@
+{
+  "name": "app",
+  "type": "module",
+  "exports": { "./lib": "./lib/self.js" },
+  "imports": {
+    "#internal": "./lib/internal.js",
+    "#conditions": "conditions",
+    "#features/*": "./lib/*.js"
+  }
+}

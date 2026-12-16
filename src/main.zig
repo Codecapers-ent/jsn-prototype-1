@@ -6,6 +6,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const aarch64_backend = @import("lib/aarch64-backend.zig");
 const aarch64_encoder = @import("lib/aarch64-encoder.zig");
 const chunked_reader = @import("lib/chunked-reader.zig");
@@ -210,6 +211,9 @@ pub fn run(
         return 1;
     }
 
+    var base_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const base_directory = base_directory_of(io, directory, &base_buffer);
+
     var executable_file: RunExecutableFile = .{
         .io = io,
         .directory = directory,
@@ -232,6 +236,8 @@ pub fn run(
             .target = run_arguments.target,
             .runtime = &image,
             .stage_clock = used_stage_clock,
+            .module_rules = .node,
+            .base_directory = base_directory,
         },
         .{
             .context = &executable_file,
@@ -725,4 +731,24 @@ test {
     _ = worker_allocator;
     _ = x86_64_backend;
     _ = x86_64_encoder;
+}
+
+//
+// Returns the absolute path of `directory`, written into `buffer`, which gives each module its
+// absolute path in the executable and lets the module resolver look above the directory. The
+// current directory has no path of its own to look up, so for it the process's current path is
+// used. A Windows path is not a POSIX path, so on Windows, or when neither path is known, it
+// returns null and the paths stay relative.
+//
+pub fn base_directory_of(io: std.Io, directory: std.Io.Dir, buffer: []u8) ?[]const u8 {
+    if (builtin.os.tag == .windows) {
+        return null;
+    }
+    if (directory.realPath(io, buffer)) |length| {
+        return buffer[0..length];
+    } else |_| {}
+    if (std.process.currentPath(io, buffer)) |length| {
+        return buffer[0..length];
+    } else |_| {}
+    return null;
 }

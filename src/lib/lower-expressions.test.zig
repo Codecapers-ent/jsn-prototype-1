@@ -194,3 +194,38 @@ fn __append_await_location_fails(gpa: std.mem.Allocator) !void {
     defer text.deinit(gpa);
     try lower_expressions.append_await_location(gpa, &text, "await p", .{ .line = 1, .column = 1 });
 }
+
+//
+// Lowers `parsed`, which allows the internal syntax, once and checks its module requests: an
+// import, then one require for each specifier, shared by both of its `import.require` calls.
+//
+fn __lower_require_index(gpa: std.mem.Allocator, parsed: *fixture_module.ParsedModule) !void {
+    var lowered: fixture_module.LoweredModule = undefined;
+    try fixture_module.lower_module.lower_module(gpa, &parsed.tree, parsed.items.items, parsed.source, &lowered);
+    defer fixture_module.lower_module.free_lowered_module(gpa, &lowered);
+    const requests = lowered.requested_modules;
+    try std.testing.expectEqual(3, requests.len);
+    try std.testing.expectEqualStrings("./a.js", requests[0].specifier);
+    try std.testing.expect(requests[0].is_static and !requests[0].is_require);
+    try std.testing.expectEqualStrings("./a.js", requests[1].specifier);
+    try std.testing.expect(!requests[1].is_static and requests[1].is_require);
+    try std.testing.expectEqualStrings("./b.js", requests[2].specifier);
+    try std.testing.expect(requests[2].is_require);
+}
+
+test "import.require makes a require request and calls jsn_module_index_number" {
+    const gpa = std.testing.allocator;
+    const source = "import a from \"./a.js\";\nconst f = (s) => s === 1 ? import.require(\"./a.js\") : " ++
+        "import.require(\"./b.js\");\nconsole.log(a, f(1), import.require(\"./a.js\"));\n";
+    var parsed: fixture_module.ParsedModule = undefined;
+    try fixture_module.parse_source_with(gpa, source, true, &parsed);
+    defer fixture_module.deinit_parsed(gpa, &parsed);
+    try std.testing.checkAllAllocationFailures(gpa, __lower_require_index, .{&parsed});
+
+    var lowered: fixture_module.LoweredModule = undefined;
+    try fixture_module.lower_module.lower_module(gpa, &parsed.tree, parsed.items.items, parsed.source, &lowered);
+    defer fixture_module.lower_module.free_lowered_module(gpa, &lowered);
+    const calls = try fixture_module.runtime_calls(gpa, &lowered);
+    defer gpa.free(calls);
+    try std.testing.expect(std.mem.indexOf(u8, calls, "\njsn_module_index_number\n") != null);
+}

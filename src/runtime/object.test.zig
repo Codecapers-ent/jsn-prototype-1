@@ -232,6 +232,7 @@ test "module namespace objects dispatch to module-namespace.zig" {
     made.module_index = 0;
     made.names = 0;
     made.name_count = 0;
+    made.es_module_marker = 0;
     made.object.header.flags &= ~object_layout.object_flag.extensible;
     const namespace = object_layout.value_of_object(&made.object);
     const key = object.key_from_bytes(rt, "missing");
@@ -258,6 +259,7 @@ test "has_property on a namespace answers from the export names without reading 
     const rt = host.rt;
     const made = object.allocate_object(rt, object_layout.ModuleNamespaceObject, .module_namespace, value_module.null_value);
     made.module_index = 7;
+    made.es_module_marker = 0;
     const count = object.key_from_bytes(rt, "count");
     made.names = value_array.value_array_from(rt, &.{count});
     made.name_count = 1;

@@ -32,19 +32,71 @@ const undefined_value = value_module.undefined_value;
 // as interned strings, and Symbol.toStringTag "Module".
 //
 pub fn create_namespace(rt: *Runtime, index: u64) Value {
+    return __create(rt, index, false);
+}
+
+//
+// The name a require facade adds to an ES module's exports, the way node marks the object
+// `require` gives for an ES module with a default export.
+//
+pub const es_module_name = "__esModule";
+
+//
+// Makes the object `require` gives for module `index`, an ES module: its namespace object, or,
+// when the module has a default export and exports no "__esModule", a namespace object with one
+// more name, "__esModule", whose value is true, as node gives.
+//
+pub fn create_require_facade(rt: *Runtime, index: u64) Value {
+    const exports = program_info.exports_of(module_records.info_of(rt, index));
+    var has_default = false;
+    for (exports) |*record| {
+        const name = program_info.export_name_of(record);
+        if (std.mem.eql(u8, name, es_module_name)) {
+            return module_records.namespace_of(rt, index);
+        }
+        if (std.mem.eql(u8, name, "default")) {
+            has_default = true;
+        }
+    }
+    if (!has_default) {
+        return module_records.namespace_of(rt, index);
+    }
+    return __create(rt, index, true);
+}
+
+//
+// Makes a namespace object of module `index`, with "__esModule" among its names in code unit
+// order when `adds_es_module`.
+//
+pub fn __create(rt: *Runtime, index: u64, adds_es_module: bool) Value {
     const made = object.allocate_object(rt, ModuleNamespaceObject, .module_namespace, value_module.null_value);
     made.module_index = index;
     made.names = 0;
     made.name_count = 0;
+    made.es_module_marker = 0;
     const namespace = object_layout.value_of_object(&made.object);
     const exports = program_info.exports_of(module_records.info_of(rt, index));
-    if (exports.len > 0) {
-        const names = value_array.allocate_value_array(rt, exports.len);
+    const count = exports.len + @intFromBool(adds_es_module);
+    if (count > 0) {
+        const names = value_array.allocate_value_array(rt, count);
         made.names = names;
-        for (exports, 0..) |*record, position| {
-            value_array.values_of(names)[position] = intern.intern_wtf8(rt, program_info.export_name_of(record));
+        var position: usize = 0;
+        for (exports) |*record| {
+            const name = program_info.export_name_of(record);
+            if (adds_es_module and made.es_module_marker == 0 and std.mem.lessThan(u8, es_module_name, name)) {
+                value_array.values_of(names)[position] = intern.intern_wtf8(rt, es_module_name);
+                position += 1;
+                made.es_module_marker = position;
+            }
+            value_array.values_of(names)[position] = intern.intern_wtf8(rt, name);
+            position += 1;
         }
-        made.name_count = exports.len;
+        if (adds_es_module and made.es_module_marker == 0) {
+            value_array.values_of(names)[position] = intern.intern_wtf8(rt, es_module_name);
+            position += 1;
+            made.es_module_marker = position;
+        }
+        made.name_count = count;
     }
     const tag = string.string_from_latin1(rt, "Module");
     object.add_property(rt, namespace, runtime_state.well_known_symbol(rt, .to_string_tag), tag, undefined_value, 0);
@@ -75,7 +127,16 @@ pub fn export_position(namespace: Value, key: Value) ?u64 {
 //
 pub fn binding_value(rt: *Runtime, namespace: Value, position: u64) Thrown!Value {
     const layout = object_layout.layout_of(ModuleNamespaceObject, namespace);
-    const record = &program_info.exports_of(module_records.info_of(rt, layout.module_index))[position];
+    var export_index = position;
+    if (layout.es_module_marker != 0) {
+        if (position + 1 == layout.es_module_marker) {
+            return value_module.true_value;
+        }
+        if (position + 1 > layout.es_module_marker) {
+            export_index -= 1;
+        }
+    }
+    const record = &program_info.exports_of(module_records.info_of(rt, layout.module_index))[export_index];
     if (record.kind == program_info.export_kind_namespace) {
         return module_records.namespace_of(rt, record.module_index);
     }

@@ -1955,3 +1955,58 @@ test "parse_left_hand_side_or_arrow refuses a line break between `async` and arr
     try expect(syntax_tree.node_at(&test_parser.tree, node).data == .call_expression);
     try expect(test_parser.parser.current.kind == .semicolon);
 }
+
+//
+// Parses with the compiler's internal syntax allowed, as for the source the compiler writes
+// around a CommonJS module, then parses a left-hand side expression.
+//
+fn parse_internal_left_hand_side(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    parser.allows_internal_syntax = true;
+    return parse_member_call.parse_left_hand_side_or_arrow(gpa, parser, false);
+}
+
+//
+// Checks `import.require("...")` parses into an ImportExpression marked as a require only where
+// the internal syntax is allowed, and fails without a string literal or its parentheses.
+//
+test "__parse_require_index parses import.require with a string literal" {
+    try expect_parse(
+        "import.require(\"./a.js\")",
+        setup_module,
+        parse_internal_left_hand_side,
+        \\ImportExpression require
+        \\  source: Literal "./a.js"
+    );
+    try expect_parse(
+        "import.meta",
+        setup_module,
+        parse_internal_left_hand_side,
+        \\MetaProperty
+        \\  meta: Identifier import
+        \\  property: Identifier meta
+    );
+    try expect_parse_error(
+        "import.require(a)",
+        setup_module,
+        parse_internal_left_hand_side,
+        1,
+        16,
+        "Expected a string literal in `import.require(...)`.",
+    );
+    try expect_parse_error(
+        "import.require \"a\"",
+        setup_module,
+        parse_internal_left_hand_side,
+        1,
+        16,
+        "Expected `(` after `import.require`.",
+    );
+    try expect_parse_error(
+        "import.require(\"a\" ]",
+        setup_module,
+        parse_internal_left_hand_side,
+        1,
+        20,
+        "Expected `)` here.",
+    );
+}

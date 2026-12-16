@@ -623,6 +623,10 @@ pub export fn jsn_module_await(rt: *Runtime, module_index: u64, value: Value, lo
     return result_of(module_records.module_await(rt, module_index, value, location));
 }
 
+pub export fn jsn_module_index_number(rt: *Runtime, module_index: u64) callconv(.c) Value {
+    return module_records.module_index_number(rt, module_index);
+}
+
 pub export fn jsn_dynamic_import(rt: *Runtime, module_index: u64, specifier: Value, options: Value) callconv(.c) Value {
     _ = options;
     return result_of(module_records.dynamic_import(rt, module_index, specifier));

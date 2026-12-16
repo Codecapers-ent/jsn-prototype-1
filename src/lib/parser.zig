@@ -251,6 +251,13 @@ pub const Parser = struct {
     // of parse-scopes.zig.
     //
     scope_state: parse_scopes.ScopeState,
+
+    //
+    // Whether the source may use `import.require("...")`, which only the source the compiler
+    // writes around a CommonJS module uses. The compiler sets it after init_parser for such a
+    // module, so a program's own code can never name it.
+    //
+    allows_internal_syntax: bool = false,
 };
 
 //

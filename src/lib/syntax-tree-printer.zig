@@ -497,7 +497,10 @@ pub fn print_node_head(writer: *Writer, tree: *const Tree, node: *const Node) Wr
         .chain_expression => try writer.writeAll("ChainExpression"),
         .new_expression => try writer.writeAll("NewExpression"),
         .meta_property => try writer.writeAll("MetaProperty"),
-        .import_expression => try writer.writeAll("ImportExpression"),
+        .import_expression => |import| {
+            try writer.writeAll("ImportExpression");
+            try print_flag(writer, "require", import.is_require_index);
+        },
         .update_expression => |update| {
             try writer.writeAll("UpdateExpression operator=");
             try writer.writeAll(@tagName(update.operator));

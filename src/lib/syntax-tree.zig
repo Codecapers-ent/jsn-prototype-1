@@ -562,6 +562,14 @@ pub const ImportExpression = struct {
     // The second argument.
     //
     options: ?NodeIndex,
+
+    //
+    // Whether this is `import.require("...")`, which only the source the compiler writes around a
+    // CommonJS module may use: its value is the index of the module the specifier names when it
+    // is required, which the module's `require` function evaluates on demand. Its options are
+    // always null.
+    //
+    is_require_index: bool = false,
 };
 
 //

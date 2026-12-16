@@ -150,3 +150,15 @@ test "module_await keeps the await's location before it awaits" {
     try testing.expectEqual(location, module_records.record_of(rt, 1).await_location);
     try testing.expectEqual(value_module.undefined_value, module_records.record_of(rt, 0).await_location);
 }
+
+//
+// Checks module_index_number gives a linked module index as a number, and -1 for a specifier
+// that names no compiled-in module.
+//
+test "module_index_number gives the index or -1" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    try testing.expectEqual(test_runtime.number(3), module_records.module_index_number(host.rt, 3));
+    try testing.expectEqual(test_runtime.number(-1), module_records.module_index_number(host.rt, module_records.missing_module));
+}

@@ -19,7 +19,7 @@ const tokenizer_module = @import("tokenizer.zig");
 const Allocator = std.mem.Allocator;
 const SourceLocation = diagnostic_module.SourceLocation;
 const NodeIndex = syntax_tree.NodeIndex;
-const LoweredModule = lower_module.LoweredModule;
+pub const LoweredModule = lower_module.LoweredModule;
 
 //
 // A module parsed whole: its tree and top-level items.
@@ -53,6 +53,19 @@ pub fn ignore_module_request(
 // with spaces to the 4 bytes the tokenizer needs.
 //
 pub fn parse_source(gpa: Allocator, source: []const u8, parsed: *ParsedModule) !void {
+    return parse_source_with(gpa, source, false, parsed);
+}
+
+//
+// As parse_source, with the compiler's internal syntax, `import.require(...)`, allowed when
+// `allows_internal_syntax`, as in the source the compiler writes around a CommonJS module.
+//
+pub fn parse_source_with(
+    gpa: Allocator,
+    source: []const u8,
+    allows_internal_syntax: bool,
+    parsed: *ParsedModule,
+) !void {
     parsed.source = try gpa.alloc(u8, source.len + 4);
     @memcpy(parsed.source[0..source.len], source);
     @memset(parsed.source[source.len..], ' ');
@@ -78,6 +91,7 @@ pub fn parse_source(gpa: Allocator, source: []const u8, parsed: *ParsedModule) !
     const diagnostic = &parsed.diagnostic;
     try parser_module.init_parser(gpa, &parser, tokenizer, &parsed.tree, diagnostic, listener);
     defer parser_module.deinit_parser(gpa, &parser);
+    parser.allows_internal_syntax = allows_internal_syntax;
     while (true) {
         const item = parser_module.parse_module_item(gpa, &parser) catch |err| {
             std.debug.print("parse error {s} at {d}:{d}: {s}\n", .{

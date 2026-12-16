@@ -273,7 +273,7 @@ pub fn add_module_request(
     is_static: bool,
 ) Allocator.Error!u32 {
     for (module.requests.items, 0..) |*request, index| {
-        if (std.mem.eql(u8, request.specifier, specifier)) {
+        if (!request.is_require and std.mem.eql(u8, request.specifier, specifier)) {
             if (is_static) {
                 request.is_static = true;
             }
@@ -287,6 +287,37 @@ pub fn add_module_request(
         .specifier = copy,
         .location = location,
         .is_static = is_static,
+    });
+    module.request_index_data.appendAssumeCapacity(no_index);
+    assert(module.requests.items.len == module.request_index_data.items.len);
+    return @intCast(module.requests.items.len - 1);
+}
+
+//
+// Returns the index of the require request for `specifier` in the module's requests, adding it
+// the first time at `location`. A require request is resolved the way `require` resolves a
+// specifier, so it is kept apart from an import of the same specifier.
+//
+pub fn add_require_request(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    specifier: []const u8,
+    location: SourceLocation,
+) Allocator.Error!u32 {
+    for (module.requests.items, 0..) |request, index| {
+        if (request.is_require and std.mem.eql(u8, request.specifier, specifier)) {
+            assert(!request.is_static);
+            return @intCast(index);
+        }
+    }
+    try module.request_index_data.ensureUnusedCapacity(gpa, 1);
+    const copy = try gpa.dupe(u8, specifier);
+    errdefer gpa.free(copy);
+    try module.requests.append(gpa, .{
+        .specifier = copy,
+        .location = location,
+        .is_static = false,
+        .is_require = true,
     });
     module.request_index_data.appendAssumeCapacity(no_index);
     assert(module.requests.items.len == module.request_index_data.items.len);
