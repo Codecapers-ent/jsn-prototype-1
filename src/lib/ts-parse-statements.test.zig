@@ -771,7 +771,7 @@ test "parse_variable_declaration erases the type annotation of each declarator" 
 
 test "parse_variable_declaration refuses a bad type annotation" {
     try expect_parse_error("let a: = 1", parse_declaration, 1, 8, "Expected a type here.");
-    try expect_parse_error("let a, b: 1 = 2", parse_declaration, 1, 11, "Expected a type here.");
+    try expect_parse_error("let a, b: = 2", parse_declaration, 1, 11, "Expected a type here.");
     try expect_parse_error(
         "const a: string;",
         parse_declaration,

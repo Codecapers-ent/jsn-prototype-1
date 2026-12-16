@@ -145,54 +145,111 @@ fn expect_type_error(
 }
 
 //
-// Parses a type annotation with the allocator under test, for checkAllAllocationFailures.
+// Parses `source` as a type with the allocator under test, for checkAllAllocationFailures.
 //
-fn parse_type_annotation_with_allocator(gpa: Allocator) !void {
+fn parse_type_with_allocator(gpa: Allocator, source: []const u8) !void {
     var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, ": Date, b");
-    defer deinit_test_parser(gpa, &test_parser);
-    try parse_types.parse_type_annotation(gpa, &test_parser.parser);
-}
-
-//
-// Parses a type with the allocator under test, for checkAllAllocationFailures.
-//
-fn parse_type_with_allocator(gpa: Allocator) !void {
-    var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "string)");
+    try init_test_parser(gpa, &test_parser, source);
     defer deinit_test_parser(gpa, &test_parser);
     try parse_types.parse_type(gpa, &test_parser.parser);
 }
 
 //
-// Parses a type reference with the allocator under test, for checkAllAllocationFailures.
+// Parses `source` as a type annotation of what a function returns, with the allocator under
+// test, for checkAllAllocationFailures.
 //
-fn parse_type_reference_with_allocator(gpa: Allocator) !void {
+fn parse_return_type_annotation_with_allocator(gpa: Allocator, source: []const u8) !void {
     var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "Date {");
+    try init_test_parser(gpa, &test_parser, source);
     defer deinit_test_parser(gpa, &test_parser);
-    try parse_types.parse_type_reference(gpa, &test_parser.parser);
+    try parse_types.parse_return_type_annotation(gpa, &test_parser.parser);
 }
 
 //
-// Checks parse_type_annotation reads the `:` and the type after it, erases both, and stops at
-// the token after the type, on one line or across lines.
+// Sets up a parser on `source` and checks is_type_start on its first token.
 //
+fn expect_type_start(source: []const u8, expected: bool) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+    try expectEqual(expected, parse_types.is_type_start(&test_parser.parser.current));
+}
+
+//
+// Sets up a parser on `source` and checks is_contextual_word on its first token and `word`.
+//
+fn expect_contextual_word(source: []const u8, word: []const u8, expected: bool) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+    try expectEqual(expected, parse_types.is_contextual_word(&test_parser.parser.current, word));
+}
+
+//
+// Sets up a parser on `source` and checks __parse_type_member_is_name on its first token.
+//
+fn expect_member_name(source: []const u8, expected: bool) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+    const token = &test_parser.parser.current;
+    try expectEqual(expected, parse_types.__parse_type_member_is_name(token));
+}
+
+//
+// Calls parse_signature_parameters on `source` and checks what it returns and that it stops at
+// a token of `kind` at `column` of the first line with no node added.
+//
+fn expect_signature_parameters(
+    source: []const u8,
+    is_type: bool,
+    kind: tokenizer_module.Token.Kind,
+    column: u64,
+) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+    try expectEqual(is_type, try parse_types.parse_signature_parameters(gpa, &test_parser.parser));
+    try expectEqual(kind, test_parser.parser.current.kind);
+    try expectEqual(column, test_parser.parser.current.location.column);
+    try expectEqual(0, test_parser.tree.nodes.items.len);
+}
+
+//
+// Calls __parse_signature_parameters_one on `source` and checks what it returns and that it
+// stops at a token of `kind` at `column` of the first line.
+//
+fn expect_signature_parameter(
+    source: []const u8,
+    is_type: bool,
+    kind: tokenizer_module.Token.Kind,
+    column: u64,
+) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+    const parser = &test_parser.parser;
+    try expectEqual(is_type, try parse_types.__parse_signature_parameters_one(gpa, parser));
+    try expectEqual(kind, test_parser.parser.current.kind);
+    try expectEqual(column, test_parser.parser.current.location.column);
+}
+
 test "parse_type_annotation reads a colon and a type and erases them" {
     try expect_erased(": string)", parse_types.parse_type_annotation, .right_parenthesis, 1, 9);
     try expect_erased(": Date, b", parse_types.parse_type_annotation, .comma, 1, 7);
     try expect_erased(":\n  number {", parse_types.parse_type_annotation, .left_brace, 2, 10);
-    try expect_erased(": T = 1", parse_types.parse_type_annotation, .equal, 1, 5);
+    try expect_erased(": A | B[] = 1", parse_types.parse_type_annotation, .equal, 1, 11);
 }
 
-//
-// Checks parse_type_annotation refuses a colon with no type after it, at the token where the
-// type should be.
-//
 test "parse_type_annotation refuses a colon with no type" {
     try expect_type_error(": )", parse_types.parse_type_annotation, 1, 3, "Expected a type here.");
     try expect_type_error(
-        ":\n  1",
+        ":\n  =",
         parse_types.parse_type_annotation,
         2,
         3,
@@ -207,62 +264,320 @@ test "parse_type_annotation refuses a colon with no type" {
     );
 }
 
-//
-// Checks parse_type reads a type reference and erases it, stopping at the token after it.
-//
-test "parse_type reads a type reference and erases it" {
-    try expect_erased("string)", parse_types.parse_type, .right_parenthesis, 1, 7);
-    try expect_erased("Date {", parse_types.parse_type, .left_brace, 1, 6);
+test "parse_return_type_annotation reads a type or a type predicate" {
+    const function = parse_types.parse_return_type_annotation;
+    try expect_erased(": string {", function, .left_brace, 1, 10);
+    try expect_erased(": x is string {", function, .left_brace, 1, 15);
+    try expect_erased(": this is T;", function, .semicolon, 1, 12);
+    try expect_erased(": x\nis", function, .identifier, 2, 1);
+    try expect_type_error(": x is )", function, 1, 8, "Expected a type here.");
 }
 
-//
-// Checks parse_type refuses a token that cannot start a type.
-//
+test "parse_return_type reads a predicate only with `is` on the name's line" {
+    const function = parse_types.parse_return_type;
+    try expect_erased("value is Date)", function, .right_parenthesis, 1, 14);
+    try expect_erased("is is T)", function, .right_parenthesis, 1, 8);
+    try expect_erased("void {", function, .left_brace, 1, 6);
+    try expect_erased("(a: T) => a is U;", function, .semicolon, 1, 17);
+    try expect_erased("\\u0078 is", function, .identifier, 1, 8);
+}
+
+test "is_contextual_word matches an unescaped identifier spelling the word" {
+    try expect_contextual_word("is", "is", true);
+    try expect_contextual_word("keyof T", "keyof", true);
+    try expect_contextual_word("is", "keyof", false);
+    try expect_contextual_word("\\u0069s", "is", false);
+    try expect_contextual_word("\"is\"", "is", false);
+}
+
+test "parse_type reads every kind of type and erases it" {
+    const function = parse_types.parse_type;
+    try expect_erased("string)", function, .right_parenthesis, 1, 7);
+    try expect_erased("Map<string, number[]> {", function, .left_brace, 1, 23);
+    try expect_erased("\"a\" | \"b\" | 1 | -2 | true | null;", function, .semicolon, 1, 33);
+    try expect_erased("{ a: string; b?: number }[] =", function, .equal, 1, 29);
+    try expect_erased("[number, string?, ...boolean[]],", function, .comma, 1, 32);
+    try expect_erased("(a: number) => void;", function, .semicolon, 1, 20);
+    try expect_erased("keyof typeof value;", function, .semicolon, 1, 19);
+}
+
 test "parse_type refuses what is not a type" {
-    try expect_type_error("(", parse_types.parse_type, 1, 1, "Expected a type here.");
-    try expect_type_error("\"a\"", parse_types.parse_type, 1, 1, "Expected a type here.");
+    try expect_type_error(")", parse_types.parse_type, 1, 1, "Expected a type here.");
+    try expect_type_error("=>", parse_types.parse_type, 1, 1, "Expected a type here.");
+    try expect_type_error("A |", parse_types.parse_type, 1, 4, "Expected a type here.");
 }
 
-//
-// Checks parse_type_reference reads any name that is no reserved word, contextual keywords
-// included, and erases it.
-//
-test "parse_type_reference reads a type's name and erases it" {
-    try expect_erased("string)", parse_types.parse_type_reference, .right_parenthesis, 1, 7);
-    try expect_erased("Date,", parse_types.parse_type_reference, .comma, 1, 5);
-    try expect_erased("of {", parse_types.parse_type_reference, .left_brace, 1, 4);
-    try expect_erased("_Point2D =", parse_types.parse_type_reference, .equal, 1, 10);
+test "parse_union_type reads members between bars, with one allowed first" {
+    const function = parse_types.parse_union_type;
+    try expect_erased("A | B | C)", function, .right_parenthesis, 1, 10);
+    try expect_erased("| A | B)", function, .right_parenthesis, 1, 8);
+    try expect_erased("A & B | C)", function, .right_parenthesis, 1, 10);
+    try expect_type_error("A | )", function, 1, 5, "Expected a type here.");
 }
 
-//
-// Checks parse_type_reference refuses a token that is not a name, and a reserved word, with a
-// message for each.
-//
+test "parse_intersection_type reads members between ampersands, with one allowed first" {
+    const function = parse_types.parse_intersection_type;
+    try expect_erased("A & B)", function, .right_parenthesis, 1, 6);
+    try expect_erased("& A & B |", function, .pipe, 1, 9);
+    try expect_type_error("A & |", function, 1, 5, "Expected a type here.");
+}
+
+test "parse_type_operator reads keyof and readonly only before a type on their line" {
+    const function = parse_types.parse_type_operator;
+    try expect_erased("keyof T)", function, .right_parenthesis, 1, 8);
+    try expect_erased("readonly string[])", function, .right_parenthesis, 1, 18);
+    try expect_erased("keyof keyof T)", function, .right_parenthesis, 1, 14);
+    try expect_erased("keyof\nT", function, .identifier, 2, 1);
+    try expect_erased("readonly)", function, .right_parenthesis, 1, 9);
+    try expect_erased("keyof =", function, .equal, 1, 7);
+}
+
+test "is_type_start is true for each token a type can start with" {
+    try expect_type_start("T", true);
+    try expect_type_start("(", true);
+    try expect_type_start("{", true);
+    try expect_type_start("[", true);
+    try expect_type_start("\"a\"", true);
+    try expect_type_start("1", true);
+    try expect_type_start("1n", true);
+    try expect_type_start("-", true);
+    try expect_type_start(")", false);
+    try expect_type_start("=", false);
+    try expect_type_start("|", false);
+}
+
+test "parse_postfix_type reads array and indexed access types on the type's line" {
+    const function = parse_types.parse_postfix_type;
+    try expect_erased("T[][])", function, .right_parenthesis, 1, 6);
+    try expect_erased("T[\"a\"][K])", function, .right_parenthesis, 1, 10);
+    try expect_erased("T\n[]", function, .left_bracket, 2, 1);
+    try expect_type_error("T[K", function, 1, 4, "Expected `]` here.");
+}
+
+test "parse_primary_type reads each primary type" {
+    const function = parse_types.parse_primary_type;
+    try expect_erased("(A))", function, .right_parenthesis, 1, 4);
+    try expect_erased("{}[]", function, .left_bracket, 1, 3);
+    try expect_erased("[A][]", function, .left_bracket, 1, 4);
+    try expect_erased("'a')", function, .right_parenthesis, 1, 4);
+    try expect_erased("-1)", function, .right_parenthesis, 1, 3);
+    try expect_erased("typeof a)", function, .right_parenthesis, 1, 9);
+    try expect_erased("void)", function, .right_parenthesis, 1, 5);
+    try expect_erased("null)", function, .right_parenthesis, 1, 5);
+    try expect_erased("this)", function, .right_parenthesis, 1, 5);
+    try expect_erased("true)", function, .right_parenthesis, 1, 5);
+    try expect_erased("false)", function, .right_parenthesis, 1, 6);
+    try expect_erased("Date)", function, .right_parenthesis, 1, 5);
+    try expect_type_error("=", function, 1, 1, "Expected a type here.");
+    try expect_type_error(
+        "new",
+        function,
+        1,
+        1,
+        "This reserved word cannot name a type.",
+    );
+}
+
+test "parse_literal_type reads strings, numbers and BigInts" {
+    const function = parse_types.parse_literal_type;
+    try expect_erased("\"a\")", function, .right_parenthesis, 1, 4);
+    try expect_erased("1.5)", function, .right_parenthesis, 1, 4);
+    try expect_erased("-1)", function, .right_parenthesis, 1, 3);
+    try expect_erased("10n)", function, .right_parenthesis, 1, 4);
+    try expect_erased("- 2n)", function, .right_parenthesis, 1, 5);
+    try expect_type_error("-a", function, 1, 2, "Expected a number here.");
+    try expect_type_error("-\"a\"", function, 1, 2, "Expected a number here.");
+}
+
+test "parse_type_reference reads a name and type arguments on its line" {
+    const function = parse_types.parse_type_reference;
+    try expect_erased("string)", function, .right_parenthesis, 1, 7);
+    try expect_erased("of {", function, .left_brace, 1, 4);
+    try expect_erased("Map<K, V>)", function, .right_parenthesis, 1, 10);
+    try expect_erased("Intl.Locale)", function, .right_parenthesis, 1, 12);
+    try expect_erased("Array<Array<T>>)", function, .right_parenthesis, 1, 16);
+    try expect_erased("A\n<B>", function, .less, 2, 1);
+}
+
 test "parse_type_reference refuses what cannot name a type" {
-    try expect_type_error("1", parse_types.parse_type_reference, 1, 1, "Expected a type here.");
-    try expect_type_error(")", parse_types.parse_type_reference, 1, 1, "Expected a type here.");
-    try expect_type_error(
-        "class",
-        parse_types.parse_type_reference,
-        1,
-        1,
-        "This reserved word cannot name a type.",
-    );
-    try expect_type_error(
-        "await",
-        parse_types.parse_type_reference,
-        1,
-        1,
-        "This reserved word cannot name a type.",
-    );
+    const function = parse_types.parse_type_reference;
+    try expect_type_error("1", function, 1, 1, "Expected a type here.");
+    try expect_type_error("class", function, 1, 1, "This reserved word cannot name a type.");
+    try expect_type_error("await", function, 1, 1, "This reserved word cannot name a type.");
+    try expect_type_error("Map<K", function, 1, 6, "Expected `>` here.");
 }
 
-//
-// Checks each function frees everything when an allocation fails while it reads a type.
-//
+test "parse_type_name reads names joined by periods" {
+    const function = parse_types.parse_type_name;
+    try expect_erased("a.b.c)", function, .right_parenthesis, 1, 6);
+    try expect_erased("a.class)", function, .right_parenthesis, 1, 8);
+    try expect_erased("a<", function, .less, 1, 2);
+    try expect_type_error("a.)", function, 1, 3, "Expected a name here.");
+    try expect_type_error("(", function, 1, 1, "Expected a type here.");
+    try expect_type_error("void", function, 1, 1, "This reserved word cannot name a type.");
+}
+
+test "parse_type_arguments reads types between angle brackets" {
+    const function = parse_types.parse_type_arguments;
+    try expect_erased("<A>)", function, .right_parenthesis, 1, 4);
+    try expect_erased("<A, B,>)", function, .right_parenthesis, 1, 8);
+    try expect_erased("<A>= 1", function, .equal, 1, 4);
+    try expect_erased("<A>> 1", function, .greater, 1, 4);
+    try expect_erased("<A>>= 1", function, .greater_equal, 1, 4);
+    try expect_erased("<A>>> 1", function, .greater_greater, 1, 4);
+    try expect_erased("<A>>>= 1", function, .greater_greater_equal, 1, 4);
+    try expect_type_error("<A B>", function, 1, 4, "Expected `>` here.");
+    try expect_type_error("<>", function, 1, 2, "Expected a type here.");
+}
+
+test "is_greater is true for each token that starts with `>`" {
+    try expectEqual(true, parse_types.is_greater(.greater));
+    try expectEqual(true, parse_types.is_greater(.greater_equal));
+    try expectEqual(true, parse_types.is_greater(.greater_greater));
+    try expectEqual(true, parse_types.is_greater(.greater_greater_equal));
+    try expectEqual(true, parse_types.is_greater(.greater_greater_greater));
+    try expectEqual(true, parse_types.is_greater(.greater_greater_greater_equal));
+    try expectEqual(false, parse_types.is_greater(.less));
+    try expectEqual(false, parse_types.is_greater(.arrow));
+}
+
+test "expect_greater moves past one `>` and leaves the rest of the token" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, ">>> a");
+    defer deinit_test_parser(gpa, &test_parser);
+    const parser = &test_parser.parser;
+
+    try parse_types.expect_greater(gpa, parser);
+    try expectEqual(.greater_greater, parser.current.kind);
+    try expectEqual(1, parser.previous_end);
+    try parse_types.expect_greater(gpa, parser);
+    try expectEqual(.greater, parser.current.kind);
+    try expectEqual(3, parser.current.location.column);
+    try parse_types.expect_greater(gpa, parser);
+    try expectEqual(.identifier, parser.current.kind);
+    try expectEqual(3, parser.previous_end);
+    try expectError(error.InvalidSyntax, parse_types.expect_greater(gpa, parser));
+    try expectEqualStrings("Expected `>` here.", test_parser.diagnostic.message);
+}
+
+test "parse_type_query reads typeof, a name and type arguments" {
+    const function = parse_types.parse_type_query;
+    try expect_erased("typeof a)", function, .right_parenthesis, 1, 9);
+    try expect_erased("typeof a.b.c)", function, .right_parenthesis, 1, 13);
+    try expect_erased("typeof f<T>)", function, .right_parenthesis, 1, 12);
+    try expect_erased("typeof f\n<T>", function, .less, 2, 1);
+    try expect_type_error("typeof 1", function, 1, 8, "Expected a name here.");
+    try expect_type_error("typeof a.)", function, 1, 10, "Expected a name here.");
+}
+
+test "parse_parenthesized_type reads a parenthesized type or a function type" {
+    const function = parse_types.parse_parenthesized_type;
+    try expect_erased("(A | B)[]", function, .left_bracket, 1, 8);
+    try expect_erased("() => void;", function, .semicolon, 1, 11);
+    try expect_erased("(a: T, b?: U) => R;", function, .semicolon, 1, 19);
+    try expect_erased("(...a: T[]) => R;", function, .semicolon, 1, 17);
+    try expect_erased("({ a }: T, [b]: U) => R;", function, .semicolon, 1, 24);
+    try expect_erased("(x) => x is T;", function, .semicolon, 1, 14);
+    try expect_erased("(this: T, a,) => R;", function, .semicolon, 1, 19);
+}
+
+test "parse_parenthesized_type refuses parameters with no `=>` after them" {
+    const function = parse_types.parse_parenthesized_type;
+    try expect_type_error("(a, b);", function, 1, 7, "Expected `=>` here.");
+    try expect_type_error("(a: T);", function, 1, 7, "Expected `=>` here.");
+    try expect_type_error("();", function, 1, 3, "Expected `=>` here.");
+    try expect_type_error("(a b)", function, 1, 4, "Expected `,` or `)` here.");
+    try expect_type_error("() =>", function, 1, 6, "Expected a type here.");
+}
+
+test "parse_signature_parameters returns whether the parameters could be a type" {
+    try expect_signature_parameters("(A);", true, .semicolon, 4);
+    try expect_signature_parameters("();", false, .semicolon, 3);
+    try expect_signature_parameters("(A,);", false, .semicolon, 5);
+    try expect_signature_parameters("(a, b);", false, .semicolon, 7);
+    try expect_signature_parameters("(a?);", false, .semicolon, 5);
+    try expect_signature_parameters("(...a);", false, .semicolon, 7);
+    try expect_signature_parameters("(a: T);", false, .semicolon, 7);
+}
+
+test "__parse_signature_parameters_one returns whether the parameter was a type alone" {
+    try expect_signature_parameter("A)", true, .right_parenthesis, 2);
+    try expect_signature_parameter("...a)", false, .right_parenthesis, 5);
+    try expect_signature_parameter("a?)", false, .right_parenthesis, 3);
+    try expect_signature_parameter("a: T,", false, .comma, 5);
+    try expect_signature_parameter("a?: T)", false, .right_parenthesis, 6);
+}
+
+test "parse_object_type reads members separated by semicolons, commas or line breaks" {
+    const function = parse_types.parse_object_type;
+    try expect_erased("{})", function, .right_parenthesis, 1, 3);
+    try expect_erased("{ a: T; b?: U, c\n d })", function, .right_parenthesis, 2, 5);
+    try expect_erased("{ m(): void; }[]", function, .left_bracket, 1, 15);
+    try expect_type_error("{ a b }", function, 1, 5, "Expected `;`, `,` or `}` here.");
+    try expect_type_error("{ a: T", function, 1, 7, "Expected `;`, `,` or `}` here.");
+}
+
+test "parse_type_member reads each kind of member" {
+    const function = parse_types.parse_type_member;
+    try expect_erased("(a: T): R;", function, .semicolon, 1, 10);
+    try expect_erased("new (a: T): R;", function, .semicolon, 1, 14);
+    try expect_erased("new: T;", function, .semicolon, 1, 7);
+    try expect_erased("readonly a: T;", function, .semicolon, 1, 14);
+    try expect_erased("readonly: T;", function, .semicolon, 1, 12);
+    try expect_erased("readonly [k: string]: T;", function, .semicolon, 1, 24);
+    try expect_erased("[k: string]: T;", function, .semicolon, 1, 15);
+    try expect_erased("\"a b\": T;", function, .semicolon, 1, 9);
+    try expect_erased("1?: T;", function, .semicolon, 1, 6);
+    try expect_erased("m?<T>", function, .less, 1, 3);
+    try expect_erased("m?(): T;", function, .semicolon, 1, 8);
+    try expect_erased("class;", function, .semicolon, 1, 6);
+    try expect_type_error(")", function, 1, 1, "Expected a type member here.");
+    try expect_type_error("a: ;", function, 1, 4, "Expected a type here.");
+}
+
+test "__parse_type_member_is_name is true for names, strings and numbers" {
+    try expect_member_name("a", true);
+    try expect_member_name("delete", true);
+    try expect_member_name("\"a\"", true);
+    try expect_member_name("1", true);
+    try expect_member_name("[", false);
+    try expect_member_name("(", false);
+}
+
+test "parse_call_signature reads parameters and what the call returns" {
+    const function = parse_types.parse_call_signature;
+    try expect_erased("();", function, .semicolon, 1, 3);
+    try expect_erased("(a: T): R;", function, .semicolon, 1, 10);
+    try expect_erased("(a): a is T;", function, .semicolon, 1, 12);
+    try expect_type_error("(a: T): ;", function, 1, 9, "Expected a type here.");
+}
+
+test "parse_index_signature reads a name, its type and the type of the values" {
+    const function = parse_types.parse_index_signature;
+    try expect_erased("[key: string]: unknown;", function, .semicolon, 1, 23);
+    try expect_type_error("[1]", function, 1, 2, "Expected a name here.");
+    try expect_type_error("[k]: T", function, 1, 3, "Expected `:` here.");
+    try expect_type_error("[k: T: T", function, 1, 6, "Expected `]` here.");
+    try expect_type_error("[k: T];", function, 1, 7, "Expected `:` here.");
+}
+
+test "parse_tuple_type reads elements with and without labels" {
+    const function = parse_types.parse_tuple_type;
+    try expect_erased("[])", function, .right_parenthesis, 1, 3);
+    try expect_erased("[A, B?, ...C[]])", function, .right_parenthesis, 1, 16);
+    try expect_erased("[a: A, b?: B, ...c: C[]])", function, .right_parenthesis, 1, 25);
+    try expect_erased("[A,])", function, .right_parenthesis, 1, 5);
+    try expect_type_error("[A B]", function, 1, 4, "Expected `,` or `]` here.");
+    try expect_type_error("[A,,]", function, 1, 4, "Expected a type here.");
+}
+
 test "ts-parse-types.zig frees everything when memory runs out" {
     const gpa = std.testing.allocator;
-    try std.testing.checkAllAllocationFailures(gpa, parse_type_annotation_with_allocator, .{});
-    try std.testing.checkAllAllocationFailures(gpa, parse_type_with_allocator, .{});
-    try std.testing.checkAllAllocationFailures(gpa, parse_type_reference_with_allocator, .{});
+    try std.testing.checkAllAllocationFailures(gpa, parse_type_with_allocator, .{
+        "{ a: Map<string, T[]>; [k: string]: [x: A, ...B[]] } | ((a?: T) => typeof b)",
+    });
+    try std.testing.checkAllAllocationFailures(gpa, parse_return_type_annotation_with_allocator, .{
+        ": value is Array<Array<string>>",
+    });
 }

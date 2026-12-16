@@ -317,7 +317,7 @@ pub fn __parse_function_parts(
     }
     parser.context.in_parameters = false;
     if (parser.current.kind == .colon) {
-        try parse_types.parse_type_annotation(gpa, parser);
+        try parse_types.parse_return_type_annotation(gpa, parser);
     }
     const body = try parse_function_body(gpa, parser, params);
     try parse_scopes.exit_scope(gpa, parser);
