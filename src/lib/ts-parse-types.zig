@@ -11,6 +11,7 @@
 //
 
 const std = @import("std");
+const parse_type_declarations = @import("ts-parse-type-declarations.zig");
 const parser_module = @import("ts-parser.zig");
 const tokenizer_module = @import("tokenizer.zig");
 
@@ -157,6 +158,7 @@ pub fn is_type_start(token: *const Token) bool {
         .numeric_literal,
         .bigint_literal,
         .minus,
+        .less,
         => true,
         else => false,
     };
@@ -181,9 +183,9 @@ pub fn parse_postfix_type(gpa: Allocator, parser: *Parser) ParseError!void {
 }
 
 //
-// Parses a primary type and erases it: a parenthesized or function type, an object type, a tuple
-// type, a literal type, `typeof` with a name, `void`, `null`, `this`, `true`, `false` or a type
-// reference.
+// Parses a primary type and erases it: a parenthesized or function type, a generic function
+// type, a constructor type, an object type, a tuple type, a literal type, `typeof` with a name,
+// `void`, `null`, `this`, `true`, `false` or a type reference.
 //
 pub fn parse_primary_type(gpa: Allocator, parser: *Parser) ParseError!void {
     const token = parser.current;
@@ -193,6 +195,7 @@ pub fn parse_primary_type(gpa: Allocator, parser: *Parser) ParseError!void {
         .left_parenthesis => return parse_parenthesized_type(gpa, parser),
         .left_brace => return parse_object_type(gpa, parser),
         .left_bracket => return parse_tuple_type(gpa, parser),
+        .less => return parse_generic_function_type(gpa, parser),
         .string_literal, .numeric_literal, .bigint_literal, .minus => {
             return parse_literal_type(gpa, parser);
         },
@@ -201,6 +204,15 @@ pub fn parse_primary_type(gpa: Allocator, parser: *Parser) ParseError!void {
     }
     if (parser_module.is_keyword(parser, .typeof)) {
         return parse_type_query(gpa, parser);
+    }
+    if (parser_module.is_keyword(parser, .new)) {
+        return parse_constructor_type(gpa, parser);
+    }
+    if (is_contextual_word(&parser.current, "abstract")) {
+        const next = try parser_module.peek(gpa, parser);
+        if (next.keyword == .new and !next.newline_before) {
+            return parse_constructor_type(gpa, parser);
+        }
     }
     const is_word_type = parser_module.is_keyword(parser, .void) or
         parser_module.is_keyword(parser, .null) or parser_module.is_keyword(parser, .this) or
@@ -381,6 +393,50 @@ pub fn parse_parenthesized_type(gpa: Allocator, parser: *Parser) ParseError!void
 }
 
 //
+// Parses a generic function type, type parameters, signature parameters, `=>` and what the
+// function returns, and erases it.
+//
+pub fn parse_generic_function_type(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .less);
+
+    try parse_type_declarations.parse_type_parameters(gpa, parser);
+    try __parse_function_type_rest(gpa, parser);
+    assert(parser.current.location.line >= 1);
+}
+
+//
+// Parses a constructor type, an optional `abstract`, `new`, optional type parameters, signature
+// parameters, `=>` and the type of what the constructor makes, and erases it.
+//
+pub fn parse_constructor_type(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .identifier);
+
+    if (is_contextual_word(&parser.current, "abstract")) {
+        try parser_module.advance(gpa, parser);
+    }
+    assert(parser_module.is_keyword(parser, .new));
+    try parser_module.advance(gpa, parser);
+    if (parser.current.kind == .less) {
+        try parse_type_declarations.parse_type_parameters(gpa, parser);
+    }
+    try __parse_function_type_rest(gpa, parser);
+}
+
+//
+// Parses the end of a generic function type or a constructor type, from the `(` of its signature
+// parameters past the type after `=>`, and erases it.
+//
+pub fn __parse_function_type_rest(gpa: Allocator, parser: *Parser) ParseError!void {
+    if (parser.current.kind != .left_parenthesis) {
+        return parser_module.fail(parser, parser.current.location, "Expected `(` here.");
+    }
+    _ = try parse_signature_parameters(gpa, parser);
+    _ = try parser_module.expect(gpa, parser, .arrow, "Expected `=>` here.");
+    try parse_return_type(gpa, parser);
+    assert(parser.previous_end > 0);
+}
+
+//
 // Parses the parameters of a signature, between `(` and `)`, and erases them. Each parameter is
 // an optional `...`, a name, `this` or a pattern, an optional `?` and an optional type
 // annotation. A pattern reads like an object or tuple type, so each parameter is read as a type.
@@ -467,12 +523,12 @@ pub fn parse_object_type(gpa: Allocator, parser: *Parser) ParseError!void {
 pub fn parse_type_member(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.kind != .right_brace);
 
-    if (parser.current.kind == .left_parenthesis) {
+    if (parser.current.kind == .left_parenthesis or parser.current.kind == .less) {
         return parse_call_signature(gpa, parser);
     }
     if (parser_module.is_keyword(parser, .new)) {
         const next = try parser_module.peek(gpa, parser);
-        if (next.kind == .left_parenthesis) {
+        if (next.kind == .left_parenthesis or next.kind == .less) {
             try parser_module.advance(gpa, parser);
             return parse_call_signature(gpa, parser);
         }
@@ -491,7 +547,7 @@ pub fn parse_type_member(gpa: Allocator, parser: *Parser) ParseError!void {
     }
     try parser_module.advance(gpa, parser);
     _ = try parser_module.eat(gpa, parser, .question);
-    if (parser.current.kind == .left_parenthesis) {
+    if (parser.current.kind == .left_parenthesis or parser.current.kind == .less) {
         return parse_call_signature(gpa, parser);
     }
     if (parser.current.kind == .colon) {
@@ -512,12 +568,18 @@ pub fn __parse_type_member_is_name(token: *const Token) bool {
 }
 
 //
-// Parses a call signature, signature parameters and an optional type annotation of what the call
-// returns, and erases it.
+// Parses a call signature, optional type parameters, signature parameters and an optional type
+// annotation of what the call returns, and erases it.
 //
 pub fn parse_call_signature(gpa: Allocator, parser: *Parser) ParseError!void {
-    assert(parser.current.kind == .left_parenthesis);
+    assert(parser.current.kind == .left_parenthesis or parser.current.kind == .less);
 
+    if (parser.current.kind == .less) {
+        try parse_type_declarations.parse_type_parameters(gpa, parser);
+        if (parser.current.kind != .left_parenthesis) {
+            return parser_module.fail(parser, parser.current.location, "Expected `(` here.");
+        }
+    }
     _ = try parse_signature_parameters(gpa, parser);
     if (parser.current.kind == .colon) {
         try parse_return_type_annotation(gpa, parser);

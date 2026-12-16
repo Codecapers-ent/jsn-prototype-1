@@ -391,12 +391,54 @@ test "parse_class leaves the name of an expression out of the scope around it" {
 // Parses a class with every kind of element with the allocator under test, for
 // checkAllAllocationFailures.
 //
+test "parse_class erases type parameters, type arguments and `implements`" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    try expectEqualStrings(
+        "class_declaration{ id=identifier:A super_class=member_expression{" ++
+            " object=identifier:b property=identifier:B } body=[] }",
+        try parse_class_source(
+            gpa,
+            "class A<T, U = T> extends b.B<Array<T>> implements I, J.K<U> {}",
+            .declaration,
+            &buffer,
+        ),
+    );
+    try expectEqualStrings(
+        "class_expression{ body=[] }",
+        try parse_class_source(gpa, "class<T> implements I {}", .expression, &buffer),
+    );
+}
+
+test "parse_class refuses bad type parameters and heritage" {
+    try expect_class_error("class A<> {}", .declaration, 1, 9);
+    try expect_class_error("class A extends B<> {}", .declaration, 1, 19);
+    try expect_class_error("class A implements {}", .declaration, 1, 20);
+    try expect_class_error("class A implements I, {}", .declaration, 1, 23);
+}
+
+test "__parse_class_heritage reads `extends` and `implements` and returns the superclass" {
+    const gpa = std.testing.allocator;
+    const sources = [_][]const u8{ "{}", "extends B<T> {}", "implements I {}" };
+    const has_super = [_]bool{ false, true, false };
+    for (sources, has_super) |source, expected| {
+        var test_parser: TestParser = undefined;
+        try init_test_parser(gpa, &test_parser, source);
+        defer deinit_test_parser(gpa, &test_parser);
+
+        const super_class = try parse_classes.__parse_class_heritage(gpa, &test_parser.parser);
+        try expectEqual(expected, super_class != null);
+        try expectEqual(.left_brace, test_parser.parser.current.kind);
+    }
+}
+
 fn parse_class_with_allocator(gpa: Allocator) !void {
     var buffer: [8192]u8 = undefined;
     _ = try parse_class_source(
         gpa,
-        "class A extends B { #a = 1; static #b; get #c() {} set #c(v) {} constructor() {" ++
-            " super() } static { this.#b } [k] = 2; async *g() {} }",
+        "class A<T> extends B<T> implements I { #a = 1; static #b; get #c() {} set #c(v) {}" ++
+            " constructor() { super() } static { this.#b } [k] = 2; async *g() {} m<U>() {}" ++
+            " f?: T; g!: U = 1 }",
         .declaration,
         &buffer,
     );
@@ -524,6 +566,56 @@ test "parse_class_element reads methods, accessors and fields with their modifie
     for (cases) |case| {
         try expectEqualStrings(case[1], try parse_element_source(gpa, case[0], false, &buffer));
     }
+}
+
+test "parse_class_element erases type parameters, `?`, `!` and field types" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    const cases = [_][2][]const u8{
+        .{
+            "m<T extends U>(a: T): T {}",
+            "method_definition{ key=identifier:m value=function_expression{" ++
+                " params=[identifier:a] body=block_statement[] } kind=method }",
+        },
+        .{
+            "static public<T>() {}",
+            "method_definition{ key=identifier:public value=function_expression{ params=[]" ++
+                " body=block_statement[] } kind=method is_static }",
+        },
+        .{
+            "get<T>() {}",
+            "method_definition{ key=identifier:get value=function_expression{ params=[]" ++
+                " body=block_statement[] } kind=method }",
+        },
+        .{
+            "m?() {}",
+            "method_definition{ key=identifier:m value=function_expression{ params=[]" ++
+                " body=block_statement[] } kind=method }",
+        },
+        .{
+            "#a?: number;",
+            "property_definition{ key=private_identifier:a }",
+        },
+        .{
+            "a!: string",
+            "property_definition{ key=identifier:a }",
+        },
+        .{
+            "static a: { b: number } = { b: 1 }",
+            "property_definition{ key=identifier:a value=object_expression[property{" ++
+                " key=identifier:b value=numeric_literal:1 kind=init }] is_static }",
+        },
+    };
+    for (cases) |case| {
+        try expectEqualStrings(case[1], try parse_element_source(gpa, case[0], false, &buffer));
+    }
+}
+
+test "parse_class_element refuses bad type parameters and field types" {
+    try expect_elements_error("m<>() {}", false, 1, 3);
+    try expect_elements_error("get m<T>() {}", false, 1, 6);
+    try expect_elements_error("constructor<T>() {}", false, 1, 12);
+    try expect_elements_error("a: = 1", false, 1, 4);
 }
 
 test "parse_class_element reads static, async, get and set as names" {

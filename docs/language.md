@@ -607,9 +607,10 @@ type_operator             = ( "keyof" | "readonly" ) , type_operator
                                follows them on their line, and names otherwise. *)
 postfix_type              = primary_type , { "[" , [ type ] , "]" } ;
                             (* No line terminator comes before the "[". *)
-primary_type              = parenthesized_type | function_type | object_type | tuple_type
-                          | literal_type | type_query | "void" | "null" | "this" | "true"
-                          | "false" | type_reference ;
+primary_type              = parenthesized_type | function_type | generic_function_type
+                          | constructor_type | object_type | tuple_type | literal_type
+                          | type_query | "void" | "null" | "this" | "true" | "false"
+                          | type_reference ;
 literal_type              = string_literal | [ "-" ] , ( numeric_literal | bigint_literal ) ;
 type_reference            = type_name , [ type_arguments ] ;
                             (* No line terminator comes before the "<". *)
@@ -622,6 +623,11 @@ type_query                = "typeof" , identifier_name , { "." , identifier_name
                             [ type_arguments ] ;
 parenthesized_type        = "(" , type , ")" ;
 function_type             = signature_parameters , "=>" , return_type ;
+generic_function_type     = type_parameters , signature_parameters , "=>" , return_type ;
+constructor_type          = [ "abstract" ] , "new" , [ type_parameters ] ,
+                            signature_parameters , "=>" , return_type ;
+                            (* "abstract" starts a constructor type only when "new" follows
+                               it on its line. *)
 signature_parameters      = "(" , [ signature_parameter , { "," , signature_parameter } ,
                             [ "," ] ] , ")" ;
 signature_parameter       = [ "..." ] , type , [ "?" ] , [ type_annotation ] ;
@@ -635,7 +641,8 @@ type_member               = call_signature | "new" , call_signature | index_sign
                           | [ "readonly" ] , property_name , [ "?" ] ,
                             ( call_signature | [ type_annotation ] ) ;
 property_name             = identifier_name | string_literal | numeric_literal ;
-call_signature            = signature_parameters , [ return_type_annotation ] ;
+call_signature            = [ type_parameters ] , signature_parameters ,
+                            [ return_type_annotation ] ;
 index_signature           = [ "readonly" ] , "[" , identifier , type_annotation , "]" ,
                             type_annotation ;
 tuple_type                = "[" , [ tuple_element , { "," , tuple_element } , [ "," ] ] , "]" ;
@@ -644,20 +651,34 @@ tuple_element             = [ "..." ] , type , [ "?" ] , [ type_annotation ] ;
                                are an element with a label. *)
 
 function_declaration      = [ "async" ] , "function" , [ "*" ] , identifier ,
-                            parameters , [ return_type_annotation ] , function_body ;
+                            [ type_parameters ] , parameters , [ return_type_annotation ] ,
+                            function_body ;
 function_expression       = [ "async" ] , "function" , [ "*" ] , [ identifier ] ,
-                            parameters , [ return_type_annotation ] , function_body ;
+                            [ type_parameters ] , parameters , [ return_type_annotation ] ,
+                            function_body ;
 parameter                 = binding_target , [ type_annotation ] ,
                             [ "=" , assignment_expression ]
                           | "..." , binding_target ;
 variable_declaration      = binding_target , [ type_annotation ] ,
                             [ "=" , assignment_expression ] ;
-method_definition         = [ "async" ] , [ "*" ] , class_element_name , parameters ,
+method_definition         = [ "async" ] , [ "*" ] , class_element_name , [ "?" ] ,
+                            [ type_parameters ] , parameters , [ return_type_annotation ] ,
+                            function_body
+                          | "get" , class_element_name , [ "?" ] , "(" , ")" ,
                             [ return_type_annotation ] , function_body
-                          | "get" , class_element_name , "(" , ")" ,
-                            [ return_type_annotation ] , function_body
-                          | "set" , class_element_name , "(" , parameter , ")" ,
+                          | "set" , class_element_name , [ "?" ] , "(" , parameter , ")" ,
                             [ return_type_annotation ] , function_body ;
+                            (* The "?" stands only in a class. *)
+class_declaration         = "class" , identifier , [ type_parameters ] , class_tail ;
+class_expression          = "class" , [ identifier ] , [ type_parameters ] , class_tail ;
+class_tail                = [ "extends" , left_hand_side_expression , [ type_arguments ] ] ,
+                            [ "implements" , type_reference , { "," , type_reference } ] ,
+                            "{" , { class_element } , "}" ;
+class_element             = [ "static" ] , method_definition
+                          | [ "static" ] , class_element_name , [ "?" ] , [ "!" ] ,
+                            [ type_annotation ] , [ "=" , assignment_expression ] , ";"
+                          | "static" , block_statement
+                          | ";" ;
 
 declaration               = function_declaration | class_declaration | lexical_declaration
                           | type_alias_declaration | interface_declaration ;
@@ -672,7 +693,7 @@ type_parameter            = [ "const" ] , identifier , [ "extends" , type ] ,
                             [ "=" , type ] ;
 ```
 
-`ts-parse-types.zig` reads the types, one function for each rule from `type_annotation` to `tuple_element`, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter, `__parse_function_parts` the type a function or method returns and `parse_variable_declaration` in `ts-parse-statements.zig` the type of a variable. `ts-parse-type-declarations.zig` reads interfaces and type aliases, one function for each rule from `type_alias_declaration` to `type_parameter`. `parse_statement_list_item` in `ts-parse-statements.zig` and `parse_export_declaration` in `ts-parse-modules.zig` call it when `interface` or `type` starts a declaration, and put an empty statement in its place, since nothing of it runs, so `export interface` and `export type` export nothing. A function type and a parenthesized type both start with `(`, and the parameters of a function type can be patterns, which read like object and tuple types, so `parse_parenthesized_type` reads what is between the parentheses as signature parameters and decides by whether `=>` follows: a cover grammar, which works because the parser erases both. Conditional, mapped, template literal and constructor types, type parameters on functions, classes and methods, `in` and `out` on a type parameter, `infer`, `unique`, `asserts` and computed names in an object type are not read yet. An arrow function, a rest parameter and a class field take no type annotation yet. `jsn --parse` reads every file with the JavaScript parser.
+`ts-parse-types.zig` reads the types, one function for each rule from `type_annotation` to `tuple_element`, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter, `__parse_function_parts` the type a function or method returns and `parse_variable_declaration` in `ts-parse-statements.zig` the type of a variable. `ts-parse-type-declarations.zig` reads interfaces and type aliases, one function for each rule from `type_alias_declaration` to `type_parameter`. `parse_statement_list_item` in `ts-parse-statements.zig` and `parse_export_declaration` in `ts-parse-modules.zig` call it when `interface` or `type` starts a declaration, and put an empty statement in its place, since nothing of it runs, so `export interface` and `export type` export nothing. `__parse_function_parts` in `ts-parse-functions.zig` reads the type parameters of a function or a method, `parse_class` and `__parse_class_heritage` in `ts-parse-classes.zig` those of a class and the types of its heritage, and `parse_class_element` and `__parse_class_element_field` the `?`, `!` and type of a field. A `<` after a method's name makes it a method, in a class and in an object literal. A function type and a parenthesized type both start with `(`, and the parameters of a function type can be patterns, which read like object and tuple types, so `parse_parenthesized_type` reads what is between the parentheses as signature parameters and decides by whether `=>` follows: a cover grammar, which works because the parser erases both. Conditional, mapped and template literal types, type parameters on arrow functions, type arguments in a call or `new`, `in` and `out` on a type parameter, `infer`, `unique`, `asserts` and computed names in an object type are not read yet. An arrow function and a rest parameter take no type annotation yet, and a class member takes no modifier such as `private` or `readonly`. `jsn --parse` reads every file with the JavaScript parser.
 
 ## What compiles
 

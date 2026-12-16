@@ -17,6 +17,7 @@ const parse_operators = @import("ts-parse-operators.zig");
 const parse_patterns = @import("ts-parse-patterns.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
+const parse_type_declarations = @import("ts-parse-type-declarations.zig");
 const parse_types = @import("ts-parse-types.zig");
 const syntax_tree = @import("syntax-tree.zig");
 
@@ -234,7 +235,8 @@ pub fn __parse_arrow_function_body(
 
 //
 // Parses the parameters and body of a method, getter, setter or constructor of an object literal
-// or a class, with the current token at the `(` after its name. `location` is where the
+// or a class, with the current token at the `(` after its name, or at the `<` of a method's type
+// parameters. `location` is where the
 // FunctionExpression starts. A getter takes no parameter and a setter exactly one that is not a
 // rest parameter. `super.name` can stand in every method and `super(...)` only in the
 // constructor of a class with `extends`. Returns the FunctionExpression node, with no name.
@@ -247,7 +249,7 @@ pub fn parse_method(
     is_generator: bool,
     location: SourceLocation,
 ) ParseError!NodeIndex {
-    assert(parser.current.kind == .left_parenthesis);
+    assert(parser.current.kind == .left_parenthesis or parser.current.kind == .less);
     const is_plain_method = kind == .method or kind == .object_method;
     if (!is_plain_method) assert(!is_async);
     if (!is_plain_method) assert(!is_generator);
@@ -288,11 +290,12 @@ pub fn parse_method(
 
 //
 // Parses the parameters and body of a function or method for parse_function and parse_method,
-// with the function's context in place, `in_parameters` set and the current token at the `(`.
-// A type annotation for what the function returns may come between the `)` and the body, and is
-// erased. It opens the function's scope, which holds both its parameters and the names its body
-// declares, and closes it after the body. `method_kind` is the kind of a method, or null for a
-// function, so a getter's and a setter's parameters can be checked.
+// with the function's context in place, `in_parameters` set and the current token at the `(`, or
+// at the `<` of type parameters, which a function and a method that is no getter, setter or
+// constructor can have. A type annotation for what the function returns may come between the `)`
+// and the body. Both are erased. It opens the function's scope, which holds both its parameters
+// and the names its body declares, and closes it after the body. `method_kind` is the kind of a
+// method, or null for a function, so a getter's and a setter's parameters can be checked.
 //
 pub fn __parse_function_parts(
     gpa: Allocator,
@@ -310,6 +313,10 @@ pub fn __parse_function_parts(
     parser.yield_or_await_location = null;
 
     try parse_scopes.enter_scope(gpa, parser, .function);
+    const takes_type_parameters = __parse_function_parts_takes_type_parameters(method_kind);
+    if (parser.current.kind == .less and takes_type_parameters) {
+        try parse_type_declarations.parse_type_parameters(gpa, parser);
+    }
     const parenthesis_location = parser.current.location;
     const params = try parse_parameters(gpa, parser);
     if (method_kind) |kind| {
@@ -325,6 +332,18 @@ pub fn __parse_function_parts(
         .params = params,
         .body = body,
     };
+}
+
+//
+// Returns whether a function, for a null `method_kind`, or a method of `method_kind` can have
+// type parameters: a getter, a setter and a constructor cannot.
+//
+pub fn __parse_function_parts_takes_type_parameters(method_kind: ?MethodKind) bool {
+    const kind = method_kind orelse return true;
+    const takes = kind == .method or kind == .object_method;
+    assert(!takes or kind != .constructor);
+    assert(!takes or kind != .get);
+    return takes;
 }
 
 //

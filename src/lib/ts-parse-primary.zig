@@ -323,8 +323,9 @@ pub fn parse_property_definition(
     }
     if (parser.current.kind == .identifier) {
         const after = try parser_module.peek(gpa, parser);
-        const ends_name = after.kind == .left_parenthesis or after.kind == .comma or
-            after.kind == .right_brace or after.kind == .colon or after.kind == .equal;
+        const ends_name = after.kind == .left_parenthesis or after.kind == .less or
+            after.kind == .comma or after.kind == .right_brace or after.kind == .colon or
+            after.kind == .equal;
         if (!ends_name and !parser.current.is_escaped) {
             const keyword = parser.current.keyword;
             if (keyword == .get or keyword == .set or
@@ -340,7 +341,7 @@ pub fn parse_property_definition(
         }
     }
     const name = try parse_property_name(gpa, parser);
-    if (parser.current.kind == .left_parenthesis) {
+    if (parser.current.kind == .left_parenthesis or parser.current.kind == .less) {
         return __parse_property_definition_method(gpa, parser, name, .{
             .kind = .object_method,
             .is_async = false,
@@ -450,7 +451,7 @@ pub fn __parse_property_definition_method(
 ) ParseError!NodeIndex {
     assert(location.line >= 1);
 
-    if (parser.current.kind != .left_parenthesis) {
+    if (parser.current.kind != .left_parenthesis and parser.current.kind != .less) {
         return parser_module.fail(parser, parser.current.location, "Expected `(` here.");
     }
     const value = try parse_functions.parse_method(
