@@ -238,6 +238,44 @@ test "parse_type_parameter reads const, a name, a constraint and a default" {
     try expect_type_error("T extends >", function, 1, 11, "Expected a type here.");
 }
 
+//
+// Sets up a parser on `source`, runs parse_type_assertion_or_type_parameters on it and checks
+// what it returns, that it moves past the `>` to a current token at `column` of line 1, and that
+// it adds no node to the tree.
+//
+fn expect_assertion_or_parameters(source: []const u8, expected: bool, column: u64) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+    const parser = &test_parser.parser;
+    const function = parse_type_declarations.parse_type_assertion_or_type_parameters;
+    try expectEqual(expected, try function(gpa, parser));
+    try expectEqual(1, parser.current.location.line);
+    try expectEqual(column, parser.current.location.column);
+    try expectEqual(0, test_parser.tree.nodes.items.len);
+}
+
+//
+// Calls parse_type_assertion_or_type_parameters and drops its result, so expect_type_error can
+// check its errors.
+//
+fn parse_assertion_or_parameters(gpa: Allocator, parser: *Parser) !void {
+    _ = try parse_type_declarations.parse_type_assertion_or_type_parameters(gpa, parser);
+}
+
+test "parse_type_assertion_or_type_parameters tells type parameters from a type" {
+    try expect_assertion_or_parameters("<number>x", false, 9);
+    try expect_assertion_or_parameters("<Array<T>>x", false, 11);
+    try expect_assertion_or_parameters("<T,>(x) => x", true, 5);
+    try expect_assertion_or_parameters("<T, U>(x) => x", true, 7);
+    try expect_assertion_or_parameters("<const T>(x) => x", true, 10);
+    try expect_assertion_or_parameters("<T extends object>(x) => x", true, 19);
+    try expect_assertion_or_parameters("<T = string>(x) => x", true, 13);
+    try expect_type_error("<>x", parse_assertion_or_parameters, 1, 2, "Expected a type here.");
+    try expect_type_error("<T U>", parse_assertion_or_parameters, 1, 4, "Expected `>` here.");
+}
+
 test "ts-parse-type-declarations.zig frees everything when memory runs out" {
     const gpa = std.testing.allocator;
     try std.testing.checkAllAllocationFailures(gpa, parse_type_declaration_with_allocator, .{
@@ -246,4 +284,18 @@ test "ts-parse-type-declarations.zig frees everything when memory runs out" {
     try std.testing.checkAllAllocationFailures(gpa, parse_type_declaration_with_allocator, .{
         "type F<const T> = (value: T) => value is T;",
     });
+    try std.testing.checkAllAllocationFailures(gpa, parse_assertion_with_allocator, .{
+        "<const T extends Array<U> = V, W,>",
+    });
+}
+
+//
+// Parses `source` as a type assertion or type parameters with the allocator under test, for
+// checkAllAllocationFailures.
+//
+fn parse_assertion_with_allocator(gpa: Allocator, source: []const u8) !void {
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+    try parse_assertion_or_parameters(gpa, &test_parser.parser);
 }

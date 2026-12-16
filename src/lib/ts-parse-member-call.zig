@@ -135,6 +135,15 @@ pub fn parse_subscripts(
     var maybe_async_arrow = options.maybe_async_arrow;
     while (true) {
         const kind = parser.current.kind;
+        if (kind == .bang and !parser.current.newline_before) {
+            //
+            // TypeScript's non-null assertion, `value!`, which is erased.
+            //
+            try parse_operators.check_cover_initializer(parser);
+            try parser_module.advance(gpa, parser);
+            maybe_async_arrow = false;
+            continue;
+        }
         if (!__parse_subscripts_is_subscript(kind, options.is_new_callee)) {
             break;
         }
@@ -394,8 +403,17 @@ pub fn __parse_subscripts_async_call(
     assert(syntax_tree.node_at(parser.tree, callee).data == .identifier);
 
     const saved_yield_or_await = parser.yield_or_await_location;
+    const saved_parameter_type = parser.parameter_type_location;
+    defer parser.parameter_type_location = saved_parameter_type;
     parser.yield_or_await_location = null;
+    parser.parameter_type_location = null;
     const arguments = try parse_arguments(gpa, parser, true);
+    const start = parser_module.source_offset(parser, location);
+    const may_have_return_type = parser.arrow_return_type_barred_at != start;
+    const is_arrow_only = parser.parameter_type_location != null;
+    if (parser.current.kind == .colon and (may_have_return_type or is_arrow_only)) {
+        try parse_primary.parse_arrow_return_type(gpa, parser);
+    }
     if (parser.current.kind == .arrow and !parser.current.newline_before) {
         if (parser.yield_or_await_location) |where| {
             return parser_module.fail(
@@ -406,6 +424,13 @@ pub fn __parse_subscripts_async_call(
         }
         parser.yield_or_await_location = saved_yield_or_await;
         return parse_functions.parse_arrow_function(gpa, parser, arguments, true, location);
+    }
+    if (parser.parameter_type_location) |where| {
+        return parser_module.fail(
+            parser,
+            where,
+            "A `?` or type annotation in an async call needs `=>` after its arguments.",
+        );
     }
     try parse_operators.check_cover_initializer(parser);
     if (saved_yield_or_await != null) {
@@ -647,15 +672,27 @@ pub fn __parse_require_index(
 pub fn parse_arguments(gpa: Allocator, parser: *Parser, is_cover: bool) ParseError!NodeList {
     assert(parser.current.kind == .left_parenthesis);
 
+    const saved_parameter_start = parser.cover_parameter_start;
+    defer parser.cover_parameter_start = saved_parameter_start;
     try parser_module.advance(gpa, parser);
     const start = parser_module.begin_list(parser);
     while (parser.current.kind != .right_parenthesis) {
         var argument: NodeIndex = undefined;
         if (parser.current.kind == .ellipsis) {
+            parser.cover_parameter_start = null;
             argument = try parse_primary.parse_spread_element(gpa, parser, is_cover);
+            if (is_cover and parser.current.kind == .colon) {
+                argument = try parse_primary.parse_cover_parameter_type(gpa, parser, argument);
+            }
         } else if (is_cover) {
+            // The argument may turn into an async arrow function's parameter, with a `?`, a
+            // type annotation and a default.
+            parser.cover_parameter_start = parser.current.start;
             argument = try parse_operators.parse_assignment_expression_cover(gpa, parser, true);
+            parser.cover_parameter_start = null;
+            argument = try parse_primary.parse_cover_parameter_type(gpa, parser, argument);
         } else {
+            parser.cover_parameter_start = null;
             argument = try parse_operators.parse_assignment_expression(gpa, parser, true);
         }
         try parser_module.push_list_item(gpa, parser, argument);

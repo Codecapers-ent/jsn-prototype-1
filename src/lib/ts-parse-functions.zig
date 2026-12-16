@@ -224,6 +224,12 @@ pub fn __parse_arrow_function_body(
     if (parser.current.kind == .left_brace) {
         body = try parse_function_body(gpa, parser, parameters);
     } else {
+        // An expression body cannot be an arrow function with a return type annotation where the
+        // arrow function itself cannot, as in the consequent of a conditional.
+        const start = parser_module.source_offset(parser, location);
+        if (parser.arrow_return_type_barred_at == start) {
+            parser.forbids_arrow_return_type = true;
+        }
         body = try parse_operators.parse_assignment_expression(gpa, parser, true);
         is_expression = true;
     }

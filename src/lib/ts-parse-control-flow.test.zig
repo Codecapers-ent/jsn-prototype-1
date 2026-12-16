@@ -375,6 +375,38 @@ test "parse_switch_statement parses cases in one scope" {
     );
 }
 
+test "__parse_switch_statement_cases reads `case (a):` as a test, not an arrow function" {
+    try expect_parse(
+        "switch (a) { case (b): c; }",
+        parse_control_flow.parse_switch_statement,
+        \\SwitchStatement
+        \\  discriminant: Identifier a
+        \\  cases:
+        \\    SwitchCase
+        \\      consequent:
+        \\        ExpressionStatement
+        \\          expression: Identifier c
+        \\      test: Identifier b
+        \\
+    );
+    try expect_parse(
+        "switch (a) { case (b: T): U => b: c; }",
+        parse_control_flow.parse_switch_statement,
+        \\SwitchStatement
+        \\  discriminant: Identifier a
+        \\  cases:
+        \\    SwitchCase
+        \\      consequent:
+        \\        ExpressionStatement
+        \\          expression: Identifier c
+        \\      test: ArrowFunctionExpression expression
+        \\        params:
+        \\          Identifier b
+        \\        body: Identifier b
+        \\
+    );
+}
+
 test "__parse_switch_statement_cases allows one default and needs case or default" {
     const cases = parse_control_flow.__parse_switch_statement_cases;
     const gpa = std.testing.allocator;

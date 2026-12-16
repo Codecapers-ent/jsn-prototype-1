@@ -2010,3 +2010,107 @@ test "__parse_require_index parses import.require with a string literal" {
         "Expected `)` here.",
     );
 }
+
+test "__parse_subscripts_async_call erases parameter types and a return type" {
+    try expect_parse(
+        "async(a: T, b?: U, ...c: V[]): Promise<W> => a",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    Identifier a
+        \\    Identifier b
+        \\    RestElement
+        \\      argument: Identifier c
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "async(a: T = 1) => a",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    AssignmentPattern
+        \\      left: Identifier a
+        \\      right: Literal 1
+        \\  body: Identifier a
+    );
+    try expect_parse_error(
+        "async(a: T)",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        1,
+        8,
+        "A `?` or type annotation in an async call needs `=>` after its arguments.",
+    );
+    try expect_parse_error(
+        "async(a?)",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        1,
+        8,
+        "A `?` or type annotation in an async call needs `=>` after its arguments.",
+    );
+    try expect_parse_error(
+        "async(a): T",
+        setup_module,
+        parse_subscripts_async_call_after_async,
+        1,
+        12,
+        "Expected `=>` after the return type.",
+    );
+}
+
+test "parse_arguments reads parameter types only in a cover" {
+    try expect_parse(
+        "(a: T, ...b: U)",
+        setup_module,
+        parse_arguments_cover,
+        \\ArrayExpression
+        \\  elements:
+        \\    Identifier a
+        \\    SpreadElement
+        \\      argument: Identifier b
+    );
+    try expect_parse_error(
+        "(a: T)",
+        setup_module,
+        parse_arguments_checked,
+        1,
+        3,
+        "Expected `,` or `)` here.",
+    );
+}
+
+test "parse_subscripts reads a non-null assertion `!` on the same line" {
+    try expect_parse(
+        "a!.b!",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\MemberExpression
+        \\  object: Identifier a
+        \\  property: Identifier b
+    );
+    try expect_parse(
+        "a!(b)![0]",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\MemberExpression computed
+        \\  object: CallExpression
+        \\    callee: Identifier a
+        \\    arguments:
+        \\      Identifier b
+        \\  property: Literal 0
+    );
+}
+
+test "parse_subscripts leaves a `!` on the next line to the next statement" {
+    const gpa = std.testing.allocator;
+    var test_parser: operators_test.TestParser = undefined;
+    defer operators_test.deinit_test_parser(gpa, &test_parser);
+    try operators_test.init_test_parser(gpa, &test_parser, "a\n!b", setup_module);
+    const node = try parse_left_hand_side_or_arrow_with_arrow(gpa, &test_parser.parser);
+    try expect(syntax_tree.node_at(&test_parser.tree, node).data == .identifier);
+    try expect(test_parser.parser.current.kind == .bang);
+    try expect(test_parser.parser.current.location.line == 2);
+}

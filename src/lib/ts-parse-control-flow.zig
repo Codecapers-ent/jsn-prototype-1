@@ -183,6 +183,8 @@ pub fn __parse_switch_statement_cases(gpa: Allocator, parser: *Parser) ParseErro
         var test_expression: ?NodeIndex = null;
         if (parser_module.is_keyword(parser, .case)) {
             try parser_module.advance(gpa, parser);
+            // The `:` after the test is the clause's, so `case (a):` is no arrow function.
+            parser.forbids_arrow_return_type = true;
             test_expression = try parse_operators.parse_expression(gpa, parser, true);
         } else if (parser_module.is_keyword(parser, .default)) {
             if (has_default) {

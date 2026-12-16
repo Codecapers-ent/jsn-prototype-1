@@ -2790,3 +2790,275 @@ test "unary_operator_of reads `+` and `!` and refuses escaped keywords" {
     try expectEqual(null, try unary_operator_of_source(gpa, "v\\u006fid"));
     try expectEqual(null, try unary_operator_of_source(gpa, "d\\u0065lete"));
 }
+
+//
+// Returns what parse_operators.__parse_binary_operators_is_type_operator says of the token of
+// `source` after its first.
+//
+pub fn is_type_operator_of(gpa: Allocator, source: []const u8) !bool {
+    var test_parser: TestParser = undefined;
+    defer deinit_test_parser(gpa, &test_parser);
+    try init_test_parser(gpa, &test_parser, source, setup_module);
+    try parser_module.advance(gpa, &test_parser.parser);
+    return parse_operators.__parse_binary_operators_is_type_operator(&test_parser.parser);
+}
+
+test "__parse_binary_operators_is_type_operator takes `as` and `satisfies` on the same line" {
+    const gpa = std.testing.allocator;
+    try expect(try is_type_operator_of(gpa, "a as T"));
+    try expect(try is_type_operator_of(gpa, "a satisfies T"));
+    try expect(!try is_type_operator_of(gpa, "a\nas T"));
+    try expect(!try is_type_operator_of(gpa, "a\\u0061s T"));
+    try expect(!try is_type_operator_of(gpa, "a + T"));
+    try expect(!try is_type_operator_of(gpa, "a asx"));
+}
+
+//
+// Calls parse_operators.__parse_binary_operators_type_operator after the first token and returns
+// the node of that token, which the operator leaves as it is.
+//
+pub fn type_operator_after_identifier(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const node = try parse_operators.parse_unary_expression(gpa, parser, .{
+        .allow_in = true,
+        .can_be_arrow = false,
+        .saw_unary = false,
+        .is_update_operand = false,
+    });
+    try parse_operators.__parse_binary_operators_type_operator(gpa, parser);
+    return node;
+}
+
+test "__parse_binary_operators_type_operator erases `as T`, `as const` and `satisfies T`" {
+    try expect_parse("a as T", setup_module, type_operator_after_identifier, "Identifier a");
+    try expect_parse("a as const", setup_module, type_operator_after_identifier, "Identifier a");
+    try expect_parse(
+        "a satisfies Array<T>",
+        setup_module,
+        type_operator_after_identifier,
+        "Identifier a",
+    );
+    try expect_parse_error(
+        "a satisfies const",
+        setup_module,
+        type_operator_after_identifier,
+        1,
+        13,
+        "This reserved word cannot name a type.",
+    );
+    try expect_parse_error(
+        "a as ;",
+        setup_module,
+        type_operator_after_identifier,
+        1,
+        6,
+        "Expected a type here.",
+    );
+}
+
+test "parse_binary_expression reads `as` and `satisfies` at the precedence of `<`" {
+    try expect_parse(
+        "a + b as T",
+        setup_module,
+        parse_binary_expression_with_in,
+        \\BinaryExpression operator=+
+        \\  left: Identifier a
+        \\  right: Identifier b
+    );
+    try expect_parse(
+        "a < b as T",
+        setup_module,
+        parse_binary_expression_with_in,
+        \\BinaryExpression operator=<
+        \\  left: Identifier a
+        \\  right: Identifier b
+    );
+    try expect_parse(
+        "a as T === b satisfies U",
+        setup_module,
+        parse_binary_expression_with_in,
+        \\BinaryExpression operator====
+        \\  left: Identifier a
+        \\  right: Identifier b
+    );
+    try expect_parse(
+        "a as unknown as T",
+        setup_module,
+        parse_binary_expression_with_in,
+        "Identifier a",
+    );
+    try expect_parse(
+        "a ?? b as T",
+        setup_module,
+        parse_binary_expression_with_in,
+        \\LogicalExpression operator=??
+        \\  left: Identifier a
+        \\  right: Identifier b
+    );
+}
+
+test "parse_assignment_expression leaves `as` on the next line to the next statement" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    defer deinit_test_parser(gpa, &test_parser);
+    try init_test_parser(gpa, &test_parser, "a\nas", setup_module);
+    const node = try parse_operators.parse_assignment_expression(gpa, &test_parser.parser, true);
+    try expect(syntax_tree.node_at(&test_parser.tree, node).data == .identifier);
+    try expectEqual(Token.Kind.identifier, test_parser.parser.current.kind);
+    try expectEqual(2, test_parser.parser.current.location.line);
+}
+
+test "__parse_unary_expression_type_assertion reads a cast or a generic arrow function" {
+    try expect_parse("<T>a", setup_module, parse_unary_expression_with_in, "Identifier a");
+    try expect_parse(
+        "<T>-a",
+        setup_module,
+        parse_unary_expression_with_in,
+        \\UnaryExpression operator=- prefix
+        \\  argument: Identifier a
+    );
+    try expect_parse(
+        "<T>(a) => a",
+        setup_module,
+        parse_unary_expression_with_in,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "<T,>(a) => a",
+        setup_module,
+        parse_unary_expression_with_in,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "<T extends U>(a: T): T => a",
+        setup_module,
+        parse_unary_expression_with_in,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: Identifier a
+    );
+    try expect_parse_error(
+        "<T,>(a)",
+        setup_module,
+        parse_unary_expression_with_in,
+        1,
+        5,
+        "Expected an arrow function after type parameters.",
+    );
+    try expect_parse_error(
+        "<T>a ** 2",
+        setup_module,
+        parse_binary_expression_with_in,
+        1,
+        6,
+        "A unary expression before `**` needs parentheses.",
+    );
+}
+
+test "parse_conditional_expression bars a return type on an arrow function in the consequent" {
+    try expect_parse(
+        "a ? (b) : c",
+        setup_module,
+        parse_conditional_expression_with_in,
+        \\ConditionalExpression
+        \\  test: Identifier a
+        \\  consequent: Identifier b
+        \\  alternate: Identifier c
+    );
+    try expect_parse(
+        "a ? (b: T): T => b : c",
+        setup_module,
+        parse_conditional_expression_with_in,
+        \\ConditionalExpression
+        \\  test: Identifier a
+        \\  consequent: ArrowFunctionExpression expression
+        \\    params:
+        \\      Identifier b
+        \\    body: Identifier b
+        \\  alternate: Identifier c
+    );
+    try expect_parse(
+        "a ? (b) => (c) : d",
+        setup_module,
+        parse_conditional_expression_with_in,
+        \\ConditionalExpression
+        \\  test: Identifier a
+        \\  consequent: ArrowFunctionExpression expression
+        \\    params:
+        \\      Identifier b
+        \\    body: Identifier c
+        \\  alternate: Identifier d
+    );
+    try expect_parse(
+        "a ? b : (c): T => c",
+        setup_module,
+        parse_conditional_expression_with_in,
+        \\ConditionalExpression
+        \\  test: Identifier a
+        \\  consequent: Identifier b
+        \\  alternate: ArrowFunctionExpression expression
+        \\    params:
+        \\      Identifier c
+        \\    body: Identifier c
+    );
+    try expect_parse(
+        "a ? b ? c : (d) : e",
+        setup_module,
+        parse_conditional_expression_with_in,
+        \\ConditionalExpression
+        \\  test: Identifier a
+        \\  consequent: ConditionalExpression
+        \\    test: Identifier b
+        \\    consequent: Identifier c
+        \\    alternate: Identifier d
+        \\  alternate: Identifier e
+    );
+    try expect_parse_error(
+        "a ? (b?) + c : d",
+        setup_module,
+        parse_conditional_expression_with_in,
+        1,
+        7,
+        "A `?` or type annotation in parentheses needs `=>` after them.",
+    );
+}
+
+//
+// Reads `source` up to its third token and returns what
+// parse_operators.__parse_conditional_expression_is_optional_parameter says of an expression that
+// starts at the byte offset `start`, with an element that may turn into a parameter starting at
+// `parameter_start`.
+//
+pub fn is_optional_parameter_of(
+    gpa: Allocator,
+    source: []const u8,
+    start: u32,
+    parameter_start: ?u32,
+) !bool {
+    var test_parser: TestParser = undefined;
+    defer deinit_test_parser(gpa, &test_parser);
+    try init_test_parser(gpa, &test_parser, source, setup_module);
+    try parser_module.advance(gpa, &test_parser.parser);
+    try parser_module.advance(gpa, &test_parser.parser);
+    test_parser.parser.cover_parameter_start = parameter_start;
+    return parse_operators.__parse_conditional_expression_is_optional_parameter(
+        &test_parser.parser,
+        start,
+    );
+}
+
+test "__parse_conditional_expression_is_optional_parameter needs a parameter and `:`, `,` or `)`" {
+    const gpa = std.testing.allocator;
+    try expect(try is_optional_parameter_of(gpa, "a ? )", 0, 0));
+    try expect(try is_optional_parameter_of(gpa, "a ? ,", 0, 0));
+    try expect(try is_optional_parameter_of(gpa, "a ? : T", 0, 0));
+    try expect(!try is_optional_parameter_of(gpa, "a ? b : c", 0, 0));
+    try expect(!try is_optional_parameter_of(gpa, "a ? )", 0, null));
+    try expect(!try is_optional_parameter_of(gpa, "a ? )", 0, 1));
+}
