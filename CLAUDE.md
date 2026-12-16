@@ -8,6 +8,10 @@ jsn compiles every program ahead of time, and it must never compile or run code 
 
 jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, whether its deprecation is documentation-only, at run time or for applications: a module, function, property, class, option or behaviour listed in [Node.js's deprecations](https://nodejs.org/docs/latest-v26.x/api/deprecations.html) that is not end-of-life or revoked, or marked deprecated (stability 0) in node's API documentation. Don't add one, and take out one that is there, such as `node:punycode` (DEP0040), `module.parent` (DEP0144) or `require.extensions` (DEP0039). Leave such items out of the compatibility checklists too, rather than counting them as failures, and list each item left out, with its DEP code, in the "Left out because Node.js deprecates them" table in `docs/scope.md`. Examples and smoke tests must not use them, since jsn's executable would not match node there.
 
+## Keep the JavaScript and TypeScript parsers in sync
+
+jsn has two parsers: the JavaScript parser (`src/lib/parser.zig` and the `src/lib/parse-*.zig` files) and the TypeScript parser (`src/lib/ts-parser.zig` and the `src/lib/ts-parse-*.zig` files), which started as a copy of the JavaScript one. When a change to either parser also fits the other, such as a bug fix, a new JavaScript feature or a better error message, make the same change in both parsers, with their tests and docs, in the same commit, so the two stay in sync. Only changes that belong to one language alone, such as erasing TypeScript's types, go in one parser.
+
 ## Document every feature's implementation
 
 Every feature added to jsn needs its implementation documented in `docs/`, in the same change: how it works, where the code is and what a person about to change it must know. A change to how an existing feature works updates its documentation too. [docs/how-it-works.md](docs/how-it-works.md) and [docs/runtime.md](docs/runtime.md) link to every doc that explains part of the implementation.
