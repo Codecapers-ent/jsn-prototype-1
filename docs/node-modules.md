@@ -4,7 +4,7 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 
 | Module | Source | What it gives |
 | --- | --- | --- |
-| `node:events` | `src/node/events.js` | `EventEmitter`, `once`, `on`, `getEventListeners`, `getMaxListeners`, `setMaxListeners`, `addAbortListener`, `errorMonitor`, `captureRejectionSymbol` and the rest of node's `events`, but `EventEmitterAsyncResource`, which needs `node:async_hooks`. |
+| `node:events` | `src/node/events.js` | `EventEmitter`, `once`, `on`, `getEventListeners`, `listenerCount`, `getMaxListeners`, `setMaxListeners`, `addAbortListener`, `errorMonitor`, `captureRejectionSymbol` and the rest of node's `events`, but `EventEmitterAsyncResource`, which needs `node:async_hooks`. |
 | `node:module` | `src/node/module.js` | `createRequire`, `isBuiltin`, `builtinModules` and `Module`, from the CommonJS loader, as [module-formats.md](module-formats.md) explains. |
 | `node:path` | `src/node/path.js` | Every function of node's `path`, for POSIX and Windows paths, with `path.posix` and `path.win32`. |
 | `node:path/posix` | `src/node/path-posix.js` | `path.posix` as a module. |
@@ -63,6 +63,36 @@ sequenceDiagram
 
 An `"error"` event with no listener throws: the error itself when it is an `Error`, or node's `ERR_UNHANDLED_ERROR` with the value in its message and as its `context`. A listener of `errorMonitor` sees an `"error"` event before its listeners do. Node warns with a `MaxListenersExceededWarning` when an emitter has more listeners for an event than its limit, which jsn does not yet, because it has no `process.emitWarning`, as [scope.md](scope.md) says.
 
+## Globals written in JavaScript
+
+Some of node's globals, such as `EventTarget` and `atob`, are written in JavaScript too, as internal modules under `src/node/internal/globals`. Each one puts its globals on the global object when it runs, with the attributes node gives them: a class is writable, configurable and not enumerable, and a function such as `atob` or `structuredClone` is enumerable as well.
+
+| Module | Globals |
+| --- | --- |
+| `node:internal/globals/abort` | `AbortController` and `AbortSignal`, with `AbortSignal.abort`, `AbortSignal.timeout`, whose timer does not keep the program running, and `AbortSignal.any`. |
+| `node:internal/globals/clone` | `structuredClone`, which copies through the HTML structured clone algorithm, keeps cycles and shared references, moves the ArrayBuffers in its `transfer` option, and throws a `DataCloneError` for a value it cannot copy. |
+| `node:internal/globals/dom-exception` | `DOMException`, with its legacy codes and their constants. |
+| `node:internal/globals/encoding` | `TextEncoder`, `TextDecoder` for UTF-8, UTF-16LE and windows-1252, and node's forgiving `atob` and `btoa`. |
+| `node:internal/globals/event-target` | `Event`, `EventTarget` and `CustomEvent`. |
+
+A program holds only the ones it uses, as with the other built-in modules, although nothing imports them:
+
+```mermaid
+flowchart TB
+    code[/"new AbortController()"/] --> lower["lowering: an unresolved name<br>note_global in lower-context.zig"]
+    lower --> mask["LoweredModule.global_modules,<br>a bit for each module that defines one"]
+    mask --> load["__compile_load_global_modules<br>adds node:internal/globals/abort<br>as a dynamic import"]
+    load --> flag["the linker sets module_flag_globals<br>on its ModuleInfo"]
+    flag --> run["run_program: evaluate_global_modules<br>runs it before the entry module"]
+```
+
+- **Finding them.** When lowering reads, writes or takes the `typeof` of a name no binding declares, `note_global` looks it up in `global_modules` in `src/lib/node-modules.zig` and sets the bit of the module that defines it. `globalThis` and `global` set every bit, since code can reach any global through them. A module that defines globals sets none: it imports what it needs from another, as `node:internal/globals/abort` imports `EventTarget`.
+- **Compiling them in.** `__compile_load_global_modules` in `compiler.zig` adds each module of the mask to the module's imports as a dynamic import, the way a module only `import()` names is compiled in without a static link.
+- **Running them first.** The linker marks each of these modules with `module_flag_globals`, and `evaluate_global_modules` in `module-records.zig` evaluates each marked module before the entry module, so the globals are there when the program's first line runs. None has a top-level `await`.
+- **Errors.** An `Event` keeps its state in a `WeakMap` that only its getters read, as do `AbortSignal`, `TextDecoder` and `DOMException`, so a getter called on another object throws node's `ERR_INVALID_THIS`. An error a listener throws reaches the program as an uncaught exception from a microtask, after the other listeners run, as node's does from `process.nextTick`.
+
+`global`, the global object again, is not one of these: `install` in `src/runtime/builtins/global-object.zig` puts it on the global object with `globalThis`.
+
 ## Native functions: import.meta.jsn
 
 Most of a module such as `node:path` is plain JavaScript. What JavaScript cannot do, such as reading the current directory, comes from native functions in the runtime. A built-in module reaches them as `import.meta.jsn`:
@@ -88,7 +118,7 @@ The module functions are for the CommonJS loader, [module-formats.md](module-for
 
 ## Internal modules
 
-`src/lib/node-modules.zig` marks some modules internal, such as `node:internal/commonjs`, the CommonJS loader, and `node:internal/errors`, node's errors with a code for the other built-in modules to throw. Only source the compiler writes itself, the wrapper around a CommonJS module and the require table of an ES module, can import one, so a program that names `node:internal/commonjs` gets a missing module, as in node. Built-in modules can import them too.
+`src/lib/node-modules.zig` marks some modules internal, such as `node:internal/commonjs`, the CommonJS loader, `node:internal/errors`, node's errors with a code for the other built-in modules to throw, and the modules that define globals. Only source the compiler writes itself, the wrapper around a CommonJS module and the require table of an ES module, can import one, so a program that names `node:internal/commonjs` gets a missing module, as in node. Built-in modules can import them too.
 
 None of these compile or run code from text, so the rule against dynamic compilation in [scope.md](scope.md) holds for the built-in modules as for the rest of jsn.
 

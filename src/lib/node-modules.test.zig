@@ -79,3 +79,38 @@ test "internal_module_path resolves only internal modules" {
     try expectEqual(null, node_modules.module_path("node:internal/commonjs"));
     try expectEqualStrings("node:module", node_modules.module_path("module").?);
 }
+
+//
+// Checks global_module_mask gives the bit of the module that defines a global, every bit for
+// globalThis and global, and 0 for a name no module defines.
+//
+test "global_module_mask finds the module that defines a global" {
+    const abort_mask = node_modules.global_module_mask("AbortController");
+    try expectEqual(abort_mask, node_modules.global_module_mask("AbortSignal"));
+    try expectEqual(@as(u64, 1), @popCount(abort_mask));
+    const index = @ctz(abort_mask);
+    try expectEqualStrings("node:internal/globals/abort", node_modules.global_module_path(index));
+    try expectEqual(node_modules.all_global_modules, node_modules.global_module_mask("globalThis"));
+    try expectEqual(node_modules.all_global_modules, node_modules.global_module_mask("global"));
+    try expectEqual(@as(u64, 0), node_modules.global_module_mask("console"));
+    try expectEqual(@as(u64, 0), node_modules.global_module_mask("myVariable"));
+}
+
+//
+// Checks every module that defines globals is a built-in internal module whose path
+// defines_globals recognises, and that no other path is one.
+//
+test "every global module is an internal module that defines globals" {
+    for (node_modules.global_modules, 0..) |global_module, index| {
+        const path = node_modules.global_module_path(index);
+        try expect(node_modules.defines_globals(path));
+        try expectEqualStrings(path, node_modules.internal_module_path(path).?);
+        try expect(global_module.globals.len > 0);
+        for (global_module.globals) |name| {
+            try expectEqual(@as(u64, 1) << @intCast(index), node_modules.global_module_mask(name));
+        }
+    }
+    try expect(!node_modules.defines_globals("node:events"));
+    try expect(!node_modules.defines_globals("node:internal/errors"));
+    try expect(!node_modules.defines_globals("lib/internal/globals/abort.js"));
+}

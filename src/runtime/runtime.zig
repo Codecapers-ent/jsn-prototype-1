@@ -55,6 +55,9 @@ pub fn run_program(rt: *Runtime) u8 {
     module_records.link_modules(rt) catch {
         return report_uncaught(rt, promise.take_exception(rt));
     };
+    module_records.evaluate_global_modules(rt) catch {
+        return report_uncaught(rt, promise.take_exception(rt));
+    };
     const evaluation = module_records.evaluate(rt, 0);
     // Node 26 evaluates an entry module whose graph has no top-level await synchronously, and
     // runs its tick queue before the microtasks; a graph with one is evaluated inside a promise

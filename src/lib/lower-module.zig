@@ -294,6 +294,12 @@ pub const LoweredModule = struct {
     // The `export * from` entries, in source order.
     //
     star_exports: []StarExport,
+
+    //
+    // The mask, over node_modules.global_modules, of the modules that define a global the
+    // module's code names.
+    //
+    global_modules: u64 = 0,
 };
 
 //
@@ -451,6 +457,7 @@ fn finish_lowered_module(
         .local_exports = &.{},
         .indirect_exports = &.{},
         .star_exports = &.{},
+        .global_modules = module.global_modules,
     };
     errdefer free_lowered_module(gpa, lowered);
     lowered.functions = try module.functions.toOwnedSlice(gpa);

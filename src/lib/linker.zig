@@ -33,6 +33,7 @@ const executable_module = @import("executable.zig");
 const ir = @import("ir.zig");
 const lower_module = @import("lower-module.zig");
 const machine_code = @import("machine-code.zig");
+const node_modules = @import("node-modules.zig");
 const macho_code_signature = @import("macho-code-signature.zig");
 const macho_file = @import("macho-file.zig");
 const module_linker = @import("module-linker.zig");
@@ -107,6 +108,27 @@ pub const export_kind_namespace: u64 = 1;
 // The ModuleInfo flag of a module with top-level await.
 //
 pub const module_flag_async: u64 = 1 << 0;
+
+//
+// The ModuleInfo flag of a module that defines globals, which the runtime runs before the entry
+// module.
+//
+pub const module_flag_globals: u64 = 1 << 1;
+
+//
+// Returns the ModuleInfo flags of the module at `path`: module_flag_async when it has top-level
+// await, module_flag_globals when it is one that defines globals.
+//
+pub fn module_flags(has_top_level_await: bool, path: []const u8) u64 {
+    var flags: u64 = 0;
+    if (has_top_level_await) {
+        flags |= module_flag_async;
+    }
+    if (node_modules.defines_globals(path)) {
+        flags |= module_flag_globals;
+    }
+    return flags;
+}
 
 //
 // How the startup stub and each module's code and data are aligned.
@@ -1427,10 +1449,7 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
                 request_count += 1;
             }
         }
-        var flags: u64 = 0;
-        if (lowered.has_top_level_await) {
-            flags = module_flag_async;
-        }
+        const flags = module_flags(lowered.has_top_level_await, module.path);
         const module_index: u32 = @intCast(index);
         const record_offset = program_info_size + index * module_info_size;
         const export_start = link.export_starts[index];

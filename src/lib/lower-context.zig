@@ -14,6 +14,7 @@ const scope_analysis = @import("scope-analysis.zig");
 const lower_builder = @import("lower-builder.zig");
 const lower_module = @import("lower-module.zig");
 const diagnostic_module = @import("diagnostic.zig");
+const node_modules = @import("node-modules.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -191,7 +192,22 @@ pub const ModuleLowering = struct {
     // read it.
     //
     source: []const u8 = "",
+
+    //
+    // The mask, over node_modules.global_modules, of the modules that define a global the
+    // module's code names, so the compiler compiles them into the program.
+    //
+    global_modules: u64 = 0,
 };
+
+//
+// Notes that the code of `module` names the global `name`, which it reads or writes through the
+// global object, so the program holds the module that defines it, if a module does.
+//
+pub fn note_global(module: *ModuleLowering, name: []const u8) void {
+    assert(name.len > 0);
+    module.global_modules |= node_modules.global_module_mask(name);
+}
 
 //
 // Sets up `module` to lower the module whose tree is `tree` and analysis `analysis`, which it

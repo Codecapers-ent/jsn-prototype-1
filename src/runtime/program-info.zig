@@ -55,6 +55,12 @@ pub const ProgramInfo = extern struct {
 pub const module_flag_async: u64 = 1 << 0;
 
 //
+// The ModuleInfo flag bit of a module that defines globals, such as EventTarget, which the
+// runtime evaluates before the entry module.
+//
+pub const module_flag_globals: u64 = 1 << 1;
+
+//
 // One module of the program, in load order, the entry module first.
 //
 pub const ModuleInfo = extern struct {

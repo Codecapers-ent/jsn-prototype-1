@@ -2004,3 +2004,18 @@ test "__write_program_module patches aarch64 branches, pages and page offsets" {
         }
     }
 }
+
+//
+// Checks module_flags marks a module with top-level await and a module that defines globals,
+// each with its own bit, and gives 0 for any other module.
+//
+test "module_flags marks async modules and modules that define globals" {
+    try testing.expectEqual(@as(u64, 0), linker.module_flags(false, "/work/main.js"));
+    try testing.expectEqual(linker.module_flag_async, linker.module_flags(true, "/work/main.js"));
+    try testing.expectEqual(linker.module_flag_globals, linker.module_flags(false, "node:internal/globals/abort"));
+    try testing.expectEqual(
+        linker.module_flag_async | linker.module_flag_globals,
+        linker.module_flags(true, "node:internal/globals/abort"),
+    );
+    try testing.expectEqual(@as(u64, 0), linker.module_flags(false, "node:events"));
+}

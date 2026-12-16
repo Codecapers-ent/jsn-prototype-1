@@ -1908,6 +1908,38 @@ pub fn __compile_load_file_requests(
             .is_dynamic = true,
         });
     }
+    try __compile_load_global_modules(gpa, load_result, importer_path, lowered.global_modules);
+}
+
+//
+// Adds to the imports of `load_result`, the module at `importer_path`, each module in the mask
+// `global_modules` over node_modules.global_modules, the modules that define the globals its code
+// names, as a dynamic import, so the module is compiled into the program, which runs it before
+// its entry module. A module that defines globals adds none: it reaches the global object through
+// globalThis, which names every global, and imports what it needs from another such module.
+//
+pub fn __compile_load_global_modules(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    importer_path: []const u8,
+    global_modules: u64,
+) Allocator.Error!void {
+    assert(global_modules & ~node_modules.all_global_modules == 0);
+
+    if (node_modules.defines_globals(importer_path)) {
+        return;
+    }
+    var mask = global_modules;
+    while (mask != 0) : (mask &= mask - 1) {
+        const path = node_modules.global_module_path(@ctz(mask));
+        try load_result.imports.ensureUnusedCapacity(gpa, 1);
+        const import_path = try gpa.dupe(u8, path);
+        load_result.imports.appendAssumeCapacity(.{
+            .path = import_path,
+            .location = .{ .line = 1, .column = 1 },
+            .is_dynamic = true,
+        });
+    }
 }
 
 //

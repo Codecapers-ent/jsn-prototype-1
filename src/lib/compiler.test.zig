@@ -2322,3 +2322,55 @@ test "__compile_file_system reads files and finds them" {
     try expect(!try file_system.is_file(file_system.context, gpa, "broken.txt"));
     try expect(!try file_system.is_file(file_system.context, gpa, "node:path"));
 }
+
+//
+// Checks __compile_load_global_modules adds each module in the mask as a dynamic import, in the
+// order of node_modules.global_modules, adds none to a module that defines globals itself, and
+// adds nothing for an empty mask, and that it frees what it added when memory runs out.
+//
+test "__compile_load_global_modules adds the modules that define globals as dynamic imports" {
+    const node_modules = @import("node-modules.zig");
+    const gpa = std.testing.allocator;
+    const abort_mask = node_modules.global_module_mask("AbortController");
+    const encoding_mask = node_modules.global_module_mask("atob");
+    const abort_path = node_modules.global_module_path(@ctz(abort_mask));
+    const encoding_path = node_modules.global_module_path(@ctz(encoding_mask));
+
+    var load_result: compiler.LoadResult = undefined;
+    load_result.imports = .empty;
+    defer {
+        for (load_result.imports.items) |found| {
+            gpa.free(found.path);
+        }
+        load_result.imports.deinit(gpa);
+    }
+    try compiler.__compile_load_global_modules(gpa, &load_result, "/work/main.js", 0);
+    try expectEqual(0, load_result.imports.items.len);
+    try compiler.__compile_load_global_modules(gpa, &load_result, "/work/main.js", abort_mask | encoding_mask);
+    try expectEqual(2, load_result.imports.items.len);
+    const first_path = if (@ctz(abort_mask) < @ctz(encoding_mask)) abort_path else encoding_path;
+    try std.testing.expectEqualStrings(first_path, load_result.imports.items[0].path);
+    for (load_result.imports.items) |found| {
+        try std.testing.expect(found.is_dynamic);
+    }
+    try compiler.__compile_load_global_modules(gpa, &load_result, abort_path, abort_mask | encoding_mask);
+    try expectEqual(2, load_result.imports.items.len);
+
+    try std.testing.checkAllAllocationFailures(gpa, __check_load_global_modules, .{abort_mask | encoding_mask});
+}
+
+//
+// Adds the modules in `mask` to an empty LoadResult's imports with `gpa` and frees them, for
+// checkAllAllocationFailures.
+//
+fn __check_load_global_modules(gpa: std.mem.Allocator, mask: u64) !void {
+    var load_result: compiler.LoadResult = undefined;
+    load_result.imports = .empty;
+    defer {
+        for (load_result.imports.items) |found| {
+            gpa.free(found.path);
+        }
+        load_result.imports.deinit(gpa);
+    }
+    try compiler.__compile_load_global_modules(gpa, &load_result, "/work/main.js", mask);
+}

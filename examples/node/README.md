@@ -7,6 +7,7 @@ Small programs that each use one of the built-in Node.js modules jsn gives, such
 ```
 examples/node/
 ├── <module>/               One folder per module, such as path.
+├── globals/                The globals jsn writes in JavaScript, such as EventTarget.
 │   └── <name>.js           An example: an ES module that is the entry of one program.
 └── README.md               This file.
 ```
@@ -18,6 +19,7 @@ Each module has a smoke test, `scripts/test-node-<module>.sh`, which checks ever
 ```sh
 zig build
 scripts/test-node-events.sh zig-out/bin/jsn
+scripts/test-node-globals.sh zig-out/bin/jsn
 scripts/test-node-path.sh zig-out/bin/jsn
 scripts/test-node-querystring.sh zig-out/bin/jsn
 scripts/test-smoke.sh zig-out/bin/jsn examples/node/path/posix.js

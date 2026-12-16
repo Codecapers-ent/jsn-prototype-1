@@ -218,3 +218,53 @@ test "import_meta_of gives dirname and filename for POSIX and Windows paths" {
     try testing.expect(!module_records.is_drive_path("c:"));
     try testing.expect(!module_records.is_drive_path("1:/a"));
 }
+
+test "evaluate_global_modules evaluates only the modules that define globals and throws their error" {
+    //
+    // Three modules, made by hand and already evaluated, so no body runs: the entry module, a
+    // module that defines globals and finished, and one whose evaluation threw. The entry module
+    // is left alone, the finished one settles, and the one that threw throws its error again.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var program: ThreeModules = .{
+        .program = .{
+            .module_count = 3,
+            .globals_address = 0,
+            .globals_count = 0,
+            .relocations_address = 0,
+            .relocation_count = 0,
+            .linked_image_base = 0,
+        },
+        .modules = .{
+            module_with_path("/work/main.js"),
+            module_with_path("node:internal/globals/abort"),
+            module_with_path("node:internal/globals/encoding"),
+        },
+    };
+    program.modules[0].flags = 0;
+    program.modules[1].flags = program_info.module_flag_globals;
+    program.modules[2].flags = 0;
+    rt.program = &program.program;
+    module_records.init_module_records(rt);
+    defer module_records.deinit_module_records(rt);
+
+    const finished = module_records.record_of(rt, 1);
+    finished.status = .evaluated;
+    finished.cycle_root = 1;
+    try module_records.evaluate_global_modules(rt);
+    try testing.expect(finished.top_level_promise != value_module.undefined_value);
+    try testing.expectEqual(value_module.undefined_value, module_records.record_of(rt, 0).top_level_promise);
+
+    program.modules[2].flags = program_info.module_flag_globals;
+    const failed = module_records.record_of(rt, 2);
+    failed.status = .evaluated;
+    failed.cycle_root = 2;
+    failed.evaluation_error = test_runtime.text(rt, "broken");
+    try testing.expectError(error.Thrown, module_records.evaluate_global_modules(rt));
+    const thrown = promise.take_exception(rt);
+    try testing.expect(value_module.is_string(thrown));
+    try testing.expectEqual(value_module.undefined_value, module_records.record_of(rt, 0).top_level_promise);
+}

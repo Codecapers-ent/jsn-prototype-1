@@ -154,6 +154,7 @@ pub fn get_reference(
             try lower_context.read_binding(gpa, function, destination, fields.binding, fields.node);
         },
         .global => |name| {
+            lower_context.note_global(function.module, name);
             const mark = slot_mark(function);
             const key = new_slot(function);
             try lower_context.load_string(gpa, function, key, name);
@@ -193,6 +194,7 @@ pub fn put_reference(
             fields.node,
         ),
         .global => |name| {
+            lower_context.note_global(function.module, name);
             const key = new_slot(function);
             try lower_context.load_string(gpa, function, key, name);
             try call(gpa, function, null, "jsn_set_global", &.{ key, value });

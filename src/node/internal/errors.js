@@ -6,8 +6,9 @@ const native = import.meta.jsn;
 
 // The class of each error with a code: a subclass of `Base` whose `code` is `key`, and whose
 // toString gives `Name [key]: message`, as node's own classes do.
+// The class takes its base's name, as node's do, so `error.constructor.name` is, say, TypeError.
 function makeNodeError(Base, key, format) {
-  return class NodeError extends Base {
+  const NodeError = class extends Base {
     constructor(...args) {
       super(format(...args));
       this.code = key;
@@ -17,6 +18,8 @@ function makeNodeError(Base, key, format) {
       return `${this.name} [${key}]: ${this.message}`;
     }
   };
+  Object.defineProperty(NodeError, "name", { value: Base.name, configurable: true });
+  return NodeError;
 }
 
 // The names of types that ERR_INVALID_ARG_TYPE writes as "of type ...".
@@ -157,6 +160,23 @@ export const ERR_UNHANDLED_ERROR = makeNodeError(Error, "ERR_UNHANDLED_ERROR", (
   const message = "Unhandled error.";
   return error === undefined ? message : `${message} (${error})`;
 });
+
+export const ERR_MISSING_ARGS = makeNodeError(TypeError, "ERR_MISSING_ARGS", (...names) => {
+  const quoted = names.map(name => `"${name}"`);
+  let list;
+  if (quoted.length === 1) {
+    list = `${quoted[0]} argument`;
+  } else if (quoted.length === 2) {
+    list = `${quoted[0]} and ${quoted[1]} arguments`;
+  } else {
+    list = `${quoted.slice(0, -1).join(", ")}, and ${quoted[quoted.length - 1]} arguments`;
+  }
+  return `The ${list} must be specified`;
+});
+export const ERR_INVALID_THIS = makeNodeError(TypeError, "ERR_INVALID_THIS", type => `Value of "this" must be of type ${type}`);
+export const ERR_ILLEGAL_CONSTRUCTOR = makeNodeError(TypeError, "ERR_ILLEGAL_CONSTRUCTOR", () => "Illegal constructor");
+export const ERR_ENCODING_NOT_SUPPORTED = makeNodeError(RangeError, "ERR_ENCODING_NOT_SUPPORTED", encoding => `The "${encoding}" encoding is not supported`);
+export const ERR_ENCODING_INVALID_ENCODED_DATA = makeNodeError(TypeError, "ERR_ENCODING_INVALID_ENCODED_DATA", encoding => `The encoded data was not valid for encoding ${encoding}`);
 
 // node's AbortError, which an aborted operation rejects or throws with.
 export class AbortError extends Error {
