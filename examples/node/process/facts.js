@@ -9,7 +9,7 @@ console.log(processModule === process, nextTick === process.nextTick, platform =
 console.log(Object.prototype.toString.call(process), typeof process.on, typeof process.emit)
 console.log(["linux", "darwin", "win32"].includes(process.platform), ["x64", "arm64"].includes(process.arch))
 console.log(/^v\d+\.\d+\.\d+$/.test(process.version), process.version === `v${process.versions.node}`)
-console.log(typeof process.pid, process.pid > 0, process.title, process.release.name, process.execArgv)
+console.log(typeof process.pid, process.pid > 0, typeof process.title, process.release.name, process.execArgv)
 console.log(typeof process.cwd(), typeof process.features.inspector)
 
 const [seconds, nanoseconds] = hrtime()
