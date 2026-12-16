@@ -8,7 +8,6 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 | `node:path` | `src/node/path.js` | Every function of node's `path`, for POSIX and Windows paths, with `path.posix` and `path.win32`. |
 | `node:path/posix` | `src/node/path-posix.js` | `path.posix` as a module. |
 | `node:path/win32` | `src/node/path-win32.js` | `path.win32` as a module. |
-| `node:punycode` | `src/node/punycode.js` | `encode`, `decode`, `toASCII`, `toUnicode`, `ucs2` and `version`. |
 | `node:querystring` | `src/node/querystring.js` | `parse`, `stringify`, `escape`, `unescape`, `unescapeBuffer`, and `decode` and `encode` as other names for `parse` and `stringify`. |
 
 ## From a specifier to a module
@@ -74,13 +73,14 @@ None of these compile or run code from text, so the rule against dynamic compila
 - `unescapeBuffer` returns a `Uint8Array` of the bytes, where node returns a `Buffer` of the same bytes.
 - When `decodeURIComponent` fails, `unescape` decodes those bytes as UTF-8 with `decodeUtf8`, which gives U+FFFD for each byte that starts no valid sequence, as node's `Buffer.toString()` does.
 
-## node:punycode
+## Deprecated modules and functions
 
-`src/node/punycode.js` is node's own `lib/punycode.js` from v26.15.0, which is Punycode.js by Mathias Bynens under the MIT license. Node prints a `DEP0040` deprecation warning to standard error the first time a program loads it, naming the process id; jsn prints none, because it has no `process.emitWarning` yet. For that reason `node:punycode` has no smoke test: node's warning holds its process id, so no executable could print the same standard error.
+jsn leaves out what Node.js deprecates, as [scope.md](scope.md) lists, so `node:punycode` (DEP0040) is not a built-in module, and `node:path` has no `_makeLong` (DEP0080). A new module leaves out its deprecated functions and options in the same way.
 
 ## Adding a module
 
 1. Write the module as `src/node/<name>.js`, an ES module, with a comment at the top saying what it gives. A name with a slash, such as `path/posix`, is written as `path-posix.js`.
 2. Add it to `modules` in `src/lib/node-modules.zig`.
-3. If it needs something JavaScript cannot do, add a native function to `create_native_object` in `node-native.zig`, with its unit test, and list it in the table above. A function that needs the operating system goes through `platform.zig`, as [executables.md](executables.md) explains.
-4. Add examples in `examples/node/<name>/` with a smoke test script, as [examples/node/README.md](../examples/node/README.md) explains, and list the module in the table at the top of this doc and in [scope.md](scope.md).
+3. Leave out every function, property and option node deprecates, and list each one in [scope.md](scope.md).
+4. If it needs something JavaScript cannot do, add a native function to `create_native_object` in `node-native.zig`, with its unit test, and list it in the table above. A function that needs the operating system goes through `platform.zig`, as [executables.md](executables.md) explains.
+5. Add examples in `examples/node/<name>/` with a smoke test script, as [examples/node/README.md](../examples/node/README.md) explains, and list the module in the table at the top of this doc and in [scope.md](scope.md).

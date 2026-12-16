@@ -62,8 +62,21 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
-- ✅ `node:punycode`, without node's deprecation warning.
 - ✅ `node:querystring`, whose `unescapeBuffer` gives a `Uint8Array` until jsn has `Buffer`.
+
+## Left out because Node.js deprecates them
+
+jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [CLAUDE.md](../CLAUDE.md) says. The source is [Node.js's list of deprecations](https://nodejs.org/docs/latest-v26.x/api/deprecations.html), with the stability 0 marks in node's API documentation. The [Node.js compatibility check](../scripts/check-compat-node.md) leaves them out too. These are left out of what jsn gives so far:
+
+| Left out | Node.js deprecation | What jsn does instead |
+| --- | --- | --- |
+| `node:punycode` | DEP0040 | No module. A program that imports it does not compile, `require("node:punycode")` throws `ERR_UNKNOWN_BUILTIN_MODULE`, and `require("punycode")` throws `MODULE_NOT_FOUND`. `url.domainToASCII` and `url.domainToUnicode` are node's replacements, when jsn has `node:url`. |
+| `path._makeLong()` | DEP0080 | Not there. `path.toNamespacedPath()` does the same. |
+| `require.extensions` and `Module._extensions` | DEP0039 | Not there. jsn compiles every module ahead of time, so there is no loader to extend either. |
+| `module.parent` | DEP0144 | Not there. `require.main` and `module.children` are. |
+| `this` at the top level of a CommonJS module bound to `module.exports` | DEP0092 | `this` is `undefined`, as in an ES module. Use `exports` or `module.exports`. |
+| A package whose `"main"` names no file falling back to its `index.js` | DEP0128 | The package is not found: an `import` of it does not compile, and `require` of it throws `MODULE_NOT_FOUND`. |
+| `constants`, `domain`, `sys`, `_tls_common`, `_tls_wrap` and the `_http_*` modules | DEP0008, DEP0032, DEP0025, DEP0192, DEP0199 | Not in `builtinModules`, and `isBuiltin` gives `false`. jsn does not give the modules either. |
 
 ## Skipped on purpose
 

@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const commonjs = @import("commonjs.zig");
+const framed_reader = @import("framed-reader.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
@@ -1243,15 +1244,18 @@ pub fn __compile_load_file_lower(
     };
     defer close_module(file_opener, gpa, load_job.path, reader);
 
-    if (format == .module) {
-        return __compile_lower_stream(gpa, load_result, load_job, worker_settings, reader, lowered, is_wrapped);
+    switch (format) {
+        .module => return __compile_lower_stream(gpa, load_result, load_job, worker_settings, reader, lowered, is_wrapped),
+        .commonjs => {
+            is_wrapped.* = true;
+            return __compile_lower_commonjs(gpa, load_result, load_job.path, worker_settings, reader, lowered);
+        },
+        .detect => return __compile_lower_detected(gpa, load_result, load_job.path, worker_settings, reader, lowered, is_wrapped),
+        .json => {},
     }
     // A JSON module (`with { type: "json" }`) is the module `export default (<the JSON text>);`:
     // JSON text is a JavaScript expression with the same value.
-    const source = (if (format == .json)
-        json_module_source(gpa, reader)
-    else
-        reader.allocRemaining(gpa, .unlimited)) catch |err| {
+    const source = json_module_source(gpa, reader) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => load_result.outcome = .unreadable,
@@ -1259,14 +1263,7 @@ pub fn __compile_load_file_lower(
         return false;
     };
     defer gpa.free(source);
-    if (format == .json) {
-        return __compile_lower_source(gpa, load_result, load_job.path, worker_settings, source, false, lowered);
-    }
-    if (format == .commonjs) {
-        is_wrapped.* = true;
-        return __compile_lower_commonjs(gpa, load_result, load_job.path, worker_settings, source, lowered);
-    }
-    return __compile_lower_detected(gpa, load_result, load_job.path, worker_settings, source, lowered, is_wrapped);
+    return __compile_lower_source(gpa, load_result, load_job.path, worker_settings, source, false, lowered);
 }
 
 //
@@ -1349,19 +1346,96 @@ pub fn __compile_lower_stream(
     if (!try __compile_parse_reader(gpa, reader, &tree, &items, &import_context, false)) {
         return false;
     }
-    if (try __compile_lower_with_requires(gpa, load_result, load_job.path, worker_settings, &tree, "", lowered, is_wrapped)) |is_parsed| {
+    return __compile_lower_module_tree(gpa, load_result, load_job.path, worker_settings, &tree, items.items, lowered, is_wrapped);
+}
+
+//
+// Lowers the ES module at `path`, parsed into `tree` and `items`, into `lowered`, through
+// __compile_lower_with_requires when it makes requires. Top-level awaits print their source line
+// when they never settle, and the tokenizer streams the source without keeping it, so a module
+// with an await is read a second time.
+//
+pub fn __compile_lower_module_tree(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    path: []const u8,
+    worker_settings: *const WorkerSettings,
+    tree: *const syntax_tree.Tree,
+    items: []const syntax_tree.NodeIndex,
+    lowered: *lower_module.LoweredModule,
+    is_wrapped: *bool,
+) Allocator.Error!bool {
+    if (try __compile_lower_with_requires(gpa, load_result, path, worker_settings, tree, lowered, is_wrapped)) |is_parsed| {
         return is_parsed;
     }
-    // Top-level awaits print their source line when they never settle, and the tokenizer streams
-    // the source without keeping it, so a module with an await is read a second time.
+    var source: []u8 = &.{};
+    defer gpa.free(source);
+    if (__compile_load_file_has_await(tree)) {
+        source = try __compile_load_file_read_source(gpa, worker_settings.file_opener, path, "");
+    }
+    try lower_module.lower_module(gpa, tree, items, source, lowered);
+    return true;
+}
+
+//
+// Parses the module at `path`, streamed from its file between `head` and `tail` with a
+// FramedReader, as an ES module the compiler wrote, which may use `import.require` and import
+// the internal built-in modules, and lowers it into `lowered`. Returns false with the outcome in
+// `load_result` when it does not parse or its file no longer reads.
+//
+pub fn __compile_lower_framed(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    path: []const u8,
+    worker_settings: *const WorkerSettings,
+    head: []const u8,
+    tail: []const u8,
+    lowered: *lower_module.LoweredModule,
+) Allocator.Error!bool {
+    var tree: syntax_tree.Tree = undefined;
+    syntax_tree.init_tree(&tree);
+    defer syntax_tree.deinit_tree(gpa, &tree);
+
+    var items: std.ArrayList(syntax_tree.NodeIndex) = .empty;
+    defer items.deinit(gpa);
+
+    const buffers = try gpa.alloc(u8, 2 * reread_buffer_size);
+    defer gpa.free(buffers);
+    const file_opener = worker_settings.file_opener;
+    const body = open_module(file_opener, gpa, path, buffers[0..reread_buffer_size]) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound, error.FileUnreadable => {
+            load_result.outcome = .unreadable;
+            return false;
+        },
+    };
+    defer close_module(file_opener, gpa, path, body);
+    var framed: framed_reader.FramedReader = undefined;
+    framed_reader.init_framed_reader(&framed, head, body, tail, buffers[reread_buffer_size..]);
+
+    var import_context: ImportContext = .{
+        .importer_path = path,
+        .load_result = load_result,
+        .worker_settings = worker_settings,
+        .allows_internal = true,
+    };
+    if (!try __compile_parse_reader(gpa, &framed.interface, &tree, &items, &import_context, true)) {
+        return false;
+    }
     var source: []u8 = &.{};
     defer gpa.free(source);
     if (__compile_load_file_has_await(&tree)) {
-        source = try __compile_load_file_read_source(gpa, worker_settings.file_opener, load_job.path);
+        source = try __compile_load_file_read_source(gpa, file_opener, path, head);
     }
     try lower_module.lower_module(gpa, &tree, items.items, source, lowered);
     return true;
 }
+
+//
+// The size of the buffer each file the compiler reads again, and each FramedReader, reads
+// through.
+//
+pub const reread_buffer_size = 4096;
 
 //
 // Parses the ES module `source`, held in memory, and lowers it into `lowered`. With
@@ -1449,12 +1523,12 @@ pub fn __compile_lower_commonjs(
     load_result: *LoadResult,
     path: []const u8,
     worker_settings: *const WorkerSettings,
-    source: []const u8,
+    reader: *std.Io.Reader,
     lowered: *lower_module.LoweredModule,
 ) Allocator.Error!bool {
     var analysis: commonjs.Analysis = .empty;
     defer commonjs.free_analysis(gpa, &analysis);
-    if (!try __compile_check_commonjs(gpa, load_result, source, &analysis)) {
+    if (!try __compile_check_commonjs(gpa, load_result, reader, &analysis)) {
         return false;
     }
     if (analysis.import_meta_location) |location| {
@@ -1468,24 +1542,44 @@ pub fn __compile_lower_commonjs(
         load_result.outcome = .invalid_syntax;
         return false;
     }
-    const wrapped = try commonjs.wrapper_source(gpa, source, &analysis);
-    defer gpa.free(wrapped);
-    return __compile_lower_source(gpa, load_result, path, worker_settings, wrapped, true, lowered);
+    return __compile_lower_wrapped(gpa, load_result, path, worker_settings, &analysis, lowered);
 }
 
 //
-// Parses the CommonJS module `source` inside the function Node.js wraps it in and fills
+// Lowers the ES module commonjs.wrapper_source writes around the CommonJS module at `path`, with
+// what `analysis` found in it, streaming the module's text from its file again.
+//
+pub fn __compile_lower_wrapped(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    path: []const u8,
+    worker_settings: *const WorkerSettings,
+    analysis: *const commonjs.Analysis,
+    lowered: *lower_module.LoweredModule,
+) Allocator.Error!bool {
+    const head = try commonjs.wrapper_head(gpa, analysis);
+    defer gpa.free(head);
+    const tail = try commonjs.wrapper_tail(gpa, analysis);
+    defer gpa.free(tail);
+    return __compile_lower_framed(gpa, load_result, path, worker_settings, head, tail, lowered);
+}
+
+//
+// Parses the CommonJS module `reader` reads inside the function Node.js wraps it in and fills
 // `analysis` from its tree. Returns false with a syntax error in `load_result`, at its place in
-// the module's own text, when it does not parse.
+// the module's own text, when it does not parse, or with the outcome unreadable when it does not
+// read.
 //
 pub fn __compile_check_commonjs(
     gpa: Allocator,
     load_result: *LoadResult,
-    source: []const u8,
+    body: *std.Io.Reader,
     analysis: *commonjs.Analysis,
 ) Allocator.Error!bool {
-    const checked = try commonjs.check_source(gpa, source);
-    defer gpa.free(checked);
+    const buffer = try gpa.alloc(u8, reread_buffer_size);
+    defer gpa.free(buffer);
+    var framed: framed_reader.FramedReader = undefined;
+    framed_reader.init_framed_reader(&framed, commonjs.check_prefix, body, commonjs.check_suffix, buffer);
 
     var tree: syntax_tree.Tree = undefined;
     syntax_tree.init_tree(&tree);
@@ -1494,9 +1588,8 @@ pub fn __compile_check_commonjs(
     var items: std.ArrayList(syntax_tree.NodeIndex) = .empty;
     defer items.deinit(gpa);
 
-    var reader = std.Io.Reader.fixed(checked);
     var tokenizer: tokenizer_module.Tokenizer = undefined;
-    tokenizer_module.init_tokenizer(&tokenizer, &reader);
+    tokenizer_module.init_tokenizer(&tokenizer, &framed.interface);
     defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
 
     var parser: parser_module.Parser = undefined;
@@ -1508,7 +1601,11 @@ pub fn __compile_check_commonjs(
     const parsed = __compile_parse_all(gpa, &parser, &tokenizer, &tree, &items, &diagnostic, no_requests);
     parsed catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidSyntax, error.ReadFailed => {
+        error.ReadFailed => {
+            load_result.outcome = .unreadable;
+            return false;
+        },
+        error.InvalidSyntax => {
             load_result.diagnostic = .{
                 .location = .{
                     .line = diagnostic.location.line,
@@ -1571,7 +1668,7 @@ pub fn __compile_lower_detected(
     load_result: *LoadResult,
     path: []const u8,
     worker_settings: *const WorkerSettings,
-    source: []const u8,
+    reader: *std.Io.Reader,
     lowered: *lower_module.LoweredModule,
     is_wrapped: *bool,
 ) Allocator.Error!bool {
@@ -1587,30 +1684,39 @@ pub fn __compile_lower_detected(
         .load_result = load_result,
         .worker_settings = worker_settings,
     };
-    var reader = std.Io.Reader.fixed(source);
-    const is_module_valid = try __compile_parse_reader(gpa, &reader, &tree, &items, &import_context, false);
+    const is_module_valid = try __compile_parse_reader(gpa, reader, &tree, &items, &import_context, false);
     if (is_module_valid and commonjs.has_module_syntax(&tree)) {
-        if (try __compile_lower_with_requires(gpa, load_result, path, worker_settings, &tree, source, lowered, is_wrapped)) |is_parsed| {
-            return is_parsed;
-        }
-        try lower_module.lower_module(gpa, &tree, items.items, source, lowered);
-        return true;
+        return __compile_lower_module_tree(gpa, load_result, path, worker_settings, &tree, items.items, lowered, is_wrapped);
+    }
+    if (load_result.outcome == .unreadable) {
+        return false;
     }
     const module_outcome = load_result.outcome;
     const module_diagnostic = load_result.diagnostic;
     load_result.outcome = .waiting;
 
+    // The file is read again, as CommonJS.
     var analysis: commonjs.Analysis = .empty;
     defer commonjs.free_analysis(gpa, &analysis);
-    const is_commonjs_valid = try __compile_check_commonjs(gpa, load_result, source, &analysis);
-    if (!is_commonjs_valid or analysis.import_meta_location != null) {
+    const buffer = try gpa.alloc(u8, reread_buffer_size);
+    defer gpa.free(buffer);
+    const file_opener = worker_settings.file_opener;
+    const body = open_module(file_opener, gpa, path, buffer) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound, error.FileUnreadable => {
+            load_result.outcome = .unreadable;
+            return false;
+        },
+    };
+    const is_commonjs_valid = __compile_check_commonjs(gpa, load_result, body, &analysis);
+    close_module(file_opener, gpa, path, body);
+    if (!try is_commonjs_valid or analysis.import_meta_location != null) {
+        if (load_result.outcome == .unreadable) {
+            return false;
+        }
         if (is_module_valid) {
             load_result.outcome = .waiting;
-            if (try __compile_lower_with_requires(gpa, load_result, path, worker_settings, &tree, source, lowered, is_wrapped)) |is_parsed| {
-                return is_parsed;
-            }
-            try lower_module.lower_module(gpa, &tree, items.items, source, lowered);
-            return true;
+            return __compile_lower_module_tree(gpa, load_result, path, worker_settings, &tree, items.items, lowered, is_wrapped);
         }
         load_result.outcome = module_outcome;
         load_result.diagnostic = module_diagnostic;
@@ -1618,9 +1724,7 @@ pub fn __compile_lower_detected(
     }
     __compile_free_imports(gpa, load_result);
     is_wrapped.* = true;
-    const wrapped = try commonjs.wrapper_source(gpa, source, &analysis);
-    defer gpa.free(wrapped);
-    return __compile_lower_source(gpa, load_result, path, worker_settings, wrapped, true, lowered);
+    return __compile_lower_wrapped(gpa, load_result, path, worker_settings, &analysis, lowered);
 }
 
 //
@@ -1628,9 +1732,9 @@ pub fn __compile_lower_detected(
 // finds at run time only what the compiler compiled in. When the ES module at `path`, whose tree
 // is `tree`, has `require("...")` calls with a string literal, this compiles it as the source
 // commonjs.esm_require_source writes, which gives the CommonJS loader the module each specifier
-// names, resolved as a require, and sets `is_wrapped`. It returns whether that source parsed, or
-// null when the module needs no require table, so the caller lowers `tree` itself. `source` is
-// the module's text, or empty when the caller streamed it, and is then read again.
+// names, resolved as a require, and sets `is_wrapped`, streaming the module's text from its file
+// again. It returns whether that source parsed, or null when the module needs no require table,
+// so the caller lowers `tree` itself.
 //
 pub fn __compile_lower_with_requires(
     gpa: Allocator,
@@ -1638,7 +1742,6 @@ pub fn __compile_lower_with_requires(
     path: []const u8,
     worker_settings: *const WorkerSettings,
     tree: *const syntax_tree.Tree,
-    source: []const u8,
     lowered: *lower_module.LoweredModule,
     is_wrapped: *bool,
 ) Allocator.Error!?bool {
@@ -1656,21 +1759,11 @@ pub fn __compile_lower_with_requires(
     if (specifiers.items.len == 0) {
         return null;
     }
-    var read_source: []u8 = &.{};
-    defer gpa.free(read_source);
-    var text = source;
-    if (text.len == 0) {
-        read_source = try __compile_load_file_read_source(gpa, worker_settings.file_opener, path);
-        if (read_source.len == 0) {
-            return null;
-        }
-        text = read_source;
-    }
-    const wrapped = try commonjs.esm_require_source(gpa, text, specifiers.items);
-    defer gpa.free(wrapped);
+    const head = try commonjs.esm_require_head(gpa, specifiers.items);
+    defer gpa.free(head);
     __compile_free_imports(gpa, load_result);
     is_wrapped.* = true;
-    return try __compile_lower_source(gpa, load_result, path, worker_settings, wrapped, true, lowered);
+    return try __compile_lower_framed(gpa, load_result, path, worker_settings, head, "", lowered);
 }
 
 //
@@ -1687,19 +1780,20 @@ pub fn __compile_load_file_has_await(tree: *const syntax_tree.Tree) bool {
 }
 
 //
-// Reads the whole file at `path` with `file_opener` and returns its bytes, owned by the caller,
-// for the source lines of top-level awaits. Returns an empty slice when the file no longer opens
-// or reads, since the lines only add to a warning.
+// Reads the whole file at `path` with `file_opener` and returns `head` and its bytes, owned by
+// the caller, for the source lines of top-level awaits. Returns an empty slice when the file no
+// longer opens or reads, since the lines only add to a warning.
 //
 pub fn __compile_load_file_read_source(
     gpa: Allocator,
     file_opener: FileOpener,
     path: []const u8,
+    head: []const u8,
 ) Allocator.Error![]u8 {
-    const buffer = try gpa.alloc(u8, 4096);
+    const buffer = try gpa.alloc(u8, 2 * reread_buffer_size);
     defer gpa.free(buffer);
 
-    const reader = open_module(file_opener, gpa, path, buffer) catch |err| {
+    const reader = open_module(file_opener, gpa, path, buffer[0..reread_buffer_size]) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return &.{},
@@ -1707,7 +1801,9 @@ pub fn __compile_load_file_read_source(
     };
     defer close_module(file_opener, gpa, path, reader);
 
-    return reader.allocRemaining(gpa, .unlimited) catch |err| {
+    var framed: framed_reader.FramedReader = undefined;
+    framed_reader.init_framed_reader(&framed, head, reader, "", buffer[reread_buffer_size..]);
+    return framed.interface.allocRemaining(gpa, .unlimited) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return &.{},

@@ -9,7 +9,8 @@
 #   Each is checked to exist with the same type as in node: one program per docs page reads every
 #   name the page documents and prints its typeof, or for a member of a class whether the class's
 #   prototype has it. Node runs each program first, and a name that node itself cannot reach from
-#   an ES module, such as require or __dirname, is left out.
+#   an ES module, such as require or __dirname, is left out, and so is everything the docs mark
+#   deprecated (stability 0), such as node:punycode, because jsn leaves out what node deprecates.
 # - The behaviour checks in compat/node, one program per check, in a folder per module, whose
 #   output node gives as the reference. jsn passes one when its executable prints the same output
 #   and exit code.
@@ -163,7 +164,14 @@ const pages = [
   })),
 ];
 const programs = new Map();
+// The names left out because the docs mark them deprecated (stability 0), as jsn leaves out
+// whatever node deprecates.
+const deprecated = new Set();
 for (const { page, id } of pages) {
+  if (page.stability === 0) {
+    deprecated.add(id ? "node:" + id : page.textRaw);
+    continue;
+  }
   const category = id ? "node:" + id : titles[page.textRaw] ?? page.textRaw;
   if (!programs.has(category)) {
     programs.set(category, { items: [], names: new Set() });
@@ -174,6 +182,10 @@ for (const { page, id } of pages) {
       "classMethods"]) {
       for (const entry of section[list] ?? []) {
         const name = documentedName(entry, list);
+        if (entry.stability === 0) {
+          deprecated.add(name ?? entry.textRaw);
+          continue;
+        }
         let target = null;
         if (name) {
           target = await resolve(name, id, context);
@@ -256,7 +268,9 @@ globalThis.process?.exit?.(0);
   writeFileSync(file + ".js", source);
   writeFileSync(file + ".category", category + "\n");
 }
-console.log("Listed " + programs.size + " docs pages in " + count + " programs.");
+writeFileSync(join(programsDirectory, "deprecated.count"), deprecated.size + "\n");
+console.log("Listed " + programs.size + " docs pages in " + count + " programs, leaving out " +
+  deprecated.size + " deprecated ones and names.");
 EOF
 
 #
@@ -301,5 +315,7 @@ description+=" [Node.js $node_version API documentation]($docs_url) names and th
 description+=" reach in node, each checked to exist with the same type as in node, and the"
 description+=" behaviour checks in [compat/node]($repository_url), whose output and exit code must"
 description+=" match node's. $left_out documented names that node itself does not give an ES"
-description+=" module, such as \`require\`, are left out."
+description+=" module, such as \`require\`, are left out, and so are the $(cat "$programs_directory/deprecated.count")"
+description+=" modules and names the documentation marks deprecated, such as \`node:punycode\`,"
+description+=" because jsn leaves out what node deprecates."
 compat_write_checklist "Node.js compatibility" "$description" "$results_file"

@@ -24,4 +24,4 @@ scripts/test-smoke.sh zig-out/bin/jsn examples/node/path/posix.js
 
 ## Adding an example
 
-An example is just its `.js` file. It must print the same on every platform the smoke tests run on, so it prints only the end of a path that depends on where it runs, and uses `path.posix` or `path.win32` rather than `path` where the two differ. `node:punycode` has no folder, because node prints a deprecation warning holding its process id when a program loads it, which no executable could match. A new module's folder needs its own smoke test script with its `.md` file, copied from `scripts/test-node-path.sh` and its `.md` file.
+An example is just its `.js` file. It must print the same on every platform the smoke tests run on, so it prints only the end of a path that depends on where it runs, and uses `path.posix` or `path.win32` rather than `path` where the two differ. Examples use nothing node deprecates, since jsn leaves it out, as [docs/scope.md](../../docs/scope.md) lists. A new module's folder needs its own smoke test script with its `.md` file, copied from `scripts/test-node-path.sh` and its `.md` file.

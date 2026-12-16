@@ -525,12 +525,49 @@ pub fn __write_wrapper(
     source: []const u8,
     analysis: *const Analysis,
 ) std.Io.Writer.Error!void {
+    try __write_wrapper_head(writer, analysis);
+    try __write_body(writer, source);
+    try __write_wrapper_tail(writer, analysis);
+}
+
+//
+// Returns the text the wrapped module of wrapper_source has before the module's own text, for a
+// FramedReader, which streams the module's text from its file between this and wrapper_tail.
+// The caller owns it.
+//
+pub fn wrapper_head(gpa: Allocator, analysis: *const Analysis) Allocator.Error![]u8 {
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    errdefer output.deinit();
+    __write_wrapper_head(&output.writer, analysis) catch return error.OutOfMemory;
+    return output.toOwnedSlice();
+}
+
+//
+// Returns the text the wrapped module of wrapper_source has after the module's own text. The
+// caller owns it.
+//
+pub fn wrapper_tail(gpa: Allocator, analysis: *const Analysis) Allocator.Error![]u8 {
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    errdefer output.deinit();
+    __write_wrapper_tail(&output.writer, analysis) catch return error.OutOfMemory;
+    return output.toOwnedSlice();
+}
+
+//
+// Writes the loader's import, the require table and the start of the module's function.
+//
+pub fn __write_wrapper_head(writer: *std.Io.Writer, analysis: *const Analysis) std.Io.Writer.Error!void {
     try writer.writeAll(wrapper_import);
     try write_string_literal(writer, loader_specifier);
     try writer.writeAll("; const __jsn_module = __jsn_loader(import.meta, ");
     try __write_require_table(writer, analysis.require_specifiers.items);
     try writer.writeAll(", " ++ factory_prefix);
-    try __write_body(writer, source);
+}
+
+//
+// Writes the end of the module's function and the module's exports.
+//
+pub fn __write_wrapper_tail(writer: *std.Io.Writer, analysis: *const Analysis) std.Io.Writer.Error!void {
     try writer.writeAll("\n});\n");
     try writer.writeAll("const __jsn_exports = __jsn_loader.finish(__jsn_module);\n");
     try writer.writeAll("export { __jsn_exports as default, __jsn_exports as \"module.exports\" };\n");
@@ -569,12 +606,30 @@ pub fn __write_esm_require_source(
     source: []const u8,
     specifiers: []const []u8,
 ) std.Io.Writer.Error!void {
+    try __write_esm_require_head(writer, specifiers);
+    try __write_body(writer, source);
+}
+
+//
+// Returns the text esm_require_source puts before the module's own text, for a FramedReader,
+// which streams the module's text from its file after it. The caller owns it.
+//
+pub fn esm_require_head(gpa: Allocator, specifiers: []const []u8) Allocator.Error![]u8 {
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    errdefer output.deinit();
+    __write_esm_require_head(&output.writer, specifiers) catch return error.OutOfMemory;
+    return output.toOwnedSlice();
+}
+
+//
+// Writes the loader's import and the require table of an ES module.
+//
+pub fn __write_esm_require_head(writer: *std.Io.Writer, specifiers: []const []u8) std.Io.Writer.Error!void {
     try writer.writeAll(esm_require_import);
     try write_string_literal(writer, loader_specifier);
     try writer.writeAll("; __jsn_register_requires(import.meta, ");
     try __write_require_table(writer, specifiers);
     try writer.writeAll("); ");
-    try __write_body(writer, source);
 }
 
 //

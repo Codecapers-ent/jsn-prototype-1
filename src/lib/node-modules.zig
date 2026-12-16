@@ -31,7 +31,6 @@ pub const modules = [_]NodeModule{
     .{ .name = "path", .source = @embedFile("../node/path.js") },
     .{ .name = "path/posix", .source = @embedFile("../node/path-posix.js") },
     .{ .name = "path/win32", .source = @embedFile("../node/path-win32.js") },
-    .{ .name = "punycode", .source = @embedFile("../node/punycode.js") },
     .{ .name = "querystring", .source = @embedFile("../node/querystring.js") },
 };
 
