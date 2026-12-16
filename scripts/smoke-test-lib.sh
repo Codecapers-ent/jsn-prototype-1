@@ -186,8 +186,21 @@ smoke_test_compare_with_node() {
   #
   # examples/package.json sets "type": "module", so node loads every example as an ES module,
   # which is what jsn compiles it as. An example outside examples/ needs a package.json like it.
+  # When smoke_test_node_runs_transpiled is 1, node runs the JavaScript TypeScript makes from the
+  # example instead, as a .mjs file, since node v26 only erases types and refuses the TypeScript
+  # features that emit code.
   #
-  smoke_test_run_three_ways "$folder" "$work_directory/node" node "$entry"
+  local reference=$entry
+  if [ "$smoke_test_node_runs_transpiled" -eq 1 ]; then
+    reference="$work_directory/transpiled.mjs"
+    if ! node "$repository_root_for_smoke_tests/scripts/transpile-typescript.mjs" "$entry" \
+      "$reference" "$smoke_test_typescript_directory" > "$work_directory/transpile.txt" 2>&1; then
+      echo "FAIL: $example: TypeScript could not make the JavaScript to run with node:" >&2
+      head -n 20 "$work_directory/transpile.txt" | sed 's/^/  /' >&2
+      return 1
+    fi
+  fi
+  smoke_test_run_three_ways "$folder" "$work_directory/node" node "$reference"
 
   #
   # An example that node itself cannot finish in time is not a reference, so it fails here rather
@@ -244,6 +257,31 @@ smoke_test_make_work_directory() {
   mkdir -p "$repository_root/tmp"
   smoke_test_work_directory=$(mktemp -d "$repository_root/tmp/smoke-test.XXXXXX")
   trap 'rm -rf "$smoke_test_work_directory"' EXIT
+}
+
+#
+# Whether node runs the JavaScript that TypeScript's transpileModule makes from each example, with
+# scripts/transpile-typescript.mjs, rather than the example itself. A smoke test of a TypeScript
+# feature that emits code, such as enums, sets it to 1 with smoke_test_require_typescript.
+#
+smoke_test_node_runs_transpiled=0
+smoke_test_typescript_directory=""
+repository_root_for_smoke_tests=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+#
+# Checks that TypeScript is installed in tmp/node-tools, where scripts/install-typescript.sh puts
+# it, and makes node run the JavaScript it makes from each example. Prints FAIL with how to
+# install it and returns 1 when it is not there.
+#
+smoke_test_require_typescript() {
+  smoke_test_typescript_directory="$repository_root_for_smoke_tests/tmp/node-tools"
+  if [ ! -f "$smoke_test_typescript_directory/node_modules/typescript/lib/typescript.js" ]; then
+    echo "FAIL: This smoke test runs the JavaScript that TypeScript makes from each example with" \
+      "node, and TypeScript is not installed in tmp/node-tools. Run" \
+      "scripts/install-typescript.sh once, then run this again." >&2
+    return 1
+  fi
+  smoke_test_node_runs_transpiled=1
 }
 
 #

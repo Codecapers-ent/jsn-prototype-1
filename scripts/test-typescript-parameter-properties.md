@@ -1,0 +1,17 @@
+# test-typescript-parameter-properties.sh
+
+A smoke test of TypeScript's parameter properties. It compiles each `.ts` file in `examples/typescript/parameter-properties` and its subfolders with the given compiler and runs the executable, and runs the JavaScript that the TypeScript compiler's `transpileModule` makes from the file, to ES2022, with node v26, through [transpile-typescript.mjs](../scripts/transpile-typescript.mjs). Node v26 runs a `.ts` file itself only by erasing its types, and refuses parameter properties, which emit code. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails.
+
+The examples cover constructor parameters with `public`, `private`, `protected`, `readonly` or `override`, with defaults, in a derived class, set after the call to `super`, after a directive prologue, and a parameter named `readonly`. jsn turns each into a field of the class, set from the parameter at the start of the constructor, as the TypeScript compiler emits it.
+
+```sh
+zig build
+scripts/install-typescript.sh
+scripts/test-typescript-parameter-properties.sh zig-out/bin/jsn
+```
+
+| Argument | Required | What it does |
+| --- | --- | --- |
+| `<compiler>` | Yes | The path of the jsn compiler to test. |
+
+It sets `smoke_test_find_arguments` to pick the `.ts` files, calls `smoke_test_require_typescript`, which needs TypeScript in `tmp/node-tools` where [install-typescript.sh](install-typescript.md) puts it, and uses `run_example_folder_smoke_tests` from the shared steps in [smoke-test-lib.sh](smoke-test-lib.md), which need node v26 first on the PATH. It prints `PASS` or `FAIL` for each example, with a diff of each difference from node, and goes on after a failure. It exits with code 0 and prints `PASS` when every example behaves exactly like node, and exits with code 1 and prints `FAIL` with the number of failed examples otherwise. [examples/typescript/README.md](../examples/typescript/README.md) says how to add an example. [test-smoke.sh](test-smoke.md) runs every smoke test at once.

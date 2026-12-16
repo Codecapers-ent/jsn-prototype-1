@@ -557,6 +557,7 @@ pub fn __to_parameters_target(gpa: Allocator, parser: *Parser, node: NodeIndex) 
     switch (target.data) {
         .identifier => |name| {
             try __check_assignable_name(parser, name, target.location);
+            parser_module.forget_reference(parser, node);
             const bytes = syntax_tree.string_bytes(parser.tree, name);
             try parse_scopes.declare(gpa, parser, bytes, .parameter, target.location);
         },

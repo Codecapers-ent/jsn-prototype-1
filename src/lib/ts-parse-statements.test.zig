@@ -1023,3 +1023,25 @@ test "parse_statement_list_item frees everything when an allocation fails" {
         \\throw i;
     });
 }
+
+//
+// Parses `source` with parse_statement_list_item and checks that the kind of its node is
+// `expected`.
+//
+fn expect_statement_kind(source: []const u8, expected: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    const node = try parse_statements.parse_statement_list_item(gpa, &fixture.parser);
+    try expectEqualStrings(expected, @tagName(syntax_tree.node_at(&fixture.tree, node).data));
+}
+
+test "parse_statement_list_item reads enums and namespaces" {
+    try expect_statement_kind("enum E { A }", "variable_declaration");
+    try expect_statement_kind("const enum E { A }", "variable_declaration");
+    try expect_statement_kind("namespace N { f(); }", "variable_declaration");
+    try expect_statement_kind("module M { f(); }", "variable_declaration");
+    try expect_statement_kind("namespace N { type T = 1; }", "empty_statement");
+    try expect_statement_kind("namespace\nN", "expression_statement");
+}

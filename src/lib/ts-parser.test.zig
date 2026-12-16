@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const parse_scopes = @import("ts-parse-scopes.zig");
 const parser_module = @import("ts-parser.zig");
 const printer = @import("syntax-tree-printer.zig");
 const syntax_tree = @import("syntax-tree.zig");
@@ -575,6 +576,63 @@ test "node_pointer returns the node for a rule to change" {
     const index = try parser_module.parse_identifier_reference(gpa, parser);
     parser_module.node_pointer(parser, index).is_parenthesized = true;
     try expect(syntax_tree.node_at(&fixture.tree, index).is_parenthesized);
+}
+
+test "parse_identifier_reference records references only while a rule records them" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+
+    _ = try parser_module.parse_identifier_reference(gpa, parser);
+    try expectEqual(0, parser.references.items.len);
+    parser.records_references = 1;
+    const second = try parser_module.parse_identifier_reference(gpa, parser);
+    const third = try parser_module.parse_identifier_reference(gpa, parser);
+    parser.records_references = 0;
+    try expectEqual(2, parser.references.items.len);
+    try expectEqual(second, parser.references.items[0].node);
+    try expectEqual(0, parser.references.items[0].declared_depth);
+    try expectEqual(third, parser.references.items[1].node);
+}
+
+test "record_reference notes the depth of the scope that declares the name" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a   ");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+
+    try parse_scopes.enter_scope(gpa, parser, .function);
+    try parse_scopes.declare(gpa, parser, "a", .lexical, .{ .line = 1, .column = 1 });
+    const node = try parser_module.parse_identifier_reference(gpa, parser);
+    parser.records_references = 1;
+    try parser_module.record_reference(gpa, parser, node);
+    parser.records_references = 0;
+    try parse_scopes.exit_scope(gpa, parser);
+    try expectEqual(1, parser.references.items.len);
+    try expectEqual(1, parser.references.items[0].declared_depth);
+}
+
+test "forget_reference drops the record of one node and leaves the rest" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+
+    parser.records_references = 1;
+    const first = try parser_module.parse_identifier_reference(gpa, parser);
+    const second = try parser_module.parse_identifier_reference(gpa, parser);
+    const third = try parser_module.parse_identifier_reference(gpa, parser);
+    parser.records_references = 0;
+    parser_module.forget_reference(parser, second);
+    try expectEqual(2, parser.references.items.len);
+    try expectEqual(first, parser.references.items[0].node);
+    try expectEqual(third, parser.references.items[1].node);
+    parser_module.forget_reference(parser, second);
+    try expectEqual(2, parser.references.items.len);
 }
 
 test "begin_list, push_list_item and finish_list build a list from the scratch stack" {

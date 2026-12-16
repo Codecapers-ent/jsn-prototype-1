@@ -1168,7 +1168,7 @@ fn expect_parameter(
     const parser = &test_parser.parser;
     parser.context.in_parameters = true;
     try parse_scopes_enter_function(gpa, parser);
-    const parameter = try parse_functions.parse_parameter(gpa, parser);
+    const parameter = try parse_functions.parse_parameter(gpa, parser, false);
     try expect_tree(&test_parser, parameter, expected);
     try expectEqual(kind, parser.current.kind);
 }
@@ -1186,7 +1186,7 @@ fn expect_parameter_error(source: []const u8, line: u64, column: u64) !void {
     const parser = &test_parser.parser;
     parser.context.in_parameters = true;
     try parse_scopes_enter_function(gpa, parser);
-    try expectError(error.InvalidSyntax, parse_functions.parse_parameter(gpa, parser));
+    try expectError(error.InvalidSyntax, parse_functions.parse_parameter(gpa, parser, false));
     try expect_location(&test_parser, line, column);
 }
 
@@ -1243,7 +1243,7 @@ fn parse_parameter_with_allocator(gpa: Allocator) !void {
     const parser = &test_parser.parser;
     parser.context.in_parameters = true;
     try parse_scopes.enter_scope(gpa, parser, .function);
-    _ = try parse_functions.parse_parameter(gpa, parser);
+    _ = try parse_functions.parse_parameter(gpa, parser, false);
 }
 
 test "parse_parameter frees everything when memory runs out" {
@@ -1513,4 +1513,44 @@ test "each syntax error of ts-parse-functions.zig gives its own message" {
         parse_parameters_and_body,
         "Expected `}` to end the function body.",
     );
+}
+
+test "parse_parameter reads a parameter property only where it is allowed" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "public a = 1, readonly: number");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    parser.context.in_parameters = true;
+    try parse_scopes_enter_function(gpa, parser);
+    const property = try parse_functions.parse_parameter(gpa, parser, true);
+    try expect_tree(
+        &test_parser,
+        property,
+        "assignment_pattern{ left=identifier:a right=numeric_literal:1 }",
+    );
+    try expectEqual(1, parser.parameter_properties.items.len);
+    _ = try parser_module.expect(gpa, parser, .comma, "Expected `,` here.");
+    const name = try parse_functions.parse_parameter(gpa, parser, true);
+    try expect_tree(&test_parser, name, "identifier:readonly");
+    try expectEqual(1, parser.parameter_properties.items.len);
+    try expect_parameter_error("public a", 1, 1);
+}
+
+test "parse_parameters passes the constructor's flag on once and clears it" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "(private a) (private b)");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    parser.context.in_parameters = true;
+    try parse_scopes_enter_function(gpa, parser);
+    parser.reads_constructor_parameters = true;
+    _ = try parse_functions.parse_parameters(gpa, parser);
+    try expect(!parser.reads_constructor_parameters);
+    try expectEqual(1, parser.parameter_properties.items.len);
+    try expectError(error.InvalidSyntax, parse_functions.parse_parameters(gpa, parser));
+    try expect_location(&test_parser, 1, 14);
 }

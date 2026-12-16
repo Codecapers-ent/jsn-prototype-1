@@ -14,6 +14,7 @@ const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_operators = @import("ts-parse-operators.zig");
+const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
 const parse_patterns = @import("ts-parse-patterns.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
@@ -440,6 +441,8 @@ pub fn __parse_function_parts_check_accessor(
 pub fn parse_parameters(gpa: Allocator, parser: *Parser) ParseError!NodeList {
     assert(parser.context.in_parameters);
 
+    const allows_properties = parser.reads_constructor_parameters;
+    parser.reads_constructor_parameters = false;
     _ = try parser_module.expect(gpa, parser, .left_parenthesis, "Expected `(` here.");
     if (try __parse_parameters_this(gpa, parser)) {
         if (!try parser_module.eat(gpa, parser, .comma)) {
@@ -459,7 +462,7 @@ pub fn parse_parameters(gpa: Allocator, parser: *Parser) ParseError!NodeList {
             try parser_module.push_list_item(gpa, parser, rest);
             break;
         }
-        const parameter = try parse_parameter(gpa, parser);
+        const parameter = try parse_parameter(gpa, parser, allows_properties);
         try parser_module.push_list_item(gpa, parser, parameter);
         if (!try parser_module.eat(gpa, parser, .comma)) {
             break;
@@ -494,17 +497,31 @@ pub fn __parse_parameters_this(gpa: Allocator, parser: *Parser) ParseError!bool 
 }
 
 //
-// Parses one parameter for parse_parameters, other than a rest parameter: a binding target, then an
-// optional `?` and an optional type annotation, which are erased, then an optional default. It
-// declares the target's names in the current scope. Returns the target's node, or an
-// AssignmentPattern node for a parameter with a default.
+// Parses one parameter for parse_parameters, other than a rest parameter: a binding target, or a
+// parameter property's modifiers and name when `allows_properties` says the parameters are a class
+// constructor's, then an optional `?` and an optional type annotation, which are erased, then an
+// optional default. It declares the target's names in the current scope. Returns the target's
+// node, or an AssignmentPattern node for a parameter with a default.
 //
-pub fn parse_parameter(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+pub fn parse_parameter(
+    gpa: Allocator,
+    parser: *Parser,
+    allows_properties: bool,
+) ParseError!NodeIndex {
     assert(parser.context.in_parameters);
     assert(parser.current.kind != .ellipsis);
 
     const location = parser.current.location;
-    const target = try parse_patterns.parse_binding_target(gpa, parser, .parameter);
+    var target: NodeIndex = undefined;
+    if (try parse_parameter_properties.is_modifier_start(gpa, parser)) {
+        target = try parse_parameter_properties.parse_parameter_property(
+            gpa,
+            parser,
+            allows_properties,
+        );
+    } else {
+        target = try parse_patterns.parse_binding_target(gpa, parser, .parameter);
+    }
     _ = try parser_module.eat(gpa, parser, .question);
     if (parser.current.kind == .colon) {
         try parse_types.parse_type_annotation(gpa, parser);

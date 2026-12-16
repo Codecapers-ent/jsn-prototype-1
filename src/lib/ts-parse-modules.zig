@@ -9,7 +9,9 @@
 const std = @import("std");
 const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_classes = @import("ts-parse-classes.zig");
+const parse_enums = @import("ts-parse-enums.zig");
 const parse_functions = @import("ts-parse-functions.zig");
+const parse_namespaces = @import("ts-parse-namespaces.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
@@ -457,7 +459,10 @@ pub fn parse_export_declaration(
         parser_module.is_keyword(parser, .function) or
         parser_module.is_keyword(parser, .class) or
         try parse_statements.is_async_function_start(gpa, parser) or
-        try parse_statements.is_abstract_class_start(gpa, parser);
+        try parse_statements.is_abstract_class_start(gpa, parser) or
+        try parse_enums.is_enum_declaration_start(gpa, parser) or
+        (parser.current.kind == .identifier and
+            try parse_namespaces.is_namespace_declaration_start(gpa, parser));
     if (!is_declaration) {
         return parser_module.fail(
             parser,
@@ -473,6 +478,13 @@ pub fn parse_export_declaration(
     const declaration_node = parser_module.node_pointer(parser, declaration);
     if (declaration_node.data == .empty_statement) {
         // An exported overload signature, which is erased and exports nothing.
+        return declaration;
+    }
+    if (declaration_node.data == .expression_statement) {
+        //
+        // An enum or namespace that adds to one the module already declared, and exported, so
+        // it exports nothing new.
+        //
         return declaration;
     }
     return parser_module.add_node(gpa, parser, location, .{

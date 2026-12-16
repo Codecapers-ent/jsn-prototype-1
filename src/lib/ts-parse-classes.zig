@@ -12,6 +12,7 @@ const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_functions = @import("ts-parse-functions.zig");
+const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
 const parse_member_call = @import("ts-parse-member-call.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_primary = @import("ts-parse-primary.zig");
@@ -131,6 +132,12 @@ pub const ClassState = struct {
     // The private names the elements so far declare.
     //
     private_names: PrivateNameMap,
+
+    //
+    // The fields the constructor's parameter properties declare, which go at the start of the
+    // class body.
+    //
+    parameter_fields: NodeList = syntax_tree.empty_node_list,
 };
 
 //
@@ -198,7 +205,13 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
             try parser_module.push_list_item(gpa, parser, index);
         }
     }
-    const body = try parser_module.finish_list(gpa, parser, start);
+    const elements = try parser_module.finish_list(gpa, parser, start);
+    const body = try parse_parameter_properties.prepend_fields(
+        gpa,
+        parser,
+        class_state.parameter_fields,
+        elements,
+    );
     try parser_module.advance(gpa, parser);
     const class: syntax_tree.Class = .{
         .id = id,
@@ -600,16 +613,28 @@ pub fn __parse_class_element_method(
     if (parser.current.kind != .left_parenthesis and parser.current.kind != .less) {
         return parser_module.fail(parser, parser.current.location, "Expected `(` here.");
     }
-    const value = try parse_functions.parse_method(
+    const properties_start = parser.parameter_properties.items.len;
+    parser.reads_constructor_parameters = kind == .constructor;
+    const parsed = try parse_functions.parse_method(
         gpa,
         parser,
         method_kind,
         modifiers.is_async,
         modifiers.is_generator,
         parser.current.location,
-    ) orelse return null;
+    );
+    const value = parsed orelse {
+        parser.parameter_properties.shrinkRetainingCapacity(properties_start);
+        return null;
+    };
     if (kind == .constructor) {
         class_state.has_constructor = true;
+        class_state.parameter_fields = try parse_parameter_properties.build_constructor_parts(
+            gpa,
+            parser,
+            properties_start,
+            value,
+        );
     }
     parser_module.node_pointer(parser, value).data.function_expression.source_start =
         element.method_start;

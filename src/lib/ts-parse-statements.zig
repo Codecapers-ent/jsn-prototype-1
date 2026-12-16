@@ -10,7 +10,9 @@ const std = @import("std");
 const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_control_flow = @import("ts-parse-control-flow.zig");
+const parse_enums = @import("ts-parse-enums.zig");
 const parse_functions = @import("ts-parse-functions.zig");
+const parse_namespaces = @import("ts-parse-namespaces.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_patterns = @import("ts-parse-patterns.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
@@ -45,6 +47,9 @@ pub fn parse_statement_list_item(
     if (parser_module.is_keyword(parser, .class)) {
         return parse_classes.parse_class(gpa, parser, .declaration);
     }
+    if (try parse_enums.is_enum_declaration_start(gpa, parser)) {
+        return parse_enums.parse_enum_declaration(gpa, parser, null);
+    }
     if (parser_module.is_keyword(parser, .let) or parser_module.is_keyword(parser, .@"const")) {
         //
         // `let` is a reserved word in strict mode code, so it always starts a declaration.
@@ -70,6 +75,9 @@ pub fn parse_statement_list_item(
         if (try parse_ambient.is_ambient_declaration_start(gpa, parser)) {
             try parse_ambient.parse_ambient_declaration(gpa, parser);
             return parser_module.add_node(gpa, parser, location, .empty_statement);
+        }
+        if (try parse_namespaces.is_namespace_declaration_start(gpa, parser)) {
+            return parse_namespaces.parse_namespace_statement(gpa, parser);
         }
     }
     return parse_statement(gpa, parser);
