@@ -2,9 +2,8 @@
 // node:querystring, node's parser and writer of URL query strings, written in JavaScript and
 // compiled into a program that imports it. The code below lib/querystring.js's copyright notice
 // is node's own lib/querystring.js and lib/internal/querystring.js from v26.15.0, with node's
-// primordials written as ordinary method calls. jsn has no Buffer yet, so unescapeBuffer gives a
-// Uint8Array and its bytes are decoded as UTF-8 by decodeUtf8. docs/node-modules.md explains how
-// built-in modules work.
+// primordials written as ordinary method calls, so unescapeBuffer gives a Buffer, as in node.
+// docs/node-modules.md explains how built-in modules work.
 //
 
 // Copyright Joyent, Inc. and other Node contributors.
@@ -28,66 +27,12 @@
 // OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+import { Buffer } from "node:buffer"
+
 function invalidUri() {
   const error = new URIError("URI malformed")
   error.code = "ERR_INVALID_URI"
   return error
-}
-
-// Decodes UTF-8 bytes as node's Buffer.toString does: each byte that starts no valid sequence
-// becomes U+FFFD.
-function decodeUtf8(bytes) {
-  let out = ""
-  let i = 0
-  while (i < bytes.length) {
-    const byte = bytes[i]
-    if (byte < 0x80) {
-      out += String.fromCharCode(byte)
-      i++
-      continue
-    }
-    let need = 0
-    let point = 0
-    let min = 0
-    if (byte >= 0xc2 && byte <= 0xdf) {
-      need = 1
-      point = byte & 0x1f
-      min = 0x80
-    } else if (byte >= 0xe0 && byte <= 0xef) {
-      need = 2
-      point = byte & 0x0f
-      min = 0x800
-    } else if (byte >= 0xf0 && byte <= 0xf4) {
-      need = 3
-      point = byte & 0x07
-      min = 0x10000
-    } else {
-      out += "�"
-      i++
-      continue
-    }
-    let j = 1
-    for (; j <= need; j++) {
-      const next = bytes[i + j]
-      if (next === undefined || (next & 0xc0) !== 0x80) {
-        break
-      }
-      const candidate = (point << 6) | (next & 0x3f)
-      if (j === 1 && ((need === 2 && (candidate < 0x20 || (byte === 0xed && candidate >= 0x360))) ||
-        (need === 3 && (candidate < 0x10 || candidate > 0x10f)))) {
-        break
-      }
-      point = candidate
-    }
-    if (j <= need || point < min) {
-      out += "�"
-      i += j === 1 ? 1 : j
-      continue
-    }
-    out += String.fromCodePoint(point)
-    i += need + 1
-  }
-  return out
 }
 
 const hexTable = new Array(256);
@@ -240,9 +185,9 @@ function unescapeBuffer(s, decodeSpaces) {
   // No encoded bytes: latin1-copy the string without walking %XX.
   if (s.indexOf('%') === -1) {
     if (!decodeSpaces || s.indexOf('+') === -1)
-      return latin1Bytes(s);
+      return Buffer.from(s, 'latin1');
   }
-  const out = new Uint8Array(s.length);
+  const out = Buffer.allocUnsafe(s.length);
   let index = 0;
   let outIndex = 0;
   let currentChar;
@@ -292,7 +237,7 @@ function qsUnescape(s, decodeSpaces) {
   try {
     return decodeURIComponent(s);
   } catch {
-    return decodeUtf8(QueryString.unescapeBuffer(s, decodeSpaces));
+    return QueryString.unescapeBuffer(s, decodeSpaces).toString();
   }
 }
 
@@ -766,16 +711,6 @@ function decodeStr(s, decoder) {
   } catch {
     return QueryString.unescape(s, true);
   }
-}
-
-// The bytes of a string whose characters are all below 256, one byte for each character, as
-// Buffer.from(s, "latin1") gives them.
-function latin1Bytes(s) {
-  const bytes = new Uint8Array(s.length)
-  for (let i = 0; i < s.length; i++) {
-    bytes[i] = s.charCodeAt(i)
-  }
-  return bytes
 }
 
 export default QueryString

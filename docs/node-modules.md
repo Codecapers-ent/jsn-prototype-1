@@ -4,6 +4,7 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 
 | Module | Source | What it gives |
 | --- | --- | --- |
+| `node:buffer` | `src/node/buffer.js` | `Buffer`, with every encoding node has, its read and write methods for numbers, `isUtf8`, `isAscii`, `isLatin1`, `atob`, `btoa`, `constants`, `kMaxLength`, `kStringMaxLength` and `INSPECT_MAX_BYTES`. `transcode` is undefined, as in a node built without ICU, and `Blob`, `File` and `resolveObjectURL` are not here yet. |
 | `node:events` | `src/node/events.js` | `EventEmitter`, `once`, `on`, `getEventListeners`, `listenerCount`, `getMaxListeners`, `setMaxListeners`, `addAbortListener`, `errorMonitor`, `captureRejectionSymbol` and the rest of node's `events`, but `EventEmitterAsyncResource`, which needs `node:async_hooks`. |
 | `node:module` | `src/node/module.js` | `createRequire`, `isBuiltin`, `builtinModules` and `Module`, from the CommonJS loader, as [module-formats.md](module-formats.md) explains. |
 | `node:path` | `src/node/path.js` | Every function of node's `path`, for POSIX and Windows paths, with `path.posix` and `path.win32`. |
@@ -67,6 +68,27 @@ sequenceDiagram
 
 An `"error"` event with no listener throws: the error itself when it is an `Error`, or node's `ERR_UNHANDLED_ERROR` with the value in its message and as its `context`. A listener of `errorMonitor` sees an `"error"` event before its listeners do. Node warns with a `MaxListenersExceededWarning` when an emitter has more listeners for an event than its limit, which jsn does not yet, because it has no `process.emitWarning`, as [scope.md](scope.md) says.
 
+## node:buffer
+
+`node:buffer` is node's own `lib/buffer.js` and `lib/internal/buffer.js` from v26.15.0, so a Buffer behaves as node's does, its errors included. A Buffer is a `FastBuffer`, node's subclass of `Uint8Array`, and the `Buffer` global, from `node:internal/globals/buffer`, is the module's `Buffer`. What node's code reads from its C++ binding, `internalBinding('buffer')`, comes from `node:internal/buffer-binding`, in `src/node/internal/buffer-binding.js`.
+
+```mermaid
+flowchart LR
+    program["Program: Buffer.from(text, 'base64')"] --> buffer["node:buffer<br/>node's lib/buffer.js"]
+    buffer --> internal["node:internal/buffer<br/>FastBuffer, number reads and writes"]
+    buffer --> binding["node:internal/buffer-binding"]
+    internal --> binding
+    binding --> natives["import.meta.jsn<br/>src/runtime/builtins/node-buffer.zig"]
+    binding --> typed["Uint8Array methods<br/>copy, fill, swap"]
+```
+
+- **Strings and bytes.** The natives in `src/runtime/builtins/node-buffer.zig` turn bytes into a string and a string into bytes in node's encodings, `utf8`, `utf16le`, `latin1`, `ascii`, `base64`, `base64url` and `hex`, as node's C++ does: a byte that starts no valid UTF-8 sequence becomes U+FFFD by the WHATWG rules V8 follows, a lone surrogate is written as U+FFFD, a write leaves out a character that does not fit whole, base64 reads either alphabet, skips other characters and stops at `=`, and hex stops at the first pair that is not two digits.
+- **Comparing and searching.** `Buffer.compare`, `buf.compare`, `buf.equals`, `indexOf`, `lastIndexOf` and `includes` call the natives `bufferCompare`, `bufferIndexOf` and `bufferIndexOfByte`, which follow node's rules for negative and too large offsets. A search for a string first writes it into bytes in the search's encoding.
+- **Copying, filling and swapping.** `copy`, `fill` with a string or bytes, and `swap16`, `swap32` and `swap64` use `Uint8Array`'s `set` and `copyWithin` in `node:internal/buffer-binding`, where node uses C++.
+- **The pool.** As in node, `Buffer.from` of a short string and `Buffer.allocUnsafe` cut small buffers from a shared 8 KiB pool. jsn's memory for an `ArrayBuffer` is always cleared, so `allocUnsafe` gives zeros.
+- **Limits.** `kMaxLength` is the largest `ArrayBuffer` jsn makes, 4 GiB, where node allows 2⁵³ - 1, and `kStringMaxLength` is the longest string, 536870888 units, as in node.
+- **Inspecting.** `console.log` shows a Buffer as node does, `<Buffer 68 69>`, through the `util.inspect.custom` method node's code gives `Buffer.prototype`, with at most `INSPECT_MAX_BYTES` bytes and the Buffer's own properties after them.
+
 ## node:util and node:timers
 
 `node:util` and `node:timers/promises` are node's own code from v26.15.0, kept close to node's text, so they give node's results and errors word for word. Node's code reads JavaScript's built-ins through `primordials`, such as `ArrayPrototypePush(list, value)`. jsn gives the same names in `node:internal/primordials`, in `src/node/internal/primordials.js`, which builds them when it loads from the built-ins as they are then, before a program can change them: a method of a prototype becomes a function that takes `this` as its first argument, a getter becomes a function such as `TypedArrayPrototypeGetSymbolToStringTag`, and `Promise`'s static methods are bound to `Promise`. So node's files can be copied with only their `require` lines turned into `import` lines.
@@ -94,6 +116,7 @@ Some of node's globals, such as `EventTarget` and `atob`, are written in JavaScr
 | Module | Globals |
 | --- | --- |
 | `node:internal/globals/abort` | `AbortController` and `AbortSignal`, with `AbortSignal.abort`, `AbortSignal.timeout`, whose timer does not keep the program running, and `AbortSignal.any`. |
+| `node:internal/globals/buffer` | `Buffer`, the `Buffer` of `node:buffer`. |
 | `node:internal/globals/clone` | `structuredClone`, which copies through the HTML structured clone algorithm, keeps cycles and shared references, moves the ArrayBuffers in its `transfer` option, and throws a `DataCloneError` for a value it cannot copy. |
 | `node:internal/globals/dom-exception` | `DOMException`, with its legacy codes and their constants. |
 | `node:internal/globals/encoding` | `TextEncoder`, `TextDecoder` for UTF-8, UTF-16LE and windows-1252, and node's forgiving `atob` and `btoa`. |
@@ -141,13 +164,20 @@ The native object has a null prototype and these members:
 | `typeTag(value)` | What kind of object `value` is, as a short name such as `map`, `promise`, `proxy`, `arguments`, `async_function` or `bigint_wrapper`, or `undefined` for a value that is not an object or is a plain one. `util.types` uses it. |
 | `pid()` | The id of the running process, from `process_id` in the platform layer: the `getpid` system call on Linux, `getpid` on macOS and `GetCurrentProcessId` on Windows. Warnings print it as node does. |
 | `monotonicMilliseconds()` | A clock in milliseconds that only goes forward, from `monotonic_nanoseconds` in the platform layer. `util.throttle` reads it, as node reads libuv's clock. |
+| `bufferSlice(view, encoding, start, end)` | The string of a view's bytes from `start` to `end` in one of node's encodings, which `node:internal/buffer-binding` numbers. It throws node's error when the string would be too long. |
+| `bufferWrite(view, string, encoding, offset, length)` | Writes `string` into a view's bytes from `offset`, at most `length` of them, in an encoding, and gives how many it wrote. |
+| `byteLengthUtf8(string)`, `stringLengthUtf8(view)` | How many bytes a string takes as UTF-8, and how many UTF-16 units UTF-8 bytes make. |
+| `bufferCompare(a, b, aStart, aEnd, bStart, bEnd)` | -1, 0 or 1 as a range of `a`'s bytes sorts before, with or after a range of `b`'s. |
+| `bufferIndexOf(view, needle, offset, ucs2, forward)`, `bufferIndexOfByte(view, byte, offset, forward)` | Where bytes or one byte first are from `offset` on, or last are at or before it, or -1, by node's rules for offsets; `ucs2` searches by whole UTF-16 units. |
+| `isUtf8(view)`, `isAscii(view)`, `isLatin1(string)` | Whether bytes are valid UTF-8 or all ASCII, and whether a string fits Latin-1. |
+| `bufferMaxLength`, `stringMaxLength` | The largest `ArrayBuffer` and the longest string jsn makes. |
 | `requireFacade(index)` | What `require` gives for ES module `index`: its namespace, with `__esModule` added when it has a default export. |
 
 The module functions are for the CommonJS loader, [module-formats.md](module-formats.md) explains how it uses them.
 
 ## Internal modules
 
-`src/lib/node-modules.zig` marks some modules internal, such as `node:internal/commonjs`, the CommonJS loader, `node:internal/errors`, node's errors with a code for the other built-in modules to throw, `node:internal/primordials`, `node:internal/warnings`, the parts of `node:util` under `node:internal/util/`, and the modules that define globals. Only source the compiler writes itself, the wrapper around a CommonJS module and the require table of an ES module, can import one, so a program that names `node:internal/commonjs` gets a missing module, as in node. Built-in modules can import them too.
+`src/lib/node-modules.zig` marks some modules internal, such as `node:internal/commonjs`, the CommonJS loader, `node:internal/errors`, node's errors with a code for the other built-in modules to throw, `node:internal/primordials`, `node:internal/warnings`, `node:internal/buffer` and `node:internal/buffer-binding`, the parts of `node:buffer`, the parts of `node:util` under `node:internal/util/`, and the modules that define globals. Only source the compiler writes itself, the wrapper around a CommonJS module and the require table of an ES module, can import one, so a program that names `node:internal/commonjs` gets a missing module, as in node. Built-in modules can import them too.
 
 None of these compile or run code from text, so the rule against dynamic compilation in [scope.md](scope.md) holds for the built-in modules as for the rest of jsn.
 
@@ -167,7 +197,7 @@ None of these compile or run code from text, so the rule against dynamic compila
 
 ## Deprecated modules and functions
 
-jsn leaves out what Node.js deprecates, as [scope.md](scope.md) lists, so `node:punycode` (DEP0040) is not a built-in module, `node:path` has no `_makeLong` (DEP0080), `node:util` has no `isArray`, `_extend`, `toUSVString` or `is...` functions, `util.types` has no `isNativeError`, and `node:timers` has no `active`, `enroll`, `unenroll` or `_unrefActive`. A new module leaves out its deprecated functions and options in the same way.
+jsn leaves out what Node.js deprecates, as [scope.md](scope.md) lists, so `node:punycode` (DEP0040) is not a built-in module, `node:path` has no `_makeLong` (DEP0080), `node:util` has no `isArray`, `_extend`, `toUSVString` or `is...` functions, `util.types` has no `isNativeError`, `node:timers` has no `active`, `enroll`, `unenroll` or `_unrefActive`, calling `Buffer()` or `new Buffer()` (DEP0005) throws a `TypeError` that names `Buffer.alloc`, `Buffer.allocUnsafe` and `Buffer.from`, and a Buffer has no `slice` of its own (DEP0158), so `buf.slice()` is `Uint8Array.prototype.slice`, which copies the bytes where node's gave a view of them; `buf.subarray()` gives the view. A new module leaves out its deprecated functions and options in the same way.
 
 ## Adding a module
 

@@ -26,11 +26,15 @@ pub const NodeModule = struct {
 // Every built-in module, by name.
 //
 pub const modules = [_]NodeModule{
+    .{ .name = "buffer", .source = @embedFile("../node/buffer.js") },
     .{ .name = "events", .source = @embedFile("../node/events.js") },
     .{ .name = "internal/assert/myers_diff", .source = @embedFile("../node/internal/assert/myers_diff.js"), .is_internal = true },
+    .{ .name = "internal/buffer", .source = @embedFile("../node/internal/buffer.js"), .is_internal = true },
+    .{ .name = "internal/buffer-binding", .source = @embedFile("../node/internal/buffer-binding.js"), .is_internal = true },
     .{ .name = "internal/commonjs", .source = @embedFile("../node/internal/commonjs.js"), .is_internal = true },
     .{ .name = "internal/errors", .source = @embedFile("../node/internal/errors.js"), .is_internal = true },
     .{ .name = "internal/globals/abort", .source = @embedFile("../node/internal/globals/abort.js"), .is_internal = true },
+    .{ .name = "internal/globals/buffer", .source = @embedFile("../node/internal/globals/buffer.js"), .is_internal = true },
     .{ .name = "internal/globals/clone", .source = @embedFile("../node/internal/globals/clone.js"), .is_internal = true },
     .{ .name = "internal/globals/dom-exception", .source = @embedFile("../node/internal/globals/dom-exception.js"), .is_internal = true },
     .{ .name = "internal/globals/encoding", .source = @embedFile("../node/internal/globals/encoding.js"), .is_internal = true },
@@ -85,6 +89,7 @@ pub const GlobalModule = struct {
 //
 pub const global_modules = [_]GlobalModule{
     .{ .name = "internal/globals/abort", .globals = &.{ "AbortController", "AbortSignal" } },
+    .{ .name = "internal/globals/buffer", .globals = &.{"Buffer"} },
     .{ .name = "internal/globals/clone", .globals = &.{"structuredClone"} },
     .{ .name = "internal/globals/dom-exception", .globals = &.{"DOMException"} },
     .{ .name = "internal/globals/encoding", .globals = &.{ "TextEncoder", "TextDecoder", "atob", "btoa" } },

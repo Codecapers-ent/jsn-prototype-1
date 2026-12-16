@@ -191,6 +191,29 @@ export const ERR_PARSE_ARGS_UNKNOWN_OPTION = makeNodeError(TypeError, "ERR_PARSE
   return `Unknown option '${option}'${suggestDashDash}`;
 });
 export const ERR_THROTTLED = makeNodeError(Error, "ERR_THROTTLED", () => "The call was dropped by the throttled function");
+export const ERR_BUFFER_OUT_OF_BOUNDS = makeNodeError(RangeError, "ERR_BUFFER_OUT_OF_BOUNDS", (name = undefined) => {
+  if (name) {
+    return `"${name}" is outside of buffer bounds`;
+  }
+  return "Attempt to access memory outside buffer bounds";
+});
+export const ERR_INVALID_BUFFER_SIZE = makeNodeError(RangeError, "ERR_INVALID_BUFFER_SIZE", size => `Buffer size must be a multiple of ${size}`);
+export const ERR_INVALID_STATE = makeNodeError(Error, "ERR_INVALID_STATE", state => `Invalid state: ${state}`);
+ERR_INVALID_STATE.TypeError = makeNodeError(TypeError, "ERR_INVALID_STATE", state => `Invalid state: ${state}`);
+ERR_INVALID_STATE.RangeError = makeNodeError(RangeError, "ERR_INVALID_STATE", state => `Invalid state: ${state}`);
+
+// node's genericNodeError: an Error with the given message and extra properties.
+export function genericNodeError(message, errorProperties) {
+  const error = new Error(message);
+  Object.assign(error, errorProperties);
+  return error;
+}
+
+export function validateBuffer(buffer, name = "buffer") {
+  if (!ArrayBuffer.isView(buffer)) {
+    throw new ERR_INVALID_ARG_TYPE(name, ["Buffer", "TypedArray", "DataView"], buffer);
+  }
+}
 export const ERR_UNKNOWN_ENCODING = makeNodeError(TypeError, "ERR_UNKNOWN_ENCODING", encoding => `Unknown encoding: ${encoding}`);
 
 // node's AbortError, which an aborted operation rejects or throws with.
