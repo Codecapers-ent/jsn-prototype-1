@@ -235,6 +235,12 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 
 **Fix.** Refuse parameter properties, as `erasableSyntaxOnly` does, and declare each field in the class body.
 
+### `<` is both a comparison and the start of type arguments
+
+**Problem.** After an expression, `<` can be the less-than operator or the start of type arguments, so the same text means different things in JavaScript and TypeScript. `f < a, b > (c)` is two comparisons in JavaScript and a call of `f` with type arguments in TypeScript, and `a < b >\nc` is a comparison in JavaScript but `a<b>` followed by `c` in TypeScript. TypeScript decides by trying to read types up to a `>` and looking at the token after it, so whether a `<` is an operator depends on tokens far to its right. jsn decides the same way in `is_type_arguments_ahead` in `src/lib/ts-parse-type-arguments.zig`, which looks ahead through the tokens rather than trying to read types, and can refuse a program TypeScript reads as comparisons.
+
+**Fix.** Mark type arguments in an expression so they cannot be read as comparisons, for instance by requiring `::<` as Rust does, or refuse a `<` that could be read either way and make the program add brackets.
+
 ### Auto-accessors hide a field behind a made-up name
 
 **Problem.** `accessor x = 1` declares a getter and a setter and a private field that holds the value, so the class has a field its source never names. TypeScript names it `#x_accessor_storage`, or `#x_1_accessor_storage` when that name is taken, and `#_a_accessor_storage` for a name such as `"k"` or `5`, so the name an error message shows depends on what else the file declares. A static one reads its field through the class's name, so a subclass reaches the parent's field, but a class expression with no name needs a variable TypeScript adds. A computed name, `accessor [key()]`, needs a variable too, since the getter and the setter would each run it. `accessor` followed by no name on its line is the element's own name. jsn builds the field, the getter and the setter in `ts-parse-auto-accessors.zig`, as TypeScript emits them, and refuses the computed and the unnamed static cases.

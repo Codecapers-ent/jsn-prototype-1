@@ -2114,3 +2114,86 @@ test "parse_subscripts leaves a `!` on the next line to the next statement" {
     try expect(test_parser.parser.current.kind == .bang);
     try expect(test_parser.parser.current.location.line == 2);
 }
+
+test "parse_subscripts erases the type arguments of a call and of `new`" {
+    try expect_parse(
+        "make<Map<string, number>>(a)",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: Identifier make
+        \\  arguments:
+        \\    Identifier a
+    );
+    try expect_parse(
+        "new Stack<number>()",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\NewExpression
+        \\  callee: Identifier Stack
+    );
+    try expect_parse(
+        "a.b<string>`c`",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\TaggedTemplateExpression
+        \\  tag: MemberExpression
+        \\    object: Identifier a
+        \\    property: Identifier b
+        \\  quasi: TemplateLiteral
+        \\    quasis:
+        \\      TemplateElement cooked="c" raw="c" tail
+    );
+}
+
+test "parse_subscripts leaves a `<` that is the less-than operator" {
+    const gpa = std.testing.allocator;
+    var test_parser: operators_test.TestParser = undefined;
+    defer operators_test.deinit_test_parser(gpa, &test_parser);
+    try operators_test.init_test_parser(gpa, &test_parser, "a < b > c", setup_module);
+    const node = try parse_left_hand_side_or_arrow_with_arrow(gpa, &test_parser.parser);
+    try expect(syntax_tree.node_at(&test_parser.tree, node).data == .identifier);
+    try expect(test_parser.parser.current.kind == .less);
+}
+
+test "parse_left_hand_side_or_arrow reads type parameters of an async arrow function" {
+    try expect_parse(
+        "async <T>(a: T) => a",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\ArrowFunctionExpression expression async
+        \\  params:
+        \\    Identifier a
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "async<T>(a)",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\CallExpression
+        \\  callee: Identifier async
+        \\  arguments:
+        \\    Identifier a
+    );
+}
+
+test "__parse_subscripts_optional erases the type arguments of an optional call" {
+    try expect_parse(
+        "a?.<string>(b)",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        \\ChainExpression
+        \\  expression: CallExpression optional
+        \\    callee: Identifier a
+        \\    arguments:
+        \\      Identifier b
+    );
+    try expect_parse_error(
+        "a?.<string>.b",
+        setup_module,
+        parse_left_hand_side_or_arrow_with_arrow,
+        1,
+        12,
+        "Expected `(` after the type arguments of an optional call.",
+    );
+}

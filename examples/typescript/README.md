@@ -29,6 +29,7 @@ Every `.ts` file in a feature folder, searched recursively, is an example, and t
 | `parameter-properties` | [test-typescript-parameter-properties.sh](../../scripts/test-typescript-parameter-properties.md) | Constructor parameters with `public`, `private`, `protected`, `readonly` or `override`. |
 | `parameters` | [test-typescript-parameters.sh](../../scripts/test-typescript-parameters.md) | Optional parameters, typed rest parameters and the `this` parameter. |
 | `type-annotations` | [test-typescript-type-annotations.sh](../../scripts/test-typescript-type-annotations.md) | Type annotations on parameters, on variables and on what functions and methods return. |
+| `type-arguments` | [test-typescript-type-arguments.sh](../../scripts/test-typescript-type-arguments.md) | Type arguments in calls, `new`, tagged templates and optional calls, and instantiation expressions. |
 | `type-assertions` | [test-typescript-type-assertions.sh](../../scripts/test-typescript-type-assertions.md) | Type assertions with `as`, `as const` and `satisfies`, and the non-null assertion `!`. |
 | `type-only-imports` | [test-typescript-type-only-imports.sh](../../scripts/test-typescript-type-only-imports.md) | `import type`, `export type { }` and `export { type X }`, which load nothing. |
 | `types` | [test-typescript-types.sh](../../scripts/test-typescript-types.md) | The types an annotation holds: unions, literals, arrays, tuples, generic, object and function types. |

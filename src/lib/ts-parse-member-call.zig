@@ -15,6 +15,8 @@ const parser_module = @import("ts-parser.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_primary = @import("ts-parse-primary.zig");
+const parse_type_arguments = @import("ts-parse-type-arguments.zig");
+const parse_types = @import("ts-parse-types.zig");
 const syntax_tree = @import("syntax-tree.zig");
 
 const assert = std.debug.assert;
@@ -72,7 +74,8 @@ pub fn parse_left_hand_side_or_arrow(
     var expression = base;
     if (node.data != .arrow_function_expression or node.is_parenthesized) {
         const maybe_async_arrow = can_be_arrow and is_async_name and node.data == .identifier and
-            parser.current.kind == .left_parenthesis and !parser.current.newline_before;
+            (parser.current.kind == .left_parenthesis or parser.current.kind == .less) and
+            !parser.current.newline_before;
         expression = try parse_subscripts(gpa, parser, base, location, .{
             .maybe_async_arrow = maybe_async_arrow,
             .is_new_callee = false,
@@ -103,7 +106,8 @@ pub fn parse_left_hand_side_or_arrow(
 pub const SubscriptOptions = struct {
     //
     // Whether the base is the name `async` at the start of an assignment expression, followed on
-    // the same line by `(`, so the call may turn into the parameters of an async arrow function.
+    // the same line by `(` or by the `<` of type parameters, so the call may turn into the
+    // parameters of an async arrow function.
     //
     maybe_async_arrow: bool,
 
@@ -142,6 +146,16 @@ pub fn parse_subscripts(
             try parse_operators.check_cover_initializer(parser);
             try parser_module.advance(gpa, parser);
             maybe_async_arrow = false;
+            continue;
+        }
+        if (kind == .less and try parse_type_arguments.is_type_arguments_ahead(gpa, parser)) {
+            //
+            // TypeScript's type arguments of a call, a `new` expression or an instantiation
+            // expression, `make<string>("a")`, which are erased. `async<T>(a: T) => a` stays a
+            // possible async arrow function with type parameters.
+            //
+            try parse_operators.check_cover_initializer(parser);
+            try parse_types.parse_type_arguments(gpa, parser);
             continue;
         }
         if (!__parse_subscripts_is_subscript(kind, options.is_new_callee)) {
@@ -245,7 +259,7 @@ pub fn __parse_subscripts_is_subscript(kind: Token.Kind, is_new_callee: bool) bo
 //
 // Parses one optional link, `?.name`, `?.#name`, `?.[expression]` or `?.(arguments)`, after
 // `object`, from the `?.`, and returns the MemberExpression or CallExpression node marked
-// optional.
+// optional. TypeScript's type arguments of an optional call, `?.<T>(arguments)`, are erased.
 //
 pub fn __parse_subscripts_optional(
     gpa: Allocator,
@@ -256,6 +270,16 @@ pub fn __parse_subscripts_optional(
     assert(parser.current.kind == .question_period);
 
     try parser_module.advance(gpa, parser);
+    if (parser.current.kind == .less) {
+        try parse_types.parse_type_arguments(gpa, parser);
+        if (parser.current.kind != .left_parenthesis) {
+            return parser_module.fail(
+                parser,
+                parser.current.location,
+                "Expected `(` after the type arguments of an optional call.",
+            );
+        }
+    }
     switch (parser.current.kind) {
         .left_parenthesis => return __parse_subscripts_call(gpa, parser, object, location, true),
         .left_bracket => {

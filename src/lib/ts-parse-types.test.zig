@@ -551,6 +551,22 @@ test "expect_greater moves past one `>` and leaves the rest of the token" {
     try expectEqualStrings("Expected `>` here.", test_parser.diagnostic.message);
 }
 
+test "expect_greater splits a `>>` while tokens wait in the lookahead" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, ">> (a)");
+    defer deinit_test_parser(gpa, &test_parser);
+    const parser = &test_parser.parser;
+
+    _ = try parser_module.peek_at(gpa, parser, 3);
+    try parse_types.expect_greater(gpa, parser);
+    try expectEqual(.greater, parser.current.kind);
+    try expectEqual(.left_parenthesis, parser.peeked.?.kind);
+    try parse_types.expect_greater(gpa, parser);
+    try expectEqual(.left_parenthesis, parser.current.kind);
+    try expectEqual(.identifier, parser.peeked.?.kind);
+}
+
 test "parse_type_query reads typeof, a name and type arguments" {
     const function = parse_types.parse_type_query;
     try expect_erased("typeof a)", function, .right_parenthesis, 1, 9);
@@ -597,6 +613,13 @@ test "__parse_signature_parameters_one returns whether the parameter was a type 
     try expect_signature_parameter("a?)", false, .right_parenthesis, 3);
     try expect_signature_parameter("a: T,", false, .comma, 5);
     try expect_signature_parameter("a?: T)", false, .right_parenthesis, 6);
+}
+
+test "parse_object_type refuses a mapped type's member beside other members" {
+    const function = parse_types.parse_object_type;
+    const message = "A mapped type cannot stand beside other members.";
+    try expect_type_error("{ a: T; [K in U]: V }", function, 1, 9, message);
+    try expect_type_error("{ [K in U]: V; a: T }", function, 1, 16, message);
 }
 
 test "parse_object_type reads members separated by semicolons, commas or line breaks" {

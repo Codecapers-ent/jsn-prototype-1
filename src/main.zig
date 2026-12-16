@@ -70,6 +70,7 @@ const ts_parse_primary = @import("lib/ts-parse-primary.zig");
 const ts_parse_scopes = @import("lib/ts-parse-scopes.zig");
 const ts_parse_statements = @import("lib/ts-parse-statements.zig");
 const ts_parse_type_declarations = @import("lib/ts-parse-type-declarations.zig");
+const ts_parse_type_arguments = @import("lib/ts-parse-type-arguments.zig");
 const ts_parse_types = @import("lib/ts-parse-types.zig");
 const ts_parser = @import("lib/ts-parser.zig");
 const worker_allocator = @import("lib/worker-allocator.zig");
@@ -778,6 +779,7 @@ test {
     _ = ts_parse_enums;
     _ = ts_parse_namespaces;
     _ = ts_parse_parameter_properties;
+    _ = ts_parse_type_arguments;
     _ = ts_parse_types;
     _ = ts_parser;
     _ = worker_allocator;

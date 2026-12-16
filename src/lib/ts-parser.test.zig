@@ -415,6 +415,128 @@ test "peek reads the token after the current one once" {
     try expectEqualStrings("a", parser.current.text);
 }
 
+test "advance takes the tokens peek_at read one at a time" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c d e");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    _ = try parser_module.peek_at(gpa, parser, 3);
+    try expectEqual(@as(usize, 2), parser.lookahead.items.len);
+    try parser_module.advance(gpa, parser);
+    try expectEqualStrings("b", parser.current.text);
+    try expectEqualStrings("c", parser.peeked.?.text);
+    try parser_module.advance(gpa, parser);
+    try parser_module.advance(gpa, parser);
+    try expectEqualStrings("d", parser.current.text);
+    try expect(parser.peeked == null);
+    try expectEqual(@as(usize, 0), parser.lookahead.items.len);
+    try parser_module.advance(gpa, parser);
+    try expectEqualStrings("e", parser.current.text);
+}
+
+test "__read_token frees the copied texts on the third read after peek_at" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b c d e f g");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    _ = try parser_module.peek_at(gpa, parser, 2);
+    try expectEqual(@as(usize, 3), parser.lookahead_texts.items.len);
+    try parser_module.advance(gpa, parser);
+    try parser_module.advance(gpa, parser);
+    try parser_module.advance(gpa, parser);
+    try expectEqualStrings("d", parser.current.text);
+    try expectEqual(@as(usize, 3), parser.lookahead_texts.items.len);
+    try expectEqual(@as(u32, 1), parser.reads_since_lookahead);
+    const token = try parser_module.__read_token(gpa, parser);
+    try expectEqualStrings("e", token.text);
+    try expectEqual(@as(u32, 2), parser.reads_since_lookahead);
+    _ = try parser_module.__read_token(gpa, parser);
+    try expectEqual(@as(usize, 0), parser.lookahead_texts.items.len);
+    try expectEqual(@as(u32, 0), parser.reads_since_lookahead);
+    _ = try parser_module.__read_token(gpa, parser);
+    try expectEqual(@as(u32, 0), parser.reads_since_lookahead);
+}
+
+test "__free_lookahead_texts frees every copy and starts the count again" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "`x` y z");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    _ = try parser_module.peek_at(gpa, parser, 2);
+    try expectEqual(@as(usize, 4), parser.lookahead_texts.items.len);
+    parser.reads_since_lookahead = 2;
+    parser_module.__free_lookahead_texts(gpa, parser);
+    try expectEqual(@as(usize, 0), parser.lookahead_texts.items.len);
+    try expectEqual(@as(u32, 0), parser.reads_since_lookahead);
+}
+
+test "peek_at reads ahead once and keeps the texts the tokenizer reuses" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "first second third fourth fifth");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const second = try parser_module.peek_at(gpa, parser, 1);
+    try expectEqualStrings("second", second.text);
+    try expectEqual(@as(usize, 0), parser.lookahead.items.len);
+    const fifth = try parser_module.peek_at(gpa, parser, 4);
+    try expectEqualStrings("fifth", fifth.text);
+    try expectEqualStrings("first", parser.current.text);
+    try expectEqualStrings("second", parser.peeked.?.text);
+    try expectEqualStrings("third", parser.lookahead.items[0].text);
+    const third = try parser_module.peek_at(gpa, parser, 2);
+    try expectEqualStrings("third", third.text);
+    try expectEqual(@as(usize, 3), parser.lookahead.items.len);
+}
+
+test "peek_at reports an error in a token it reads" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "a b \"c");
+    defer deinit_fixture(gpa, &fixture);
+    try expectError(error.InvalidSyntax, parser_module.peek_at(gpa, &fixture.parser, 2));
+}
+
+//
+// Reads ahead with peek_at over `source`, then moves through every token, for
+// checkAllAllocationFailures.
+//
+fn read_ahead(gpa: Allocator, source: []const u8) !void {
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    _ = try parser_module.peek_at(gpa, parser, 4);
+    while (parser.current.kind != .end_of_file) {
+        try parser_module.advance(gpa, parser);
+    }
+}
+
+test "peek_at frees what it allocated when it runs out of memory" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, read_ahead, .{
+        "one `two` three four five six seven",
+    });
+}
+
+test "__own_token_text copies the text and raw text and leaves empty ones" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "`ab` ;");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    const before = parser.current.raw;
+    try parser_module.__own_token_text(gpa, parser, &parser.current);
+    try expectEqualStrings("ab", parser.current.raw);
+    try expect(parser.current.raw.ptr != before.ptr);
+    try expectEqual(@as(usize, 2), parser.lookahead_texts.items.len);
+    var semicolon = try parser_module.__read_token(gpa, parser);
+    try parser_module.__own_token_text(gpa, parser, &semicolon);
+    try expectEqual(@as(usize, 2), parser.lookahead_texts.items.len);
+}
+
 test "rescan_regular_expression reads a `/` or `/=` again as a regular expression" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;
