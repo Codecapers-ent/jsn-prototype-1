@@ -341,6 +341,23 @@ test "parse_return_type reads a predicate only with `is` on the name's line" {
     try expect_erased("\\u0078 is", function, .identifier, 1, 8);
 }
 
+test "parse_return_type reads an assertion predicate with a name on the line of `asserts`" {
+    const function = parse_types.parse_return_type;
+    try expect_erased("asserts value is string {", function, .left_brace, 1, 25);
+    try expect_erased("asserts this;", function, .semicolon, 1, 13);
+    try expect_erased("asserts value\nis", function, .identifier, 2, 1);
+    try expect_erased("asserts\nvalue", function, .identifier, 2, 1);
+    try expect_erased("asserts is string;", function, .semicolon, 1, 18);
+    try expect_erased("asserts;", function, .semicolon, 1, 8);
+}
+
+test "__parse_return_type_asserts reads `asserts`, a name and any `is type`" {
+    const function = parse_types.__parse_return_type_asserts;
+    try expect_erased("asserts v is T)", function, .right_parenthesis, 1, 15);
+    try expect_erased("asserts v)", function, .right_parenthesis, 1, 10);
+    try expect_type_error("asserts v is )", function, 1, 14, "Expected a type here.");
+}
+
 test "is_contextual_word matches an unescaped identifier spelling the word" {
     try expect_contextual_word("is", "is", true);
     try expect_contextual_word("keyof T", "keyof", true);
@@ -631,6 +648,45 @@ test "parse_object_type reads members separated by semicolons, commas or line br
     try expect_type_error("{ a: T", function, 1, 7, "Expected `;`, `,` or `}` here.");
 }
 
+test "parse_type_member reads get and set accessor signatures" {
+    const function = parse_type_member_only;
+    try expect_member("get size(): number;", false, .semicolon, 19);
+    try expect_member("set size(value: number),", false, .comma, 24);
+    try expect_member("get [key]?(): T }", false, .right_brace, 17);
+    try expect_member("get(): T;", false, .semicolon, 9);
+    try expect_member("set: T;", false, .semicolon, 7);
+    try expect_erased("get\nsize: T;", function, .identifier, 2, 1);
+    try expect_type_error("get size: number;", function, 1, 9, "Expected `(` here.");
+    try expect_type_error(
+        "get [key: string]: T;",
+        function,
+        1,
+        5,
+        "Expected the accessor's name here.",
+    );
+}
+
+test "__parse_type_member_is_accessor finds `get` or `set` before a name on its line" {
+    try expect_type_member_accessor("get size()", true);
+    try expect_type_member_accessor("set [key]()", true);
+    try expect_type_member_accessor("set \"a\"()", true);
+    try expect_type_member_accessor("get()", false);
+    try expect_type_member_accessor("get\nsize", false);
+    try expect_type_member_accessor("size()", false);
+}
+
+//
+// Sets up a parser on `source` and checks __parse_type_member_is_accessor on its first token.
+//
+fn expect_type_member_accessor(source: []const u8, expected: bool) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+    const result = try parse_types.__parse_type_member_is_accessor(gpa, &test_parser.parser);
+    try expectEqual(expected, result);
+}
+
 test "parse_type_member reads each kind of member" {
     try expect_member("(a: T): R;", false, .semicolon, 10);
     try expect_member("new (a: T): R;", false, .semicolon, 14);
@@ -765,8 +821,21 @@ test "parse_infer_type reads `infer`, a name and a constraint" {
     const function = parse_types.parse_infer_type;
     try expect_erased("infer E)", function, .right_parenthesis, 1, 8);
     try expect_erased("infer E extends string)", function, .right_parenthesis, 1, 23);
-    try expect_erased("infer E extends A ? B : C", function, .question, 1, 19);
+    try expect_erased("infer E extends A ? B : C;", function, .semicolon, 1, 26);
+    try expect_type_error("infer E extends A ? B C", function, 1, 23, "Expected `:` here.");
     try expect_type_error("infer class", function, 1, 7, "This reserved word cannot name a type.");
+}
+
+test "parse_infer_type leaves a `?` to a conditional type around an `extends` operand" {
+    const function = parse_types.parse_type;
+    try expect_erased("T extends infer U extends number ? 1 : 0;", function, .semicolon, 1, 41);
+    try expect_erased(
+        "T extends (infer U extends number ? 1 : 0) ? 1 : 0;",
+        function,
+        .semicolon,
+        1,
+        51,
+    );
 }
 
 test "parse_type_operator reads `infer` and `unique` before a type on their line" {

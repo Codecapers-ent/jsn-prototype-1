@@ -5,7 +5,7 @@
 # first argument and runs the executable. The executable must give exactly node's standard
 # output, standard error, order of lines with both streams in one file, and exit codes, also when
 # every write to standard output fails. The examples cover type annotations on variables, on
-# parameters and on what functions and methods return.
+# parameters and on what functions and methods return, also assertion signatures.
 #
 
 set -euo pipefail

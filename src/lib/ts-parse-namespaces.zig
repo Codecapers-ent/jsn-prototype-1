@@ -25,6 +25,7 @@ const build_nodes = @import("ts-build-nodes.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_enums = @import("ts-parse-enums.zig");
+const parse_import_aliases = @import("ts-parse-import-aliases.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
 const parse_type_declarations = @import("ts-parse-type-declarations.zig");
@@ -294,6 +295,13 @@ pub fn parse_namespace_element(
     assert(namespace.length > 0);
     assert(parser.current.kind != .right_brace);
 
+    const is_alias = parser_module.is_keyword(parser, .import) and
+        try parse_import_aliases.is_import_alias_start(gpa, parser);
+    if (is_alias) {
+        const statement = try parse_import_aliases.parse_import_alias(gpa, parser);
+        try parser_module.push_list_item(gpa, parser, statement);
+        return 1;
+    }
     if (!parser_module.is_keyword(parser, .@"export")) {
         const statement = try parse_statements.parse_statement_list_item(gpa, parser);
         try parser_module.push_list_item(gpa, parser, statement);
@@ -311,6 +319,13 @@ pub fn parse_namespace_element(
         parser_module.is_keyword(parser, .@"const");
     if (is_variable) {
         return parse_namespace_exported_variables(gpa, parser, namespace, exported);
+    }
+    const is_exported_alias = parser_module.is_keyword(parser, .import) and
+        try parse_import_aliases.is_import_alias_start(gpa, parser);
+    if (is_exported_alias) {
+        const declaration = try parse_import_aliases.parse_import_alias(gpa, parser);
+        try push_exported_declarators(gpa, parser, declaration, namespace, exported);
+        return 1;
     }
     if (parser.current.kind == .identifier and try is_namespace_declaration_start(gpa, parser)) {
         const statement = try parse_namespace_declaration(gpa, parser, namespace) orelse return 0;
@@ -364,6 +379,25 @@ pub fn parse_namespace_exported_variables(
 
     const declaration = try parse_statements.parse_variable_declaration(gpa, parser, true, false);
     try parser_module.consume_semicolon(gpa, parser);
+    try push_exported_declarators(gpa, parser, declaration, namespace, exported);
+    return 1;
+}
+
+//
+// Turns each declarator of the exported variable declaration `declaration` in the body of the
+// namespace `namespace` into the property it sets, adds each name it declares to `exported` and
+// pushes `namespace.name = value;` for each declarator with a value.
+//
+pub fn push_exported_declarators(
+    gpa: Allocator,
+    parser: *Parser,
+    declaration: NodeIndex,
+    namespace: StringReference,
+    exported: *std.ArrayList(StringReference),
+) ParseError!void {
+    assert(declaration < parser.tree.nodes.items.len);
+    assert(namespace.length > 0);
+
     const declarations = syntax_tree.node_at(parser.tree, declaration).data
         .variable_declaration.declarations;
     var count: u32 = 0;
@@ -386,7 +420,6 @@ pub fn parse_namespace_exported_variables(
         count += 1;
     }
     assert(count <= declarations.count);
-    return 1;
 }
 
 //

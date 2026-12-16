@@ -288,6 +288,20 @@ test "parse_module_item parses imports, exports and statements one at a time" {
     try expect_items("    ", "");
 }
 
+test "parse_module_item reads an import alias as a `var`" {
+    try expect_items(
+        "import a = A.B;",
+        \\VariableDeclaration kind=var
+        \\  declarations:
+        \\    VariableDeclarator
+        \\      id: Identifier a
+        \\      init: MemberExpression
+        \\        object: Identifier A
+        \\        property: Identifier B
+        \\
+    );
+}
+
 test "parse_module_item passes module specifiers to the listener" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;
@@ -1033,7 +1047,8 @@ test "the parser marks the source text of functions, methods, arrows and classes
             "async m() {}\n" ++
             "static() {}\n" ++
             "get x() { return `${1}` }\n" ++
-            "class C extends Object { static async m() {} static() {} get x() { return `${1}` } }\n" ++
+            "class C extends Object { static async m() {} static() {}" ++
+            " get x() { return `${1}` } }\n" ++
             "class { }\n" ++
             "class {}\n",
         texts.items,
