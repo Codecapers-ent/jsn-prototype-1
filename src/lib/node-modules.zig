@@ -26,7 +26,9 @@ pub const NodeModule = struct {
 // Every built-in module, by name.
 //
 pub const modules = [_]NodeModule{
+    .{ .name = "events", .source = @embedFile("../node/events.js") },
     .{ .name = "internal/commonjs", .source = @embedFile("../node/internal/commonjs.js"), .is_internal = true },
+    .{ .name = "internal/errors", .source = @embedFile("../node/internal/errors.js"), .is_internal = true },
     .{ .name = "module", .source = @embedFile("../node/module.js") },
     .{ .name = "path", .source = @embedFile("../node/path.js") },
     .{ .name = "path/posix", .source = @embedFile("../node/path-posix.js") },

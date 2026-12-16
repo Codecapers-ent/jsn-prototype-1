@@ -186,8 +186,19 @@ test "objects inspect keys, cycles, symbols, getters and null prototypes" {
     try expect_inspect(rt, tag, "Symbol(tag)");
     const keyed = try make(rt, "Object", &.{});
     _ = try object.set(rt, keyed, tag, number(2), keyed);
-    try expect_inspect(rt, keyed, "{ [Symbol(tag)]: 2 }");
-    try expect_inspect(rt, try make(rt, "Proxy", &.{ keyed, try make(rt, "Object", &.{}) }), "{ [Symbol(tag)]: 2 }");
+    try expect_inspect(rt, keyed, "{ Symbol(tag): 2 }");
+    try expect_inspect(rt, try make(rt, "Proxy", &.{ keyed, try make(rt, "Object", &.{}) }), "{ Symbol(tag): 2 }");
+    // A symbol key that is not enumerable shows only with showHidden, in brackets, as console.dir
+    // does not show it at all; format_property is what writes the brackets.
+    var hidden_entry: inspect.Text = .empty;
+    defer hidden_entry.deinit(runtime_state.system_allocator(rt));
+    const hidden = try make(rt, "Object", &.{});
+    var hidden_descriptor: object.PropertyDescriptor = .{ .value = number(3), .fields = object.descriptor_field.has_value };
+    _ = try object.define_own_property(rt, hidden, tag, &hidden_descriptor);
+    var context: inspect.Context = .{};
+    defer inspect.deinit_context(rt, &context);
+    try inspect.format_property(rt, &context, &hidden_entry, hidden, tag, 0, .object_entries);
+    try std.testing.expectEqualStrings("[Symbol(tag)]: 3", hidden_entry.items);
     try expect_inspect(rt, try call(rt, "Object.create", undefined_value, &.{value_module.null_value}), "[Object: null prototype] {}");
     const primitives = try make(rt, "Object", &.{});
     try put(rt, primitives, "n", value_module.null_value);
@@ -233,8 +244,8 @@ test "collections, their iterators and weak references inspect their entries" {
     const map = try make(rt, "Map", &.{});
     _ = try call(rt, "Map.prototype.set", map, &.{ text_of(rt, "k"), number(1) });
     _ = try call(rt, "Map.prototype.set", map, &.{ keyed, map });
-    try expect_inspect(rt, map, "<ref *1> Map(2) { 'k' => 1, { [Symbol(tag)]: 2 } => [Circular *1] }");
-    try expect_inspect(rt, try call(rt, "Map.prototype.keys", map, &.{}), "[Map Iterator] { 'k', { [Symbol(tag)]: 2 } }");
+    try expect_inspect(rt, map, "<ref *1> Map(2) { 'k' => 1, { Symbol(tag): 2 } => [Circular *1] }");
+    try expect_inspect(rt, try call(rt, "Map.prototype.keys", map, &.{}), "[Map Iterator] { 'k', { Symbol(tag): 2 } }");
     try expect_inspect(rt, try make(rt, "Map", &.{}), "Map(0) {}");
     const small = try make(rt, "Map", &.{});
     _ = try call(rt, "Map.prototype.set", small, &.{ text_of(rt, "k"), number(1) });

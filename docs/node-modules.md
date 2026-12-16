@@ -4,6 +4,7 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 
 | Module | Source | What it gives |
 | --- | --- | --- |
+| `node:events` | `src/node/events.js` | `EventEmitter`, `once`, `on`, `getEventListeners`, `getMaxListeners`, `setMaxListeners`, `addAbortListener`, `errorMonitor`, `captureRejectionSymbol` and the rest of node's `events`, but `EventEmitterAsyncResource`, which needs `node:async_hooks`. |
 | `node:module` | `src/node/module.js` | `createRequire`, `isBuiltin`, `builtinModules` and `Module`, from the CommonJS loader, as [module-formats.md](module-formats.md) explains. |
 | `node:path` | `src/node/path.js` | Every function of node's `path`, for POSIX and Windows paths, with `path.posix` and `path.win32`. |
 | `node:path/posix` | `src/node/path-posix.js` | `path.posix` as a module. |
@@ -31,6 +32,37 @@ flowchart LR
 
 A built-in module is an ordinary module of the program from then on: it has a place in the load order, its own functions and environment, and the module linker links its imports and exports like any other. Its path, `node:path`, is what an error message or a stack would name.
 
+## Errors with a code
+
+Node throws errors with a `code`, such as `ERR_INVALID_ARG_TYPE`, whose messages programs read and compare. `node:internal/errors`, in `src/node/internal/errors.js`, gives the built-in modules node's classes for them, made by `makeNodeError`, and node's validators, such as `validateNumber`, which throw them. Each class makes an error of node's base class, such as `TypeError`, with `code` as its one own enumerable property and a `toString` that gives `TypeError [ERR_INVALID_ARG_TYPE]: ...`, as node's do. The messages are node's, word for word: `describeReceived` describes a value as node does, such as `type number (1)` or `an instance of Object`, and a large number it received gets a `_` between each group of three digits.
+
+```mermaid
+flowchart LR
+    call[/"emitter.on('x', 1)"/] --> validate["validateFunction<br>in node:internal/errors"]
+    validate --> error["new ERR_INVALID_ARG_TYPE<br>('listener', 'Function', 1)"]
+    error --> message["The &quot;listener&quot; argument must be<br>of type function. Received type number (1)"]
+```
+
+## node:events
+
+`src/node/events.js` follows node's own `lib/events.js`: `EventEmitter` is a function, not a class, so a subclass written as a function can call `EventEmitter.call(this)`. An emitter keeps its listeners in `_events`, an object with a null prototype, one function for an event with one listener and an array for an event with more, which is why `console.log` shows an emitter as node does. `once` wraps a listener in a function bound to its state, whose `listener` property is the original, which `listeners` unwraps and `rawListeners` does not. An emitter made with `captureRejections` passes a promise a listener returns and that rejects to its `Symbol.for("nodejs.rejection")` method, or else to its `"error"` event, in a microtask. `events.once` and `events.on` work with any object that has `on` or `addEventListener`.
+
+```mermaid
+sequenceDiagram
+    participant Program
+    participant Emitter as EventEmitter
+    participant Listener
+    Program->>Emitter: emit("data", 1)
+    Emitter->>Emitter: copy the listeners of "data"
+    loop each listener, in order
+        Emitter->>Listener: call with this = the emitter
+        Listener-->>Emitter: a promise, with captureRejections
+    end
+    Emitter-->>Program: true, or false with no listener
+```
+
+An `"error"` event with no listener throws: the error itself when it is an `Error`, or node's `ERR_UNHANDLED_ERROR` with the value in its message and as its `context`. A listener of `errorMonitor` sees an `"error"` event before its listeners do. Node warns with a `MaxListenersExceededWarning` when an emitter has more listeners for an event than its limit, which jsn does not yet, because it has no `process.emitWarning`, as [scope.md](scope.md) says.
+
 ## Native functions: import.meta.jsn
 
 Most of a module such as `node:path` is plain JavaScript. What JavaScript cannot do, such as reading the current directory, comes from native functions in the runtime. A built-in module reaches them as `import.meta.jsn`:
@@ -49,13 +81,14 @@ The native object has a null prototype and these members:
 | `moduleIndexOfPath(path)` | The index of the module at `path`, such as `/app/a.js` or `node:path`, or -1. |
 | `modulePath(index)` | The path of module `index`. It throws a `TypeError` for an index that names no module, as the next two do. |
 | `evaluateModule(index)` | Evaluates module `index` now if it has not run, and gives its namespace, or throws what its evaluation threw. It throws node's `ERR_REQUIRE_ASYNC_MODULE` error for a module that waits on a top-level `await`. |
+| `inspect(value)` | `value` as node's `util.inspect` gives it with its default options, the text `console.log` writes for it, from `inspect` in `src/runtime/inspect.zig`. Node's errors use it to show a value they did not expect. |
 | `requireFacade(index)` | What `require` gives for ES module `index`: its namespace, with `__esModule` added when it has a default export. |
 
 The module functions are for the CommonJS loader, [module-formats.md](module-formats.md) explains how it uses them.
 
 ## Internal modules
 
-`src/lib/node-modules.zig` marks some modules internal, such as `node:internal/commonjs`, the CommonJS loader. Only source the compiler writes itself, the wrapper around a CommonJS module and the require table of an ES module, can import one, so a program that names `node:internal/commonjs` gets a missing module, as in node. Built-in modules can import them too.
+`src/lib/node-modules.zig` marks some modules internal, such as `node:internal/commonjs`, the CommonJS loader, and `node:internal/errors`, node's errors with a code for the other built-in modules to throw. Only source the compiler writes itself, the wrapper around a CommonJS module and the require table of an ES module, can import one, so a program that names `node:internal/commonjs` gets a missing module, as in node. Built-in modules can import them too.
 
 None of these compile or run code from text, so the rule against dynamic compilation in [scope.md](scope.md) holds for the built-in modules as for the rest of jsn.
 

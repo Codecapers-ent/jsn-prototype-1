@@ -1239,8 +1239,8 @@ pub fn format_collection_iterator(rt: *Runtime, context: *Context, entries: *std
 }
 
 //
-// formatProperty: `key: value` with the key unquoted when it is an identifier, in brackets for
-// a symbol or a non-enumerable key, `[Getter]`/`[Setter]`/`[Getter/Setter]` for accessors.
+// formatProperty: `key: value` with the key unquoted when it is an identifier or a symbol, in
+// brackets when it is not enumerable, `[Getter]`/`[Setter]`/`[Getter/Setter]` for accessors.
 // Array items print the value alone.
 //
 pub fn format_property(rt: *Runtime, context: *Context, entry: *Text, value: Value, key: Value, level: u64, extras: ExtrasKind) Thrown!void {
@@ -1271,9 +1271,15 @@ pub fn format_property(rt: *Runtime, context: *Context, entry: *Text, value: Val
     }
     const enumerable = descriptor.fields & object.descriptor_field.enumerable != 0;
     if (value_module.is_symbol(key)) {
-        append_bytes(rt, entry, "[");
+        // Node 26 writes an enumerable symbol key as it is, `Symbol(name): value`, and a hidden
+        // one in brackets, as it writes a hidden string key.
+        if (!enumerable) {
+            append_bytes(rt, entry, "[");
+        }
         append_symbol(rt, entry, key);
-        append_bytes(rt, entry, "]");
+        if (!enumerable) {
+            append_bytes(rt, entry, "]");
+        }
     } else {
         const name = object.key_to_value(rt, key);
         if (string.equals_latin1(rt, name, "__proto__")) {
