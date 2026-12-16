@@ -201,6 +201,22 @@ test "failed writes before a tick join one error, and the first error is ignored
     try std.testing.expect(rt.standard_output_error_emitted);
 }
 
+test "note_failed_write calls the process's hook instead of noting the failure once it is set" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    rt.write_failed_hook = test_runtime.lookup(rt, "Object.is");
+    console.note_failed_write(rt);
+    try std.testing.expect(!rt.standard_output_failed);
+    // A hook that throws loses its exception rather than passing it to console.log's caller.
+    rt.write_failed_hook = test_runtime.lookup(rt, "Symbol.prototype.toString");
+    console.note_failed_write(rt);
+    try std.testing.expect(!rt.standard_output_failed);
+    try std.testing.expectEqual(value_module.undefined_value, rt.pending_exception);
+    rt.write_failed_hook = value_module.undefined_value;
+}
+
 test "console.error, count, countReset, a failing assert, trace and dir write to closed streams" {
     var harness: test_runtime.TestRuntime = undefined;
     harness.init();

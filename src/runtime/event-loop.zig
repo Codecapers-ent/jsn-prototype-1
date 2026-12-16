@@ -11,6 +11,7 @@
 const std = @import("std");
 const array = @import("array.zig");
 const console = @import("builtins/console.zig");
+const node_process = @import("builtins/node-process.zig");
 const function = @import("function.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
@@ -64,13 +65,13 @@ pub fn update_loop_time(rt: *Runtime) f64 {
 }
 
 //
-// Node's processTicksAndRejections: the tick queue, the microtask queue until it is empty, the
-// tick queue again, then the rejections nothing handled. jsn's only next ticks are the 'error'
-// events of failed writes.
+// Node's processTicksAndRejections: the tick queue, then the microtask queue until it is empty,
+// again and again while a turn of the tick queue ran something, then the rejections nothing
+// handled. The tick queue holds the 'error' events of failed writes and the callbacks of
+// process.nextTick, which the process global runs through its tick hook.
 //
 pub fn drain_microtasks(rt: *Runtime) Outcome {
-    console.process_failed_writes(rt);
-    return drain_microtasks_after_ticks(rt);
+    return __drain(rt, true);
 }
 
 //
@@ -79,10 +80,33 @@ pub fn drain_microtasks(rt: *Runtime) Outcome {
 // entry module was evaluated synchronously).
 //
 pub fn drain_microtasks_after_ticks(rt: *Runtime) Outcome {
-    if (promise.run_jobs(rt)) |thrown| {
-        return .{ .uncaught = thrown };
+    return __drain(rt, false);
+}
+
+//
+// The loop of drain_microtasks, which starts with the tick queue when `ticks_first` is set.
+//
+pub fn __drain(rt: *Runtime, ticks_first: bool) Outcome {
+    var run_ticks = ticks_first;
+    while (true) {
+        // A turn that skips the ticks is followed by one that runs them.
+        var ran = !run_ticks;
+        if (run_ticks) {
+            console.process_failed_writes(rt);
+            ran = node_process.run_ticks(rt) catch {
+                return .{ .uncaught = promise.take_exception(rt) };
+            };
+        }
+        run_ticks = true;
+        // Jobs can queue ticks and fail writes, which the next turn runs.
+        const had_jobs = rt.job_queue_head < rt.jobs.items.len;
+        if (promise.run_jobs(rt)) |thrown| {
+            return .{ .uncaught = thrown };
+        }
+        if (!ran and !had_jobs and !rt.standard_output_failed) {
+            break;
+        }
     }
-    console.process_failed_writes(rt);
     if (rt.unhandled_rejections.items.len > 0) {
         const rejected = rt.unhandled_rejections.items[0];
         return .{ .unhandled_rejection = promise.promise_of(rejected).result };

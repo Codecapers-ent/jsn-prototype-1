@@ -10,6 +10,7 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 | `node:path` | `src/node/path.js` | Every function of node's `path`, for POSIX and Windows paths, with `path.posix` and `path.win32`. |
 | `node:path/posix` | `src/node/path-posix.js` | `path.posix` as a module. |
 | `node:path/win32` | `src/node/path-win32.js` | `path.win32` as a module. |
+| `node:process` | `src/node/process.js` | The `process` global as its default export, with its methods and properties as named exports, as the next section explains. |
 | `node:querystring` | `src/node/querystring.js` | `parse`, `stringify`, `escape`, `unescape`, `unescapeBuffer`, and `decode` and `encode` as other names for `parse` and `stringify`. |
 | `node:string_decoder` | `src/node/string-decoder.js` | `StringDecoder`, with `write`, `end`, the legacy `text`, `lastChar`, `lastNeed` and `lastTotal`, in every encoding `node:buffer` has. |
 | `node:timers` | `src/node/timers.js` | The global `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, with `promises`, which is `node:timers/promises`. |
@@ -122,6 +123,7 @@ Some of node's globals, such as `EventTarget` and `atob`, are written in JavaScr
 | `node:internal/globals/dom-exception` | `DOMException`, with its legacy codes and their constants. |
 | `node:internal/globals/encoding` | `TextEncoder`, `TextDecoder` for UTF-8, UTF-16LE and windows-1252, and node's forgiving `atob` and `btoa`. |
 | `node:internal/globals/event-target` | `Event`, `EventTarget` and `CustomEvent`. |
+| `node:internal/globals/process` | `process`, as [the process global](#the-process-global) explains. |
 
 A program holds only the ones it uses, as with the other built-in modules, although nothing imports them:
 
@@ -172,9 +174,42 @@ The native object has a null prototype and these members:
 | `bufferIndexOf(view, needle, offset, ucs2, forward)`, `bufferIndexOfByte(view, byte, offset, forward)` | Where bytes or one byte first are from `offset` on, or last are at or before it, or -1, by node's rules for offsets; `ucs2` searches by whole UTF-16 units. |
 | `isUtf8(view)`, `isAscii(view)`, `isLatin1(string)` | Whether bytes are valid UTF-8 or all ASCII, and whether a string fits Latin-1. |
 | `bufferMaxLength`, `stringMaxLength` | The largest `ArrayBuffer` and the longest string jsn makes. |
+| `hrtime()` | The monotonic clock as `[seconds, nanoseconds]`, from `monotonic_nanoseconds` in the platform layer, for `process.hrtime` and `process.hrtime.bigint`. |
+| `uptime()` | The seconds since the program started, for `process.uptime`. |
+| `memoryUsage()` | `[rss, heapTotal, heapUsed]` in bytes, from the heap: the bytes it has mapped and the bytes it holds in use. |
+| `writeStream(fd, chunk)` | Writes a string as UTF-8, or a view's bytes, to standard output (1) or standard error (2), and gives whether the write succeeded. |
+| `exit(code)` | Ends the process at once with the low 8 bits of `code`. |
+| `setProcessHooks(ticks, beforeExit, exit, writeFailed)` | Keeps the process global's functions that the runtime calls: the tick queue, the `beforeExit` and `exit` events, and a failed `console.log` write. |
+| `reportWriteError()` | Writes node's report of an `'error'` event on standard output that nothing listens for. |
+| `arch` | The processor as `process.arch` names it: `x64` or `arm64`. |
 | `requireFacade(index)` | What `require` gives for ES module `index`: its namespace, with `__esModule` added when it has a default export. |
 
 The module functions are for the CommonJS loader, [module-formats.md](module-formats.md) explains how it uses them.
+
+## The process global
+
+`src/node/internal/globals/process.js` makes `process`, an `EventEmitter` as node's is, and `node:process` gives it as its default export. It has `platform`, `arch`, `pid`, `version`, `versions`, `release`, `title`, `features` and `execArgv`; `cwd()`, `hrtime()` with `hrtime.bigint()`, `uptime()` and `memoryUsage()` with `memoryUsage.rss()`; `exit()` and `exitCode`; `nextTick()`; `emitWarning()`; and `stdout` and `stderr`. The natives it needs are in `src/runtime/builtins/node-process.zig`.
+
+The runtime runs the parts of the process that belong to the event loop through four functions the module hands it with `setProcessHooks`:
+
+```mermaid
+flowchart TD
+    entry["entry module"] --> ticks["tick queue:<br/>process.nextTick callbacks,<br/>failed write reports"]
+    ticks --> jobs["microtasks:<br/>promise jobs, queueMicrotask"]
+    jobs -->|"a tick ran or a job queued one"| ticks
+    jobs --> loop["timers and immediates,<br/>each followed by ticks and microtasks"]
+    loop -->|"nothing left to run"| before["'beforeExit' event"]
+    before -->|"a listener started more work"| loop
+    before --> exit["'exit' event with the exit code;<br/>a listener can change process.exitCode"]
+    exit --> done["the program ends"]
+```
+
+- **The tick queue.** `process.nextTick` adds a callback to the queue, and `drain_microtasks` in `src/runtime/event-loop.zig` runs it before the microtasks, again and again while either has work, as node's `processTicksAndRejections` does. After an entry module that ran synchronously the ticks come first, and after one with a top-level `await` the microtasks do, as in node 26.
+- **Ending.** When nothing is left to run, the runtime emits `'beforeExit'` with `process.exitCode`, and runs the event loop again while a listener started more work. Then it emits `'exit'` with the exit code, which is `process.exitCode`, or 1 after an uncaught exception, or 13 after a top-level `await` that never settled, and ends with the code an `'exit'` listener left in `process.exitCode`. `process.exit()` emits `'exit'` and ends at once.
+- **The standard streams.** `process.stdout` and `process.stderr` are `EventEmitter`s with `write` and `end`, and `fd`. A write takes a string, a string in another encoding or the bytes of a `Buffer` or other view, and calls its callback on the next tick. A write to standard output that fails passes the error, node's `ENOSPC`, to its callback, and the writes that fail before it is reported, `console.log`'s among them, emit one `'error'` event after their callbacks. With nothing listening the program ends with node's report and the `'exit'` event, and, as in node, `console.log` listens with a no-op for the first error only.
+- **Warnings.** `process.emitWarning` makes an `Error` whose name is the warning's type and emits it as `'warning'` on the next tick. node's own listener writes it on standard error, `(node:<pid>) [<code>] <type>: <message>`, and a program can take that listener off with `removeAllListeners('warning')`.
+
+`process.argv`, `argv0`, `execPath` and `env` are not here yet, because they need each system's startup code to hand the runtime the arguments and the environment. `stdout` and `stderr` are not `node:stream` streams and have no `isTTY`, because jsn has no `node:stream` or `node:tty` yet, and `stdin`, signals, `kill`, `chdir`, `umask`, `cpuUsage`, `resourceUsage` and the user and group ids are not here either.
 
 ## Internal modules
 

@@ -6,6 +6,7 @@
 const std = @import("std");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
+const function = @import("../function.zig");
 const inspect = @import("../inspect.zig");
 const intern = @import("../intern.zig");
 const json = @import("json.zig");
@@ -13,6 +14,7 @@ const number_format = @import("../number-format.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const platform_module = @import("../platform.zig");
+const promise = @import("../promise.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const value_module = @import("../value.zig");
@@ -263,6 +265,13 @@ pub const unhandled_write_error_text =
 // error (see process_failed_writes).
 //
 pub fn note_failed_write(rt: *Runtime) void {
+    // Once the process global has loaded, process.stdout keeps the stream's state, as in node.
+    if (rt.write_failed_hook != value_module.undefined_value) {
+        _ = function.call(rt, rt.write_failed_hook, value_module.undefined_value, &.{}) catch {
+            _ = promise.take_exception(rt);
+        };
+        return;
+    }
     rt.standard_output_failed = true;
 }
 
