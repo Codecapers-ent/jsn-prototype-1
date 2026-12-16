@@ -10,6 +10,8 @@ const promise = @import("promise.zig");
 const runtime_state = @import("runtime-state.zig");
 const test_runtime = @import("test-runtime.zig");
 const value_module = @import("value.zig");
+const object = @import("object.zig");
+const define = @import("builtins/define.zig");
 
 const testing = std.testing;
 const ModuleInfo = program_info.ModuleInfo;
@@ -161,4 +163,58 @@ test "module_index_number gives the index or -1" {
     defer host.deinit();
     try testing.expectEqual(test_runtime.number(3), module_records.module_index_number(host.rt, 3));
     try testing.expectEqual(test_runtime.number(-1), module_records.module_index_number(host.rt, module_records.missing_module));
+}
+
+//
+// Checks import.meta has dirname and filename for a module at a POSIX path, the same with `\`
+// for a module at a Windows path as node gives them there, the drive's root as the dirname of a
+// module at the root, and neither for a module with no file, such as a built-in one.
+//
+test "import_meta_of gives dirname and filename for POSIX and Windows paths" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const FourModules = extern struct {
+        program: ProgramInfo,
+        modules: [4]ModuleInfo,
+    };
+    var program: FourModules = .{
+        .program = .{
+            .module_count = 4,
+            .globals_address = 0,
+            .globals_count = 0,
+            .relocations_address = 0,
+            .relocation_count = 0,
+            .linked_image_base = 0,
+        },
+        .modules = .{
+            module_with_path("/work/main.js"),
+            module_with_path("C:/app/main.js"),
+            module_with_path("D:/root.js"),
+            module_with_path("node:path"),
+        },
+    };
+    rt.program = &program.program;
+    module_records.init_module_records(rt);
+    defer module_records.deinit_module_records(rt);
+
+    const cases = [_]struct { u64, []const u8, []const u8 }{
+        .{ 0, "/work", "/work/main.js" },
+        .{ 1, "C:\\app", "C:\\app\\main.js" },
+        .{ 2, "D:\\", "D:\\root.js" },
+    };
+    for (cases) |case| {
+        const meta = module_records.import_meta_of(rt, case[0]);
+        const dirname = test_runtime.outcome_of(rt, object.get_property(rt, meta, define.key_of(rt, "dirname")));
+        try test_runtime.expect_text(rt, dirname, case[1]);
+        const filename = test_runtime.outcome_of(rt, object.get_property(rt, meta, define.key_of(rt, "filename")));
+        try test_runtime.expect_text(rt, filename, case[2]);
+    }
+    const builtin = module_records.import_meta_of(rt, 3);
+    const missing = test_runtime.outcome_of(rt, object.get_property(rt, builtin, define.key_of(rt, "filename")));
+    try test_runtime.expect_value(missing, value_module.undefined_value);
+    try testing.expect(module_records.is_drive_path("c:/"));
+    try testing.expect(!module_records.is_drive_path("c:"));
+    try testing.expect(!module_records.is_drive_path("1:/a"));
 }

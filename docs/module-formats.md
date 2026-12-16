@@ -55,7 +55,7 @@ flowchart LR
     packages --> file
 ```
 
-- **Absolute paths.** `jsn` gives the compiler the absolute path of the current directory, so a module's path is absolute, as `import.meta.url`, `import.meta.filename`, `__filename` and `require.resolve` show in node. Without it, as in the unit tests, paths stay relative to the entry module's folder.
+- **Absolute paths.** `jsn` gives the compiler the absolute path of the current directory, so a module's path is absolute, as `import.meta.url`, `import.meta.filename`, `__filename` and `require.resolve` show in node. On Windows a path starts with its drive, such as `C:/app/main.js`, and `import_meta_of` in `src/runtime/module-records.zig` gives `import.meta.filename` and `import.meta.dirname` with `\` between folders, `C:\app\main.js` and `C:\app`, as node gives them there. Without it, as in the unit tests, paths stay relative to the entry module's folder.
 - **An `import` and a `require` of one file are one module.** The compiler loads each file once, whichever way it is asked for.
 - **A specifier that resolves to nothing** fails to compile when an `import` names it, as node fails to link. A `require` of it compiles, and throws node's `MODULE_NOT_FOUND` error when it runs, so a program can catch it.
 

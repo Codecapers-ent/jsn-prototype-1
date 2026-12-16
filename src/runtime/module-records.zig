@@ -601,6 +601,32 @@ pub fn __dynamic_import_fulfilled(rt: *Runtime, callee: Value, this: Value, argu
 }
 
 //
+// Returns whether `path` is an absolute Windows path as the compiler writes it, a drive letter, a
+// colon and a `/`, such as `C:/app/main.js`.
+//
+pub fn is_drive_path(path: []const u8) bool {
+    return path.len >= 3 and std.ascii.isAlphabetic(path[0]) and path[1] == ':' and path[2] == '/';
+}
+
+//
+// Adds import.meta.dirname and import.meta.filename to `meta` for the module at the Windows path
+// `path`, such as `C:/app/main.js`, with `\` between folders as node gives them on Windows:
+// `C:\app` and `C:\app\main.js`. A module at the drive's root has the root, `C:\`, as its
+// dirname.
+//
+pub fn __add_windows_file_names(rt: *Runtime, meta: Value, path: []const u8) void {
+    assert(is_drive_path(path));
+    const gpa = runtime_state.system_allocator(rt);
+    const filename = gpa.dupe(u8, path) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    defer gpa.free(filename);
+    std.mem.replaceScalar(u8, filename, '/', '\\');
+    const last = std.mem.lastIndexOfScalar(u8, filename, '\\').?;
+    const directory = if (last == 2) filename[0..3] else filename[0..last];
+    object.add_property(rt, meta, define.key_of(rt, "dirname"), string.string_from_wtf8(rt, directory), undefined_value, property_table.attribute.default_data);
+    object.add_property(rt, meta, define.key_of(rt, "filename"), string.string_from_wtf8(rt, filename), undefined_value, property_table.attribute.default_data);
+}
+
+//
 // Returns module `index`'s import.meta object: null prototype, `url` the file URL of its path.
 // A built-in Node.js module, whose path starts with `node:`, also gets `jsn`, the native
 // functions of node-native.zig, which no module of the program itself can reach.
@@ -619,6 +645,8 @@ pub fn import_meta_of(rt: *Runtime, index: u64) Value {
         const directory = std.fs.path.dirnamePosix(path) orelse "/";
         object.add_property(rt, meta, define.key_of(rt, "dirname"), string.string_from_wtf8(rt, directory), undefined_value, property_table.attribute.default_data);
         object.add_property(rt, meta, define.key_of(rt, "filename"), string.string_from_wtf8(rt, path), undefined_value, property_table.attribute.default_data);
+    } else if (is_drive_path(path)) {
+        __add_windows_file_names(rt, meta, path);
     }
     var url: std.ArrayList(u8) = .empty;
     defer url.deinit(gpa);
