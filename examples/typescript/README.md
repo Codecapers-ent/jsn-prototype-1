@@ -14,7 +14,7 @@ Every `.ts` file in a feature folder, searched recursively, is an example, and t
 
 | Folder | Smoke test | What the examples cover |
 | --- | --- | --- |
-| `type-annotations` | [test-typescript-type-annotations.sh](../../scripts/test-typescript-type-annotations.md) | Type annotations on parameters and on what functions and methods return. |
+| `type-annotations` | [test-typescript-type-annotations.sh](../../scripts/test-typescript-type-annotations.md) | Type annotations on parameters, on variables and on what functions and methods return. |
 
 ## Writing an example
 
