@@ -72,6 +72,7 @@ pub const macos_index = struct {
     pub const getentropy: u32 = 7;
     pub const localtime_r: u32 = 8;
     pub const getcwd: u32 = 9;
+    pub const getpid: u32 = 10;
 };
 
 //
@@ -118,6 +119,10 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "getcwd",
     },
+    .{
+        .library = libsystem_path,
+        .name = "getpid",
+    },
 };
 
 //
@@ -138,7 +143,8 @@ pub const windows_index = struct {
     pub const GetTimeZoneInformation: u32 = 10;
     pub const SystemTimeToTzSpecificLocalTime: u32 = 11;
     pub const GetCurrentDirectoryW: u32 = 12;
-    pub const ProcessPrng: u32 = 13;
+    pub const GetCurrentProcessId: u32 = 13;
+    pub const ProcessPrng: u32 = 14;
 };
 
 //
@@ -199,13 +205,17 @@ pub const windows_imports = [_]ImportedFunction{
         .name = "GetCurrentDirectoryW",
     },
     .{
+        .library = "kernel32.dll",
+        .name = "GetCurrentProcessId",
+    },
+    .{
         .library = "bcryptprimitives.dll",
         .name = "ProcessPrng",
     },
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.getcwd + 1);
+    assert(macos_imports.len == macos_index.getpid + 1);
     assert(windows_imports.len == windows_index.ProcessPrng + 1);
 }
 
@@ -463,6 +473,24 @@ pub fn current_directory(platform: *const Platform, buffer: []u8) ?[]u8 {
         },
         .windows => {
             return platform_windows.current_directory(platform.imports, buffer);
+        },
+    }
+}
+
+//
+// Returns the id the operating system gave the program's process, for process.pid and the
+// "(node:<pid>)" in front of node's warnings.
+//
+pub fn process_id(platform: *const Platform) u32 {
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.process_id();
+        },
+        .macos => {
+            return platform_macos.process_id(platform.imports);
+        },
+        .windows => {
+            return platform_windows.process_id(platform.imports);
         },
     }
 }

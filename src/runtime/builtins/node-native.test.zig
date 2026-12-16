@@ -7,6 +7,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const define = @import("define.zig");
 const function = @import("../function.zig");
+const function_info = @import("../function-info.zig");
+const inspect_module = @import("../inspect.zig");
 const module_records = @import("../module-records.zig");
 const program_info = @import("../program-info.zig");
 const promise = @import("../promise.zig");
@@ -65,6 +67,139 @@ test "inspect gives a value as util.inspect does" {
     try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, number), "42");
     const nothing = function.call(rt, inspect, value_module.undefined_value, &.{});
     try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, nothing), "undefined");
+}
+
+//
+// Checks inspect's depth argument: depth 0 shows a nested object by its name only, Infinity shows every
+// level, and a value that is not a number keeps node's default depth.
+//
+test "inspect takes a depth" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+
+    const native = node_native.create_native_object(rt);
+    const inspect = try object.get_property(rt, native, define.key_of(rt, "inspect"));
+    const inner = object.create_object(rt, value_module.null_value);
+    const outer = object.create_object(rt, value_module.null_value);
+    try object.set_property(rt, inner, define.key_of(rt, "b"), test_runtime.number(1));
+    try object.set_property(rt, outer, define.key_of(rt, "a"), inner);
+    const shallow = function.call(rt, inspect, value_module.undefined_value, &.{ outer, test_runtime.number(0) });
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, shallow), "[Object: null prototype] { a: [Object: null prototype] }");
+    const deep = function.call(rt, inspect, value_module.undefined_value, &.{ outer, test_runtime.number(std.math.inf(f64)) });
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, deep), "[Object: null prototype] { a: [Object: null prototype] { b: 1 } }");
+}
+
+//
+// Checks depth_of turns each kind of depth argument into a depth limit.
+//
+test "depth_of" {
+    try testing.expectEqual(inspect_module.default_depth, node_native.depth_of(value_module.undefined_value));
+    try testing.expectEqual(@as(u64, 0), node_native.depth_of(test_runtime.number(-1)));
+    try testing.expectEqual(@as(u64, 0), node_native.depth_of(test_runtime.number(std.math.nan(f64))));
+    try testing.expectEqual(@as(u64, 3), node_native.depth_of(test_runtime.number(3.7)));
+    try testing.expectEqual(std.math.maxInt(u64), node_native.depth_of(test_runtime.number(std.math.inf(f64))));
+    try testing.expectEqual(std.math.maxInt(u64), node_native.depth_of(test_runtime.number(1e30)));
+}
+
+//
+// Checks format gives util.format's text: directives take values, and the rest follow.
+//
+test "format gives a value as util.format does" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+
+    const native = node_native.create_native_object(rt);
+    const format = try object.get_property(rt, native, define.key_of(rt, "format"));
+    const formatted = function.call(rt, format, value_module.undefined_value, &.{
+        test_runtime.text(rt, "%s is %d"),
+        test_runtime.text(rt, "x"),
+        test_runtime.number(42),
+        test_runtime.text(rt, "more"),
+    });
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, formatted), "x is 42 more");
+    const nothing = function.call(rt, format, value_module.undefined_value, &.{});
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, nothing), "");
+}
+
+//
+// Checks pid gives the test process's id.
+//
+test "pid gives the process id" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+
+    const native = node_native.create_native_object(rt);
+    const pid = try object.get_property(rt, native, define.key_of(rt, "pid"));
+    const outcome = test_runtime.outcome_of(rt, function.call(rt, pid, value_module.undefined_value, &.{}));
+    switch (builtin.os.tag) {
+        .linux => try test_runtime.expect_number(outcome, @floatFromInt(std.os.linux.getpid())),
+        .macos => try test_runtime.expect_number(outcome, @floatFromInt(std.c.getpid())),
+        else => try testing.expect(value_module.to_number_unchecked(outcome.value) > 0),
+    }
+}
+
+//
+// Checks monotonicMilliseconds gives a positive number that never goes back.
+//
+test "monotonicMilliseconds only goes forward" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+
+    const native = node_native.create_native_object(rt);
+    const now = try object.get_property(rt, native, define.key_of(rt, "monotonicMilliseconds"));
+    const first = test_runtime.outcome_of(rt, function.call(rt, now, value_module.undefined_value, &.{}));
+    const second = test_runtime.outcome_of(rt, function.call(rt, now, value_module.undefined_value, &.{}));
+    const first_number = value_module.to_number_unchecked(first.value);
+    try testing.expect(first_number > 0);
+    try testing.expect(value_module.to_number_unchecked(second.value) >= first_number);
+}
+
+//
+// Checks typeTag names the class of objects and gives "" for a value that is not an object.
+//
+test "typeTag names an object's kind" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+
+    const native = node_native.create_native_object(rt);
+    const type_tag = try object.get_property(rt, native, define.key_of(rt, "typeTag"));
+    const cases = [_]struct { value: value_module.Value, tag: []const u8 }{
+        .{ .value = test_runtime.number(1), .tag = "" },
+        .{ .value = object.create_object(rt, value_module.null_value), .tag = "ordinary" },
+        .{ .value = test_runtime.construct(rt, "Map", &.{}).value, .tag = "map" },
+        .{ .value = test_runtime.construct(rt, "ArrayBuffer", &.{}).value, .tag = "array_buffer" },
+        .{ .value = test_runtime.construct(rt, "SharedArrayBuffer", &.{}).value, .tag = "shared_array_buffer" },
+        .{ .value = test_runtime.lookup(rt, "Map"), .tag = "function" },
+    };
+    for (cases) |case| {
+        const tag = function.call(rt, type_tag, value_module.undefined_value, &.{case.value});
+        try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, tag), case.tag);
+    }
+}
+
+//
+// Checks each kind of function gets its typeTag name.
+//
+test "tag_of_function_kind" {
+    try testing.expectEqualStrings("function", node_native.tag_of_function_kind(.normal));
+    try testing.expectEqualStrings("function", node_native.tag_of_function_kind(.arrow));
+    try testing.expectEqualStrings("generator_function", node_native.tag_of_function_kind(.generator));
+    try testing.expectEqualStrings("generator_function", node_native.tag_of_function_kind(.generator_method));
+    try testing.expectEqualStrings("async_generator_function", node_native.tag_of_function_kind(.async_generator));
+    try testing.expectEqualStrings("async_generator_function", node_native.tag_of_function_kind(.async_generator_method));
+    try testing.expectEqualStrings("async_function", node_native.tag_of_function_kind(.async_function));
+    try testing.expectEqualStrings("async_function", node_native.tag_of_function_kind(.async_arrow));
+    try testing.expectEqualStrings("async_function", node_native.tag_of_function_kind(.async_method));
 }
 
 //

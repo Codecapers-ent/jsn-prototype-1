@@ -10,7 +10,8 @@
 #   name the page documents and prints its typeof, or for a member of a class whether the class's
 #   prototype has it. Node runs each program first, and a name that node itself cannot reach from
 #   an ES module, such as require or __dirname, is left out, and so is everything the docs mark
-#   deprecated (stability 0), such as node:punycode, because jsn leaves out what node deprecates.
+#   deprecated (stability 0), such as node:punycode, or that node's list of deprecated APIs gives
+#   a deprecation of its own, such as util.toUSVString, because jsn leaves out what node deprecates.
 # - The behaviour checks in compat/node, one program per check, in a folder per module, whose
 #   output node gives as the reference. jsn passes one when its executable prints the same output
 #   and exit code.
@@ -167,6 +168,23 @@ const programs = new Map();
 // The names left out because the docs mark them deprecated (stability 0), as jsn leaves out
 // whatever node deprecates.
 const deprecated = new Set();
+// The names node's list of deprecated APIs gives a deprecation of their own, such as
+// "DEP0175: `util.toUSVString`", unless the deprecation was revoked. A page can document a
+// deprecated name without marking it stability 0, so these are left out too.
+const listedDeprecations = new Set();
+for (const misc of documentation.miscs) {
+  if (misc.textRaw !== "Deprecated APIs") {
+    continue;
+  }
+  for (const list of misc.miscs ?? []) {
+    for (const deprecation of list.modules ?? []) {
+      const listed = /^DEP\d+: `([A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*)(\(\))?`$/.exec(deprecation.textRaw);
+      if (listed && !/Type: (Revoked|Deprecation revoked)/.test(deprecation.desc ?? "")) {
+        listedDeprecations.add(listed[1]);
+      }
+    }
+  }
+}
 for (const { page, id } of pages) {
   if (page.stability === 0) {
     deprecated.add(id ? "node:" + id : page.textRaw);
@@ -182,7 +200,7 @@ for (const { page, id } of pages) {
       "classMethods"]) {
       for (const entry of section[list] ?? []) {
         const name = documentedName(entry, list);
-        if (entry.stability === 0) {
+        if (entry.stability === 0 || listedDeprecations.has(name)) {
           deprecated.add(name ?? entry.textRaw);
           continue;
         }

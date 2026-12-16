@@ -22,9 +22,11 @@ scripts/test-node-events.sh zig-out/bin/jsn
 scripts/test-node-globals.sh zig-out/bin/jsn
 scripts/test-node-path.sh zig-out/bin/jsn
 scripts/test-node-querystring.sh zig-out/bin/jsn
+scripts/test-node-timers.sh zig-out/bin/jsn
+scripts/test-node-util.sh zig-out/bin/jsn
 scripts/test-smoke.sh zig-out/bin/jsn examples/node/path/posix.js
 ```
 
 ## Adding an example
 
-An example is just its `.js` file. It must print the same on every platform the smoke tests run on, so it prints only the end of a path that depends on where it runs, and uses `path.posix` or `path.win32` rather than `path` where the two differ. Node writes some warnings with its process id, which differs from run to run, so an example avoids them, such as an EventEmitter with more listeners than its limit. Examples use nothing node deprecates, since jsn leaves it out, as [docs/scope.md](../../docs/scope.md) lists. A new module's folder needs its own smoke test script with its `.md` file, copied from `scripts/test-node-path.sh` and its `.md` file.
+An example is just its `.js` file. It must print the same on every platform the smoke tests run on, so it prints only the end of a path that depends on where it runs, and uses `path.posix` or `path.win32` rather than `path` where the two differ. Node writes some warnings with its process id, which differs from run to run, so an example avoids them, such as an EventEmitter with more listeners than its limit or a function from `util.deprecate`. Node runs a `setTimeout` of 0 and a `setImmediate` made at the top of a module in either order, so an example makes them inside a timer, where their order is fixed. Examples use nothing node deprecates, since jsn leaves it out, as [docs/scope.md](../../docs/scope.md) lists. A new module's folder needs its own smoke test script with its `.md` file, copied from `scripts/test-node-path.sh` and its `.md` file.

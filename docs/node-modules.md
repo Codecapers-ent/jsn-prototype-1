@@ -10,6 +10,10 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 | `node:path/posix` | `src/node/path-posix.js` | `path.posix` as a module. |
 | `node:path/win32` | `src/node/path-win32.js` | `path.win32` as a module. |
 | `node:querystring` | `src/node/querystring.js` | `parse`, `stringify`, `escape`, `unescape`, `unescapeBuffer`, and `decode` and `encode` as other names for `parse` and `stringify`. |
+| `node:timers` | `src/node/timers.js` | The global `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, with `promises`, which is `node:timers/promises`. |
+| `node:timers/promises` | `src/node/timers-promises.js` | `setTimeout`, `setImmediate` and `setInterval` that give promises and async iterators, with an `AbortSignal` and the `ref` option, and `scheduler` with `wait` and `yield`. |
+| `node:util` | `src/node/util.js` | `format`, `formatWithOptions`, `inspect`, `types`, `promisify`, `callbackify`, `isDeepStrictEqual`, `isPartialDeepStrictEqual`, `MIMEType`, `MIMEParams`, `parseArgs`, `diff`, `debounce`, `throttle`, `deprecate`, `debuglog`, `inherits`, `stripVTControlCharacters`, `styleText`, `aborted`, `markPromiseAsHandled`, the transferable abort helpers, `TextEncoder` and `TextDecoder`. |
+| `node:util/types` | `src/node/util-types.js` | `util.types` as a module: `isPromise`, `isMap`, `isProxy` and the other checks of what kind of built-in object a value is. |
 
 ## From a specifier to a module
 
@@ -63,6 +67,26 @@ sequenceDiagram
 
 An `"error"` event with no listener throws: the error itself when it is an `Error`, or node's `ERR_UNHANDLED_ERROR` with the value in its message and as its `context`. A listener of `errorMonitor` sees an `"error"` event before its listeners do. Node warns with a `MaxListenersExceededWarning` when an emitter has more listeners for an event than its limit, which jsn does not yet, because it has no `process.emitWarning`, as [scope.md](scope.md) says.
 
+## node:util and node:timers
+
+`node:util` and `node:timers/promises` are node's own code from v26.15.0, kept close to node's text, so they give node's results and errors word for word. Node's code reads JavaScript's built-ins through `primordials`, such as `ArrayPrototypePush(list, value)`. jsn gives the same names in `node:internal/primordials`, in `src/node/internal/primordials.js`, which builds them when it loads from the built-ins as they are then, before a program can change them: a method of a prototype becomes a function that takes `this` as its first argument, a getter becomes a function such as `TypedArrayPrototypeGetSymbolToStringTag`, and `Promise`'s static methods are bound to `Promise`. So node's files can be copied with only their `require` lines turned into `import` lines.
+
+```mermaid
+flowchart LR
+    node[/"node's lib/util.js and<br>lib/internal/util/*.js"/] --> port["require lines<br>turned into imports"]
+    port --> util["src/node/util.js and<br>src/node/internal/util/*.js"]
+    primordials["node:internal/primordials"] --> util
+    errors["node:internal/errors"] --> util
+    native["import.meta.jsn:<br>inspect, format, typeTag"] --> util
+    util --> program[/"import util from 'node:util'"/]
+```
+
+- **Kinds of object.** `util.types`, in `src/node/internal/util/types.js`, asks the runtime what kind of object a value is with `import.meta.jsn.typeTag`, which reads the object's kind, such as a `Map`, a `Proxy` or an async function, and so gives the right answer for an object whose prototype a program changed. The typed array checks read `%TypedArray%.prototype[Symbol.toStringTag]`, as node does.
+- **Deep equality.** `isDeepStrictEqual` and `isPartialDeepStrictEqual` are node's `lib/internal/util/comparisons.js`, the same code that `node:assert` uses, with its checks for `Buffer` and `KeyObject` left out until jsn has them.
+- **Formatting.** `format` and `formatWithOptions` call the runtime's `format`, which `console.log` uses, and `inspect` calls the runtime's `inspect` with the `depth` option. `inspect` reads its options as node does, so `depth: null` shows every level, and it calls a value's `util.inspect.custom` method with the depth, the options and `inspect`.
+- **Warnings.** `node:internal/warnings` writes a warning to standard error in a later microtask, as `process.emitWarning` does, in node's words, such as `(node:1234) [DEP0174] DeprecationWarning: ...`, with node's hint about `--trace-deprecation` after the first one. `util.deprecate` warns the first time its function is called, once for each code.
+- **Timers.** `node:timers` gives the global timer functions, so a timer from either runs in the same order. `node:timers/promises` adds a `util.promisify.custom` property to the global `setTimeout` and `setImmediate`, so `util.promisify(setTimeout)` gives its `setTimeout`, as in node. Its `setInterval` is an async generator that keeps one interval timer and hands each tick to the next `next()` call.
+
 ## Globals written in JavaScript
 
 Some of node's globals, such as `EventTarget` and `atob`, are written in JavaScript too, as internal modules under `src/node/internal/globals`. Each one puts its globals on the global object when it runs, with the attributes node gives them: a class is writable, configurable and not enumerable, and a function such as `atob` or `structuredClone` is enumerable as well.
@@ -111,14 +135,18 @@ The native object has a null prototype and these members:
 | `moduleIndexOfPath(path)` | The index of the module at `path`, such as `/app/a.js` or `node:path`, or -1. |
 | `modulePath(index)` | The path of module `index`. It throws a `TypeError` for an index that names no module, as the next two do. |
 | `evaluateModule(index)` | Evaluates module `index` now if it has not run, and gives its namespace, or throws what its evaluation threw. It throws node's `ERR_REQUIRE_ASYNC_MODULE` error for a module that waits on a top-level `await`. |
-| `inspect(value)` | `value` as node's `util.inspect` gives it with its default options, the text `console.log` writes for it, from `inspect` in `src/runtime/inspect.zig`. Node's errors use it to show a value they did not expect. |
+| `inspect(value, depth)` | `value` as node's `util.inspect` gives it, the text `console.log` writes for it, from `inspect_with_depth` in `src/runtime/inspect.zig`. `depth` is how many levels of nested objects it shows before it names one only by its kind, such as `[Object]`: node's 2 when it is not a number, every level for `Infinity`. Node's errors use it to show a value they did not expect, and `util.inspect` uses it with its `depth` option. |
+| `format(...values)` | The text `console.log` writes for `values`, with its `%s`, `%d`, `%i`, `%f`, `%j`, `%o`, `%O`, `%c` and `%%` placeholders, from `format_arguments` in `src/runtime/builtins/console.zig`. `util.format` uses it. |
+| `typeTag(value)` | What kind of object `value` is, as a short name such as `map`, `promise`, `proxy`, `arguments`, `async_function` or `bigint_wrapper`, or `undefined` for a value that is not an object or is a plain one. `util.types` uses it. |
+| `pid()` | The id of the running process, from `process_id` in the platform layer: the `getpid` system call on Linux, `getpid` on macOS and `GetCurrentProcessId` on Windows. Warnings print it as node does. |
+| `monotonicMilliseconds()` | A clock in milliseconds that only goes forward, from `monotonic_nanoseconds` in the platform layer. `util.throttle` reads it, as node reads libuv's clock. |
 | `requireFacade(index)` | What `require` gives for ES module `index`: its namespace, with `__esModule` added when it has a default export. |
 
 The module functions are for the CommonJS loader, [module-formats.md](module-formats.md) explains how it uses them.
 
 ## Internal modules
 
-`src/lib/node-modules.zig` marks some modules internal, such as `node:internal/commonjs`, the CommonJS loader, `node:internal/errors`, node's errors with a code for the other built-in modules to throw, and the modules that define globals. Only source the compiler writes itself, the wrapper around a CommonJS module and the require table of an ES module, can import one, so a program that names `node:internal/commonjs` gets a missing module, as in node. Built-in modules can import them too.
+`src/lib/node-modules.zig` marks some modules internal, such as `node:internal/commonjs`, the CommonJS loader, `node:internal/errors`, node's errors with a code for the other built-in modules to throw, `node:internal/primordials`, `node:internal/warnings`, the parts of `node:util` under `node:internal/util/`, and the modules that define globals. Only source the compiler writes itself, the wrapper around a CommonJS module and the require table of an ES module, can import one, so a program that names `node:internal/commonjs` gets a missing module, as in node. Built-in modules can import them too.
 
 None of these compile or run code from text, so the rule against dynamic compilation in [scope.md](scope.md) holds for the built-in modules as for the rest of jsn.
 
@@ -138,7 +166,7 @@ None of these compile or run code from text, so the rule against dynamic compila
 
 ## Deprecated modules and functions
 
-jsn leaves out what Node.js deprecates, as [scope.md](scope.md) lists, so `node:punycode` (DEP0040) is not a built-in module, and `node:path` has no `_makeLong` (DEP0080). A new module leaves out its deprecated functions and options in the same way.
+jsn leaves out what Node.js deprecates, as [scope.md](scope.md) lists, so `node:punycode` (DEP0040) is not a built-in module, `node:path` has no `_makeLong` (DEP0080), `node:util` has no `isArray`, `_extend`, `toUSVString` or `is...` functions, `util.types` has no `isNativeError`, and `node:timers` has no `active`, `enroll`, `unenroll` or `_unrefActive`. A new module leaves out its deprecated functions and options in the same way.
 
 ## Adding a module
 

@@ -110,6 +110,11 @@ pub const ToLocalTimeFunction = *const fn (?*anyopaque, *const SystemTime, *Syst
 pub const GetCurrentDirectoryFunction = *const fn (u32, [*]u16) callconv(windows_call) u32;
 
 //
+// The signature of GetCurrentProcessId.
+//
+pub const GetCurrentProcessIdFunction = *const fn () callconv(windows_call) u32;
+
+//
 // The signature of ProcessPrng.
 //
 pub const ProcessPrngFunction = *const fn ([*]u8, u64) callconv(windows_call) i32;
@@ -363,6 +368,14 @@ pub fn current_directory(imports: [*]const u64, buffer: []u8) ?[]u8 {
         written += size;
     }
     return buffer[0..written];
+}
+
+//
+// Returns the process id with GetCurrentProcessId, which cannot fail.
+//
+pub fn process_id(imports: [*]const u64) u32 {
+    const function = imported(GetCurrentProcessIdFunction, imports, windows_index.GetCurrentProcessId);
+    return function();
 }
 
 test {

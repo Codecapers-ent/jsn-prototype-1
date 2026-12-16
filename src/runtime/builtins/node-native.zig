@@ -9,7 +9,9 @@
 
 const std = @import("std");
 const define = @import("define.zig");
+const console = @import("console.zig");
 const errors = @import("../errors.zig");
+const function_info = @import("../function-info.zig");
 const module_namespace = @import("../module-namespace.zig");
 const module_records = @import("../module-records.zig");
 const object = @import("../object.zig");
@@ -21,6 +23,7 @@ const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const inspect = @import("../inspect.zig");
 const string = @import("../string.zig");
+const typed_array_buffer = @import("../typed-array-buffer.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -44,6 +47,10 @@ pub fn create_native_object(rt: *Runtime) Value {
     _ = define.define_method(rt, native, "evaluateModule", evaluate_module, 1);
     _ = define.define_method(rt, native, "requireFacade", require_facade, 1);
     _ = define.define_method(rt, native, "inspect", inspect_value, 1);
+    _ = define.define_method(rt, native, "format", format, 0);
+    _ = define.define_method(rt, native, "typeTag", type_tag, 1);
+    _ = define.define_method(rt, native, "pid", pid, 0);
+    _ = define.define_method(rt, native, "monotonicMilliseconds", monotonic_milliseconds, 0);
     const platform_text = string.string_from_latin1(rt, platform_name(rt.platform.os));
     object.add_property(
         rt,
@@ -144,16 +151,124 @@ pub fn module_path(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// inspect(value): `value` as node's util.inspect gives it with its default options, the text
-// console.log writes for it, for a built-in module's messages.
+// inspect(value, depth): `value` as node's util.inspect gives it, the text console.log writes for
+// it, for a built-in module's messages and node:util's inspect. `depth`, when it is a number, is
+// how many levels of nested objects are shown in full instead of node's default of 2; Infinity
+// or a larger number than fits shows every level.
 //
 pub fn inspect_value(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const value = if (call.arguments.len > 0) call.arguments[0] else value_module.undefined_value;
+    const depth = depth_of(define.argument(call, 1));
     const gpa = runtime_state.system_allocator(rt);
     var text: inspect.Text = .empty;
     defer text.deinit(gpa);
-    try inspect.inspect(rt, &text, value);
+    try inspect.inspect_with_depth(rt, &text, value, depth);
     return string.string_from_wtf8(rt, text.items);
+}
+
+//
+// Returns the depth limit an inspect depth argument gives: node's default of 2 for anything but
+// a number, 0 for a negative number or NaN, every level for Infinity or a number past u64's
+// range, and otherwise the number rounded down.
+//
+pub fn depth_of(depth: Value) u64 {
+    if (!value_module.is_number(depth)) {
+        return inspect.default_depth;
+    }
+    const number = value_module.to_number_unchecked(depth);
+    if (std.math.isNan(number) or number <= 0) {
+        return 0;
+    }
+    if (number >= 18446744073709551615.0) {
+        return std.math.maxInt(u64);
+    }
+    return @intFromFloat(@floor(number));
+}
+
+//
+// pid(): the id the operating system gave the program's process, as process.pid gives it.
+//
+pub fn pid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    return value_module.from_number(@floatFromInt(platform_module.process_id(&rt.platform)));
+}
+
+//
+// monotonicMilliseconds(): the milliseconds of the system's monotonic clock, which only goes
+// forward, with their fraction, for timings that must not jump when the wall clock is set, such
+// as libuv's loop time that node's util.throttle reads.
+//
+pub fn monotonic_milliseconds(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    const nanoseconds = platform_module.monotonic_nanoseconds(&rt.platform);
+    return value_module.from_number(@as(f64, @floatFromInt(nanoseconds)) / 1_000_000.0);
+}
+
+//
+// format(...values): the text node's util.format gives for its arguments, console.log's text:
+// a first string's %s %d %i %f %j %o %O %c and %% directives take the next values, and the
+// remaining values follow, a space before each.
+//
+pub fn format(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const gpa = runtime_state.system_allocator(rt);
+    var text: inspect.Text = .empty;
+    defer text.deinit(gpa);
+    try console.format_arguments(rt, &text, call.arguments);
+    return string.string_from_wtf8(rt, text.items);
+}
+
+//
+// typeTag(value): the kind of object `value` is inside jsn, for node:util's types functions,
+// which tell objects apart by the internal slots JavaScript cannot see: "" for a value that is
+// not an object, the object's class as object-layout.zig names it, such as "map" or "promise",
+// "shared_array_buffer" for a SharedArrayBuffer, and for a function the kind its code is:
+// "generator_function", "async_generator_function", "async_function" or "function".
+//
+pub fn type_tag(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const value = define.argument(call, 0);
+    if (!value_module.is_object(value)) {
+        return string.string_from_latin1(rt, "");
+    }
+    return string.string_from_latin1(rt, tag_of_object(value));
+}
+
+//
+// Returns typeTag's name for an object.
+//
+pub fn tag_of_object(value: Value) []const u8 {
+    const class = object_layout.class_of(value);
+    switch (class) {
+        .function => {
+            const layout = object_layout.layout_of(object_layout.FunctionObject, value);
+            if (layout.info == 0) {
+                return "function";
+            }
+            return tag_of_function_kind(function_info.kind_of(@ptrFromInt(layout.info)));
+        },
+        .array_buffer => {
+            if (typed_array_buffer.is_shared(typed_array_buffer.buffer_of(value))) {
+                return "shared_array_buffer";
+            }
+            return "array_buffer";
+        },
+        else => return @tagName(class),
+    }
+}
+
+//
+// Returns typeTag's name for a function of a kind.
+//
+pub fn tag_of_function_kind(kind: function_info.FunctionKind) []const u8 {
+    if (function_info.is_generator_kind(kind)) {
+        return "generator_function";
+    }
+    if (function_info.is_async_generator_kind(kind)) {
+        return "async_generator_function";
+    }
+    if (function_info.is_async_kind(kind)) {
+        return "async_function";
+    }
+    return "function";
 }
 
 //

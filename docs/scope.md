@@ -67,6 +67,14 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:querystring`, whose `unescapeBuffer` gives a `Uint8Array` until jsn has `Buffer`.
+- ✅ `node:timers` and `node:timers/promises`.
+- ✅ `node:util` and `node:util/types`, but these parts:
+  - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and checked but do not change the text. A `util.inspect.custom` method of a nested value, or of a value given to `console.log`, is not called yet. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
+  - `util.styleText` gives the text without colours when it writes to a stream, because jsn's standard streams are never a colour terminal, and `util.inspect.colors` is there but never used.
+  - `util.debuglog` never writes, because jsn cannot read the `NODE_DEBUG` environment variable yet.
+  - `util.callbackify` calls the callback in a microtask, where node calls it in `process.nextTick`, which jsn does not have yet.
+  - `util.parseArgs` with no `args` parses no arguments, because jsn has no `process.argv` yet.
+  - `getSystemErrorName`, `getSystemErrorMap`, `getSystemErrorMessage`, `getCallSites`, `parseEnv`, `convertProcessSignalToExitCode`, `setTraceSigInt`, `_errnoException` and `_exceptionWithHostPort` are not there, because they need `process` or the system's error names.
 
 ## Left out because Node.js deprecates them
 
@@ -80,6 +88,12 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 | `module.parent` | DEP0144 | Not there. `require.main` and `module.children` are. |
 | `this` at the top level of a CommonJS module bound to `module.exports` | DEP0092 | `this` is `undefined`, as in an ES module. Use `exports` or `module.exports`. |
 | A package whose `"main"` names no file falling back to its `index.js` | DEP0128 | The package is not found: an `import` of it does not compile, and `require` of it throws `MODULE_NOT_FOUND`. |
+| `util.isArray()`, `util.isBoolean()`, `util.isBuffer()`, `util.isDate()`, `util.isError()`, `util.isFunction()`, `util.isNull()`, `util.isNullOrUndefined()`, `util.isNumber()`, `util.isObject()`, `util.isPrimitive()`, `util.isRegExp()`, `util.isString()`, `util.isSymbol()` and `util.isUndefined()` | DEP0044 to DEP0058 | Not there. `Array.isArray`, `typeof`, `instanceof` and `util.types` do the same. |
+| `util._extend()` | DEP0060 | Not there. `Object.assign()` does the same. |
+| `util.toUSVString()` | DEP0175 | Not there. `String.prototype.toWellFormed()` does the same. |
+| `util.types.isNativeError()` | DEP0197 | Not there. `Error.isError()` does the same. |
+| Calling `util.promisify` on a function that returns a promise | DEP0174 | It still works, and warns as node does. |
+| `timers.active()`, `timers.enroll()`, `timers.unenroll()` and `timers._unrefActive()` | DEP0126, DEP0095, DEP0096, DEP0127 | Not there. `setTimeout`, `clearTimeout` and a timer's `refresh()` and `unref()` do the same. |
 | `constants`, `domain`, `sys`, `_tls_common`, `_tls_wrap` and the `_http_*` modules | DEP0008, DEP0032, DEP0025, DEP0192, DEP0199 | Not in `builtinModules`, and `isBuiltin` gives `false`. jsn does not give the modules either. |
 
 ## Skipped on purpose
