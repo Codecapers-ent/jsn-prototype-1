@@ -47,6 +47,7 @@ pub fn create_native_object(rt: *Runtime) Value {
     _ = define.define_method(rt, native, "evaluateModule", evaluate_module, 1);
     _ = define.define_method(rt, native, "requireFacade", require_facade, 1);
     _ = define.define_method(rt, native, "inspect", inspect_value, 1);
+    _ = define.define_method(rt, native, "setInspect", set_inspect, 1);
     _ = define.define_method(rt, native, "format", format, 0);
     _ = define.define_method(rt, native, "typeTag", type_tag, 1);
     _ = define.define_method(rt, native, "pid", pid, 0);
@@ -151,38 +152,37 @@ pub fn module_path(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// inspect(value, depth): `value` as node's util.inspect gives it, the text console.log writes for
-// it, for a built-in module's messages and node:util's inspect. `depth`, when it is a number, is
-// how many levels of nested objects are shown in full instead of node's default of 2; Infinity
-// or a larger number than fits shows every level.
+// inspect(value, depth or options): `value` as node's util.inspect gives it, the text console.log
+// writes for it, for a built-in module's messages and node:util's inspect. A number is how many
+// levels of nested objects are shown in full instead of node's default of 2, with Infinity or a
+// larger number than fits showing every level. An object is util.inspect's options, as
+// inspect_with_options reads them.
 //
 pub fn inspect_value(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const value = if (call.arguments.len > 0) call.arguments[0] else value_module.undefined_value;
-    const depth = depth_of(define.argument(call, 1));
+    const value = define.argument(call, 0);
+    const second = define.argument(call, 1);
     const gpa = runtime_state.system_allocator(rt);
     var text: inspect.Text = .empty;
     defer text.deinit(gpa);
-    try inspect.inspect_with_depth(rt, &text, value, depth);
+    if (value_module.is_object(second)) {
+        try inspect.inspect_with_options(rt, &text, value, second);
+    } else {
+        try inspect.inspect_with_depth(rt, &text, value, inspect.depth_limit_of(second));
+    }
     return string.string_from_wtf8(rt, text.items);
 }
 
 //
-// Returns the depth limit an inspect depth argument gives: node's default of 2 for anything but
-// a number, 0 for a negative number or NaN, every level for Infinity or a number past u64's
-// range, and otherwise the number rounded down.
+// setInspect(inspect): keeps node:util's inspect, which the runtime passes to a custom inspect
+// method as its third argument, and never calls as one.
 //
-pub fn depth_of(depth: Value) u64 {
-    if (!value_module.is_number(depth)) {
-        return inspect.default_depth;
+pub fn set_inspect(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const given = define.argument(call, 0);
+    if (!object.is_callable(given)) {
+        return errors.throw_type_error(rt, "setInspect takes a function");
     }
-    const number = value_module.to_number_unchecked(depth);
-    if (std.math.isNan(number) or number <= 0) {
-        return 0;
-    }
-    if (number >= 18446744073709551615.0) {
-        return std.math.maxInt(u64);
-    }
-    return @intFromFloat(@floor(number));
+    rt.inspect_function = given;
+    return value_module.undefined_value;
 }
 
 //

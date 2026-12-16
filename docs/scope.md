@@ -69,7 +69,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:querystring`, whose `unescapeBuffer` gives a `Uint8Array` until jsn has `Buffer`.
 - ✅ `node:timers` and `node:timers/promises`.
 - ✅ `node:util` and `node:util/types`, but these parts:
-  - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and checked but do not change the text. A `util.inspect.custom` method of a nested value, or of a value given to `console.log`, is not called yet. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
+  - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and passed to custom inspect methods, but do not change the text. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
   - `util.styleText` gives the text without colours when it writes to a stream, because jsn's standard streams are never a colour terminal, and `util.inspect.colors` is there but never used.
   - `util.debuglog` never writes, because jsn cannot read the `NODE_DEBUG` environment variable yet.
   - `util.callbackify` calls the callback in a microtask, where node calls it in `process.nextTick`, which jsn does not have yet.

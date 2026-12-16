@@ -92,7 +92,15 @@ pub fn symbol_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // Symbol.for(key): the registry's symbol for the key string, made on first use.
 //
 pub fn symbol_for(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const key = try conversions.to_string(rt, argument(call, 0));
+    return registered_symbol(rt, try conversions.to_string(rt, argument(call, 0)));
+}
+
+//
+// The registry's symbol for a key string, as Symbol.for(key) gives it, made on first use. The
+// runtime uses it for symbols node shares by key, such as util.inspect.custom's.
+//
+pub fn registered_symbol(rt: *Runtime, key: Value) Value {
+    assert(value_module.is_string(key));
     const registry = rt.symbol_registry.items;
     var position: usize = 0;
     while (position < registry.len) : (position += 2) {

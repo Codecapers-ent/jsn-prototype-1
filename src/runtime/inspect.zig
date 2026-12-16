@@ -17,10 +17,12 @@ const function_module = @import("function.zig");
 const number_format = @import("number-format.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
+const proxy = @import("proxy.zig");
 const property_table = @import("property-table.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
 const symbol = @import("symbol.zig");
+const symbol_builtins = @import("builtins/symbol.zig");
 const typed_array_buffer = @import("typed-array-buffer.zig");
 const typed_array_elements = @import("typed-array-elements.zig");
 const typed_array_object = @import("typed-array-object.zig");
@@ -77,6 +79,41 @@ pub const Context = struct {
     // The deepest nesting level whose objects are shown in full.
     //
     depth: u64 = default_depth,
+
+    //
+    // Whether the depth option was null, which a custom inspect method sees as null.
+    //
+    depth_is_null: bool = false,
+
+    //
+    // Whether an object's util.inspect.custom method formats it (node's customInspect option).
+    //
+    custom_inspect: bool = true,
+
+    //
+    // The options util.inspect was given, with node's option names and the caller's other keys
+    // under userOptions, which a custom inspect method sees; undefined for node's defaults.
+    //
+    options: Value = value_module.undefined_value,
+};
+
+//
+// The option names a custom inspect method sees, with node's defaults (inspectDefaultOptions);
+// depth and stylize come from the context.
+//
+pub const option_defaults = [_]struct { name: []const u8, value: Value }{
+    .{ .name = "showHidden", .value = value_module.false_value },
+    .{ .name = "depth", .value = value_module.undefined_value },
+    .{ .name = "colors", .value = value_module.false_value },
+    .{ .name = "customInspect", .value = value_module.true_value },
+    .{ .name = "showProxy", .value = value_module.false_value },
+    .{ .name = "maxArrayLength", .value = value_module.from_number(100) },
+    .{ .name = "maxStringLength", .value = value_module.from_number(10000) },
+    .{ .name = "breakLength", .value = value_module.from_number(80) },
+    .{ .name = "compact", .value = value_module.from_number(3) },
+    .{ .name = "sorted", .value = value_module.false_value },
+    .{ .name = "getters", .value = value_module.false_value },
+    .{ .name = "numericSeparator", .value = value_module.false_value },
 };
 
 //
@@ -172,6 +209,73 @@ pub fn inspect_with_depth(rt: *Runtime, text: *Text, value: Value, depth: u64) T
 }
 
 //
+// Formats a value with node's default options but without calling util.inspect.custom methods, as
+// V8's error messages name a value.
+//
+pub fn inspect_without_custom(rt: *Runtime, text: *Text, value: Value, depth: u64) Thrown!void {
+    var context: Context = .{ .depth = depth, .custom_inspect = false };
+    defer deinit_context(rt, &context);
+    try format_value(rt, &context, text, value, 0);
+}
+
+//
+// Formats a value with the options of util.inspect: an object with node's option names, whose
+// depth (null for every level) and customInspect it reads, and which a custom inspect method sees.
+//
+pub fn inspect_with_options(rt: *Runtime, text: *Text, value: Value, options: Value) Thrown!void {
+    var context: Context = .{ .options = options };
+    defer deinit_context(rt, &context);
+    if (value_module.is_object(options)) {
+        const depth = try object.get_property(rt, options, define.key_of(rt, "depth"));
+        context.depth_is_null = depth == value_module.null_value;
+        context.depth = if (context.depth_is_null) std.math.maxInt(u64) else depth_limit_of(depth);
+        const custom = try object.get_property(rt, options, define.key_of(rt, "customInspect"));
+        context.custom_inspect = custom == value_module.undefined_value or conversions.to_boolean(custom);
+    }
+    try format_value(rt, &context, text, value, 0);
+}
+
+//
+// Returns the depth limit a depth option gives: node's 2 for anything but a number, 0 for a
+// negative number or NaN, every level for Infinity or a number past u64's range, and otherwise
+// the number rounded down.
+//
+pub fn depth_limit_of(depth: Value) u64 {
+    if (!value_module.is_number(depth)) {
+        return default_depth;
+    }
+    const number = value_module.to_number_unchecked(depth);
+    if (std.math.isNan(number) or number <= 0) {
+        return 0;
+    }
+    if (number >= 18446744073709551615.0) {
+        return std.math.maxInt(u64);
+    }
+    return @intFromFloat(@floor(number));
+}
+
+//
+// inspect(value, options): util.inspect as the runtime gives it to a custom inspect method when
+// no program module loaded node:util, reading the options as inspect_with_options does.
+//
+pub fn inspect_function(rt: *Runtime, call: *const define.NativeCall) Thrown!Value {
+    const gpa = runtime_state.system_allocator(rt);
+    var text: Text = .empty;
+    defer text.deinit(gpa);
+    try inspect_with_options(rt, &text, define.argument(call, 0), define.argument(call, 1));
+    return string.string_from_wtf8(rt, text.items);
+}
+
+//
+// stylize(text): node's stylizeNoColor, which a custom inspect method gets in its options to
+// style a piece of text; it gives the text unchanged.
+//
+pub fn stylize_no_color(rt: *Runtime, call: *const define.NativeCall) Thrown!Value {
+    _ = rt;
+    return define.argument(call, 0);
+}
+
+//
 // Frees an inspect context's lists.
 //
 pub fn deinit_context(rt: *Runtime, context: *Context) void {
@@ -188,15 +292,184 @@ pub fn format_value(rt: *Runtime, context: *Context, text: *Text, value: Value, 
     if (!value_module.is_object(value)) {
         return format_primitive(rt, context, text, value);
     }
+    // A proxy is shown as its target inside Proxy(...), so no trap runs.
+    var target = value;
+    var proxies: u64 = 0;
+    while (object_layout.class_of(target) == .proxy) {
+        const inner = proxy.target_of(target);
+        if (inner == value_module.null_value) {
+            __append_repeated_text(rt, text, "Proxy(", proxies);
+            append_bytes(rt, text, "<Revoked Proxy>");
+            __append_repeated_text(rt, text, ")", proxies);
+            return;
+        }
+        target = inner;
+        proxies += 1;
+    }
+    if (context.custom_inspect and try format_custom(rt, context, text, value, target, recurse_times)) {
+        return;
+    }
+    __append_repeated_text(rt, text, "Proxy(", proxies);
+    defer __append_repeated_text(rt, text, ")", proxies);
     for (context.seen.items) |seen| {
-        if (seen == value) {
+        if (seen == target) {
             append_bytes(rt, text, "[Circular *");
-            append_integer(rt, text, circular_index(rt, context, value));
+            append_integer(rt, text, circular_index(rt, context, target));
             append_bytes(rt, text, "]");
             return;
         }
     }
-    return format_raw(rt, context, text, value, recurse_times);
+    return format_raw(rt, context, text, target, recurse_times);
+}
+
+//
+// Appends `piece` `count` times.
+//
+pub fn __append_repeated_text(rt: *Runtime, text: *Text, piece: []const u8, count: u64) void {
+    for (0..count) |_| {
+        append_bytes(rt, text, piece);
+    }
+}
+
+//
+// Node's hook for custom inspection: when the object (a proxy's target, without a trap) has a
+// function at Symbol.for("nodejs.util.inspect.custom") that is not util.inspect and the object is
+// not a prototype, calls it on the object with the depth left, the options and util.inspect. A
+// string it returns is the text, with each line after the first indented as the entry is; any
+// other value but the object itself is formatted in its place. Returns whether it wrote the text.
+//
+pub fn format_custom(rt: *Runtime, context: *Context, text: *Text, value: Value, target: Value, recurse_times: u64) Thrown!bool {
+    const key = symbol_builtins.registered_symbol(rt, string.string_from_latin1(rt, "nodejs.util.inspect.custom"));
+    const custom = try object.get_property(rt, target, key);
+    if (!object.is_callable(custom) or custom == rt.inspect_function) {
+        return false;
+    }
+    var descriptor: object.PropertyDescriptor = .{};
+    if (try object.get_own_property(rt, target, define.key_of(rt, "constructor"), &descriptor) and
+        object.is_data_descriptor(&descriptor) and value_module.is_object(descriptor.value))
+    {
+        if (try object.get_property(rt, descriptor.value, define.key_of(rt, "prototype")) == target) {
+            return false;
+        }
+    }
+    var depth = value_module.null_value;
+    if (!context.depth_is_null) {
+        const limit: f64 = if (context.depth == std.math.maxInt(u64)) std.math.inf(f64) else @floatFromInt(context.depth);
+        depth = value_module.from_number(limit - @as(f64, @floatFromInt(recurse_times)));
+    }
+    const options = try custom_options(rt, context, value != target or !__inherits_object_prototype(rt, target));
+    var inspect_value = rt.inspect_function;
+    if (inspect_value == value_module.undefined_value) {
+        inspect_value = define.create_function(rt, inspect_function, define.key_of(rt, "inspect"), 2);
+    }
+    const result = try function_module.call(rt, custom, value, &.{ depth, options, inspect_value });
+    if (result == value) {
+        return false;
+    }
+    if (!value_module.is_string(result)) {
+        try format_value(rt, context, text, result, recurse_times);
+        return true;
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    var lines: Text = .empty;
+    defer lines.deinit(gpa);
+    append_string_units(rt, &lines, result);
+    for (lines.items) |byte| {
+        append_bytes(rt, text, &.{byte});
+        if (byte == '\n') {
+            append_repeated(rt, text, ' ', context.indentation);
+        }
+    }
+    return true;
+}
+
+//
+// Returns whether Object.prototype is on an object's prototype chain, as `value instanceof Object`
+// finds for an object that is not a proxy.
+//
+pub fn __inherits_object_prototype(rt: *Runtime, value: Value) bool {
+    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
+    var current = object_layout.object_of(value).prototype;
+    var steps: u64 = 0;
+    while (value_module.is_object(current) and steps < 100000) : (steps += 1) {
+        if (current == object_prototype) {
+            return true;
+        }
+        if (object_layout.class_of(current) == .proxy) {
+            return false;
+        }
+        current = object_layout.object_of(current).prototype;
+    }
+    return false;
+}
+
+//
+// The options object a custom inspect method gets, as node's getUserOptions makes it: stylize and
+// node's option names, from the options util.inspect was given or else node's defaults, then the
+// caller's other option keys. For a proxy or an object that does not inherit from Object, which
+// node treats as coming from another context, the object has no prototype, keeps only primitive
+// values, and gets a stylize with no prototype last.
+//
+pub fn custom_options(rt: *Runtime, context: *const Context, cross_context: bool) Thrown!Value {
+    const prototype = if (cross_context) value_module.null_value else runtime_state.intrinsic(rt, .object_prototype);
+    const options = object.create_object(rt, prototype);
+    const given = context.options;
+    const has_given = value_module.is_object(given);
+    var stylize = value_module.undefined_value;
+    if (has_given) {
+        stylize = try object.get_property(rt, given, define.key_of(rt, "stylize"));
+    }
+    if (stylize == value_module.undefined_value or cross_context) {
+        stylize = define.create_function(rt, stylize_no_color, define.key_of(rt, "stylizeNoColor"), 1);
+    }
+    if (cross_context) {
+        object_layout.object_of(stylize).prototype = value_module.null_value;
+    } else {
+        try object.create_data_property_or_throw(rt, options, define.key_of(rt, "stylize"), stylize);
+    }
+    for (option_defaults) |option| {
+        const key = define.key_of(rt, option.name);
+        var value = option.value;
+        if (has_given) {
+            value = try object.get_property(rt, given, key);
+        } else if (std.mem.eql(u8, option.name, "depth")) {
+            value = value_module.from_number(if (context.depth == std.math.maxInt(u64)) std.math.inf(f64) else @floatFromInt(context.depth));
+        }
+        try __add_option(rt, options, key, value, cross_context);
+    }
+    if (has_given) {
+        const user_options = try object.get_property(rt, given, define.key_of(rt, "userOptions"));
+        if (value_module.is_object(user_options)) {
+            var keys = try object.own_property_keys(rt, user_options);
+            for (object.keys_of(keys)) |key| {
+                var descriptor: object.PropertyDescriptor = .{};
+                if (!try object.get_own_property(rt, user_options, key, &descriptor)) {
+                    continue;
+                }
+                if (descriptor.fields & object.descriptor_field.enumerable == 0) {
+                    continue;
+                }
+                try __add_option(rt, options, key, try object.get_property(rt, user_options, key), cross_context);
+            }
+            keys.count = 0;
+        }
+    }
+    if (cross_context) {
+        try object.create_data_property_or_throw(rt, options, define.key_of(rt, "stylize"), stylize);
+    }
+    return options;
+}
+
+//
+// Adds one option to a custom inspect method's options, leaving out an object or a function when
+// they are for another context.
+//
+pub fn __add_option(rt: *Runtime, options: Value, key: Value, value: Value, cross_context: bool) Thrown!void {
+    if (cross_context and value_module.is_object(value)) {
+        _ = try object.delete(rt, options, key);
+        return;
+    }
+    try object.create_data_property_or_throw(rt, options, key, value);
 }
 
 //

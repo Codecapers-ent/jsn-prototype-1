@@ -100,6 +100,7 @@ pub fn create_runtime(platform: *const Platform, stack_base: u64) *Runtime {
         .symbol_hash_seed = 0x9E3779B97F4A7C15,
         .native_depth = 0,
         .inspect_depth = 0,
+        .inspect_function = value_module.undefined_value,
     };
     rt.loop_start_nanoseconds = platform_module.monotonic_nanoseconds(&rt.platform);
     system_memory.init_system_memory(&rt.system_memory, &rt.platform);

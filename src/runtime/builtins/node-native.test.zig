@@ -92,15 +92,42 @@ test "inspect takes a depth" {
 }
 
 //
-// Checks depth_of turns each kind of depth argument into a depth limit.
+// Checks setInspect keeps a function for custom inspect methods and refuses anything else, and
+// that inspect takes util.inspect's options as an object.
 //
-test "depth_of" {
-    try testing.expectEqual(inspect_module.default_depth, node_native.depth_of(value_module.undefined_value));
-    try testing.expectEqual(@as(u64, 0), node_native.depth_of(test_runtime.number(-1)));
-    try testing.expectEqual(@as(u64, 0), node_native.depth_of(test_runtime.number(std.math.nan(f64))));
-    try testing.expectEqual(@as(u64, 3), node_native.depth_of(test_runtime.number(3.7)));
-    try testing.expectEqual(std.math.maxInt(u64), node_native.depth_of(test_runtime.number(std.math.inf(f64))));
-    try testing.expectEqual(std.math.maxInt(u64), node_native.depth_of(test_runtime.number(1e30)));
+test "setInspect keeps util.inspect and inspect takes options" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+
+    const native = node_native.create_native_object(rt);
+    const set_inspect = try object.get_property(rt, native, define.key_of(rt, "setInspect"));
+    const inspect = try object.get_property(rt, native, define.key_of(rt, "inspect"));
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, set_inspect, value_module.undefined_value, &.{test_runtime.number(1)})), "TypeError");
+    try test_runtime.expect_value(test_runtime.outcome_of(rt, function.call(rt, set_inspect, value_module.undefined_value, &.{inspect})), value_module.undefined_value);
+    try testing.expectEqual(inspect, rt.inspect_function);
+
+    const options = object.create_object(rt, value_module.null_value);
+    try object.set_property(rt, options, define.key_of(rt, "depth"), test_runtime.number(0));
+    const inner = object.create_object(rt, value_module.null_value);
+    try object.set_property(rt, inner, define.key_of(rt, "b"), test_runtime.number(1));
+    const outer = object.create_object(rt, value_module.null_value);
+    try object.set_property(rt, outer, define.key_of(rt, "a"), inner);
+    const shown = function.call(rt, inspect, value_module.undefined_value, &.{ outer, options });
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, shown), "[Object: null prototype] { a: [Object: null prototype] }");
+}
+
+//
+// Checks depth_limit_of turns each kind of depth argument into a depth limit.
+//
+test "depth_limit_of" {
+    try testing.expectEqual(inspect_module.default_depth, inspect_module.depth_limit_of(value_module.undefined_value));
+    try testing.expectEqual(@as(u64, 0), inspect_module.depth_limit_of(test_runtime.number(-1)));
+    try testing.expectEqual(@as(u64, 0), inspect_module.depth_limit_of(test_runtime.number(std.math.nan(f64))));
+    try testing.expectEqual(@as(u64, 3), inspect_module.depth_limit_of(test_runtime.number(3.7)));
+    try testing.expectEqual(std.math.maxInt(u64), inspect_module.depth_limit_of(test_runtime.number(std.math.inf(f64))));
+    try testing.expectEqual(std.math.maxInt(u64), inspect_module.depth_limit_of(test_runtime.number(1e30)));
 }
 
 //

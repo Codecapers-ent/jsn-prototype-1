@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const object = @import("../object.zig");
+const symbol_builtins = @import("symbol.zig");
 const runtime_state = @import("../runtime-state.zig");
 const test_runtime = @import("../test-runtime.zig");
 const value_module = @import("../value.zig");
@@ -50,6 +51,17 @@ test "Symbol.for registers a new key once" {
     const other = try test_runtime.call_value(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "other-key")});
     try testing.expect(first != other);
     try test_runtime.expect_value(call(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "other-key")}), other);
+}
+
+test "registered_symbol gives the symbol Symbol.for gives for the same key" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const made = symbol_builtins.registered_symbol(rt, test_runtime.text(rt, "shared-key"));
+    try testing.expect(value_module.is_symbol(made));
+    try test_runtime.expect_value(call(rt, "Symbol.for", undefined_value, &.{test_runtime.text(rt, "shared-key")}), made);
+    try testing.expectEqual(made, symbol_builtins.registered_symbol(rt, test_runtime.text(rt, "shared-key")));
 }
 
 test "Symbol.dispose and Symbol.asyncDispose are well-known symbols with their descriptions" {
