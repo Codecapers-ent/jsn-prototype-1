@@ -136,7 +136,7 @@ const TestProgram = struct {
     }},
     link: ModuleLink = undefined,
     code_offsets: [2]u64 = .{ 0x1000, 0x1100 },
-    module_rodata_offsets: [2]u64 = .{ 0x2000, 0x2020 },
+    module_rodata_offsets: [2]u64 = .{ 0x400, 0x420 },
     module_data_offsets: [2]u64 = .{ 0x5000, 0x5010 },
     layout: Layout = undefined,
 };
@@ -226,9 +226,9 @@ fn init_test_program(
         .segment_count = 3,
         .stub_offset = 0x800,
         .code_offsets = &program.code_offsets,
-        .rodata_offset = 0x1800,
+        .rodata_offset = 0x300,
         .module_rodata_offsets = &program.module_rodata_offsets,
-        .generated_end = 0x2030,
+        .generated_end = 0x1180,
         .runtime_offset = 0x3000,
         .runtime_code_end = 0x1000,
         .text_end = 0x4000,
@@ -288,7 +288,8 @@ test "linker_rodata_size counts static requests, paths and export names" {
 //
 // Checks that a program inside the limits passes, and that each limit it goes past gives its own
 // message at the start of the module that goes past it: the x86_64 image size, the aarch64 code
-// size and the aarch64 image size.
+// size, counted from the startup stub so the read-only data before it takes none of it, and the
+// aarch64 image size.
 //
 test "check_size_limits passes small programs and reports each limit" {
     var program: TestProgram = undefined;
@@ -323,7 +324,15 @@ test "check_size_limits passes small programs and reports each limit" {
         &program.layout,
         &module_diagnostic,
     );
-    program.layout.runtime_code_end = linker.aarch64_code_size_limit;
+    program.layout.runtime_code_end = linker.aarch64_code_size_limit -
+        (program.layout.runtime_offset - program.layout.stub_offset);
+    try linker.check_size_limits(
+        &program.modules,
+        &program.link,
+        &program.layout,
+        &module_diagnostic,
+    );
+    program.layout.runtime_code_end += 1;
     try testing.expectError(error.InvalidProgram, linker.check_size_limits(
         &program.modules,
         &program.link,
@@ -350,7 +359,7 @@ test "check_size_limits passes small programs and reports each limit" {
 }
 
 //
-// Checks that the module blamed for a limit is the first whose code, read-only data, writable
+// Checks that the module blamed for a limit is the first whose read-only data, code, writable
 // data or global cells end past it, in that order, and the entry module when none does.
 //
 test "__check_size_limits_module finds the first module past the limit" {
@@ -362,7 +371,8 @@ test "__check_size_limits_module finds the first module past the limit" {
     const blamed = linker.__check_size_limits_module;
     try testing.expectEqual(@as(u32, 1), blamed(modules, link, layout, 0x1150));
     try testing.expectEqual(@as(u32, 0), blamed(modules, link, layout, 0x10FF));
-    try testing.expectEqual(@as(u32, 1), blamed(modules, link, layout, 0x2028));
+    try testing.expectEqual(@as(u32, 1), blamed(modules, link, layout, 0x428));
+    try testing.expectEqual(@as(u32, 0), blamed(modules, link, layout, 0x41F));
     try testing.expectEqual(@as(u32, 0), blamed(modules, link, layout, 0x5008));
     try testing.expectEqual(@as(u32, 1), blamed(modules, link, layout, 0x5012));
     try testing.expectEqual(@as(u32, 1), blamed(modules, link, layout, 0x6020));
@@ -382,7 +392,7 @@ test "function_address, data_address and global_address add the module's offsets
 
     try testing.expectEqual(base + 0x1000 + 0x40, linker.function_address(&writer, 0, 1));
     try testing.expectEqual(base + 0x1100 + 0x10, linker.function_address(&writer, 1, 0));
-    try testing.expectEqual(base + 0x2000 + 8, linker.data_address(&writer, 0, 0));
+    try testing.expectEqual(base + 0x400 + 8, linker.data_address(&writer, 0, 0));
     try testing.expectEqual(base + 0x5000 + 4, linker.data_address(&writer, 0, 1));
     try testing.expectEqual(base + 0x5010, linker.data_address(&writer, 1, 0));
     try testing.expectEqual(base + 0x6000 + 3 * 8, linker.global_address(&writer, 0, 0));
@@ -1208,13 +1218,17 @@ test "plan_layout places each part for every target" {
                     try testing.expectEqual(@as(u64, 0), layout.relocation_count);
                 },
             }
-            try testing.expect(layout.stub_offset >= layout.headers_size);
+            try testing.expect(layout.rodata_offset >= layout.headers_size);
+            try testing.expectEqual(@as(u64, 0), layout.rodata_offset % 16);
+            try testing.expect(layout.module_rodata_offsets[0] >= layout.rodata_offset);
+            const rodata_end = layout.module_rodata_offsets[0] +
+                program.module_code.rodata.len;
+            try testing.expect(layout.stub_offset >= rodata_end);
             try testing.expectEqual(@as(u64, 0), layout.stub_offset % 16);
             try testing.expect(layout.code_offsets[0] > layout.stub_offset);
             try testing.expectEqual(@as(u64, 0), layout.code_offsets[0] % 16);
             const code_end = layout.code_offsets[0] + program.module_code.code.len;
-            try testing.expect(layout.rodata_offset >= code_end);
-            try testing.expect(layout.module_rodata_offsets[0] >= layout.rodata_offset);
+            try testing.expectEqual(code_end, layout.generated_end);
             try testing.expectEqual(@as(u64, 0), layout.runtime_offset % test_page);
             try testing.expect(layout.runtime_offset >= layout.generated_end);
             try testing.expectEqual(@as(u64, 0x1000), layout.runtime_code_end);

@@ -152,7 +152,8 @@ pub const x86_64_size_message = std.fmt.comptimePrint(
 
 //
 // The size limit of the code of an aarch64 executable: `bl` reaches 128 MiB either way, so the
-// code from the first module to the end of the runtime's code must fit in 128 MiB.
+// code from the startup stub to the end of the runtime's code must fit in 128 MiB. The read-only
+// data comes before the stub, outside that span.
 //
 pub const aarch64_code_size_limit: u64 = (1 << 27) - 1;
 
@@ -684,7 +685,8 @@ pub const Layout = struct {
     module_rodata_offsets: []u64,
 
     //
-    // The end of the generated read-only data.
+    // The end of the last module's code, the last of what the linker generates before the
+    // runtime image.
     //
     generated_end: u64,
 
@@ -892,20 +894,25 @@ pub fn plan_layout(
     layout.module_rodata_offsets = try gpa.alloc(u64, modules.len);
     layout.module_data_offsets = try gpa.alloc(u64, modules.len);
 
-    const stub = startup_stub.encode_stub(options.target);
-    layout.stub_offset = std.mem.alignForward(u64, layout.headers_size, block_alignment);
-    var offset = layout.stub_offset + stub.length;
-    for (modules, layout.code_offsets) |module, *code_offset| {
-        offset = std.mem.alignForward(u64, offset, block_alignment);
-        code_offset.* = offset;
-        offset += module.module_code.code.len;
-    }
-    layout.rodata_offset = std.mem.alignForward(u64, offset, block_alignment);
-    offset = layout.rodata_offset + linker_rodata_size(modules, link);
+    //
+    // The read-only data goes before the startup stub, so only the stub, the modules' code and
+    // the runtime's code sit between the first and the last `bl`: on aarch64 a program's string
+    // literals and other constants take nothing from the 128 MiB that `bl` reaches.
+    //
+    layout.rodata_offset = std.mem.alignForward(u64, layout.headers_size, block_alignment);
+    var offset = layout.rodata_offset + linker_rodata_size(modules, link);
     for (modules, layout.module_rodata_offsets) |module, *rodata_offset| {
         offset = std.mem.alignForward(u64, offset, block_alignment);
         rodata_offset.* = offset;
         offset += module.module_code.rodata.len;
+    }
+    const stub = startup_stub.encode_stub(options.target);
+    layout.stub_offset = std.mem.alignForward(u64, offset, block_alignment);
+    offset = layout.stub_offset + stub.length;
+    for (modules, layout.code_offsets) |module, *code_offset| {
+        offset = std.mem.alignForward(u64, offset, block_alignment);
+        code_offset.* = offset;
+        offset += module.module_code.code.len;
     }
     layout.generated_end = offset;
     layout.runtime_offset = std.mem.alignForward(u64, offset, layout.page_size);
@@ -1074,8 +1081,10 @@ pub fn check_size_limits(
             }
         },
         .aarch64 => {
-            if (layout.runtime_offset + layout.runtime_code_end > aarch64_code_size_limit) {
-                limit = aarch64_code_size_limit;
+            const code_end = layout.runtime_offset + layout.runtime_code_end;
+            assert(code_end > layout.stub_offset);
+            if (code_end - layout.stub_offset > aarch64_code_size_limit) {
+                limit = layout.stub_offset + aarch64_code_size_limit;
                 message = aarch64_code_size_message;
             } else if (layout.image_end > aarch64_size_limit) {
                 limit = aarch64_size_limit;
@@ -1100,8 +1109,8 @@ pub fn check_size_limits(
 }
 
 //
-// Returns the first module whose code, read-only data, writable data or global cells end past
-// `limit`, in the order the layout places them, or the entry module when only the runtime image
+// Returns the first module whose read-only data, code, writable data or global cells end past
+// `limit`, an offset from the base, in the order the layout places them, or the entry module when only the runtime image
 // or the linker's own data go past it.
 //
 pub fn __check_size_limits_module(
@@ -1112,13 +1121,13 @@ pub fn __check_size_limits_module(
 ) u32 {
     assert(limit > 0);
 
-    for (modules, layout.code_offsets, 0..) |module, offset, index| {
-        if (offset + module.module_code.code.len > limit) {
+    for (modules, layout.module_rodata_offsets, 0..) |module, offset, index| {
+        if (offset + module.module_code.rodata.len > limit) {
             return @intCast(index);
         }
     }
-    for (modules, layout.module_rodata_offsets, 0..) |module, offset, index| {
-        if (offset + module.module_code.rodata.len > limit) {
+    for (modules, layout.code_offsets, 0..) |module, offset, index| {
+        if (offset + module.module_code.code.len > limit) {
             return @intCast(index);
         }
     }
@@ -1202,16 +1211,16 @@ pub fn write_program(writer: *LinkWriter) Allocator.Error!void {
     @memset(headers, 0);
     try executable_module.add_owned_part(gpa, executable, 0, headers);
 
+    const linker_rodata = try gpa.alloc(u8, linker_rodata_size(writer.modules, writer.link));
+    try executable_module.add_owned_part(gpa, executable, layout.rodata_offset, linker_rodata);
+    for (writer.modules, layout.module_rodata_offsets) |module, offset| {
+        try executable_module.add_part(gpa, executable, offset, module.module_code.rodata);
+    }
     const stub = startup_stub.encode_stub(writer.options.target);
     const stub_code = try gpa.dupe(u8, stub.code[0..stub.length]);
     try executable_module.add_owned_part(gpa, executable, layout.stub_offset, stub_code);
     for (writer.modules, layout.code_offsets) |module, offset| {
         try executable_module.add_part(gpa, executable, offset, module.module_code.code);
-    }
-    const linker_rodata = try gpa.alloc(u8, linker_rodata_size(writer.modules, writer.link));
-    try executable_module.add_owned_part(gpa, executable, layout.rodata_offset, linker_rodata);
-    for (writer.modules, layout.module_rodata_offsets) |module, offset| {
-        try executable_module.add_part(gpa, executable, offset, module.module_code.rodata);
     }
     try __write_program_runtime(writer);
     writer.linker_data = try gpa.alloc(u8, layout.linker_data_size);

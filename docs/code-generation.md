@@ -249,7 +249,7 @@ These reaches set the size limits of an executable, which `linker.check_size_lim
 | Processor | Limit | Why |
 | --- | --- | --- |
 | x86-64 | The whole image within 2 GiB. | Every call and reference is a 32-bit signed displacement. |
-| aarch64 | The code from the first module to the end of the runtime's code within 128 MiB. | `bl` reaches 128 MiB either way. |
+| aarch64 | The code from the startup stub to the end of the runtime's code within 128 MiB. The read-only data comes before the stub, so it does not count. | `bl` reaches 128 MiB either way. |
 | aarch64 | The whole image within 4 GiB. | `adrp` reaches 4 GiB either way. |
 
 ## Tests
