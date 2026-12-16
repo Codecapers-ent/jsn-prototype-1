@@ -28,10 +28,10 @@ const Parser = parser_module.Parser;
 const SourceLocation = @import("diagnostic.zig").SourceLocation;
 
 //
-// Parses one item of a statement list: a function, async function or class declaration, a `let`
-// or `const` declaration, an interface or type alias, or any statement. A module item, a block
-// and a function body are lists of these. An interface or type alias is erased, and an empty
-// statement takes its place in the tree.
+// Parses one item of a statement list: a function, async function, class or abstract class
+// declaration, a `let` or `const` declaration, an interface or type alias, or any statement. A
+// module item, a block and a function body are lists of these. An interface, a type alias and a
+// function's overload signature are erased, and an empty statement takes their place in the tree.
 //
 pub fn parse_statement_list_item(
     gpa: Allocator,
@@ -62,8 +62,29 @@ pub fn parse_statement_list_item(
             try parse_type_declarations.parse_type_declaration(gpa, parser);
             return parser_module.add_node(gpa, parser, location, .empty_statement);
         }
+        if (try is_abstract_class_start(gpa, parser)) {
+            try parser_module.advance(gpa, parser);
+            return parse_classes.parse_class(gpa, parser, .declaration);
+        }
     }
     return parse_statement(gpa, parser);
+}
+
+//
+// Returns whether the current token is `abstract` followed by `class` with no line terminator in
+// between, which starts an abstract class, whose `abstract` is erased. It peeks, so the caller
+// calls it only where the current token is a name, after which no regular expression can start.
+//
+pub fn is_abstract_class_start(gpa: Allocator, parser: *Parser) ParseError!bool {
+    if (!parse_types.is_contextual_word(&parser.current, "abstract")) {
+        return false;
+    }
+    const after = try parser_module.peek(gpa, parser);
+    assert(parser.current.kind == .identifier);
+    if (after.kind != .identifier or after.keyword != .class or after.is_escaped) {
+        return false;
+    }
+    return !after.newline_before;
 }
 
 //

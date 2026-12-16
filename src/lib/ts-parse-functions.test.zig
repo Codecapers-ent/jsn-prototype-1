@@ -360,6 +360,51 @@ test "parse_function erases type parameters" {
     try expect_function_error("function f<T> {}", .declaration, 1, 15);
 }
 
+test "parse_function erases an overload signature of a declaration" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    try expectEqualStrings(
+        "empty_statement",
+        try parse_function_source(gpa, "function f(a: string): void;", .declaration, &buffer),
+    );
+    try expectEqualStrings(
+        "empty_statement",
+        try parse_function_source(gpa, "function f<T>(a: T): T", .declaration, &buffer),
+    );
+    try expectEqualStrings(
+        "empty_statement",
+        try parse_function_source(gpa, "async function f()\n", .declaration, &buffer),
+    );
+    try expect_function_error("function f();", .expression, 1, 13);
+    try expect_function_error("function f();", .export_default, 1, 13);
+    try expect_function_error("function f() a", .declaration, 1, 14);
+}
+
+test "parse_function leaves the name of an overload signature out of the scope around it" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "function f(): void; function f() {}");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    const signature = try parse_functions.parse_function(
+        gpa,
+        parser,
+        .declaration,
+        false,
+        parser.current.location,
+    );
+    try expect_tree(&test_parser, signature, "empty_statement");
+    _ = try parse_functions.parse_function(
+        gpa,
+        parser,
+        .declaration,
+        false,
+        parser.current.location,
+    );
+    try expectEqual(.end_of_file, parser.current.kind);
+}
+
 test "parse_function sets the context of the body" {
     const gpa = std.testing.allocator;
     var buffer: [4096]u8 = undefined;
@@ -632,7 +677,7 @@ fn parse_method_source(
     );
     try expectEqual(.end_of_file, parser.current.kind);
     var writer: std.Io.Writer = .fixed(buffer);
-    try dump_node(&writer, &test_parser.tree, node);
+    try dump_node(&writer, &test_parser.tree, node.?);
     return writer.buffered();
 }
 
@@ -708,6 +753,57 @@ test "parse_method erases the type parameters of a method" {
     try expect_method_error("<T>() {}", .constructor, 1, 1);
 }
 
+//
+// Parses `source`, which starts at the `(` or `<`, with parse_method as a `kind` and checks that
+// it is a signature with no body, for which parse_method returns null, and that it stops at the
+// token of `stop`.
+//
+fn expect_method_signature(
+    source: []const u8,
+    kind: parse_functions.MethodKind,
+    stop: tokenizer_module.Token.Kind,
+) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    const node = try parse_functions.parse_method(
+        gpa,
+        parser,
+        kind,
+        false,
+        false,
+        parser.current.location,
+    );
+    try expectEqual(null, node);
+    try expectEqual(stop, parser.current.kind);
+}
+
+test "parse_method returns null for a class method with no body" {
+    try expect_method_signature("(a: string): void;", .method, .end_of_file);
+    try expect_method_signature("<T>(a: T): T\nb() {}", .method, .identifier);
+    try expect_method_signature("(a: string) }", .constructor, .right_brace);
+    try expect_method_signature("()", .derived_constructor, .end_of_file);
+    try expect_method_signature("(): number;", .get, .end_of_file);
+    try expect_method_signature("(v: number);", .set, .end_of_file);
+    try expect_method_error("();", .object_method, 1, 3);
+    try expect_method_error("() }", .object_get, 1, 4);
+    try expect_method_error("(v)\n", .object_set, 2, 1);
+}
+
+test "__parse_method_is_in_class is false only for the methods of an object literal" {
+    try expect(parse_functions.__parse_method_is_in_class(.method));
+    try expect(parse_functions.__parse_method_is_in_class(.get));
+    try expect(parse_functions.__parse_method_is_in_class(.set));
+    try expect(parse_functions.__parse_method_is_in_class(.constructor));
+    try expect(parse_functions.__parse_method_is_in_class(.derived_constructor));
+    try expect(!parse_functions.__parse_method_is_in_class(.object_method));
+    try expect(!parse_functions.__parse_method_is_in_class(.object_get));
+    try expect(!parse_functions.__parse_method_is_in_class(.object_set));
+}
+
 test "parse_method refuses wrong accessor parameters and super calls with no class to call" {
     try expect_method_error("(a) {}", .get, 1, 1);
     try expect_method_error("() {}", .object_set, 1, 1);
@@ -732,11 +828,11 @@ test "__parse_function_parts reads parameters and body in the context already in
         .column = 9,
     };
     parser.yield_or_await_location = location;
-    const parts = try parse_functions.__parse_function_parts(gpa, parser, null);
+    const parts = try parse_functions.__parse_function_parts(gpa, parser, null, false);
     try expectEqual(2, parts.params.count);
     try expect_tree(
         &test_parser,
-        parts.body,
+        parts.body.?,
         "block_statement[return_statement(identifier:a)]",
     );
     try expect(!parser.context.in_parameters);
@@ -757,8 +853,8 @@ fn expect_function_parts(source: []const u8, expected: []const u8) !void {
     const parser = &test_parser.parser;
     parser.context.in_function = true;
     parser.context.in_parameters = true;
-    const parts = try parse_functions.__parse_function_parts(gpa, parser, null);
-    try expect_tree(&test_parser, parts.body, expected);
+    const parts = try parse_functions.__parse_function_parts(gpa, parser, null, false);
+    try expect_tree(&test_parser, parts.body.?, expected);
     try expectEqual(.end_of_file, parser.current.kind);
 }
 
@@ -775,7 +871,7 @@ fn expect_function_parts_error(source: []const u8, line: u64, column: u64) !void
     const parser = &test_parser.parser;
     parser.context.in_function = true;
     parser.context.in_parameters = true;
-    const result = parse_functions.__parse_function_parts(gpa, parser, null);
+    const result = parse_functions.__parse_function_parts(gpa, parser, null, false);
     try expectError(error.InvalidSyntax, result);
     try expect_location(&test_parser, line, column);
 }
@@ -789,6 +885,50 @@ test "__parse_function_parts reads and erases the type annotation of what a func
     try expect_function_parts("() {}", "block_statement[]");
     try expect_function_parts("<T>(a: T): T { return a }", "block_statement[" ++
         "return_statement(identifier:a)]");
+}
+
+test "__parse_function_parts reads a signature with no body only when it allows one" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "(a: string): void; (b)\n{}");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    parser.context.in_function = true;
+    parser.context.in_parameters = true;
+    const signature = try parse_functions.__parse_function_parts(gpa, parser, null, true);
+    try expectEqual(null, signature.body);
+    try expectEqual(1, signature.params.count);
+    try expectEqual(.left_parenthesis, parser.current.kind);
+    try expectEqual(0, parser.scope_state.scopes.items.len);
+    parser.context.in_parameters = true;
+    const parts = try parse_functions.__parse_function_parts(gpa, parser, null, false);
+    try expect_tree(&test_parser, parts.body.?, "block_statement[]");
+    try expectEqual(.end_of_file, parser.current.kind);
+}
+
+//
+// Reads `source` with a parser and returns whether its first token ends a signature, by
+// __parse_function_parts_is_signature_end, after skipping `skip` tokens.
+//
+fn is_signature_end(source: []const u8, skip: u32) !bool {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    try skip_tokens(gpa, &test_parser, skip);
+    return parse_functions.__parse_function_parts_is_signature_end(&test_parser.parser);
+}
+
+test "__parse_function_parts_is_signature_end is true for a `;`, a `}`, a line break or the end" {
+    try expect(try is_signature_end(";", 0));
+    try expect(try is_signature_end("}", 0));
+    try expect(try is_signature_end("", 0));
+    try expect(try is_signature_end("a\nb", 1));
+    try expect(!try is_signature_end("{", 0));
+    try expect(!try is_signature_end("a\n{", 1));
+    try expect(!try is_signature_end("a b", 1));
 }
 
 test "__parse_function_parts_takes_type_parameters is true for functions and methods" {
@@ -970,6 +1110,41 @@ test "parse_parameters reads and erases the type annotation of each parameter" {
     );
 }
 
+test "parse_parameters erases a `this` parameter and optional and typed rest parameters" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    try expectEqualStrings("[]", try parse_parameters_source(gpa, "(this: Window)", &buffer));
+    try expectEqualStrings(
+        "[identifier:a]",
+        try parse_parameters_source(gpa, "(this: Date, a)", &buffer),
+    );
+    try expectEqualStrings(
+        "[identifier:a assignment_pattern{ left=identifier:b right=numeric_literal:1 }" ++
+            " rest_element(identifier:c)]",
+        try parse_parameters_source(gpa, "(a?: string, b? = 1, ...c: number[])", &buffer),
+    );
+    try expect_parameters_error("(this: Date a)", 1, 13);
+    try expect_parameters_error("(this)", 1, 2);
+    try expect_parameters_error("(this: )", 1, 8);
+}
+
+test "__parse_parameters_this reads `this` and its type annotation, and nothing else" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "this: T, this, a: T");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    try expect(try parse_functions.__parse_parameters_this(gpa, parser));
+    try expectEqual(.comma, parser.current.kind);
+    try skip_tokens(gpa, &test_parser, 1);
+    try expect(!try parse_functions.__parse_parameters_this(gpa, parser));
+    try expect(parser_module.is_keyword(parser, .this));
+    try skip_tokens(gpa, &test_parser, 2);
+    try expect(!try parse_functions.__parse_parameters_this(gpa, parser));
+    try expectEqual(.identifier, parser.current.kind);
+}
+
 test "parse_parameters refuses a type annotation with no type" {
     try expect_parameters_error("(a: )", 1, 5);
     try expect_parameters_error("(a: string b)", 1, 12);
@@ -1037,6 +1212,18 @@ test "parse_parameter reads a target, an erased type annotation and a default" {
     );
 }
 
+test "parse_parameter erases the `?` of an optional parameter" {
+    try expect_parameter("a?)", "identifier:a", .right_parenthesis);
+    try expect_parameter("a?: string, b", "identifier:a", .comma);
+    try expect_parameter(
+        "[a]?: T = [1])",
+        "assignment_pattern{ left=array_pattern[identifier:a] right=array_expression[" ++
+            "numeric_literal:1] }",
+        .right_parenthesis,
+    );
+    try expect_parameter_error("a?: )", 1, 5);
+}
+
 test "parse_parameter refuses a bad target, type or default" {
     try expect_parameter_error("1)", 1, 1);
     try expect_parameter_error("a: )", 1, 4);
@@ -1089,6 +1276,22 @@ test "__parse_parameters_rest reads a rest parameter that comes last with no def
     try skip_tokens(gpa, &test_parser, 3);
     try expectError(error.InvalidSyntax, parse_functions.__parse_parameters_rest(gpa, parser));
     try expect_location(&test_parser, 1, 23);
+}
+
+test "__parse_parameters_rest erases the type annotation of a rest parameter" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "...a: string[]) ...b: T = 1)");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    parser.context.in_parameters = true;
+    try parse_scopes_enter_function(gpa, parser);
+    const rest = try parse_functions.__parse_parameters_rest(gpa, parser);
+    try expect_tree(&test_parser, rest, "rest_element(identifier:a)");
+    try skip_tokens(gpa, &test_parser, 1);
+    try expectError(error.InvalidSyntax, parse_functions.__parse_parameters_rest(gpa, parser));
+    try expect_location(&test_parser, 1, 25);
 }
 
 //
@@ -1252,7 +1455,7 @@ fn parse_function_declaration(gpa: Allocator, parser: *Parser) !NodeIndex {
 //
 // Parses the rest of a class getter at the current `(` for expect_error_message.
 //
-fn parse_getter(gpa: Allocator, parser: *Parser) !NodeIndex {
+fn parse_getter(gpa: Allocator, parser: *Parser) !?NodeIndex {
     const location = parser.current.location;
     return parse_functions.parse_method(gpa, parser, .get, false, false, location);
 }
@@ -1260,7 +1463,7 @@ fn parse_getter(gpa: Allocator, parser: *Parser) !NodeIndex {
 //
 // Parses the rest of a class setter at the current `(` for expect_error_message.
 //
-fn parse_setter(gpa: Allocator, parser: *Parser) !NodeIndex {
+fn parse_setter(gpa: Allocator, parser: *Parser) !?NodeIndex {
     const location = parser.current.location;
     return parse_functions.parse_method(gpa, parser, .set, false, false, location);
 }

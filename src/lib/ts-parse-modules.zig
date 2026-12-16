@@ -287,7 +287,8 @@ pub fn module_export_name_text(parser: *Parser, node_index: NodeIndex) []const u
 // Parses an export declaration from its `export`, the current token: `export * from`, `export *
 // as name from`, `export default`, `export { names }` with or without `from`, or `export` and a
 // declaration. Each export name is noted, so one used twice is a syntax error. An exported
-// interface or type alias is erased with its `export`, and an empty statement takes its place.
+// interface, type alias or overload signature is erased with its `export`, and an empty statement
+// takes its place.
 //
 pub fn parse_export_declaration(
     gpa: Allocator,
@@ -317,7 +318,8 @@ pub fn parse_export_declaration(
         parser_module.is_keyword(parser, .@"const") or
         parser_module.is_keyword(parser, .function) or
         parser_module.is_keyword(parser, .class) or
-        try parse_statements.is_async_function_start(gpa, parser);
+        try parse_statements.is_async_function_start(gpa, parser) or
+        try parse_statements.is_abstract_class_start(gpa, parser);
     if (!is_declaration) {
         return parser_module.fail(
             parser,
@@ -330,6 +332,11 @@ pub fn parse_export_declaration(
     state.is_exporting = true;
     defer state.is_exporting = false;
     const declaration = try parse_statements.parse_statement_list_item(gpa, parser);
+    const declaration_node = parser_module.node_pointer(parser, declaration);
+    if (declaration_node.data == .empty_statement) {
+        // An exported overload signature, which is erased and exports nothing.
+        return declaration;
+    }
     return parser_module.add_node(gpa, parser, location, .{
         .export_named_declaration = .{
             .declaration = declaration,
@@ -378,8 +385,9 @@ pub fn parse_export_all_declaration(
 }
 
 //
-// Parses `export default` from the `default`: a function or class declaration whose name can be
-// left out, or an assignment expression and its `;`. `location` is where its `export` is.
+// Parses `export default` from the `default`: a function, class or abstract class declaration
+// whose name can be left out, or an assignment expression and its `;`. `location` is where its
+// `export` is.
 //
 pub fn parse_export_default_declaration(
     gpa: Allocator,
@@ -410,6 +418,9 @@ pub fn parse_export_default_declaration(
             start,
         );
     } else if (parser_module.is_keyword(parser, .class)) {
+        declaration = try parse_classes.parse_class(gpa, parser, .export_default);
+    } else if (try parse_statements.is_abstract_class_start(gpa, parser)) {
+        try parser_module.advance(gpa, parser);
         declaration = try parse_classes.parse_class(gpa, parser, .export_default);
     } else {
         declaration = try parse_operators.parse_assignment_expression(gpa, parser, true);

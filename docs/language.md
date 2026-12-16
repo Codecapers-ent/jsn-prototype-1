@@ -518,8 +518,8 @@ export_declaration        = "export" , [ "type" ] , "*" , [ "as" , module_export
                           | "export" , [ "type" ] , named_exports , [ "from" ,
                             module_specifier , [ import_attributes ] ] , ";"
                           | "export" , ( variable_statement | declaration | function_signature )
-                          | "export" , "default" , ( function_expression | class_expression
-                          | interface_declaration )
+                          | "export" , "default" , ( function_expression
+                          | [ "abstract" ] , class_expression | interface_declaration )
                           | "export" , "default" , assignment_expression , ";"
                           | "export" , "=" , expression , ";"
                           | "export" , "as" , "namespace" , identifier , ";" ;
@@ -656,29 +656,58 @@ function_declaration      = [ "async" ] , "function" , [ "*" ] , identifier ,
 function_expression       = [ "async" ] , "function" , [ "*" ] , [ identifier ] ,
                             [ type_parameters ] , parameters , [ return_type_annotation ] ,
                             function_body ;
-parameter                 = binding_target , [ type_annotation ] ,
+function_signature        = [ "async" ] , "function" , [ "*" ] , identifier ,
+                            [ type_parameters ] , parameters , [ return_type_annotation ] ,
+                            ";" ;
+                            (* An overload, which is erased. The ";" may be left out as
+                               automatic semicolon insertion allows, but a "{" always starts
+                               a body. *)
+statement_list_item       = statement | declaration | function_signature ;
+parameters                = "(" , [ "this" , type_annotation , [ "," ] ] ,
+                            [ parameter , { "," , parameter } , [ "," ] ] , ")" ;
+                            (* A "this" parameter is erased, so a function's length leaves
+                               it out. *)
+parameter                 = binding_target , [ "?" ] , [ type_annotation ] ,
                             [ "=" , assignment_expression ]
-                          | "..." , binding_target ;
+                          | "..." , binding_target , [ type_annotation ] ;
 variable_declaration      = binding_target , [ type_annotation ] ,
                             [ "=" , assignment_expression ] ;
 method_definition         = [ "async" ] , [ "*" ] , class_element_name , [ "?" ] ,
                             [ type_parameters ] , parameters , [ return_type_annotation ] ,
-                            function_body
+                            method_body
                           | "get" , class_element_name , [ "?" ] , "(" , ")" ,
-                            [ return_type_annotation ] , function_body
+                            [ return_type_annotation ] , method_body
                           | "set" , class_element_name , [ "?" ] , "(" , parameter , ")" ,
-                            [ return_type_annotation ] , function_body ;
+                            [ return_type_annotation ] , method_body ;
                             (* The "?" stands only in a class. *)
-class_declaration         = "class" , identifier , [ type_parameters ] , class_tail ;
+method_body               = function_body | ";" ;
+                            (* A method of a class with no body, ended like a function
+                               signature, is an overload or an abstract method and is
+                               erased. A method of an object literal needs its body. *)
+class_declaration         = [ "abstract" ] , "class" , identifier , [ type_parameters ] ,
+                            class_tail ;
+                            (* "abstract" starts a class only when "class" follows it on
+                               its line. *)
 class_expression          = "class" , [ identifier ] , [ type_parameters ] , class_tail ;
 class_tail                = [ "extends" , left_hand_side_expression , [ type_arguments ] ] ,
                             [ "implements" , type_reference , { "," , type_reference } ] ,
                             "{" , { class_element } , "}" ;
-class_element             = [ "static" ] , method_definition
-                          | [ "static" ] , class_element_name , [ "?" ] , [ "!" ] ,
-                            [ type_annotation ] , [ "=" , assignment_expression ] , ";"
+class_element             = { modifier } , [ "static" , { modifier } ] , method_definition
+                          | { modifier } , [ "static" , { modifier } ] , class_element_name ,
+                            [ "?" ] , [ "!" ] , [ type_annotation ] ,
+                            [ "=" , assignment_expression ] , ";"
                           | "static" , block_statement
                           | ";" ;
+                            (* A modifier is one only when an element name or "*" follows
+                               it on its line, and the element's name otherwise. An element
+                               with "abstract" or "declare" is erased. *)
+modifier                  = "public" | "private" | "protected" | "readonly" | "override"
+                          | "abstract" | "declare" ;
+export_declaration        = "export" , ( variable_statement | declaration | function_signature )
+                          | "export" , "default" , ( function_declaration
+                          | [ "abstract" ] , class_declaration | assignment_expression ) ;
+                            (* The other forms are as in JavaScript. An exported function
+                               signature exports nothing. *)
 
 declaration               = function_declaration | class_declaration | lexical_declaration
                           | type_alias_declaration | interface_declaration ;
@@ -693,7 +722,7 @@ type_parameter            = [ "const" ] , identifier , [ "extends" , type ] ,
                             [ "=" , type ] ;
 ```
 
-`ts-parse-types.zig` reads the types, one function for each rule from `type_annotation` to `tuple_element`, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter, `__parse_function_parts` the type a function or method returns and `parse_variable_declaration` in `ts-parse-statements.zig` the type of a variable. `ts-parse-type-declarations.zig` reads interfaces and type aliases, one function for each rule from `type_alias_declaration` to `type_parameter`. `parse_statement_list_item` in `ts-parse-statements.zig` and `parse_export_declaration` in `ts-parse-modules.zig` call it when `interface` or `type` starts a declaration, and put an empty statement in its place, since nothing of it runs, so `export interface` and `export type` export nothing. `__parse_function_parts` in `ts-parse-functions.zig` reads the type parameters of a function or a method, `parse_class` and `__parse_class_heritage` in `ts-parse-classes.zig` those of a class and the types of its heritage, and `parse_class_element` and `__parse_class_element_field` the `?`, `!` and type of a field. A `<` after a method's name makes it a method, in a class and in an object literal. A function type and a parenthesized type both start with `(`, and the parameters of a function type can be patterns, which read like object and tuple types, so `parse_parenthesized_type` reads what is between the parentheses as signature parameters and decides by whether `=>` follows: a cover grammar, which works because the parser erases both. Conditional, mapped and template literal types, type parameters on arrow functions, type arguments in a call or `new`, `in` and `out` on a type parameter, `infer`, `unique`, `asserts` and computed names in an object type are not read yet. An arrow function and a rest parameter take no type annotation yet, and a class member takes no modifier such as `private` or `readonly`. `jsn --parse` reads every file with the JavaScript parser.
+`ts-parse-types.zig` reads the types, one function for each rule from `type_annotation` to `tuple_element`, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter, `__parse_function_parts` the type a function or method returns and `parse_variable_declaration` in `ts-parse-statements.zig` the type of a variable. `ts-parse-type-declarations.zig` reads interfaces and type aliases, one function for each rule from `type_alias_declaration` to `type_parameter`. `parse_statement_list_item` in `ts-parse-statements.zig` and `parse_export_declaration` in `ts-parse-modules.zig` call it when `interface` or `type` starts a declaration, and put an empty statement in its place, since nothing of it runs, so `export interface` and `export type` export nothing. `__parse_function_parts` in `ts-parse-functions.zig` reads the type parameters of a function or a method, `parse_class` and `__parse_class_heritage` in `ts-parse-classes.zig` those of a class and the types of its heritage, and `parse_class_element` and `__parse_class_element_field` the `?`, `!` and type of a field. A `<` after a method's name makes it a method, in a class and in an object literal. `__parse_function_parts` reads a function or a class method with no body, which ends with `;`, a line break, a `}` or the end of the file, as a signature, and `parse_function` returns an empty statement for it and `parse_method` returns null, so `parse_class_element` adds no element. `parse_function` declares a function's name only once it has its body, so the overloads before it declare nothing. `__parse_class_element_modifiers` reads the modifiers before and after `static`, and an element with `abstract` or `declare` is read and erased. `parse_statement_list_item` in `ts-parse-statements.zig` and `parse_export_declaration` in `ts-parse-modules.zig` read `abstract class` with `is_abstract_class_start` and erase the `abstract`. `parse_parameters` erases a `this` parameter, `parse_parameter` the `?` of an optional parameter and `__parse_parameters_rest` the type of a rest parameter. A function type and a parenthesized type both start with `(`, and the parameters of a function type can be patterns, which read like object and tuple types, so `parse_parenthesized_type` reads what is between the parentheses as signature parameters and decides by whether `=>` follows: a cover grammar, which works because the parser erases both. Conditional, mapped and template literal types, type parameters on arrow functions, type arguments in a call or `new`, `in` and `out` on a type parameter, `infer`, `unique`, `asserts` and computed names in an object type are not read yet. An arrow function's parameters take no type annotation yet, and parameter properties, index signatures and `accessor` in a class, decorators, enums, namespaces and `declare` before a declaration are not read yet. `jsn --parse` reads every file with the JavaScript parser.
 
 ## What compiles
 
