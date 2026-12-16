@@ -11,6 +11,7 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 | `node:path/posix` | `src/node/path-posix.js` | `path.posix` as a module. |
 | `node:path/win32` | `src/node/path-win32.js` | `path.win32` as a module. |
 | `node:querystring` | `src/node/querystring.js` | `parse`, `stringify`, `escape`, `unescape`, `unescapeBuffer`, and `decode` and `encode` as other names for `parse` and `stringify`. |
+| `node:string_decoder` | `src/node/string-decoder.js` | `StringDecoder`, with `write`, `end`, the legacy `text`, `lastChar`, `lastNeed` and `lastTotal`, in every encoding `node:buffer` has. |
 | `node:timers` | `src/node/timers.js` | The global `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, with `promises`, which is `node:timers/promises`. |
 | `node:timers/promises` | `src/node/timers-promises.js` | `setTimeout`, `setImmediate` and `setInterval` that give promises and async iterators, with an `AbortSignal` and the `ref` option, and `scheduler` with `wait` and `yield`. |
 | `node:util` | `src/node/util.js` | `format`, `formatWithOptions`, `inspect`, `types`, `promisify`, `callbackify`, `isDeepStrictEqual`, `isPartialDeepStrictEqual`, `MIMEType`, `MIMEParams`, `parseArgs`, `diff`, `debounce`, `throttle`, `deprecate`, `debuglog`, `inherits`, `stripVTControlCharacters`, `styleText`, `aborted`, `markPromiseAsHandled`, the transferable abort helpers, `TextEncoder` and `TextDecoder`. |
@@ -190,10 +191,29 @@ None of these compile or run code from text, so the rule against dynamic compila
 
 ## node:querystring
 
-`src/node/querystring.js` is node's own `lib/querystring.js` and `lib/internal/querystring.js` from v26.15.0, with the primordials written as method calls as in `node:path`. Repeated keys become arrays, `+` reads as a space, the result of `parse` has no prototype, and a malformed escape such as `%zz` is kept as it is. Two parts differ because jsn has no `Buffer` yet:
+`src/node/querystring.js` is node's own `lib/querystring.js` and `lib/internal/querystring.js` from v26.15.0, with the primordials written as method calls as in `node:path`. Repeated keys become arrays, `+` reads as a space, the result of `parse` has no prototype, and a malformed escape such as `%zz` is kept as it is. `unescapeBuffer` gives a `Buffer` from `node:buffer`, and when `decodeURIComponent` fails, `unescape` decodes the bytes with that Buffer's `toString()`, as node does.
 
-- `unescapeBuffer` returns a `Uint8Array` of the bytes, where node returns a `Buffer` of the same bytes.
-- When `decodeURIComponent` fails, `unescape` decodes those bytes as UTF-8 with `decodeUtf8`, which gives U+FFFD for each byte that starts no valid sequence, as node's `Buffer.toString()` does.
+## node:string_decoder
+
+`src/node/string-decoder.js` is node's own `lib/string_decoder.js` from v26.15.0. Its `StringDecoder` keeps its state in a 7-byte Buffer, as node's does: up to four bytes of a character that a chunk left unfinished, how many bytes the character still needs, how many it has, and the encoding's number. Node decodes in C++, in `src/string_decoder.cc`; jsn's `decode` and `flush` are that code written in JavaScript, and make each string with `node:buffer`'s slices, so they need no native function of their own.
+
+```mermaid
+flowchart LR
+    write["decoder.write(chunk)"] --> finish{"bytes missing\nfrom the last chunk?"}
+    finish -- yes --> take["take them from the\nstart of the chunk"]
+    finish -- no --> tail
+    take --> tail["keep back the bytes of a\ncharacter the chunk ends inside"]
+    tail --> slice["slice the rest in the\nencoding with node:buffer"]
+    slice --> out["the string"]
+    endcall["decoder.end()"] --> flush["slice the bytes kept back,\nso an unfinished UTF-8\ncharacter gives U+FFFD"]
+```
+
+- **UTF-8** keeps back the bytes of a character the chunk ends inside, and a byte that should continue a character but does not ends it there, giving U+FFFD, as V8's decoder does.
+- **UTF-16** keeps back an odd byte, and a high surrogate whose low surrogate is in the next chunk. `end()` drops a single odd byte.
+- **base64 and base64url** keep back the bytes after the last whole group of three, so each chunk's string has no padding in the middle.
+- **hex, latin1 and ascii** never keep anything back.
+
+`text(buf, offset)`, which node leaves undocumented, forgets an unfinished character and decodes from `offset` with `subarray`, where node calls `buf.slice`, the same view for a Buffer, since a Buffer's own `slice` is deprecated (DEP0158).
 
 ## Deprecated modules and functions
 

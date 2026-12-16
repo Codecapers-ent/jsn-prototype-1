@@ -55,6 +55,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "path/posix", .source = @embedFile("../node/path-posix.js") },
     .{ .name = "path/win32", .source = @embedFile("../node/path-win32.js") },
     .{ .name = "querystring", .source = @embedFile("../node/querystring.js") },
+    .{ .name = "string_decoder", .source = @embedFile("../node/string-decoder.js") },
     .{ .name = "timers", .source = @embedFile("../node/timers.js") },
     .{ .name = "timers/promises", .source = @embedFile("../node/timers-promises.js") },
     .{ .name = "util", .source = @embedFile("../node/util.js") },

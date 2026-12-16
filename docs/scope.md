@@ -72,6 +72,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:querystring`.
+- ✅ `node:string_decoder`.
 - ✅ `node:timers` and `node:timers/promises`.
 - ✅ `node:util` and `node:util/types`, but these parts:
   - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and passed to custom inspect methods, but do not change the text. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
@@ -108,17 +109,16 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 
 The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 16 December 2026 jsn passed 283 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
-1. `node:string_decoder` (5): node's `StringDecoder` on top of `node:buffer`'s natives.
-2. The `process` global and `node:process` (51, and most of the 56 failing global checks): `argv`, `env`, `exit`, `nextTick`, `emitWarning`, `platform`, `hrtime`, `memoryUsage`, the standard streams. Much of the rest waits on it, such as `util.debuglog`, `util.parseArgs` without `args` and `util.callbackify`'s timing.
-3. `node:os` (22) and `node:assert` (22): `assert` can reuse `node:internal/util/comparisons` and `myers_diff`, which are already here.
-4. `URL`, `URLSearchParams` and `node:url` (31, and global checks).
-5. `node:console` (25), and what is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (11: `Blob`, `File`, `resolveObjectURL`, `transcode`).
-6. `node:stream` and the Web Streams API (57 and 49), then `node:readline` (19), `node:tty` (13), `node:perf_hooks` (35) and `node:diagnostics_channel` (9).
-7. The file system, `node:fs` and `fs/promises` (161), the biggest area.
-8. `node:crypto` and the Web Crypto API (107 and 23), and `node:zlib` (104).
-9. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
-10. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.
-11. The rest: `node:test`, `node:sqlite`, `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
+1. The `process` global and `node:process` (51, and most of the 56 failing global checks): `argv`, `env`, `exit`, `nextTick`, `emitWarning`, `platform`, `hrtime`, `memoryUsage`, the standard streams. Much of the rest waits on it, such as `util.debuglog`, `util.parseArgs` without `args` and `util.callbackify`'s timing.
+2. `node:os` (22) and `node:assert` (22): `assert` can reuse `node:internal/util/comparisons` and `myers_diff`, which are already here.
+3. `URL`, `URLSearchParams` and `node:url` (31, and global checks).
+4. `node:console` (25), and what is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (11: `Blob`, `File`, `resolveObjectURL`, `transcode`).
+5. `node:stream` and the Web Streams API (57 and 49), then `node:readline` (19), `node:tty` (13), `node:perf_hooks` (35) and `node:diagnostics_channel` (9).
+6. The file system, `node:fs` and `fs/promises` (161), the biggest area.
+7. `node:crypto` and the Web Crypto API (107 and 23), and `node:zlib` (104).
+8. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
+9. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.
+10. The rest: `node:test`, `node:sqlite`, `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
 
 `node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as the next section says.
 
