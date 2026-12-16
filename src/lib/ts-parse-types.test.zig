@@ -341,6 +341,7 @@ test "is_type_start is true for each token a type can start with" {
     try expect_type_start("1", true);
     try expect_type_start("1n", true);
     try expect_type_start("-", true);
+    try expect_type_start("<", true);
     try expect_type_start(")", false);
     try expect_type_start("=", false);
     try expect_type_start("|", false);
@@ -368,14 +369,44 @@ test "parse_primary_type reads each primary type" {
     try expect_erased("true)", function, .right_parenthesis, 1, 5);
     try expect_erased("false)", function, .right_parenthesis, 1, 6);
     try expect_erased("Date)", function, .right_parenthesis, 1, 5);
+    try expect_erased("<T>() => T)", function, .right_parenthesis, 1, 11);
+    try expect_erased("new () => T)", function, .right_parenthesis, 1, 12);
+    try expect_erased("abstract new () => T)", function, .right_parenthesis, 1, 21);
+    try expect_erased("abstract)", function, .right_parenthesis, 1, 9);
+    try expect_erased("abstract\nnew", function, .identifier, 2, 1);
     try expect_type_error("=", function, 1, 1, "Expected a type here.");
     try expect_type_error(
-        "new",
+        "delete",
         function,
         1,
         1,
         "This reserved word cannot name a type.",
     );
+}
+
+test "parse_generic_function_type reads type parameters, parameters and a return type" {
+    const function = parse_types.parse_generic_function_type;
+    try expect_erased("<T>(a: T) => a is T;", function, .semicolon, 1, 20);
+    try expect_erased("<T, U extends T = T>() => U;", function, .semicolon, 1, 28);
+    try expect_type_error("<>() => T", function, 1, 2, "Expected a type parameter here.");
+    try expect_type_error("<T>() T", function, 1, 7, "Expected `=>` here.");
+}
+
+test "parse_constructor_type reads `abstract`, `new`, type parameters and parameters" {
+    const function = parse_types.parse_constructor_type;
+    try expect_erased("new (...a: any[]) => T;", function, .semicolon, 1, 23);
+    try expect_erased("new <T>(a: T) => T;", function, .semicolon, 1, 19);
+    try expect_erased("abstract new () => object;", function, .semicolon, 1, 26);
+    try expect_type_error("new T", function, 1, 5, "Expected `(` here.");
+    try expect_type_error("new <T> => T", function, 1, 9, "Expected `(` here.");
+}
+
+test "__parse_function_type_rest reads parameters, `=>` and a return type" {
+    const function = parse_types.__parse_function_type_rest;
+    try expect_erased("(a: T, b?: U) => void;", function, .semicolon, 1, 22);
+    try expect_type_error("=> T", function, 1, 1, "Expected `(` here.");
+    try expect_type_error("(a)", function, 1, 4, "Expected `=>` here.");
+    try expect_type_error("() =>", function, 1, 6, "Expected a type here.");
 }
 
 test "parse_literal_type reads strings, numbers and BigInts" {
@@ -529,7 +560,10 @@ test "parse_type_member reads each kind of member" {
     try expect_erased("[k: string]: T;", function, .semicolon, 1, 15);
     try expect_erased("\"a b\": T;", function, .semicolon, 1, 9);
     try expect_erased("1?: T;", function, .semicolon, 1, 6);
-    try expect_erased("m?<T>", function, .less, 1, 3);
+    try expect_erased("m?<T>(a: T): T;", function, .semicolon, 1, 15);
+    try expect_erased("<T>(a: T): T;", function, .semicolon, 1, 13);
+    try expect_erased("new <T>(): T;", function, .semicolon, 1, 13);
+    try expect_type_error("m<T>;", function, 1, 5, "Expected `(` here.");
     try expect_erased("m?(): T;", function, .semicolon, 1, 8);
     try expect_erased("class;", function, .semicolon, 1, 6);
     try expect_type_error(")", function, 1, 1, "Expected a type member here.");
@@ -551,6 +585,8 @@ test "parse_call_signature reads parameters and what the call returns" {
     try expect_erased("(a: T): R;", function, .semicolon, 1, 10);
     try expect_erased("(a): a is T;", function, .semicolon, 1, 12);
     try expect_type_error("(a: T): ;", function, 1, 9, "Expected a type here.");
+    try expect_erased("<T, U>(a: T): U;", function, .semicolon, 1, 16);
+    try expect_type_error("<T>: R", function, 1, 4, "Expected `(` here.");
 }
 
 test "parse_index_signature reads a name, its type and the type of the values" {
@@ -575,7 +611,9 @@ test "parse_tuple_type reads elements with and without labels" {
 test "ts-parse-types.zig frees everything when memory runs out" {
     const gpa = std.testing.allocator;
     try std.testing.checkAllAllocationFailures(gpa, parse_type_with_allocator, .{
-        "{ a: Map<string, T[]>; [k: string]: [x: A, ...B[]] } | ((a?: T) => typeof b)",
+        "{ a: Map<string, T[]>; [k: string]: [x: A, ...B[]] } | ((a?: T) => typeof b)" ++
+            " | { <U>(a: U): U; new <V = T>(): V } | (<W extends T>(w: W) => W)" ++
+            " | (abstract new () => T)",
     });
     try std.testing.checkAllAllocationFailures(gpa, parse_return_type_annotation_with_allocator, .{
         ": value is Array<Array<string>>",

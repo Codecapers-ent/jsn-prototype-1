@@ -339,6 +339,27 @@ test "parse_function reads declarations, expressions and exported default functi
     );
 }
 
+test "parse_function erases type parameters" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    try expectEqualStrings(
+        "function_declaration{ id=identifier:f params=[identifier:a] body=block_statement[" ++
+            "return_statement(identifier:a)] }",
+        try parse_function_source(
+            gpa,
+            "function f<T extends object, U = T>(a: T): U { return a }",
+            .declaration,
+            &buffer,
+        ),
+    );
+    try expectEqualStrings(
+        "function_expression{ params=[] body=block_statement[] is_generator }",
+        try parse_function_source(gpa, "function*<const T>() {}", .expression, &buffer),
+    );
+    try expect_function_error("function f<>() {}", .declaration, 1, 12);
+    try expect_function_error("function f<T> {}", .declaration, 1, 15);
+}
+
 test "parse_function sets the context of the body" {
     const gpa = std.testing.allocator;
     var buffer: [4096]u8 = undefined;
@@ -439,7 +460,7 @@ test "parse_function frees everything when memory runs out" {
     try std.testing.checkAllAllocationFailures(
         std.testing.allocator,
         parse_function_with_allocator,
-        .{"function f(a, [b, c], {d, e: [f]}, ...g) { \"use\"; return a }"},
+        .{"function f<T>(a, [b, c], {d, e: [f]}, ...g) { \"use\"; return a }"},
     );
 }
 
@@ -671,6 +692,22 @@ test "parse_method reads methods, getters, setters and constructors" {
     );
 }
 
+test "parse_method erases the type parameters of a method" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    try expectEqualStrings(
+        "function_expression{ params=[identifier:a] body=block_statement[] }",
+        try parse_method_source(gpa, "<T>(a: T) {}", .method, false, false, &buffer),
+    );
+    try expectEqualStrings(
+        "function_expression{ params=[] body=block_statement[] is_async }",
+        try parse_method_source(gpa, "<T,>() {}", .object_method, true, false, &buffer),
+    );
+    try expect_method_error("<T>() {}", .get, 1, 1);
+    try expect_method_error("<T>(v) {}", .object_set, 1, 1);
+    try expect_method_error("<T>() {}", .constructor, 1, 1);
+}
+
 test "parse_method refuses wrong accessor parameters and super calls with no class to call" {
     try expect_method_error("(a) {}", .get, 1, 1);
     try expect_method_error("() {}", .object_set, 1, 1);
@@ -750,6 +787,20 @@ test "__parse_function_parts reads and erases the type annotation of what a func
     );
     try expect_function_parts("():\n  Date {}", "block_statement[]");
     try expect_function_parts("() {}", "block_statement[]");
+    try expect_function_parts("<T>(a: T): T { return a }", "block_statement[" ++
+        "return_statement(identifier:a)]");
+}
+
+test "__parse_function_parts_takes_type_parameters is true for functions and methods" {
+    try expect(parse_functions.__parse_function_parts_takes_type_parameters(null));
+    try expect(parse_functions.__parse_function_parts_takes_type_parameters(.method));
+    try expect(parse_functions.__parse_function_parts_takes_type_parameters(.object_method));
+    try expect(!parse_functions.__parse_function_parts_takes_type_parameters(.get));
+    try expect(!parse_functions.__parse_function_parts_takes_type_parameters(.object_set));
+    try expect(!parse_functions.__parse_function_parts_takes_type_parameters(.constructor));
+    try expect(
+        !parse_functions.__parse_function_parts_takes_type_parameters(.derived_constructor),
+    );
 }
 
 test "__parse_function_parts refuses a return type annotation with no type" {

@@ -17,6 +17,8 @@ const parse_operators = @import("ts-parse-operators.zig");
 const parse_primary = @import("ts-parse-primary.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
+const parse_type_declarations = @import("ts-parse-type-declarations.zig");
+const parse_types = @import("ts-parse-types.zig");
 const syntax_tree = @import("syntax-tree.zig");
 
 const assert = std.debug.assert;
@@ -133,8 +135,9 @@ pub const ClassState = struct {
 //
 // Parses a class declaration or expression, with the current token at `class`. A declaration
 // needs a name and declares it in the scope around it; a class expression and an exported default
-// class can leave it out. The body is read element by element. Returns a ClassDeclaration node,
-// or a ClassExpression node for an expression.
+// class can leave it out. Type parameters may follow the name, and are erased like the rest of
+// the heritage's types. The body is read element by element. Returns a ClassDeclaration node, or
+// a ClassExpression node for an expression.
 //
 pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!NodeIndex {
     assert(parser_module.is_keyword(parser, .class));
@@ -142,7 +145,10 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
     const location = parser.current.location;
     try parser_module.advance(gpa, parser);
     var id: ?NodeIndex = null;
-    if (parser.current.kind == .identifier and !parser_module.is_keyword(parser, .extends)) {
+    const is_name = parser.current.kind == .identifier and
+        !parser_module.is_keyword(parser, .extends) and
+        !parser_module.is_keyword(parser, .implements);
+    if (is_name) {
         const name_location = parser.current.location;
         const name = try parser_module.parse_binding_identifier(gpa, parser);
         if (kind != .expression) {
@@ -160,10 +166,10 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
             );
         }
     }
-    var super_class: ?NodeIndex = null;
-    if (try parser_module.eat_keyword(gpa, parser, .extends)) {
-        super_class = try parse_member_call.parse_left_hand_side_expression(gpa, parser);
+    if (parser.current.kind == .less) {
+        try parse_type_declarations.parse_type_parameters(gpa, parser);
     }
+    const super_class = try __parse_class_heritage(gpa, parser);
     const body_location = try parser_module.expect(
         gpa,
         parser,
@@ -208,12 +214,39 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
 }
 
 //
+// Parses the heritage of a class for parse_class, from after its name and type parameters to
+// before the `{`: an optional `extends` with the superclass expression and its type arguments,
+// then an optional `implements` with a list of type references. The types are erased. Returns
+// the superclass expression's node, or null for a class with no `extends`.
+//
+pub fn __parse_class_heritage(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex {
+    assert(!parser_module.is_keyword(parser, .class));
+
+    var super_class: ?NodeIndex = null;
+    if (try parser_module.eat_keyword(gpa, parser, .extends)) {
+        super_class = try parse_member_call.parse_left_hand_side_expression(gpa, parser);
+        if (parser.current.kind == .less) {
+            try parse_types.parse_type_arguments(gpa, parser);
+        }
+    }
+    if (try parser_module.eat_keyword(gpa, parser, .implements)) {
+        try parse_types.parse_type_reference(gpa, parser);
+        while (try parser_module.eat(gpa, parser, .comma)) {
+            try parse_types.parse_type_reference(gpa, parser);
+        }
+    }
+    assert(super_class == null or parser.previous_end > 0);
+    return super_class;
+}
+
+//
 // Parses one element of a class body for parse_class: a method, getter, setter or constructor, a
 // field, a static block, or a `;`, which is no element and returns null. `static`, `async`,
 // `get` and `set` are modifiers only when an element name follows them, and `async` only with no
 // line break after it, so `static() {}`, `get = 1` and `async` on a line of its own are elements
-// with that name. The element is checked against `class_state`, which it updates. Returns a
-// MethodDefinition, PropertyDefinition or StaticBlock node.
+// with that name. A `?` after the name, which makes the method or field optional, is erased. The
+// element is checked against `class_state`, which it updates. Returns a MethodDefinition,
+// PropertyDefinition or StaticBlock node.
 //
 pub fn parse_class_element(
     gpa: Allocator,
@@ -296,6 +329,8 @@ pub fn parse_class_element(
             is_computed = property_name.is_computed;
         }
     }
+    // An optional method or field: TypeScript erases the `?`.
+    _ = try parser_module.eat(gpa, parser, .question);
     const element: Element = .{
         .location = location,
         .key = key,
@@ -303,8 +338,8 @@ pub fn parse_class_element(
         .is_static = is_static,
         .method_start = method_start,
     };
-    const is_method = parser.current.kind == .left_parenthesis or kind != .method or
-        is_generator or is_async;
+    const is_method = parser.current.kind == .left_parenthesis or
+        parser.current.kind == .less or kind != .method or is_generator or is_async;
     if (is_method) {
         return try __parse_class_element_method(gpa, parser, class_state, element, .{
             .kind = kind,
@@ -407,9 +442,9 @@ pub fn __parse_class_element_private_name(gpa: Allocator, parser: *Parser) Parse
 
 //
 // Parses the parameters and body of the method `element` with `modifiers`, the current token at
-// the `(`, checks it against `class_state` and returns its MethodDefinition node. A method named
-// `constructor` that is not static is the constructor, which must be a plain method and the only
-// one.
+// the `(` or the `<` of its type parameters, checks it against `class_state` and returns its
+// MethodDefinition node. A method named `constructor` that is not static is the constructor,
+// which must be an ordinary method and the only one.
 //
 pub fn __parse_class_element_method(
     gpa: Allocator,
@@ -469,7 +504,7 @@ pub fn __parse_class_element_method(
         );
     }
     try __declare_private_name(gpa, parser, class_state, element, kind);
-    if (parser.current.kind != .left_parenthesis) {
+    if (parser.current.kind != .left_parenthesis and parser.current.kind != .less) {
         return parser_module.fail(parser, parser.current.location, "Expected `(` here.");
     }
     const value = try parse_functions.parse_method(
@@ -494,9 +529,10 @@ pub fn __parse_class_element_method(
 }
 
 //
-// Parses the rest of the field `element`, its optional initializer and the `;` or line break
-// after it, checks it against `class_state` and returns its PropertyDefinition node. The
-// initializer is read like the body of a method that cannot name `arguments`.
+// Parses the rest of the field `element`, an optional `!`, an optional type annotation, its
+// optional initializer and the `;` or line break after it, checks it against `class_state` and
+// returns its PropertyDefinition node. The `!` and the type are erased. The initializer is read
+// like the body of a method that cannot name `arguments`.
 //
 pub fn __parse_class_element_field(
     gpa: Allocator,
@@ -522,6 +558,10 @@ pub fn __parse_class_element_field(
         );
     }
     try __declare_private_name(gpa, parser, class_state, element, .method);
+    _ = try parser_module.eat(gpa, parser, .bang);
+    if (parser.current.kind == .colon) {
+        try parse_types.parse_type_annotation(gpa, parser);
+    }
     var value: ?NodeIndex = null;
     if (try parser_module.eat(gpa, parser, .equal)) {
         const context: Context = .{

@@ -14,6 +14,8 @@ Every `.ts` file in a feature folder, searched recursively, is an example, and t
 
 | Folder | Smoke test | What the examples cover |
 | --- | --- | --- |
+| `class-fields` | [test-typescript-class-fields.sh](../../scripts/test-typescript-class-fields.md) | Type annotations on class fields, and the `?` and `!` after a field's name. |
+| `generics` | [test-typescript-generics.sh](../../scripts/test-typescript-generics.md) | Type parameters on functions, methods and classes, `implements`, and generic types. |
 | `interfaces-and-type-aliases` | [test-typescript-interfaces-and-type-aliases.sh](../../scripts/test-typescript-interfaces-and-type-aliases.md) | Interfaces and type aliases, generic or not, exported or not. |
 | `type-annotations` | [test-typescript-type-annotations.sh](../../scripts/test-typescript-type-annotations.md) | Type annotations on parameters, on variables and on what functions and methods return. |
 | `types` | [test-typescript-types.sh](../../scripts/test-typescript-types.md) | The types an annotation holds: unions, literals, arrays, tuples, generic, object and function types. |

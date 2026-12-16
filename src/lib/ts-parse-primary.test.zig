@@ -1223,6 +1223,46 @@ test "parse_object_literal" {
     );
 }
 
+test "parse_property_definition erases the type parameters of a method" {
+    try expect_parse(
+        "a<T>(b: T) {}",
+        setup_module,
+        parse_property_definition_first,
+        \\Property method kind=init
+        \\  key: Identifier a
+        \\  value: FunctionExpression
+        \\    params:
+        \\      Identifier b
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "get<T>() {}",
+        setup_module,
+        parse_property_definition_first,
+        \\Property method kind=init
+        \\  key: Identifier get
+        \\  value: FunctionExpression
+        \\    body: BlockStatement
+    );
+    try expect_parse(
+        "[a]<T>() {}",
+        setup_module,
+        parse_property_definition_first,
+        \\Property method computed kind=init
+        \\  key: Identifier a
+        \\  value: FunctionExpression
+        \\    body: BlockStatement
+    );
+    try expect_parse_error(
+        "get a<T>() {}",
+        setup_module,
+        parse_property_definition_first,
+        1,
+        6,
+        "Expected `(` here.",
+    );
+}
+
 test "parse_property_definition" {
     try expect_parse(
         "a: 1",
