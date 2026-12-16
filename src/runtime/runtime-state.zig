@@ -618,6 +618,12 @@ pub const Runtime = struct {
     // How deep console.log's formatting is nested, to stop circular structures.
     //
     inspect_depth: u64,
+
+    //
+    // util.inspect once node:util has loaded, which inspect passes to a custom inspect method and
+    // never calls as one; undefined before.
+    //
+    inspect_function: Value,
 };
 
 //

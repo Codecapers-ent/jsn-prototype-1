@@ -387,14 +387,14 @@ pub fn append_received(rt: *Runtime, message: *MessageText, value: Value) Thrown
                 return;
             }
         }
-        try inspect.inspect_with_depth(rt, message, value, 0);
+        try inspect.inspect_without_custom(rt, message, value, 0);
         return;
     }
     var inspected: MessageText = .empty;
     const gpa = runtime_state.system_allocator(rt);
     defer inspected.deinit(gpa);
 
-    try inspect.inspect(rt, &inspected, value);
+    try inspect.inspect_without_custom(rt, &inspected, value, inspect.default_depth);
     append_text(rt, message, "type ");
     append_text(rt, message, type_name_of(value));
     append_text(rt, message, " (");

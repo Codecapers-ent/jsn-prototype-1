@@ -3,11 +3,15 @@
 //
 
 const std = @import("std");
+const define = @import("builtins/define.zig");
+const function_module = @import("function.zig");
 const inspect = @import("inspect.zig");
 const object = @import("object.zig");
+const proxy = @import("proxy.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
 const symbol = @import("symbol.zig");
+const symbol_builtins = @import("builtins/symbol.zig");
 const test_runtime = @import("test-runtime.zig");
 const typed_array_buffer = @import("typed-array-buffer.zig");
 const value_module = @import("value.zig");
@@ -187,7 +191,7 @@ test "objects inspect keys, cycles, symbols, getters and null prototypes" {
     const keyed = try make(rt, "Object", &.{});
     _ = try object.set(rt, keyed, tag, number(2), keyed);
     try expect_inspect(rt, keyed, "{ Symbol(tag): 2 }");
-    try expect_inspect(rt, try make(rt, "Proxy", &.{ keyed, try make(rt, "Object", &.{}) }), "{ Symbol(tag): 2 }");
+    try expect_inspect(rt, try make(rt, "Proxy", &.{ keyed, try make(rt, "Object", &.{}) }), "Proxy({ Symbol(tag): 2 })");
     // A symbol key that is not enumerable shows only with showHidden, in brackets, as console.dir
     // does not show it at all; format_property is what writes the brackets.
     var hidden_entry: inspect.Text = .empty;
@@ -352,4 +356,206 @@ test "a tag that ends with a dot and the constructor's name replaces the constru
     const tag = runtime_state.well_known_symbol(rt, .to_string_tag);
     object.define_builtin_property(rt, map, tag, text_of(rt, "X.Map"));
     try expect_inspect(rt, map, "X.Map(0) {}");
+}
+
+//
+// What the custom inspect method of the tests below saw: its depth argument, the options' depth
+// and its third argument.
+//
+var seen_depth: Value = undefined_value;
+var seen_options_depth: Value = undefined_value;
+var seen_inspect: Value = undefined_value;
+
+//
+// A custom inspect method that records its arguments and returns "custom".
+//
+fn custom_text(rt: *Runtime, native_call: *const define.NativeCall) runtime_state.Thrown!Value {
+    seen_depth = define.argument(native_call, 0);
+    seen_options_depth = try object.get_property(rt, define.argument(native_call, 1), define.key_of(rt, "depth"));
+    seen_inspect = define.argument(native_call, 2);
+    return string.string_from_latin1(rt, "custom");
+}
+
+//
+// A custom inspect method that returns two lines.
+//
+fn custom_lines(rt: *Runtime, native_call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = native_call;
+    return string.string_from_latin1(rt, "one\ntwo");
+}
+
+//
+// A custom inspect method that returns the object it was called on.
+//
+fn custom_self(rt: *Runtime, native_call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = rt;
+    return native_call.this;
+}
+
+//
+// A custom inspect method that returns a number in the object's place.
+//
+fn custom_number(rt: *Runtime, native_call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = rt;
+    _ = native_call;
+    return number(42);
+}
+
+//
+// Makes an object whose util.inspect.custom method is the native `body`.
+//
+fn with_custom(rt: *Runtime, comptime body: define.NativeBody) !Value {
+    const made = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    const key = symbol_builtins.registered_symbol(rt, string.string_from_latin1(rt, "nodejs.util.inspect.custom"));
+    try object.set_property(rt, made, key, define.create_function(rt, body, define.key_of(rt, "custom"), 0));
+    return made;
+}
+
+test "a custom inspect method formats its object, also nested, with the depth left" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const custom = try with_custom(rt, custom_text);
+    try expect_inspect(rt, custom, "custom");
+    try testing.expectEqual(number(2), seen_depth);
+    try testing.expectEqual(number(2), seen_options_depth);
+    try testing.expect(object.is_callable(seen_inspect));
+    const outer = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    try object.set_property(rt, outer, define.key_of(rt, "a"), custom);
+    try expect_inspect(rt, outer, "{ a: custom }");
+    try testing.expectEqual(number(1), seen_depth);
+
+    const lines = try with_custom(rt, custom_lines);
+    const holder = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    try object.set_property(rt, holder, define.key_of(rt, "b"), lines);
+    try object.set_property(rt, outer, define.key_of(rt, "a"), holder);
+    try expect_inspect(rt, outer, "{\n  a: {\n    b: one\n    two\n  }\n}");
+
+    try expect_inspect(rt, try with_custom(rt, custom_number), "42");
+    try expect_inspect(rt, try with_custom(rt, custom_self), "{ Symbol(nodejs.util.inspect.custom): [Function: custom] }");
+}
+
+test "inspect_without_custom and the customInspect option leave the custom method alone" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const custom = try with_custom(rt, custom_number);
+    const gpa = runtime_state.system_allocator(rt);
+    var text: inspect.Text = .empty;
+    defer text.deinit(gpa);
+    try inspect.inspect_without_custom(rt, &text, custom, 0);
+    try testing.expectEqualStrings("{ Symbol(nodejs.util.inspect.custom): [Function: custom] }", text.items);
+
+    const options = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    try object.set_property(rt, options, define.key_of(rt, "customInspect"), value_module.false_value);
+    text.clearRetainingCapacity();
+    try inspect.inspect_with_options(rt, &text, custom, options);
+    try testing.expectEqualStrings("{ Symbol(nodejs.util.inspect.custom): [Function: custom] }", text.items);
+}
+
+test "inspect_with_options reads depth, null depth and the caller's other options" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const custom = try with_custom(rt, custom_text);
+    const options = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    try object.set_property(rt, options, define.key_of(rt, "depth"), value_module.null_value);
+    const user = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    try object.set_property(rt, user, define.key_of(rt, "extra"), number(7));
+    try object.set_property(rt, options, define.key_of(rt, "userOptions"), user);
+    const gpa = runtime_state.system_allocator(rt);
+    var text: inspect.Text = .empty;
+    defer text.deinit(gpa);
+    try inspect.inspect_with_options(rt, &text, custom, options);
+    try testing.expectEqualStrings("custom", text.items);
+    try testing.expectEqual(value_module.null_value, seen_depth);
+
+    var context: inspect.Context = .{ .options = options };
+    defer inspect.deinit_context(rt, &context);
+    const made = try inspect.custom_options(rt, &context, false);
+    try testing.expectEqual(number(7), try object.get_property(rt, made, define.key_of(rt, "extra")));
+    try testing.expect(object.is_callable(try object.get_property(rt, made, define.key_of(rt, "stylize"))));
+    var defaults: inspect.Context = .{ .depth = std.math.maxInt(u64) };
+    defer inspect.deinit_context(rt, &defaults);
+    const default_options = try inspect.custom_options(rt, &defaults, false);
+    try testing.expectEqual(number(std.math.inf(f64)), try object.get_property(rt, default_options, define.key_of(rt, "depth")));
+    try testing.expectEqual(number(80), try object.get_property(rt, default_options, define.key_of(rt, "breakLength")));
+}
+
+test "depth_limit_of turns a depth option into a limit" {
+    try testing.expectEqual(inspect.default_depth, inspect.depth_limit_of(undefined_value));
+    try testing.expectEqual(@as(u64, 0), inspect.depth_limit_of(number(-1)));
+    try testing.expectEqual(@as(u64, 0), inspect.depth_limit_of(number(std.math.nan(f64))));
+    try testing.expectEqual(@as(u64, 3), inspect.depth_limit_of(number(3.7)));
+    try testing.expectEqual(std.math.maxInt(u64), inspect.depth_limit_of(number(std.math.inf(f64))));
+}
+
+test "the fallback inspect function and stylize_no_color" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const fallback = define.create_function(rt, inspect.inspect_function, define.key_of(rt, "inspect"), 2);
+    const list = try make(rt, "Array", &.{ number(1), number(2) });
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, function_module.call(rt, fallback, undefined_value, &.{list})), "[ 1, 2 ]");
+    const stylize = define.create_function(rt, inspect.stylize_no_color, define.key_of(rt, "stylize"), 1);
+    const word = string.string_from_latin1(rt, "word");
+    try testing.expectEqual(word, try function_module.call(rt, stylize, undefined_value, &.{ word, word }));
+}
+
+test "proxies inspect as their target inside Proxy(...) and revoked ones as <Revoked Proxy>" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const target = try make(rt, "Array", &.{ number(1), number(2) });
+    const handler = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    const wrapped = try make(rt, "Proxy", &.{ target, handler });
+    try expect_inspect(rt, wrapped, "Proxy([ 1, 2 ])");
+    try expect_inspect(rt, try make(rt, "Proxy", &.{ wrapped, handler }), "Proxy(Proxy([ 1, 2 ]))");
+    const revoked = try make(rt, "Proxy", &.{ object.create_object(rt, value_module.null_value), handler });
+    proxy.revoke(revoked);
+    try expect_inspect(rt, revoked, "<Revoked Proxy>");
+    try expect_inspect(rt, try make(rt, "Proxy", &.{ revoked, handler }), "Proxy(<Revoked Proxy>)");
+    const custom = try with_custom(rt, custom_number);
+    try expect_inspect(rt, try make(rt, "Proxy", &.{ custom, handler }), "42");
+}
+
+test "__append_repeated_text appends a piece a number of times" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var text: inspect.Text = .empty;
+    defer text.deinit(runtime_state.system_allocator(rt));
+    inspect.__append_repeated_text(rt, &text, "ab", 3);
+    inspect.__append_repeated_text(rt, &text, "c", 0);
+    try testing.expectEqualStrings("ababab", text.items);
+}
+
+test "a custom inspect method of an object from another context gets only primitive options" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const options = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    const user = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    try object.set_property(rt, user, define.key_of(rt, "kept"), number(1));
+    try object.set_property(rt, user, define.key_of(rt, "dropped"), user);
+    try object.set_property(rt, options, define.key_of(rt, "userOptions"), user);
+    var context: inspect.Context = .{ .options = options };
+    defer inspect.deinit_context(rt, &context);
+    const made = try inspect.custom_options(rt, &context, true);
+    try testing.expectEqual(value_module.null_value, try object.get_prototype_of(rt, made));
+    try testing.expectEqual(number(1), try object.get_property(rt, made, define.key_of(rt, "kept")));
+    try testing.expectEqual(undefined_value, try object.get_property(rt, made, define.key_of(rt, "dropped")));
+    const keys = try object.own_property_keys(rt, made);
+    const last = object.keys_of(keys)[keys.count - 1];
+    try testing.expectEqual(define.key_of(rt, "stylize"), last);
+
+    try testing.expect(inspect.__inherits_object_prototype(rt, options));
+    try testing.expect(!inspect.__inherits_object_prototype(rt, object.create_object(rt, value_module.null_value)));
 }

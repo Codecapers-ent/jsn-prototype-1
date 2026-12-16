@@ -270,18 +270,33 @@ The `toLocale` methods make an `Intl.DateTimeFormat` from their arguments and fo
 
 ## inspect
 
-`inspect.zig` formats values the way node's `util.inspect` does with its default options. `console.log` uses it for every argument that isn't a string, the uncaught error report uses it, and error messages use it to name values.
+`inspect.zig` formats values the way node's `util.inspect` does. `console.log` uses it for every argument that isn't a string, the uncaught error report uses it, error messages use it to name values, and `node:util`'s `inspect` calls it through `import.meta.jsn.inspect` with its options, of which it reads `depth` and `customInspect`.
+
+```mermaid
+flowchart TD
+    value[/"a value"/] --> object{"an object?"}
+    object -->|"no"| primitive["format_primitive"]
+    object -->|"yes"| unwrap["unwrap proxies to the target,<br>without traps"]
+    unwrap --> custom{"a util.inspect.custom<br>function on the target?"}
+    custom -->|"yes"| call["call it on the value with<br>depth left, options, inspect"]
+    call -->|"a string"| text["the text, indented"]
+    call -->|"another value"| value
+    call -->|"the value itself"| raw
+    custom -->|"no"| raw["format_raw of the target,<br>inside Proxy(...) per proxy"]
+```
 
 The defaults are node's: depth 2, break length 80, compact 3, at most 100 array items and strings of at most 10,000 units. The functions follow node's own (`formatValue`, `formatRaw`, `reduceToSingleString`, `groupArrayElements` and so on), and keep node's names in their comments, so a difference from node can be traced to the matching step of node's code.
 
 - **Cycles.** A `Context` keeps the objects being formatted. Meeting one again writes `[Circular *n]`, and the object it leads back to gets `<ref *n>` in front.
 - **Layout.** Each object's entries are formatted first. `reduce_to_single_string` puts them on one line when they fit in the break length and the object is within the compact levels, and otherwise one per line. Arrays of more than six short items are laid out in aligned columns.
 - **What it reads.** It reads own properties and the constructor name and `Symbol.toStringTag` through ordinary property gets, which can run getters on the prototype chain, so it can throw. It doesn't call getters of the value's own accessor properties; it writes `[Getter]`, `[Setter]` or `[Getter/Setter]` for them, as node does.
+- **Custom inspection.** As node's `formatValue` does, `format_custom` looks for a function at `Symbol.for("nodejs.util.inspect.custom")` on every object, nested ones included, before it formats the object, and calls it with the depth left, the options and `util.inspect`. A string it returns is the text, with each line after the first indented to the entry, and any other value but the object itself is formatted in its place. It skips `util.inspect` itself and an object that is its constructor's `prototype`. The options are node's option names with their values, `stylize` and the caller's own keys, from `custom_options`. For a proxy, or an object that does not inherit from `Object`, which node treats as coming from another context, the options have no prototype and only primitive values. The third argument is `node:util`'s `inspect` once that module has run `setInspect`, and otherwise a native `inspect` function of the runtime. V8's own error messages call `inspect_without_custom`, so a custom method never runs inside a `TypeError`'s message.
+- **Proxies.** A proxy is shown as its target inside `Proxy(...)`, once for each proxy in a chain, as node 26 does, and a revoked one as `<Revoked Proxy>`. The target is read directly, so no trap runs, and a custom inspect method is looked up on the target and called on the proxy.
 - **Errors.** An error prints its stack, then its enumerable keys, then, as node's `formatError` adds them, its own non-enumerable `cause`, `errors` (only when it is an array, as on an `AggregateError`), `error` and `suppressed` (as on a `SuppressedError`). `error_extra_keys` finds them, and `format_raw` counts them before it decides that an error with no keys prints as its stack alone.
 - **Error messages.** `append_side_effect_free_string` is V8's NoSideEffectsToString, which V8 uses for the value in `called on incompatible receiver` messages and some others: a string without quotes, a plain object as `#<Object>`, an array as `[object Array]`, a typed array as `[object Int8Array]`, an error as its name and message, and a function as its source text. Compiled functions keep no source, so a function is written as the same placeholder `Function.prototype.toString` gives, such as `function f() { [native code] }`, and a bound function as `function () { [native code] }`. The other error messages use `append_message_value`, which quotes strings.
 - **Memory.** The text is built in memory from the runtime's system allocator, and running out of memory there ends the process.
 
-Depth 2 keeps the recursion short, which is why `inspect` needs no stack check of its own.
+Depth 2 keeps the recursion short, which is why `inspect` needs no stack check of its own. A custom inspect method runs JavaScript, whose calls the runtime's own call depth check guards.
 
 ## Tests
 

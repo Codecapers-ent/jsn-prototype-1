@@ -56,41 +56,12 @@ const inspectDefaultOptions = Object.seal({
   numericSeparator: false,
 });
 
-// The depth native.inspect takes for an inspect depth option: null means every level, as in node.
-function nativeDepth(depth) {
-  return depth === null ? Infinity : depth;
-}
-
-// Indents every line after the first of a custom inspect method's text by `indentation`, as node
-// does when it puts that text inside another value's.
-function formatCustom(ctx, value, recurseTimes) {
-  const maybeCustom = value?.[kCustomInspectSymbol];
-  if (ctx.customInspect && typeof maybeCustom === "function" && maybeCustom !== inspect) {
-    const depth = ctx.depth === null ? null : ctx.depth - recurseTimes;
-    const options = { ...ctx, ...ctx.userOptions };
-    delete options.userOptions;
-    options.stylize = stylizeNoColor;
-    const result = maybeCustom.call(value, depth, options, inspect);
-    if (result !== value) {
-      if (typeof result !== "string") {
-        return formatCustom(ctx, result, recurseTimes);
-      }
-      return result;
-    }
-  }
-  return native.inspect(value, nativeDepth(ctx.depth));
-}
-
 function stylizeNoColor(text) {
   return text;
 }
 
 export function inspect(value, opts) {
   const ctx = {
-    budget: {},
-    indentationLvl: 0,
-    seen: [],
-    currentDepth: 0,
     stylize: stylizeNoColor,
     ...inspectDefaultOptions,
   };
@@ -115,10 +86,11 @@ export function inspect(value, opts) {
       }
     }
   }
-  return formatCustom(ctx, value, 0);
+  return native.inspect(value, ctx);
 }
 
 inspect.custom = kCustomInspectSymbol;
+native.setInspect(inspect);
 
 Object.defineProperty(inspect, "defaultOptions", {
   get() {
