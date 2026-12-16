@@ -55,6 +55,7 @@ const target_module = @import("lib/target.zig");
 const tokenizer = @import("lib/tokenizer.zig");
 const ts_build_nodes = @import("lib/ts-build-nodes.zig");
 const ts_parse_ambient = @import("lib/ts-parse-ambient.zig");
+const ts_parse_auto_accessors = @import("lib/ts-parse-auto-accessors.zig");
 const ts_parse_classes = @import("lib/ts-parse-classes.zig");
 const ts_parse_control_flow = @import("lib/ts-parse-control-flow.zig");
 const ts_parse_enums = @import("lib/ts-parse-enums.zig");
@@ -772,6 +773,7 @@ test {
     _ = ts_parse_statements;
     _ = ts_parse_type_declarations;
     _ = ts_parse_ambient;
+    _ = ts_parse_auto_accessors;
     _ = ts_build_nodes;
     _ = ts_parse_enums;
     _ = ts_parse_namespaces;

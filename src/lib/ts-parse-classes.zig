@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const parse_auto_accessors = @import("ts-parse-auto-accessors.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
@@ -138,6 +139,17 @@ pub const ClassState = struct {
     // class body.
     //
     parameter_fields: NodeList = syntax_tree.empty_node_list,
+
+    //
+    // The class's name, which a static auto-accessor reads its field through, or null for a
+    // class with none.
+    //
+    name: ?StringReference = null,
+
+    //
+    // The auto-accessors read so far, whose fields parse_class names once the body is read.
+    //
+    auto_accessors: std.ArrayList(parse_auto_accessors.AutoAccessor) = .empty,
 };
 
 //
@@ -151,6 +163,7 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
     assert(parser_module.is_keyword(parser, .class));
 
     const location = parser.current.location;
+    const nodes_start = parser.tree.nodes.items.len;
     try parser_module.advance(gpa, parser);
     var id: ?NodeIndex = null;
     const is_name = parser.current.kind == .identifier and
@@ -190,6 +203,10 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
         .private_names = .empty,
     };
     defer class_state.private_names.deinit(gpa);
+    defer class_state.auto_accessors.deinit(gpa);
+    if (id) |name| {
+        class_state.name = parser_module.node_pointer(parser, name).data.identifier;
+    }
 
     const start = parser_module.begin_list(parser);
     while (parser.current.kind != .right_brace) {
@@ -206,6 +223,7 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
         }
     }
     const elements = try parser_module.finish_list(gpa, parser, start);
+    try parse_auto_accessors.name_storage(gpa, parser, &class_state, nodes_start);
     const body = try parse_parameter_properties.prepend_fields(
         gpa,
         parser,
@@ -294,6 +312,14 @@ pub fn parse_class_element(
     if (is_static and try __parse_class_element_modifiers(gpa, parser)) {
         is_erased = true;
     }
+    if (name_word == null and try parse_auto_accessors.is_auto_accessor_start(gpa, parser)) {
+        return try __parse_class_element_auto_accessor(gpa, parser, class_state, .{
+            .location = location,
+            .key = undefined,
+            .is_computed = false,
+            .is_static = is_static,
+        }, is_erased);
+    }
     // A method's source text starts after `static` and TypeScript's modifiers, at its first other
     // modifier or its name.
     var method_start = parser_module.source_offset(parser, name_word_location);
@@ -379,6 +405,33 @@ pub fn parse_class_element(
         return null;
     }
     return field;
+}
+
+//
+// Reads the auto-accessor `element` for parse_class_element, which returns what this returns:
+// pushes the field and the getter it becomes onto the scratch stack, as elements of the class
+// body parse_class is reading, and returns the setter, or null for one `is_erased` erases.
+//
+pub fn __parse_class_element_auto_accessor(
+    gpa: Allocator,
+    parser: *Parser,
+    class_state: *ClassState,
+    element: Element,
+    is_erased: bool,
+) ParseError!?NodeIndex {
+    assert(element.location.line >= 1);
+
+    const parts = try parse_auto_accessors.parse_auto_accessor(
+        gpa,
+        parser,
+        class_state,
+        element,
+        is_erased,
+    ) orelse return null;
+    try parser_module.push_list_item(gpa, parser, parts.storage);
+    try parser_module.push_list_item(gpa, parser, parts.getter);
+    assert(parts.setter < parser.tree.nodes.items.len);
+    return parts.setter;
 }
 
 //

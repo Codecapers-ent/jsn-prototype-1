@@ -234,3 +234,9 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 **Problem.** `constructor(private x: number)` declares a field and sets it from the parameter, so the class body does not list all the fields, and the field is set after `super(...)` but before the rest of the constructor runs, in an order the code does not show. A modifier word followed by something other than a name, as in `constructor(readonly: boolean)`, is the parameter's name instead. jsn builds the fields and the assignments in `ts-parse-parameter-properties.zig`, as TypeScript emits them.
 
 **Fix.** Refuse parameter properties, as `erasableSyntaxOnly` does, and declare each field in the class body.
+
+### Auto-accessors hide a field behind a made-up name
+
+**Problem.** `accessor x = 1` declares a getter and a setter and a private field that holds the value, so the class has a field its source never names. TypeScript names it `#x_accessor_storage`, or `#x_1_accessor_storage` when that name is taken, and `#_a_accessor_storage` for a name such as `"k"` or `5`, so the name an error message shows depends on what else the file declares. A static one reads its field through the class's name, so a subclass reaches the parent's field, but a class expression with no name needs a variable TypeScript adds. A computed name, `accessor [key()]`, needs a variable too, since the getter and the setter would each run it. `accessor` followed by no name on its line is the element's own name. jsn builds the field, the getter and the setter in `ts-parse-auto-accessors.zig`, as TypeScript emits them, and refuses the computed and the unnamed static cases.
+
+**Fix.** Keep the ECMAScript decorators proposal's auto-accessors, whose storage has no name a program can reach, and refuse a computed name that is not a literal.

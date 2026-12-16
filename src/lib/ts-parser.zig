@@ -361,6 +361,12 @@ pub const Parser = struct {
     // parameter properties. parse_parameters clears it.
     //
     reads_constructor_parameters: bool = false,
+
+    //
+    // How many auto-accessors with a name that is not an identifier the module has, which
+    // ts-parse-auto-accessors.zig names their fields after: `_a`, `_b` and on.
+    //
+    auto_accessor_count: u32 = 0,
 };
 
 //
