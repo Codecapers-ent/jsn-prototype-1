@@ -55,7 +55,7 @@ Every executable has the same layout from its base address, whatever the format.
 flowchart TB
     subgraph text["text: read and execute"]
         direction TB
-        headers["format headers"] --> stub["startup stub"] --> code["each module's code, in load order"] --> rodata["linker read-only data, then each module's read-only data"] --> rtcode["runtime image's read-only and executable segments, from the next page"]
+        headers["format headers"] --> rodata["linker read-only data, then each module's read-only data"] --> stub["startup stub"] --> code["each module's code, in load order"] --> rtcode["runtime image's read-only and executable segments, from the next page"]
     end
     subgraph rtdata["runtime: read and write"]
         rtw["runtime image's writable segments, with relocated slots patched"]
@@ -69,7 +69,7 @@ flowchart TB
 
 The runtime segment is there only when the image has a writable segment; otherwise the executable has two segments. The format writers name the segments for their format: `text`, `rtdata` and `data` on Linux, `__TEXT`, `__RTDATA` and `__DATA` on macOS, `.text`, `.rtdata` and `.data` on Windows.
 
-Each segment starts on a page of the runtime image's alignment, which must be at least the format's page size. The startup stub and each module's code and data are aligned to the linker's block alignment inside their segment.
+Each segment starts on a page of the runtime image's alignment, which must be at least the format's page size. The startup stub and each module's code and data are aligned to the linker's block alignment inside their segment. The read-only data comes before the startup stub, so that on aarch64 only code lies between the stub and the end of the runtime's code, the span `bl` has to reach: a program's string literals and other constants never count toward its 128 MiB.
 
 `plan_layout` computes every offset before anything is written, and `check_size_limits` rejects a program too big for the relocations the code uses (the limits are in [code-generation.md](code-generation.md#relocations)). `write_program` then fills in the parts: the runtime image, ProgramInfo, the relocation table, each module's code and data with every reference patched, the startup stub, and last the format's own headers.
 
