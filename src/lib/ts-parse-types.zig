@@ -417,7 +417,7 @@ pub fn expect_greater(gpa: Allocator, parser: *Parser) ParseError!void {
         try parser_module.advance(gpa, parser);
         return;
     }
-    assert(parser.peeked == null);
+    assert(parser.lookahead.items.len == 0 or parser.peeked != null);
     assert(parser.current.end - parser.current.start >= 2);
 
     const rest: Token.Kind = switch (kind) {

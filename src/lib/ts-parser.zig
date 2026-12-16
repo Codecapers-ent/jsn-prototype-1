@@ -367,6 +367,25 @@ pub const Parser = struct {
     // ts-parse-auto-accessors.zig names their fields after: `_a`, `_b` and on.
     //
     auto_accessor_count: u32 = 0,
+
+    //
+    // The tokens peek_at read after `peeked`, in order. advance takes them one at a time, so
+    // `peeked` holds a token whenever this does.
+    //
+    lookahead: std.ArrayList(Token) = .empty,
+
+    //
+    // Copies of the text and raw text of the tokens peek_at read, and of the current and peeked
+    // tokens when it started reading, because the tokenizer reuses its buffers once it has read
+    // two more tokens. The parser frees them once lookahead is empty and it has read three new
+    // tokens, when no token it hands out can hold one any more.
+    //
+    lookahead_texts: std.ArrayList([]u8) = .empty,
+
+    //
+    // How many tokens the parser has read from the tokenizer since peek_at last read one.
+    //
+    reads_since_lookahead: u32 = 0,
 };
 
 //
@@ -414,6 +433,9 @@ pub fn deinit_parser(gpa: Allocator, parser: *Parser) void {
     assert(parser.labels.items.len <= parser.labels.capacity);
 
     parser.scratch.deinit(gpa);
+    __free_lookahead_texts(gpa, parser);
+    parser.lookahead_texts.deinit(gpa);
+    parser.lookahead.deinit(gpa);
     parser.references.deinit(gpa);
     parser.parameter_properties.deinit(gpa);
     parser.labels.deinit(gpa);
@@ -465,18 +487,54 @@ pub fn __parse_module_item_tree(gpa: Allocator, parser: *Parser) ParseError!Node
 
 //
 // Moves to the next token: the peeked one if there is one, else a new one from the tokenizer.
+// The first token peek_at read after the peeked one, if any, becomes the peeked one.
 //
 pub fn advance(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.kind != .end_of_file or parser.peeked == null);
+    assert(parser.lookahead.items.len == 0 or parser.peeked != null);
 
     parser.previous_end = parser.current.end;
     if (parser.peeked) |token| {
         parser.current = token;
         parser.peeked = null;
+        if (parser.lookahead.items.len > 0) {
+            parser.peeked = parser.lookahead.orderedRemove(0);
+        }
     } else {
-        parser.current = try tokenizer_module.next_token(gpa, parser.tokenizer, parser.diagnostic);
+        parser.current = try __read_token(gpa, parser);
     }
     try __note_line_start(gpa, parser);
+}
+
+//
+// Reads a new token from the tokenizer for advance or peek, and frees the copies of
+// lookahead_texts once it is the third token read since peek_at last read one.
+//
+pub fn __read_token(gpa: Allocator, parser: *Parser) ParseError!Token {
+    assert(parser.lookahead.items.len == 0);
+
+    const token = try tokenizer_module.next_token(gpa, parser.tokenizer, parser.diagnostic);
+    if (parser.lookahead_texts.items.len > 0) {
+        parser.reads_since_lookahead += 1;
+        if (parser.reads_since_lookahead >= 3) {
+            __free_lookahead_texts(gpa, parser);
+        }
+    }
+    assert(token.location.line >= 1);
+    return token;
+}
+
+//
+// Frees the copies in lookahead_texts and empties it.
+//
+pub fn __free_lookahead_texts(gpa: Allocator, parser: *Parser) void {
+    assert(parser.lookahead_texts.items.len <= parser.lookahead_texts.capacity);
+
+    for (parser.lookahead_texts.items) |text| {
+        gpa.free(text);
+    }
+    parser.lookahead_texts.clearRetainingCapacity();
+    parser.reads_since_lookahead = 0;
 }
 
 //
@@ -514,10 +572,61 @@ pub fn source_offset(parser: *const Parser, location: SourceLocation) u32 {
 //
 pub fn peek(gpa: Allocator, parser: *Parser) ParseError!*const Token {
     if (parser.peeked == null) {
-        parser.peeked = try tokenizer_module.next_token(gpa, parser.tokenizer, parser.diagnostic);
+        parser.peeked = try __read_token(gpa, parser);
     }
     assert(parser.peeked != null);
     return &parser.peeked.?;
+}
+
+//
+// Returns the token `distance` tokens after the current one, reading up to it once, where 1 is
+// the token peek returns, so a rule can look past the next token, as the check for type arguments
+// in an expression does. The tokens it reads wait in lookahead for advance. A token the
+// tokenizer would read differently in another place, a `/` that may start a regular expression
+// or a `}` that may end a template substitution, may only be the last token a rule reads this
+// way, because the parser rescans such a token when nothing was read after it.
+//
+pub fn peek_at(gpa: Allocator, parser: *Parser, distance: u32) ParseError!Token {
+    assert(distance >= 1);
+
+    _ = try peek(gpa, parser);
+    while (parser.lookahead.items.len + 1 < distance) {
+        if (parser.lookahead.items.len == 0) {
+            try __own_token_text(gpa, parser, &parser.current);
+            try __own_token_text(gpa, parser, &parser.peeked.?);
+        }
+        try parser.lookahead.ensureUnusedCapacity(gpa, 1);
+        var token = try tokenizer_module.next_token(gpa, parser.tokenizer, parser.diagnostic);
+        try __own_token_text(gpa, parser, &token);
+        parser.lookahead.appendAssumeCapacity(token);
+        parser.reads_since_lookahead = 0;
+    }
+    assert(parser.peeked != null);
+    if (distance == 1) {
+        return parser.peeked.?;
+    }
+    return parser.lookahead.items[distance - 2];
+}
+
+//
+// Points `token`'s text and raw text at copies kept in lookahead_texts, so they outlast the
+// tokenizer's buffers while peek_at reads on.
+//
+pub fn __own_token_text(gpa: Allocator, parser: *Parser, token: *Token) Allocator.Error!void {
+    assert(token.location.line >= 1);
+
+    try parser.lookahead_texts.ensureUnusedCapacity(gpa, 2);
+    if (token.text.len > 0) {
+        const copy = try gpa.dupe(u8, token.text);
+        parser.lookahead_texts.appendAssumeCapacity(copy);
+        token.text = copy;
+    }
+    if (token.raw.len > 0) {
+        const copy = try gpa.dupe(u8, token.raw);
+        parser.lookahead_texts.appendAssumeCapacity(copy);
+        token.raw = copy;
+    }
+    assert(parser.lookahead_texts.items.len <= parser.lookahead_texts.capacity);
 }
 
 //
