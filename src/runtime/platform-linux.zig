@@ -23,6 +23,7 @@ pub const SystemCallNumbers = struct {
     nanosleep: u64,
     getrandom: u64,
     getcwd: u64,
+    getpid: u64,
 };
 
 //
@@ -38,6 +39,7 @@ pub const x86_64_numbers: SystemCallNumbers = .{
     .nanosleep = 35,
     .getrandom = 318,
     .getcwd = 79,
+    .getpid = 39,
 };
 
 //
@@ -53,6 +55,7 @@ pub const aarch64_numbers: SystemCallNumbers = .{
     .nanosleep = 101,
     .getrandom = 278,
     .getcwd = 17,
+    .getpid = 172,
 };
 
 //
@@ -249,6 +252,15 @@ pub fn current_directory(buffer: []u8) ?[]u8 {
         return null;
     }
     return buffer[0..length];
+}
+
+//
+// Returns the process id with getpid, which cannot fail.
+//
+pub fn process_id() u32 {
+    const result = system_call(numbers.getpid, 0, 0, 0, 0, 0, 0);
+    assert(!is_error(result));
+    return @intCast(result);
 }
 
 test {

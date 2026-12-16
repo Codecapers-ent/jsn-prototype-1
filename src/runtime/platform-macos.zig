@@ -93,6 +93,11 @@ pub const GetentropyFunction = *const fn ([*]u8, u64) callconv(.c) i32;
 pub const GetcwdFunction = *const fn ([*]u8, u64) callconv(.c) ?[*]u8;
 
 //
+// The signature of getpid.
+//
+pub const GetpidFunction = *const fn () callconv(.c) i32;
+
+//
 // The signature of localtime_r.
 //
 pub const LocaltimeFunction = *const fn (*const i64, *Tm) callconv(.c) ?*Tm;
@@ -228,6 +233,16 @@ pub fn current_directory(imports: [*]const u64, buffer: []u8) ?[]u8 {
         return null;
     }
     return buffer[0..length];
+}
+
+//
+// Returns the process id with getpid, which cannot fail.
+//
+pub fn process_id(imports: [*]const u64) u32 {
+    const function = imported(GetpidFunction, imports, macos_index.getpid);
+    const result = function();
+    assert(result > 0);
+    return @intCast(result);
 }
 
 test {

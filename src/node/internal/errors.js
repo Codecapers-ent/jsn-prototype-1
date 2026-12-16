@@ -177,6 +177,21 @@ export const ERR_INVALID_THIS = makeNodeError(TypeError, "ERR_INVALID_THIS", typ
 export const ERR_ILLEGAL_CONSTRUCTOR = makeNodeError(TypeError, "ERR_ILLEGAL_CONSTRUCTOR", () => "Illegal constructor");
 export const ERR_ENCODING_NOT_SUPPORTED = makeNodeError(RangeError, "ERR_ENCODING_NOT_SUPPORTED", encoding => `The "${encoding}" encoding is not supported`);
 export const ERR_ENCODING_INVALID_ENCODED_DATA = makeNodeError(TypeError, "ERR_ENCODING_INVALID_ENCODED_DATA", encoding => `The encoded data was not valid for encoding ${encoding}`);
+export const ERR_FALSY_VALUE_REJECTION = makeNodeError(Error, "ERR_FALSY_VALUE_REJECTION", () => "Promise was rejected with falsy value");
+export const ERR_INVALID_MIME_SYNTAX = makeNodeError(TypeError, "ERR_INVALID_MIME_SYNTAX", (production, str, invalidIndex) => {
+  const at = invalidIndex !== -1 ? ` at ${invalidIndex}` : "";
+  return `The MIME syntax for a ${production} in "${str}" is invalid` + at;
+});
+export const ERR_PARSE_ARGS_INVALID_OPTION_VALUE = makeNodeError(TypeError, "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", message => message);
+export const ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL = makeNodeError(TypeError, "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL", argument => `Unexpected argument '${argument}'. This command does not take positional arguments`);
+export const ERR_PARSE_ARGS_UNKNOWN_OPTION = makeNodeError(TypeError, "ERR_PARSE_ARGS_UNKNOWN_OPTION", (option, allowPositionals) => {
+  const suggestDashDash = allowPositionals ? ". To specify a positional " +
+    "argument starting with a '-', place it at the end of the command after " +
+    `'--', as in '-- ${JSON.stringify(option)}` : "";
+  return `Unknown option '${option}'${suggestDashDash}`;
+});
+export const ERR_THROTTLED = makeNodeError(Error, "ERR_THROTTLED", () => "The call was dropped by the throttled function");
+export const ERR_UNKNOWN_ENCODING = makeNodeError(TypeError, "ERR_UNKNOWN_ENCODING", encoding => `Unknown encoding: ${encoding}`);
 
 // node's AbortError, which an aborted operation rejects or throws with.
 export class AbortError extends Error {
@@ -213,6 +228,52 @@ export function validateInteger(value, name, min = Number.MIN_SAFE_INTEGER, max 
   }
 }
 
+export function validateString(value, name) {
+  if (typeof value !== "string") {
+    throw new ERR_INVALID_ARG_TYPE(name, "string", value);
+  }
+}
+
+export function validateOneOf(value, name, oneOf) {
+  if (!oneOf.includes(value)) {
+    const allowed = oneOf.map(choice => (typeof choice === "string" ? `'${choice}'` : String(choice))).join(", ");
+    throw new ERR_INVALID_ARG_VALUE(name, value, "must be one of: " + allowed);
+  }
+}
+
+export function validateArray(value, name, minLength = 0) {
+  if (!Array.isArray(value)) {
+    throw new ERR_INVALID_ARG_TYPE(name, "Array", value);
+  }
+  if (value.length < minLength) {
+    throw new ERR_INVALID_ARG_VALUE(name, value, `must have a length of at least ${minLength}`);
+  }
+}
+
+export function validateStringArray(value, name) {
+  validateArray(value, name);
+  for (let i = 0; i < value.length; ++i) {
+    if (typeof value[i] !== "string") {
+      throw new ERR_INVALID_ARG_TYPE(`${name}[${i}]`, "string", value[i]);
+    }
+  }
+}
+
+export function validateBooleanArray(value, name) {
+  validateArray(value, name);
+  for (let i = 0; i < value.length; ++i) {
+    if (value[i] !== true && value[i] !== false) {
+      throw new ERR_INVALID_ARG_TYPE(`${name}[${i}]`, "boolean", value[i]);
+    }
+  }
+}
+
+export function validateUnion(value, name, union) {
+  if (!union.includes(value)) {
+    throw new ERR_INVALID_ARG_TYPE(name, `('${union.join("|")}')`, value);
+  }
+}
+
 export function validateBoolean(value, name) {
   if (typeof value !== "boolean") {
     throw new ERR_INVALID_ARG_TYPE(name, "boolean", value);
@@ -225,8 +286,17 @@ export function validateFunction(value, name) {
   }
 }
 
-export function validateObject(value, name) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+// node's validateObject options: which values besides a plain object it accepts.
+export const kValidateObjectNone = 0;
+export const kValidateObjectAllowNullable = 1 << 0;
+export const kValidateObjectAllowArray = 1 << 1;
+export const kValidateObjectAllowFunction = 1 << 2;
+export const kValidateObjectAllowObjects = kValidateObjectAllowArray | kValidateObjectAllowFunction;
+
+export function validateObject(value, name, options = kValidateObjectNone) {
+  if ((value === null && (options & kValidateObjectAllowNullable) === 0) ||
+    (Array.isArray(value) && (options & kValidateObjectAllowArray) === 0) ||
+    (value !== null && typeof value !== "object" && (typeof value !== "function" || (options & kValidateObjectAllowFunction) === 0))) {
     throw new ERR_INVALID_ARG_TYPE(name, "Object", value);
   }
 }

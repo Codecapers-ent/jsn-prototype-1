@@ -94,6 +94,10 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "getcwd",
     },
+    .{
+        .library = libsystem_path,
+        .name = "getpid",
+    },
 };
 
 //
@@ -151,6 +155,10 @@ pub const windows_imports = [_]ImportedFunction{
     .{
         .library = "kernel32.dll",
         .name = "GetCurrentDirectoryW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetCurrentProcessId",
     },
     .{
         .library = "bcryptprimitives.dll",

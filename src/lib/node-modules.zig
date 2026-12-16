@@ -27,6 +27,7 @@ pub const NodeModule = struct {
 //
 pub const modules = [_]NodeModule{
     .{ .name = "events", .source = @embedFile("../node/events.js") },
+    .{ .name = "internal/assert/myers_diff", .source = @embedFile("../node/internal/assert/myers_diff.js"), .is_internal = true },
     .{ .name = "internal/commonjs", .source = @embedFile("../node/internal/commonjs.js"), .is_internal = true },
     .{ .name = "internal/errors", .source = @embedFile("../node/internal/errors.js"), .is_internal = true },
     .{ .name = "internal/globals/abort", .source = @embedFile("../node/internal/globals/abort.js"), .is_internal = true },
@@ -34,11 +35,26 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/globals/dom-exception", .source = @embedFile("../node/internal/globals/dom-exception.js"), .is_internal = true },
     .{ .name = "internal/globals/encoding", .source = @embedFile("../node/internal/globals/encoding.js"), .is_internal = true },
     .{ .name = "internal/globals/event-target", .source = @embedFile("../node/internal/globals/event-target.js"), .is_internal = true },
+    .{ .name = "internal/mime", .source = @embedFile("../node/internal/mime.js"), .is_internal = true },
+    .{ .name = "internal/primordials", .source = @embedFile("../node/internal/primordials.js"), .is_internal = true },
+    .{ .name = "internal/util/colors", .source = @embedFile("../node/internal/util/colors.js"), .is_internal = true },
+    .{ .name = "internal/util/comparisons", .source = @embedFile("../node/internal/util/comparisons.js"), .is_internal = true },
+    .{ .name = "internal/util/debounce", .source = @embedFile("../node/internal/util/debounce.js"), .is_internal = true },
+    .{ .name = "internal/util/diff", .source = @embedFile("../node/internal/util/diff.js"), .is_internal = true },
+    .{ .name = "internal/util/parse_args/parse_args", .source = @embedFile("../node/internal/util/parse_args/parse_args.js"), .is_internal = true },
+    .{ .name = "internal/util/parse_args/utils", .source = @embedFile("../node/internal/util/parse_args/utils.js"), .is_internal = true },
+    .{ .name = "internal/util/throttle", .source = @embedFile("../node/internal/util/throttle.js"), .is_internal = true },
+    .{ .name = "internal/util/types", .source = @embedFile("../node/internal/util/types.js"), .is_internal = true },
+    .{ .name = "internal/warnings", .source = @embedFile("../node/internal/warnings.js"), .is_internal = true },
     .{ .name = "module", .source = @embedFile("../node/module.js") },
     .{ .name = "path", .source = @embedFile("../node/path.js") },
     .{ .name = "path/posix", .source = @embedFile("../node/path-posix.js") },
     .{ .name = "path/win32", .source = @embedFile("../node/path-win32.js") },
     .{ .name = "querystring", .source = @embedFile("../node/querystring.js") },
+    .{ .name = "timers", .source = @embedFile("../node/timers.js") },
+    .{ .name = "timers/promises", .source = @embedFile("../node/timers-promises.js") },
+    .{ .name = "util", .source = @embedFile("../node/util.js") },
+    .{ .name = "util/types", .source = @embedFile("../node/util-types.js") },
 };
 
 //

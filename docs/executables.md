@@ -113,7 +113,7 @@ The addresses are fixups that the linker patches like any other relocation.
 
 On aarch64 the segments are laid out on 64 KiB pages, the largest page size aarch64 Linux uses, so the same file loads whatever page size the kernel was built with.
 
-The runtime reaches Linux with raw system calls only, because the executable links no C library: `syscall` on x86-64 and `svc #0` on aarch64, in `platform-linux.zig`. The calls it makes are `write`, `mmap`, `munmap`, `mprotect`, `exit_group`, `clock_gettime`, `nanosleep` and `getrandom`, with each processor's numbers from the kernel's tables.
+The runtime reaches Linux with raw system calls only, because the executable links no C library: `syscall` on x86-64 and `svc #0` on aarch64, in `platform-linux.zig`. The calls it makes are `write`, `mmap`, `munmap`, `mprotect`, `exit_group`, `clock_gettime`, `nanosleep`, `getrandom`, `getcwd` and `getpid`, with each processor's numbers from the kernel's tables.
 
 A Linux executable runs in UTC: `local_offset_minutes` returns 0, so `Date`'s local time functions give UTC times.
 
@@ -159,7 +159,7 @@ An executable compiled and run on the same Mac runs as it is. One that is downlo
 
 macOS has no stable system call interface, so the runtime calls libSystem functions through the `__got`, whose address the stub passes as the imports table. `platform-macos.zig` calls them with the C convention. The table, in order:
 
-`write`, `mmap`, `munmap`, `mprotect`, `exit`, `clock_gettime`, `nanosleep`, `getentropy`, `localtime_r`, `getcwd`.
+`write`, `mmap`, `munmap`, `mprotect`, `exit`, `clock_gettime`, `nanosleep`, `getentropy`, `localtime_r`, `getcwd`, `getpid`.
 
 `mprotect` makes the guard pages below each coroutine's stack. Local time comes from `localtime_r`'s `tm_gmtoff`, so `Date` follows the machine's time zone.
 
@@ -178,7 +178,7 @@ The import data sits at the start of the data segment: the import directory, one
 
 `platform-windows.zig` calls the functions with the Microsoft x64 convention. The table, in order:
 
-- From kernel32.dll: `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `ExitProcess`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetSystemTimePreciseAsFileTime`, `Sleep`, `GetTimeZoneInformation`, `SystemTimeToTzSpecificLocalTime`, `GetCurrentDirectoryW`.
+- From kernel32.dll: `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `ExitProcess`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetSystemTimePreciseAsFileTime`, `Sleep`, `GetTimeZoneInformation`, `SystemTimeToTzSpecificLocalTime`, `GetCurrentDirectoryW`, `GetCurrentProcessId`.
 - From bcryptprimitives.dll: `ProcessPrng`, the random source Windows 10 and later document for user-mode programs.
 
 `VirtualProtect` makes the guard pages below each coroutine's stack. The local time offset converts the moment's UTC time with `SystemTimeToTzSpecificLocalTime`, which applies the daylight saving rules of that year, and compares the two. Years before 1601 are clamped to 1601, the first year the conversion accepts.

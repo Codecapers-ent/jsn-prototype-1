@@ -1,0 +1,38 @@
+// The smaller helpers of node:util: inherits, debounce, throttle, aborted, debuglog and the
+// text encoders it shares with the globals.
+import util from "node:util";
+
+function Animal() {}
+Animal.prototype.speak = () => "...";
+function Dog() {}
+util.inherits(Dog, Animal);
+console.log(Object.getPrototypeOf(Dog.prototype) === Animal.prototype, Dog.super_ === Animal, new Dog().speak());
+try {
+  util.inherits(Dog, null);
+} catch (error) {
+  console.log(error.code, error.message);
+}
+
+const debounced = util.debounce((value) => console.log("debounced", value), 5);
+debounced(1);
+debounced(2);
+debounced(3);
+await new Promise((resolve) => setTimeout(resolve, 40));
+
+const throttled = util.throttle((value) => {
+  console.log("throttled", value);
+  return value * 10;
+}, 2, 20);
+console.log(await Promise.all([throttled(1), throttled(2), throttled(3), throttled(4)]));
+
+const controller = new AbortController();
+const resource = {};
+const whenAborted = util.aborted(controller.signal, resource);
+controller.abort();
+await whenAborted;
+console.log("aborted");
+
+const log = util.debuglog("example");
+log("never shown unless NODE_DEBUG names it");
+console.log(typeof log, log.enabled);
+console.log(util.TextEncoder === TextEncoder, util.TextDecoder === TextDecoder, util.styleText("red", "plain", { validateStream: false }) === "\u001b[31mplain\u001b[39m");
