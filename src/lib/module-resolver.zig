@@ -1,0 +1,856 @@
+//
+// Works out, at compile time, which file a module specifier names, the way Node.js does: built-in
+// modules, relative paths, packages in node_modules folders with their "main", "exports" and
+// "imports" fields and their conditions, and the file extensions and index files `require`
+// tries. It also tells which format a file is in: an ES module, a CommonJS module or JSON, from
+// its extension or the "type" of its package.json. It reads files only through the FileSystem
+// the compiler gives it, so the unit tests serve files from memory. See docs/module-formats.md.
+//
+
+const std = @import("std");
+const node_modules = @import("node-modules.zig");
+
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+
+//
+// The format a module's source is in.
+//
+pub const ModuleFormat = enum {
+    //
+    // An ES module.
+    //
+    module,
+
+    //
+    // A CommonJS module.
+    //
+    commonjs,
+
+    //
+    // A JSON file, whose value is the module's default export.
+    //
+    json,
+};
+
+//
+// How a module asks for another, which decides how its specifier is resolved.
+//
+pub const RequestKind = enum {
+    //
+    // `import`, `export ... from` or `import()`: the specifier names the file exactly, and a
+    // package's "import" condition applies.
+    //
+    import,
+
+    //
+    // `require()`: the resolver also tries the extensions `.js` and `.json` and a folder's
+    // package.json "main" and index files, and a package's "require" condition applies.
+    //
+    require,
+};
+
+//
+// Reads the files of the program for the resolver. Its functions may be called from several
+// workers at once.
+//
+pub const FileSystem = struct {
+    //
+    // The state the functions need, passed back to them on every call.
+    //
+    context: *const anyopaque,
+
+    //
+    // Returns the bytes of the file at `path`, owned by the caller, or null when there is no file
+    // there or it cannot be read.
+    //
+    read_file: *const fn (context: *const anyopaque, gpa: Allocator, path: []const u8) Allocator.Error!?[]u8,
+
+    //
+    // Returns whether a file, not a folder, is at `path`.
+    //
+    is_file: *const fn (context: *const anyopaque, gpa: Allocator, path: []const u8) Allocator.Error!bool,
+};
+
+//
+// How far up the resolver may look and what a module may import.
+//
+pub const ResolveOptions = struct {
+    //
+    // How many folders above the folder the paths are relative to the resolver may look in for
+    // node_modules folders and package.json files: the number of folders in the absolute path of
+    // that folder.
+    //
+    parent_depth: u32 = 0,
+
+    //
+    // Whether the specifier may name an internal built-in module, such as the CommonJS loader:
+    // only the built-in modules and the source the compiler writes around a CommonJS module may.
+    //
+    allows_internal: bool = false,
+};
+
+//
+// The conditions of an import, in the order Node.js gives them.
+//
+pub const import_conditions = [_][]const u8{ "node", "import", "module-sync", "default" };
+
+//
+// The conditions of a require, in the order Node.js gives them.
+//
+pub const require_conditions = [_][]const u8{ "node", "require", "module-sync", "default" };
+
+//
+// Returns the format a file's extension gives: `.mjs` an ES module, `.cjs` CommonJS and `.json`
+// JSON. Any other extension leaves it to the file's package.json, so it returns null.
+//
+pub fn format_of_extension(path: []const u8) ?ModuleFormat {
+    assert(path.len > 0);
+
+    if (std.mem.endsWith(u8, path, ".mjs")) {
+        return .module;
+    }
+    if (std.mem.endsWith(u8, path, ".cjs")) {
+        return .commonjs;
+    }
+    if (std.mem.endsWith(u8, path, ".json")) {
+        return .json;
+    }
+    return null;
+}
+
+//
+// Returns the format the "type" field of the package.json nearest to the file at `path` gives:
+// "module" an ES module and "commonjs" CommonJS. Returns null when no package.json is found, or
+// the nearest one has no "type", which leaves the format to the file's syntax.
+//
+pub fn package_type(
+    gpa: Allocator,
+    file_system: FileSystem,
+    path: []const u8,
+    options: ResolveOptions,
+) Allocator.Error!?ModuleFormat {
+    assert(path.len > 0);
+
+    var scope = try find_package_scope(gpa, file_system, path, options) orelse return null;
+    defer scope.deinit(gpa);
+    const package = scope.parsed.value;
+    if (package != .object) {
+        return null;
+    }
+    const type_value = package.object.get("type") orelse return null;
+    if (type_value != .string) {
+        return null;
+    }
+    if (std.mem.eql(u8, type_value.string, "module")) {
+        return .module;
+    }
+    if (std.mem.eql(u8, type_value.string, "commonjs")) {
+        return .commonjs;
+    }
+    return null;
+}
+
+//
+// A package.json the resolver read: its folder and its value.
+//
+pub const PackageScope = struct {
+    //
+    // The folder the package.json is in, "" for the folder the paths are relative to. Owned.
+    //
+    directory: []u8,
+
+    //
+    // The parsed package.json.
+    //
+    parsed: std.json.Parsed(std.json.Value),
+
+    //
+    // Frees the folder and the parsed value.
+    //
+    pub fn deinit(scope: *PackageScope, gpa: Allocator) void {
+        gpa.free(scope.directory);
+        scope.parsed.deinit();
+        scope.* = undefined;
+    }
+};
+
+//
+// Finds the package.json nearest to the file at `path`, looking in its folder and then each
+// folder above it, stopping at a node_modules folder as Node.js does. Returns null when there is
+// none, or the nearest one is not valid JSON.
+//
+pub fn find_package_scope(
+    gpa: Allocator,
+    file_system: FileSystem,
+    path: []const u8,
+    options: ResolveOptions,
+) Allocator.Error!?PackageScope {
+    assert(path.len > 0);
+
+    var directory = try directory_of(gpa, path);
+    defer gpa.free(directory);
+    while (true) {
+        if (std.mem.eql(u8, std.fs.path.basenamePosix(directory), "node_modules")) {
+            return null;
+        }
+        if (try read_package(gpa, file_system, directory)) |parsed_value| {
+            var parsed = parsed_value;
+            errdefer parsed.deinit();
+            const owned = try gpa.dupe(u8, directory);
+            return .{ .directory = owned, .parsed = parsed };
+        }
+        const package_path = try join(gpa, directory, "package.json");
+        defer gpa.free(package_path);
+        if (try file_system.is_file(file_system.context, gpa, package_path)) {
+            return null;
+        }
+        const parent = try parent_directory(gpa, directory, options) orelse return null;
+        gpa.free(directory);
+        directory = parent;
+    }
+}
+
+//
+// Reads and parses the package.json in `directory`. Returns null when there is none or it is not
+// valid JSON.
+//
+pub fn read_package(
+    gpa: Allocator,
+    file_system: FileSystem,
+    directory: []const u8,
+) Allocator.Error!?std.json.Parsed(std.json.Value) {
+    const path = try join(gpa, directory, "package.json");
+    defer gpa.free(path);
+    const bytes = try file_system.read_file(file_system.context, gpa, path) orelse return null;
+    defer gpa.free(bytes);
+    return std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+}
+
+//
+// Returns the folder of the file at `path`, "" when it has no folder part. The caller owns it.
+//
+pub fn directory_of(gpa: Allocator, path: []const u8) Allocator.Error![]u8 {
+    return gpa.dupe(u8, std.fs.path.dirnamePosix(path) orelse "");
+}
+
+//
+// Returns the folder above `directory`, or null at the root, or when it would go more than
+// `options.parent_depth` folders above the folder the paths are relative to. The caller owns it.
+//
+pub fn parent_directory(
+    gpa: Allocator,
+    directory: []const u8,
+    options: ResolveOptions,
+) Allocator.Error!?[]u8 {
+    if (std.fs.path.isAbsolutePosix(directory)) {
+        const parent = std.fs.path.dirnamePosix(directory) orelse return null;
+        return try gpa.dupe(u8, parent);
+    }
+    if (__ups_of(directory)) |ups| {
+        if (ups >= options.parent_depth) {
+            return null;
+        }
+        if (directory.len == 0) {
+            return try gpa.dupe(u8, "..");
+        }
+        return try std.mem.concat(gpa, u8, &.{ directory, "/.." });
+    }
+    return try gpa.dupe(u8, std.fs.path.dirnamePosix(directory) orelse "");
+}
+
+//
+// Returns how many folders above the folder the paths are relative to `directory` is, when it
+// is made only of `..` parts or is "", or null when it names a folder below.
+//
+pub fn __ups_of(directory: []const u8) ?u32 {
+    if (directory.len == 0) {
+        return 0;
+    }
+    var ups: u32 = 0;
+    var parts = std.mem.splitScalar(u8, directory, '/');
+    while (parts.next()) |part| {
+        if (!std.mem.eql(u8, part, "..")) {
+            return null;
+        }
+        ups += 1;
+    }
+    return ups;
+}
+
+//
+// Returns `directory` and `name` joined and normalized, with no leading "./". The caller owns it.
+//
+pub fn join(gpa: Allocator, directory: []const u8, name: []const u8) Allocator.Error![]u8 {
+    const path = try std.fs.path.resolvePosix(gpa, &.{ directory, name });
+    if (std.mem.eql(u8, path, ".")) {
+        gpa.free(path);
+        return gpa.dupe(u8, "");
+    }
+    return path;
+}
+
+//
+// Returns whether `specifier` is a relative or absolute path: it starts with `./`, `../` or
+// `/`, or is `.` or `..`.
+//
+pub fn is_path_specifier(specifier: []const u8) bool {
+    return std.mem.startsWith(u8, specifier, "./") or
+        std.mem.startsWith(u8, specifier, "../") or
+        std.mem.startsWith(u8, specifier, "/") or
+        std.mem.eql(u8, specifier, ".") or
+        std.mem.eql(u8, specifier, "..");
+}
+
+//
+// Returns the path of the file `specifier` names when the module at `importer_path` asks for it
+// the way `kind` says. A built-in module gives its `node:` path. When no file is found it returns
+// the path the specifier would name, where no file is, so the compiler reports it or the request
+// fails when it runs. The caller owns the result.
+//
+pub fn resolve(
+    gpa: Allocator,
+    file_system: FileSystem,
+    importer_path: []const u8,
+    specifier: []const u8,
+    kind: RequestKind,
+    options: ResolveOptions,
+) Allocator.Error![]u8 {
+    assert(importer_path.len > 0);
+
+    if (node_modules.module_path(specifier)) |builtin_path| {
+        return gpa.dupe(u8, builtin_path);
+    }
+    if (options.allows_internal) {
+        if (node_modules.internal_module_path(specifier)) |internal_path| {
+            return gpa.dupe(u8, internal_path);
+        }
+    }
+    const is_builtin_importer = node_modules.is_builtin_path(importer_path);
+    const directory = if (is_builtin_importer) "" else std.fs.path.dirnamePosix(importer_path) orelse "";
+    if (is_path_specifier(specifier) or specifier.len == 0) {
+        const path = try join(gpa, directory, specifier);
+        if (kind == .require) {
+            const found_file = __load_as_file_or_directory(gpa, file_system, path) catch |err| {
+                gpa.free(path);
+                return err;
+            };
+            if (found_file) |found| {
+                gpa.free(path);
+                return protect_path(gpa, found);
+            }
+        }
+        return protect_path(gpa, path);
+    }
+    if (specifier[0] == '#') {
+        if (try __resolve_imports(gpa, file_system, importer_path, specifier, kind, options)) |found| {
+            return protect_path(gpa, found);
+        }
+    } else if (try __resolve_package(gpa, file_system, directory, importer_path, specifier, kind, options)) |found| {
+        return protect_path(gpa, found);
+    }
+    const missing = try join(gpa, directory, "node_modules");
+    defer gpa.free(missing);
+    return protect_path(gpa, try join(gpa, missing, specifier));
+}
+
+//
+// Returns `path`, which it takes, with `./` before it when it would otherwise start with
+// `node:`, so it is never read as a built-in module. The caller owns the result.
+//
+pub fn protect_path(gpa: Allocator, path: []u8) Allocator.Error![]u8 {
+    if (path.len == 0) {
+        gpa.free(path);
+        return gpa.dupe(u8, ".");
+    }
+    if (!node_modules.is_builtin_path(path)) {
+        return path;
+    }
+    defer gpa.free(path);
+    return std.mem.concat(gpa, u8, &.{ "./", path });
+}
+
+//
+// Returns the file `require` finds at `path`: the file itself, or with `.js` or `.json` added,
+// or the folder's package.json "main" or index file. Returns null when it finds none. The caller
+// owns the result.
+//
+pub fn __load_as_file_or_directory(
+    gpa: Allocator,
+    file_system: FileSystem,
+    path: []const u8,
+) Allocator.Error!?[]u8 {
+    if (try __load_as_file(gpa, file_system, path)) |found| {
+        return found;
+    }
+    return __load_as_directory(gpa, file_system, path);
+}
+
+//
+// Returns the file at `path`, or at `path` with `.js` or `.json` added, whichever is a file
+// first, or null. The caller owns the result.
+//
+pub fn __load_as_file(gpa: Allocator, file_system: FileSystem, path: []const u8) Allocator.Error!?[]u8 {
+    if (path.len == 0) {
+        return null;
+    }
+    const extensions = [_][]const u8{ "", ".js", ".json" };
+    for (extensions) |extension| {
+        const candidate = try std.mem.concat(gpa, u8, &.{ path, extension });
+        if (try file_system.is_file(file_system.context, gpa, candidate)) {
+            return candidate;
+        }
+        gpa.free(candidate);
+    }
+    return null;
+}
+
+//
+// Returns the index file of the folder at `path`, `index.js` or `index.json`, or null. The caller
+// owns the result.
+//
+pub fn __load_index(gpa: Allocator, file_system: FileSystem, path: []const u8) Allocator.Error!?[]u8 {
+    const names = [_][]const u8{ "index.js", "index.json" };
+    for (names) |name| {
+        const candidate = try join(gpa, path, name);
+        if (try file_system.is_file(file_system.context, gpa, candidate)) {
+            return candidate;
+        }
+        gpa.free(candidate);
+    }
+    return null;
+}
+
+//
+// Returns the file `require` finds for the folder at `path`: the file its package.json "main"
+// names, tried as a file and as a folder's index, then the folder's own index file, or null.
+// The caller owns the result.
+//
+pub fn __load_as_directory(gpa: Allocator, file_system: FileSystem, path: []const u8) Allocator.Error!?[]u8 {
+    if (try read_package(gpa, file_system, path)) |parsed_value| {
+        var parsed = parsed_value;
+        defer parsed.deinit();
+        if (__string_field(parsed.value, "main")) |main| {
+            const main_path = try join(gpa, path, main);
+            defer gpa.free(main_path);
+            if (try __load_as_file(gpa, file_system, main_path)) |found| {
+                return found;
+            }
+            if (try __load_index(gpa, file_system, main_path)) |found| {
+                return found;
+            }
+        }
+    }
+    return __load_index(gpa, file_system, path);
+}
+
+//
+// Returns the string in field `name` of the JSON object `value`, or null.
+//
+pub fn __string_field(value: std.json.Value, name: []const u8) ?[]const u8 {
+    if (value != .object) {
+        return null;
+    }
+    const field = value.object.get(name) orelse return null;
+    if (field != .string) {
+        return null;
+    }
+    return field.string;
+}
+
+//
+// Returns the conditions of a request of `kind`.
+//
+pub fn conditions_of(kind: RequestKind) []const []const u8 {
+    return switch (kind) {
+        .import => &import_conditions,
+        .require => &require_conditions,
+    };
+}
+
+//
+// Splits a bare specifier into its package name, `name` or `@scope/name`, and the rest, the
+// subpath, which is "." or starts with "./". Returns null for a specifier that is not a valid
+// package name.
+//
+pub fn split_package_specifier(specifier: []const u8) ?struct { name: []const u8, subpath_rest: []const u8 } {
+    if (specifier.len == 0 or specifier[0] == '.' or specifier[0] == '_' or specifier[0] == '/') {
+        return null;
+    }
+    var name_end = std.mem.indexOfScalar(u8, specifier, '/') orelse specifier.len;
+    if (specifier[0] == '@') {
+        if (name_end == specifier.len) {
+            return null;
+        }
+        name_end = std.mem.indexOfScalarPos(u8, specifier, name_end + 1, '/') orelse specifier.len;
+    }
+    const name = specifier[0..name_end];
+    if (std.mem.indexOfAny(u8, name, "%\\") != null) {
+        return null;
+    }
+    return .{ .name = name, .subpath_rest = specifier[name_end..] };
+}
+
+//
+// Resolves the bare specifier `specifier` of the module at `importer_path`, in `directory`: a
+// package that names itself, then the package in the nearest node_modules folder that has it.
+// Returns null when no file is found. The caller owns the result.
+//
+pub fn __resolve_package(
+    gpa: Allocator,
+    file_system: FileSystem,
+    directory: []const u8,
+    importer_path: []const u8,
+    specifier: []const u8,
+    kind: RequestKind,
+    options: ResolveOptions,
+) Allocator.Error!?[]u8 {
+    const parts = split_package_specifier(specifier) orelse return null;
+    const subpath = try std.mem.concat(gpa, u8, &.{ ".", parts.subpath_rest });
+    defer gpa.free(subpath);
+
+    if (!node_modules.is_builtin_path(importer_path)) {
+        if (try find_package_scope(gpa, file_system, importer_path, options)) |scope_value| {
+            var scope = scope_value;
+            defer scope.deinit(gpa);
+            const package = scope.parsed.value;
+            if (__string_field(package, "name")) |name| {
+                if (std.mem.eql(u8, name, parts.name)) {
+                    if (package.object.get("exports")) |exports| {
+                        return __resolve_exports(gpa, file_system, scope.directory, subpath, exports, kind, options);
+                    }
+                }
+            }
+        }
+    }
+
+    var current = try gpa.dupe(u8, directory);
+    defer gpa.free(current);
+    while (true) {
+        if (!std.mem.eql(u8, std.fs.path.basenamePosix(current), "node_modules")) {
+            const modules = try join(gpa, current, "node_modules");
+            defer gpa.free(modules);
+            const package_directory = try join(gpa, modules, parts.name);
+            defer gpa.free(package_directory);
+            if (try __resolve_in_package(gpa, file_system, package_directory, subpath, kind, options)) |outcome| {
+                return outcome.path;
+            }
+        }
+        const parent = try parent_directory(gpa, current, options) orelse return null;
+        gpa.free(current);
+        current = parent;
+    }
+}
+
+//
+// What looking in one package folder gave: the file found, or null when the package is there but
+// names no file for the subpath, which ends the search.
+//
+pub const PackageOutcome = struct {
+    path: ?[]u8,
+};
+
+//
+// Resolves `subpath` in the package in `package_directory`: through its "exports" when its
+// package.json has them, otherwise as a file in it, with its "main" for ".". Returns null when no
+// package is in the folder, so the search goes on in the folder above.
+//
+pub fn __resolve_in_package(
+    gpa: Allocator,
+    file_system: FileSystem,
+    package_directory: []const u8,
+    subpath: []const u8,
+    kind: RequestKind,
+    options: ResolveOptions,
+) Allocator.Error!?PackageOutcome {
+    if (try read_package(gpa, file_system, package_directory)) |parsed_value| {
+        var parsed = parsed_value;
+        defer parsed.deinit();
+        if (parsed.value == .object) {
+            if (parsed.value.object.get("exports")) |exports| {
+                const found = try __resolve_exports(gpa, file_system, package_directory, subpath, exports, kind, options);
+                return .{ .path = found };
+            }
+        }
+        const found = try __resolve_package_file(gpa, file_system, package_directory, subpath, kind, parsed.value);
+        return .{ .path = found };
+    }
+    const found = try __resolve_package_file(gpa, file_system, package_directory, subpath, kind, .null) orelse return null;
+    return .{ .path = found };
+}
+
+//
+// Resolves `subpath` as a file in the package in `package_directory`, whose package.json is
+// `package`, or null when it has none: `require` tries extensions, a folder's "main" and index
+// files; `import` takes the file as named, with "main" and the index file for ".".
+//
+pub fn __resolve_package_file(
+    gpa: Allocator,
+    file_system: FileSystem,
+    package_directory: []const u8,
+    subpath: []const u8,
+    kind: RequestKind,
+    package: std.json.Value,
+) Allocator.Error!?[]u8 {
+    const path = try join(gpa, package_directory, subpath);
+    defer gpa.free(path);
+    if (kind == .require) {
+        return __load_as_file_or_directory(gpa, file_system, path);
+    }
+    if (!std.mem.eql(u8, subpath, ".")) {
+        if (try file_system.is_file(file_system.context, gpa, path)) {
+            return try gpa.dupe(u8, path);
+        }
+        return null;
+    }
+    if (__string_field(package, "main")) |main| {
+        const main_path = try join(gpa, package_directory, main);
+        defer gpa.free(main_path);
+        if (try __load_as_file(gpa, file_system, main_path)) |found| {
+            return found;
+        }
+        if (try __load_index(gpa, file_system, main_path)) |found| {
+            return found;
+        }
+    }
+    return __load_index(gpa, file_system, package_directory);
+}
+
+//
+// Resolves `subpath` through `exports`, the "exports" field of the package in
+// `package_directory`, with the conditions of `kind`. Returns null when it exports nothing for
+// the subpath. The caller owns the result.
+//
+pub fn __resolve_exports(
+    gpa: Allocator,
+    file_system: FileSystem,
+    package_directory: []const u8,
+    subpath: []const u8,
+    exports: std.json.Value,
+    kind: RequestKind,
+    options: ResolveOptions,
+) Allocator.Error!?[]u8 {
+    if (exports != .object or !__has_subpath_keys(exports)) {
+        if (!std.mem.eql(u8, subpath, ".")) {
+            return null;
+        }
+        return __resolve_target(gpa, file_system, package_directory, exports, "", false, kind, options);
+    }
+    return __resolve_map(gpa, file_system, package_directory, subpath, exports, false, kind, options);
+}
+
+//
+// Returns whether the "exports" object `exports` is keyed by subpaths, which start with ".",
+// rather than by conditions.
+//
+pub fn __has_subpath_keys(exports: std.json.Value) bool {
+    assert(exports == .object);
+
+    for (exports.object.keys()) |key| {
+        if (key.len > 0 and key[0] == '.') {
+            return true;
+        }
+    }
+    return false;
+}
+
+//
+// Resolves `specifier` of the module at `importer_path`, which starts with `#`, through the
+// "imports" field of the nearest package.json. Returns null when it maps nothing to it. The
+// caller owns the result.
+//
+pub fn __resolve_imports(
+    gpa: Allocator,
+    file_system: FileSystem,
+    importer_path: []const u8,
+    specifier: []const u8,
+    kind: RequestKind,
+    options: ResolveOptions,
+) Allocator.Error!?[]u8 {
+    if (node_modules.is_builtin_path(importer_path)) {
+        return null;
+    }
+    var scope = try find_package_scope(gpa, file_system, importer_path, options) orelse return null;
+    defer scope.deinit(gpa);
+    const package = scope.parsed.value;
+    if (package != .object) {
+        return null;
+    }
+    const imports = package.object.get("imports") orelse return null;
+    if (imports != .object) {
+        return null;
+    }
+    return __resolve_map(gpa, file_system, scope.directory, specifier, imports, true, kind, options);
+}
+
+//
+// Resolves `key` through `map`, an "exports" object keyed by subpaths or an "imports" object
+// (`is_imports`): the key itself when the map has it and it has no `*`, otherwise the pattern
+// with a `*` whose part before the `*` is longest of those that match. Returns null when nothing
+// matches. The caller owns the result.
+//
+pub fn __resolve_map(
+    gpa: Allocator,
+    file_system: FileSystem,
+    package_directory: []const u8,
+    key: []const u8,
+    map: std.json.Value,
+    is_imports: bool,
+    kind: RequestKind,
+    options: ResolveOptions,
+) Allocator.Error!?[]u8 {
+    assert(map == .object);
+
+    if (std.mem.indexOfScalar(u8, key, '*') == null) {
+        if (map.object.get(key)) |target| {
+            return __resolve_target(gpa, file_system, package_directory, target, "", is_imports, kind, options);
+        }
+    }
+    var best_key: ?[]const u8 = null;
+    var best_match: []const u8 = "";
+    for (map.object.keys()) |pattern| {
+        const star = std.mem.indexOfScalar(u8, pattern, '*') orelse continue;
+        if (std.mem.indexOfScalarPos(u8, pattern, star + 1, '*') != null) {
+            continue;
+        }
+        const base = pattern[0..star];
+        const trailer = pattern[star + 1 ..];
+        if (!std.mem.startsWith(u8, key, base) or key.len == base.len) {
+            continue;
+        }
+        if (trailer.len > 0 and (!std.mem.endsWith(u8, key, trailer) or key.len < pattern.len)) {
+            continue;
+        }
+        if (best_key) |current| {
+            if (!__pattern_key_less(pattern, current)) {
+                continue;
+            }
+        }
+        best_key = pattern;
+        best_match = key[base.len .. key.len - trailer.len];
+    }
+    const pattern = best_key orelse return null;
+    const target = map.object.get(pattern).?;
+    return __resolve_target(gpa, file_system, package_directory, target, best_match, is_imports, kind, options);
+}
+
+//
+// Returns whether the pattern key `left` comes before `right` in Node.js's PATTERN_KEY_COMPARE:
+// the longer part before the `*` first, then the longer key.
+//
+pub fn __pattern_key_less(left: []const u8, right: []const u8) bool {
+    const left_base = std.mem.indexOfScalar(u8, left, '*') orelse left.len;
+    const right_base = std.mem.indexOfScalar(u8, right, '*') orelse right.len;
+    if (left_base != right_base) {
+        return left_base > right_base;
+    }
+    return left.len > right.len;
+}
+
+//
+// What one target of an "exports" or "imports" map gave: a file, nothing for these conditions,
+// which lets the search go on, or null, which stops it.
+//
+pub const TargetOutcome = union(enum) {
+    path: []u8,
+    no_match,
+    blocked,
+};
+
+//
+// Resolves `target`, a value of an "exports" or "imports" map, with `*` in its strings replaced
+// by `pattern_match`. Returns null when it gives no file. The caller owns the result.
+//
+pub fn __resolve_target(
+    gpa: Allocator,
+    file_system: FileSystem,
+    package_directory: []const u8,
+    target: std.json.Value,
+    pattern_match: []const u8,
+    is_imports: bool,
+    kind: RequestKind,
+    options: ResolveOptions,
+) Allocator.Error!?[]u8 {
+    const outcome = try __target_outcome(gpa, file_system, package_directory, target, pattern_match, is_imports, kind, options);
+    return switch (outcome) {
+        .path => |path| path,
+        .no_match, .blocked => null,
+    };
+}
+
+//
+// Resolves `target` as Node.js's PACKAGE_TARGET_RESOLVE does: a string is a path in the package
+// (or, in "imports", a package), an array is its first entry that gives a file, an object takes
+// the first key that is "default" or a condition of `kind`, and null blocks the subpath.
+//
+pub fn __target_outcome(
+    gpa: Allocator,
+    file_system: FileSystem,
+    package_directory: []const u8,
+    target: std.json.Value,
+    pattern_match: []const u8,
+    is_imports: bool,
+    kind: RequestKind,
+    options: ResolveOptions,
+) Allocator.Error!TargetOutcome {
+    switch (target) {
+        .string => |text| {
+            const replaced = try std.mem.replaceOwned(u8, gpa, text, "*", pattern_match);
+            defer gpa.free(replaced);
+            if (!std.mem.startsWith(u8, replaced, "./")) {
+                if (!is_imports or is_path_specifier(replaced)) {
+                    return .blocked;
+                }
+                const package_file = try join(gpa, package_directory, "package.json");
+                defer gpa.free(package_file);
+                const resolved = try resolve(gpa, file_system, package_file, replaced, kind, options);
+                return .{ .path = resolved };
+            }
+            return .{ .path = try join(gpa, package_directory, replaced) };
+        },
+        .array => |entries| {
+            for (entries.items) |entry| {
+                const outcome = try __target_outcome(gpa, file_system, package_directory, entry, pattern_match, is_imports, kind, options);
+                switch (outcome) {
+                    .path => return outcome,
+                    .no_match, .blocked => continue,
+                }
+            }
+            return .blocked;
+        },
+        .object => |object| {
+            const conditions = conditions_of(kind);
+            for (object.keys(), object.values()) |key, value| {
+                if (!__is_condition(conditions, key)) {
+                    continue;
+                }
+                const outcome = try __target_outcome(gpa, file_system, package_directory, value, pattern_match, is_imports, kind, options);
+                switch (outcome) {
+                    .no_match => continue,
+                    else => return outcome,
+                }
+            }
+            return .no_match;
+        },
+        else => return .blocked,
+    }
+}
+
+//
+// Returns whether `key` is one of `conditions`.
+//
+pub fn __is_condition(conditions: []const []const u8, key: []const u8) bool {
+    for (conditions) |condition| {
+        if (std.mem.eql(u8, condition, key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+test {
+    _ = @import("module-resolver.test.zig");
+}

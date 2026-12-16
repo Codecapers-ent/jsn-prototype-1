@@ -13,10 +13,12 @@
 //
 
 const std = @import("std");
+const commonjs = @import("commonjs.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
 const lower_module = @import("lower-module.zig");
+const module_resolver = @import("module-resolver.zig");
 const node_modules = @import("node-modules.zig");
 const parser_module = @import("parser.zig");
 const runtime_image = @import("runtime-image.zig");
@@ -216,12 +218,58 @@ pub const CompileOptions = struct {
     runtime: *const RuntimeImage,
 
     //
+    // How compile tells a module's format. main.zig asks for Node.js's rules, and the unit tests
+    // keep the default.
+    //
+    module_rules: ModuleRules = .plain,
+
+    //
+    // The absolute path of the folder the entry path and every module path are relative to, in
+    // the form of a POSIX path, or null when it is not known. With it the resolver looks for
+    // node_modules folders and package.json files above that folder too, and the executable gives
+    // each module its absolute path, for `import.meta.filename`, `__filename` and the like.
+    //
+    base_directory: ?[]const u8 = null,
+
+    //
     // The clock to mark each stage done on, when the caller times the compile. compile marks the
     // load stage (loading, parsing, lowering and making the machine code of every module), and
     // the linker marks the resolve, layout and generate stages. The caller marks the rest.
     //
     stage_clock: ?*stage_clock_module.StageClock = null,
 };
+
+//
+// How compile tells a module's format.
+//
+pub const ModuleRules = enum {
+    //
+    // The extension alone: `.cjs` is CommonJS, `.json` is JSON and every other file is an ES
+    // module. No package.json is read for it.
+    //
+    plain,
+
+    //
+    // Node.js's rules: the extension, then the "type" of the nearest package.json, then, for a
+    // `.js` file with neither, its syntax. It is an ES module when it has an import or export
+    // declaration or `import.meta`, or when it is not valid as CommonJS, and CommonJS otherwise.
+    //
+    node,
+};
+
+//
+// Returns how many folders the absolute POSIX path `directory` has below the root, so the
+// resolver can look in each folder above the one the paths are relative to.
+//
+pub fn __compile_parent_depth(directory: ?[]const u8) u32 {
+    const path = directory orelse return 0;
+    var depth: u32 = 0;
+    var parts = std.mem.tokenizeScalar(u8, path, '/');
+    while (parts.next()) |_| {
+        depth += 1;
+    }
+    return depth;
+}
 
 //
 // Compiles the program whose entry module is at `entry_path` into an executable for
@@ -258,6 +306,8 @@ pub fn compile(
     const worker_settings: WorkerSettings = .{
         .file_opener = file_opener,
         .runtime = options.runtime,
+        .module_rules = options.module_rules,
+        .parent_depth = __compile_parent_depth(options.base_directory),
     };
     var group: std.Io.Group = .init;
     const worker_count = __compile_start_workers(
@@ -348,6 +398,16 @@ pub const WorkerSettings = struct {
     // machine code for.
     //
     runtime: *const RuntimeImage,
+
+    //
+    // How the workers tell a module's format, from CompileOptions.
+    //
+    module_rules: ModuleRules = .plain,
+
+    //
+    // How many folders above the folder the paths are relative to the resolver may look in.
+    //
+    parent_depth: u32 = 0,
 };
 
 //
@@ -382,17 +442,21 @@ pub fn __compile_link(
     defer request_modules.deinit(gpa);
 
     for (load_order) |file_index| {
-        const module_code = files[file_index].module_code orelse unreachable;
-        for (module_code.lowered.requested_modules) |request| {
-            const position = try __compile_link_request(
-                gpa,
-                load_state,
-                positions,
-                files[file_index].path,
-                request.specifier,
-            );
+        const file = files[file_index];
+        const module_code = file.module_code orelse unreachable;
+        assert(file.request_paths.len == module_code.lowered.requested_modules.len);
+        for (file.request_paths) |request_path| {
+            const position = __compile_link_request(load_state, positions, request_path);
             try request_modules.append(gpa, position);
         }
+    }
+
+    var absolute_paths: std.ArrayList([]u8) = .empty;
+    defer {
+        for (absolute_paths.items) |path| {
+            gpa.free(path);
+        }
+        absolute_paths.deinit(gpa);
     }
 
     const link_modules = try gpa.alloc(linker.LinkModule, load_order.len);
@@ -403,8 +467,17 @@ pub fn __compile_link(
         const file = files[file_index];
         const module_code = file.module_code orelse unreachable;
         const request_count = module_code.lowered.requested_modules.len;
+        var link_path: []const u8 = file.path;
+        if (options.base_directory) |base_directory| {
+            if (!node_modules.is_builtin_path(file.path)) {
+                try absolute_paths.ensureUnusedCapacity(gpa, 1);
+                const absolute = try std.fs.path.resolvePosix(gpa, &.{ base_directory, file.path });
+                absolute_paths.appendAssumeCapacity(absolute);
+                link_path = absolute;
+            }
+        }
         link_module.* = .{
-            .path = file.path,
+            .path = link_path,
             .module_code = module_code,
             .request_modules = request_modules.items[request_start..][0..request_count],
         };
@@ -427,58 +500,118 @@ pub fn __compile_link(
 }
 
 //
-// Returns the load order index of the module that `specifier`, requested by the module at
-// `importer_path`, names, or linker.missing_module when that file is not part of the program: a
-// file only `import()` names that could not be loaded, whose import rejects when it runs.
-// `positions` holds the load order index of each file in `load_state`.
+// Returns the load order index of the module at `request_path`, the path a worker resolved one
+// request of a module to, or linker.missing_module when that file is not part of the program: a
+// file only `import()` or `require` names that could not be loaded, whose request fails when it
+// runs. `positions` holds the load order index of each file in `load_state`.
 //
 pub fn __compile_link_request(
-    gpa: Allocator,
     load_state: *const LoadState,
     positions: []const u32,
-    importer_path: []const u8,
-    specifier: []const u8,
-) Allocator.Error!u32 {
-    assert(importer_path.len > 0);
+    request_path: []const u8,
+) u32 {
+    assert(request_path.len > 0);
     assert(positions.len == load_state.files.items.len);
 
-    const path = try __compile_resolve_specifier(gpa, importer_path, specifier);
-    defer gpa.free(path);
-
-    const file_index = load_state.file_indexes.get(path) orelse return linker.missing_module;
+    const file_index = load_state.file_indexes.get(request_path) orelse return linker.missing_module;
     return positions[file_index];
 }
 
 //
-// Returns the path of the file `specifier` names when the module at `importer_path` requests it:
-// resolved against the directory of the importer and normalized, so two paths to the same file
-// are equal. A path with no directory part is in the directory the entry path is relative to.
-// A specifier that names a built-in Node.js module, such as `node:path` or `path`, gives the
-// module path `node:<name>`, which open_module serves from the compiler itself. A file whose
-// resolved path would start with `node:` keeps a leading `./`, so it is never read as one. The
-// caller owns the result.
+// Returns the path of the file `specifier` names when the module at `importer_path` asks for it
+// the way `kind` says, as module_resolver.resolve works it out, reading the files with the
+// settings' file opener. A module the compiler wrote around CommonJS code (`allows_internal`) and
+// a built-in module may name the internal built-in modules. The caller owns the result.
 //
-pub fn __compile_resolve_specifier(
+pub fn __compile_resolve_request(
     gpa: Allocator,
+    worker_settings: *const WorkerSettings,
     importer_path: []const u8,
     specifier: []const u8,
+    kind: module_resolver.RequestKind,
+    allows_internal: bool,
 ) Allocator.Error![]u8 {
     assert(importer_path.len > 0);
 
-    if (node_modules.module_path(specifier)) |builtin_path| {
-        return gpa.dupe(u8, builtin_path);
-    }
-    const directory = if (node_modules.is_builtin_path(importer_path))
-        ""
-    else
-        std.fs.path.dirnamePosix(importer_path) orelse "";
-    const path = try std.fs.path.resolvePosix(gpa, &.{ directory, specifier });
-    assert(path.len > 0);
+    return module_resolver.resolve(
+        gpa,
+        __compile_file_system(&worker_settings.file_opener),
+        importer_path,
+        specifier,
+        kind,
+        .{
+            .parent_depth = worker_settings.parent_depth,
+            .allows_internal = allows_internal or node_modules.is_builtin_path(importer_path),
+        },
+    );
+}
+
+//
+// Returns whether a request of the kind `kind`, whose specifier is at `location`, may name an
+// internal built-in module: only the loader's import the compiler writes at the start of a
+// module it wrote source around (`is_wrapped`), so the module's own code cannot.
+//
+pub fn __compile_allows_internal(is_wrapped: bool, kind: module_resolver.RequestKind, location: SourceLocation) bool {
+    return is_wrapped and kind == .import and commonjs.is_loader_import(location);
+}
+
+//
+// Returns the FileSystem the resolver reads files through: `file_opener`, which must outlive it.
+//
+pub fn __compile_file_system(file_opener: *const FileOpener) module_resolver.FileSystem {
+    return .{
+        .context = file_opener,
+        .read_file = __compile_read_whole_file,
+        .is_file = __compile_is_file,
+    };
+}
+
+//
+// Reads the whole file at `path` with the FileOpener `context` for the resolver. Returns null
+// when it does not open or read. The caller owns the result.
+//
+pub fn __compile_read_whole_file(
+    context: *const anyopaque,
+    gpa: Allocator,
+    path: []const u8,
+) Allocator.Error!?[]u8 {
+    const file_opener: *const FileOpener = @ptrCast(@alignCast(context));
+    var buffer: [4096]u8 = undefined;
+    const reader = open_module(file_opener.*, gpa, path, &buffer) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound, error.FileUnreadable => return null,
+    };
+    defer close_module(file_opener.*, gpa, path, reader);
+    return reader.allocRemaining(gpa, .unlimited) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+}
+
+//
+// Returns whether a file that can be read, not a folder, is at `path`, opening it with the
+// FileOpener `context` for the resolver.
+//
+pub fn __compile_is_file(
+    context: *const anyopaque,
+    gpa: Allocator,
+    path: []const u8,
+) Allocator.Error!bool {
+    const file_opener: *const FileOpener = @ptrCast(@alignCast(context));
     if (node_modules.is_builtin_path(path)) {
-        defer gpa.free(path);
-        return std.mem.concat(gpa, u8, &.{ "./", path });
+        return false;
     }
-    return path;
+    var buffer: [64]u8 = undefined;
+    const reader = file_opener.open_file(file_opener.context, gpa, path, &buffer) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound, error.FileUnreadable => return false,
+    };
+    defer file_opener.close_file(file_opener.context, gpa, reader);
+    _ = reader.peekByte() catch |err| switch (err) {
+        error.EndOfStream => return true,
+        error.ReadFailed => return false,
+    };
+    return true;
 }
 
 //
@@ -610,6 +743,13 @@ pub const LoadResult = struct {
     // missing_runtime_function.
     //
     message: []u8,
+
+    //
+    // The resolved path of each request of the compiled module, in the order of its
+    // LoweredModule's requested_modules, so the linker gives each the module the worker found.
+    // Each path is owned.
+    //
+    request_paths: std.ArrayList([]u8) = .empty,
 };
 
 //
@@ -711,6 +851,12 @@ pub const LoadedFile = struct {
     // worker's LoadResult, which outlives linking.
     //
     module_code: ?*const ModuleCode,
+
+    //
+    // The resolved path of each request of the compiled module, borrowed from the worker's
+    // LoadResult, in the order of its requested_modules.
+    //
+    request_paths: []const []u8 = &.{},
 };
 
 //
@@ -770,22 +916,43 @@ pub fn __compile_free_load_results(
     assert(load_results.items.len <= load_results.capacity);
 
     for (load_results.items) |load_result| {
-        for (load_result.imports.items) |found_import| {
-            gpa.free(found_import.path);
-        }
-        load_result.imports.deinit(gpa);
-        switch (load_result.outcome) {
-            .compiled => {
-                linker.free_module_code(gpa, &load_result.module_code);
-            },
-            .missing_runtime_function => {
-                gpa.free(load_result.message);
-            },
-            else => {},
-        }
+        __compile_free_load_result(gpa, load_result);
         gpa.destroy(load_result);
     }
     load_results.deinit(gpa);
+}
+
+//
+// Frees everything `load_result` holds, but not `load_result` itself: its imports, the paths of
+// its requests and, by its outcome, its compiled code or message.
+//
+pub fn __compile_free_load_result(gpa: Allocator, load_result: *LoadResult) void {
+    __compile_free_imports(gpa, load_result);
+    for (load_result.request_paths.items) |request_path| {
+        gpa.free(request_path);
+    }
+    load_result.request_paths.deinit(gpa);
+    load_result.request_paths = .empty;
+    switch (load_result.outcome) {
+        .compiled => {
+            linker.free_module_code(gpa, &load_result.module_code);
+        },
+        .missing_runtime_function => {
+            gpa.free(load_result.message);
+        },
+        else => {},
+    }
+}
+
+//
+// Frees the imports `load_result` holds and empties the list.
+//
+pub fn __compile_free_imports(gpa: Allocator, load_result: *LoadResult) void {
+    for (load_result.imports.items) |found_import| {
+        gpa.free(found_import.path);
+    }
+    load_result.imports.deinit(gpa);
+    load_result.imports = .empty;
 }
 
 //
@@ -973,13 +1140,15 @@ pub fn __compile_load_file(
     assert(buffer.len > 0);
 
     var lowered: lower_module.LoweredModule = undefined;
+    var is_wrapped = false;
     const is_parsed = try __compile_load_file_lower(
         gpa,
         load_result,
         load_job,
-        worker_settings.file_opener,
+        worker_settings,
         buffer,
         &lowered,
+        &is_wrapped,
     );
     if (!is_parsed) {
         assert(load_result.outcome != .waiting);
@@ -991,7 +1160,14 @@ pub fn __compile_load_file(
             lower_module.free_lowered_module(gpa, &lowered);
         }
     }
-    try __compile_load_file_dynamic_imports(gpa, load_result, load_job.path, &lowered);
+    try __compile_load_file_requests(
+        gpa,
+        load_result,
+        load_job.path,
+        worker_settings,
+        &lowered,
+        is_wrapped,
+    );
 
     const runtime = worker_settings.runtime;
     var missing_symbol: []const u8 = undefined;
@@ -1028,8 +1204,12 @@ pub const missing_runtime_function_message = "The runtime has no function named 
     "this module's code calls, so the program cannot be linked.";
 
 //
-// Opens and parses the file `load_job` names with `file_opener` and `buffer`, keeping the whole
-// module's syntax tree, and lowers it into `lowered`. Returns true when `lowered` holds the
+// Opens and parses the file `load_job` names with the settings' file opener and `buffer`,
+// keeping the whole module's syntax tree, and lowers it into `lowered`. An ES module or a JSON
+// file is streamed through the tokenizer; a CommonJS module, or a file whose syntax decides its
+// format, is read whole first, and a CommonJS module is compiled as the ES module
+// commonjs.wrapper_source writes, with `is_wrapped` set, as is an ES module that makes requires,
+// compiled with the require table commonjs.esm_require_source writes. Returns true when `lowered` holds the
 // module, which the caller then frees, and false when the file did not load or parse, with the
 // outcome recorded in `load_result`. The syntax tree is freed before it returns, so only the
 // lowered module stays while the backend runs.
@@ -1038,13 +1218,17 @@ pub fn __compile_load_file_lower(
     gpa: Allocator,
     load_result: *LoadResult,
     load_job: LoadJob,
-    file_opener: FileOpener,
+    worker_settings: *const WorkerSettings,
     buffer: []u8,
     lowered: *lower_module.LoweredModule,
+    is_wrapped: *bool,
 ) Allocator.Error!bool {
     assert(load_result.outcome == .waiting);
     assert(load_job.path.len > 0);
 
+    is_wrapped.* = false;
+    const file_opener = worker_settings.file_opener;
+    const format = try __compile_module_format(gpa, worker_settings, load_job.path);
     const reader = open_module(file_opener, gpa, load_job.path, buffer) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -1059,28 +1243,97 @@ pub fn __compile_load_file_lower(
     };
     defer close_module(file_opener, gpa, load_job.path, reader);
 
+    if (format == .module) {
+        return __compile_lower_stream(gpa, load_result, load_job, worker_settings, reader, lowered, is_wrapped);
+    }
     // A JSON module (`with { type: "json" }`) is the module `export default (<the JSON text>);`:
     // JSON text is a JavaScript expression with the same value.
-    var json_source: ?[]u8 = null;
-    defer if (json_source) |source| gpa.free(source);
-    var json_reader: std.Io.Reader = undefined;
-    var source_reader = reader;
-    if (std.mem.endsWith(u8, load_job.path, ".json")) {
-        json_source = json_module_source(gpa, reader) catch |err| {
-            switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.ReadFailed => load_result.outcome = .unreadable,
-            }
-            return false;
-        };
-        json_reader = std.Io.Reader.fixed(json_source.?);
-        source_reader = &json_reader;
+    const source = (if (format == .json)
+        json_module_source(gpa, reader)
+    else
+        reader.allocRemaining(gpa, .unlimited)) catch |err| {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => load_result.outcome = .unreadable,
+        }
+        return false;
+    };
+    defer gpa.free(source);
+    if (format == .json) {
+        return __compile_lower_source(gpa, load_result, load_job.path, worker_settings, source, false, lowered);
     }
+    if (format == .commonjs) {
+        is_wrapped.* = true;
+        return __compile_lower_commonjs(gpa, load_result, load_job.path, worker_settings, source, lowered);
+    }
+    return __compile_lower_detected(gpa, load_result, load_job.path, worker_settings, source, lowered, is_wrapped);
+}
 
-    var tokenizer: tokenizer_module.Tokenizer = undefined;
-    tokenizer_module.init_tokenizer(&tokenizer, source_reader);
-    defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
+//
+// The format __compile_module_format finds for a file, with `detect` for a file whose syntax
+// decides.
+//
+pub const FileFormat = enum {
+    module,
+    commonjs,
+    json,
+    detect,
+};
 
+//
+// Returns the format of the file at `path`: a built-in module is an ES module, then the file's
+// extension decides. With Node.js's rules the "type" of its package.json comes next, and a file
+// with neither is left to its syntax; otherwise it is an ES module.
+//
+pub fn __compile_module_format(
+    gpa: Allocator,
+    worker_settings: *const WorkerSettings,
+    path: []const u8,
+) Allocator.Error!FileFormat {
+    assert(path.len > 0);
+
+    if (node_modules.is_builtin_path(path)) {
+        return .module;
+    }
+    if (module_resolver.format_of_extension(path)) |format| {
+        return switch (format) {
+            .module => .module,
+            .commonjs => .commonjs,
+            .json => .json,
+        };
+    }
+    if (worker_settings.module_rules == .plain) {
+        return .module;
+    }
+    const package_format = try module_resolver.package_type(
+        gpa,
+        __compile_file_system(&worker_settings.file_opener),
+        path,
+        .{ .parent_depth = worker_settings.parent_depth },
+    );
+    if (package_format) |format| {
+        return switch (format) {
+            .module => .module,
+            .commonjs => .commonjs,
+            .json => .json,
+        };
+    }
+    return .detect;
+}
+
+//
+// Parses the ES module `reader` streams and lowers it into `lowered`, as
+// __compile_load_file_lower does for an ES module.
+//
+pub fn __compile_lower_stream(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    load_job: LoadJob,
+    worker_settings: *const WorkerSettings,
+    reader: *std.Io.Reader,
+    lowered: *lower_module.LoweredModule,
+    is_wrapped: *bool,
+) Allocator.Error!bool {
     var tree: syntax_tree.Tree = undefined;
     syntax_tree.init_tree(&tree);
     defer syntax_tree.deinit_tree(gpa, &tree);
@@ -1091,8 +1344,80 @@ pub fn __compile_load_file_lower(
     var import_context: ImportContext = .{
         .importer_path = load_job.path,
         .load_result = load_result,
+        .worker_settings = worker_settings,
     };
-    __compile_load_file_parse(gpa, &tokenizer, &tree, &items, &import_context) catch |err| {
+    if (!try __compile_parse_reader(gpa, reader, &tree, &items, &import_context, false)) {
+        return false;
+    }
+    if (try __compile_lower_with_requires(gpa, load_result, load_job.path, worker_settings, &tree, "", lowered, is_wrapped)) |is_parsed| {
+        return is_parsed;
+    }
+    // Top-level awaits print their source line when they never settle, and the tokenizer streams
+    // the source without keeping it, so a module with an await is read a second time.
+    var source: []u8 = &.{};
+    defer gpa.free(source);
+    if (__compile_load_file_has_await(&tree)) {
+        source = try __compile_load_file_read_source(gpa, worker_settings.file_opener, load_job.path);
+    }
+    try lower_module.lower_module(gpa, &tree, items.items, source, lowered);
+    return true;
+}
+
+//
+// Parses the ES module `source`, held in memory, and lowers it into `lowered`. With
+// `is_wrapper`, `source` is what the compiler wrote around a CommonJS module, which may use
+// `import.require` and import the internal built-in modules. Returns false with the outcome in
+// `load_result` when it does not parse.
+//
+pub fn __compile_lower_source(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    path: []const u8,
+    worker_settings: *const WorkerSettings,
+    source: []const u8,
+    is_wrapper: bool,
+    lowered: *lower_module.LoweredModule,
+) Allocator.Error!bool {
+    var tree: syntax_tree.Tree = undefined;
+    syntax_tree.init_tree(&tree);
+    defer syntax_tree.deinit_tree(gpa, &tree);
+
+    var items: std.ArrayList(syntax_tree.NodeIndex) = .empty;
+    defer items.deinit(gpa);
+
+    var import_context: ImportContext = .{
+        .importer_path = path,
+        .load_result = load_result,
+        .worker_settings = worker_settings,
+        .allows_internal = is_wrapper,
+    };
+    var reader = std.Io.Reader.fixed(source);
+    if (!try __compile_parse_reader(gpa, &reader, &tree, &items, &import_context, is_wrapper)) {
+        return false;
+    }
+    try lower_module.lower_module(gpa, &tree, items.items, source, lowered);
+    return true;
+}
+
+//
+// Parses the module `reader` reads into `tree` and `items` with __compile_load_file_parse,
+// recording its imports through `import_context`. Returns false with the outcome in the
+// LoadResult when it breaks the grammar or cannot be read.
+//
+pub fn __compile_parse_reader(
+    gpa: Allocator,
+    reader: *std.Io.Reader,
+    tree: *syntax_tree.Tree,
+    items: *std.ArrayList(syntax_tree.NodeIndex),
+    import_context: *ImportContext,
+    allows_internal_syntax: bool,
+) Allocator.Error!bool {
+    var tokenizer: tokenizer_module.Tokenizer = undefined;
+    tokenizer_module.init_tokenizer(&tokenizer, reader);
+    defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
+
+    const load_result = import_context.load_result;
+    __compile_load_file_parse(gpa, &tokenizer, tree, items, import_context, allows_internal_syntax) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidSyntax => {
@@ -1104,15 +1429,248 @@ pub fn __compile_load_file_lower(
         }
         return false;
     };
-    // Top-level awaits print their source line when they never settle, and the tokenizer streams
-    // the source without keeping it, so a module with an await is read a second time.
-    var source: []u8 = &.{};
-    defer gpa.free(source);
-    if (__compile_load_file_has_await(&tree)) {
-        source = try __compile_load_file_read_source(gpa, file_opener, load_job.path);
-    }
-    try lower_module.lower_module(gpa, &tree, items.items, source, lowered);
     return true;
+}
+
+//
+// The message for `import.meta` in a CommonJS module.
+//
+pub const commonjs_import_meta_message = "Cannot use 'import.meta' outside a module. A " ++
+    "CommonJS module has no import.meta; use __filename and __dirname instead.";
+
+//
+// Checks the CommonJS module `source` inside the function Node.js wraps it in, finds its exports
+// and requires, and lowers the ES module commonjs.wrapper_source writes for it into `lowered`.
+// Returns false with the outcome in `load_result` when it is not valid CommonJS, its syntax error
+// pointing into the module's own text.
+//
+pub fn __compile_lower_commonjs(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    path: []const u8,
+    worker_settings: *const WorkerSettings,
+    source: []const u8,
+    lowered: *lower_module.LoweredModule,
+) Allocator.Error!bool {
+    var analysis: commonjs.Analysis = .empty;
+    defer commonjs.free_analysis(gpa, &analysis);
+    if (!try __compile_check_commonjs(gpa, load_result, source, &analysis)) {
+        return false;
+    }
+    if (analysis.import_meta_location) |location| {
+        load_result.diagnostic = .{
+            .location = .{
+                .line = location.line,
+                .column = commonjs.module_column(location.line, location.column),
+            },
+            .message = commonjs_import_meta_message,
+        };
+        load_result.outcome = .invalid_syntax;
+        return false;
+    }
+    const wrapped = try commonjs.wrapper_source(gpa, source, &analysis);
+    defer gpa.free(wrapped);
+    return __compile_lower_source(gpa, load_result, path, worker_settings, wrapped, true, lowered);
+}
+
+//
+// Parses the CommonJS module `source` inside the function Node.js wraps it in and fills
+// `analysis` from its tree. Returns false with a syntax error in `load_result`, at its place in
+// the module's own text, when it does not parse.
+//
+pub fn __compile_check_commonjs(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    source: []const u8,
+    analysis: *commonjs.Analysis,
+) Allocator.Error!bool {
+    const checked = try commonjs.check_source(gpa, source);
+    defer gpa.free(checked);
+
+    var tree: syntax_tree.Tree = undefined;
+    syntax_tree.init_tree(&tree);
+    defer syntax_tree.deinit_tree(gpa, &tree);
+
+    var items: std.ArrayList(syntax_tree.NodeIndex) = .empty;
+    defer items.deinit(gpa);
+
+    var reader = std.Io.Reader.fixed(checked);
+    var tokenizer: tokenizer_module.Tokenizer = undefined;
+    tokenizer_module.init_tokenizer(&tokenizer, &reader);
+    defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
+
+    var parser: parser_module.Parser = undefined;
+    const no_requests: parser_module.ModuleRequestListener = .{
+        .context = load_result,
+        .on_module_request = __compile_ignore_request,
+    };
+    var diagnostic: Diagnostic = undefined;
+    const parsed = __compile_parse_all(gpa, &parser, &tokenizer, &tree, &items, &diagnostic, no_requests);
+    parsed catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidSyntax, error.ReadFailed => {
+            load_result.diagnostic = .{
+                .location = .{
+                    .line = diagnostic.location.line,
+                    .column = commonjs.module_column(diagnostic.location.line, diagnostic.location.column),
+                },
+                .message = diagnostic.message,
+            };
+            load_result.outcome = .invalid_syntax;
+            return false;
+        },
+    };
+    try commonjs.analyse_tree(gpa, &tree, analysis);
+    return true;
+}
+
+//
+// Parses every item `tokenizer` reads into `tree` and `items` with a new parser, filling in
+// `diagnostic` on a syntax error.
+//
+pub fn __compile_parse_all(
+    gpa: Allocator,
+    parser: *parser_module.Parser,
+    tokenizer: *tokenizer_module.Tokenizer,
+    tree: *syntax_tree.Tree,
+    items: *std.ArrayList(syntax_tree.NodeIndex),
+    diagnostic: *Diagnostic,
+    listener: parser_module.ModuleRequestListener,
+) parser_module.ParseError!void {
+    try parser_module.init_parser(gpa, parser, tokenizer, tree, diagnostic, listener);
+    defer parser_module.deinit_parser(gpa, parser);
+    while (try parser_module.parse_module_item(gpa, parser)) |item| {
+        try items.append(gpa, item);
+    }
+}
+
+//
+// A ModuleRequestListener that records nothing, for the parse that checks a CommonJS module,
+// which can make no module request.
+//
+pub fn __compile_ignore_request(
+    context: *anyopaque,
+    gpa: Allocator,
+    specifier: []const u8,
+    location: SourceLocation,
+) Allocator.Error!void {
+    _ = context;
+    _ = gpa;
+    _ = specifier;
+    _ = location;
+}
+
+//
+// Lowers the module `source`, whose syntax decides its format as Node.js decides: it is an ES
+// module when it parses as one and has an import or export declaration or `import.meta`, or
+// when it is not valid CommonJS; otherwise it is a CommonJS module, with `is_wrapped` set.
+// When it is valid as neither, the syntax error is the one the ES module parse found.
+//
+pub fn __compile_lower_detected(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    path: []const u8,
+    worker_settings: *const WorkerSettings,
+    source: []const u8,
+    lowered: *lower_module.LoweredModule,
+    is_wrapped: *bool,
+) Allocator.Error!bool {
+    var tree: syntax_tree.Tree = undefined;
+    syntax_tree.init_tree(&tree);
+    defer syntax_tree.deinit_tree(gpa, &tree);
+
+    var items: std.ArrayList(syntax_tree.NodeIndex) = .empty;
+    defer items.deinit(gpa);
+
+    var import_context: ImportContext = .{
+        .importer_path = path,
+        .load_result = load_result,
+        .worker_settings = worker_settings,
+    };
+    var reader = std.Io.Reader.fixed(source);
+    const is_module_valid = try __compile_parse_reader(gpa, &reader, &tree, &items, &import_context, false);
+    if (is_module_valid and commonjs.has_module_syntax(&tree)) {
+        if (try __compile_lower_with_requires(gpa, load_result, path, worker_settings, &tree, source, lowered, is_wrapped)) |is_parsed| {
+            return is_parsed;
+        }
+        try lower_module.lower_module(gpa, &tree, items.items, source, lowered);
+        return true;
+    }
+    const module_outcome = load_result.outcome;
+    const module_diagnostic = load_result.diagnostic;
+    load_result.outcome = .waiting;
+
+    var analysis: commonjs.Analysis = .empty;
+    defer commonjs.free_analysis(gpa, &analysis);
+    const is_commonjs_valid = try __compile_check_commonjs(gpa, load_result, source, &analysis);
+    if (!is_commonjs_valid or analysis.import_meta_location != null) {
+        if (is_module_valid) {
+            load_result.outcome = .waiting;
+            if (try __compile_lower_with_requires(gpa, load_result, path, worker_settings, &tree, source, lowered, is_wrapped)) |is_parsed| {
+                return is_parsed;
+            }
+            try lower_module.lower_module(gpa, &tree, items.items, source, lowered);
+            return true;
+        }
+        load_result.outcome = module_outcome;
+        load_result.diagnostic = module_diagnostic;
+        return false;
+    }
+    __compile_free_imports(gpa, load_result);
+    is_wrapped.* = true;
+    const wrapped = try commonjs.wrapper_source(gpa, source, &analysis);
+    defer gpa.free(wrapped);
+    return __compile_lower_source(gpa, load_result, path, worker_settings, wrapped, true, lowered);
+}
+
+//
+// Under Node.js module rules, an ES module that makes requires with node:module's createRequire
+// finds at run time only what the compiler compiled in. When the ES module at `path`, whose tree
+// is `tree`, has `require("...")` calls with a string literal, this compiles it as the source
+// commonjs.esm_require_source writes, which gives the CommonJS loader the module each specifier
+// names, resolved as a require, and sets `is_wrapped`. It returns whether that source parsed, or
+// null when the module needs no require table, so the caller lowers `tree` itself. `source` is
+// the module's text, or empty when the caller streamed it, and is then read again.
+//
+pub fn __compile_lower_with_requires(
+    gpa: Allocator,
+    load_result: *LoadResult,
+    path: []const u8,
+    worker_settings: *const WorkerSettings,
+    tree: *const syntax_tree.Tree,
+    source: []const u8,
+    lowered: *lower_module.LoweredModule,
+    is_wrapped: *bool,
+) Allocator.Error!?bool {
+    if (worker_settings.module_rules != .node or node_modules.is_builtin_path(path)) {
+        return null;
+    }
+    var specifiers: std.ArrayList([]u8) = .empty;
+    defer {
+        for (specifiers.items) |specifier| {
+            gpa.free(specifier);
+        }
+        specifiers.deinit(gpa);
+    }
+    try commonjs.required_specifiers(gpa, tree, &specifiers);
+    if (specifiers.items.len == 0) {
+        return null;
+    }
+    var read_source: []u8 = &.{};
+    defer gpa.free(read_source);
+    var text = source;
+    if (text.len == 0) {
+        read_source = try __compile_load_file_read_source(gpa, worker_settings.file_opener, path);
+        if (read_source.len == 0) {
+            return null;
+        }
+        text = read_source;
+    }
+    const wrapped = try commonjs.esm_require_source(gpa, text, specifiers.items);
+    defer gpa.free(wrapped);
+    __compile_free_imports(gpa, load_result);
+    is_wrapped.* = true;
+    return try __compile_lower_source(gpa, load_result, path, worker_settings, wrapped, true, lowered);
 }
 
 //
@@ -1177,7 +1735,8 @@ fn json_module_source(gpa: Allocator, reader: *std.Io.Reader) (Allocator.Error |
 // Parses the module `tokenizer` reads, one top-level item at a time into `tree`, keeping every
 // item and adding each one's node to `items`, because lowering needs the whole module. It passes
 // each module request to __compile_load_file_on_import with `import_context`, and fills in the
-// LoadResult's diagnostic on a syntax error.
+// LoadResult's diagnostic on a syntax error. With `allows_internal_syntax` the module may use
+// `import.require`, which only the source the compiler writes around a CommonJS module does.
 //
 pub fn __compile_load_file_parse(
     gpa: Allocator,
@@ -1185,6 +1744,7 @@ pub fn __compile_load_file_parse(
     tree: *syntax_tree.Tree,
     items: *std.ArrayList(syntax_tree.NodeIndex),
     import_context: *ImportContext,
+    allows_internal_syntax: bool,
 ) parser_module.ParseError!void {
     assert(tree.nodes.items.len == 0);
     assert(items.items.len == 0);
@@ -1202,6 +1762,7 @@ pub fn __compile_load_file_parse(
         },
     );
     defer parser_module.deinit_parser(gpa, &parser);
+    parser.allows_internal_syntax = allows_internal_syntax;
 
     while (try parser_module.parse_module_item(gpa, &parser)) |item| {
         assert(item < tree.nodes.items.len);
@@ -1210,26 +1771,43 @@ pub fn __compile_load_file_parse(
 }
 
 //
-// Adds each file that only `import("...")` with a string literal names in `lowered`, the module
-// at `importer_path`, to the imports of `load_result`, so it is loaded and compiled in for the
-// import to find when it runs.
+// Resolves every request of `lowered`, the module at `importer_path`, into the request paths of
+// `load_result`, in order, the way each request asks: `require` for an `import.require` of a
+// module the compiler wrote source around (`is_wrapped`), which may also import the internal
+// built-in modules, `import` for the rest. It adds each file only
+// `import()` or `require` names to the imports of `load_result`, so it is loaded and compiled in
+// for the request to find when it runs.
 //
-pub fn __compile_load_file_dynamic_imports(
+pub fn __compile_load_file_requests(
     gpa: Allocator,
     load_result: *LoadResult,
     importer_path: []const u8,
+    worker_settings: *const WorkerSettings,
     lowered: *const lower_module.LoweredModule,
+    is_wrapped: bool,
 ) Allocator.Error!void {
     assert(importer_path.len > 0);
+    assert(load_result.request_paths.items.len == 0);
 
+    try load_result.request_paths.ensureTotalCapacity(gpa, lowered.requested_modules.len);
     for (lowered.requested_modules) |request| {
+        const kind: module_resolver.RequestKind = if (request.is_require) .require else .import;
+        const path = try __compile_resolve_request(
+            gpa,
+            worker_settings,
+            importer_path,
+            request.specifier,
+            kind,
+            __compile_allows_internal(is_wrapped, kind, request.location),
+        );
+        load_result.request_paths.appendAssumeCapacity(path);
         if (request.is_static) {
             continue;
         }
         try load_result.imports.ensureUnusedCapacity(gpa, 1);
-        const path = try __compile_resolve_specifier(gpa, importer_path, request.specifier);
+        const import_path = try gpa.dupe(u8, path);
         load_result.imports.appendAssumeCapacity(.{
-            .path = path,
+            .path = import_path,
             .location = request.location,
             .is_dynamic = true,
         });
@@ -1250,6 +1828,17 @@ pub const ImportContext = struct {
     // The LoadResult of that file.
     //
     load_result: *LoadResult,
+
+    //
+    // The settings the worker resolves the import with.
+    //
+    worker_settings: *const WorkerSettings,
+
+    //
+    // Whether the file is what the compiler wrote around a CommonJS module, which may import the
+    // internal built-in modules.
+    //
+    allows_internal: bool = false,
 };
 
 //
@@ -1269,7 +1858,14 @@ pub fn __compile_load_file_on_import(
     const imports = &import_context.load_result.imports;
     try imports.ensureUnusedCapacity(gpa, 1);
 
-    const path = try __compile_resolve_specifier(gpa, import_context.importer_path, specifier);
+    const path = try __compile_resolve_request(
+        gpa,
+        import_context.worker_settings,
+        import_context.importer_path,
+        specifier,
+        .import,
+        __compile_allows_internal(import_context.allows_internal, .import, location),
+    );
     imports.appendAssumeCapacity(.{
         .path = path,
         .location = location,
@@ -1384,6 +1980,7 @@ pub fn __compile_record_report(
     switch (load_result.outcome) {
         .compiled => {
             file.module_code = &load_result.module_code;
+            file.request_paths = load_result.request_paths.items;
         },
         .invalid_syntax => {
             file.diagnostic = load_result.diagnostic;

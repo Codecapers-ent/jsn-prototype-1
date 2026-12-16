@@ -35,6 +35,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ Every form of `import` and `export`, live bindings and namespaces.
 - ✅ Module cycles and evaluation order, `import.meta` and JSON modules.
 - ✅ Dynamic `import()` of modules the compiler can see, and its rejections for a specifier that cannot be resolved.
+- ✅ CommonJS modules, `require`, `module.exports` and `createRequire`, mixed freely with ES modules and JSON, in `.js`, `.mjs`, `.cjs` and `.json` files, with a `package.json`'s `"type"`, packages in `node_modules` with `"exports"` and `"imports"`, and the format of a `.js` file detected from its syntax, all decided at compile time, as [module-formats.md](module-formats.md) explains.
 
 ### Built-ins of ECMAScript 2025
 
@@ -59,6 +60,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 [node-modules.md](node-modules.md) explains how jsn builds these into a program that imports them, as `node:<name>` or by the bare name.
 
+- ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:punycode`, without node's deprecation warning.
 - ✅ `node:querystring`, whose `unescapeBuffer` gives a `Uint8Array` until jsn has `Buffer`.
@@ -69,7 +71,8 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 | --- | --- |
 | `eval` | jsn compiles ahead of time, so there is no compiler at run time to run source text. A direct `eval(...)` is a compile-time error, and the global `eval` throws an `EvalError`. |
 | The `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors | They compile source text at run time, as `eval` does. They throw an `EvalError`. `eval` and these constructors are banned, so the [ESM compatibility check](../scripts/check-compat-esm.md) leaves out the tests that run source text with them. |
-| The rest of the Node.js standard library | Not done yet. jsn gives the ECMAScript built-ins above, the Node globals that programs use most and the Node modules listed above. There is no `process`, `Buffer`, `require` or Node module such as `fs` yet. |
+| The rest of the Node.js standard library | Not done yet. jsn gives the ECMAScript built-ins above, the Node globals that programs use most and the Node modules listed above. There is no `process`, `Buffer` or Node module such as `fs` yet. |
+| `require` of a file the compiler cannot see | jsn compiles every module ahead of time, so `require` with a specifier computed at run time finds only a module the program also names with a literal, and never reads a file from disk, as [module-formats.md](module-formats.md) explains. |
 | Locale data for languages other than English | It would put large data in every executable. `Intl` and the `toLocaleString` family give node's English (`en-US`) output for every locale, as [intl.md](intl.md) explains. `Intl.Locale`, which only describes tags, knows every locale. |
 | `Function.prototype.toString` giving a function's source text | It would put the text of every function into the executable. It gives a placeholder such as `function name() { [native code] }`. |
 | `Atomics.waitAsync` settling in node's order | Node settles a waiter in a task that runs after the due timers, so its promise settles later than jsn's, which settles in a microtask. |

@@ -546,6 +546,18 @@ pub fn namespace_of(rt: *Runtime, index: u64) Value {
 }
 
 //
+// Returns the module index `index`, which the linker filled in for an `import.require("...")`, as
+// a number for the CommonJS loader, or -1 when no module was compiled in for the specifier.
+//
+pub fn module_index_number(rt: *Runtime, index: u64) Value {
+    _ = rt;
+    if (index == missing_module) {
+        return value_module.from_number(-1);
+    }
+    return value_module.from_number(@floatFromInt(index));
+}
+
+//
 // import(): a promise for the namespace of a compiled-in module, after evaluating it; a rejected
 // promise for a specifier that names no compiled-in module.
 //
@@ -600,6 +612,14 @@ pub fn import_meta_of(rt: *Runtime, index: u64) Value {
     }
     const meta = object.create_object(rt, value_module.null_value);
     const gpa = runtime_state.system_allocator(rt);
+    const path = program_info.path_of(info_of(rt, index));
+    // A module compiled with the absolute path of its file has import.meta.dirname and
+    // import.meta.filename, as node gives every module loaded from a file.
+    if (path.len > 0 and path[0] == '/') {
+        const directory = std.fs.path.dirnamePosix(path) orelse "/";
+        object.add_property(rt, meta, define.key_of(rt, "dirname"), string.string_from_wtf8(rt, directory), undefined_value, property_table.attribute.default_data);
+        object.add_property(rt, meta, define.key_of(rt, "filename"), string.string_from_wtf8(rt, path), undefined_value, property_table.attribute.default_data);
+    }
     var url: std.ArrayList(u8) = .empty;
     defer url.deinit(gpa);
     append_file_url(rt, &url, program_info.path_of(info_of(rt, index)));

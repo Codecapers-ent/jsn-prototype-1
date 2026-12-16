@@ -157,3 +157,23 @@ When work on jsn turns up another design flaw or weird behaviour that the new mo
 **Problem.** `formatRange` writes one approximate value, as `~0`, when its bounds compare equal as doubles before rounding, so `formatRange(-0, 0)` with `signDisplay: "never"` is `~0`, but `formatRange("0", -0)` is `0–0`, because the string `"0"` is an integer to ICU and `-0` a double.
 
 **Fix.** Decide on the rounded values alone, and treat a string and a Number with the same value the same way.
+
+## Modules
+
+### Two module systems
+
+**Problem.** Node.js has CommonJS and ES modules, and they meet with rules few people remember. `import` of a CommonJS module gives only the named exports a lexer guesses from its source, so `import { x } from "./a.cjs"` works when `a.cjs` writes `exports.x = 1` but not when it builds its exports in a loop. `require` of an ES module gives a namespace object with an extra `__esModule: true` when it has a default export, and code compiled from TypeScript reads `.default` or not by that flag. CommonJS code runs in sloppy mode and ES modules in strict mode. [module-formats.md](module-formats.md) explains how jsn follows each rule; jsn compiles CommonJS code in strict mode, so code that relies on sloppy mode fails there.
+
+**Fix.** Compile every module as an ES module, and turn `require("x")` with a literal into a static import at compile time, so a program gets one module system and every export is a real binding.
+
+### A `.js` file's format comes from its folder or its syntax
+
+**Problem.** Whether a `.js` file is CommonJS or an ES module depends on the `"type"` of the nearest `package.json`, and with none on whether its syntax looks like an ES module. Moving a file, or adding a `package.json` above it, changes what its code means: `this` at the top level, whether `require` exists, and strict mode.
+
+**Fix.** Make a `.js` file with no `"type"` above it an ES module, and make a CommonJS file use `.cjs`.
+
+### require with a computed specifier
+
+**Problem.** `require(name)` with a name built at run time can load any file, so neither a reader nor a compiler can tell what the program runs. jsn finds such a module only when the program also names it with a literal, because it compiles only the files it can see.
+
+**Fix.** Make `require` of anything but a string literal a compile error, and use a table of literal requires, or `import()` with literal specifiers, to choose between modules.

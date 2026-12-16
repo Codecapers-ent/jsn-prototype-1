@@ -1333,6 +1333,10 @@ pub fn lower_import_call(
     fields: syntax_tree.ImportExpression,
     destination: ir.Slot,
 ) Allocator.Error!void {
+    if (fields.is_require_index) {
+        try lower_require_index(gpa, function, fields, destination);
+        return;
+    }
     const mark = slot_mark(function);
     const index = new_slot(function);
     const specifier = new_slot(function);
@@ -1367,6 +1371,37 @@ pub fn lower_import_call(
             &.{ index, specifier, options },
         );
     }
+    release_slots(function, mark);
+}
+
+//
+// Appends code for `import.require("...")` into `destination`: the index, as a number, of the
+// module its specifier names when it is required, which the linker fills in, or -1 when no
+// module was compiled in for it (jsn_module_index_number).
+//
+pub fn lower_require_index(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    fields: syntax_tree.ImportExpression,
+    destination: ir.Slot,
+) Allocator.Error!void {
+    assert(fields.is_require_index);
+    assert(fields.options == null);
+
+    const source = lower_context.node_of(function, fields.source);
+    assert(source.data == .string_literal);
+    const mark = slot_mark(function);
+    const index = new_slot(function);
+    const text = lower_context.string_of(function, source.data.string_literal);
+    const request = try lower_context.add_require_request(
+        gpa,
+        function.module,
+        text,
+        source.location,
+    );
+    const data = try lower_context.request_index_blob(gpa, function.module, request);
+    try lower_context.load_blob_word(gpa, function, index, data);
+    try call(gpa, function, destination, "jsn_module_index_number", &.{index});
     release_slots(function, mark);
 }
 

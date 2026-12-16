@@ -140,6 +140,7 @@ test "run writes the executable" {
     defer runtime_image.free_runtime_image(std.testing.allocator, &image);
     var expected: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer expected.deinit();
+    var base_buffer: [std.fs.max_path_bytes]u8 = undefined;
     var error_report: compiler.ErrorReport = undefined;
     try compiler.compile(
         std.testing.allocator,
@@ -148,6 +149,8 @@ test "run writes the executable" {
         disk_file_opener_of(&disk_file_opener),
         .{
             .runtime = &image,
+            .module_rules = .node,
+            .base_directory = main_module.base_directory_of(std.testing.io, temporary.dir, &base_buffer),
         },
         .{
             .context = &expected,
@@ -928,4 +931,23 @@ test "__run_close_file_callback closes the file and frees it" {
     defer main_module.__run_close_file_callback(&disk_file_opener, gpa, second);
     const second_file_reader: *std.Io.File.Reader = @fieldParentPtr("interface", second);
     try expectEqual(first_handle, second_file_reader.file.handle);
+}
+
+//
+// Checks base_directory_of gives the absolute path of a directory and of the current directory.
+//
+test "base_directory_of gives the absolute path of a directory" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const path = main_module.base_directory_of(std.testing.io, temporary.dir, &buffer);
+    if (@import("builtin").os.tag == .windows) {
+        try expectEqual(null, path);
+        return;
+    }
+    try std.testing.expect(std.mem.startsWith(u8, path.?, "/"));
+    try std.testing.expect(std.mem.endsWith(u8, path.?, &temporary.sub_path));
+    var current_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const current = main_module.base_directory_of(std.testing.io, std.Io.Dir.cwd(), &current_buffer);
+    try std.testing.expect(std.mem.startsWith(u8, current.?, "/"));
 }

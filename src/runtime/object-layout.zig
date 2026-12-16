@@ -533,6 +533,13 @@ pub const ModuleNamespaceObject = extern struct {
     // How many names there are.
     //
     name_count: u64,
+
+    //
+    // 0 for an ordinary namespace. For the namespace `require` gives for an ES module with a
+    // default export, one more than the position among the names of "__esModule", a name the
+    // module does not export whose value is always true.
+    //
+    es_module_marker: u64,
 };
 
 //

@@ -247,6 +247,13 @@ smoke_test_make_work_directory() {
 }
 
 #
+# The find arguments that pick the examples in a folder: every .js file unless a smoke test sets
+# its own, such as the module format test, whose examples are the main.js, main.mjs and main.cjs
+# entries outside node_modules folders.
+#
+smoke_test_find_arguments=(-name '*.js')
+
+#
 # Checks every example in the given files and folders against node, in the C locale's order of
 # their paths, so the order is the same on every platform. Every .js file in a folder, searched
 # recursively, is an example: a module that other examples import is checked as an entry too,
@@ -281,7 +288,7 @@ run_example_smoke_tests() {
   local example
   while IFS= read -r example; do
     examples+=("$example")
-  done < <(find "$@" -name '*.js' | LC_ALL=C sort)
+  done < <(find "$@" "${smoke_test_find_arguments[@]}" | LC_ALL=C sort)
   if [ "${#examples[@]}" -eq 0 ]; then
     echo "FAIL: No example (.js file) was found in $*." >&2
     exit 1

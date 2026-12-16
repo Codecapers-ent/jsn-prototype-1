@@ -9,6 +9,7 @@
 const std = @import("std");
 const chunked_reader_module = @import("chunked-reader.zig");
 const compiler = @import("compiler.zig");
+const commonjs = @import("commonjs.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
@@ -1357,19 +1358,7 @@ fn load_one_file(
 // Frees what load_one_file loaded into `load_result`.
 //
 fn free_one_file(gpa: Allocator, load_result: *compiler.LoadResult) void {
-    for (load_result.imports.items) |found_import| {
-        gpa.free(found_import.path);
-    }
-    load_result.imports.deinit(gpa);
-    switch (load_result.outcome) {
-        .compiled => {
-            linker.free_module_code(gpa, &load_result.module_code);
-        },
-        .missing_runtime_function => {
-            gpa.free(load_result.message);
-        },
-        else => {},
-    }
+    compiler.__compile_free_load_result(gpa, load_result);
 }
 
 //
@@ -1463,9 +1452,13 @@ fn on_import(
     importer_path: []const u8,
     module_path: []const u8,
 ) !void {
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{ .files = &.{}, .open_count = &open_count };
+    const settings = memory_worker_settings(&memory_files);
     var import_context: compiler.ImportContext = .{
         .importer_path = importer_path,
         .load_result = load_result,
+        .worker_settings = &settings,
     };
     try compiler.__compile_load_file_on_import(&import_context, gpa, module_path, .{
         .line = 3,
@@ -1990,12 +1983,15 @@ fn __read_source_fails(gpa: Allocator, opener: compiler.FileOpener) !void {
 }
 
 //
-// Checks __compile_resolve_specifier gives a built-in module's path for `node:<name>` and the
+// Checks __compile_resolve_request gives a built-in module's path for `node:<name>` and the
 // bare name from any importer, resolves a relative import of a built-in module against no
 // directory, and keeps the `./` of a file whose path would start with `node:`.
 //
-test "__compile_resolve_specifier resolves built-in Node.js modules" {
+test "__compile_resolve_request resolves built-in Node.js modules" {
     const gpa = std.testing.allocator;
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{ .files = &.{}, .open_count = &open_count };
+    const settings = memory_worker_settings(&memory_files);
     const cases = [_][3][]const u8{
         .{ "app/main.js", "node:path", "node:path" },
         .{ "app/main.js", "path", "node:path" },
@@ -2006,21 +2002,21 @@ test "__compile_resolve_specifier resolves built-in Node.js modules" {
         .{ "app/main.js", "./lib.js", "app/lib.js" },
     };
     for (cases) |case| {
-        const path = try compiler.__compile_resolve_specifier(gpa, case[0], case[1]);
+        const path = try compiler.__compile_resolve_request(gpa, &settings, case[0], case[1], .import, false);
         defer gpa.free(path);
         try expectEqualStrings(case[2], path);
     }
-    try std.testing.checkAllAllocationFailures(gpa, __resolve_builtin_fails, .{});
+    try std.testing.checkAllAllocationFailures(gpa, __resolve_builtin_fails, .{&settings});
 }
 
 //
 // Resolves a built-in module's specifier and a file named like one with the allocator under
 // test, for checkAllAllocationFailures.
 //
-fn __resolve_builtin_fails(gpa: Allocator) !void {
-    const builtin_path = try compiler.__compile_resolve_specifier(gpa, "main.js", "path");
+fn __resolve_builtin_fails(gpa: Allocator, settings: *const compiler.WorkerSettings) !void {
+    const builtin_path = try compiler.__compile_resolve_request(gpa, settings, "main.js", "path", .import, false);
     gpa.free(builtin_path);
-    const file_path = try compiler.__compile_resolve_specifier(gpa, "main.js", "./node:x");
+    const file_path = try compiler.__compile_resolve_request(gpa, settings, "main.js", "./node:x", .require, false);
     gpa.free(file_path);
 }
 
@@ -2070,4 +2066,226 @@ test "compile loads a built-in Node.js module" {
     };
     const count = try expect_compile_loads(std.testing.io, "main.js", &files, 2);
     try expectEqual(1, count);
+}
+
+//
+// Compiles the program at `entry_path` in `files` under Node.js module rules, with the paths
+// relative to `/project`. Returns null when it compiles, or the error report, which the caller
+// frees with free_error_report.
+//
+fn compile_node_program(
+    gpa: Allocator,
+    entry_path: []const u8,
+    files: []const MemoryFile,
+) !?compiler.ErrorReport {
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{
+        .files = files,
+        .open_count = &open_count,
+    };
+    var error_report: compiler.ErrorReport = undefined;
+    var output_count: u32 = 0;
+    compiler.compile(
+        gpa,
+        std.testing.io,
+        entry_path,
+        memory_file_opener(&memory_files),
+        .{
+            .parallel = 2,
+            .runtime = test_runtime(),
+            .module_rules = .node,
+            .base_directory = "/project",
+        },
+        counting_output(&output_count),
+        &error_report,
+    ) catch |err| switch (err) {
+        error.InvalidSyntax, error.InvalidProgram => return error_report,
+        else => return err,
+    };
+    try expectEqual(1, output_count);
+    return null;
+}
+
+//
+// A program that mixes every module format: a `.js` main module with no package.json, read as
+// CommonJS from its syntax, that requires a CommonJS module, JSON, a built-in module, an ES
+// module and a package; a folder whose package.json makes its `.js` files ES modules, one of
+// which imports a CommonJS module's names and makes a require with createRequire; and a folder
+// whose package.json makes them CommonJS.
+//
+const mixed_files = [_]MemoryFile{
+    .{
+        .path = "main.js",
+        .source =
+        \\#!/usr/bin/env node
+        \\const lib = require("./lib.cjs");
+        \\const data = require("./data.json");
+        \\const path = require("node:path");
+        \\const esm = require("./esm/index.js");
+        \\const dep = require("dep");
+        \\const old = require("./old");
+        \\const tool = require("./tool.mjs");
+        \\console.log(lib.a, data.x, path.sep, esm.b, dep, old, tool.f);
+        ,
+    },
+    .{
+        .path = "lib.cjs",
+        .source = "exports.a = 1; module.exports.c = require(\"./old/index.js\");",
+    },
+    .{ .path = "data.json", .source = "{ \"x\": 1 }" },
+    .{
+        .path = "tool.mjs",
+        .source =
+        \\import { createRequire } from "node:module";
+        \\const require = createRequire(import.meta.url);
+        \\export const f = require("./data.json").x;
+        ,
+    },
+    .{ .path = "esm/package.json", .source = "{ \"type\": \"module\" }" },
+    .{
+        .path = "esm/index.js",
+        .source =
+        \\import { a } from "../lib.cjs";
+        \\import { createRequire } from "node:module";
+        \\const require = createRequire(import.meta.url);
+        \\export const b = a + require("./helper.cjs").d;
+        ,
+    },
+    .{ .path = "esm/helper.cjs", .source = "exports.d = 2;" },
+    .{ .path = "old/package.json", .source = "{ \"type\": \"commonjs\" }" },
+    .{ .path = "old/index.js", .source = "module.exports = { e: 3 };" },
+    .{
+        .path = "node_modules/dep/package.json",
+        .source = "{ \"exports\": { \"import\": \"./dep.mjs\", \"require\": \"./dep.cjs\" } }",
+    },
+    .{ .path = "node_modules/dep/dep.cjs", .source = "module.exports = 4;" },
+};
+
+//
+// Checks compile, under Node.js module rules, compiles a program that mixes ES modules,
+// CommonJS, JSON, built-in modules and packages, and ES modules, `.js` and `.mjs`, that require
+// with createRequire.
+//
+test "compile compiles every module format under Node.js module rules" {
+    const gpa = std.testing.allocator;
+    var report = try compile_node_program(gpa, "main.js", &mixed_files);
+    if (report) |*error_report| {
+        defer compiler.free_error_report(gpa, error_report);
+        std.debug.print("{s}:{d}: {s}\n", .{ error_report.module_path, error_report.location.line, error_report.message });
+        return error.TestUnexpectedResult;
+    }
+}
+
+//
+// Checks compile frees everything when an allocation fails while it compiles a program of every
+// module format.
+//
+test "compile frees everything when an allocation fails under Node.js module rules" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, __compile_node_fails, .{});
+}
+
+fn __compile_node_fails(gpa: Allocator) !void {
+    var report = try compile_node_program(gpa, "main.js", &mixed_files);
+    if (report) |*error_report| {
+        compiler.free_error_report(gpa, error_report);
+    }
+}
+
+//
+// Checks the errors a module's format can give: a syntax error in a CommonJS module, at its
+// column in the module itself; import.meta in a CommonJS module; and a `.js` module that is
+// neither valid ES module nor CommonJS code, which reports the ES module's error.
+//
+test "compile reports errors in CommonJS and detected modules" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { []const u8, []const u8, u64, u64, []const u8 }{
+        .{ "a.cjs", "let x = ;", 1, 9, "" },
+        .{ "b.cjs", "const a = 1;\nconsole.log(import.meta);", 2, 13, compiler.commonjs_import_meta_message },
+        .{ "c.js", "export const a = 1;\nreturn 1;", 2, 1, "" },
+        .{ "e.cjs", "import.meta;", 1, 1, compiler.commonjs_import_meta_message },
+        .{ "d.js", "let x = ;", 1, 9, "" },
+    };
+    for (cases) |case| {
+        const files = [_]MemoryFile{.{ .path = case[0], .source = case[1] }};
+        var report = (try compile_node_program(gpa, case[0], &files)) orelse return error.TestUnexpectedResult;
+        defer compiler.free_error_report(gpa, &report);
+        expectEqual(case[2], report.location.line) catch |err| {
+            std.debug.print("{s}: {d}:{d} {s}\n", .{ case[0], report.location.line, report.location.column, report.message });
+            return err;
+        };
+        try expectEqual(case[3], report.location.column);
+        if (case[4].len > 0) {
+            try expectEqualStrings(case[4], report.message);
+        }
+    }
+}
+
+//
+// Checks a `.js` module that has import.meta but no import or export is an ES module, and one
+// that only CommonJS can parse, a top-level return, is CommonJS.
+//
+test "compile detects the format of a .js module from its syntax" {
+    const gpa = std.testing.allocator;
+    const files = [_]MemoryFile{
+        .{ .path = "main.js", .source = "console.log(import.meta.url); await import(\"./b.js\");" },
+        .{ .path = "b.js", .source = "if (exports) return; module.exports = 1;" },
+    };
+    if (try compile_node_program(gpa, "main.js", &files)) |report_value| {
+        var report = report_value;
+        defer compiler.free_error_report(gpa, &report);
+        std.debug.print("{s}: {s}\n", .{ report.module_path, report.message });
+        return error.TestUnexpectedResult;
+    }
+}
+
+//
+// Checks only the loader's import in a module the compiler wrote may name an internal module,
+// and not a require or the module's own imports.
+//
+test "__compile_allows_internal allows only the compiler's own loader import" {
+    const loader: diagnostic_module.SourceLocation = .{ .line = 1, .column = commonjs.wrapper_import.len + 1 };
+    const elsewhere: diagnostic_module.SourceLocation = .{ .line = 1, .column = 300 };
+    try expect(compiler.__compile_allows_internal(true, .import, loader));
+    try expect(!compiler.__compile_allows_internal(false, .import, loader));
+    try expect(!compiler.__compile_allows_internal(true, .require, loader));
+    try expect(!compiler.__compile_allows_internal(true, .import, elsewhere));
+}
+
+//
+// Checks __compile_parent_depth counts the folders of an absolute path.
+//
+test "__compile_parent_depth counts the folders of a path" {
+    try expectEqual(0, compiler.__compile_parent_depth(null));
+    try expectEqual(0, compiler.__compile_parent_depth("/"));
+    try expectEqual(2, compiler.__compile_parent_depth("/a/b"));
+}
+
+//
+// Checks the resolver's file system reads whole files and finds files, and that a built-in
+// module or a file that fails to read is no file.
+//
+test "__compile_file_system reads files and finds them" {
+    const gpa = std.testing.allocator;
+    const files = [_]MemoryFile{
+        .{ .path = "a.txt", .source = "hello" },
+        .{ .path = "closed.txt", .open_error = error.FileUnreadable },
+        .{ .path = "broken.txt", .source = "xy", .failure_position = 0 },
+    };
+    var open_count: std.atomic.Value(u32) = .init(0);
+    const memory_files: MemoryFiles = .{ .files = &files, .open_count = &open_count };
+    const opener = memory_file_opener(&memory_files);
+    const file_system = compiler.__compile_file_system(&opener);
+
+    const text = (try file_system.read_file(file_system.context, gpa, "a.txt")).?;
+    defer gpa.free(text);
+    try expectEqualStrings("hello", text);
+    try expectEqual(null, try file_system.read_file(file_system.context, gpa, "missing.txt"));
+    try expectEqual(null, try file_system.read_file(file_system.context, gpa, "closed.txt"));
+    try expectEqual(null, try file_system.read_file(file_system.context, gpa, "broken.txt"));
+
+    try expect(try file_system.is_file(file_system.context, gpa, "a.txt"));
+    try expect(!try file_system.is_file(file_system.context, gpa, "missing.txt"));
+    try expect(!try file_system.is_file(file_system.context, gpa, "closed.txt"));
+    try expect(!try file_system.is_file(file_system.context, gpa, "broken.txt"));
+    try expect(!try file_system.is_file(file_system.context, gpa, "node:path"));
 }

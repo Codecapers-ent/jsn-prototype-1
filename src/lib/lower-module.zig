@@ -126,6 +126,13 @@ pub const ModuleRequest = struct {
     // links and evaluates. A request only `import()` makes is compiled in but evaluated on demand.
     //
     is_static: bool,
+
+    //
+    // Whether `import.require("...")` makes it, in the source the compiler writes around a
+    // CommonJS module, so the compiler resolves its specifier the way `require` does. A require
+    // request is never static.
+    //
+    is_require: bool = false,
 };
 
 //

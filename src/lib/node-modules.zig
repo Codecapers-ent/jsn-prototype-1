@@ -11,18 +11,23 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 //
-// One built-in module: its name without the `node:` scheme, such as `path/posix`, and its
-// JavaScript source.
+// One built-in module: its name without the `node:` scheme, such as `path/posix`, its
+// JavaScript source, and whether it is internal: a part of jsn's own machinery, such as the
+// CommonJS loader, which only the built-in modules and the source the compiler writes around a
+// CommonJS module can import, by its `node:` path alone.
 //
 pub const NodeModule = struct {
     name: []const u8,
     source: []const u8,
+    is_internal: bool = false,
 };
 
 //
 // Every built-in module, by name.
 //
 pub const modules = [_]NodeModule{
+    .{ .name = "internal/commonjs", .source = @embedFile("../node/internal/commonjs.js"), .is_internal = true },
+    .{ .name = "module", .source = @embedFile("../node/module.js") },
     .{ .name = "path", .source = @embedFile("../node/path.js") },
     .{ .name = "path/posix", .source = @embedFile("../node/path-posix.js") },
     .{ .name = "path/win32", .source = @embedFile("../node/path-win32.js") },
@@ -47,6 +52,24 @@ pub fn module_path(specifier: []const u8) ?[]const u8 {
     else
         specifier;
     const index = index_of(name) orelse return null;
+    if (modules[index].is_internal) {
+        return null;
+    }
+    return paths[index];
+}
+
+//
+// Returns the module path of the internal built-in module `specifier` names, which must be its
+// whole `node:` path, such as `node:internal/commonjs`, or null when it names none.
+//
+pub fn internal_module_path(specifier: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, specifier, scheme)) {
+        return null;
+    }
+    const index = index_of(specifier[scheme.len..]) orelse return null;
+    if (!modules[index].is_internal) {
+        return null;
+    }
     return paths[index];
 }
 

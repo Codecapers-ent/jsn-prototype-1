@@ -562,6 +562,11 @@ pub fn parse_import_expression(gpa: Allocator, parser: *Parser) ParseError!NodeI
     try parser_module.advance(gpa, parser);
     if (parser.current.kind == .period) {
         try parser_module.advance(gpa, parser);
+        if (parser.allows_internal_syntax and parser.current.kind == .identifier and
+            std.mem.eql(u8, parser.current.text, "require"))
+        {
+            return __parse_require_index(gpa, parser, location);
+        }
         if (!parser_module.is_keyword(parser, .meta)) {
             return parser_module.fail(
                 parser,
@@ -590,6 +595,45 @@ pub fn parse_import_expression(gpa: Allocator, parser: *Parser) ParseError!NodeI
         .import_expression = .{
             .source = source,
             .options = options,
+        },
+    });
+}
+
+//
+// Parses `import.require("...")` from past the `.`, with `location` the location of the
+// `import`: the name `require`, then one string literal in parentheses. Only the source the
+// compiler writes around a CommonJS module may use it, so a parser with allows_internal_syntax
+// is the only one that calls this.
+//
+pub fn __parse_require_index(
+    gpa: Allocator,
+    parser: *Parser,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser.allows_internal_syntax);
+    assert(parser.current.kind == .identifier);
+
+    try parser_module.advance(gpa, parser);
+    _ = try parser_module.expect(
+        gpa,
+        parser,
+        .left_parenthesis,
+        "Expected `(` after `import.require`.",
+    );
+    if (parser.current.kind != .string_literal) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "Expected a string literal in `import.require(...)`.",
+        );
+    }
+    const source = try parse_operators.parse_assignment_expression(gpa, parser, true);
+    _ = try parser_module.expect(gpa, parser, .right_parenthesis, "Expected `)` here.");
+    return parser_module.add_node(gpa, parser, location, .{
+        .import_expression = .{
+            .source = source,
+            .options = null,
+            .is_require_index = true,
         },
     });
 }

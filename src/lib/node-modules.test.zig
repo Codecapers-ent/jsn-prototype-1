@@ -66,3 +66,16 @@ test "index_of and paths" {
     }
     try expectEqual(null, node_modules.index_of("no-such-module"));
 }
+
+//
+// Checks an internal module resolves only from its full `node:` path, is no ordinary built-in
+// module, and that internal_module_path gives null for any other specifier.
+//
+test "internal_module_path resolves only internal modules" {
+    try expectEqualStrings("node:internal/commonjs", node_modules.internal_module_path("node:internal/commonjs").?);
+    try expectEqual(null, node_modules.internal_module_path("internal/commonjs"));
+    try expectEqual(null, node_modules.internal_module_path("node:path"));
+    try expectEqual(null, node_modules.internal_module_path("node:nothing"));
+    try expectEqual(null, node_modules.module_path("node:internal/commonjs"));
+    try expectEqualStrings("node:module", node_modules.module_path("module").?);
+}

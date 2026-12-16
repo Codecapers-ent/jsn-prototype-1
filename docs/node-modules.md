@@ -4,6 +4,7 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 
 | Module | Source | What it gives |
 | --- | --- | --- |
+| `node:module` | `src/node/module.js` | `createRequire`, `isBuiltin`, `builtinModules` and `Module`, from the CommonJS loader, as [module-formats.md](module-formats.md) explains. |
 | `node:path` | `src/node/path.js` | Every function of node's `path`, for POSIX and Windows paths, with `path.posix` and `path.win32`. |
 | `node:path/posix` | `src/node/path-posix.js` | `path.posix` as a module. |
 | `node:path/win32` | `src/node/path-win32.js` | `path.win32` as a module. |
@@ -44,6 +45,18 @@ The native object has a null prototype and these members:
 | --- | --- |
 | `cwd()` | The absolute path of the current directory, as `process.cwd()` gives it, from `current_directory` in the platform layer: `getcwd` on Linux and macOS, `GetCurrentDirectoryW` on Windows, converted to WTF-8. When the system cannot give it, it throws node's `ENOENT: no such file or directory, uv_cwd` error. |
 | `platform` | The operating system as `process.platform` names it: `linux`, `darwin` or `win32`. |
+| `moduleCount()` | How many modules the program has. |
+| `moduleIndexOf(meta)` | The index of the module whose `import.meta` object `meta` is, or -1. |
+| `moduleIndexOfPath(path)` | The index of the module at `path`, such as `/app/a.js` or `node:path`, or -1. |
+| `modulePath(index)` | The path of module `index`. It throws a `TypeError` for an index that names no module, as the next two do. |
+| `evaluateModule(index)` | Evaluates module `index` now if it has not run, and gives its namespace, or throws what its evaluation threw. It throws node's `ERR_REQUIRE_ASYNC_MODULE` error for a module that waits on a top-level `await`. |
+| `requireFacade(index)` | What `require` gives for ES module `index`: its namespace, with `__esModule` added when it has a default export. |
+
+The module functions are for the CommonJS loader, [module-formats.md](module-formats.md) explains how it uses them.
+
+## Internal modules
+
+`src/lib/node-modules.zig` marks some modules internal, such as `node:internal/commonjs`, the CommonJS loader. Only source the compiler writes itself, the wrapper around a CommonJS module and the require table of an ES module, can import one, so a program that names `node:internal/commonjs` gets a missing module, as in node. Built-in modules can import them too.
 
 None of these compile or run code from text, so the rule against dynamic compilation in [scope.md](scope.md) holds for the built-in modules as for the rest of jsn.
 
