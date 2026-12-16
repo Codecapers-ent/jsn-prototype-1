@@ -120,6 +120,22 @@ pub fn format_of_extension(path: []const u8) ?ModuleFormat {
 }
 
 //
+// Returns whether the file at `path` holds TypeScript, by its extension: `.ts`, `.mts`, `.cts` or
+// `.tsx`, the extensions TypeScript's compiler and Node.js read as TypeScript. A declaration
+// file such as `.d.ts` counts too, since it ends in `.ts`.
+//
+pub fn is_typescript_path(path: []const u8) bool {
+    assert(path.len > 0);
+
+    for ([_][]const u8{ ".ts", ".mts", ".cts", ".tsx" }) |extension| {
+        if (std.mem.endsWith(u8, path, extension)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+//
 // Returns the format the "type" field of the package.json nearest to the file at `path` gives:
 // "module" an ES module and "commonjs" CommonJS. Returns null when no package.json is found, or
 // the nearest one has no "type", which leaves the format to the file's syntax.

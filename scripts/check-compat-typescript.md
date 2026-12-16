@@ -1,6 +1,6 @@
 # check-compat-typescript.sh
 
-Checks how much of TypeScript jsn gives, and writes the result as a collapsible checklist. jsn does not compile TypeScript yet, so the checklist measures how far it has to go, and a failed check never fails the script. The [Test Compiler workflow](../docs/workflows/test-compiler.md) runs it in its Compatibility job, after [check-compat-node.sh](check-compat-node.md), and shows the checklist on the run page.
+Checks how much of TypeScript jsn gives, and writes the result as a collapsible checklist. jsn compiles part of TypeScript with its TypeScript parser, so the checklist measures how far it has come and how far it has to go, and a failed check never fails the script. The [Test Compiler workflow](../docs/workflows/test-compiler.md) runs it in its Compatibility job, after [check-compat-node.sh](check-compat-node.md), and shows the checklist on the run page.
 
 ```sh
 zig build

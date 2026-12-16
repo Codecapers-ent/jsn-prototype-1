@@ -1425,6 +1425,92 @@ test "__compile_load_file records why a file did not load" {
 }
 
 //
+// TypeScript files and a JavaScript file with the same TypeScript source, for the tests of
+// __compile_load_file_parse.
+//
+const typescript_files = [_]MemoryFile{
+    .{
+        .path = "typed.ts",
+        .source = "export function greet(person: string): string {\n  return person\n}\n",
+    },
+    .{
+        .path = "typed.mts",
+        .source = "export function greet(person: string): string {\n  return person\n}\n",
+    },
+    .{
+        .path = "typed.js",
+        .source = "export function greet(person: string): string {\n  return person\n}\n",
+    },
+    .{
+        .path = "bad.ts",
+        .source = "export function f(a: ) {}\n",
+    },
+};
+
+//
+// Checks __compile_load_file_parse reads a file whose extension is TypeScript's with the
+// TypeScript parser, which erases its types, and a JavaScript file with the JavaScript parser,
+// which refuses them.
+//
+test "__compile_load_file_parse reads a TypeScript file with the TypeScript parser" {
+    const gpa = std.testing.allocator;
+
+    var typed: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &typed, "typed.ts", &typescript_files);
+    defer free_one_file(gpa, &typed);
+    try expectEqual(.compiled, typed.outcome);
+
+    var typed_module: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &typed_module, "typed.mts", &typescript_files);
+    defer free_one_file(gpa, &typed_module);
+    try expectEqual(.compiled, typed_module.outcome);
+
+    var javascript: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &javascript, "typed.js", &typescript_files);
+    defer free_one_file(gpa, &javascript);
+    try expectEqual(.invalid_syntax, javascript.outcome);
+    try expectEqual(1, javascript.diagnostic.location.line);
+    try expectEqual(29, javascript.diagnostic.location.column);
+}
+
+//
+// Checks __compile_load_file_parse_typescript reports a syntax error in a TypeScript file with
+// the TypeScript parser's message and location.
+//
+test "__compile_load_file_parse_typescript reports a TypeScript syntax error" {
+    const gpa = std.testing.allocator;
+    var bad: compiler.LoadResult = undefined;
+    try load_one_file(gpa, &bad, "bad.ts", &typescript_files);
+    defer free_one_file(gpa, &bad);
+    try expectEqual(.invalid_syntax, bad.outcome);
+    try expectEqual(1, bad.diagnostic.location.line);
+    try expectEqual(22, bad.diagnostic.location.column);
+    try expectEqualStrings("Expected a type here.", bad.diagnostic.message);
+}
+
+//
+// Calls __compile_load_file on a TypeScript file with the allocator checkAllAllocationFailures
+// gives.
+//
+fn load_typescript_file_example(gpa: Allocator) !void {
+    var load_result: compiler.LoadResult = undefined;
+    defer free_one_file(gpa, &load_result);
+    try load_one_file(gpa, &load_result, "typed.ts", &typescript_files);
+}
+
+//
+// Checks __compile_load_file_parse_typescript returns OutOfMemory when the TypeScript parser
+// runs out, and leaks nothing.
+//
+test "__compile_load_file_parse_typescript returns an allocation that fails" {
+    try std.testing.checkAllAllocationFailures(
+        std.testing.allocator,
+        load_typescript_file_example,
+        .{},
+    );
+}
+
+//
 // Calls __compile_load_file on a file with imports with the allocator checkAllAllocationFailures
 // gives.
 //

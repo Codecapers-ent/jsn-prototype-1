@@ -36,6 +36,8 @@ The folders of `examples/` hold a program for each area of the language and the 
 
 The parser reads every module with the whole grammar of an ECMAScript 2025 module. It accepts every module that a JavaScript engine accepts as an ECMAScript 2025 module and reports a syntax error, with its early errors, for the rest. [The parser's grammar](#the-parsers-grammar) gives the grammar, and the compiler compiles every module that keeps to it.
 
+A module whose file ends in `.ts`, `.mts`, `.cts` or `.tsx` is TypeScript, and the compiler reads it with the TypeScript parser and the grammar in [The TypeScript grammar](#the-typescript-grammar).
+
 `jsn --parse <source.js>` runs only the parser on one file and prints its syntax tree. [Printing the syntax tree](#printing-the-syntax-tree) describes the output.
 
 ## The parser's grammar
@@ -315,6 +317,303 @@ The tokenizer reads the source as UTF-8 and splits it into these tokens:
 Between tokens, the tokenizer skips whitespace and comments. Whitespace is space, tab, vertical tab, form feed, no-break space, the byte order mark and every other Unicode space separator. A line terminator is a line feed, a carriage return, a carriage return and line feed together, U+2028 or U+2029. A comment is `//` to the end of the line, or `/*` to the next `*/`, which can span lines. A file can also start with `#!` and a line that the tokenizer skips, as a script that runs with a shebang line does.
 
 Lines are counted from 1 at each line terminator, and columns are counted in bytes from 1, so an error points at the byte where the problem starts.
+
+## The TypeScript grammar
+
+The compiler reads a module whose file ends in `.ts`, `.mts`, `.cts` or `.tsx` with the TypeScript parser, `ts-parser.zig`, and every other module with the JavaScript parser. TypeScript is JavaScript with types: its grammar is the grammar in [The parser's grammar](#the-parsers-grammar) with rules added for types, declarations of types, namespaces, enums and decorators, and with some of its rules changed to take them. TypeScript erases every type, so a module that uses only types runs as the JavaScript left once they are gone.
+
+The grammar below is in the same EBNF and uses the same names. It gives each rule TypeScript adds, and each JavaScript rule it changes in full, in place of the rule of the same name above. Every other rule is as in [The parser's grammar](#the-parsers-grammar). [The full TypeScript grammar](#the-full-typescript-grammar) is the grammar the TypeScript parser grows towards. [The TypeScript parser's grammar](#the-typescript-parsers-grammar) is the part of it the parser reads today, and grows with each TypeScript feature jsn compiles.
+
+### The full TypeScript grammar
+
+TypeScript's last language specification is the one for TypeScript 1.8, whose grammar is in its appendix A. Every later release added syntax with no new specification, so this grammar takes the 1.8 grammar and adds what TypeScript 6.0's own parser, `src/compiler/parser.ts` in microsoft/TypeScript, reads beyond it: conditional, mapped, template literal and indexed access types, `unique symbol`, `keyof`, `infer`, labeled and optional tuple elements, type predicates with `asserts`, `satisfies`, `as const`, `accessor`, `override`, `const`, `in` and `out` type parameters, `import type`, instantiation expressions and the decorators of ECMAScript.
+
+#### Types
+
+```ebnf
+type_annotation           = ":" , type ;
+return_type_annotation    = ":" , return_type ;
+return_type               = type_predicate | type ;
+type_predicate            = "asserts" , ( identifier | "this" ) , [ "is" , type ]
+                          | ( identifier | "this" ) , "is" , type ;
+
+type                      = conditional_type | function_type | constructor_type ;
+conditional_type          = union_type , [ "extends" , union_type , "?" , type , ":" , type ] ;
+                            (* The type after "extends" is read with no conditional type at
+                               its top, so "infer" there takes no constraint that reads as
+                               one. *)
+union_type                = [ "|" ] , intersection_type , { "|" , intersection_type } ;
+intersection_type         = [ "&" ] , type_operator , { "&" , type_operator } ;
+type_operator             = ( "keyof" | "unique" | "readonly" ) , type_operator
+                          | "infer" , identifier , [ "extends" , type ]
+                          | postfix_type ;
+                            (* "unique" takes only "symbol", and "readonly" only an array or
+                               tuple type. *)
+postfix_type              = primary_type , { "[" , [ type ] , "]" } ;
+                            (* "[" "]" is an array type and "[" type "]" an indexed access
+                               type. No line terminator comes before the "[". *)
+primary_type              = parenthesized_type | predefined_type | type_reference
+                          | object_type | mapped_type | tuple_type | type_query | "this"
+                          | literal_type | template_literal_type | import_type ;
+parenthesized_type        = "(" , type , ")" ;
+predefined_type           = "any" | "unknown" | "number" | "bigint" | "boolean" | "string"
+                          | "symbol" | "object" | "never" | "void" | "undefined" | "null" ;
+type_reference            = type_name , [ type_arguments ] ;
+                            (* No line terminator comes before the "<" of the arguments. *)
+type_name                 = identifier , { "." , identifier_name } ;
+type_arguments            = "<" , type , { "," , type } , [ "," ] , ">" ;
+literal_type              = [ "-" ] , numeric_literal | string_literal | "true" | "false" ;
+                            (* A numeric literal here may be a BigInt literal. *)
+template_literal_type     = template_full
+                          | template_head , type , { template_middle , type } , template_tail ;
+type_query                = "typeof" , ( type_name | import_type ) , [ type_arguments ] ;
+import_type               = "import" , "(" , string_literal , [ "," , import_type_options ] ,
+                            ")" , [ "." , type_name ] , [ type_arguments ] ;
+import_type_options       = "{" , "with" , ":" , "{" , [ import_attribute ,
+                            { "," , import_attribute } , [ "," ] ] , "}" , [ "," ] , "}" ;
+
+function_type             = [ type_parameters ] , parameters , "=>" , return_type ;
+constructor_type          = [ "abstract" ] , "new" , [ type_parameters ] , parameters , "=>" ,
+                            return_type ;
+
+object_type               = "{" , [ type_member , { ( ";" | "," ) , type_member } ,
+                            [ ";" | "," ] ] , "}" ;
+                            (* A line terminator also separates two members. *)
+type_member               = property_signature | method_signature | call_signature
+                          | construct_signature | index_signature | get_accessor_signature
+                          | set_accessor_signature ;
+property_signature        = [ "readonly" ] , property_name , [ "?" ] , [ type_annotation ] ;
+method_signature          = property_name , [ "?" ] , call_signature ;
+call_signature            = [ type_parameters ] , parameters , [ return_type_annotation ] ;
+construct_signature       = "new" , call_signature ;
+index_signature           = { modifier } , "[" , identifier , ":" , type , "]" ,
+                            type_annotation ;
+get_accessor_signature    = "get" , property_name , "(" , ")" , [ type_annotation ] ;
+set_accessor_signature    = "set" , property_name , "(" , parameter , ")" ;
+mapped_type               = "{" , [ [ "+" | "-" ] , "readonly" ] , "[" , identifier , "in" ,
+                            type , [ "as" , type ] , "]" , [ [ "+" | "-" ] , "?" ] ,
+                            [ type_annotation ] , [ ";" | "," ] , "}" ;
+tuple_type                = "[" , [ tuple_element , { "," , tuple_element } , [ "," ] ] , "]" ;
+tuple_element             = [ "..." ] , identifier , [ "?" ] , ":" , type
+                          | [ "..." ] , type , [ "?" ] ;
+                            (* Either every element has a label or none has. *)
+
+type_parameters           = "<" , type_parameter , { "," , type_parameter } , [ "," ] , ">" ;
+type_parameter            = [ "const" ] , [ "in" ] , [ "out" ] , identifier ,
+                            [ "extends" , type ] , [ "=" , type ] ;
+```
+
+#### Declarations
+
+```ebnf
+declaration               = function_declaration | class_declaration | lexical_declaration
+                          | type_alias_declaration | interface_declaration | enum_declaration
+                          | namespace_declaration | ambient_declaration ;
+type_alias_declaration    = "type" , identifier , [ type_parameters ] , "=" , type , ";" ;
+interface_declaration     = "interface" , identifier , [ type_parameters ] ,
+                            [ "extends" , type_reference , { "," , type_reference } ] ,
+                            object_type ;
+enum_declaration          = [ "const" ] , "enum" , identifier , "{" , [ enum_member ,
+                            { "," , enum_member } , [ "," ] ] , "}" ;
+enum_member               = ( identifier_name | string_literal ) , [ "=" ,
+                            assignment_expression ] ;
+namespace_declaration     = ( "namespace" | "module" ) , identifier , { "." , identifier } ,
+                            namespace_body ;
+namespace_body            = "{" , { module_item } , "}" ;
+                            (* No line terminator comes between "namespace" or "module" and
+                               the name. *)
+ambient_declaration       = "declare" , ( variable_statement | lexical_declaration
+                          | function_signature | class_declaration | enum_declaration
+                          | namespace_declaration | type_alias_declaration
+                          | interface_declaration | ambient_module_declaration
+                          | global_augmentation ) ;
+ambient_module_declaration = "module" , string_literal , ( namespace_body | ";" ) ;
+global_augmentation       = "global" , namespace_body ;
+function_signature        = [ "async" ] , "function" , [ "*" ] , identifier ,
+                            [ type_parameters ] , parameters , [ return_type_annotation ] ,
+                            ";" ;
+                            (* An overload: a function declaration with no body, which
+                               another with a body follows. Inside "declare" every function
+                               has no body. *)
+statement_list_item       = statement | declaration | function_signature ;
+```
+
+#### Functions and classes
+
+These rules take the place of the rules of the same name in [Functions and classes](#functions-and-classes).
+
+```ebnf
+function_declaration      = [ "async" ] , "function" , [ "*" ] , identifier ,
+                            [ type_parameters ] , parameters , [ return_type_annotation ] ,
+                            function_body ;
+function_expression       = [ "async" ] , "function" , [ "*" ] , [ identifier ] ,
+                            [ type_parameters ] , parameters , [ return_type_annotation ] ,
+                            function_body ;
+parameters                = "(" , [ parameter , { "," , parameter } , [ "," ] ] , ")" ;
+parameter                 = { decorator } , { parameter_modifier } , binding_target ,
+                            [ "?" ] , [ type_annotation ] , [ "=" , assignment_expression ]
+                          | { decorator } , "..." , binding_target , [ type_annotation ]
+                          | "this" , type_annotation ;
+                            (* A parameter modifier makes a parameter property, and stands
+                               only in a constructor. A "this" parameter comes first. *)
+parameter_modifier        = "public" | "private" | "protected" | "readonly" | "override" ;
+arrow_function            = [ "async" ] , ( identifier | [ type_parameters ] , parameters ,
+                            [ return_type_annotation ] ) , "=>" ,
+                            ( function_body | assignment_expression ) ;
+
+class_declaration         = { decorator } , [ "abstract" ] , "class" , identifier ,
+                            [ type_parameters ] , class_tail ;
+class_expression          = { decorator } , "class" , [ identifier ] , [ type_parameters ] ,
+                            class_tail ;
+class_tail                = [ "extends" , left_hand_side_expression , [ type_arguments ] ] ,
+                            [ "implements" , type_reference , { "," , type_reference } ] ,
+                            "{" , { class_element } , "}" ;
+class_element             = { decorator } , { modifier } , method_definition
+                          | { decorator } , { modifier } , class_element_name ,
+                            [ "?" | "!" ] , [ type_annotation ] ,
+                            [ "=" , assignment_expression ] , ";"
+                          | { modifier } , class_element_name , [ "?" ] ,
+                            call_signature , ";"
+                          | index_signature , ";"
+                          | "static" , block_statement
+                          | ";" ;
+                            (* The third form is a method overload, which a method with a
+                               body follows. *)
+modifier                  = "public" | "private" | "protected" | "static" | "readonly"
+                          | "abstract" | "override" | "declare" | "accessor" ;
+method_definition         = [ "async" ] , [ "*" ] , class_element_name , [ "?" ] ,
+                            [ type_parameters ] , parameters , [ return_type_annotation ] ,
+                            function_body
+                          | "get" , class_element_name , "(" , ")" ,
+                            [ type_annotation ] , function_body
+                          | "set" , class_element_name , "(" , parameter , ")" ,
+                            function_body ;
+decorator                 = "@" , ( identifier , { "." , identifier_name } ,
+                            [ type_arguments ] , [ arguments ]
+                          | "(" , expression , ")" ) ;
+```
+
+#### Statements, imports and exports
+
+These rules take the place of the rules of the same name in [Modules and statements](#modules-and-statements) and [Imports and exports](#imports-and-exports).
+
+```ebnf
+variable_declaration      = binding_target , [ "!" ] , [ type_annotation ] ,
+                            [ "=" , assignment_expression ] ;
+                            (* "!" is a definite assignment assertion, on a name with a type
+                               and no initializer. *)
+catch_clause              = "catch" , [ "(" , binding_target , [ type_annotation ] , ")" ] ,
+                            block_statement ;
+                            (* The type of a catch parameter is "any" or "unknown". *)
+
+import_declaration        = "import" , [ "type" ] , import_clause , "from" , module_specifier ,
+                            [ import_attributes ] , ";"
+                          | "import" , module_specifier , [ import_attributes ] , ";"
+                          | [ "export" ] , "import" , [ "type" ] , identifier , "=" ,
+                            ( type_name | "require" , "(" , string_literal , ")" ) , ";" ;
+import_specifier          = [ "type" ] , ( identifier | module_export_name , "as" ,
+                            identifier ) ;
+export_declaration        = "export" , [ "type" ] , "*" , [ "as" , module_export_name ] ,
+                            "from" , module_specifier , [ import_attributes ] , ";"
+                          | "export" , [ "type" ] , named_exports , [ "from" ,
+                            module_specifier , [ import_attributes ] ] , ";"
+                          | "export" , ( variable_statement | declaration | function_signature )
+                          | "export" , "default" , ( function_expression | class_expression
+                          | interface_declaration )
+                          | "export" , "default" , assignment_expression , ";"
+                          | "export" , "=" , expression , ";"
+                          | "export" , "as" , "namespace" , identifier , ";" ;
+export_specifier          = [ "type" ] , module_export_name , [ "as" , module_export_name ] ;
+```
+
+#### Expressions
+
+These rules take the place of the rules of the same name in [Expressions](#expressions). `as` and `satisfies` group with the relational operators in the [precedence table](#precedence), left to right, and take a type on their right.
+
+```ebnf
+binary_expression         = unary_expression , { binary_operator , unary_expression
+                          | ( "as" | "satisfies" ) , ( type | "const" ) } ;
+                            (* No line terminator comes before "as" or "satisfies". "const"
+                               follows only "as". *)
+unary_expression          = update_expression
+                          | ( "delete" | "void" | "typeof" | "+" | "-" | "~" | "!" | "await" ) ,
+                            unary_expression
+                          | "<" , type , ">" , unary_expression ;
+                            (* The last form is a type assertion, which a ".tsx" file does
+                               not have, since there "<" starts an element. *)
+left_hand_side_expression = { "new" } , member_expression , { call_part } ;
+member_expression         = ( primary_expression | "super" , property_part
+                          | "new" , "." , "target" | "import" , "." , "meta"
+                          | "import" , "(" , assignment_expression ,
+                            [ "," , [ assignment_expression , [ "," ] ] ] , ")" ) ,
+                            { property_part | template_literal | type_arguments | "!" } ;
+                            (* Type arguments with no arguments after them make an
+                               instantiation expression. "!" is a non-null assertion, with no
+                               line terminator before it. *)
+call_part                 = [ type_arguments ] , arguments | property_part | template_literal
+                          | "!" | "?." , ( [ type_arguments ] , arguments
+                          | "[" , expression , "]" | identifier_name | private_name ) ;
+                            (* "<" starts type arguments only when what follows reads as
+                               them up to the ">"; otherwise it is the less-than operator. *)
+```
+
+#### JSX
+
+A `.tsx` file also has JSX elements as primary expressions.
+
+```ebnf
+primary_expression        = "this" | identifier | literal | array_literal | object_literal
+                          | function_expression | class_expression | arrow_function
+                          | regular_expression_literal | template_literal
+                          | "(" , expression , ")" | jsx_element | jsx_fragment ;
+jsx_element               = "<" , jsx_element_name , [ type_arguments ] ,
+                            { jsx_attribute } , ( "/" , ">" | ">" , { jsx_child } , "<" , "/" ,
+                            jsx_element_name , ">" ) ;
+jsx_fragment              = "<" , ">" , { jsx_child } , "<" , "/" , ">" ;
+jsx_element_name          = jsx_identifier , [ ":" , jsx_identifier ]
+                          | jsx_identifier , { "." , identifier_name } ;
+jsx_attribute             = jsx_identifier , [ ":" , jsx_identifier ] ,
+                            [ "=" , ( string_literal | "{" , assignment_expression , "}"
+                          | jsx_element | jsx_fragment ) ]
+                          | "{" , "..." , assignment_expression , "}" ;
+jsx_child                 = jsx_text | jsx_element | jsx_fragment
+                          | "{" , [ [ "..." ] , assignment_expression ] , "}" ;
+                            (* A JSX identifier may hold "-", and JSX text is any run of
+                               characters but "{", "<", ">" and "}". *)
+```
+
+#### Contexts
+
+- **Contextual keywords.** Every word that TypeScript adds, such as `type`, `interface`, `namespace`, `declare`, `abstract`, `readonly`, `keyof`, `infer`, `is`, `asserts`, `satisfies` and the names of the predefined types, is an identifier everywhere it does not start one of the rules above. So `let type = 1` and `type(1)` keep their JavaScript meaning.
+- **Arrow functions and `<`.** `(a): b => c` and `<T>(a: T) => a` start an arrow function only when the tokens after them read as one, so the parser looks ahead to tell them from a conditional expression and from the less-than operator.
+- **What runs.** Types, type aliases, interfaces, `declare`, overloads, `import type`, `export type`, type arguments, type assertions, `as`, `satisfies` and `!` are erased. Enums, namespaces with values, parameter properties, decorators, `import x = require(...)` and `export =` add code that runs.
+
+### The TypeScript parser's grammar
+
+The TypeScript parser reads [The parser's grammar](#the-parsers-grammar) with these rules added and changed, which give the part of [The full TypeScript grammar](#the-full-typescript-grammar) jsn compiles today. A rule here grows towards the rule of the same name in the full grammar as each TypeScript feature lands. The parser reads every type and adds no node for it, so the syntax tree holds the JavaScript that runs.
+
+```ebnf
+type_annotation           = ":" , type ;
+type                      = type_reference ;
+type_reference            = identifier ;
+                            (* The name is no reserved word. *)
+
+function_declaration      = [ "async" ] , "function" , [ "*" ] , identifier ,
+                            parameters , [ type_annotation ] , function_body ;
+function_expression       = [ "async" ] , "function" , [ "*" ] , [ identifier ] ,
+                            parameters , [ type_annotation ] , function_body ;
+parameter                 = binding_target , [ type_annotation ] ,
+                            [ "=" , assignment_expression ]
+                          | "..." , binding_target ;
+method_definition         = [ "async" ] , [ "*" ] , class_element_name , parameters ,
+                            [ type_annotation ] , function_body
+                          | "get" , class_element_name , "(" , ")" , [ type_annotation ] ,
+                            function_body
+                          | "set" , class_element_name , "(" , parameter , ")" ,
+                            [ type_annotation ] , function_body ;
+```
+
+`ts-parse-types.zig` reads the types, `parse_parameter` in `ts-parse-functions.zig` the type of a parameter and `__parse_function_parts` the type a function or method returns. An arrow function, a rest parameter, a variable and a class field take no type annotation yet. `jsn --parse` reads every file with the JavaScript parser.
 
 ## What compiles
 

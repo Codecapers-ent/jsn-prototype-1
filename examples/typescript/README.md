@@ -1,0 +1,30 @@
+# TypeScript examples
+
+Small TypeScript programs that prove jsn compiles each TypeScript feature it supports. Each program prints what it computes with `console.log`, and the compiled executable must behave exactly like node running the same program. Node v26 runs a `.ts` file itself by erasing its types, and jsn reads it with its TypeScript parser, which erases them too.
+
+## Layout
+
+```
+examples/typescript/
+└── <feature>/                 One folder per TypeScript feature, such as type-annotations.
+    └── <example>.ts           A program that uses the feature and prints what it computes.
+```
+
+Every `.ts` file in a feature folder, searched recursively, is an example, and the feature's smoke test, `scripts/test-typescript-<feature>.sh`, checks each one against node live: node v26 runs the example as an ES module, jsn compiles it and the executable runs, both from the example's folder, and the two must write the same standard output, the same standard error, the same lines in the same order when both streams go to one file, and the same exit codes, also when every write to standard output fails.
+
+| Folder | Smoke test | What the examples cover |
+| --- | --- | --- |
+| `type-annotations` | [test-typescript-type-annotations.sh](../../scripts/test-typescript-type-annotations.md) | Type annotations on parameters and on what functions and methods return. |
+
+## Writing an example
+
+Every example is a TypeScript module that `tsc --strict` accepts with no error, so it is valid TypeScript as well as a program jsn compiles. It uses only the TypeScript syntax that jsn's TypeScript parser reads, which [The TypeScript parser's grammar](../../docs/language.md#the-typescript-parsers-grammar) gives, and only the language and its built-in objects, and prints the same output on every run and every platform.
+
+To check the examples of a feature against node, build jsn and run the feature's smoke test:
+
+```sh
+zig build
+scripts/test-typescript-type-annotations.sh zig-out/bin/jsn
+```
+
+A new feature folder needs its own smoke test script with its `.md` file, copied from the type-annotations pair, and a row in the table above.
