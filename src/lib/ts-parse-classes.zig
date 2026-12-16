@@ -39,6 +39,7 @@ pub const ClassKind = enum {
     declaration,
     expression,
     export_default,
+    ambient,
 };
 
 //
@@ -151,14 +152,14 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
     if (is_name) {
         const name_location = parser.current.location;
         const name = try parser_module.parse_binding_identifier(gpa, parser);
-        if (kind != .expression) {
+        if (kind != .expression and kind != .ambient) {
             const name_reference = parser_module.node_pointer(parser, name).data.identifier;
             const name_bytes = syntax_tree.string_bytes(parser.tree, name_reference);
             try parse_scopes.declare(gpa, parser, name_bytes, .lexical, name_location);
         }
         id = name;
     } else {
-        if (kind == .declaration) {
+        if (kind == .declaration or kind == .ambient) {
             return parser_module.fail(
                 parser,
                 parser.current.location,
@@ -328,8 +329,14 @@ pub fn parse_class_element(
         const name = try syntax_tree.add_string(gpa, parser.tree, word);
         key = try parser_module.add_node(gpa, parser, name_word_location, .{ .identifier = name });
     } else {
+        const may_be_index_signature = parser.current.kind == .left_bracket and !is_async and
+            !is_generator and kind == .method;
         if (parser.current.kind == .private_name) {
             key = try __parse_class_element_private_name(gpa, parser);
+        } else if (may_be_index_signature) {
+            const computed = try __parse_class_element_index_signature(gpa, parser);
+            key = computed orelse return null;
+            is_computed = true;
         } else {
             const property_name = try parse_primary.parse_property_name(gpa, parser);
             key = property_name.key;
@@ -359,6 +366,33 @@ pub fn parse_class_element(
         return null;
     }
     return field;
+}
+
+//
+// Parses what follows a class element's `[` for parse_class_element: an index signature,
+// `[name: type]: type`, which ends the element and is erased, or a computed name's expression
+// and `]`. A name followed by `:` starts an index signature. Returns the computed name's node,
+// or null for an index signature.
+//
+pub fn __parse_class_element_index_signature(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!?NodeIndex {
+    assert(parser.current.kind == .left_bracket);
+
+    try parser_module.advance(gpa, parser);
+    if (parser.current.kind == .identifier) {
+        const next = try parser_module.peek(gpa, parser);
+        if (next.kind == .colon) {
+            try parse_types.parse_index_signature_rest(gpa, parser);
+            try parser_module.consume_semicolon(gpa, parser);
+            return null;
+        }
+    }
+    const key = try parse_operators.parse_assignment_expression(gpa, parser, true);
+    _ = try parser_module.expect(gpa, parser, .right_bracket, "Expected `]` here.");
+    assert(key < parser.tree.nodes.items.len);
+    return key;
 }
 
 //

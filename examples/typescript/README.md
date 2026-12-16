@@ -14,15 +14,19 @@ Every `.ts` file in a feature folder, searched recursively, is an example, and t
 
 | Folder | Smoke test | What the examples cover |
 | --- | --- | --- |
+| `advanced-types` | [test-typescript-advanced-types.sh](../../scripts/test-typescript-advanced-types.md) | Conditional types with `infer`, mapped types, template literal types and `unique symbol`. |
+| `ambient-declarations` | [test-typescript-ambient-declarations.sh](../../scripts/test-typescript-ambient-declarations.md) | Ambient declarations: `declare` before variables, functions, classes, enums, namespaces and `global`. |
 | `arrow-functions` | [test-typescript-arrow-functions.sh](../../scripts/test-typescript-arrow-functions.md) | Arrow functions with typed and optional parameters, return types and type parameters. |
 | `class-fields` | [test-typescript-class-fields.sh](../../scripts/test-typescript-class-fields.md) | Type annotations on class fields, and the `?` and `!` after a field's name. |
 | `class-modifiers` | [test-typescript-class-modifiers.sh](../../scripts/test-typescript-class-modifiers.md) | `public`, `private`, `protected`, `readonly`, `override`, `declare` and abstract classes and members. |
 | `generics` | [test-typescript-generics.sh](../../scripts/test-typescript-generics.md) | Type parameters on functions, methods and classes, `implements`, and generic types. |
+| `index-signatures` | [test-typescript-index-signatures.sh](../../scripts/test-typescript-index-signatures.md) | Index signatures in classes, also `static` and `readonly`, interfaces and object types. |
 | `interfaces-and-type-aliases` | [test-typescript-interfaces-and-type-aliases.sh](../../scripts/test-typescript-interfaces-and-type-aliases.md) | Interfaces and type aliases, generic or not, exported or not. |
 | `overloads` | [test-typescript-overloads.sh](../../scripts/test-typescript-overloads.md) | Overload signatures of functions, methods and constructors. |
 | `parameters` | [test-typescript-parameters.sh](../../scripts/test-typescript-parameters.md) | Optional parameters, typed rest parameters and the `this` parameter. |
 | `type-annotations` | [test-typescript-type-annotations.sh](../../scripts/test-typescript-type-annotations.md) | Type annotations on parameters, on variables and on what functions and methods return. |
 | `type-assertions` | [test-typescript-type-assertions.sh](../../scripts/test-typescript-type-assertions.md) | Type assertions with `as`, `as const` and `satisfies`, and the non-null assertion `!`. |
+| `type-only-imports` | [test-typescript-type-only-imports.sh](../../scripts/test-typescript-type-only-imports.md) | `import type`, `export type { }` and `export { type X }`, which load nothing. |
 | `types` | [test-typescript-types.sh](../../scripts/test-typescript-types.md) | The types an annotation holds: unions, literals, arrays, tuples, generic, object and function types. |
 
 ## Writing an example

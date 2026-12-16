@@ -285,6 +285,19 @@ pub const Parser = struct {
     parameter_type_location: ?SourceLocation = null,
 
     //
+    // Whether the type that parse_type reads next is the type after a conditional type's
+    // `extends`, which cannot itself be a conditional type unless it is in brackets. parse_type
+    // takes it into type_is_extends_operand.
+    //
+    next_type_is_extends_operand: bool = false,
+
+    //
+    // Whether the type parse_type is reading at its own level, not in brackets, is the type after
+    // a conditional type's `extends`.
+    //
+    type_is_extends_operand: bool = false,
+
+    //
     // Whether the source may use `import.require("...")`, which only the source the compiler
     // writes around a CommonJS module uses. The compiler sets it after init_parser for such a
     // module, so a program's own code can never name it.

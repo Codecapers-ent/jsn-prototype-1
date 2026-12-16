@@ -340,11 +340,164 @@ test "__parse_import_declaration_clause pushes the specifiers on the scratch sta
     var fixture: Fixture = undefined;
     try init_fixture(gpa, &fixture, "a, { b } from");
     defer deinit_fixture(gpa, &fixture);
-    try parse_modules.__parse_import_declaration_clause(gpa, &fixture.parser);
+    try expect(!try parse_modules.__parse_import_declaration_clause(gpa, &fixture.parser));
     try expectEqual(@as(usize, 2), fixture.parser.scratch.items.len);
     try expect(parser_module.is_keyword(&fixture.parser, .from));
     try expect(parse_scopes.is_module_name(&fixture.parser, "a"));
     try expect(parse_scopes.is_module_name(&fixture.parser, "b"));
+}
+
+//
+// Parses all of `source` and checks that the module request listener heard `requests`, the
+// specifiers that were not erased, and that no name in `names` was declared.
+//
+fn expect_requests(source: []const u8, requests: []const u8, names: []const []const u8) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    try parse_all_items(gpa, &fixture);
+    try expectEqualStrings(requests, fixture.requests.items);
+    for (names) |name| {
+        try expect(!parse_scopes.is_module_name(&fixture.parser, name));
+    }
+}
+
+test "parse_import_declaration erases type-only imports and never requests their module" {
+    const import = parse_modules.parse_import_declaration;
+    try expect_parse("import type A from \"m\";", import, "EmptyStatement\n");
+    try expect_parse("import type * as B from \"m\";", import, "EmptyStatement\n");
+    try expect_parse("import type { C, D as E } from \"m\";", import, "EmptyStatement\n");
+    try expect_parse("import { type F, type \"g\" as G } from \"m\";", import, "EmptyStatement\n");
+    try expect_requests(
+        "import type { A } from \"a\";\nimport { type B } from \"b\" with { type: \"json\" };" ++
+            "\nimport { type C, d } from \"c\";\nimport e, { type F } from \"e\";" ++
+            "\nimport {} from \"g\";\nimport type from \"h\";",
+        "c@3:27\ne@4:27\ng@5:16\nh@6:18\n",
+        &.{ "A", "B", "C", "F" },
+    );
+    try expect_parse("import { type as h } from \"m\";", import,
+        \\ImportDeclaration
+        \\  specifiers:
+        \\    ImportSpecifier
+        \\      imported: Identifier type
+        \\      local: Identifier h
+        \\  source: Literal "m"
+        \\
+    );
+    try expect_parse_error("import type { A } \"m\"", import, 1, 19, "Expected `from` here.");
+    try expect_parse_error("import { type A } from m", import, 1, 24,
+        "Expected the module's path as a string here.");
+}
+
+test "is_type_only_start reads `type` before a brace, a star, a string or a name" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { []const u8, bool }{
+        .{ "type { ", true },
+        .{ "type * ", true },
+        .{ "type \"a\"", true },
+        .{ "type A ", true },
+        .{ "type from", false },
+        .{ "type as ", false },
+        .{ "type , ", false },
+        .{ "typo A ", false },
+        .{ "t\\u0079pe A", false },
+        .{ "type f\\u0072om", true },
+    };
+    for (cases) |case| {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, case[0]);
+        defer deinit_fixture(gpa, &fixture);
+        try expectEqual(case[1], try parse_modules.is_type_only_start(gpa, &fixture.parser));
+    }
+}
+
+test "__parse_import_declaration_type_only reads each kind of clause and declares nothing" {
+    const function = parse_modules.__parse_import_declaration_type_only;
+    try expect_requests_after(function, "* as A from \"m\";", &.{"A"});
+    try expect_requests_after(function, "B from \"m\" with { type: \"json\" }", &.{"B"});
+    try expect_requests_after(function, "{ C, \"d\" as D, } from \"m\"", &.{ "C", "D" });
+    try expect_void_error(function, "* A from \"m\"", 1, 3, "Expected `as` here.");
+    try expect_void_error(function, "* as \"A\" from \"m\"", 1, 6, "Expected a name here.");
+    try expect_void_error(function, "\"A\" from \"m\"", 1, 1, "Expected a name here.");
+    try expect_void_error(function, "{ ( } from \"m\"", 1, 3, "Expected a name or a string here.");
+    try expect_void_error(function, "{ A B } from \"m\"", 1, 5, "Expected `,` or `}` here.");
+}
+
+//
+// Calls `function`, which returns nothing, on `source` and checks that it read the whole source,
+// requested no module and declared no name in `names`.
+//
+fn expect_requests_after(
+    comptime function: anytype,
+    source: []const u8,
+    names: []const []const u8,
+) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    try function(gpa, &fixture.parser);
+    try expectEqual(tokenizer_module.Token.Kind.end_of_file, fixture.parser.current.kind);
+    try expectEqualStrings("", fixture.requests.items);
+    for (names) |name| {
+        try expect(!parse_scopes.is_module_name(&fixture.parser, name));
+    }
+}
+
+//
+// Calls `function`, which returns nothing, on `source` and checks that it fails with `message`
+// at `line` and `column`.
+//
+fn expect_void_error(
+    comptime function: anytype,
+    source: []const u8,
+    line: u64,
+    column: u64,
+    message: []const u8,
+) !void {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    try expectError(error.InvalidSyntax, function(gpa, &fixture.parser));
+    try expect_diagnostic(&fixture, line, column, message);
+}
+
+test "skip_type_only_specifiers, skip_module_export_name and skip_module_specifier erase names" {
+    try expect_requests_after(parse_modules.skip_type_only_specifiers, "{}  ", &.{});
+    try expect_requests_after(parse_modules.skip_type_only_specifiers, "{ a as \"b\" }", &.{});
+    try expect_requests_after(parse_modules.skip_module_export_name, "\"a\" ", &.{});
+    try expect_requests_after(parse_modules.skip_module_specifier, "\"a\" ", &.{});
+    try expect_void_error(parse_modules.skip_module_specifier, "a   ", 1, 1,
+        "Expected the module's path as a string here.");
+    try expect_void_error(parse_modules.skip_module_export_name, "(   ", 1, 1,
+        "Expected a name or a string here.");
+}
+
+test "parse_export_declaration erases type-only exports and never requests their module" {
+    try expect_requests(
+        "type A = 1; type B = 2; const c = 3;\nexport type { A, B as \"b\" };\n" ++
+            "export type * from \"d\";\nexport type * as E from \"e\";\n" ++
+            "export type { F } from \"f\" with { type: \"json\" };\n" ++
+            "export { type A as G, c };\nexport { type B } from \"h\";\n" ++
+            "export { type H, i } from \"i\";\nexport type J = 1;",
+        "i@8:27\n",
+        &.{},
+    );
+    try expect_module_error("export type * as E;", 1, 19, "Expected `from` here.");
+    try expect_module_error("export type { A } \"a\";", 1, 19, "Expected `;` or a new line here.");
+    try expect_module_error("const c = 1; export { type C, c, c };", 1, 34,
+        "The module already exports this name.");
+}
+
+test "__parse_export_declaration_type_only reads `*` and names with and without `from`" {
+    const function = parse_modules.__parse_export_declaration_type_only;
+    try expect_requests_after(function, "* from \"m\";", &.{});
+    try expect_requests_after(function, "* as \"a\" from \"m\"", &.{});
+    try expect_requests_after(function, "{ A } from \"m\"", &.{});
+    try expect_requests_after(function, "{ A }", &.{});
+    try expect_void_error(function, "* \"m\"", 1, 3, "Expected `from` here.");
 }
 
 test "parse_imported_binding declares the name it parses" {
@@ -364,8 +517,16 @@ test "parse_imported_binding declares the name it parses" {
     );
 }
 
+//
+// Calls parse_import_specifier for expect_parse, which needs the node it returns.
+//
+fn parse_import_specifier_node(gpa: Allocator, parser: *Parser) !NodeIndex {
+    const node = try parse_modules.parse_import_specifier(gpa, parser);
+    return node.?;
+}
+
 test "parse_import_specifier parses a name, a renamed name and a string" {
-    const specifier = parse_modules.parse_import_specifier;
+    const specifier = parse_import_specifier_node;
     try expect_parse("as as b", specifier,
         \\ImportSpecifier
         \\  imported: Identifier as
@@ -556,6 +717,10 @@ test "parse_export_declaration erases an exported interface or type alias" {
         \\
     );
     try expect_parse("export type T = I | null;", export_declaration,
+        \\EmptyStatement
+        \\
+    );
+    try expect_parse("export declare function f(): void;", export_declaration,
         \\EmptyStatement
         \\
     );
@@ -844,6 +1009,11 @@ test "imports and exports free everything when an allocation fails" {
         \\export function v() {}
         \\export interface w { x: m }
         \\export type y = w;
+        \\import type { z } from "z";
+        \\import { type z2, z3 } from "z";
+        \\import { type z4 } from "z" with { type: "json" };
+        \\export type { w as z5 } from "z" with { type: "json" };
+        \\export { type w as z6, m as z7 };
         \\var m;
     });
 }

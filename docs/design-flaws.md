@@ -204,3 +204,15 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 **Problem.** `<T>value` is a type assertion in a `.ts` file and an element in a `.tsx` file, so code changes meaning when the file is renamed. `<T>(a) => a` reads like an assertion until the `=>`. A `:` after `)` can start an arrow function's return type or end a conditional's consequent, so TypeScript tries both readings of `a ? (b): T => c : d`, and a reader has to as well. `ts-parse-operators.zig` and `ts-parse-primary.zig` resolve these with cover grammars, described in [The TypeScript parser's grammar](language.md#the-typescript-parsers-grammar).
 
 **Fix.** Refuse `<T>value`, as node's type stripping already does, and require parentheses around an arrow function with a return type inside a conditional expression.
+
+### Whether an import is erased depends on the tool
+
+**Problem.** tsc erases an import whose bindings are only used as types, so the module it names is never loaded, unless `verbatimModuleSyntax` is set. node's type stripping and jsn keep the import, so the module loads and its side effects run. `import { type A } from "m"` is erased by tsc and kept by node, which loads `m` for nothing. So the same file runs a module's top-level code under one tool and not under another. jsn erases an import whose named bindings are all marked `type` in `__parse_import_declaration_clause` in `ts-parse-modules.zig`, and keeps every other import.
+
+**Fix.** Require `import type` for an import that brings in only types, and refuse an import whose bindings are only used as types, as `verbatimModuleSyntax` does, so every tool loads the same modules.
+
+### `declare` checks nothing
+
+**Problem.** `declare const x: number`, `declare function f(): void` and `declare class C {}` tell the type checker a value exists with a type, and emit nothing, so nothing checks that the value exists or has that type when the program runs. A wrong `declare` gives a `ReferenceError` or a `TypeError` far from the declaration. jsn reads and erases these in `ts-parse-ambient.zig`, as TypeScript does.
+
+**Fix.** Allow `declare` only in `.d.ts` files, and check each ambient value against the global it names when the program starts.

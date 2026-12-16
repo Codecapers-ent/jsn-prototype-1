@@ -151,7 +151,9 @@ pub fn parse_type_parameter(gpa: Allocator, parser: *Parser) ParseError!void {
 // works because the parser erases both. Each entry is a type, which is also how a type
 // parameter's name reads, with an optional `const` before it and an optional constraint and
 // default after it. Returns whether what it read can only be type parameters: more than one
-// entry, a trailing `,`, a `const`, a constraint or a default.
+// entry, a trailing `,`, a `const`, a constraint or a default. An entry is read as the type
+// after a conditional type's `extends`, so its own `extends` starts a constraint, and a type
+// assertion to a conditional type needs its type in brackets: `<(A extends B ? C : D)>value`.
 //
 pub fn parse_type_assertion_or_type_parameters(gpa: Allocator, parser: *Parser) ParseError!bool {
     assert(parser.current.kind == .less);
@@ -162,6 +164,7 @@ pub fn parse_type_assertion_or_type_parameters(gpa: Allocator, parser: *Parser) 
         if (try parser_module.eat_keyword(gpa, parser, .@"const")) {
             is_type_parameters = true;
         }
+        parser.next_type_is_extends_operand = true;
         try parse_types.parse_type(gpa, parser);
         if (try parser_module.eat_keyword(gpa, parser, .extends)) {
             try parse_types.parse_type(gpa, parser);

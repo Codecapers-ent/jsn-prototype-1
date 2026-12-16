@@ -701,6 +701,51 @@ test "parse_class_element erases signatures and abstract and declared elements" 
     try expect_elements_error("abstract x = ", false, 1, 14);
 }
 
+test "parse_class_element erases index signatures and reads computed names" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    const cases = [_][2][]const u8{
+        .{ "[key: string]: unknown;", "null" },
+        .{ "static [key: string]: number", "null" },
+        .{ "readonly [i: number]: string;", "null" },
+        .{
+            "[a]() {}",
+            "method_definition{ key=identifier:a value=function_expression{ params=[]" ++
+                " body=block_statement[] } kind=method is_computed }",
+        },
+        .{
+            "[a] = 1",
+            "property_definition{ key=identifier:a value=numeric_literal:1 is_computed }",
+        },
+        .{
+            "[a + b]: number",
+            "property_definition{ key=binary_expression{ operator=+ left=identifier:a" ++
+                " right=identifier:b } is_computed }",
+        },
+    };
+    for (cases) |case| {
+        try expectEqualStrings(case[1], try parse_element_source(gpa, case[0], false, &buffer));
+    }
+    try expect_elements_error("[key: string]", false, 1, 14);
+    try expect_elements_error("[key: string]: number x", false, 1, 23);
+    try expect_elements_error("[a b", false, 1, 4);
+    try expect_elements_error("async [k: string]: T", false, 1, 9);
+}
+
+test "__parse_class_element_index_signature returns null for an index signature" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "[k: T]: U; [k]");
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    try expectEqual(null, try parse_classes.__parse_class_element_index_signature(gpa, parser));
+    try expectEqual(12, parser.current.location.column);
+    const key = try parse_classes.__parse_class_element_index_signature(gpa, parser);
+    try expect_tree(&test_parser, key.?, "identifier:k");
+    try expectEqual(.end_of_file, parser.current.kind);
+}
+
 test "parse_class_element allows constructor signatures before the one constructor" {
     const gpa = std.testing.allocator;
     try expectEqual(
@@ -1199,9 +1244,10 @@ test "__declare_private_name frees everything when memory runs out" {
 fn parse_elements_with_allocator(gpa: Allocator) !void {
     const count = try parse_elements(
         gpa,
-        "#a; #b; #c; #d; #e; #f; #g; #h; #i; #j; get #k() {} set #k(v) {}",
+        "#a; #b; #c; #d; #e; #f; #g; #h; #i; #j; get #k() {} set #k(v) {}" ++
+            " [k: string]: number; [a]() {}",
     );
-    try expectEqual(12, count);
+    try expectEqual(14, count);
 }
 
 test "parse_static_block reads statements in the context of a static block" {

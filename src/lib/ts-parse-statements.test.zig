@@ -220,6 +220,24 @@ test "parse_statement_list_item erases an interface or a type alias" {
     );
 }
 
+test "parse_statement_list_item erases an ambient declaration" {
+    try expect_parse("declare const a: number;", parse_statements.parse_statement_list_item,
+        \\EmptyStatement
+        \\
+    );
+    try expect_parse("declare module \"m\";", parse_statements.parse_statement_list_item,
+        \\EmptyStatement
+        \\
+    );
+    try expect_parse("declare = 1;", parse_statements.parse_statement_list_item,
+        \\ExpressionStatement
+        \\  expression: AssignmentExpression operator==
+        \\    left: Identifier declare
+        \\    right: Literal 1
+        \\
+    );
+}
+
 test "parse_statement_list_item reads an abstract class and erases an overload signature" {
     try expect_parse("abstract class A { abstract m(): void; n() {} }",
         parse_statements.parse_statement_list_item,

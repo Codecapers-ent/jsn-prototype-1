@@ -53,6 +53,7 @@ const syntax_tree = @import("lib/syntax-tree.zig");
 const syntax_tree_printer = @import("lib/syntax-tree-printer.zig");
 const target_module = @import("lib/target.zig");
 const tokenizer = @import("lib/tokenizer.zig");
+const ts_parse_ambient = @import("lib/ts-parse-ambient.zig");
 const ts_parse_classes = @import("lib/ts-parse-classes.zig");
 const ts_parse_control_flow = @import("lib/ts-parse-control-flow.zig");
 const ts_parse_functions = @import("lib/ts-parse-functions.zig");
@@ -766,6 +767,7 @@ test {
     _ = ts_parse_scopes;
     _ = ts_parse_statements;
     _ = ts_parse_type_declarations;
+    _ = ts_parse_ambient;
     _ = ts_parse_types;
     _ = ts_parser;
     _ = worker_allocator;
