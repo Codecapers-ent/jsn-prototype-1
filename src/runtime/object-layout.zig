@@ -70,6 +70,7 @@ pub const ObjectClass = enum(u8) {
     disposable_stack,
     async_disposable_stack,
     intl_collator,
+    intl_date_time_format,
     intl_list_format,
     intl_locale,
     intl_number_format,

@@ -7,6 +7,9 @@
 
 const std = @import("std");
 const conversions = @import("../conversions.zig");
+const date_format = @import("intl-date-format.zig");
+const date_time_format = @import("intl-date-time-format.zig");
+const time_zone = @import("intl-time-zone.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
@@ -707,264 +710,34 @@ pub fn formatter(comptime form: Format) define.NativeBody {
 }
 
 //
-// toLocaleString, toLocaleDateString and toLocaleTimeString(locales, options). Without ECMA-402
-// the format is implementation-defined: jsn writes node's en-US form for every locale (no locale
-// data), reading only the options timeZone ("UTC" and its aliases, else local time), hour12,
-// weekday, year, month, day, hour, minute and second.
-//
-
-//
-// A text component option: absent, "numeric", "2-digit", "long", "short" or "narrow".
-//
-pub const Component = enum { absent, numeric, two_digit, long, short, narrow };
-
-//
-// What a toLocale method writes.
-//
-pub const LocaleStyle = struct {
-    weekday: Component = .absent,
-    year: Component = .absent,
-    month: Component = .absent,
-    day: Component = .absent,
-    hour: Component = .absent,
-    minute: Component = .absent,
-    second: Component = .absent,
-    hour12: bool = true,
-    utc: bool = false,
-
-    //
-    // Fills in the defaults of `form` when no component was given (ToDateTimeOptions).
-    //
-    pub fn with_defaults(style: LocaleStyle, form: Format) LocaleStyle {
-        var result = style;
-        const has_date = style.weekday != .absent or style.year != .absent or style.month != .absent or
-            style.day != .absent;
-        const has_time = style.hour != .absent or style.minute != .absent or style.second != .absent;
-        if ((form == .date and !has_date) or (form == .full and !has_date and !has_time)) {
-            result.year = .numeric;
-            result.month = .numeric;
-            result.day = .numeric;
-        }
-        if ((form == .time and !has_time) or (form == .full and !has_date and !has_time)) {
-            result.hour = .numeric;
-            result.minute = .numeric;
-            result.second = .numeric;
-        }
-        return result;
-    }
-};
-
-const long_weekday_names = [7][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
-const long_month_names = [12][]const u8{
-    "January", "February", "March",     "April",   "May",      "June",
-    "July",    "August",   "September", "October", "November", "December",
-};
-
-//
-// Returns the Component a string option names, or null for an unknown value.
-//
-pub fn component_of(text: []const u8) ?Component {
-    const names = [_]struct { []const u8, Component }{
-        .{ "numeric", .numeric }, .{ "2-digit", .two_digit }, .{ "long", .long },
-        .{ "short", .short },     .{ "narrow", .narrow },
-    };
-    for (names) |entry| {
-        if (std.mem.eql(u8, entry[0], text)) {
-            return entry[1];
-        }
-    }
-    return null;
-}
-
-//
-// Returns true when a timeZone option names UTC.
-//
-pub fn is_utc_zone(text: []const u8) bool {
-    const names = [_][]const u8{ "utc", "etc/utc", "gmt", "etc/gmt", "z", "zulu", "universal", "etc/universal" };
-    var lower: [16]u8 = undefined;
-    if (text.len > lower.len) {
-        return false;
-    }
-    const folded = std.ascii.lowerString(&lower, text);
-    for (names) |name| {
-        if (std.mem.eql(u8, name, folded)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-//
-// Reads ASCII text of a string value into `buffer`, or null when it does not fit.
-//
-fn ascii_of(rt: *Runtime, value: Value, buffer: []u8) ?[]const u8 {
-    const units = string.units_of(rt, value);
-    const length = string.units_length(units);
-    if (length > buffer.len) {
-        return null;
-    }
-    for (0..length) |index| {
-        const unit = string.unit_at(units, index);
-        buffer[index] = if (unit > 0x7f) '?' else @intCast(unit);
-    }
-    return buffer[0..length];
-}
-
-//
-// Reads the options object of a toLocale call.
-//
-pub fn read_locale_style(rt: *Runtime, options: Value) Thrown!LocaleStyle {
-    var style: LocaleStyle = .{};
-    if (options == value_module.undefined_value) {
-        return style;
-    }
-    const target = try conversions.to_object(rt, options);
-    const names = [_][]const u8{ "weekday", "year", "month", "day", "hour", "minute", "second" };
-    inline for (names) |name| {
-        const option = try object.get(rt, target, define.key_of(rt, name), target);
-        if (option != value_module.undefined_value) {
-            const text = try conversions.to_string(rt, option);
-            var buffer: [16]u8 = undefined;
-            const component = component_of(ascii_of(rt, text, &buffer) orelse "") orelse {
-                return errors.throw_range_error(rt, "Value out of range for Intl.DateTimeFormat options property " ++ name);
-            };
-            @field(style, name) = component;
-        }
-    }
-    const hour12 = try object.get(rt, target, define.key_of(rt, "hour12"), target);
-    if (hour12 != value_module.undefined_value) {
-        style.hour12 = conversions.to_boolean(hour12);
-    }
-    const zone = try object.get(rt, target, define.key_of(rt, "timeZone"), target);
-    if (zone != value_module.undefined_value) {
-        const text = try conversions.to_string(rt, zone);
-        var buffer: [64]u8 = undefined;
-        style.utc = is_utc_zone(ascii_of(rt, text, &buffer) orelse "");
-    }
-    return style;
-}
-
-//
-// Writes the fields of a (local or UTC) time value in node's en-US form for `style`.
-//
-pub fn write_locale(writer: *std.Io.Writer, fields: Fields, style: LocaleStyle) std.Io.Writer.Error!void {
-    const values = fields.values;
-    const weekday: usize = @intFromFloat(fields.weekday);
-    const month: usize = @intFromFloat(values[field.month]);
-    const day: u64 = @intFromFloat(values[field.date]);
-    const year: i64 = @intFromFloat(values[field.year]);
-    const textual = style.month == .long or style.month == .short or style.month == .narrow;
-    var wrote = false;
-    if (style.weekday != .absent) {
-        const name = long_weekday_names[weekday];
-        try writer.writeAll(switch (style.weekday) {
-            .long => name,
-            .narrow => name[0..1],
-            else => name[0..3],
-        });
-        wrote = true;
-    }
-    if (textual) {
-        if (wrote) try writer.writeAll(", ");
-        const name = long_month_names[month];
-        try writer.writeAll(switch (style.month) {
-            .long => name,
-            .narrow => name[0..1],
-            else => name[0..3],
-        });
-        if (style.day != .absent) {
-            try writer.writeByte(' ');
-            try write_number(writer, day, style.day);
-            if (style.year != .absent) try writer.writeByte(',');
-        }
-        if (style.year != .absent) {
-            try writer.writeByte(' ');
-            try write_year_component(writer, year, style.year);
-        }
-        wrote = true;
-    } else if (style.month != .absent or style.day != .absent or style.year != .absent) {
-        if (wrote) try writer.writeAll(", ");
-        var parts: u8 = 0;
-        if (style.month != .absent) {
-            try write_number(writer, @intCast(month + 1), style.month);
-            parts += 1;
-        }
-        if (style.day != .absent) {
-            if (parts > 0) try writer.writeByte('/');
-            try write_number(writer, day, style.day);
-            parts += 1;
-        }
-        if (style.year != .absent) {
-            if (parts > 0) try writer.writeByte('/');
-            try write_year_component(writer, year, style.year);
-        }
-        wrote = true;
-    }
-    if (style.hour == .absent and style.minute == .absent and style.second == .absent) {
-        return;
-    }
-    if (wrote) try writer.writeAll(", ");
-    const hours: u64 = @intFromFloat(values[field.hours]);
-    var shown_hour = hours;
-    if (style.hour12) {
-        shown_hour = if (hours % 12 == 0) 12 else hours % 12;
-    }
-    var parts: u8 = 0;
-    if (style.hour != .absent) {
-        const two = style.hour == .two_digit or (!style.hour12 and style.minute != .absent);
-        try write_number(writer, shown_hour, if (two) .two_digit else .numeric);
-        parts += 1;
-    }
-    if (style.minute != .absent) {
-        if (parts > 0) try writer.writeByte(':');
-        const minutes: u64 = @intFromFloat(values[field.minutes]);
-        try write_number(writer, minutes, if (parts > 0 or style.second != .absent) .two_digit else style.minute);
-        parts += 1;
-    }
-    if (style.second != .absent) {
-        if (parts > 0) try writer.writeByte(':');
-        const seconds: u64 = @intFromFloat(values[field.seconds]);
-        try write_number(writer, seconds, if (parts > 0) .two_digit else style.second);
-    }
-    if (style.hour12 and style.hour != .absent) {
-        try writer.writeAll(if (hours < 12) " AM" else " PM");
-    }
-}
-
-fn write_number(writer: *std.Io.Writer, number: u64, component: Component) std.Io.Writer.Error!void {
-    if (component == .two_digit) {
-        try writer.print("{d:0>2}", .{number % 100});
-    } else {
-        try writer.print("{d}", .{number});
-    }
-}
-
-fn write_year_component(writer: *std.Io.Writer, year: i64, component: Component) std.Io.Writer.Error!void {
-    if (component == .two_digit) {
-        try writer.print("{d:0>2}", .{@abs(year) % 100});
-    } else if (year <= 0) {
-        try writer.print("{d} BC", .{1 - year});
-    } else {
-        try writer.print("{d}", .{year});
-    }
-}
-
-//
-// The body of toLocaleString, toLocaleDateString or toLocaleTimeString.
+// The body of toLocaleString, toLocaleDateString or toLocaleTimeString: an Intl.DateTimeFormat
+// made from the arguments (ToDateTimeOptions' required fields and defaults by form) formats the
+// time. Without a timeZone option the time shows in local time: the zone of the host's offset
+// at that time, or UTC when the offset is zero.
 //
 pub fn locale_formatter(comptime form: Format) define.NativeBody {
     const Body = struct {
         pub fn body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             const time = try this_time_value(rt, call.this);
-            const style = (try read_locale_style(rt, argument(call, 1))).with_defaults(form);
             if (std.math.isNan(time)) {
                 return string.string_from_latin1(rt, "Invalid Date");
             }
-            const shown = if (style.utc) time else local_time(rt, time);
-            var buffer: [160]u8 = undefined;
-            var writer: std.Io.Writer = .fixed(&buffer);
-            write_locale(&writer, fields_of(shown), style) catch unreachable;
-            return string.string_from_latin1(rt, writer.buffered());
+            const required: date_time_format.Required = switch (form) {
+                .date => .date,
+                .time => .time,
+                else => .any,
+            };
+            const defaults: date_time_format.Defaults = switch (form) {
+                .date => .date,
+                .time => .time,
+                else => .all,
+            };
+            const made = try date_time_format.create(rt, value_module.undefined_value, argument(call, 0), argument(call, 1), required, defaults);
+            const minutes = platform_module.local_offset_minutes(&rt.platform, @intFromFloat(time));
+            const local: time_zone.TimeZone = if (minutes == 0) time_zone.utc() else .{ .offset = minutes };
+            var output: date_format.Output = undefined;
+            date_time_format.format_time_or_in(rt, made, time, local, &output);
+            return string.string_from_wtf8(rt, output.slice());
         }
     };
     return Body.body;

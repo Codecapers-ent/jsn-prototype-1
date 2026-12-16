@@ -200,38 +200,20 @@ test "Date constructor, statics and UTC methods" {
     try test_runtime.expect_value(test_runtime.call(rt, "Date.prototype.toJSON", invalid, &.{}), value_module.null_value);
 }
 
-fn expect_locale(expected: []const u8, time: f64, style: date.LocaleStyle, form: date.Format) !void {
-    var buffer: [160]u8 = undefined;
-    var writer: std.Io.Writer = .fixed(&buffer);
-    try date.write_locale(&writer, date.fields_of(time), style.with_defaults(form));
-    try std.testing.expectEqualStrings(expected, writer.buffered());
-}
-
-test "write_locale writes node's en-US forms" {
-    const time: f64 = 1706738709000; // 2024-01-31T22:05:09Z, a Wednesday
-    try expect_locale("1/31/2024, 10:05:09 PM", time, .{}, .full);
-    try expect_locale("1/31/2024", time, .{}, .date);
-    try expect_locale("10:05:09 PM", time, .{}, .time);
-    try expect_locale("22:05:09", time, .{ .hour12 = false }, .time);
-    try expect_locale("January 31, 2024", time, .{ .year = .numeric, .month = .long, .day = .numeric }, .date);
-    try expect_locale("Wednesday, Jan 31", time, .{ .weekday = .long, .month = .short, .day = .numeric }, .date);
-    try expect_locale("W, J 2024", time, .{ .weekday = .narrow, .month = .narrow, .year = .numeric }, .date);
-    try expect_locale("Wed, 01/31/24", time, .{ .weekday = .short, .month = .two_digit, .day = .two_digit, .year = .two_digit }, .date);
-    try expect_locale("2024", time, .{ .year = .numeric }, .full);
-    try expect_locale("31, 10 PM", time, .{ .day = .numeric, .hour = .numeric }, .full);
-    try expect_locale("05:09", time, .{ .minute = .numeric, .second = .numeric }, .time);
-    try expect_locale("09", time, .{ .second = .two_digit }, .time);
-    try expect_locale("12 AM", 0, .{ .hour = .numeric }, .time);
-    try expect_locale("1 BC", date.make_date(date.make_day(0, 0, 1), 0), .{ .year = .numeric }, .date);
-}
-
-test "component_of and is_utc_zone read option values" {
-    try expectEqual(date.Component.two_digit, date.component_of("2-digit").?);
-    try expectEqual(@as(?date.Component, null), date.component_of("wide"));
-    try expect(date.is_utc_zone("UTC"));
-    try expect(date.is_utc_zone("Etc/GMT"));
-    try expect(!date.is_utc_zone("America/New_York"));
-    try expect(!date.is_utc_zone("Europe/Amsterdam/Long"));
+test "toLocaleString, toLocaleDateString and toLocaleTimeString write local time in en-US" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const n = test_runtime.number;
+    const call = test_runtime.call;
+    // new Date(2000, 0, 1, 13, 4, 5) is local time, so it reads back the same in any time zone.
+    const local = test_runtime.construct(rt, "Date", &.{ n(2000), n(0), n(1), n(13), n(4), n(5) }).value;
+    try test_runtime.expect_text(rt, call(rt, "Date.prototype.toLocaleString", local, &.{}), "1/1/2000, 1:04:05 PM");
+    try test_runtime.expect_text(rt, call(rt, "Date.prototype.toLocaleDateString", local, &.{}), "1/1/2000");
+    try test_runtime.expect_text(rt, call(rt, "Date.prototype.toLocaleTimeString", local, &.{}), "1:04:05 PM");
+    const invalid = test_runtime.construct(rt, "Date", &.{n(std.math.nan(f64))}).value;
+    try test_runtime.expect_text(rt, call(rt, "Date.prototype.toLocaleString", invalid, &.{}), "Invalid Date");
 }
 
 test "local time getters, setters, setYear and Date.parse agree with the time zone offset" {

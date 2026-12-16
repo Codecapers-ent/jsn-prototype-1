@@ -250,7 +250,7 @@ The integer-indexed exotic object methods in `typed-array-object.zig` return nul
 
 **String forms.** `toString`, `toDateString`, `toTimeString` and `toUTCString` follow the specification's formats. The zone is written as `GMT+hhmm`. At offset 0 it adds ` (Coordinated Universal Time)`, as V8 does, but at any other offset it writes no zone name, where node writes one such as `(Australian Eastern Daylight Time)`. So `toString` differs from node's in any zone but UTC.
 
-The `toLocale` methods have no locale data: they write node's `en-US` form for every locale, and read only the `timeZone` option (UTC and its aliases, otherwise local time), `hour12`, `weekday`, `year`, `month`, `day`, `hour`, `minute` and `second`.
+The `toLocale` methods make an `Intl.DateTimeFormat` from their arguments and format with it, so they honour every option, in English for every locale. Without a `timeZone` option they write local time: the time in a zone of the platform's offset at that moment, or in UTC when the offset is 0. [intl.md](intl.md#datetimeformat) explains the formatter.
 
 **Parsing.** `Date.parse` and the constructor read the ISO format the specification defines with `parse_iso`, and otherwise the forms `toString` and `toUTCString` write, and similar ones, with `parse_legacy`. A date without a zone is local time, except an ISO date with no time, which is UTC, as the specification says.
 

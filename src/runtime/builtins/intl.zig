@@ -22,7 +22,9 @@ const global_object = @import("global-object.zig");
 const list_format = @import("intl-list-format.zig");
 const locale_service = @import("intl-locale.zig");
 const locale_tag = @import("intl-locale-tag.zig");
+const date_time_format = @import("intl-date-time-format.zig");
 const number_format = @import("intl-number-format.zig");
+const time_zone = @import("intl-time-zone.zig");
 const plural_rules = @import("intl-plural-rules.zig");
 const display_names = @import("intl-display-names.zig");
 const duration_format = @import("intl-duration-format.zig");
@@ -67,6 +69,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, intl, "getCanonicalLocales", get_canonical_locales, 1);
     _ = define.define_method(rt, intl, "supportedValuesOf", supported_values_of, 1);
     // In node's order.
+    define_service(rt, intl, "DateTimeFormat", date_time_format.install(rt));
     define_service(rt, intl, "NumberFormat", number_format.install(rt));
     define_service(rt, intl, "Collator", collator.install(rt));
     define_service(rt, intl, "PluralRules", plural_rules.install(rt));
@@ -513,12 +516,12 @@ pub const sanctioned_units = [_][]const u8{
 };
 
 //
-// The calendars, collations, numbering systems and time zones jsn's services support.
+// The calendars, collations and numbering systems jsn's services support (the time zones are
+// intl-time-zone.zig's).
 //
 pub const supported_calendars = [_][]const u8{"gregory"};
 pub const supported_collations = [_][]const u8{};
 pub const supported_numbering_systems = [_][]const u8{"latn"};
-pub const supported_time_zones = [_][]const u8{"UTC"};
 
 fn array_of_texts(rt: *Runtime, texts: []const []const u8) Value {
     const result = array.create_array(rt, texts.len);
@@ -536,7 +539,13 @@ pub fn supported_values_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (string.equals_latin1(rt, key, "calendar")) return array_of_texts(rt, &supported_calendars);
     if (string.equals_latin1(rt, key, "collation")) return array_of_texts(rt, &supported_collations);
     if (string.equals_latin1(rt, key, "numberingSystem")) return array_of_texts(rt, &supported_numbering_systems);
-    if (string.equals_latin1(rt, key, "timeZone")) return array_of_texts(rt, &supported_time_zones);
+    if (string.equals_latin1(rt, key, "timeZone")) {
+        const result = array.create_array(rt, time_zone.supported_count());
+        for (0..time_zone.supported_count()) |position| {
+            array.append(rt, result, string.string_from_latin1(rt, time_zone.supported_at(position)));
+        }
+        return result;
+    }
     if (string.equals_latin1(rt, key, "unit")) return array_of_texts(rt, &sanctioned_units);
     if (string.equals_latin1(rt, key, "currency")) {
         const result = array.create_array(rt, currency_table.currencies.len);
@@ -564,4 +573,9 @@ test {
     _ = @import("intl-duration-format.zig");
     _ = @import("intl-display-names.zig");
     _ = @import("duration-record.zig");
+    _ = @import("intl-time-zone.zig");
+    _ = @import("intl-date-pattern.zig");
+    _ = @import("intl-date-format.zig");
+    _ = @import("intl-date-interval.zig");
+    _ = @import("intl-date-time-format.zig");
 }
