@@ -7,12 +7,16 @@ clearTimeout(cancelled);
 setTimeout(() => {
   console.log("timeout");
   setTimeout(() => console.log("second timeout"), 0);
-  setImmediate(() => console.log("immediate runs before the next timers"));
+  setImmediate(() => {
+    console.log("immediate runs before the next timers");
+    // Started here, the interval's first tick comes after the second timeout however slow the
+    // machine is, since both wait 1 ms and the second timeout was set first.
+    let ticks = 0;
+    const interval = setInterval(() => {
+      ticks += 1;
+      console.log("tick", ticks);
+      if (ticks === 3) clearInterval(interval);
+    }, 1);
+  });
 }, 0);
 queueMicrotask(() => console.log("microtask"));
-let ticks = 0;
-const interval = setInterval(() => {
-  ticks += 1;
-  console.log("tick", ticks);
-  if (ticks === 3) clearInterval(interval);
-}, 1);
