@@ -28,6 +28,7 @@ const time_zone = @import("intl-time-zone.zig");
 const plural_rules = @import("intl-plural-rules.zig");
 const display_names = @import("intl-display-names.zig");
 const duration_format = @import("intl-duration-format.zig");
+const segmenter = @import("intl-segmenter.zig");
 const relative_time_format = @import("intl-relative-time-format.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
@@ -77,6 +78,7 @@ pub fn install(rt: *Runtime) void {
     define_service(rt, intl, "ListFormat", list_format.install(rt));
     define_service(rt, intl, "Locale", locale_service.install(rt));
     define_service(rt, intl, "DisplayNames", display_names.install(rt));
+    define_service(rt, intl, "Segmenter", segmenter.install(rt));
     define_service(rt, intl, "DurationFormat", duration_format.install(rt));
     define.define_string_tag(rt, intl, "Intl");
     global_object.define_global(rt, "Intl", intl);
@@ -572,6 +574,7 @@ test {
     _ = @import("intl-relative-time-format.zig");
     _ = @import("intl-duration-format.zig");
     _ = @import("intl-display-names.zig");
+    _ = @import("intl-segmenter.zig");
     _ = @import("duration-record.zig");
     _ = @import("intl-time-zone.zig");
     _ = @import("intl-date-pattern.zig");
