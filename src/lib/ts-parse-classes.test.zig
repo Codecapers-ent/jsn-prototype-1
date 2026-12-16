@@ -12,6 +12,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
+const parse_types = @import("ts-parse-types.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 
@@ -609,6 +610,162 @@ test "parse_class_element erases type parameters, `?`, `!` and field types" {
     for (cases) |case| {
         try expectEqualStrings(case[1], try parse_element_source(gpa, case[0], false, &buffer));
     }
+}
+
+test "parse_class_element erases TypeScript's modifiers before and after static" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    const cases = [_][2][]const u8{
+        .{
+            "public m() {}",
+            "method_definition{ key=identifier:m value=function_expression{ params=[]" ++
+                " body=block_statement[] } kind=method }",
+        },
+        .{
+            "private static readonly x = 1",
+            "property_definition{ key=identifier:x value=numeric_literal:1 is_static }",
+        },
+        .{
+            "static protected override async *m() {}",
+            "method_definition{ key=identifier:m value=function_expression{ params=[]" ++
+                " body=block_statement[] is_async is_generator } kind=method is_static }",
+        },
+        .{
+            "public get [k]() {}",
+            "method_definition{ key=identifier:k value=function_expression{ params=[]" ++
+                " body=block_statement[] } kind=get is_computed }",
+        },
+        .{
+            "readonly #a = 1",
+            "property_definition{ key=private_identifier:a value=numeric_literal:1 }",
+        },
+        .{
+            "protected 'b'?: string",
+            "property_definition{ key=string_literal:b }",
+        },
+    };
+    for (cases) |case| {
+        try expectEqualStrings(case[1], try parse_element_source(gpa, case[0], false, &buffer));
+    }
+}
+
+test "parse_class_element reads a modifier word with no name after it as a name" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    const cases = [_][2][]const u8{
+        .{
+            "readonly = 3",
+            "property_definition{ key=identifier:readonly value=numeric_literal:3 }",
+        },
+        .{
+            "public;",
+            "property_definition{ key=identifier:public }",
+        },
+        .{
+            "declare() {}",
+            "method_definition{ key=identifier:declare value=function_expression{ params=[]" ++
+                " body=block_statement[] } kind=method }",
+        },
+        .{
+            "static abstract",
+            "property_definition{ key=identifier:abstract is_static }",
+        },
+        .{
+            "private readonly",
+            "property_definition{ key=identifier:readonly }",
+        },
+    };
+    for (cases) |case| {
+        try expectEqualStrings(case[1], try parse_element_source(gpa, case[0], false, &buffer));
+    }
+    try expectEqual(2, try parse_elements(gpa, "public\nx"));
+    try expectEqual(2, try parse_elements(gpa, "override\nm() {}"));
+}
+
+test "parse_class_element erases signatures and abstract and declared elements" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    const cases = [_][2][]const u8{
+        .{ "m(a: string): void;", "null" },
+        .{ "constructor(a: string)", "null" },
+        .{ "abstract m(): void;", "null" },
+        .{ "protected abstract get x(): number", "null" },
+        .{ "abstract x: number;", "null" },
+        .{ "declare y: string", "null" },
+        .{ "static declare z", "null" },
+        .{ "declare readonly #w: number", "null" },
+    };
+    for (cases) |case| {
+        try expectEqualStrings(case[1], try parse_element_source(gpa, case[0], false, &buffer));
+    }
+    try expect_elements_error("abstract x = ", false, 1, 14);
+}
+
+test "parse_class_element allows constructor signatures before the one constructor" {
+    const gpa = std.testing.allocator;
+    try expectEqual(
+        3,
+        try parse_elements(
+            gpa,
+            "constructor(a: string); constructor(a: number); constructor(a) {}",
+        ),
+    );
+    try expect_elements_error("constructor() {} constructor(a: string);", false, 1, 18);
+    try expect_elements_error("constructor(); constructor() {} constructor() {}", false, 1, 33);
+}
+
+test "__parse_class_element_modifiers reads modifiers before a name or `*` on their line" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(
+        gpa,
+        &test_parser,
+        "public readonly a abstract *b declare 1 private\nc override = protected",
+    );
+    defer deinit_test_parser(gpa, &test_parser);
+
+    const parser = &test_parser.parser;
+    try expect(!try parse_classes.__parse_class_element_modifiers(gpa, parser));
+    try expect(parse_types.is_contextual_word(&parser.current, "a"));
+    try skip_tokens(gpa, &test_parser, 1);
+    try expect(try parse_classes.__parse_class_element_modifiers(gpa, parser));
+    try expectEqual(.star, parser.current.kind);
+    try skip_tokens(gpa, &test_parser, 2);
+    try expect(try parse_classes.__parse_class_element_modifiers(gpa, parser));
+    try expectEqual(.numeric_literal, parser.current.kind);
+    try skip_tokens(gpa, &test_parser, 1);
+    try expect(!try parse_classes.__parse_class_element_modifiers(gpa, parser));
+    try expect(parse_types.is_contextual_word(&parser.current, "private"));
+    try skip_tokens(gpa, &test_parser, 2);
+    try expect(!try parse_classes.__parse_class_element_modifiers(gpa, parser));
+    try expect(parse_types.is_contextual_word(&parser.current, "override"));
+}
+
+//
+// Reads `source` with a parser and returns whether its first token is a class element modifier,
+// by __parse_class_element_is_modifier_word.
+//
+fn is_modifier_word(source: []const u8) !bool {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    return parse_classes.__parse_class_element_is_modifier_word(&test_parser.parser);
+}
+
+test "__parse_class_element_is_modifier_word accepts the seven modifiers with no escape" {
+    const words = [_][]const u8{
+        "public", "private", "protected", "readonly", "override", "abstract", "declare",
+    };
+    for (words) |word| {
+        try expect(try is_modifier_word(word));
+    }
+    try expect(!try is_modifier_word("static"));
+    try expect(!try is_modifier_word("publics"));
+    try expect(!try is_modifier_word("p\\u0075blic"));
+    try expect(!try is_modifier_word("'public'"));
+    try expect(!try is_modifier_word("#public"));
 }
 
 test "parse_class_element refuses bad type parameters and field types" {
@@ -1471,7 +1628,7 @@ fn expect_method(
     );
     if (expected) |text| {
         const node = try result;
-        try expect_tree(&test_parser, node, text);
+        try expect_tree(&test_parser, node.?, text);
         try expectEqual(.end_of_file, parser.current.kind);
         return;
     }

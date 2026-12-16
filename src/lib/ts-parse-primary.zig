@@ -454,14 +454,15 @@ pub fn __parse_property_definition_method(
     if (parser.current.kind != .left_parenthesis and parser.current.kind != .less) {
         return parser_module.fail(parser, parser.current.location, "Expected `(` here.");
     }
-    const value = try parse_functions.parse_method(
+    // A method of an object literal always has a body, so it is never null.
+    const value = (try parse_functions.parse_method(
         gpa,
         parser,
         options.kind,
         options.is_async,
         options.is_generator,
         parser.current.location,
-    );
+    )).?;
     parser_module.node_pointer(parser, value).data.function_expression.source_start =
         parser_module.source_offset(parser, location);
     var kind: syntax_tree.PropertyKind = .init;

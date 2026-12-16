@@ -244,7 +244,9 @@ pub fn __parse_class_heritage(gpa: Allocator, parser: *Parser) ParseError!?NodeI
 // field, a static block, or a `;`, which is no element and returns null. `static`, `async`,
 // `get` and `set` are modifiers only when an element name follows them, and `async` only with no
 // line break after it, so `static() {}`, `get = 1` and `async` on a line of its own are elements
-// with that name. A `?` after the name, which makes the method or field optional, is erased. The
+// with that name. TypeScript's modifiers, such as `private`, `readonly` and `abstract`, stand
+// before or after `static` and are erased, and an `abstract` or `declare` field is erased whole.
+// A `?` after the name, which makes the method or field optional, is erased. The
 // element is checked against `class_state`, which it updates. Returns a MethodDefinition,
 // PropertyDefinition or StaticBlock node.
 //
@@ -259,9 +261,10 @@ pub fn parse_class_element(
         return null;
     }
     const location = parser.current.location;
+    var is_erased = try __parse_class_element_modifiers(gpa, parser);
     // A modifier word that turns out to be the element's name, with where it stands.
     var name_word: ?[]const u8 = null;
-    var name_word_location = location;
+    var name_word_location = parser.current.location;
     var is_static = false;
     if (parser_module.is_keyword(parser, .static)) {
         try parser_module.advance(gpa, parser);
@@ -274,8 +277,12 @@ pub fn parse_class_element(
             name_word = "static";
         }
     }
-    // A method's source text starts after `static`, at its first other modifier or its name.
-    var method_start = parser_module.source_offset(parser, location);
+    if (is_static and try __parse_class_element_modifiers(gpa, parser)) {
+        is_erased = true;
+    }
+    // A method's source text starts after `static` and TypeScript's modifiers, at its first other
+    // modifier or its name.
+    var method_start = parser_module.source_offset(parser, name_word_location);
     if (is_static) {
         method_start = parser.current.start;
     }
@@ -347,7 +354,59 @@ pub fn parse_class_element(
             .is_generator = is_generator,
         });
     }
-    return try __parse_class_element_field(gpa, parser, class_state, element);
+    const field = try __parse_class_element_field(gpa, parser, class_state, element);
+    if (is_erased) {
+        return null;
+    }
+    return field;
+}
+
+//
+// Reads TypeScript's modifiers of a class element for parse_class_element, before or after
+// `static`: `public`, `private`, `protected`, `readonly`, `override`, `abstract` and `declare`.
+// Each is a modifier only when an element name or `*` follows it on its line, and a name
+// otherwise. The modifiers are erased. Returns whether one was `abstract` or `declare`, which
+// erase the whole element.
+//
+pub fn __parse_class_element_modifiers(gpa: Allocator, parser: *Parser) ParseError!bool {
+    var is_erased = false;
+    while (__parse_class_element_is_modifier_word(parser)) {
+        const next = try parser_module.peek(gpa, parser);
+        const is_followed = next.kind == .identifier or next.kind == .private_name or
+            next.kind == .string_literal or next.kind == .numeric_literal or
+            next.kind == .bigint_literal or next.kind == .left_bracket or next.kind == .star;
+        if (!is_followed or next.newline_before) {
+            break;
+        }
+        const is_abstract = parse_types.is_contextual_word(&parser.current, "abstract");
+        if (is_abstract or parse_types.is_contextual_word(&parser.current, "declare")) {
+            is_erased = true;
+        }
+        try parser_module.advance(gpa, parser);
+    }
+    assert(!is_erased or parser.previous_end > 0);
+    return is_erased;
+}
+
+//
+// Returns whether the current token spells one of TypeScript's class element modifiers, with
+// no escape.
+//
+pub fn __parse_class_element_is_modifier_word(parser: *const Parser) bool {
+    const token = &parser.current;
+    if (token.kind != .identifier or token.is_escaped) {
+        return false;
+    }
+    const words = [_][]const u8{
+        "public", "private", "protected", "readonly", "override", "abstract", "declare",
+    };
+    for (words) |word| {
+        if (parse_types.is_contextual_word(token, word)) {
+            return true;
+        }
+    }
+    assert(token.kind == .identifier);
+    return false;
 }
 
 //
@@ -443,8 +502,9 @@ pub fn __parse_class_element_private_name(gpa: Allocator, parser: *Parser) Parse
 //
 // Parses the parameters and body of the method `element` with `modifiers`, the current token at
 // the `(` or the `<` of its type parameters, checks it against `class_state` and returns its
-// MethodDefinition node. A method named `constructor` that is not static is the constructor,
-// which must be an ordinary method and the only one.
+// MethodDefinition node, or null for an overload or abstract signature with no body, which is
+// erased. A method named `constructor` that is not static is the constructor, which must be an
+// ordinary method and the only one with a body.
 //
 pub fn __parse_class_element_method(
     gpa: Allocator,
@@ -452,7 +512,7 @@ pub fn __parse_class_element_method(
     class_state: *ClassState,
     element: Element,
     modifiers: MethodModifiers,
-) ParseError!NodeIndex {
+) ParseError!?NodeIndex {
     assert(element.location.line >= 1);
 
     const key_location = syntax_tree.node_at(parser.tree, element.key).location;
@@ -489,7 +549,6 @@ pub fn __parse_class_element_method(
                 "A class can have only one constructor.",
             );
         }
-        class_state.has_constructor = true;
         kind = .constructor;
         method_kind = .constructor;
         if (class_state.has_super_class) {
@@ -514,10 +573,13 @@ pub fn __parse_class_element_method(
         modifiers.is_async,
         modifiers.is_generator,
         parser.current.location,
-    );
+    ) orelse return null;
+    if (kind == .constructor) {
+        class_state.has_constructor = true;
+    }
     parser_module.node_pointer(parser, value).data.function_expression.source_start =
         element.method_start;
-    return parser_module.add_node(gpa, parser, element.location, .{
+    return try parser_module.add_node(gpa, parser, element.location, .{
         .method_definition = .{
             .key = element.key,
             .value = value,

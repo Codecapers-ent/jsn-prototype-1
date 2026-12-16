@@ -568,6 +568,35 @@ test "parse_export_declaration erases an exported interface or type alias" {
     );
 }
 
+test "parse_export_declaration erases an exported overload and reads an abstract class" {
+    const export_declaration = parse_modules.parse_export_declaration;
+    try expect_parse("export function f(a: string): void;", export_declaration,
+        \\EmptyStatement
+        \\
+    );
+    try expect_parse("export abstract class A {}", export_declaration,
+        \\ExportNamedDeclaration
+        \\  declaration: ClassDeclaration
+        \\    id: Identifier A
+        \\    body: ClassBody
+        \\
+    );
+    try expect_parse("export default abstract class {}", export_declaration,
+        \\ExportDefaultDeclaration
+        \\  declaration: ClassDeclaration
+        \\    body: ClassBody
+        \\
+    );
+    try expect_module_ok("export function f(): void; export function f() {}");
+    try expect_module_ok("export function g(): void;\nfunction g() {}");
+    try expect_module_error(
+        "export abstract\nclass A {}",
+        1,
+        8,
+        "Expected a declaration, `default`, `{` or `*` after `export`.",
+    );
+}
+
 test "parse_export_declaration exports each name a declaration binds" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;

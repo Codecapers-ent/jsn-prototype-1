@@ -220,6 +220,78 @@ test "parse_statement_list_item erases an interface or a type alias" {
     );
 }
 
+test "parse_statement_list_item reads an abstract class and erases an overload signature" {
+    try expect_parse("abstract class A { abstract m(): void; n() {} }",
+        parse_statements.parse_statement_list_item,
+        \\ClassDeclaration
+        \\  id: Identifier A
+        \\  body: ClassBody
+        \\    body:
+        \\      MethodDefinition kind=method
+        \\        key: Identifier n
+        \\        value: FunctionExpression
+        \\          body: BlockStatement
+        \\
+    );
+    try expect_parse("function f(a: string): void;", parse_statements.parse_statement_list_item,
+        \\EmptyStatement
+        \\
+    );
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "abstract\nclass B {}");
+    defer deinit_fixture(gpa, &fixture);
+    const first = try parse_statements.parse_statement_list_item(gpa, &fixture.parser);
+    try expect_tree(&fixture, first,
+        \\ExpressionStatement
+        \\  expression: Identifier abstract
+        \\
+    );
+    try expect(parser_module.is_keyword(&fixture.parser, .class));
+}
+
+test "is_abstract_class_start needs `abstract` and `class` on one line" {
+    const cases = [_]struct {
+        source: []const u8,
+        is_start: bool,
+    }{
+        .{
+            .source = "abstract class",
+            .is_start = true,
+        },
+        .{
+            .source = "abstract\nclass",
+            .is_start = false,
+        },
+        .{
+            .source = "abstract x",
+            .is_start = false,
+        },
+        .{
+            .source = "abstract \\u0063lass",
+            .is_start = false,
+        },
+        .{
+            .source = "\\u0061bstract class",
+            .is_start = false,
+        },
+        .{
+            .source = "other class",
+            .is_start = false,
+        },
+    };
+    const gpa = std.testing.allocator;
+    for (cases) |case| {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, case.source);
+        defer deinit_fixture(gpa, &fixture);
+        try expectEqual(
+            case.is_start,
+            try parse_statements.is_abstract_class_start(gpa, &fixture.parser),
+        );
+    }
+}
+
 test "parse_statement_list_item parses `async` before a line break as an expression" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;
@@ -928,7 +1000,8 @@ test "parse_statement_list_item frees everything when an allocation fails" {
         \\async function g() { return h; }
         \\interface I { a: string }
         \\type T = I[];
-        \\class C {}
+        \\function k(): void;
+        \\abstract class C { abstract m(): void; private n = 1; }
         \\throw i;
     });
 }

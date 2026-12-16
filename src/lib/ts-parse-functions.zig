@@ -64,17 +64,19 @@ pub const FunctionParts = struct {
     params: NodeList,
 
     //
-    // The BlockStatement of the body.
+    // The BlockStatement of the body, or null for an overload signature, which has none.
     //
-    body: NodeIndex,
+    body: ?NodeIndex,
 };
 
 //
 // Parses a function declaration or expression, with the current token at `function` and, when
 // `is_async`, the `async` before it already read. `location` is where the function starts: the
 // `async` or the `function`. A declaration needs a name and declares it in the scope around it; a
-// function expression and an exported default function can leave it out. Returns a
-// FunctionDeclaration node, or a FunctionExpression node for an expression.
+// function expression and an exported default function can leave it out. A declaration with no
+// body is an overload signature, which declares nothing and is erased. Returns a
+// FunctionDeclaration node, or a FunctionExpression node for an expression, or an EmptyStatement
+// node for an overload signature.
 //
 pub fn parse_function(
     gpa: Allocator,
@@ -89,15 +91,10 @@ pub fn parse_function(
     try parser_module.advance(gpa, parser);
     const is_generator = try parser_module.eat(gpa, parser, .star);
     var id: ?NodeIndex = null;
+    var name_location = parser.current.location;
     if (parser.current.kind == .identifier) {
-        const name_location = parser.current.location;
-        const name = try parser_module.parse_binding_identifier(gpa, parser);
-        if (kind != .expression) {
-            const name_reference = parser_module.node_pointer(parser, name).data.identifier;
-            const name_bytes = syntax_tree.string_bytes(parser.tree, name_reference);
-            try parse_scopes.declare(gpa, parser, name_bytes, .function_declaration, name_location);
-        }
-        id = name;
+        name_location = parser.current.location;
+        id = try parser_module.parse_binding_identifier(gpa, parser);
     } else {
         if (kind == .declaration) {
             return parser_module.fail(
@@ -126,12 +123,22 @@ pub fn parse_function(
         parser,
         context,
         __parse_function_parts,
-        .{null},
+        .{ null, kind == .declaration },
     );
+    const body = parts.body orelse {
+        return parser_module.add_node(gpa, parser, location, .empty_statement);
+    };
+    if (id) |name| {
+        if (kind != .expression) {
+            const name_reference = parser_module.node_pointer(parser, name).data.identifier;
+            const name_bytes = syntax_tree.string_bytes(parser.tree, name_reference);
+            try parse_scopes.declare(gpa, parser, name_bytes, .function_declaration, name_location);
+        }
+    }
     const function: syntax_tree.Function = .{
         .id = id,
         .params = parts.params,
-        .body = parts.body,
+        .body = body,
         .is_async = is_async,
         .is_generator = is_generator,
         .source_start = parser_module.source_offset(parser, location),
@@ -234,12 +241,13 @@ pub fn __parse_arrow_function_body(
 }
 
 //
-// Parses the parameters and body of a method, getter, setter or constructor of an object literal
-// or a class, with the current token at the `(` after its name, or at the `<` of a method's type
-// parameters. `location` is where the
-// FunctionExpression starts. A getter takes no parameter and a setter exactly one that is not a
-// rest parameter. `super.name` can stand in every method and `super(...)` only in the
-// constructor of a class with `extends`. Returns the FunctionExpression node, with no name.
+// Parses the parameters and body of a method, getter, setter or constructor of an object literal or
+// a class, with the current token at the `(` after its name, or at the `<` of a method's type
+// parameters. `location` is where the FunctionExpression starts. A getter takes no parameter and a
+// setter exactly one that is not a rest parameter. `super.name` can stand in every method and
+// `super(...)` only in the constructor of a class with `extends`. A method of a class with no body
+// is an overload or abstract signature, and is erased. Returns the FunctionExpression node, with no
+// name, or null for a signature.
 //
 pub fn parse_method(
     gpa: Allocator,
@@ -248,7 +256,7 @@ pub fn parse_method(
     is_async: bool,
     is_generator: bool,
     location: SourceLocation,
-) ParseError!NodeIndex {
+) ParseError!?NodeIndex {
     assert(parser.current.kind == .left_parenthesis or parser.current.kind == .less);
     const is_plain_method = kind == .method or kind == .object_method;
     if (!is_plain_method) assert(!is_async);
@@ -273,13 +281,14 @@ pub fn parse_method(
         parser,
         context,
         __parse_function_parts,
-        .{kind},
+        .{ kind, __parse_method_is_in_class(kind) },
     );
-    return parser_module.add_node(gpa, parser, location, .{
+    const body = parts.body orelse return null;
+    return try parser_module.add_node(gpa, parser, location, .{
         .function_expression = .{
             .id = null,
             .params = parts.params,
-            .body = parts.body,
+            .body = body,
             .is_async = is_async,
             .is_generator = is_generator,
             .source_start = parser_module.source_offset(parser, location),
@@ -289,18 +298,32 @@ pub fn parse_method(
 }
 
 //
+// Returns whether a method of `kind` belongs to a class, where it can be a signature with no body,
+// and not to an object literal.
+//
+pub fn __parse_method_is_in_class(kind: MethodKind) bool {
+    const is_object = kind == .object_method or kind == .object_get or kind == .object_set;
+    assert(!is_object or kind != .method);
+    assert(!is_object or kind != .constructor);
+    return !is_object;
+}
+
+//
 // Parses the parameters and body of a function or method for parse_function and parse_method,
 // with the function's context in place, `in_parameters` set and the current token at the `(`, or
 // at the `<` of type parameters, which a function and a method that is no getter, setter or
 // constructor can have. A type annotation for what the function returns may come between the `)`
 // and the body. Both are erased. It opens the function's scope, which holds both its parameters
 // and the names its body declares, and closes it after the body. `method_kind` is the kind of a
-// method, or null for a function, so a getter's and a setter's parameters can be checked.
+// method, or null for a function, so a getter's and a setter's parameters can be checked. When
+// `allows_signature`, a `;`, a line break, a `}` or the end of the file in place of the body
+// makes it a signature, which has no body.
 //
 pub fn __parse_function_parts(
     gpa: Allocator,
     parser: *Parser,
     method_kind: ?MethodKind,
+    allows_signature: bool,
 ) ParseError!FunctionParts {
     assert(parser.context.in_function);
     assert(parser.context.in_parameters);
@@ -326,12 +349,33 @@ pub fn __parse_function_parts(
     if (parser.current.kind == .colon) {
         try parse_types.parse_return_type_annotation(gpa, parser);
     }
-    const body = try parse_function_body(gpa, parser, params);
+    var body: ?NodeIndex = null;
+    if (!allows_signature or !__parse_function_parts_is_signature_end(parser)) {
+        body = try parse_function_body(gpa, parser, params);
+    } else {
+        try parser_module.consume_semicolon(gpa, parser);
+    }
     try parse_scopes.exit_scope(gpa, parser);
     return .{
         .params = params,
         .body = body,
     };
+}
+
+//
+// Returns whether the current token ends a signature in place of a body: a `;`, a token after a
+// line break, a `}` or the end of the file.
+//
+pub fn __parse_function_parts_is_signature_end(parser: *const Parser) bool {
+    const kind = parser.current.kind;
+    assert(parser.current.location.line >= 1);
+    if (kind == .left_brace) {
+        return false;
+    }
+    const ends = kind == .semicolon or kind == .right_brace or kind == .end_of_file or
+        parser.current.newline_before;
+    assert(!ends or kind != .left_brace);
+    return ends;
 }
 
 //
@@ -381,15 +425,27 @@ pub fn __parse_function_parts_check_accessor(
 }
 
 //
-// Parses a function's parameters in parentheses, from the `(` to past the `)`: each a binding
-// target with an optional type annotation and an optional default, and a rest parameter, which
-// comes last with no comma after it and has no default. Each parameter declares its names in the
-// current scope. Returns the parameter nodes, with a RestElement for the rest parameter.
+// Parses a function's parameters in parentheses, from the `(` to past the `)`: an optional
+// `this` parameter, which is erased, then each a binding target with an optional `?`, type
+// annotation and default, and a rest parameter, which comes last with no comma after it and has
+// no default. Each parameter declares its names in the current scope. Returns the parameter
+// nodes, with a RestElement for the rest parameter.
 //
 pub fn parse_parameters(gpa: Allocator, parser: *Parser) ParseError!NodeList {
     assert(parser.context.in_parameters);
 
     _ = try parser_module.expect(gpa, parser, .left_parenthesis, "Expected `(` here.");
+    if (try __parse_parameters_this(gpa, parser)) {
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            _ = try parser_module.expect(
+                gpa,
+                parser,
+                .right_parenthesis,
+                "Expected `,` or `)` after a parameter.",
+            );
+            return syntax_tree.empty_node_list;
+        }
+    }
     const start = parser_module.begin_list(parser);
     while (parser.current.kind != .right_parenthesis) {
         if (parser.current.kind == .ellipsis) {
@@ -413,10 +469,29 @@ pub fn parse_parameters(gpa: Allocator, parser: *Parser) ParseError!NodeList {
 }
 
 //
-// Parses one parameter for parse_parameters, other than a rest parameter: a binding target, then
-// an optional type annotation, which is erased, then an optional default. It declares the
-// target's names in the current scope. Returns the target's node, or an AssignmentPattern node
-// for a parameter with a default.
+// Parses the `this` parameter for parse_parameters, which only TypeScript has: `this` and a type
+// annotation as the first parameter, which says what `this` is in the function and is erased.
+// Returns whether there was one, and leaves the current token at the `,` or `)` after it.
+//
+pub fn __parse_parameters_this(gpa: Allocator, parser: *Parser) ParseError!bool {
+    if (!parser_module.is_keyword(parser, .this)) {
+        return false;
+    }
+    const next = try parser_module.peek(gpa, parser);
+    if (next.kind != .colon) {
+        return false;
+    }
+    try parser_module.advance(gpa, parser);
+    try parse_types.parse_type_annotation(gpa, parser);
+    assert(parser.current.kind != .colon);
+    return true;
+}
+
+//
+// Parses one parameter for parse_parameters, other than a rest parameter: a binding target, then an
+// optional `?` and an optional type annotation, which are erased, then an optional default. It
+// declares the target's names in the current scope. Returns the target's node, or an
+// AssignmentPattern node for a parameter with a default.
 //
 pub fn parse_parameter(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
     assert(parser.context.in_parameters);
@@ -424,6 +499,7 @@ pub fn parse_parameter(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
 
     const location = parser.current.location;
     const target = try parse_patterns.parse_binding_target(gpa, parser, .parameter);
+    _ = try parser_module.eat(gpa, parser, .question);
     if (parser.current.kind == .colon) {
         try parse_types.parse_type_annotation(gpa, parser);
     }
@@ -442,8 +518,9 @@ pub fn parse_parameter(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
 }
 
 //
-// Parses a rest parameter for parse_parameters, from the `...` to its binding target, which must
-// be followed by the `)`. Returns the RestElement node.
+// Parses a rest parameter for parse_parameters, from the `...` to its binding target and an
+// optional type annotation, which is erased, and which must be followed by the `)`. Returns the
+// RestElement node.
 //
 pub fn __parse_parameters_rest(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
     assert(parser.current.kind == .ellipsis);
@@ -451,6 +528,9 @@ pub fn __parse_parameters_rest(gpa: Allocator, parser: *Parser) ParseError!NodeI
     const location = parser.current.location;
     try parser_module.advance(gpa, parser);
     const argument = try parse_patterns.parse_binding_target(gpa, parser, .parameter);
+    if (parser.current.kind == .colon) {
+        try parse_types.parse_type_annotation(gpa, parser);
+    }
     if (parser.current.kind == .equal) {
         return parser_module.fail(
             parser,
