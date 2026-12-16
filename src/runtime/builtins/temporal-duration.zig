@@ -82,10 +82,7 @@ pub fn record_of(value: Value) Record {
 // microseconds and nanoseconds are each rounded to the nearest double when it is made.
 //
 pub fn create(rt: *Runtime, record_argument: *const Record, new_target: Value) Thrown!Value {
-    var record = record_argument.*;
-    record.milliseconds = duration_record.through_double(i64, record.milliseconds);
-    record.microseconds = duration_record.through_double(i128, record.microseconds);
-    record.nanoseconds = duration_record.through_double(i128, record.nanoseconds);
+    const record = representable(record_argument);
     const made = try temporal.create_object(rt, .temporal_duration, new_target, .temporal_duration_prototype);
     const words = temporal.words_of(made);
     inline for (duration_record.field_names_in_order[0..8], 0..) |name, index| {
@@ -94,6 +91,18 @@ pub fn create(rt: *Runtime, record_argument: *const Record, new_target: Value) T
     temporal.store_i128(words, 8, record.microseconds);
     temporal.store_i128(words, 10, record.nanoseconds);
     return made;
+}
+
+//
+// A record as a Duration made from it holds it: milliseconds, microseconds and nanoseconds each
+// rounded to the nearest double.
+//
+pub fn representable(record_argument: *const Record) Record {
+    var record = record_argument.*;
+    record.milliseconds = duration_record.through_double(i64, record.milliseconds);
+    record.microseconds = duration_record.through_double(i128, record.microseconds);
+    record.nanoseconds = duration_record.through_double(i128, record.nanoseconds);
+    return record;
 }
 
 fn this_record(rt: *Runtime, this: Value, comptime method: []const u8) Thrown!Record {

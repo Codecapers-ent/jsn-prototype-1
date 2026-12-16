@@ -1,6 +1,8 @@
 # Temporal
 
-jsn's `Temporal` follows node 26, whose V8 implements Temporal with the temporal_rs library. jsn reads V8's `js-temporal-objects.cc` and temporal_rs's sources for each method and gives node's results and node's error messages, which are mostly temporal_rs's, such as `Temporal error: Duration was not valid.`. `Temporal.Duration` is built; the other classes are coming one at a time.
+jsn's `Temporal` follows node 26, whose V8 implements Temporal with the temporal_rs library. jsn reads V8's `js-temporal-objects.cc` and temporal_rs's sources for each method and gives node's results and node's error messages, which are mostly temporal_rs's, such as `Temporal error: Duration was not valid.`. `Temporal.Duration`, `Temporal.Instant`, `Temporal.Now.instant`, `Temporal.Now.timeZoneId` and `Date.prototype.toTemporalInstant` are built; the other classes are coming one at a time.
+
+node 26.15.0 links temporal_rs 0.2.4 and its string parser ixdtf 0.6.5, which are older than those libraries' current sources and behave differently in places. jsn follows those two versions.
 
 ## Files
 
@@ -9,11 +11,16 @@ jsn's `Temporal` follows node 26, whose V8 implements Temporal with the temporal
 | `src/runtime/temporal-math.zig` | The units from years to nanoseconds, the nine rounding modes, rounding to an increment, dividing to a Number for `total`, checking an increment against its unit, and writing a fraction of a second. It knows nothing of the runtime. |
 | `src/runtime/builtins/temporal.zig` | The `Temporal` namespace, the storage shared by every Temporal object, and the option readers: units, `roundingIncrement`, `roundingMode` and `fractionalSecondDigits`, with V8's errors. |
 | `src/runtime/builtins/temporal-duration.zig` | `Temporal.Duration`: its constructor, `from`, `compare`, the getters and the methods. |
+| `src/runtime/temporal-parse.zig` | The ISO 8601 and RFC 9557 string grammar: date-times, instants, times, year-months, month-days and time zone identifiers, ported from ixdtf 0.6.5 with the checks temporal_rs 0.2.4 adds. It knows nothing of the runtime. |
+| `src/runtime/temporal-iso.zig` | ISO calendar arithmetic on epoch days and nanoseconds, and writing dates, times and offsets as Temporal writes them. It knows nothing of the runtime. |
+| `src/runtime/builtins/temporal-time-zone.zig` | Temporal's time zones: a named zone from the zone table that `Intl` uses, or a fixed offset in minutes, read from an identifier or a date-time string, with the offset at an instant and the host's zone. |
+| `src/runtime/builtins/temporal-instant.zig` | `Temporal.Instant`: its constructor, `from`, the epoch statics, `compare`, the getters and the methods. |
+| `src/runtime/builtins/temporal-now.zig` | `Temporal.Now`: `instant` and `timeZoneId`. |
 | `src/runtime/builtins/duration-record.zig` | Duration records, shared with `Intl.DurationFormat`: reading one from an object or an ISO 8601 string, checking it, balancing a time into units and writing it as a string. [intl.md](intl.md#durationformat) explains the reading and the checks. |
 
 ## Storage
 
-Every Temporal object is a `TemporalObject`: an ordinary object followed by twelve 64-bit words, which the garbage collector scans conservatively, so they may hold any integers. A Duration keeps years to milliseconds as one signed 64-bit word each and microseconds and nanoseconds as two words each, a 128-bit integer with the low word first. That is temporal_rs's record: 64-bit fields, 128-bit microseconds and nanoseconds, all of one sign.
+Every Temporal object is a `TemporalObject`: an ordinary object followed by twelve 64-bit words, which the garbage collector scans conservatively, so they may hold any integers. An Instant keeps its nanoseconds since the epoch in words 0 and 1, a 128-bit integer. A Duration keeps years to milliseconds as one signed 64-bit word each and microseconds and nanoseconds as two words each, a 128-bit integer with the low word first. That is temporal_rs's record: 64-bit fields, 128-bit microseconds and nanoseconds, all of one sign.
 
 V8 builds temporal_rs with its `float64_representable_durations` feature, so whenever a Duration is made its milliseconds, microseconds and nanoseconds are rounded to the nearest double. `new Temporal.Duration(0, 0, 0, 0, 0, 0, 0, 0, 0, 548010788397051000)` is `PT548010788.397051008S` in node and in jsn, because 548010788397051008 is the double nearest the argument.
 
@@ -54,6 +61,46 @@ The rounding modes work on the magnitude and the sign, so `halfCeil` rounds `-2.
 
 `toLocaleString` makes an `Intl.DurationFormat` from its arguments and formats the Duration with it, so it gives English for every locale, as the rest of `Intl` does; node's `toLocaleString("de")` is `1 Tg.` where jsn's is `1 day`. `valueOf` always throws the TypeError that tells you to use `compare`, so `duration + 1` throws.
 
+## Parsing strings
+
+Every Temporal string goes through `temporal-parse.zig`, which follows ixdtf 0.6.5 step by step because the error a malformed string reports depends on the order the parser reads it in. The parser works on bytes: a string is converted to UTF-8, as V8 does, so a character outside ASCII never matches anything.
+
+```mermaid
+flowchart TD
+    A[String] --> B[ixdtf production: date-time, time, year-month or month-day]
+    B --> C{Annotations?}
+    C -->|"first bracket has no = before ]"| D[Time zone annotation]
+    C -->|key=value| E[Calendar or unknown key]
+    D --> E
+    E --> F[temporal_rs checks: offset fraction, calendar, duplicates, date present and valid]
+    F --> G[The class's own checks, such as an instant needing a time and an offset]
+```
+
+ixdtf 0.6.5's cursor reads a byte and then looks at the byte after it, so a few strings behave in ways the grammar does not describe, and jsn keeps them because node does:
+
+- In a `key=value` annotation the byte after the key's first byte is taken as part of the key even when it is `=`, so `[x=bar]` fails with `Invalid annotation key character.`. The same holds for a one-byte value: `[ab=c]` fails with `Invalid annotation value character.`.
+- The last byte of a key or a time zone name, the one before `=` or `]`, is never checked.
+- A time like `121430` is refused as `Time is ambiguous with MonthDay`, because `1214` at its start reads as a month-day, however much of the string is left over.
+- A year-month or month-day with annotations is not checked for bytes after them, so `PlainYearMonth.from("2020-01[UTC]xyz")` works.
+
+## Time zones
+
+A time zone is a named zone or a fixed offset in minutes. Names are looked up case-insensitively in the zone table that `Intl.DateTimeFormat` uses, built from node 26's time zone data. A string that is not an identifier is read as a date-time, then as a time, a year-month and a month-day, and its bracketed zone, else `Z` as UTC, else its minute offset, is the zone, so `"2020-01-01T00:00+01:00"` names `+01:00`. `Temporal.Now.timeZoneId()` gives `UTC` when the host's offset is zero and the offset otherwise, because jsn knows the host's offset but not its zone's name.
+
+## Instant
+
+`new Temporal.Instant(ns)` converts its argument with ToBigInt, after ToPrimitive for an object, and needs it to be within 10^8 days of the epoch, or it throws temporal_rs's `Nanoseconds out of range.`. `fromEpochMilliseconds` needs an integral Number that fits in 64 bits (`Expected finite integer.`), and every other way out of the range throws `Instant nanoseconds are not within a valid epoch range.`.
+
+`from`, `compare`, `equals`, `until` and `since` take an Instant or a string. The string needs a date, a time and an offset or `Z`; a leap second reads as 59, and an offset may have seconds and a fraction of up to nine digits. `add` and `subtract` take a Duration whose largest unit is hours or smaller.
+
+`until` and `since` read `largestUnit`, `roundingIncrement`, `roundingMode` and `smallestUnit`, then check them as temporal_rs does: only time units, `smallestUnit` defaults to nanoseconds and `largestUnit` to the larger of seconds and `smallestUnit`, and the increment must divide the unit above. `since` rounds with the opposite mode and negates the result. `round` takes a unit name or an options object; its increment must divide a day.
+
+`toString` reads `fractionalSecondDigits`, `roundingMode`, `smallestUnit` and `timeZone`, rounds as if the time were positive, and writes the date and time in UTC with `Z`, or with a `timeZone` as that zone's local time and its offset rounded to the minute. `toLocaleString` formats with a new `Intl.DateTimeFormat`, in local time like `Date`'s. `valueOf` always throws, so `instant < other` throws.
+
+`Date.prototype.toTemporalInstant()` makes the Instant at the Date's time. For an invalid Date V8 fails while making the BigInt of nanoseconds, and jsn gives the same `The number NaN cannot be converted to a BigInt because it is not an integer`.
+
+`toZonedDateTimeISO` comes with `Temporal.ZonedDateTime`.
+
 ## How it was checked
 
-Random durations, options and strings, thousands of each, were run through node 26 and jsn: `round`, `total`, `toString`, `from`, `with`, `add`, `subtract`, `compare` and the constructor near every limit give node's results and node's errors. `examples/builtins/temporal` holds the smoke test's examples, which [test-builtins-temporal.sh](../scripts/test-builtins-temporal.md) compares with node on every run.
+Random durations, options and strings, thousands of each, were run through node 26 and jsn: `round`, `total`, `toString`, `from`, `with`, `add`, `subtract`, `compare` and the constructor near every limit give node's results and node's errors. The same was done for Instants near both ends of the range with every option, and for random strings built from date, time, offset and annotation pieces as instants and as `timeZone` options. `examples/builtins/temporal` holds the smoke test's examples, which [test-builtins-temporal.sh](../scripts/test-builtins-temporal.md) compares with node on every run.

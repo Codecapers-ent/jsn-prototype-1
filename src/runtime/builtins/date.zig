@@ -20,6 +20,7 @@ const platform_module = @import("../platform.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const temporal_instant = @import("temporal-instant.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -122,6 +123,7 @@ pub fn install(rt: *Runtime) void {
     _ = define.define_method(rt, prototype, "toLocaleString", locale_formatter(.full), 0);
     _ = define.define_method(rt, prototype, "toLocaleDateString", locale_formatter(.date), 0);
     _ = define.define_method(rt, prototype, "toLocaleTimeString", locale_formatter(.time), 0);
+    _ = define.define_method(rt, prototype, "toTemporalInstant", to_temporal_instant, 0);
     const utc_string = define.define_method(rt, prototype, "toUTCString", formatter(.utc), 0);
     define.define_value(rt, prototype, "toGMTString", utc_string, attribute.writable | attribute.configurable);
     _ = define.define_symbol_method(rt, prototype, .to_primitive, to_primitive, 1, attribute.configurable);
@@ -752,6 +754,25 @@ pub fn to_iso_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return errors.throw_range_error(rt, "Invalid time value");
     }
     return format_time(rt, time, .iso);
+}
+
+//
+// Date.prototype.toTemporalInstant(): the Temporal.Instant at this time. V8 makes the time a
+// BigInt of nanoseconds first, so an invalid date fails as that conversion does.
+//
+fn to_temporal_instant(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (!is_date(call.this)) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Method Date.prototype.toTemporalInstant called on incompatible receiver ");
+        errors.append_value(rt, &message, call.this);
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    const time = try this_time_value(rt, call.this);
+    if (std.math.isNan(time)) {
+        return errors.throw_range_error(rt, "The number NaN cannot be converted to a BigInt because it is not an integer");
+    }
+    const milliseconds: i64 = @intFromFloat(time);
+    return temporal_instant.create(rt, @as(i128, milliseconds) * 1_000_000, value_module.undefined_value);
 }
 
 //

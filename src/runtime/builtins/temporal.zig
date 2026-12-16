@@ -19,6 +19,7 @@ const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const temporal_duration = @import("temporal-duration.zig");
 const temporal_math = @import("../temporal-math.zig");
+const temporal_parse = @import("../temporal-parse.zig");
 const value_module = @import("../value.zig");
 
 const ObjectClass = object_layout.ObjectClass;
@@ -41,7 +42,9 @@ pub const TemporalObject = extern struct {
 
 pub fn install(rt: *Runtime) void {
     const temporal = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    define_class(rt, temporal, "Now", @import("temporal-now.zig").install(rt));
     define_class(rt, temporal, "Duration", temporal_duration.install(rt));
+    define_class(rt, temporal, "Instant", @import("temporal-instant.zig").install(rt));
     define.define_string_tag(rt, temporal, "Temporal");
     global_object.define_global(rt, "Temporal", temporal);
 }
@@ -108,6 +111,31 @@ pub fn throw_requires_new(rt: *Runtime, comptime name: []const u8) Thrown {
 //
 pub fn throw_temporal(rt: *Runtime, kind: errors.ErrorKind, comptime message: []const u8) Thrown {
     return errors.throw_error(rt, kind, "Temporal error: " ++ message);
+}
+
+//
+// The RangeError for a string the ISO grammar rejects.
+//
+pub fn throw_parse_error(rt: *Runtime, failure: temporal_parse.Error) Thrown {
+    var message: errors.MessageText = .empty;
+    errors.append_text(rt, &message, "Temporal error: ");
+    errors.append_text(rt, &message, temporal_parse.message(failure));
+    return errors.throw_built(rt, .range_error, &message);
+}
+
+//
+// A string's contents as UTF-8, which is how V8 hands Temporal strings to temporal_rs. The
+// caller frees the list.
+//
+pub fn utf8_of(rt: *Runtime, text: Value) std.ArrayList(u8) {
+    const gpa = runtime_state.system_allocator(rt);
+    var bytes: std.ArrayList(u8) = .empty;
+    string.append_utf8(rt, &bytes, gpa, text, true) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    return bytes;
+}
+
+pub fn free_utf8(rt: *Runtime, bytes: *std.ArrayList(u8)) void {
+    bytes.deinit(runtime_state.system_allocator(rt));
 }
 
 //
