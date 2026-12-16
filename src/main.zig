@@ -249,6 +249,11 @@ pub fn run(
             .runtime = &image,
             .stage_clock = used_stage_clock,
             .module_rules = .node,
+            //
+            // The process exits once run returns, so it leaves the modules' memory to the
+            // operating system. The unit tests call run too and free it, to find leaks.
+            //
+            .frees_modules = builtin.is_test,
             .base_directory = base_directory,
         },
         .{
@@ -346,12 +351,12 @@ pub const write_buffer_size: u32 = 64 * 1024;
 
 //
 // Creates the file the RunExecutableFile `context` points at, executable by its owner and the
-// others who may read it, and streams the parts of `executable` into it, as the ExecutableOutput
-// run gives the compiler. write_executable hands the writer at most
-// executable_module.write_chunk_length bytes at once, so no single write to the file is large
-// enough to be slow on Windows. Marks the free and write stages done on the file's stage clock
-// when run times the compile. On a failure it records the reason in the RunExecutableFile and returns
-// error.OutputFailed.
+// others who may read it, deleting any file already there first, and streams the parts of
+// `executable` into it, as the ExecutableOutput run gives the compiler. write_executable hands the
+// writer at most executable_module.write_chunk_length bytes at once, so no single write to the file
+// is large enough to be slow on Windows. Marks the free and write stages done on the file's stage
+// clock when run times the compile. On a failure it records the reason in the RunExecutableFile and
+// returns error.OutputFailed.
 //
 pub fn __run_write_executable_callback(
     context: *anyopaque,
@@ -366,6 +371,15 @@ pub fn __run_write_executable_callback(
     // The time since the generate stage ended went on freeing the linker's lists.
     //
     stage_clock_module.mark_stage_done(executable_file.stage_clock, .free);
+    //
+    // An executable already at the path is deleted, not truncated, so the new one is a new file.
+    // ext4 writes a truncated file's new data to disk when it is closed, which made the close of
+    // a 100 MiB executable take from 0.03 s to over 1 s on the CI runners, and macOS keeps the
+    // code signature of a file it has run, so a signed executable rewritten in place can be killed
+    // when it starts. When the delete fails, for a missing file or any other reason, creating the
+    // file below still truncates it or reports why it cannot.
+    //
+    executable_file.directory.deleteFile(io, executable_file.path) catch {};
     const file = executable_file.directory.createFile(io, executable_file.path, .{
         .permissions = .executable_file,
     }) catch |err| {

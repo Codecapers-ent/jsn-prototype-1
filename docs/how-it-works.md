@@ -52,8 +52,8 @@ The linker runs once, on the calling thread, after every module has its machine 
 | `resolve` | Every import of every module points at the exporting module's binding. | The linker |
 | `layout` | The place of every module's code, the runtime image's segments and the data is known, and the size limits are checked. | The linker |
 | `generate` | The code, the relocations, the program info, the startup routine and the headers are in the executable's parts. | The linker |
-| `free` | The linker's lists, the modules and the workers' memory are freed and the workers have stopped. | `main.zig` |
-| `write` | The executable is written to its file. | `main.zig` |
+| `free` | The linker's lists are freed and the workers have stopped. `main.zig` sets `frees_modules` off in the compile options, so the modules and the workers' memory are left for the operating system to take back when the process exits: freeing them meant thousands of `munmap` calls from every worker at once, each making the other processors flush their address caches. The unit tests keep it on, so they still find leaks. | `main.zig` |
+| `write` | The executable is written to its file. A file already at the path is deleted first, not truncated, because ext4 writes a truncated file's data to disk when it is closed, which made the close take up to a second on the CI runners, and macOS can kill a signed executable rewritten in place. The close comes after the mark, so the time it takes would land in the free stage. | `main.zig` |
 
 Without `--timings` the compiler gets no clock, and marking a stage does nothing. The clock is the monotonic clock `std.Io` gives, which does not jump when the system time is changed. `main.zig` prints the times on standard error after writing the executable, one line a stage, after a first line that names the target the compile was for:
 
