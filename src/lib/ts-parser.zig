@@ -256,6 +256,35 @@ pub const Parser = struct {
     scope_state: parse_scopes.ScopeState,
 
     //
+    // Whether the assignment expression that starts next cannot be an arrow function with a
+    // return type annotation, as in the consequent of a conditional and a `case` test, where
+    // `(a) : b` is a parenthesized expression before the `:`. That assignment expression takes
+    // it into arrow_return_type_barred_at.
+    //
+    forbids_arrow_return_type: bool = false,
+
+    //
+    // The byte offset where the assignment expression being parsed starts, when it cannot be an
+    // arrow function with a return type annotation, or null. An arrow function's expression body
+    // and a conditional's alternate that start such an expression are barred in turn.
+    //
+    arrow_return_type_barred_at: ?u32 = null,
+
+    //
+    // The byte offset where the element being parsed of a parenthesized expression or an async
+    // call's arguments starts, when it may still turn into an arrow function's parameter and so
+    // end in the `?` of an optional parameter, or null.
+    //
+    cover_parameter_start: ?u32 = null,
+
+    //
+    // The location of the first `?` or type annotation of a parameter in the parenthesized
+    // expression or async call's arguments being parsed, which only an arrow function's
+    // parameters can have, or null.
+    //
+    parameter_type_location: ?SourceLocation = null,
+
+    //
     // Whether the source may use `import.require("...")`, which only the source the compiler
     // writes around a CommonJS module uses. The compiler sets it after init_parser for such a
     // module, so a program's own code can never name it.

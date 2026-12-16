@@ -2401,3 +2401,178 @@ test "__parse_primary_or_arrow_word reads `async` before `in` or `instanceof` as
         "This reserved word cannot be a name.",
     );
 }
+
+test "parse_parenthesized_or_arrow erases parameter types, `?` and a return type" {
+    try expect_parse(
+        "(a: T, b?: U, c?, d: V = 1, ...e: W[]): X => a",
+        setup_module,
+        parse_parenthesized_or_arrow_with_arrow,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\    Identifier b
+        \\    Identifier c
+        \\    AssignmentPattern
+        \\      left: Identifier d
+        \\      right: Literal 1
+        \\    RestElement
+        \\      argument: Identifier e
+        \\  body: Identifier a
+    );
+    try expect_parse(
+        "({ a }: T, [b]: U): void => {}",
+        setup_module,
+        parse_parenthesized_or_arrow_with_arrow,
+        \\ArrowFunctionExpression
+        \\  params:
+        \\    ObjectPattern
+        \\      properties:
+        \\        Property shorthand kind=init
+        \\          key: Identifier a
+        \\          value: Identifier a
+        \\    ArrayPattern
+        \\      elements:
+        \\        Identifier b
+        \\  body: BlockStatement
+    );
+    try expect_parse(
+        "(a): a is T => true",
+        setup_module,
+        parse_parenthesized_or_arrow_with_arrow,
+        \\ArrowFunctionExpression expression
+        \\  params:
+        \\    Identifier a
+        \\  body: Literal true
+    );
+    try expect_parse_error(
+        "(a: T)",
+        setup_module,
+        parse_parenthesized_or_arrow_with_arrow,
+        1,
+        3,
+        "A `?` or type annotation in parentheses needs `=>` after them.",
+    );
+    try expect_parse_error(
+        "(a, b?)",
+        setup_module,
+        parse_parenthesized_or_arrow_with_arrow,
+        1,
+        6,
+        "A `?` or type annotation in parentheses needs `=>` after them.",
+    );
+    try expect_parse_error(
+        "(a: T) => a",
+        setup_module,
+        parse_parenthesized_or_arrow_without_arrow,
+        1,
+        3,
+        "A `?` or type annotation in parentheses needs `=>` after them.",
+    );
+    try expect_parse_error(
+        "(a): T\n=> a",
+        setup_module,
+        parse_parenthesized_or_arrow_with_arrow,
+        2,
+        1,
+        "Expected `=>` after the return type.",
+    );
+    try expect_parse_error(
+        "(a = 1: T) => a",
+        setup_module,
+        parse_parenthesized_or_arrow_with_arrow,
+        1,
+        7,
+        "Expected `,` or `)` here.",
+    );
+}
+
+//
+// Parses an assignment expression as the first element of a cover and calls
+// parse_primary.parse_cover_parameter_type after it.
+//
+pub fn parse_cover_parameter_type_after_element(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    parser.cover_parameter_start = parser.current.start;
+    const element = try parse_operators.parse_assignment_expression_cover(gpa, parser, true);
+    parser.cover_parameter_start = null;
+    return parse_primary.parse_cover_parameter_type(gpa, parser, element);
+}
+
+test "parse_cover_parameter_type reads a type annotation and a default" {
+    try expect_parse("a", setup_module, parse_cover_parameter_type_after_element, "Identifier a");
+    try expect_parse(
+        "a: T",
+        setup_module,
+        parse_cover_parameter_type_after_element,
+        "Identifier a",
+    );
+    try expect_parse(
+        "a?: T",
+        setup_module,
+        parse_cover_parameter_type_after_element,
+        "Identifier a",
+    );
+    try expect_parse(
+        "a: T = b",
+        setup_module,
+        parse_cover_parameter_type_after_element,
+        \\AssignmentExpression operator==
+        \\  left: Identifier a
+        \\  right: Identifier b
+    );
+    try expect_parse_error(
+        "a: = b",
+        setup_module,
+        parse_cover_parameter_type_after_element,
+        1,
+        4,
+        "Expected a type here.",
+    );
+}
+
+//
+// Reads the first token, `)`, and calls parse_primary.parse_arrow_return_type at the `:` after
+// it, then the arrow function's body, and returns an Identifier node for `)`'s place.
+//
+pub fn parse_arrow_return_type_after_parenthesis(
+    gpa: Allocator,
+    parser: *Parser,
+) ParseError!NodeIndex {
+    try parser_module.advance(gpa, parser);
+    try parse_primary.parse_arrow_return_type(gpa, parser);
+    try parser_module.advance(gpa, parser);
+    return parse_operators.parse_assignment_expression(gpa, parser, true);
+}
+
+test "parse_arrow_return_type reads a type and needs `=>` on the same line" {
+    try expect_parse(
+        "): T => a",
+        setup_module,
+        parse_arrow_return_type_after_parenthesis,
+        "Identifier a",
+    );
+    try expect_parse(
+        "): Promise<Array<T>> => a",
+        setup_module,
+        parse_arrow_return_type_after_parenthesis,
+        "Identifier a",
+    );
+    try expect_parse_error(
+        "): T a",
+        setup_module,
+        parse_arrow_return_type_after_parenthesis,
+        1,
+        6,
+        "Expected `=>` after the return type.",
+    );
+    try expect_parse_error(
+        "): => a",
+        setup_module,
+        parse_arrow_return_type_after_parenthesis,
+        1,
+        4,
+        "Expected a type here.",
+    );
+}

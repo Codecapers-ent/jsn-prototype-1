@@ -19,6 +19,8 @@ const parse_classes = @import("ts-parse-classes.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_member_call = @import("ts-parse-member-call.zig");
 const parse_operators = @import("ts-parse-operators.zig");
+const parse_patterns = @import("ts-parse-patterns.zig");
+const parse_types = @import("ts-parse-types.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 
@@ -575,18 +577,28 @@ pub fn parse_parenthesized_or_arrow(
     assert(parser.current.kind == .left_parenthesis);
 
     const location = parser.current.location;
+    const may_have_return_type = parser.arrow_return_type_barred_at != parser.current.start;
     const saved_cover_initializer = parser.cover_initializer_location;
     const saved_yield_or_await = parser.yield_or_await_location;
+    const saved_parameter_start = parser.cover_parameter_start;
+    const saved_parameter_type = parser.parameter_type_location;
+    defer parser.cover_parameter_start = saved_parameter_start;
+    defer parser.parameter_type_location = saved_parameter_type;
     parser.cover_initializer_location = null;
     parser.yield_or_await_location = null;
+    parser.parameter_type_location = null;
     try parser_module.advance(gpa, parser);
     const start = parser_module.begin_list(parser);
     var arrow_only_location: ?SourceLocation = null;
     while (parser.current.kind != .right_parenthesis) {
         if (parser.current.kind == .ellipsis) {
             arrow_only_location = parser.current.location;
+            parser.cover_parameter_start = null;
             const rest = try parse_spread_element(gpa, parser, true);
             try parser_module.push_list_item(gpa, parser, rest);
+            if (parser.current.kind == .colon) {
+                try parse_types.parse_type_annotation(gpa, parser);
+            }
             if (parser.current.kind != .right_parenthesis) {
                 return parser_module.fail(
                     parser,
@@ -596,8 +608,11 @@ pub fn parse_parenthesized_or_arrow(
             }
             break;
         }
+        parser.cover_parameter_start = parser.current.start;
         const element = try parse_operators.parse_assignment_expression_cover(gpa, parser, true);
-        try parser_module.push_list_item(gpa, parser, element);
+        parser.cover_parameter_start = null;
+        const parameter = try parse_cover_parameter_type(gpa, parser, element);
+        try parser_module.push_list_item(gpa, parser, parameter);
         if (parser.current.kind == .right_parenthesis) {
             break;
         }
@@ -613,6 +628,13 @@ pub fn parse_parenthesized_or_arrow(
     }
     const close_location = parser.current.location;
     try parser_module.advance(gpa, parser);
+    // Where a `:` after `)` may end a conditional's consequent, it starts a return type only
+    // when the parentheses can only be an arrow function's parameters.
+    const is_arrow_only = arrow_only_location != null or parser.parameter_type_location != null;
+    const may_read_return_type = may_have_return_type or is_arrow_only;
+    if (can_be_arrow and may_read_return_type and parser.current.kind == .colon) {
+        try parse_arrow_return_type(gpa, parser);
+    }
     if (can_be_arrow and parser.current.kind == .arrow and !parser.current.newline_before) {
         if (parser.yield_or_await_location) |where| {
             return parser_module.fail(
@@ -643,12 +665,78 @@ pub fn parse_parenthesized_or_arrow(
             "A trailing comma or rest element in parentheses needs `=>` after them.",
         );
     }
+    if (parser.parameter_type_location) |where| {
+        return parser_module.fail(
+            parser,
+            where,
+            "A `?` or type annotation in parentheses needs `=>` after them.",
+        );
+    }
     try parse_operators.check_cover_initializer(parser);
     parser.cover_initializer_location = saved_cover_initializer;
     if (saved_yield_or_await != null) {
         parser.yield_or_await_location = saved_yield_or_await;
     }
     return __parse_parenthesized_or_arrow_finish(gpa, parser, start);
+}
+
+//
+// Reads what may follow `element`, an element of a parenthesized expression or an async call's
+// arguments, when it turns into an arrow function's parameter: a type annotation, which is
+// erased, and then a default, `= value`. It notes the first such annotation, or the `?` of an
+// optional parameter that parse_conditional_expression read, in parser.parameter_type_location,
+// so the caller can refuse it when no `=>` follows. Returns the element's node, or an
+// AssignmentExpression node for an element with a type and a default.
+//
+pub fn parse_cover_parameter_type(
+    gpa: Allocator,
+    parser: *Parser,
+    element: NodeIndex,
+) ParseError!NodeIndex {
+    assert(element < parser.tree.nodes.items.len);
+
+    // A default comes after the type, so an element that already has one takes no type.
+    const is_assignment = syntax_tree.node_at(parser.tree, element).data == .assignment_expression;
+    if (parser.current.kind != .colon or is_assignment) {
+        return element;
+    }
+    if (parser.parameter_type_location == null) {
+        parser.parameter_type_location = parser.current.location;
+    }
+    try parse_types.parse_type_annotation(gpa, parser);
+    if (parser.current.kind != .equal) {
+        return element;
+    }
+    const location = syntax_tree.node_at(parser.tree, element).location;
+    try parse_patterns.to_assignment_target(gpa, parser, element, true);
+    try parser_module.advance(gpa, parser);
+    const value = try parse_operators.parse_assignment_expression(gpa, parser, true);
+    assert(value > element);
+    return parser_module.add_node(gpa, parser, location, .{
+        .assignment_expression = .{
+            .operator = .@"=",
+            .left = element,
+            .right = value,
+        },
+    });
+}
+
+//
+// Reads the return type annotation of an arrow function after its parameters, from the `:`,
+// and erases it. The `=>` must follow on the same line.
+//
+pub fn parse_arrow_return_type(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser.current.kind == .colon);
+
+    try parse_types.parse_return_type_annotation(gpa, parser);
+    if (parser.current.kind != .arrow or parser.current.newline_before) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "Expected `=>` after the return type.",
+        );
+    }
+    assert(parser.previous_end > 0);
 }
 
 //

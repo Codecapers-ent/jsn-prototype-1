@@ -145,6 +145,45 @@ pub fn parse_type_parameter(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.previous_end >= token.end);
 }
 
+//
+// Parses the `<`, a type and the `>` of a type assertion, `<T>value`, or the type parameters of a
+// generic arrow function, `<T>(a: T) => a`, which read alike up to the `>`: a cover grammar, which
+// works because the parser erases both. Each entry is a type, which is also how a type
+// parameter's name reads, with an optional `const` before it and an optional constraint and
+// default after it. Returns whether what it read can only be type parameters: more than one
+// entry, a trailing `,`, a `const`, a constraint or a default.
+//
+pub fn parse_type_assertion_or_type_parameters(gpa: Allocator, parser: *Parser) ParseError!bool {
+    assert(parser.current.kind == .less);
+
+    try parser_module.advance(gpa, parser);
+    var is_type_parameters = false;
+    while (true) {
+        if (try parser_module.eat_keyword(gpa, parser, .@"const")) {
+            is_type_parameters = true;
+        }
+        try parse_types.parse_type(gpa, parser);
+        if (try parser_module.eat_keyword(gpa, parser, .extends)) {
+            try parse_types.parse_type(gpa, parser);
+            is_type_parameters = true;
+        }
+        if (try parser_module.eat(gpa, parser, .equal)) {
+            try parse_types.parse_type(gpa, parser);
+            is_type_parameters = true;
+        }
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            break;
+        }
+        is_type_parameters = true;
+        if (parser.current.kind == .greater) {
+            break;
+        }
+    }
+    try parse_types.expect_greater(gpa, parser);
+    assert(parser.previous_end > 0);
+    return is_type_parameters;
+}
+
 test {
     _ = @import("ts-parse-type-declarations.test.zig");
 }

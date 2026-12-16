@@ -190,3 +190,17 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 **Problem.** `require(name)` with a name built at run time can load any file, so neither a reader nor a compiler can tell what the program runs. jsn finds such a module only when the program also names it with a literal, because it compiles only the files it can see.
 
 **Fix.** Make `require` of anything but a string literal a compile error, and use a table of literal requires, or `import()` with literal specifiers, to choose between modules.
+
+## TypeScript
+
+### Type assertions check nothing
+
+**Problem.** `value as T`, `<T>value` and the non-null `value!` tell the type checker to trust the programmer, and TypeScript erases them, so nothing checks them when the program runs. `JSON.parse(text) as Point` gives an object of any form a `Point` type, and `map.get(key)!.name` throws a `TypeError` far from the cause when the key is missing. `value as unknown as T` turns any type into any other. jsn erases each assertion in `ts-parse-operators.zig` and `ts-parse-member-call.zig`, as TypeScript does.
+
+**Fix.** Make `as` between unrelated types and `as unknown as` compile errors, and turn `!` into a check that throws at the assertion, with its location, when the value is `null` or `undefined`.
+
+### `<T>` and `(a): T` read two ways
+
+**Problem.** `<T>value` is a type assertion in a `.ts` file and an element in a `.tsx` file, so code changes meaning when the file is renamed. `<T>(a) => a` reads like an assertion until the `=>`. A `:` after `)` can start an arrow function's return type or end a conditional's consequent, so TypeScript tries both readings of `a ? (b): T => c : d`, and a reader has to as well. `ts-parse-operators.zig` and `ts-parse-primary.zig` resolve these with cover grammars, described in [The TypeScript parser's grammar](language.md#the-typescript-parsers-grammar).
+
+**Fix.** Refuse `<T>value`, as node's type stripping already does, and require parentheses around an arrow function with a return type inside a conditional expression.

@@ -18,6 +18,8 @@ const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_member_call = @import("ts-parse-member-call.zig");
 const parse_patterns = @import("ts-parse-patterns.zig");
+const parse_type_declarations = @import("ts-parse-type-declarations.zig");
+const parse_types = @import("ts-parse-types.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 
@@ -108,6 +110,13 @@ pub fn parse_assignment_expression_cover(
         return parse_yield_expression(gpa, parser, allow_in);
     }
     const location = parser.current.location;
+    const saved_barred_at = parser.arrow_return_type_barred_at;
+    defer parser.arrow_return_type_barred_at = saved_barred_at;
+    parser.arrow_return_type_barred_at = null;
+    if (parser.forbids_arrow_return_type) {
+        parser.arrow_return_type_barred_at = parser.current.start;
+        parser.forbids_arrow_return_type = false;
+    }
     const saved_cover_initializer = parser.cover_initializer_location;
     parser.cover_initializer_location = null;
     var expression = try parse_conditional_expression(gpa, parser, .{
@@ -267,6 +276,11 @@ pub const OperandOptions = struct {
 //
 // Parses a conditional expression, `test ? consequent : alternate`, or the binary expression it
 // starts with, and returns its node. An arrow function returned from its start takes no `?`.
+// The consequent cannot be an arrow function with a return type annotation, since its `:` would
+// read as the conditional's, and the alternate can be one only where the conditional can. A
+// `?` followed by `:`, `,` or `)` after the start of an element that may turn into an arrow
+// function's parameter is the `?` of an optional parameter, noted in
+// parser.parameter_type_location, and the test is returned.
 //
 pub fn parse_conditional_expression(
     gpa: Allocator,
@@ -274,13 +288,25 @@ pub fn parse_conditional_expression(
     options: OperandOptions,
 ) ParseError!NodeIndex {
     const location = parser.current.location;
+    const start = parser.current.start;
     const test_expression = try parse_binary_expression(gpa, parser, 0, options);
     if (is_bare_arrow(parser, test_expression) or parser.current.kind != .question) {
         return test_expression;
     }
+    const question_location = parser.current.location;
     try parser_module.advance(gpa, parser);
+    if (__parse_conditional_expression_is_optional_parameter(parser, start)) {
+        if (parser.parameter_type_location == null) {
+            parser.parameter_type_location = question_location;
+        }
+        return test_expression;
+    }
+    parser.forbids_arrow_return_type = true;
     const consequent = try parse_assignment_expression(gpa, parser, true);
     _ = try parser_module.expect(gpa, parser, .colon, "Expected `:` here.");
+    if (parser.arrow_return_type_barred_at == start) {
+        parser.forbids_arrow_return_type = true;
+    }
     const alternate = try parse_assignment_expression(gpa, parser, options.allow_in);
     assert(alternate > consequent);
     return parser_module.add_node(gpa, parser, location, .{
@@ -290,6 +316,25 @@ pub fn parse_conditional_expression(
             .alternate = alternate,
         },
     });
+}
+
+//
+// Returns whether the `?` just read after an expression that starts at the byte offset `start`
+// is the `?` of an optional parameter: the expression starts an element that may turn into an
+// arrow function's parameter, and a `:`, `,` or `)` follows the `?`, where no consequent can
+// start.
+//
+pub fn __parse_conditional_expression_is_optional_parameter(
+    parser: *const Parser,
+    start: u32,
+) bool {
+    const parameter_start = parser.cover_parameter_start orelse return false;
+    if (parameter_start != start) {
+        return false;
+    }
+    const kind = parser.current.kind;
+    assert(parser.current.start > start);
+    return kind == .colon or kind == .comma or kind == .right_parenthesis;
 }
 
 //
@@ -376,7 +421,7 @@ pub fn binary_precedence(operation: BinaryOperation) u8 {
                 .@"^" => return 4,
                 .@"&" => return 5,
                 .@"==", .@"!=", .@"===", .@"!==" => return 6,
-                .@"<", .@">", .@"<=", .@">=", .instanceof, .in => return 7,
+                .@"<", .@">", .@"<=", .@">=", .instanceof, .in => return relational_precedence,
                 .@"<<", .@">>", .@">>>" => return 8,
                 .@"+", .@"-" => return 9,
                 .@"*", .@"/", .@"%" => return 10,
@@ -433,7 +478,18 @@ pub fn parse_binary_operators(
     assert(left < parser.tree.nodes.items.len);
 
     var expression = left;
-    while (binary_operation_of(parser, allow_in)) |operation| {
+    while (true) {
+        //
+        // `as` and `satisfies` bind like the relational operators and are erased with their
+        // type, so the expression before them is what is left.
+        //
+        if (__parse_binary_operators_is_type_operator(parser) and
+            relational_precedence > minimum_precedence)
+        {
+            try __parse_binary_operators_type_operator(gpa, parser);
+            continue;
+        }
+        const operation = binary_operation_of(parser, allow_in) orelse break;
         const precedence = binary_precedence(operation);
         if (precedence <= minimum_precedence) {
             break;
@@ -478,6 +534,41 @@ pub fn parse_binary_operators(
         }
     }
     return expression;
+}
+
+//
+// How tightly the relational operators bind, and with them TypeScript's `as` and `satisfies`.
+//
+pub const relational_precedence: u8 = 7;
+
+//
+// Returns whether the current token is TypeScript's `as` or `satisfies` after an expression, with
+// no escape and no line terminator before it.
+//
+pub fn __parse_binary_operators_is_type_operator(parser: *const Parser) bool {
+    const token = &parser.current;
+    if (token.newline_before) {
+        return false;
+    }
+    const is_as = parse_types.is_contextual_word(token, "as");
+    assert(!is_as or token.kind == .identifier);
+    return is_as or parse_types.is_contextual_word(token, "satisfies");
+}
+
+//
+// Parses TypeScript's `as` or `satisfies` and the type after it, or the `const` of `as const`,
+// and erases them.
+//
+pub fn __parse_binary_operators_type_operator(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(__parse_binary_operators_is_type_operator(parser));
+
+    const is_as = parse_types.is_contextual_word(&parser.current, "as");
+    try parser_module.advance(gpa, parser);
+    if (is_as and try parser_module.eat_keyword(gpa, parser, .@"const")) {
+        return;
+    }
+    try parse_types.parse_type(gpa, parser);
+    assert(parser.previous_end > 0);
 }
 
 //
@@ -582,6 +673,8 @@ pub fn parse_unary_expression(
                 .is_prefix = true,
             },
         });
+    } else if (parser.current.kind == .less) {
+        return __parse_unary_expression_type_assertion(gpa, parser, options);
     } else if (parser.current.kind == .private_name and !saw_unary) {
         return parse_private_name_before_in(gpa, parser, options.allow_in);
     } else {
@@ -619,6 +712,43 @@ pub fn parse_unary_expression(
             .right = right,
         },
     });
+}
+
+//
+// Parses TypeScript's type assertion, `<T>value`, from the `<`, for parse_unary_expression, and
+// erases the type, so its node is the operand's: a unary expression, which a `**` cannot follow.
+// The type parameters of a generic arrow function, `<T>(a: T) => a`, read the same up to the
+// `>`, so where `options` allow an arrow function the operand can be one, and type parameters
+// that can be nothing else must be followed by one.
+//
+pub fn __parse_unary_expression_type_assertion(
+    gpa: Allocator,
+    parser: *Parser,
+    options: UnaryOptions,
+) ParseError!NodeIndex {
+    assert(parser.current.kind == .less);
+
+    const is_type_parameters =
+        try parse_type_declarations.parse_type_assertion_or_type_parameters(gpa, parser);
+    const operand_location = parser.current.location;
+    const expression = try parse_unary_expression(gpa, parser, .{
+        .allow_in = options.allow_in,
+        .can_be_arrow = options.can_be_arrow,
+        .saw_unary = true,
+        .is_update_operand = false,
+    });
+    if (is_bare_arrow(parser, expression)) {
+        return expression;
+    }
+    if (is_type_parameters) {
+        return parser_module.fail(
+            parser,
+            operand_location,
+            "Expected an arrow function after type parameters.",
+        );
+    }
+    assert(expression < parser.tree.nodes.items.len);
+    return expression;
 }
 
 //
