@@ -149,6 +149,7 @@ pub const Intrinsic = enum(u32) {
     intl_segment_iterator_prototype,
     temporal_duration_prototype,
     temporal_instant_prototype,
+    temporal_plain_date_prototype,
 };
 
 //

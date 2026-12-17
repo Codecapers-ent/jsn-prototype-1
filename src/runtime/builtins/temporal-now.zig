@@ -3,10 +3,15 @@
 // time zone. docs/temporal.md describes it.
 //
 
+const std = @import("std");
 const define = @import("define.zig");
+const platform_module = @import("../platform.zig");
 const object = @import("../object.zig");
 const runtime_state = @import("../runtime-state.zig");
+const temporal_calendar = @import("../temporal-calendar.zig");
 const temporal_instant = @import("temporal-instant.zig");
+const temporal_iso = @import("../temporal-iso.zig");
+const temporal_plain_date = @import("temporal-plain-date.zig");
 const time_zone = @import("temporal-time-zone.zig");
 const value_module = @import("../value.zig");
 
@@ -19,6 +24,7 @@ pub fn install(rt: *Runtime) Value {
     const now = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     _ = define.define_method(rt, now, "instant", instant, 0);
     _ = define.define_method(rt, now, "timeZoneId", time_zone_id, 0);
+    _ = define.define_method(rt, now, "plainDateISO", plain_date_iso, 0);
     define.define_string_tag(rt, now, "Temporal.Now");
     return now;
 }
@@ -37,6 +43,19 @@ fn instant(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 fn time_zone_id(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     _ = call;
     return time_zone.id_value(rt, time_zone.system(rt));
+}
+
+//
+// Temporal.Now.plainDateISO(temporalTimeZoneLike): today's date in the given time zone, or in
+// the host's when none is given.
+//
+pub fn plain_date_iso(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const given = define.argument(call, 0);
+    const zone = if (given == value_module.undefined_value) time_zone.system(rt) else try time_zone.to_identifier(rt, given);
+    const nanoseconds: i128 = platform_module.wall_clock_nanoseconds(&rt.platform);
+    const local = temporal_iso.date_time_of_epoch(nanoseconds + time_zone.offset_nanoseconds(zone, nanoseconds));
+    std.debug.assert(temporal_calendar.is_within_limits(.{ .year = local.date.year, .month = local.date.month, .day = local.date.day }));
+    return temporal_plain_date.create(rt, local.date, value_module.undefined_value);
 }
 
 test {

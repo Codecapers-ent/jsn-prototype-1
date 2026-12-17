@@ -548,6 +548,45 @@ pub fn format_time_or_in(rt: *Runtime, made: Value, time: f64, default_zone: tim
 }
 
 //
+// Writes a time value in `zone`, whatever zone the format's options named, as Temporal's plain
+// types do for their wall-clock fields.
+//
+pub fn format_time_in(rt: *Runtime, made: Value, time: f64, zone: time_zone.TimeZone, output: *date_format.Output) void {
+    std.debug.assert(std.math.isFinite(time));
+    const gpa = runtime_state.system_allocator(rt);
+    const pattern = pattern_of(rt, made);
+    defer gpa.free(pattern);
+    date_format.format(output, pattern, time, zone);
+}
+
+//
+// Whether a format writes part of a time of day: its pattern holds an hour, minute, second,
+// fraction or day-period letter outside quotes. Temporal.PlainDate refuses such a format.
+//
+pub fn has_time_fields(rt: *Runtime, made: Value) bool {
+    const gpa = runtime_state.system_allocator(rt);
+    const pattern = pattern_of(rt, made);
+    defer gpa.free(pattern);
+    var quoted = false;
+    for (pattern) |byte| {
+        if (byte == '\'') {
+            quoted = !quoted;
+        } else if (!quoted and std.mem.indexOfScalar(u8, "hHkKmsSabB", byte) != null) {
+            return true;
+        }
+    }
+    std.debug.assert(!quoted or pattern.len > 0);
+    return false;
+}
+
+//
+// Whether the options gave a timeStyle.
+//
+pub fn has_time_style(made: Value) bool {
+    return intl.fields_of(made)[field.time_style] != undefined_value;
+}
+
+//
 // The format getter: a function bound to the format, made once.
 //
 pub fn format_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {

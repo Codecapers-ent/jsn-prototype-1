@@ -1,6 +1,6 @@
 # Temporal
 
-jsn's `Temporal` follows node 26, whose V8 implements Temporal with the temporal_rs library. jsn reads V8's `js-temporal-objects.cc` and temporal_rs's sources for each method and gives node's results and node's error messages, which are mostly temporal_rs's, such as `Temporal error: Duration was not valid.`. `Temporal.Duration`, `Temporal.Instant`, `Temporal.Now.instant`, `Temporal.Now.timeZoneId` and `Date.prototype.toTemporalInstant` are built; the other classes are coming one at a time.
+jsn's `Temporal` follows node 26, whose V8 implements Temporal with the temporal_rs library. jsn reads V8's `js-temporal-objects.cc` and temporal_rs's sources for each method and gives node's results and node's error messages, which are mostly temporal_rs's, such as `Temporal error: Duration was not valid.`. `Temporal.Duration`, `Temporal.Instant`, `Temporal.PlainDate`, `Temporal.Now.instant`, `Temporal.Now.plainDateISO`, `Temporal.Now.timeZoneId` and `Date.prototype.toTemporalInstant` are built; the other classes are coming one at a time. jsn knows only the `iso8601` calendar, as the [PlainDate](#plaindate) section explains.
 
 node 26.15.0 links temporal_rs 0.2.4 and its string parser ixdtf 0.6.5, which are older than those libraries' current sources and behave differently in places. jsn follows those two versions.
 
@@ -13,14 +13,16 @@ node 26.15.0 links temporal_rs 0.2.4 and its string parser ixdtf 0.6.5, which ar
 | `src/runtime/builtins/temporal-duration.zig` | `Temporal.Duration`: its constructor, `from`, `compare`, the getters and the methods. |
 | `src/runtime/temporal-parse.zig` | The ISO 8601 and RFC 9557 string grammar: date-times, instants, times, year-months, month-days and time zone identifiers, ported from ixdtf 0.6.5 with the checks temporal_rs 0.2.4 adds. It knows nothing of the runtime. |
 | `src/runtime/temporal-iso.zig` | ISO calendar arithmetic on epoch days and nanoseconds, and writing dates, times and offsets as Temporal writes them. It knows nothing of the runtime. |
+| `src/runtime/temporal-calendar.zig` | The ISO calendar's date arithmetic: the limits of a date, ISO weeks, days of the week and year, adding years, months, weeks and days, the difference of two dates by its largest unit, and rounding that difference with a carry into the larger units. It knows nothing of the runtime. |
+| `src/runtime/builtins/temporal-plain-date.zig` | `Temporal.PlainDate`: its constructor, `from`, `compare`, the getters, the methods, and the readers of calendars, month codes, date fields and the `overflow` option. |
 | `src/runtime/builtins/temporal-time-zone.zig` | Temporal's time zones: a named zone from the zone table that `Intl` uses, or a fixed offset in minutes, read from an identifier or a date-time string, with the offset at an instant and the host's zone. |
 | `src/runtime/builtins/temporal-instant.zig` | `Temporal.Instant`: its constructor, `from`, the epoch statics, `compare`, the getters and the methods. |
-| `src/runtime/builtins/temporal-now.zig` | `Temporal.Now`: `instant` and `timeZoneId`. |
+| `src/runtime/builtins/temporal-now.zig` | `Temporal.Now`: `instant`, `plainDateISO` and `timeZoneId`. |
 | `src/runtime/builtins/duration-record.zig` | Duration records, shared with `Intl.DurationFormat`: reading one from an object or an ISO 8601 string, checking it, balancing a time into units and writing it as a string. [intl.md](intl.md#durationformat) explains the reading and the checks. |
 
 ## Storage
 
-Every Temporal object is a `TemporalObject`: an ordinary object followed by twelve 64-bit words, which the garbage collector scans conservatively, so they may hold any integers. An Instant keeps its nanoseconds since the epoch in words 0 and 1, a 128-bit integer. A Duration keeps years to milliseconds as one signed 64-bit word each and microseconds and nanoseconds as two words each, a 128-bit integer with the low word first. That is temporal_rs's record: 64-bit fields, 128-bit microseconds and nanoseconds, all of one sign.
+Every Temporal object is a `TemporalObject`: an ordinary object followed by twelve 64-bit words, which the garbage collector scans conservatively, so they may hold any integers. An Instant keeps its nanoseconds since the epoch in words 0 and 1, a 128-bit integer. A Duration keeps years to milliseconds as one signed 64-bit word each and microseconds and nanoseconds as two words each, a 128-bit integer with the low word first. That is temporal_rs's record: 64-bit fields, 128-bit microseconds and nanoseconds, all of one sign. A PlainDate keeps its ISO year as a signed 64-bit word 0, its month in word 1 and its day in word 2.
 
 V8 builds temporal_rs with its `float64_representable_durations` feature, so whenever a Duration is made its milliseconds, microseconds and nanoseconds are rounded to the nearest double. `new Temporal.Duration(0, 0, 0, 0, 0, 0, 0, 0, 0, 548010788397051000)` is `PT548010788.397051008S` in node and in jsn, because 548010788397051008 is the double nearest the argument.
 
@@ -32,7 +34,7 @@ The constructor converts each of its ten arguments with ToIntegerIfIntegral, so 
 
 ## Rounding and totals
 
-`round` and `total` read their options in alphabetical order, as V8 does, and accept a unit name as a string for `smallestUnit` or `unit`. A Duration with years, months or weeks, or a request for one of those units, needs a `relativeTo` date, which jsn reads and checks but does not support yet: it throws `jsn does not support the relativeTo option of Temporal.Duration yet.` until PlainDate and ZonedDateTime are built. Without a calendar unit, days are 24 hours, so the whole duration is one 128-bit count of nanoseconds:
+`round` and `total` read their options in alphabetical order, as V8 does, and accept a unit name as a string for `smallestUnit` or `unit`. A Duration with years, months or weeks, or a request for one of those units, needs a `relativeTo` date, which jsn reads and checks but does not support yet: it throws `jsn does not support the relativeTo option of Temporal.Duration yet.` until ZonedDateTime is built and relativeTo with it. Without a calendar unit, days are 24 hours, so the whole duration is one 128-bit count of nanoseconds:
 
 ```mermaid
 flowchart TD
@@ -101,6 +103,33 @@ A time zone is a named zone or a fixed offset in minutes. Names are looked up ca
 
 `toZonedDateTimeISO` comes with `Temporal.ZonedDateTime`.
 
+## PlainDate
+
+A PlainDate is an ISO date from -271821-04-19 to 275760-09-13, the days whose noon lies within an Instant's range; outside them it throws `Date is not within ISO date time limits.`. The constructor truncates its three numbers (`Expected finite integer.` for an infinity), reads the calendar, which must be a string (`Calendar must be string.`), and throws `Invalid ISO date.` for a month or day that is not in the calendar, before it checks the limits.
+
+jsn supports the `iso8601` calendar only. node also has the calendars of ICU, such as `gregory`, `japanese` and `hebrew`; a calendar jsn knows to be one of them throws jsn's own RangeError, `jsn supports only the iso8601 calendar in Temporal.`, wherever node would accept it: the constructor, a `calendar` field, a `[u-ca=...]` annotation and `withCalendar`. An unknown name throws node's errors, `Unknown calendar type foo.` from the constructor and `Invalid calendar string` from the others, which also read an ISO string and take its annotation. `calendarId` is always `iso8601`, and `era` and `eraYear` are `undefined`, as they are for ISO dates in node.
+
+`from` takes a PlainDate, an object of fields or a string. An object's `calendar` is read first, then `day`, `month`, `monthCode` and `year` in that order, then the `overflow` option. `day` and `month` must be positive after truncation (`Expected positive integer.`). A month code must be a string of `M`, two digits other than `00` and perhaps `L`, or it throws `Month code out of range.`; a leap month or a month past 12 is `MonthCode was not valid for the current calendar.`, and a month that differs from the code's is `Month does not match monthCode.`. A missing year or day, or a missing month and month code, is the TypeError `Invalid PlainDate fields provided.`. `overflow: "constrain"`, the default, moves a month past 12 to 12 and a day past the month's end to its last day; `"reject"` throws instead. A string is parsed as a date-time without `Z`, and only its date is kept.
+
+`add` and `subtract` add years and months first, keep the day in the month as `overflow` says, then add weeks and days, counting a duration's hours and smaller units as whole days, truncated, so `add({ hours: 25 })` moves one day. `until` and `since` take only date units: `largestUnit` defaults to days or `smallestUnit` if larger. The difference counts whole years, then whole months from the first date with its day perhaps past the month's end, then weeks if they are the largest unit, then days, as temporal_rs's `CalendarDateUntil` does. Rounding to anything but single days nudges the smallest unit between the two dates it lies between, by the fraction of days passed, and carries into the larger units when the rounded date reaches the next one:
+
+```mermaid
+flowchart TD
+    A[Difference: years, months, weeks, days] --> B{smallestUnit day and increment 1?}
+    B -- yes --> Z[Duration]
+    B -- no --> C[Truncate the smallest unit to the increment]
+    C --> D[Start and end dates: origin plus the truncated value and plus one more increment]
+    D --> E[Round by the days passed between start and end, with roundingMode]
+    E --> F{Rounded to the end?}
+    F -- no --> Z
+    F -- yes --> G[Carry: each larger unit up to largestUnit takes one while the end reaches it]
+    G --> Z
+```
+
+`with` takes an object with no `calendar` or `timeZone` and at least one of the date fields; a `month` or `monthCode` replaces both of the date's. `toString` writes the date and a `[u-ca=iso8601]` annotation when `calendarName` is `always`, or `[!u-ca=iso8601]` when it is `critical`. `toLocaleString` formats the date at midnight UTC in UTC with a new `Intl.DateTimeFormat`, whatever `timeZone` the options give, and throws node's TypeErrors for a `timeStyle` or a time field such as `hour`. node drops a `timeZoneName` option there; jsn writes the zone. `Temporal.Now.plainDateISO` gives today's date in the given time zone, or the host's.
+
+`toPlainDateTime`, `toPlainYearMonth`, `toPlainMonthDay` and `toZonedDateTime` come with those classes, and a Duration's `relativeTo` comes after them.
+
 ## How it was checked
 
-Random durations, options and strings, thousands of each, were run through node 26 and jsn: `round`, `total`, `toString`, `from`, `with`, `add`, `subtract`, `compare` and the constructor near every limit give node's results and node's errors. The same was done for Instants near both ends of the range with every option, and for random strings built from date, time, offset and annotation pieces as instants and as `timeZone` options. `examples/builtins/temporal` holds the smoke test's examples, which [test-builtins-temporal.sh](../scripts/test-builtins-temporal.md) compares with node on every run.
+Random durations, options and strings, thousands of each, were run through node 26 and jsn: `round`, `total`, `toString`, `from`, `with`, `add`, `subtract`, `compare` and the constructor near every limit give node's results and node's errors. PlainDate's constructor, `from`, the getters, `add`, `until` and `since` with every unit, increment and rounding mode, and `with` were compared with node in the same way, with the calendar arithmetic tested on its own in `temporal-calendar.test.zig`. The same was done for Instants near both ends of the range with every option, and for random strings built from date, time, offset and annotation pieces as instants and as `timeZone` options. `examples/builtins/temporal` holds the smoke test's examples, which [test-builtins-temporal.sh](../scripts/test-builtins-temporal.md) compares with node on every run.

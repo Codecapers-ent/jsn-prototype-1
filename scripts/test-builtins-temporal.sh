@@ -7,7 +7,9 @@
 # cover Temporal.Duration: making durations, arithmetic, comparing, rounding, totals, strings
 # and the errors for bad fields, options and receivers; and Temporal.Instant, Temporal.Now and
 # Date.prototype.toTemporalInstant: epochs, parsing, arithmetic, differences, rounding, strings
-# in time zones and their errors.
+# in time zones and their errors; and Temporal.PlainDate and Temporal.Now.plainDateISO: dates from
+# numbers, fields and strings, the calendar getters, arithmetic, differences with rounding, with(),
+# strings and their errors.
 #
 
 set -euo pipefail

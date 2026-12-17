@@ -3,8 +3,8 @@
 // words of a TemporalObject: years to milliseconds one word each, microseconds and nanoseconds
 // two each. The records, their parsing, validity and string form are in duration-record.zig,
 // which Intl.DurationFormat shares; rounding is in ../temporal-math.zig. relativeTo needs
-// Temporal.PlainDate and Temporal.ZonedDateTime, which do not exist yet, so a relativeTo option
-// is read and checked and then refused. docs/temporal.md describes the class.
+// Temporal.ZonedDateTime too, which does not exist yet, so a relativeTo option is read and
+// checked and then refused. docs/temporal.md describes the class.
 //
 
 const std = @import("std");
