@@ -10,7 +10,10 @@
 # in time zones and their errors; and Temporal.PlainDate and Temporal.Now.plainDateISO: dates from
 # numbers, fields and strings, the calendar getters, arithmetic, differences with rounding, with(),
 # strings and their errors; and Temporal.PlainTime and Temporal.Now.plainTimeISO: times from
-# numbers, fields and strings, arithmetic, differences, rounding, with(), strings and their errors.
+# numbers, fields and strings, arithmetic, differences, rounding, with(), strings and their errors;
+# and Temporal.PlainDateTime, PlainDate.prototype.toPlainDateTime and
+# Temporal.Now.plainDateTimeISO: date-times, arithmetic across midnight, differences in every unit,
+# rounding, with(), strings and their errors.
 #
 
 set -euo pipefail

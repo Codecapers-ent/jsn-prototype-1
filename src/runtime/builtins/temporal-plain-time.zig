@@ -188,7 +188,11 @@ pub fn time_of_parsed(parsed: temporal_parse.Time) Time {
 // Whether `item` is a Temporal object that IsPartialTemporalObject refuses.
 //
 pub fn is_temporal_value(item: Value) bool {
-    return object_layout.is_class(item, .temporal_plain_date) or object_layout.is_class(item, .temporal_plain_time);
+    const classes = [_]object_layout.ObjectClass{ .temporal_plain_date, .temporal_plain_time, .temporal_plain_date_time };
+    for (classes) |class| {
+        if (object_layout.is_class(item, class)) return true;
+    }
+    return false;
 }
 
 //
@@ -200,6 +204,10 @@ pub fn to_plain_time(rt: *Runtime, item: Value, options: Value, comptime owner: 
         if (object_layout.is_class(item, .temporal_plain_time)) {
             _ = try temporal_plain_date.get_overflow(rt, options, owner);
             return time_of(item);
+        }
+        if (object_layout.is_class(item, .temporal_plain_date_time)) {
+            _ = try temporal_plain_date.get_overflow(rt, options, owner);
+            return @import("temporal-plain-date-time.zig").date_time_of(item).time;
         }
         const fields = try read_time_fields(rt, item);
         if (is_empty(fields)) return __to_plain_time_no_fields(rt);

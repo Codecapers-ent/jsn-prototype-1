@@ -1,6 +1,6 @@
 # perf-hello.sh
 
-A performance test of the cost of starting the compiler and its workers. It compiles `examples/hello.js` three times with the given compiler and checks that the compile takes at most 0.05 s and the peak memory is at most 8 MiB.
+A performance test of the cost of starting the compiler and its workers. It compiles `examples/hello.js` three times with the given compiler and checks that the compile takes at most 0.05 s and the peak memory is at most 10 MiB, which leaves room for Windows, where the same compile counts about 3 MiB more than on Linux.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix tmp/release

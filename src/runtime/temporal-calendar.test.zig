@@ -64,7 +64,9 @@ test "balancing, regulating and adding" {
     try testing.expectError(error.OutOfRange, temporal_calendar.add(date(275760, 9, 13), .{ .days = 1 }, .constrain));
     try testing.expectError(error.OutOfRange, temporal_calendar.add(date(2024, 1, 1), .{ .years = 1_000_000 }, .constrain));
     try testing.expectError(error.OutOfRange, temporal_calendar.add(date(2024, 1, 1), .{ .years = std.math.maxInt(i64) }, .constrain));
-    try testing.expectError(error.OutOfRange, temporal_calendar.add(date(2024, 1, 1), .{ .weeks = std.math.maxInt(i64) }, .constrain));
+    try testing.expectError(error.EpochDaysOutOfRange, temporal_calendar.add(date(2024, 1, 1), .{ .weeks = std.math.maxInt(i64) }, .constrain));
+    try testing.expectError(error.EpochDaysOutOfRange, temporal_calendar.add(date(1970, 1, 1), .{ .days = 100_000_002 }, .constrain));
+    try testing.expectError(error.OutOfRange, temporal_calendar.add(date(1970, 1, 1), .{ .days = 100_000_001 }, .constrain));
 }
 
 test "differences by their largest unit" {

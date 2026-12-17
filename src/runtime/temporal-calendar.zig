@@ -49,7 +49,16 @@ pub const DateDuration = struct {
     }
 };
 
-pub const Error = error{ InvalidDate, OutOfRange };
+//
+// InvalidDate is a day or month that `reject` refuses; OutOfRange a date past the limits; and
+// EpochDaysOutOfRange a day count that temporal_rs refuses before it checks the limits.
+//
+pub const Error = error{ InvalidDate, OutOfRange, EpochDaysOutOfRange };
+
+//
+// The largest epoch day count temporal_rs balances a date to before it checks the limits.
+//
+const max_balanced_epoch_days: i64 = 100_000_001;
 
 pub fn epoch_days_of(date: Date) i64 {
     std.debug.assert(date.month >= 1 and date.month <= 12);
@@ -189,9 +198,15 @@ pub fn add(date: Date, duration: DateDuration, overflow: Overflow) Error!Date {
     }
     const regulated = regulate(.{ .year = balanced.year, .month = balanced.month, .day = date.day }, overflow) orelse return error.InvalidDate;
     const start = temporal_iso.epoch_days(regulated.year, regulated.month, regulated.day);
-    const weeks = std.math.mul(i64, duration.weeks, 7) catch return error.OutOfRange;
-    const days = std.math.add(i64, start, weeks) catch return error.OutOfRange;
-    const end = std.math.add(i64, days, duration.days) catch return error.OutOfRange;
+    if (start < min_epoch_days or start > max_epoch_days) {
+        return error.OutOfRange;
+    }
+    const weeks = std.math.mul(i64, duration.weeks, 7) catch return error.EpochDaysOutOfRange;
+    const days = std.math.add(i64, start, weeks) catch return error.EpochDaysOutOfRange;
+    const end = std.math.add(i64, days, duration.days) catch return error.EpochDaysOutOfRange;
+    if (end > max_balanced_epoch_days or end < -max_balanced_epoch_days) {
+        return error.EpochDaysOutOfRange;
+    }
     if (end < min_epoch_days or end > max_epoch_days) {
         return error.OutOfRange;
     }
@@ -276,7 +291,47 @@ pub fn round_difference(
 ) Error!DateDuration {
     std.debug.assert(largest.is_date() and smallest.is_date());
     std.debug.assert(increment >= 1);
-    const sign = duration.sign();
+    const ends = DateTimeEnds{ .origin = origin, .dest = dest };
+    return round_calendar_difference(ends, duration, duration.sign(), largest, smallest, increment, mode);
+}
+
+//
+// The two date-times a difference runs between, each a date and its nanoseconds since midnight.
+//
+pub const DateTimeEnds = struct {
+    origin: Date,
+    origin_time: i64 = 0,
+    dest: Date,
+    dest_time: i64 = 0,
+
+    //
+    // The nanoseconds from the epoch of `date` at the origin's time of day, as UTC.
+    //
+    pub fn at_origin_time(ends: DateTimeEnds, date: Date) i128 {
+        return @as(i128, epoch_days_of(date)) * temporal_math.nanoseconds_per_day + ends.origin_time;
+    }
+
+    pub fn dest_nanoseconds(ends: DateTimeEnds) i128 {
+        return @as(i128, epoch_days_of(ends.dest)) * temporal_math.nanoseconds_per_day + ends.dest_time;
+    }
+};
+
+//
+// NudgeToCalendarUnit and BubbleRelativeDuration from `ends.origin`: the smallest unit's count
+// is truncated to the increment, the dates a step either side are found, and the destination's
+// progress between them is rounded. `sign` is the whole duration's, its time included.
+//
+pub fn round_calendar_difference(
+    ends: DateTimeEnds,
+    duration: DateDuration,
+    sign: i64,
+    largest: Unit,
+    smallest: Unit,
+    increment: u32,
+    mode: RoundingMode,
+) Error!DateDuration {
+    std.debug.assert(largest.is_date() and smallest.is_date());
+    std.debug.assert(sign >= -1 and sign <= 1);
     if (sign == 0) {
         return duration;
     }
@@ -302,22 +357,31 @@ pub fn round_difference(
     var end = start;
     __round_difference_set_unit(&start, smallest, truncated);
     __round_difference_set_unit(&end, smallest, truncated + step * sign);
-    const start_days = epoch_days_of(try add(origin, start, .constrain));
-    const end_days = epoch_days_of(try add(origin, end, .constrain));
-    const dest_days = epoch_days_of(dest);
-    const numerator: i128 = @abs(dest_days - start_days);
-    const denominator: i128 = @abs(end_days - start_days);
+    const start_nanoseconds = ends.at_origin_time(try add(ends.origin, start, .constrain));
+    const end_nanoseconds = ends.at_origin_time(try add(ends.origin, end, .constrain));
+    const numerator: i128 = @intCast(@abs(ends.dest_nanoseconds() - start_nanoseconds));
+    const denominator: i128 = @intCast(@abs(end_nanoseconds - start_nanoseconds));
     const scaled: i128 = sign * (@as(i128, @abs(truncated)) * denominator + numerator * step);
     const rounded = @divExact(temporal_math.round_to_increment(scaled, step * denominator, mode), denominator);
     if (rounded != truncated + step * sign) {
         return start;
     }
-    var result = end;
     if (largest == smallest) {
-        return result;
+        return end;
     }
-    // BubbleRelativeDuration: each larger unit takes the carry while the rounded end reaches it.
-    var index: usize = @intFromEnum(smallest);
+    return bubble(ends, end, sign, end_nanoseconds, largest, smallest);
+}
+
+//
+// BubbleRelativeDuration: each unit larger than `from` up to `largest` takes a carry while the
+// date-time it reaches is not past `nudged`, the rounded destination. Weeks take part only when
+// they are the largest unit.
+//
+pub fn bubble(ends: DateTimeEnds, duration: DateDuration, sign: i64, nudged: i128, largest: Unit, from: Unit) Error!DateDuration {
+    std.debug.assert(sign == -1 or sign == 1);
+    std.debug.assert(from.is_date());
+    var result = duration;
+    var index: usize = @intFromEnum(from);
     while (index > @intFromEnum(largest)) {
         index -= 1;
         const unit: Unit = @enumFromInt(index);
@@ -336,13 +400,91 @@ pub fn round_difference(
         if (unit == .week) {
             carried.weeks = result.weeks + sign;
         }
-        const carried_days = epoch_days_of(try add(origin, carried, .constrain));
-        if (sign * (end_days - carried_days) < 0) {
+        const carried_nanoseconds = ends.at_origin_time(try add(ends.origin, carried, .constrain));
+        if (sign * (nudged - carried_nanoseconds) < 0) {
             break;
         }
         result = carried;
     }
     return result;
+}
+
+//
+// A difference of two date-times: a date part and the nanoseconds of its time part.
+//
+pub const DateTimeDuration = struct {
+    date: DateDuration = .{},
+    time: i128 = 0,
+
+    pub fn sign(duration: DateTimeDuration) i64 {
+        const date_sign = duration.date.sign();
+        if (date_sign != 0) return date_sign;
+        return std.math.sign(duration.time);
+    }
+};
+
+//
+// DifferenceISODateTime: the time difference, borrowing a day when its sign is against the
+// dates', then the calendar difference, whose days move into the time when `largest` is a time
+// unit.
+//
+pub fn difference_date_time(ends: DateTimeEnds, largest: Unit) DateTimeDuration {
+    var time: i128 = @as(i128, ends.dest_time) - ends.origin_time;
+    const time_sign: i64 = std.math.sign(time);
+    const date_sign: i64 = -@as(i64, compare(ends.origin, ends.dest));
+    var adjusted = ends.dest;
+    if (time_sign != 0 and time_sign == -date_sign) {
+        adjusted = temporal_iso.date_of_epoch_days(epoch_days_of(ends.dest) + time_sign);
+        time -= time_sign * temporal_math.nanoseconds_per_day;
+    }
+    const date_largest = temporal_math.larger(.day, largest);
+    var date = difference(ends.origin, adjusted, date_largest);
+    if (largest != date_largest) {
+        time += @as(i128, date.days) * temporal_math.nanoseconds_per_day;
+        date.days = 0;
+    }
+    std.debug.assert(@abs(time) < temporal_math.nanoseconds_per_day or !largest.is_date());
+    return .{ .date = date, .time = time };
+}
+
+//
+// RoundRelativeDuration for a date-time difference: NudgeToCalendarUnit for a calendar unit,
+// else NudgeToDayOrTime, then BubbleRelativeDuration when the rounding carried into a new day.
+//
+pub fn round_date_time_difference(
+    ends: DateTimeEnds,
+    duration: DateTimeDuration,
+    largest: Unit,
+    smallest: Unit,
+    increment: u32,
+    mode: RoundingMode,
+) Error!DateTimeDuration {
+    const sign = duration.sign();
+    if (smallest.is_calendar()) {
+        const date = try round_calendar_difference(ends, duration.date, sign, largest, smallest, increment, mode);
+        return .{ .date = date };
+    }
+    const day = temporal_math.nanoseconds_per_day;
+    const total = duration.time + @as(i128, duration.date.days) * day;
+    const rounded = temporal_math.round_to_increment(total, smallest.nanoseconds().? * increment, mode);
+    const whole_days = @divTrunc(total, day);
+    const rounded_days = @divTrunc(rounded, day);
+    const expanded = std.math.sign(rounded_days - whole_days) == std.math.sign(total);
+    var result = DateTimeDuration{ .date = duration.date, .time = rounded };
+    result.date.days = 0;
+    if (largest.is_date()) {
+        result.date.days = @intCast(rounded_days);
+        result.time = rounded - rounded_days * day;
+    }
+    if (!expanded or sign == 0) {
+        return result;
+    }
+    const nudged = ends.dest_nanoseconds() + (rounded - total);
+    const bubbled = try bubble(ends, result.date, sign, nudged, largest, .day);
+    if (std.meta.eql(bubbled, result.date)) {
+        return result;
+    }
+    return .{ .date = bubbled };
 }
 
 test {

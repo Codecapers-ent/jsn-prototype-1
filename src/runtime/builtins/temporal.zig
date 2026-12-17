@@ -47,6 +47,7 @@ pub fn install(rt: *Runtime) void {
     define_class(rt, temporal, "Instant", @import("temporal-instant.zig").install(rt));
     define_class(rt, temporal, "PlainDate", @import("temporal-plain-date.zig").install(rt));
     define_class(rt, temporal, "PlainTime", @import("temporal-plain-time.zig").install(rt));
+    define_class(rt, temporal, "PlainDateTime", @import("temporal-plain-date-time.zig").install(rt));
     define.define_string_tag(rt, temporal, "Temporal");
     global_object.define_global(rt, "Temporal", temporal);
 }

@@ -54,6 +54,7 @@ pub fn install(rt: *Runtime) Value {
     _ = define.define_method(rt, prototype, "until", until, 1);
     _ = define.define_method(rt, prototype, "since", since, 1);
     _ = define.define_method(rt, prototype, "equals", equals, 1);
+    _ = define.define_method(rt, prototype, "toPlainDateTime", @import("temporal-plain-date-time.zig").plain_date_to_plain_date_time, 0);
     _ = define.define_method(rt, prototype, "with", with, 1);
     _ = define.define_method(rt, prototype, "withCalendar", with_calendar, 1);
     _ = define.define_method(rt, prototype, "toLocaleString", to_locale_string, 0);
@@ -99,6 +100,7 @@ pub fn throw_calendar_error(rt: *Runtime, failure: temporal_calendar.Error) Thro
     return switch (failure) {
         error.InvalidDate => temporal.throw_temporal(rt, .range_error, "not a valid ISO date."),
         error.OutOfRange => throw_outside_limits(rt),
+        error.EpochDaysOutOfRange => temporal.throw_temporal(rt, .range_error, "epoch days exceed maximum range."),
     };
 }
 
@@ -151,7 +153,7 @@ pub fn canonicalize_calendar(rt: *Runtime, text: []const u8) Thrown!void {
 // string whose annotation names the calendar.
 //
 pub fn to_calendar_identifier(rt: *Runtime, value: Value) Thrown!void {
-    if (object_layout.is_class(value, .temporal_plain_date)) {
+    if (object_layout.is_class(value, .temporal_plain_date) or object_layout.is_class(value, .temporal_plain_date_time)) {
         return;
     }
     if (!value_module.is_string(value)) {
@@ -246,18 +248,24 @@ pub fn read_fields(rt: *Runtime, item: Value) Thrown!PartialFields {
     const month = try object.get(rt, item, define.key_of(rt, "month"), item);
     if (month != undefined_value) fields.month = try to_positive_integer(rt, month);
     const code = try object.get(rt, item, define.key_of(rt, "monthCode"), item);
-    if (code != undefined_value) {
-        const primitive_value = try conversions.to_primitive(rt, code, .string);
-        if (!value_module.is_string(primitive_value)) {
-            return temporal.throw_temporal(rt, .type_error, "Month code out of range.");
-        }
-        var bytes = temporal.utf8_of(rt, primitive_value);
-        defer temporal.free_utf8(rt, &bytes);
-        fields.month_code = parse_month_code(bytes.items) orelse return temporal.throw_temporal(rt, .range_error, "Month code out of range.");
-    }
+    if (code != undefined_value) fields.month_code = try to_month_code(rt, code);
     const year = try object.get(rt, item, define.key_of(rt, "year"), item);
     if (year != undefined_value) fields.year = try temporal.to_integer_with_truncation(rt, year);
     return fields;
+}
+
+//
+// A monthCode field's value: a string, after ToPrimitive, of a month code's form.
+//
+pub fn to_month_code(rt: *Runtime, code: Value) Thrown!MonthCode {
+    std.debug.assert(code != undefined_value);
+    const primitive_value = try conversions.to_primitive(rt, code, .string);
+    if (!value_module.is_string(primitive_value)) {
+        return temporal.throw_temporal(rt, .type_error, "Month code out of range.");
+    }
+    var bytes = temporal.utf8_of(rt, primitive_value);
+    defer temporal.free_utf8(rt, &bytes);
+    return parse_month_code(bytes.items) orelse temporal.throw_temporal(rt, .range_error, "Month code out of range.");
 }
 
 //
@@ -290,7 +298,7 @@ pub fn resolve_fields(rt: *Runtime, fields: PartialFields, overflow: Overflow) T
         .day = @intFromFloat(@min(day, 1e9)),
     };
     const regulated = temporal_calendar.regulate(unregulated, overflow) orelse {
-        if (unregulated.month > 12) return temporal.throw_temporal(rt, .range_error, "month value is not in a valid range.");
+        if (unregulated.month > 12) return temporal.throw_temporal(rt, .range_error, "Month out of range.");
         return temporal.throw_temporal(rt, .range_error, "day value is not in a valid range.");
     };
     return temporal_calendar.date_of_fields(regulated) orelse throw_outside_limits(rt);
@@ -307,6 +315,10 @@ pub fn __resolve_fields_missing(rt: *Runtime) Thrown {
 pub fn to_plain_date(rt: *Runtime, item: Value, options: Value, comptime owner: []const u8) Thrown!Date {
     if (value_module.is_object(item)) {
         if (object_layout.is_class(item, .temporal_plain_date)) {
+            _ = try get_overflow(rt, options, owner);
+            return date_of(item);
+        }
+        if (object_layout.is_class(item, .temporal_plain_date_time)) {
             _ = try get_overflow(rt, options, owner);
             return date_of(item);
         }
@@ -367,7 +379,7 @@ pub fn compare(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 // ==== Getters ====
 
-const getters = .{
+pub const getters = .{
     .{ "calendarId", get_calendar_id },
     .{ "era", get_undefined },
     .{ "eraYear", get_undefined },
@@ -578,7 +590,7 @@ pub fn equals(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn with(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const date = try this_date(rt, call.this, "with");
     const item = argument(call, 0);
-    if (!value_module.is_object(item) or object_layout.is_class(item, .temporal_plain_date)) {
+    if (!value_module.is_object(item) or @import("temporal-plain-time.zig").is_temporal_value(item)) {
         return __with_not_partial(rt);
     }
     if (try object.get(rt, item, define.key_of(rt, "calendar"), item) != undefined_value) return __with_not_partial(rt);
@@ -588,6 +600,14 @@ pub fn with(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return temporal.throw_temporal(rt, .type_error, "Must specify at least one calendar field.");
     }
     const overflow = try get_overflow(rt, argument(call, 1), prototype_name ++ ".with");
+    return create(rt, try resolve_fields(rt, merge_fields(date, given), overflow), undefined_value);
+}
+
+//
+// CalendarMergeFields for the ISO calendar: the fields given over the date's, where a month or
+// a month code replaces both of the date's.
+//
+pub fn merge_fields(date: Date, given: PartialFields) PartialFields {
     var merged = PartialFields{
         .year = @floatFromInt(date.year),
         .month = @floatFromInt(date.month),
@@ -599,7 +619,8 @@ pub fn with(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     if (given.year) |year| merged.year = year;
     if (given.day) |day| merged.day = day;
-    return create(rt, try resolve_fields(rt, merged, overflow), undefined_value);
+    std.debug.assert(merged.year != null and merged.day != null);
+    return merged;
 }
 
 pub fn __with_not_partial(rt: *Runtime) Thrown {
