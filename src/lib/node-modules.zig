@@ -26,6 +26,7 @@ pub const NodeModule = struct {
 // Every built-in module, by name.
 //
 pub const modules = [_]NodeModule{
+    .{ .name = "assert", .source = @embedFile("../node/assert.js") },
     .{ .name = "buffer", .source = @embedFile("../node/buffer.js") },
     .{ .name = "events", .source = @embedFile("../node/events.js") },
     .{ .name = "internal/assert/myers_diff", .source = @embedFile("../node/internal/assert/myers_diff.js"), .is_internal = true },

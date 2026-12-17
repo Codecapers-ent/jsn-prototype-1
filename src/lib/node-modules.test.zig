@@ -15,6 +15,8 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 // also for a module whose name has a slash.
 //
 test "module_path resolves node: and bare specifiers" {
+    try expectEqualStrings("node:assert", node_modules.module_path("node:assert").?);
+    try expectEqualStrings("node:assert", node_modules.module_path("assert").?);
     try expectEqualStrings("node:path", node_modules.module_path("node:path").?);
     try expectEqualStrings("node:path", node_modules.module_path("path").?);
     try expectEqualStrings("node:path/posix", node_modules.module_path("node:path/posix").?);
@@ -37,6 +39,9 @@ test "module_path gives null for other specifiers" {
 // bare name, an unknown module or a file path.
 //
 test "source_of finds the source of a module path" {
+    const assert_source = node_modules.source_of("node:assert").?;
+    try expect(std.mem.indexOf(u8, assert_source, "export class AssertionError") != null);
+    try expect(std.mem.indexOf(u8, assert_source, "export function fail") != null);
     const source = node_modules.source_of("node:path").?;
     try expect(std.mem.indexOf(u8, source, "export default path") != null);
     try expectEqual(null, node_modules.source_of("path"));
