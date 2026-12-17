@@ -90,6 +90,12 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-primordials.zig` | `node:internal/primordials`: JavaScript's built-ins under node's primordial names, taken when the module evaluates. |
 | `node-warnings.zig` | `node:internal/warnings`: the warning line `process.emitWarning` writes on standard error. |
 | `node-diff.zig` | `node:internal/assert/myers_diff` and `node:internal/util/diff`: node's Myers diff and how it is printed. |
+| `node-shared.zig` | The helpers the native globals modules share: classes with WebIDL's enumerable methods and accessors, WeakMap instance state, globals, and node's errors. |
+| `node-event-target.zig` | `node:internal/globals/event-target`: the `Event`, `EventTarget` and `CustomEvent` globals. |
+| `node-abort.zig` | `node:internal/globals/abort`: the `AbortController` and `AbortSignal` globals. |
+| `node-clone.zig` | `node:internal/globals/clone`: the `structuredClone` global. |
+| `node-encoding.zig` | `node:internal/globals/encoding`: the `TextEncoder`, `TextDecoder`, `atob` and `btoa` globals. |
+| `node-globals-process.zig` | `node:internal/globals/process`: the `process` global, its tick queue, streams and exit events. |
 | `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |
 
 ## Well-known symbols
