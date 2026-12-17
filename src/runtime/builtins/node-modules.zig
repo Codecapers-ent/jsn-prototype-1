@@ -14,6 +14,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const module_records = @import("../module-records.zig");
 const node_diff = @import("node-diff.zig");
+const console_builtins = @import("console.zig");
 const node_commonjs = @import("node-commonjs.zig");
 const node_comparisons = @import("node-comparisons.zig");
 const node_debounce = @import("node-debounce.zig");
@@ -22,6 +23,7 @@ const node_mime = @import("node-mime.zig");
 const node_typescript_decorators = @import("node-typescript-decorators.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
 const node_events = @import("node-events.zig");
+const node_fs = @import("node-fs.zig");
 const node_abort = @import("node-abort.zig");
 const node_assert = @import("node-assert.zig");
 const node_buffer_binding = @import("node-buffer-binding.zig");
@@ -29,17 +31,22 @@ const node_buffer_module = @import("node-buffer-module.zig");
 const node_internal_buffer = @import("node-internal-buffer.zig");
 const node_path = @import("node-path.zig");
 const node_clone = @import("node-clone.zig");
+const node_crypto = @import("node-crypto.zig");
 const node_encoding = @import("node-encoding.zig");
 const node_event_target = @import("node-event-target.zig");
 const node_globals_process = @import("node-globals-process.zig");
+const node_os = @import("node-os.zig");
 const node_parse_args = @import("node-parse-args.zig");
 const node_parse_args_utils = @import("node-parse-args-utils.zig");
 const node_primordials = @import("node-primordials.zig");
 const node_querystring = @import("node-querystring.zig");
 const node_process_module = @import("node-process-module.zig");
+const node_stream = @import("node-stream.zig");
 const node_string_decoder = @import("node-string-decoder.zig");
 const node_throttle = @import("node-throttle.zig");
 const node_timers_promises = @import("node-timers-promises.zig");
+const node_url = @import("node-url.zig");
+const node_web_streams = @import("node-web-streams.zig");
 const node_util = @import("node-util.zig");
 const node_util_types = @import("node-util-types.zig");
 const node_warnings = @import("node-warnings.zig");
@@ -114,12 +121,38 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_assert.evaluate_assert_strict(rt, index);
     } else if (std.mem.eql(u8, path, "node:process")) {
         try node_process_module.evaluate_process_module(rt, index);
+    } else if (std.mem.eql(u8, path, "node:stream")) {
+        try node_stream.evaluate_stream(rt, index);
+    } else if (std.mem.eql(u8, path, "node:stream/promises")) {
+        try node_stream.evaluate_stream_promises(rt, index);
+    } else if (std.mem.eql(u8, path, "node:stream/consumers")) {
+        try node_stream.evaluate_stream_consumers(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/web-streams")) {
+        try node_web_streams.evaluate_web_stream_globals(rt, index);
+    } else if (std.mem.eql(u8, path, "node:stream/web")) {
+        try node_web_streams.evaluate_stream_web(rt, index);
     } else if (std.mem.eql(u8, path, "node:string_decoder")) {
         try node_string_decoder.evaluate_string_decoder(rt, index);
     } else if (std.mem.eql(u8, path, "node:timers/promises")) {
         try node_timers_promises.evaluate_timers_promises(rt, index);
     } else if (std.mem.eql(u8, path, "node:events")) {
         try node_events.evaluate_events(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/url")) {
+        try node_url.evaluate_url_globals(rt, index);
+    } else if (std.mem.eql(u8, path, "node:url")) {
+        try node_url.evaluate_url_module(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/crypto")) {
+        try node_crypto.evaluate_crypto_globals(rt, index);
+    } else if (std.mem.eql(u8, path, "node:crypto")) {
+        try node_crypto.evaluate_crypto(rt, index);
+    } else if (std.mem.eql(u8, path, "node:console")) {
+        try evaluate_console(rt, index);
+    } else if (std.mem.eql(u8, path, "node:os")) {
+        try node_os.evaluate_os(rt, index);
+    } else if (std.mem.eql(u8, path, "node:fs")) {
+        try node_fs.evaluate_fs(rt, index);
+    } else if (std.mem.eql(u8, path, "node:fs/promises")) {
+        try node_fs.evaluate_fs_promises(rt, index);
     } else if (std.mem.eql(u8, path, "node:querystring")) {
         try node_querystring.evaluate_querystring(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/util/types")) {
@@ -181,6 +214,22 @@ pub fn export_cell(rt: *Runtime, index: u64, name: []const u8) Thrown!*u64 {
 // Stores `value` in export `name` of the module at `index`. The cell still holds EMPTY, as
 // the module's instantiate function left it, because the body runs once.
 //
+//
+// Evaluates node:console: the global console as the default export and each of its
+// methods, the Console class and the inspector methods as a named export, the same
+// values the global console holds.
+//
+pub fn evaluate_console(rt: *Runtime, index: u64) Thrown!void {
+    const global_console = runtime_state.intrinsic(rt, .console_object);
+    assert(value_module.is_object(global_console));
+    try set_export(rt, index, "default", global_console);
+    for (console_builtins.module_export_names) |name| {
+        const value = try object.get_property(rt, global_console, define.key_of(rt, name));
+        assert(value != undefined_value);
+        try set_export(rt, index, name, value);
+    }
+}
+
 pub fn set_export(rt: *Runtime, index: u64, name: []const u8, value: Value) Thrown!void {
     const cell = try export_cell(rt, index, name);
     assert(cell.* == value_module.empty_value);

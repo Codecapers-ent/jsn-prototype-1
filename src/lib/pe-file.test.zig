@@ -79,7 +79,8 @@ test "write_headers describes a fixed-base console program with a section per se
         buffer[directories_offset + 8 ..][0..8],
     );
     try testing.expectEqual(@as(u32, 0x5040), import_directory.virtual_address);
-    try testing.expectEqual(@as(u32, 3 * 20), import_directory.size);
+    const directory_size: u32 = @intCast((os_imports.windows_libraries.len + 1) * 20);
+    try testing.expectEqual(directory_size, import_directory.size);
 
     const sections_offset = directories_offset + 16 * 8;
     const text = std.mem.bytesToValue(coff.SectionHeader, buffer[sections_offset..][0..40]);

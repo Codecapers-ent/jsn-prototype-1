@@ -53,12 +53,15 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 ### Node globals
 
-- ✅ `console` with `console.log` and its relatives, formatted as node's `util.inspect` formats them, and node's behaviour when a write to standard output fails.
+- ✅ `console` with every method, formatted as node's `util.inspect` formats them, and node's behaviour when a write to standard output fails, as [node-modules.md](node-modules.md#nodeconsole) explains. `console.trace` writes no call stack, and `colorMode: true` on a `Console` instance gives text without colours.
 - ✅ `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, on an event loop with node's order.
-- ✅ `global`, `EventTarget`, `Event`, `CustomEvent`, `AbortController`, `AbortSignal` and `DOMException`, as [node-modules.md](node-modules.md#globals) explains.
+- ✅ `global`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`, `MessageEvent`, `CloseEvent`, `AbortController`, `AbortSignal` and `DOMException`, as [node-modules.md](node-modules.md#globals) explains. `MessageEvent` has no legacy `initMessageEvent`, and its `ports` are kept as given until jsn has `MessagePort`.
 - ✅ `TextEncoder` and `TextDecoder`, for UTF-8, UTF-16LE and windows-1252, which node also names latin1 and ascii. `TextDecoder` throws `ERR_ENCODING_NOT_SUPPORTED` for the other encodings node's full ICU reads, such as Shift_JIS.
 - ✅ `Buffer`, the `Buffer` of `node:buffer`.
-- ✅ `process`, but not `argv`, `argv0`, `execPath`, `env`, `stdin`, signals or the user and group ids yet, and `stdout` and `stderr` are not `node:stream` streams, as [node-modules.md](node-modules.md#the-process-global) explains.
+- ✅ `process`, with `argv`, `argv0`, `execPath`, `env`, `stdin`, signals, `kill`, `chdir`, `umask`, `cpuUsage`, `resourceUsage` and the user and group ids, but the standard streams are not `node:stream` streams, a flowing `stdin` blocks waiting for input, removing the last signal listener does not restore the system's default action, and `config`, `report`, `constrainedMemory`, `availableMemory` and `allowedNodeEnvironmentFlags` give less than node's, as [node-modules.md](node-modules.md#the-process-global) explains. `argv` holds the executable's path and then the program's arguments, with no script file between them, so the first argument is `argv[1]`.
+- ✅ `URL`, `URLSearchParams` and `URLPattern`, with `URL.parse`, `URL.canParse`, `URL.createObjectURL` and `URL.revokeObjectURL`, as [url.md](url.md) explains. `createObjectURL` registers a `Blob`, and `buffer.resolveObjectURL` reads it back.
+- ✅ The Web Streams API: `ReadableStream`, `WritableStream` and `TransformStream`, their readers, writers and controllers, byte streams with BYOB readers, the queuing strategies, `TextEncoderStream` and `TextDecoderStream`, and `Blob` and `File`, as [streams.md](streams.md) explains. `CompressionStream` and `DecompressionStream` wait for `node:zlib`.
+- ✅ `crypto`, `Crypto`, `SubtleCrypto` and `CryptoKey`: the Web Crypto API with digest, HMAC sign and verify, AES encrypt and decrypt, key generation, import and export, derivation and wrapping for secret keys, as [crypto.md](crypto.md) explains. Asymmetric key operations are not there yet.
 - ✅ `atob`, `btoa` and `structuredClone`. `structuredClone` copies what V8 copies, but it cannot tell a `Proxy` from its target, and it can transfer only ArrayBuffers.
 
 ### Node modules
@@ -66,23 +69,29 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 [node-modules.md](node-modules.md) explains how jsn builds these into a program that imports them, as `node:<name>` or by the bare name.
 
 - ✅ `node:assert` and `node:assert/strict`, with every method, `AssertionError` and the `Assert` class. One message differs: `assert.ok` with no message of the caller's names the call as `assert.ok(value)`, where node quotes the caller's expression from the source file, which jsn does not keep.
+- ✅ `node:crypto`, with random values, hashes, HMACs, key derivation, AES and ChaCha20-Poly1305 ciphers, secret keys and `constants`, as [crypto.md](crypto.md) explains. Asymmetric operations throw `ERR_NOT_IMPLEMENTED` for now, and the deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` are left out (DEP0093, DEP0115, DEP0116).
+- ✅ `node:console`, with the `Console` class and the inspector methods, as [node-modules.md](node-modules.md#nodeconsole) explains.
 - ✅ `node:buffer`, node's own code, but these parts:
-  - `transcode` is undefined, as in a node built without ICU, and `Blob`, `File` and `resolveObjectURL` are not there yet.
+  - `transcode` is undefined, as in a node built without ICU. `Blob`, `File` and `resolveObjectURL` are there, the same classes as the globals.
   - `kMaxLength` and `constants.MAX_LENGTH` are 4294967296, the largest `ArrayBuffer` jsn makes, where node's are 2⁵³ - 1, so `Buffer.alloc` names that limit in its errors.
   - `Buffer.allocUnsafe` gives zeros, because jsn always clears new memory.
+- ✅ `node:fs` and `node:fs/promises`, with the synchronous, callback and promise operations, `Stats`, `Dirent`, `Dir`, the file streams, `Utf8Stream`, `FileHandle`, `constants`, `glob` and watching by polling, as [file-system.md](file-system.md) explains. `fs.exists` is left out, as node deprecates it (DEP0013).
 - ✅ `node:events`, with `EventEmitter` and its helpers, which also take an `EventTarget`, but `EventEmitterAsyncResource`, which waits for `node:async_hooks`, and the `MaxListenersExceededWarning`, which waits for `process.emitWarning`.
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
+- ✅ `node:os`, with the identity functions, the processor, memory and network readings, `userInfo`, the constants tables and process priority, as [node-modules.md](node-modules.md#nodejs) explains.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:process`, the `process` global as a module.
 - ✅ `node:querystring`.
+- ✅ `node:stream`, `node:stream/promises` and `node:stream/consumers`, with `Stream`, `Readable`, `Writable`, `Duplex`, `Transform` and `PassThrough`, `pipeline`, `finished`, `compose`, `duplexPair`, `addAbortSignal`, the iterator helpers and the state checks, as [streams.md](streams.md) explains. The `fromWeb` and `toWeb` functions convert between node streams and web streams, and `node:stream/web` exports the web classes. The process standard streams are not `node:stream` streams yet.
 - ✅ `node:string_decoder`.
 - ✅ `node:timers` and `node:timers/promises`.
+- ✅ `node:url`, with `domainToASCII`, `domainToUnicode`, `pathToFileURL`, `fileURLToPath`, `fileURLToPathBuffer`, `format` and `urlToHttpOptions`, as [url.md](url.md) explains.
 - ✅ `node:util` and `node:util/types`, but these parts:
   - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and passed to custom inspect methods, but do not change the text. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
   - `util.styleText` gives the text without colours when it writes to a stream, because jsn's standard streams are never a colour terminal, and `util.inspect.colors` is there but never used.
-  - `util.debuglog` never writes, because jsn cannot read the `NODE_DEBUG` environment variable yet.
-  - `util.callbackify` calls the callback in a microtask, where node calls it in `process.nextTick`, which jsn does not have yet.
-  - `util.parseArgs` with no `args` parses no arguments, because jsn has no `process.argv` yet.
+  - `util.debuglog` never writes, because the util module does not read the `NODE_DEBUG` environment variable from `process.env` yet.
+  - `util.callbackify` calls the callback in a microtask, where node calls it in `process.nextTick`.
+  - `util.parseArgs` with no `args` parses no arguments, because the util module does not read `process.argv` yet. When it does, a compiled program's arguments start at `argv[1]`, since `argv` holds no script file.
   - `getSystemErrorName`, `getSystemErrorMap`, `getSystemErrorMessage`, `getCallSites`, `parseEnv`, `convertProcessSignalToExitCode`, `setTraceSigInt`, `_errnoException` and `_exceptionWithHostPort` are not there, because they need `process` or the system's error names.
 
 ## Left out because Node.js deprecates them
@@ -91,7 +100,8 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 
 | Left out | Node.js deprecation | What jsn does instead |
 | --- | --- | --- |
-| `node:punycode` | DEP0040 | No module. A program that imports it does not compile, `require("node:punycode")` throws `ERR_UNKNOWN_BUILTIN_MODULE`, and `require("punycode")` throws `MODULE_NOT_FOUND`. `url.domainToASCII` and `url.domainToUnicode` are node's replacements, when jsn has `node:url`. |
+| `node:punycode` | DEP0040 | No module. A program that imports it does not compile, `require("node:punycode")` throws `ERR_UNKNOWN_BUILTIN_MODULE`, and `require("punycode")` throws `MODULE_NOT_FOUND`. `url.domainToASCII` and `url.domainToUnicode` are node's replacements, in `node:url`. |
+| `fs.exists()` | DEP0013 | Not there. `fs.existsSync()` and `fs.access()` do the same. |
 | `path._makeLong()` | DEP0080 | Not there. `path.toNamespacedPath()` does the same. |
 | `require.extensions` and `Module._extensions` | DEP0039 | Not there. jsn compiles every module ahead of time, so there is no loader to extend either. |
 | `module.parent` | DEP0144 | Not there. `require.main` and `module.children` are. |
@@ -107,6 +117,7 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 | `buf.slice()` | DEP0158 | A Buffer has no `slice` of its own, so `buf.slice()` is `Uint8Array.prototype.slice()`, which copies the bytes where node's gave a view of them. `buf.subarray()` gives the view. |
 | `SlowBuffer` and the `noAssert` argument of the read and write methods | DEP0030, DEP0102 | Not there, as in node 26, which removed them. `Buffer.allocUnsafeSlow()` does what `SlowBuffer` did. |
 | `constants`, `domain`, `sys`, `_tls_common`, `_tls_wrap` and the `_http_*` modules | DEP0008, DEP0032, DEP0025, DEP0192, DEP0199 | Not in `builtinModules`, and `isBuiltin` gives `false`. jsn does not give the modules either. |
+| `url.parse()`, `url.resolve()`, `url.resolveObject()` and the `url.Url` class | DEP0169, DEP0156 | Not there. The `URL` class does the same, as [url.md](url.md) explains. |
 
 ## Left out because they are legacy
 
@@ -131,18 +142,15 @@ Each compatibility check counts only what jsn means to give. A check that node v
 
 ## What comes next for Node.js
 
-The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 18 December 2026 jsn passed 325 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
+The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 18 December 2026 jsn passed 866 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
-1. What is left of `process`: `argv`, `argv0`, `execPath` and `env`, which need each system's startup code to pass the arguments and the environment to the runtime. `util.debuglog` and `util.parseArgs` without `args` wait on them, and `util.callbackify` can then call back in `process.nextTick`.
-2. `node:os` (22).
-3. `URL`, `URLSearchParams` and `node:url` (31, and global checks).
-4. `node:console` (25), and what is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (11: `Blob`, `File`, `resolveObjectURL`, `transcode`).
-5. `node:stream` and the Web Streams API (57 and 49), then `node:readline` (19), `node:tty` (13), `node:perf_hooks` (35) and `node:diagnostics_channel` (9).
-6. The file system, `node:fs` and `fs/promises` (161), the biggest area.
-7. `node:crypto` and the Web Crypto API (107 and 23), and `node:zlib` (104).
-8. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
-9. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.
-10. The rest: `node:test`, `node:sqlite`, `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
+1. What is left around `process`: `util.debuglog` reading `NODE_DEBUG` from `process.env`, `util.parseArgs` without `args` reading `process.argv` from `argv[1]`, and `util.callbackify` calling back in `process.nextTick`.
+2. What is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (`transcode`).
+3. `node:readline` (19), `node:tty` (13), `node:perf_hooks` (35) and `node:diagnostics_channel` (9).
+4. `node:zlib` (104), and the asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
+5. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
+6. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.
+7. The rest: `node:test`, `node:sqlite`, `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
 
 `node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as the next section says.
 

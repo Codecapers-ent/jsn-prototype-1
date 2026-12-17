@@ -177,3 +177,93 @@ test "CustomEvent detail and capture_of" {
     define.define_value(rt, options, "capture", value_module.true_value, 7);
     try testing.expect(try event_target.capture_of(rt, options));
 }
+
+test "ErrorEvent, MessageEvent and CloseEvent hold their fields behind getters" {
+    //
+    // Each subclass converts its options, gives node's defaults with none, and its
+    // getters throw on another object.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_classes(rt);
+    const event_class = try node_shared.state_get(rt, state, "Event");
+    const error_class = try event_target.create_error_event_class(rt, state, event_class);
+    const message_class = try event_target.create_message_event_class(rt, state, event_class);
+    const close_class = try event_target.create_close_event_class(rt, state, event_class);
+    const options = object.create_plain_object(rt);
+    define.define_value(rt, options, "message", string.string_from_latin1(rt, "broke"), 7);
+    define.define_value(rt, options, "lineno", value_module.from_number(12.9), 7);
+    define.define_value(rt, options, "data", value_module.from_number(42), 7);
+    define.define_value(rt, options, "wasClean", value_module.true_value, 7);
+    define.define_value(rt, options, "code", value_module.from_number(70000), 7);
+    define.define_value(rt, options, "reason", string.string_from_latin1(rt, "done"), 7);
+    const type_text = string.string_from_latin1(rt, "x");
+    const error_event = try function.construct(rt, error_class, &.{ type_text, options }, error_class);
+    try testing.expect(holds(rt, try property(rt, error_event, "message"), "broke"));
+    try testing.expectEqual(@as(f64, 12), value_module.to_number_unchecked(
+        try property(rt, error_event, "lineno"),
+    ));
+    try testing.expectEqual(value_module.undefined_value, try property(rt, error_event, "error"));
+    const message_event = try function.construct(
+        rt,
+        message_class,
+        &.{ type_text, options },
+        message_class,
+    );
+    try testing.expectEqual(@as(f64, 42), value_module.to_number_unchecked(
+        try property(rt, message_event, "data"),
+    ));
+    try testing.expectEqual(value_module.null_value, try property(rt, message_event, "source"));
+    const ports = try property(rt, message_event, "ports");
+    try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(
+        try property(rt, ports, "length"),
+    ));
+    const close_event = try function.construct(rt, close_class, &.{ type_text, options }, close_class);
+    try testing.expectEqual(value_module.true_value, try property(rt, close_event, "wasClean"));
+    try testing.expectEqual(@as(f64, 4464), value_module.to_number_unchecked(
+        try property(rt, close_event, "code"),
+    ));
+    try testing.expect(holds(rt, try property(rt, close_event, "reason"), "done"));
+    const bare = try function.construct(rt, close_class, &.{type_text}, close_class);
+    try testing.expectEqual(value_module.false_value, try property(rt, bare, "wasClean"));
+    try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(
+        try property(rt, bare, "code"),
+    ));
+    const prototype = try property(rt, error_class, "prototype");
+    try testing.expectError(error.Thrown, property(rt, prototype, "message"));
+    rt.pending_exception = value_module.undefined_value;
+    try testing.expectError(
+        error.Thrown,
+        function.call(rt, error_class, value_module.undefined_value, &.{type_text}),
+    );
+    rt.pending_exception = value_module.undefined_value;
+    try testing.expectError(
+        error.Thrown,
+        function.construct(rt, message_class, &.{}, message_class),
+    );
+    rt.pending_exception = value_module.undefined_value;
+}
+
+test "whole_number_of wraps into its range and gives zero for NaN" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    try testing.expectEqual(@as(f64, 0), try event_target.whole_number_of(
+        rt,
+        value_module.undefined_value,
+        65536,
+    ));
+    try testing.expectEqual(@as(f64, 65535), try event_target.whole_number_of(
+        rt,
+        value_module.from_number(-1),
+        65536,
+    ));
+    try testing.expectEqual(@as(f64, 0), try event_target.whole_number_of(
+        rt,
+        value_module.from_number(std.math.nan(f64)),
+        65536,
+    ));
+}

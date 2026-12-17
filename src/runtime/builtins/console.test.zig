@@ -111,7 +111,7 @@ test "__append_label, group, groupEnd and a passing assert write nothing" {
     try console.__append_label(rt, &label, &.{test_runtime.number(5)});
     try std.testing.expectEqualStrings("defaultdefault5", label.items);
     const empty_call: define.NativeCall = .{
-        .callee = value_module.undefined_value,
+        .callee = test_runtime.lookup(rt, "console.group"),
         .this = value_module.undefined_value,
         .arguments = &.{},
         .new_target = value_module.undefined_value,
@@ -120,7 +120,7 @@ test "__append_label, group, groupEnd and a passing assert write nothing" {
     _ = try console.console_group_end(rt, &empty_call);
     _ = try console.console_group_end(rt, &empty_call);
     const passing: define.NativeCall = .{
-        .callee = value_module.undefined_value,
+        .callee = test_runtime.lookup(rt, "console.assert"),
         .this = value_module.undefined_value,
         .arguments = &.{value_module.true_value},
         .new_target = value_module.undefined_value,
@@ -221,8 +221,6 @@ test "console.error, count, countReset, a failing assert, trace and dir write to
     var harness: test_runtime.TestRuntime = undefined;
     harness.init();
     defer harness.deinit();
-    // console.count keeps its labels in a process-wide table whose memory this runtime owns.
-    defer console.counters = .empty;
     const rt = harness.rt;
     rt.platform.standard_output = 999_999;
     rt.platform.standard_error = 999_999;
@@ -255,10 +253,16 @@ test "console.error, count, countReset, a failing assert, trace and dir write to
     for (calls) |entry| {
         try test_runtime.expect_value(test_runtime.call(rt, entry[0], undef, entry[1]), undef);
     }
-    try std.testing.expectEqual(@as(u64, 0), console.group_indentation);
-    try std.testing.expectEqual(@as(u64, 1), console.counters.get("default").?);
-    try std.testing.expectEqual(@as(u64, 0), console.counters.get("coverage-label").?);
-    try std.testing.expect(console.counters.get("coverage-missing") == null);
+    // The counts are the global console's own, in its counts Map.
+    const global_console = runtime_state.intrinsic(rt, .console_object);
+    const counts = try console.counts_of(rt, global_console);
+    const default_count = try console.call_method(rt, counts, "get", &.{t(rt, "default")});
+    try std.testing.expectEqual(@as(f64, 1), value_module.to_number_unchecked(default_count));
+    const label_count = try console.call_method(rt, counts, "get", &.{t(rt, "coverage-label")});
+    try std.testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(label_count));
+    const missing = try console.call_method(rt, counts, "has", &.{t(rt, "coverage-missing")});
+    try std.testing.expectEqual(value_module.false_value, missing);
+    try std.testing.expectEqual(@as(u64, 0), try console.indentation_of(rt, global_console));
     // A label that cannot become a string throws.
     const symbol = try test_runtime.call_value(rt, "Symbol", undef, &.{});
     try test_runtime.expect_thrown(rt, test_runtime.call(rt, "console.count", undef, &.{symbol}), "TypeError");
@@ -288,4 +292,134 @@ test "console.table rejects a column list whose length is not a number, and __ta
     try object.set_property(rt, keyed, symbol, test_runtime.number(3));
     try console.__table_keys(rt, keyed, &keys);
     try std.testing.expectEqual(@as(usize, 1), keys.items.len);
+}
+
+test "append_duration and trim_decimal_zeros write Node's timer durations" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const cases = [_]struct { u64, []const u8 }{
+        .{ 0, "0ms" },
+        .{ 65_281_000, "65.281ms" },
+        .{ 500_000_000, "500ms" },
+        .{ 1_200_000_000, "1.200s" },
+        .{ 65_000_000_000, "1m 5.000s" },
+        .{ 3_725_000_000_000, "1h 2m 5.000s" },
+    };
+    for (cases) |case| {
+        var text: inspect.Text = .empty;
+        defer text.deinit(runtime_state.system_allocator(rt));
+        console.append_duration(rt, &text, case[0]);
+        try std.testing.expectEqualStrings(case[1], text.items);
+    }
+    try std.testing.expectEqualStrings("1.5", console.trim_decimal_zeros("1.500"));
+    try std.testing.expectEqualStrings("2", console.trim_decimal_zeros("2.000"));
+    try std.testing.expectEqualStrings("0", console.trim_decimal_zeros("0.000"));
+}
+
+test "type_name_of names values as Node's errors do" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    try std.testing.expectEqualStrings("undefined", console.type_name_of(value_module.undefined_value));
+    try std.testing.expectEqualStrings("object", console.type_name_of(value_module.null_value));
+    try std.testing.expectEqualStrings("string", console.type_name_of(test_runtime.text(rt, "x")));
+    try std.testing.expectEqualStrings("number", console.type_name_of(test_runtime.number(1)));
+    try std.testing.expectEqualStrings("boolean", console.type_name_of(value_module.true_value));
+    const symbol = try test_runtime.call_value(rt, "Symbol", value_module.undefined_value, &.{});
+    try std.testing.expectEqualStrings("symbol", console.type_name_of(symbol));
+    const big = try test_runtime.call_value(rt, "BigInt", value_module.undefined_value, &.{test_runtime.number(1)});
+    try std.testing.expectEqualStrings("bigint", console.type_name_of(big));
+    try std.testing.expectEqualStrings("function", console.type_name_of(test_runtime.lookup(rt, "Object.is")));
+    const object = @import("../object.zig");
+    try std.testing.expectEqualStrings("object", console.type_name_of(object.create_plain_object(rt)));
+}
+
+test "the Console class makes consoles that write to their own streams" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const object = @import("../object.zig");
+    const t = test_runtime.text;
+    const undef = value_module.undefined_value;
+    // A stream whose write, on and removeListener do nothing and give true.
+    const stream = object.create_plain_object(rt);
+    const noop = test_runtime.lookup(rt, "Object.is");
+    for ([_][]const u8{ "write", "on", "removeListener" }) |name| {
+        try object.set_property(rt, stream, define.key_of(rt, name), noop);
+    }
+    const options = object.create_plain_object(rt);
+    try object.set_property(rt, options, define.key_of(rt, "stdout"), stream);
+    try object.set_property(rt, options, define.key_of(rt, "groupIndentation"), test_runtime.number(4));
+    const made = try test_runtime.call_value(rt, "console.Console", undef, &.{options});
+    try std.testing.expect(value_module.is_object(made));
+    try std.testing.expect(!console.is_global_console(rt, made));
+    // Every method runs against the instance's stream.
+    const calls = [_]struct { []const u8, []const value_module.Value }{
+        .{ "log", &.{t(rt, "hello %s"), t(rt, "world")} },
+        .{ "info", &.{} },
+        .{ "debug", &.{} },
+        .{ "warn", &.{t(rt, "careful")} },
+        .{ "error", &.{t(rt, "bad")} },
+        .{ "dir", &.{options} },
+        .{ "time", &.{t(rt, "timer")} },
+        .{ "time", &.{t(rt, "timer")} },
+        .{ "timeLog", &.{ t(rt, "timer"), t(rt, "extra") } },
+        .{ "timeEnd", &.{t(rt, "timer")} },
+        .{ "timeEnd", &.{t(rt, "missing")} },
+        .{ "trace", &.{t(rt, "where")} },
+        .{ "assert", &.{ value_module.false_value, t(rt, "no") } },
+        .{ "clear", &.{} },
+        .{ "count", &.{t(rt, "calls")} },
+        .{ "count", &.{t(rt, "calls")} },
+        .{ "countReset", &.{t(rt, "calls")} },
+        .{ "countReset", &.{t(rt, "missing")} },
+        .{ "group", &.{t(rt, "group")} },
+        .{ "log", &.{t(rt, "indented")} },
+        .{ "groupEnd", &.{} },
+        .{ "table", &.{options} },
+        .{ "dirxml", &.{t(rt, "xml")} },
+        .{ "groupCollapsed", &.{} },
+        .{ "groupEnd", &.{} },
+    };
+    for (calls) |entry| {
+        const method = try object.get_property(rt, made, define.key_of(rt, entry[0]));
+        const function = @import("../function.zig");
+        const result = try function.call(rt, method, undef, entry[1]);
+        try std.testing.expectEqual(undef, result);
+    }
+    try std.testing.expectEqual(@as(u64, 0), try console.indentation_of(rt, made));
+    // A console with no writable stream throws Node's coded error.
+    const empty = object.create_plain_object(rt);
+    const outcome = test_runtime.call(rt, "console.Console", undef, &.{empty});
+    try std.testing.expect(outcome == .thrown);
+    const code = try object.get_property(rt, outcome.thrown, define.key_of(rt, "code"));
+    try std.testing.expectEqualStrings("ERR_CONSOLE_WRITABLE_STREAM", text_of(rt, code));
+    rt.pending_exception = undef;
+    // The global console holds the inspector methods and a context of its own.
+    const context = try test_runtime.call_value(rt, "console.context", undef, &.{});
+    try std.testing.expect(value_module.is_object(context));
+    const task = try test_runtime.call_value(rt, "console.createTask", undef, &.{t(rt, "job")});
+    const run = try object.get_property(rt, task, define.key_of(rt, "run"));
+    const function = @import("../function.zig");
+    const ran = try function.call(rt, run, undef, &.{test_runtime.lookup(rt, "Object.is")});
+    try std.testing.expectEqual(value_module.true_value, ran);
+    try test_runtime.expect_thrown(
+        rt,
+        test_runtime.call(rt, "console.createTask", undef, &.{t(rt, "")}),
+        "Error",
+    );
+    rt.pending_exception = undef;
+}
+
+//
+// Returns the text of a string value, for comparing an error code.
+//
+fn text_of(rt: *runtime_state.Runtime, value: value_module.Value) []const u8 {
+    var text: inspect.Text = .empty;
+    inspect.append_string_units(rt, &text, value);
+    return text.items;
 }

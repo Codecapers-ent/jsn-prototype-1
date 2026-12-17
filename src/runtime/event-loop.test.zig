@@ -7,6 +7,7 @@ const array = @import("array.zig");
 const event_loop = @import("event-loop.zig");
 const function = @import("function.zig");
 const function_info = @import("function-info.zig");
+const platform_module = @import("platform.zig");
 const promise = @import("promise.zig");
 const runtime_state = @import("runtime-state.zig");
 const test_runtime = @import("test-runtime.zig");
@@ -304,4 +305,70 @@ test "run_event_loop waits for a timer and drains microtasks first" {
         outcome = event_loop.run_event_loop(rt);
     }
     try test_runtime.expect_number(.{ .value = outcome.uncaught }, 7);
+}
+
+//
+// Records a delivered signal's number and stops the loop staying alive for it, as the
+// process global's signal hook does when its last listener is removed.
+//
+fn callback_signal(
+    rt: *Runtime,
+    callee: Value,
+    this: Value,
+    argument_count: u64,
+    arguments: [*]const Value,
+    new_target: Value,
+) callconv(.c) Value {
+    _ = .{ callee, this, new_target };
+    if (argument_count > 0) {
+        last_argument = arguments[0];
+    }
+    record('s');
+    rt.signal_listeners = 0;
+    return undefined_value;
+}
+
+//
+// Checks signal listeners keep the loop alive, a recorded signal is delivered to the
+// signal hook with its number in the drain, and the loop ends once the hook removes the
+// last listener. The pending mask is taken first, because it is shared by the test
+// process.
+//
+test "signals keep the loop alive and reach the signal hook" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    reset();
+    _ = platform_module.take_pending_signals(&rt.platform);
+    rt.signal_hook = native(rt, callback_signal);
+    rt.signal_listeners = 1;
+    try testing.expect(event_loop.is_alive(rt));
+
+    platform_module.record_pending_signal(2);
+    try testing.expectEqual(
+        event_loop.Outcome.completed,
+        event_loop.run_event_loop(rt),
+    );
+    try testing.expectEqual(@as(u32, 1), calls);
+    try testing.expectEqualStrings("s", order[0..order_length]);
+    try test_runtime.expect_number(.{ .value = last_argument }, 2);
+    try testing.expect(!event_loop.is_alive(rt));
+
+    // With no hook set, a recorded signal stays pending for a later hook.
+    rt.signal_hook = undefined_value;
+    platform_module.record_pending_signal(15);
+    try testing.expectEqual(
+        event_loop.Outcome.completed,
+        event_loop.drain_microtasks(rt),
+    );
+    try testing.expectEqual(@as(u32, 1), calls);
+    rt.signal_hook = native(rt, callback_signal);
+    rt.signal_listeners = 1;
+    try testing.expectEqual(
+        event_loop.Outcome.completed,
+        event_loop.drain_microtasks(rt),
+    );
+    try testing.expectEqual(@as(u32, 2), calls);
+    try test_runtime.expect_number(.{ .value = last_argument }, 15);
 }

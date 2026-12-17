@@ -25,10 +25,21 @@ const Value = value_module.Value;
 
 //
 // Starts the program: the executable's startup code calls it with the operating system, the
-// imports table, the address the runtime image was loaded at and the ProgramInfo record. Never
-// returns.
+// imports table, the address the runtime image was loaded at, the ProgramInfo record and
+// where the program's arguments and environment are. On Linux the fifth argument is the
+// initial stack address, with the argument count first and the argument and environment
+// tables after it, and the sixth is zero. On macOS the fifth and sixth are the argument
+// and environment tables dyld passed. On Windows both are zero and the platform reads the
+// command line and environment through its imports. Never returns.
 //
-pub export fn jsn_runtime_start(os: u64, imports: u64, image_base: u64, program: u64) callconv(.c) noreturn {
+pub export fn jsn_runtime_start(
+    os: u64,
+    imports: u64,
+    image_base: u64,
+    program: u64,
+    arguments_or_stack: u64,
+    environment: u64,
+) callconv(.c) noreturn {
     assert(os <= @intFromEnum(platform_module.Os.windows));
     assert(image_base != 0);
     assert(program != 0);
@@ -37,7 +48,13 @@ pub export fn jsn_runtime_start(os: u64, imports: u64, image_base: u64, program:
     if (imports != 0) {
         table = @ptrFromInt(imports);
     }
-    platform_module.init_platform(&platform, @enumFromInt(os), table);
+    platform_module.init_platform_start(
+        &platform,
+        @enumFromInt(os),
+        table,
+        arguments_or_stack,
+        environment,
+    );
     const info: *const program_info.ProgramInfo = @ptrFromInt(program);
     program_info.apply_relocations(info, image_base);
     const rt = realm.create_runtime(&platform, @frameAddress());

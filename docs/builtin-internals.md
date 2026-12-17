@@ -101,6 +101,8 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-timers-promises.zig` | `node:timers/promises`: promise timers, the interval async iterator and the scheduler. |
 | `node-events.zig` | `node:events`: `EventEmitter`, `once`, `on`, `addAbortListener` and the listener helpers. |
 | `node-querystring.zig` | `node:querystring`: `parse`, `stringify`, `escape`, `unescape` and `unescapeBuffer`. |
+| `node-fs.zig` | `node:fs` and `node:fs/promises`: the file operations in their three forms, `Stats`, `Dirent`, `Dir`, `FileHandle`, the file streams, `Utf8Stream`, `constants`, `glob` and watching. |
+| `node-os.zig` | `node:os`: the identity functions, the processor, memory and network readings, `userInfo`, the constants tables and process priority. |
 | `node-util-types.zig` | `node:internal/util/types`: the checks of what kind of built-in object a value is. |
 | `node-debounce.zig` | `node:internal/util/debounce`: `util.debounce`. |
 | `node-throttle.zig` | `node:internal/util/throttle`: `util.throttle`. |
@@ -111,11 +113,18 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-commonjs.zig` | `node:internal/commonjs`: the CommonJS loader, `Module`, `createRequire`, `isBuiltin` and `builtinModules`. |
 | `node-parse-args.zig` | `node:internal/util/parse_args/parse_args`: `util.parseArgs`. |
 | `node-parse-args-utils.zig` | `node:internal/util/parse_args/utils`: the option-reading helpers of `util.parseArgs`. |
+| `node-url.zig` | `node:internal/globals/url` and `node:url`: the `URL`, `URLSearchParams` and `URLPattern` classes and the module functions, as [url.md](url.md) explains. |
+| `node-url-parser.zig` | The WHATWG URL parser, host parser, punycode and percent encoding the URL classes run on. |
+| `node-url-pattern.zig` | The URL pattern compiler: a component pattern to a regular expression source and its group names. |
 | `node-util.zig` | `node:util`: `inspect`, `format`, `promisify`, `callbackify`, `deprecate`, `styleText` and the rest. |
 | `node-buffer-binding.zig` | `node:internal/buffer-binding`: the slices, writes, compare, copy, fill, search and swap helpers of `node:buffer`. |
 | `node-internal-buffer.zig` | `node:internal/buffer`: `FastBuffer` and the number reads and writes on `Buffer.prototype`. |
 | `node-buffer-module.zig` | `node:buffer`: `Buffer`, `constants`, `transcode`, `isUtf8`, `isAscii` and `isLatin1`. |
 | `node-path.zig` | `node:path`: the POSIX and Windows path functions, `path.posix` and `path.win32`. |
+| `node-crypto.zig` | `node:internal/globals/crypto` and `node:crypto`: the Web Crypto classes and the module surface, as [crypto.md](crypto.md) explains. |
+| `node-crypto-core.zig` | The algorithm core: hashes, HMAC, key derivation, AES, the cipher modes and ChaCha20-Poly1305 as pure functions over byte slices. |
+| `node-stream.zig` | `node:stream`, `node:stream/promises` and `node:stream/consumers`: the stream classes, pipeline, finished, compose and the consumers, as [streams.md](streams.md) explains. |
+| `node-web-streams.zig` | `node:internal/globals/web-streams` and `node:stream/web`: the Web Streams classes, `Blob` and `File`, and the object URL registry, as [streams.md](streams.md) explains. |
 | `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |
 
 ## Well-known symbols
@@ -145,10 +154,10 @@ The well-known symbols are made once, when the runtime starts, and kept in `Runt
 
 ## The console
 
-`console.zig` installs Node's `console`. `log`, `info`, `debug` and `dirxml` write to standard output, and `error`, `warn` and `trace` to standard error. `assert`, `dir`, `table`, `group`, `groupCollapsed`, `groupEnd`, `count` and `countReset` work as in Node. There is no `console.time`.
+`console.zig` installs Node's `console` and the `Console` class, and [node-modules.md](node-modules.md#nodeconsole) explains the module and the class. `log`, `info`, `debug` and `dirxml` write to standard output, and `error`, `warn` and `trace` to standard error. `assert`, `dir`, `table`, `group`, `groupCollapsed`, `groupEnd`, `count`, `countReset`, `time`, `timeLog`, `timeEnd`, `clear`, `profile`, `profileEnd`, `timeStamp`, `context` and `createTask` work as in Node.
 
 - **Formatting.** `format_arguments` is Node's `util.format`: when the first argument is a string, its `%s`, `%d`, `%i`, `%f`, `%j`, `%o`, `%O`, `%c` and `%%` directives take the next arguments, then every argument left follows after a space, strings as they are and anything else through `inspect`.
-- **One write.** Each call builds its whole text in memory and writes it with one write call, every line indented by two columns for each open group. The group depth is a global variable, because one runtime runs in each process.
+- **One write.** Each call builds its whole text in memory and writes it with one write call, every line indented by the console's open groups. A console's counts, timers, colour mode and indentation are its own properties, keyed as Node keys them, and its inspect options are in a `Map` in the shared console state, an intrinsic JavaScript code cannot reach. A method copy holds its console in its first slot, so a detached method writes to its own console; a method from `Console.prototype` takes the console from `this`.
 - **Failed writes.** Node ignores a failed write to standard output while the entry module and its microtasks run. Once the event loop runs callbacks, a failed write after an earlier one prints Node's unhandled `'error'` event text to standard error and ends the program with exit code 1. `note_failed_write` keeps that rule.
 - **Tables.** `console.table` draws Node's box table, with each column as wide as its widest cell, counting one column per code point.
 

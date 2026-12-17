@@ -231,6 +231,207 @@ pub fn run_exit(rt: *Runtime, status: u8) Thrown!u8 {
     return exit_status(value_module.to_number_unchecked(result));
 }
 
+//
+// Returns whether `name` can name an environment variable: not empty and holding no
+// equals sign, as node's process.env silently refuses the others.
+//
+pub fn is_environment_name(name: []const u8) bool {
+    if (name.len == 0) {
+        return false;
+    }
+    assert(name.len > 0);
+    return std.mem.indexOfScalar(u8, name, '=') == null;
+}
+
+//
+// One environment entry split at its first equals sign: the name and the value, where
+// the value keeps any later equals signs. An entry with no equals sign has an empty
+// value, as a Windows entry such as "=C:=C:\" splits at its second character's sign.
+//
+pub const EnvironmentEntry = struct {
+    name: []const u8,
+    value: []const u8,
+};
+
+//
+// Splits an environment entry of the form "NAME=value" into its name and value. A
+// leading equals sign belongs to the name, as in the hidden Windows drive entries.
+//
+pub fn split_environment_entry(entry: []const u8) EnvironmentEntry {
+    assert(entry.len > 0);
+    var start: usize = 0;
+    if (entry[0] == '=') {
+        start = 1;
+    }
+    const at = std.mem.indexOfScalarPos(u8, entry, start, '=') orelse {
+        return .{
+            .name = entry,
+            .value = "",
+        };
+    };
+    assert(at >= start);
+    return .{
+        .name = entry[0..at],
+        .value = entry[at + 1 ..],
+    };
+}
+
+//
+// Returns whether two environment names are the same name: exactly, or without regard
+// to letter case on Windows, where `ignore_case` is set, as node's process.env reads
+// them there.
+//
+pub fn environment_names_equal(left: []const u8, right: []const u8, ignore_case: bool) bool {
+    if (ignore_case) {
+        return std.ascii.eqlIgnoreCase(left, right);
+    }
+    return std.mem.eql(u8, left, right);
+}
+
+//
+// Parses an octal mask string such as "022" as process.umask takes it, and returns
+// the mask, or null when the text is not octal digits within 32 bits.
+//
+pub fn parse_octal_mask(text: []const u8) ?u32 {
+    if (text.len == 0) {
+        return null;
+    }
+    assert(text.len > 0);
+    var mask: u64 = 0;
+    for (text) |digit| {
+        if (digit < '0' or digit > '7') {
+            return null;
+        }
+        mask = mask * 8 + (digit - '0');
+        if (mask > 0xffff_ffff) {
+            return null;
+        }
+    }
+    assert(mask <= 0xffff_ffff);
+    return @intCast(mask);
+}
+
+//
+// Returns `current` less `previous`, never below zero: one figure of process.cpuUsage
+// with a previous reading taken from it, in microseconds.
+//
+pub fn cpu_usage_difference(current: u64, previous: f64) f64 {
+    assert(current >= 0);
+    const now: f64 = @floatFromInt(current);
+    if (previous >= now) {
+        return 0;
+    }
+    assert(previous < now);
+    return now - previous;
+}
+
+//
+// Returns node's description of an error name, for the message of a system error such
+// as process.chdir's, or a general description for a name not listed here.
+//
+pub fn error_description(name: []const u8) []const u8 {
+    assert(name.len > 0);
+    const descriptions = [_]struct { name: []const u8, text: []const u8 }{
+        .{ .name = "EACCES", .text = "permission denied" },
+        .{ .name = "EBADF", .text = "bad file descriptor" },
+        .{ .name = "EINVAL", .text = "invalid argument" },
+        .{ .name = "EIO", .text = "i/o error" },
+        .{ .name = "ELOOP", .text = "too many symbolic links encountered" },
+        .{ .name = "ENAMETOOLONG", .text = "name too long" },
+        .{ .name = "ENOENT", .text = "no such file or directory" },
+        .{ .name = "ENOMEM", .text = "not enough memory" },
+        .{ .name = "ENOTDIR", .text = "not a directory" },
+        .{ .name = "EPERM", .text = "operation not permitted" },
+        .{ .name = "ESRCH", .text = "no such process" },
+    };
+    for (descriptions) |description| {
+        if (std.mem.eql(u8, description.name, name)) {
+            return description.text;
+        }
+    }
+    assert(name.len > 0);
+    return "unknown error";
+}
+
+//
+// Returns whether `name` is an encoding process.stdin.setEncoding takes, in any of
+// node's spellings of it, as Buffer.isEncoding tells it.
+//
+pub fn is_encoding_name(name: []const u8) bool {
+    assert(name.len > 0);
+    const names = [_][]const u8{
+        "utf8",       "utf-8",      "utf16le",    "utf-16le",   "ucs2",
+        "ucs-2",      "latin1",     "binary",     "ascii",      "base64",
+        "base64url",  "hex",
+    };
+    for (names) |candidate| {
+        if (std.ascii.eqlIgnoreCase(name, candidate)) {
+            return true;
+        }
+    }
+    assert(name.len > 0);
+    return false;
+}
+
+//
+// Writes `bytes` into `output` as hexadecimal text, two lower-case digits per byte,
+// as a stdin chunk in the hex encoding is given. The caller owns `output`.
+//
+pub fn append_hex(output: *std.ArrayList(u8), gpa: std.mem.Allocator, bytes: []const u8) !void {
+    assert(bytes.len < (1 << 32));
+    const digits = "0123456789abcdef";
+    for (bytes) |byte| {
+        try output.append(gpa, digits[byte >> 4]);
+        try output.append(gpa, digits[byte & 0x0f]);
+    }
+    assert(output.items.len >= bytes.len * 2);
+}
+
+//
+// Writes `bytes` into `output` as base64 text, or base64url text when `url` is set,
+// as a stdin chunk in either encoding is given. The caller owns `output`.
+//
+pub fn append_base64(
+    output: *std.ArrayList(u8),
+    gpa: std.mem.Allocator,
+    bytes: []const u8,
+    url: bool,
+) !void {
+    assert(bytes.len < (1 << 32));
+    var alphabet: []const u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (url) {
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    }
+    var index: usize = 0;
+    while (index + 3 <= bytes.len) : (index += 3) {
+        const group: u32 = (@as(u32, bytes[index]) << 16) |
+            (@as(u32, bytes[index + 1]) << 8) | bytes[index + 2];
+        try output.append(gpa, alphabet[(group >> 18) & 0x3f]);
+        try output.append(gpa, alphabet[(group >> 12) & 0x3f]);
+        try output.append(gpa, alphabet[(group >> 6) & 0x3f]);
+        try output.append(gpa, alphabet[group & 0x3f]);
+    }
+    const rest = bytes.len - index;
+    if (rest == 1) {
+        const group: u32 = @as(u32, bytes[index]) << 16;
+        try output.append(gpa, alphabet[(group >> 18) & 0x3f]);
+        try output.append(gpa, alphabet[(group >> 12) & 0x3f]);
+        if (!url) {
+            try output.appendSlice(gpa, "==");
+        }
+    }
+    if (rest == 2) {
+        const group: u32 = (@as(u32, bytes[index]) << 16) | (@as(u32, bytes[index + 1]) << 8);
+        try output.append(gpa, alphabet[(group >> 18) & 0x3f]);
+        try output.append(gpa, alphabet[(group >> 12) & 0x3f]);
+        try output.append(gpa, alphabet[(group >> 6) & 0x3f]);
+        if (!url) {
+            try output.append(gpa, '=');
+        }
+    }
+    assert(index <= bytes.len);
+}
+
 test {
     _ = @import("node-process.test.zig");
 }

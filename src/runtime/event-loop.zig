@@ -5,7 +5,10 @@
 // queue (promise jobs and queueMicrotask) drains after module evaluation and after every timer
 // and immediate callback; a rejection still unhandled once it drains ends the program. Each turn
 // runs the due timers, waits for the next one when no immediate is queued, then runs the
-// immediates queued before the turn.
+// immediates queued before the turn. Signals the platform handler recorded are delivered in
+// the drain, after the tick queue and the jobs of a turn, by calling the runtime's signal
+// hook once per signal; signal listeners keep the loop alive, and its wait is capped while
+// any exist so a signal is delivered promptly even when the next timer is far off.
 //
 
 const std = @import("std");
@@ -103,7 +106,13 @@ pub fn __drain(rt: *Runtime, ticks_first: bool) Outcome {
         if (promise.run_jobs(rt)) |thrown| {
             return .{ .uncaught = thrown };
         }
-        if (!ran and !had_jobs and !rt.standard_output_failed) {
+        // Signals are delivered after the ticks and jobs of a turn, as node's loop
+        // delivers them between callbacks; a listener can queue ticks and jobs, which
+        // the next turn runs.
+        const delivered = deliver_pending_signals(rt) catch {
+            return .{ .uncaught = promise.take_exception(rt) };
+        };
+        if (!ran and !had_jobs and !delivered and !rt.standard_output_failed) {
             break;
         }
     }
@@ -112,6 +121,34 @@ pub fn __drain(rt: *Runtime, ticks_first: bool) Outcome {
         return .{ .unhandled_rejection = promise.promise_of(rejected).result };
     }
     return .completed;
+}
+
+//
+// Calls the runtime's signal hook once for each signal the platform handler has recorded
+// since the last call, with the signal number as its one argument, in signal number
+// order, and returns whether any signal was delivered. When no hook is set the recorded
+// signals are left pending, so a signal that arrives before the process global loads is
+// delivered once it has. The hook is called directly, as the tick hook is called through
+// node-process, because the process global owns what a signal means and this file owns
+// when it is delivered.
+//
+pub fn deliver_pending_signals(rt: *Runtime) runtime_state.Thrown!bool {
+    if (rt.signal_hook == undefined_value) {
+        return false;
+    }
+    const pending = platform_module.take_pending_signals(&rt.platform);
+    if (pending == 0) {
+        return false;
+    }
+    var signal: u32 = 0;
+    while (signal < 64) {
+        if (pending & (@as(u64, 1) << @intCast(signal)) != 0) {
+            const argument = value_module.from_number(@floatFromInt(signal));
+            _ = try function.call(rt, rt.signal_hook, undefined_value, &.{argument});
+        }
+        signal += 1;
+    }
+    return true;
 }
 
 //
@@ -589,24 +626,45 @@ pub fn run_immediates(rt: *Runtime) Outcome {
 }
 
 //
-// Waits until the earliest timer list is due, on the monotonic clock.
+// The longest the loop waits in one sleep while signal listeners exist, in nanoseconds:
+// the signal handler only records the signal, and on Windows it runs on another thread
+// and does not wake the sleep, so the wait is capped at this and the loop looks again.
+// Ten milliseconds keeps a signal's delivery prompt without spinning.
+//
+pub const signal_wait_cap_nanoseconds: u64 = 10 * std.time.ns_per_ms;
+
+//
+// Waits until the earliest timer list is due, on the monotonic clock, or for
+// signal_wait_cap_nanoseconds when signal listeners exist and that is sooner.
 //
 pub fn wait_for_timers(rt: *Runtime) void {
     assert(rt.timer_queue.items.len > 0);
     const expiry = rt.timer_lists.items[rt.timer_queue.items[0]].expiry_milliseconds;
     const due_milliseconds: u64 = @intFromFloat(@ceil(expiry));
-    const due = rt.loop_start_nanoseconds + due_milliseconds * std.time.ns_per_ms;
+    var due = rt.loop_start_nanoseconds + due_milliseconds * std.time.ns_per_ms;
     const now = platform_module.monotonic_nanoseconds(&rt.platform);
+    if (rt.signal_listeners > 0) {
+        if (due > now + signal_wait_cap_nanoseconds) {
+            due = now + signal_wait_cap_nanoseconds;
+        }
+    }
     if (due > now) {
         platform_module.sleep_nanoseconds(&rt.platform, due - now);
     }
 }
 
 //
-// Returns whether the loop has more to do: a referenced timer or a queued immediate.
+// Returns whether the loop has more to do: a referenced timer, a queued immediate or a
+// signal listener.
 //
 pub fn is_alive(rt: *const Runtime) bool {
-    return rt.referenced_timer_count > 0 or has_pending_immediates(rt);
+    if (rt.referenced_timer_count > 0) {
+        return true;
+    }
+    if (rt.signal_listeners > 0) {
+        return true;
+    }
+    return has_pending_immediates(rt);
 }
 
 //
@@ -622,12 +680,27 @@ pub fn run_event_loop(rt: *Runtime) Outcome {
     while (outcome == .completed and is_alive(rt)) {
         if (!has_pending_immediates(rt) and rt.timer_queue.items.len > 0) {
             wait_for_timers(rt);
+        } else {
+            if (!has_pending_immediates(rt) and rt.signal_listeners > 0) {
+                // No timer is due and only signal listeners keep the loop alive: wait
+                // for a signal, capped as wait_for_timers caps its wait.
+                platform_module.sleep_nanoseconds(
+                    &rt.platform,
+                    signal_wait_cap_nanoseconds,
+                );
+            }
         }
         outcome = run_immediates(rt);
         if (outcome != .completed) {
             break;
         }
         outcome = run_timers(rt, update_loop_time(rt));
+        if (outcome != .completed) {
+            break;
+        }
+        // A turn in which no timer or immediate ran still delivers the signals that
+        // arrived while it waited.
+        outcome = drain_microtasks(rt);
     }
     return outcome;
 }

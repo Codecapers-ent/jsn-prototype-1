@@ -25,12 +25,19 @@ const undefined_value = value_module.undefined_value;
 
 //
 // The names node:process exports from the process object itself, destructured from it
-// when the module evaluates, in the order the JavaScript module listed them.
+// when the module evaluates, in alphabetical order. The user and group id names are
+// there on every system, and hold undefined on Windows, where the process itself
+// does not hold them, as node's module namespace holds no name a system lacks.
 //
 pub const value_export_names = [_][]const u8{
-    "arch",       "cwd",       "emitWarning", "execArgv", "exit",     "features",
-    "hrtime",     "memoryUsage", "nextTick",  "pid",      "platform", "release",
-    "stderr",     "stdout",    "title",       "uptime",   "version",  "versions",
+    "abort", "allowedNodeEnvironmentFlags", "arch", "argv", "argv0", "availableMemory", "chdir",
+    "config", "constrainedMemory", "cpuUsage", "cwd", "debugPort", "emitWarning", "env",
+    "execArgv", "execPath", "exit", "exitCode", "features", "finalization",
+    "getActiveResourcesInfo", "getegid", "geteuid", "getgid", "getgroups", "getuid", "hrtime",
+    "kill", "memoryUsage", "nextTick", "openStdin", "pid", "platform", "ppid", "ref", "release",
+    "report", "resourceUsage", "setSourceMapsEnabled", "setegid", "seteuid", "setgid", "setuid",
+    "sourceMapsEnabled", "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask",
+    "unref", "uptime", "version", "versions",
 };
 
 //

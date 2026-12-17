@@ -1,0 +1,52 @@
+# Cryptography: node:crypto and the Web Crypto API
+
+`node:crypto`, in `src/runtime/builtins/node-crypto.zig`, is node's cryptography module written in Zig, with the algorithm core in `src/runtime/builtins/node-crypto-core.zig`. A program imports it as `node:crypto` or by the bare name `crypto`. The same file gives the Web Crypto globals `crypto`, `Crypto`, `SubtleCrypto` and `CryptoKey`, so `crypto.webcrypto` is the global `crypto` object and `crypto.subtle` is its `SubtleCrypto` instance, as node's are.
+
+## What it gives
+
+Random values: `randomBytes`, `randomFill` and `randomFillSync`, `randomInt`, `randomUUID` and `randomUUIDv7`, and `getRandomValues` on the module and on the global `crypto` object. Random bytes come from the platform layer, which reads the operating system's random source: `getrandom` on Linux, `arc4random_buf` on macOS and `BCryptGenRandom` on Windows.
+
+Hashes and message codes: `createHash` and the one-shot `hash` for MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256, SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128, SHAKE256, BLAKE2b-512, BLAKE2s-256 and RIPEMD-160, with node's aliases and case-insensitive names, `copy`, and digest encodings. `createHmac` gives the same algorithms as a keyed code. `timingSafeEqual` compares two views in time that does not depend on where they differ.
+
+Key derivation: `pbkdf2` and `pbkdf2Sync`, `scrypt` and `scryptSync`, and `hkdf` and `hkdfSync`, with node's defaults, options and error codes.
+
+Ciphers: `createCipheriv` and `createDecipheriv` for AES-128, AES-192 and AES-256 in CBC, CCM, CFB, CFB1, CFB8, CTR, ECB, GCM and OFB modes, the `aes128`, `aes192` and `aes256` names for CBC, and `chacha20` and `chacha20-poly1305`. Padding, `setAutoPadding`, associated data with `setAAD`, and authentication tags with `getAuthTag` and `setAuthTag` work as node's do, including the `authTagLength` option and CCM's `plaintextLength`. `getCipherInfo` gives node's mode, name, NID, key length, block size and initial vector length for these ciphers. `getHashes`, `getCiphers`, `getCurves` and `getMacs` give node's name lists, and `constants` holds node's constants object, with `getFips`, `setFips`, `setEngine` and `secureHeapUsed` giving node's answers for a build with no FIPS provider, no engines and no secure heap.
+
+Secret keys: `createSecretKey`, `generateKey` and `generateKeySync` for HMAC and AES keys, the `KeyObject` class with `type`, `symmetricKeySize`, `export` in buffer and JWK forms, `equals` and `toCryptoKey`. `util.types.isKeyObject` and `util.types.isCryptoKey` recognise the keys this module makes.
+
+The Web Crypto API: `crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle` with `digest` for SHA-1, SHA-256, SHA-384 and SHA-512; `generateKey`, `importKey` and `exportKey` for HMAC and AES-GCM, AES-CTR, AES-CBC and AES-KW keys in raw and JWK forms, and for PBKDF2 and HKDF key material; `sign` and `verify` with HMAC; `encrypt` and `decrypt` with AES-GCM, AES-CTR and AES-CBC; `deriveBits` and `deriveKey` with PBKDF2 and HKDF; `wrapKey` and `unwrapKey` with AES-KW and the AES modes; and `SubtleCrypto.supports`.
+
+The deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` properties are left out (DEP0093, DEP0115, DEP0116).
+
+## How it works
+
+The module splits in two. `node-crypto-core.zig` holds the algorithms as pure functions over byte slices: the hash functions, HMAC, PBKDF2, HKDF, scrypt, the AES block cipher, the cipher modes, ChaCha20-Poly1305, a constant-time comparison, an unbiased random integer below a range, and UUID formatting. It imports only the Zig standard library, which gives SHA-1, the SHA-2 and SHA-3 families, BLAKE2, MD5, AES-128 and AES-256, ChaCha20-Poly1305 and HMAC. AES-192, RIPEMD-160 and scrypt's ROMix are written in the core, since the standard library leaves them out. Known-answer tests from the standards documents cover every algorithm.
+
+`node-crypto.zig` holds the JavaScript surface: argument checking with node's error codes and messages, the classes, and the conversion between JavaScript values and byte slices. Instance state lives in holder records in `WeakMap`s the shared state holds, as the other native modules keep theirs; the native hash, HMAC and cipher state sits in allocated memory whose address the holder records.
+
+```mermaid
+flowchart LR
+    program["Program: createHash('sha256')"] --> module["node:crypto<br/>node-crypto.zig"]
+    module --> core["Algorithm core<br/>node-crypto-core.zig"]
+    module --> platform["Platform layer<br/>random bytes"]
+    core --> stdlib["Zig standard library<br/>std.crypto"]
+```
+
+The globals and the module share one state. The globals module `node:internal/globals/crypto` creates the state and the Web Crypto classes, and `node:crypto` reads that state and adds the classes that extend stream classes, `Hash`, `Hmac`, `Cipheriv`, `Decipheriv`, `Sign` and `Verify`. The globals module depends only on the error constructors and `DOMException`, because `node:util` holds every global module and `node:buffer` reaches `node:util`: a globals module reading `node:buffer` would read a module still evaluating. `Buffer`, the stream classes and `process` join the state when `node:crypto` evaluates.
+
+Callback forms check their arguments in the turn that asks, as node's do, and queue the work on the immediate queue, so the callback happens after the current turn. The derivation itself runs when the queued work runs, where node runs it on its thread pool.
+
+## What is not implemented yet
+
+Asymmetric cryptography is not here yet. `generateKeyPair` and `generateKeyPairSync`, `createPrivateKey` and `createPublicKey`, `sign` and `verify`, `createSign` and `createVerify`, `privateEncrypt`, `privateDecrypt`, `publicEncrypt` and `publicDecrypt`, `createDiffieHellman`, `createDiffieHellmanGroup`, `getDiffieHellman`, `diffieHellman` and `createECDH`, `encapsulate` and `decapsulate`, and the `DiffieHellman`, `DiffieHellmanGroup`, `ECDH`, `Sign`, `Verify` and `X509Certificate` classes hold node's names, lengths and prototype methods, and throw an error with code `ERR_NOT_IMPLEMENTED` when called. `Certificate` constructs as node's does; its methods throw the same error. `argon2`, `argon2Sync`, `checkPrime`, `checkPrimeSync`, `generatePrime`, `generatePrimeSync`, `createMac` and `parsePKCS12` throw it too. The Web Crypto operations for asymmetric keys, `getPublicKey`, `encapsulateBits`, `encapsulateKey`, `decapsulateBits` and `decapsulateKey`, reject with a `NotSupportedError`, and `importKey` and `exportKey` in `pkcs8` and `spki` forms reject the same way.
+
+The ciphers node lists beyond the implemented set, ARIA, Camellia, DES, SM4, the AES wrap, SIV, OCB, XTS and CTS forms, throw `ERR_NOT_IMPLEMENTED` from `createCipheriv` and `createDecipheriv`, and `getCipherInfo` gives `undefined` for them. The hashes SM3, the Keccak forms, `md5-sha1` and the truncated SHA-256 and SHA-512 forms node lists throw node's unsupported-digest errors.
+
+## What differs from node
+
+- Callback work runs on the immediate queue and does its work there, where node uses its thread pool. A large derivation holds the event loop while it runs, and its order against timers and immediates is the immediate queue's order.
+- A hash, HMAC or cipher instance dropped before `digest` or `final` leaves its native state allocated for the life of the program, where node frees it with the instance.
+- Node's deprecation warnings for constructing `Hash` and `Hmac` directly (DEP0179, DEP0181) and for SHAKE without `outputLength` (DEP0198) are not written.
+- The global `crypto` is a value property, where node's is a getter. The module's `webcrypto`, `subtle` and `getRandomValues` properties are getters, as node's are.
+- `util.types.isKeyObject` and `isCryptoKey` read brand symbols this module defines on the keys it makes, so `Object.getOwnPropertySymbols` on a key gives that symbol, where node's keys give none.
+- AES-CTR in the Web Crypto API takes a 16-byte counter and reads the whole counter as the initial value; the `length` field of the algorithm, which names how many low bits count, is left alone.

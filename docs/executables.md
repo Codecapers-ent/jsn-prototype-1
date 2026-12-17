@@ -84,25 +84,26 @@ sequenceDiagram
     participant RT as jsn_runtime_start
     OS->>Stub: jump to the entry point
     Note over Stub: Windows only: copy each DLL's import address table into one table
-    Stub->>RT: call (os, imports, runtime base, ProgramInfo)
+    Stub->>RT: call (os, imports, runtime base, ProgramInfo, arguments, environment)
     Note over RT: set up the platform, apply the macOS slide, create the runtime
     RT->>RT: link and evaluate the modules, run the event loop
     RT->>OS: exit with the status
 ```
 
-The three systems start a program differently. Linux jumps to the entry with the stack aligned and no return address. macOS's dyld calls it like a C function. Windows calls it with the Win64 convention. The stub in `startup-stub.zig` hides all of that:
+The three systems start a program differently. Linux jumps to the entry with the stack aligned and no return address, the argument count at the top of the stack, then the argument pointers, a zero pointer, the environment pointers and a zero pointer. macOS's dyld calls it like a C `main` function, with the argument count, the argument table and the environment table in the first three registers. Windows calls it with the Win64 convention and gives the command line and environment through library calls instead. The stub in `startup-stub.zig` hides all of that:
 
-1. On x86-64 Linux, `xor ebp, ebp` marks the outermost frame for debuggers. On aarch64 Linux, x29 and x30 are zeroed for the same reason.
+1. On x86-64 Linux, `mov r8, rsp` keeps the initial stack address as the fifth argument before anything moves the stack pointer, and `xor ebp, ebp` marks the outermost frame for debuggers. On aarch64 Linux, x29 and x30 are zeroed for the same reason and `add x4, sp, #0` keeps the initial stack address. The sixth argument is zero on Linux, because the environment table's address follows from the stack address and the argument count.
 2. On x86-64 it aligns the stack to 16 bytes with `and rsp, -16`. aarch64 needs no alignment, because the stack is always 16-byte aligned there.
-3. On Windows, each DLL's import address table ends with a zero entry, so the stub copies the tables one after another, with `rep movsq`, into one table in the data segment that the runtime can index.
-4. It puts four arguments in registers with the runtime image's C convention (System V on x86-64, AAPCS64 on aarch64): the operating system number, the address of the imports table (0 on Linux), the address of the runtime image's first byte, and the address of ProgramInfo.
-5. It calls `jsn_runtime_start`, followed by `ud2` on x86-64 or `brk #0` on aarch64 in case it ever returns.
+3. On macOS it moves dyld's argument table and environment table to the fifth and sixth argument registers (`mov r8, rsi` and `mov r9, rdx` on x86-64, `mov x4, x1` and `mov x5, x2` on aarch64) before it overwrites the registers dyld used. On Windows it puts zero in the fifth and sixth argument registers.
+4. On Windows, each DLL's import address table ends with a zero entry, so the stub copies the tables one after another, with `rep movsq`, into one table in the data segment that the runtime can index.
+5. It puts six arguments in registers with the runtime image's C convention (System V on x86-64, AAPCS64 on aarch64): the operating system number, the address of the imports table (0 on Linux), the address of the runtime image's first byte, the address of ProgramInfo, and the argument and environment addresses above.
+6. It calls `jsn_runtime_start`, followed by `ud2` on x86-64 or `brk #0` on aarch64 in case it ever returns.
 
 The addresses are fixups that the linker patches like any other relocation.
 
 `jsn_runtime_start` in `runtime.zig`:
 
-1. Fills the `Platform` record with the operating system and the imports table. On Windows it fetches the standard output and standard error handles once.
+1. Fills the `Platform` record with the operating system, the imports table and the argument and environment table addresses, deriving the two tables from the initial stack on Linux. On Windows it fetches the standard input, output and error handles once, and the argument and environment addresses stay zero because the platform reads the command line and environment through its imports when they are asked for.
 2. Calls `apply_relocations` from `program-info.zig`. The slide is the placed runtime base minus the base the linker linked it at. On Linux and Windows the executable loads where it was linked, so the slide is 0 and nothing happens. On macOS the executable is position independent and may load anywhere, so the linker wrote a relocation table in the data segment that lists every slot holding an absolute address, the runtime image's relocated slots and the program's own, and this step adds the slide to each one.
 3. Creates the runtime with `@frameAddress()` as the base of the main stack, which [stack-limits.md](stack-limits.md) measures the stack's depth from.
 4. Links and evaluates the module graph, runs the event loop and exits with its status: 0, 1 after an uncaught exception or unhandled rejection, or 13 when the entry module's top-level await never settled.
@@ -113,7 +114,7 @@ The addresses are fixups that the linker patches like any other relocation.
 
 On aarch64 the segments are laid out on 64 KiB pages, the largest page size aarch64 Linux uses, so the same file loads whatever page size the kernel was built with.
 
-The runtime reaches Linux with raw system calls only, because the executable links no C library: `syscall` on x86-64 and `svc #0` on aarch64, in `platform-linux.zig`. The calls it makes are `write`, `mmap`, `munmap`, `mprotect`, `exit_group`, `clock_gettime`, `nanosleep`, `getrandom`, `getcwd` and `getpid`, with each processor's numbers from the kernel's tables.
+The runtime reaches Linux with raw system calls only, because the executable links no C library: `syscall` on x86-64 and `svc #0` on aarch64, in `platform-linux.zig`. The calls it makes include `read`, `write`, `mmap`, `munmap`, `mprotect`, `exit_group`, `clock_gettime`, `nanosleep`, `getrandom`, `getcwd`, `getpid`, `readlinkat`, `getppid`, the user and group id calls, `chdir`, `umask`, `kill`, `getrusage`, `ioctl` and `rt_sigaction`, with each processor's numbers from the kernel's tables. The signal handler `rt_sigaction` installs needs a restorer on x86-64, a few instructions that make the `rt_sigreturn` call; on aarch64 the kernel supplies its own.
 
 A Linux executable runs in UTC: `local_offset_minutes` returns 0, so `Date`'s local time functions give UTC times.
 
@@ -159,9 +160,9 @@ An executable compiled and run on the same Mac runs as it is. One that is downlo
 
 macOS has no stable system call interface, so the runtime calls libSystem functions through the `__got`, whose address the stub passes as the imports table. `platform-macos.zig` calls them with the C convention. The table, in order:
 
-`write`, `mmap`, `munmap`, `mprotect`, `exit`, `clock_gettime`, `nanosleep`, `getentropy`, `localtime_r`, `getcwd`, `getpid`.
+`write`, `mmap`, `munmap`, `mprotect`, `exit`, `clock_gettime`, `nanosleep`, `getentropy`, `localtime_r`, `getcwd`, `getpid`, and the functions the `os` and `process` support added, ending with `read`, `getppid`, the user and group id functions, `chdir`, `umask`, `kill`, `getrusage`, `isatty`, `setenv`, `unsetenv`, `_NSGetExecutablePath`, `_NSGetEnviron`, `realpath` and `sigaction`. The full list in order is `macos_imports` in `platform.zig`, mirrored in `os-imports.zig`.
 
-`mprotect` makes the guard pages below each coroutine's stack. Local time comes from `localtime_r`'s `tm_gmtoff`, so `Date` follows the machine's time zone.
+`mprotect` makes the guard pages below each coroutine's stack. Local time comes from `localtime_r`'s `tm_gmtoff`, so `Date` follows the machine's time zone. The live environment is read through `_NSGetEnviron` each time, because `setenv` can move the environment table dyld passed.
 
 ## Windows: PE
 
@@ -178,8 +179,9 @@ The import data sits at the start of the data segment: the import directory, one
 
 `platform-windows.zig` calls the functions with the Microsoft x64 convention. The table, in order:
 
-- From kernel32.dll: `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `ExitProcess`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetSystemTimePreciseAsFileTime`, `Sleep`, `GetTimeZoneInformation`, `SystemTimeToTzSpecificLocalTime`, `GetCurrentDirectoryW`, `GetCurrentProcessId`.
+- From kernel32.dll: `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `ExitProcess`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, `GetSystemTimePreciseAsFileTime`, `Sleep`, `GetTimeZoneInformation`, `SystemTimeToTzSpecificLocalTime`, `GetCurrentDirectoryW`, `GetCurrentProcessId`, and in the second kernel32 run the functions the `os` and `process` support added, ending with `GetCommandLineW`, `GetEnvironmentStringsW`, `FreeEnvironmentStringsW`, `GetModuleFileNameW`, `SetEnvironmentVariableW`, `SetCurrentDirectoryW`, `TerminateProcess`, `GetProcessTimes`, `K32GetProcessMemoryInfo`, `ReadFile`, `GetConsoleMode`, `SetConsoleCtrlHandler` and `GetExitCodeProcess`.
 - From bcryptprimitives.dll: `ProcessPrng`, the random source Windows 10 and later document for user-mode programs.
+- From advapi32.dll, ntdll.dll and iphlpapi.dll: the user name, registry, version, system information, process information and adapter functions. The full list in order is `windows_imports` in `platform.zig`, mirrored in `os-imports.zig`.
 
 `VirtualProtect` makes the guard pages below each coroutine's stack. The local time offset converts the moment's UTC time with `SystemTimeToTzSpecificLocalTime`, which applies the daylight saving rules of that year, and compares the two. Years before 1601 are clamped to 1601, the first year the conversion accepts.
 
@@ -199,8 +201,25 @@ The import data sits at the start of the data segment: the import directory, one
 | `fill_random` | seeding `Math.random` and symbols' hash codes |
 | `local_offset_minutes` | `Date`'s local time |
 | `current_directory` | the current directory, for `path.resolve` in the built-in Node.js modules |
+| `argument_count`, `argument_at` | the program's arguments, for `process.argv` |
+| `environment_count`, `environment_at`, `environment_variable`, `set_environment` | the environment, for `process.env` |
+| `executable_path`, `parent_process_id`, `process_ids`, `set_user_id`, `set_group_id` | `process.execPath`, `process.ppid` and the id functions |
+| `change_directory`, `file_mode_mask`, `kill_process` | `process.chdir`, `process.umask` and `process.kill` |
+| `cpu_usage`, `resource_usage` | `process.cpuUsage` and `process.resourceUsage` |
+| `read_standard_input`, `stream_is_tty` | `process.stdin` and the streams' `isTTY` |
+| `install_signal_handler`, `take_pending_signals` | signal events such as `process.on('SIGINT')` |
 
 Every mapping is a multiple of 64 KiB and aligned to it, because Windows reserves address space in 64 KiB granules and 64 KiB is a multiple of every page size Linux and macOS use.
+
+### Arguments, environment, process operations and signals
+
+The `Platform` record holds the argument and environment table addresses the startup stub passed, on Linux and macOS. `argument_count` and `argument_at` read the argument table there; on Windows they parse the command line `GetCommandLineW` returns with the rules `CommandLineToArgvW` uses, which `platform-windows.zig` implements and its tests check: quotes group, backslashes are literal except before a quote, and the first argument in quotes ends at its closing quote. Arguments and environment entries come out as WTF-8 in a buffer the caller gives, and an entry that does not fit is refused rather than cut short.
+
+The environment is read live. On macOS `_NSGetEnviron` gives the current table and `setenv` and `unsetenv` change it. On Windows `GetEnvironmentStringsW` gives the current block, whose entries that start with `=` hold each drive's current directory and are skipped, and `SetEnvironmentVariableW` changes it. On Linux there is no C library `environ` to change and the starting table's strings have no room to grow, so `platform-linux.zig` keeps an overlay: the names the program set or removed, in a fixed table of 512 entries with their names and values in mapped memory that grows by doubling. `environment_variable`, `environment_count` and `environment_at` read the overlay over the starting table, or over `/proc/self/environ` in a test platform with no table. A replaced variable keeps its starting position, an added one follows the starting entries, a removed one is hidden, and a duplicate starting entry is hidden behind the first of its name. The overlay lives in globals in `platform-linux.zig` because the `Platform` record is copied by value and the API takes it as const, so the state cannot live in the record; a child process started by other means would not see the overlay's changes. Setting a 513th distinct name fails.
+
+The process operations follow each system. The executable path is the `/proc/self/exe` link on Linux, with the kernel's ` (deleted)` suffix dropped, `_NSGetExecutablePath` resolved with `realpath` on macOS, and `GetModuleFileNameW` on Windows. The parent id is `getppid` on Linux and macOS and the `InheritedFromUniqueProcessId` field of `NtQueryInformationProcess` on Windows. User and group ids are read and set on Linux and macOS only; `process_ids` returns null on Windows and setting an id there returns ENOSYS. `file_mode_mask` is `umask` on Linux and macOS; Windows has no such mask, so the platform keeps the value itself, starting at `0o022`, and returns the previous kept value, and no file creation reads it there. `kill_process` is `kill` on Linux and macOS, signal zero included. On Windows signal zero checks the process is still running through `OpenProcess` and `GetExitCodeProcess`, SIGKILL and SIGTERM end it with `TerminateProcess` and exit code 1, and any other signal is refused, because Windows has no way to deliver it. Error numbers are errnos on Linux and macOS and Windows error codes on Windows. `resource_usage` is `getrusage` on Linux and macOS, with the maximum resident set size converted from bytes to kilobytes on macOS, and `GetProcessTimes` with `K32GetProcessMemoryInfo` on Windows, where only the times, the peak working set and the page fault count are reported and the other fields are zero. `read_standard_input` is a blocking read of file descriptor 0 on Linux and macOS and `ReadFile` on the standard input handle on Windows, where a closed pipe is the end of the input. `stream_is_tty` is a `TCGETS` ioctl on Linux, `isatty` on macOS and `GetConsoleMode` on Windows.
+
+Signals are recorded, never delivered inside a callback. `install_signal_handler` installs a handler whose whole work is setting the signal's bit in an atomic mask in `platform.zig`: `rt_sigaction` on Linux, `sigaction` on macOS, both with SA_RESTART so an interrupted system call is restarted, and `SetConsoleCtrlHandler` on Windows, where only SIGINT and SIGBREAK can be heard, from the console's Ctrl+C and Ctrl+Break. The mask is a global because a handler runs between any two instructions with no `Runtime` to reach, and on Windows it runs on a thread the system makes. The event loop takes the mask in its drain, after the tick queue and jobs of a turn, and calls the runtime's `signal_hook` once per signal with the signal number; the process global sets the hook and keeps `signal_listeners` up to date, and the loop stays alive while listeners exist. Its wait is capped at 10 milliseconds while listeners exist, because the handler does not wake the sleep on Windows, so a signal is delivered promptly even when the next timer is far off. Two arrivals of one signal before the loop takes the mask are delivered once, and a signal that arrives before the hook is set stays pending until it is.
 
 ## Adding to the platform
 

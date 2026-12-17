@@ -97,6 +97,277 @@ pub const macos_imports = [_]ImportedFunction{
     .{
         .library = libsystem_path,
         .name = "getpid",
+    },    .{
+        .library = libsystem_path,
+        .name = "getenv",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "gethostname",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "uname",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "sysctlbyname",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getloadavg",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getuid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getgid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getpwuid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getpriority",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setpriority",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "__error",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getifaddrs",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "freeifaddrs",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "mach_host_self",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "mach_task_self",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "host_statistics64",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "host_processor_info",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "vm_deallocate",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "read",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getppid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "geteuid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getegid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setuid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "seteuid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setgid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setegid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "chdir",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "umask",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "kill",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getrusage",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "isatty",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setenv",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "unsetenv",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "_NSGetExecutablePath",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "_NSGetEnviron",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "realpath",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "sigaction",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "open",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "close",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "pread",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "pwrite",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "stat$INODE64",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "lstat$INODE64",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fstat$INODE64",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "access",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "mkdir",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "rmdir",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "unlink",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "rename",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "link",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "symlink",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "readlink",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "chmod",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fchmod",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fchmodat",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "chown",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fchown",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "lchown",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "truncate",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "ftruncate",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "utimensat",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "futimens",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fsync",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fdatasync",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fdopendir$INODE64",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "readdir$INODE64",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "closedir",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "statfs$INODE64",
     },
 };
 
@@ -163,6 +434,217 @@ pub const windows_imports = [_]ImportedFunction{
     .{
         .library = "bcryptprimitives.dll",
         .name = "ProcessPrng",
+    },    .{
+        .library = "kernel32.dll",
+        .name = "GetEnvironmentVariableW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetComputerNameExW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GlobalMemoryStatusEx",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetTickCount64",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetSystemInfo",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetActiveProcessorCount",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "OpenProcess",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CloseHandle",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetCurrentProcess",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetPriorityClass",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetPriorityClass",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetLastError",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetCommandLineW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetEnvironmentStringsW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "FreeEnvironmentStringsW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetModuleFileNameW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetEnvironmentVariableW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetCurrentDirectoryW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "TerminateProcess",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetProcessTimes",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "K32GetProcessMemoryInfo",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "ReadFile",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetConsoleMode",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetConsoleCtrlHandler",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetExitCodeProcess",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "GetUserNameW",
+    },
+    .{
+        .library = "advapi32.dll",
+        .name = "RegGetValueW",
+    },
+    .{
+        .library = "ntdll.dll",
+        .name = "RtlGetVersion",
+    },
+    .{
+        .library = "ntdll.dll",
+        .name = "NtQuerySystemInformation",
+    },
+    .{
+        .library = "ntdll.dll",
+        .name = "NtQueryInformationProcess",
+    },
+    .{
+        .library = "iphlpapi.dll",
+        .name = "GetAdaptersAddresses",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreateFileW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetFileInformationByHandle",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetFileInformationByHandleEx",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetFileAttributesW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreateDirectoryW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "RemoveDirectoryW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "DeleteFileW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "MoveFileExW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreateHardLinkW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreateSymbolicLinkW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetFinalPathNameByHandleW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetFileAttributesW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetFileTime",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "FlushFileBuffers",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "FindFirstFileW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "FindNextFileW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "FindClose",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetDiskFreeSpaceExW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetDiskFreeSpaceW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetFileType",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "DeviceIoControl",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetFileInformationByHandle",
     },
 };
 
@@ -197,8 +679,8 @@ pub fn group_libraries(comptime imports: []const ImportedFunction) []const Impor
 }
 
 comptime {
-    assert(windows_libraries.len == 2);
-    assert(windows_libraries[1].first + windows_libraries[1].count == windows_imports.len);
+    assert(windows_libraries.len == 7);
+    assert(windows_libraries[6].first + windows_libraries[6].count == windows_imports.len);
 }
 
 test {

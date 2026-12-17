@@ -20,14 +20,20 @@ Each module has a smoke test, `scripts/test-node-<module>.sh`, which checks ever
 zig build
 scripts/test-node-assert.sh zig-out/bin/jsn
 scripts/test-node-buffer.sh zig-out/bin/jsn
+scripts/test-node-console.sh zig-out/bin/jsn
+scripts/test-node-crypto.sh zig-out/bin/jsn
 scripts/test-node-events.sh zig-out/bin/jsn
+scripts/test-node-fs.sh zig-out/bin/jsn
 scripts/test-node-globals.sh zig-out/bin/jsn
 scripts/test-node-module.sh zig-out/bin/jsn
+scripts/test-node-os.sh zig-out/bin/jsn
 scripts/test-node-path.sh zig-out/bin/jsn
 scripts/test-node-process.sh zig-out/bin/jsn
 scripts/test-node-querystring.sh zig-out/bin/jsn
+scripts/test-node-stream.sh zig-out/bin/jsn
 scripts/test-node-string-decoder.sh zig-out/bin/jsn
 scripts/test-node-timers.sh zig-out/bin/jsn
+scripts/test-node-url.sh zig-out/bin/jsn
 scripts/test-node-util.sh zig-out/bin/jsn
 scripts/test-smoke.sh zig-out/bin/jsn examples/node/path/posix.js
 ```

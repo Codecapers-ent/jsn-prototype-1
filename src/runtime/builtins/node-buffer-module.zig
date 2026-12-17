@@ -42,7 +42,8 @@ const undefined_value = value_module.undefined_value;
 //
 pub const export_names = [_][]const u8{
     "default", "Buffer", "transcode", "isUtf8", "isAscii", "isLatin1",
-    "kMaxLength", "kStringMaxLength", "btoa", "atob", "constants",
+    "kMaxLength", "kStringMaxLength", "btoa", "atob", "constants", "Blob",
+    "resolveObjectURL", "File",
 };
 
 //
@@ -327,7 +328,8 @@ pub const FunctionEntry = struct {
 // Fills node:buffer's exports. The module's dependencies, in the order its
 // description in the module table lists them, are node:internal/primordials,
 // node:internal/buffer-binding, node:util/types, node:util, node:internal/errors and
-// node:internal/buffer, which are the imports the JavaScript module had.
+// node:internal/buffer and node:internal/globals/web-streams, which are the
+// imports the JavaScript module had.
 //
 pub fn evaluate_buffer_module(rt: *Runtime, index: u64) Thrown!void {
     const state = node_shared.make_state(rt);
@@ -344,6 +346,11 @@ pub fn evaluate_buffer_module(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "errors", errors_object);
     const internal = try read_dependency(rt, index, 5, &internal_names);
     node_shared.state_set(rt, state, "internalBuffer", internal);
+    const web_names = [_][]const u8{ "Blob", "File", "resolveObjectURL" };
+    for (web_names) |name| {
+        const value = try node_modules.dependency_export(rt, index, 6, name);
+        node_shared.state_set(rt, state, name, value);
+    }
     try create_buffer_module(rt, state);
     for (export_names) |name| {
         const value = try state_value(rt, state, name);
@@ -1484,6 +1491,11 @@ pub fn create_default_object(rt: *Runtime, state: Value) Thrown!void {
     const setter = try state_value(rt, state, "inspectMaxBytesSetter");
     const attributes = attribute.enumerable | attribute.configurable;
     define_accessor(rt, made, define.key_of(rt, "INSPECT_MAX_BYTES"), getter, setter, attributes);
+    const web_names = [_][]const u8{ "Blob", "resolveObjectURL", "File" };
+    for (web_names) |name| {
+        const value = try state_value(rt, state, name);
+        node_shared.define_data(rt, made, name, value, attribute.default_data);
+    }
     set_state_value(rt, state, "default", made);
     assert(value_module.is_object(made));
 }
