@@ -100,6 +100,11 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-process-module.zig` | `node:process`: the `process` global as a module, with its named exports and EventEmitter wrappers. |
 | `node-string-decoder.zig` | `node:string_decoder`: `StringDecoder` over split chunks in every encoding. |
 | `node-timers-promises.zig` | `node:timers/promises`: promise timers, the interval async iterator and the scheduler. |
+| `node-events.zig` | `node:events`: `EventEmitter`, `once`, `on`, `addAbortListener` and the listener helpers. |
+| `node-querystring.zig` | `node:querystring`: `parse`, `stringify`, `escape`, `unescape` and `unescapeBuffer`. |
+| `node-util-types.zig` | `node:internal/util/types`: the checks of what kind of built-in object a value is. |
+| `node-debounce.zig` | `node:internal/util/debounce`: `util.debounce`. |
+| `node-throttle.zig` | `node:internal/util/throttle`: `util.throttle`. |
 | `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |
 
 ## Well-known symbols

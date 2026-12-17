@@ -14,7 +14,9 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const module_records = @import("../module-records.zig");
 const node_diff = @import("node-diff.zig");
+const node_debounce = @import("node-debounce.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
+const node_events = @import("node-events.zig");
 const node_abort = @import("node-abort.zig");
 const node_assert = @import("node-assert.zig");
 const node_clone = @import("node-clone.zig");
@@ -22,9 +24,12 @@ const node_encoding = @import("node-encoding.zig");
 const node_event_target = @import("node-event-target.zig");
 const node_globals_process = @import("node-globals-process.zig");
 const node_primordials = @import("node-primordials.zig");
+const node_querystring = @import("node-querystring.zig");
 const node_process_module = @import("node-process-module.zig");
 const node_string_decoder = @import("node-string-decoder.zig");
+const node_throttle = @import("node-throttle.zig");
 const node_timers_promises = @import("node-timers-promises.zig");
+const node_util_types = @import("node-util-types.zig");
 const node_warnings = @import("node-warnings.zig");
 const object = @import("../object.zig");
 const program_info = @import("../program-info.zig");
@@ -91,6 +96,16 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_string_decoder.evaluate_string_decoder(rt, index);
     } else if (std.mem.eql(u8, path, "node:timers/promises")) {
         try node_timers_promises.evaluate_timers_promises(rt, index);
+    } else if (std.mem.eql(u8, path, "node:events")) {
+        try node_events.evaluate_events(rt, index);
+    } else if (std.mem.eql(u8, path, "node:querystring")) {
+        try node_querystring.evaluate_querystring(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/util/types")) {
+        try node_util_types.evaluate_internal_util_types(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/util/debounce")) {
+        try node_debounce.evaluate_debounce(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/util/throttle")) {
+        try node_throttle.evaluate_throttle(rt, index);
     } else if (std.mem.eql(u8, path, "node:util/types")) {
         try evaluate_util_types(rt, index);
     } else {
