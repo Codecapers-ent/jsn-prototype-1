@@ -19,7 +19,9 @@ perf_test_start streaming
 
 padding_size=$((256 * 1024 * 1024))
 time_target_seconds=1.0
-memory_target_kib=$((8 * 1024))
+# 12 MiB: the read buffer and the compile's own memory, plus the runtime library file of about
+# 3 MiB that the compiler reads before the parse and keeps until the linker has placed it.
+memory_target_kib=$((12 * 1024))
 
 {
   echo 'function main() {'

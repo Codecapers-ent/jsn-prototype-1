@@ -1,6 +1,6 @@
 # perf-streaming.sh
 
-A performance test of reading a large file. It generates one 256 MiB entry module, almost all of it lines of spaces between its statements, compiles it three times with the given compiler and checks that the compile takes at most 1.0 s and the peak memory is at most 8 MiB, because the compiler reads each file through a small buffer.
+A performance test of reading a large file. It generates one 256 MiB entry module, almost all of it lines of spaces between its statements, compiles it three times with the given compiler and checks that the compile takes at most 1.0 s and the peak memory is at most 12 MiB, because the compiler reads each file through a small buffer. The 12 MiB includes the runtime library file of about 3 MiB, which the compiler reads before the parse and keeps until the linker has placed it in the executable.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix tmp/release

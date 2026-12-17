@@ -814,9 +814,9 @@ test "__run_runtime_library_path copies an explicit path and resolves a null pat
 }
 
 //
-// Checks __run_open_runtime_library maps a file's bytes and reports a missing file.
+// Checks __run_read_runtime_library reads a file's bytes and reports a missing file.
 //
-test "__run_open_runtime_library maps the file and reports a missing one" {
+test "__run_read_runtime_library reads the file and reports a missing one" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     try temporary.dir.writeFile(std.testing.io, .{
@@ -825,59 +825,49 @@ test "__run_open_runtime_library maps the file and reports a missing one" {
     });
     const path = try temporary_file_path(temporary.dir, "jsn-runtime-x86_64");
     defer std.testing.allocator.free(path);
-    var library: main_module.RuntimeLibrary = undefined;
-    try main_module.__run_open_runtime_library(std.testing.io, path, &library);
-    defer main_module.__run_close_runtime_library(std.testing.io, &library);
-    try expectEqualStrings("library bytes", library.map.memory);
+    const bytes = try main_module.__run_read_runtime_library(
+        std.testing.allocator,
+        std.testing.io,
+        path,
+    );
+    defer std.testing.allocator.free(bytes);
+    try expectEqualStrings("library bytes", bytes);
 
     const missing_path = try temporary_file_path(temporary.dir, "jsn-runtime-aarch64");
     defer std.testing.allocator.free(missing_path);
-    var missing: main_module.RuntimeLibrary = undefined;
     try expectError(
         error.FileNotFound,
-        main_module.__run_open_runtime_library(std.testing.io, missing_path, &missing),
+        main_module.__run_read_runtime_library(std.testing.allocator, std.testing.io, missing_path),
     );
 }
 
 //
-// Checks __run_open_runtime_library refuses an empty file, which cannot be mapped and is no
-// runtime library.
+// Calls __run_read_runtime_library on the file at `path` with the allocator
+// checkAllAllocationFailures gives.
 //
-test "__run_open_runtime_library refuses an empty file" {
+fn read_runtime_library_example(gpa: Allocator, path: []const u8) !void {
+    const bytes = try main_module.__run_read_runtime_library(gpa, std.testing.io, path);
+    defer gpa.free(bytes);
+    try expectEqualStrings("library bytes", bytes);
+}
+
+//
+// Checks __run_read_runtime_library leaks no memory when an allocation fails.
+//
+test "__run_read_runtime_library frees everything when an allocation fails" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     try temporary.dir.writeFile(std.testing.io, .{
         .sub_path = "jsn-runtime-x86_64",
-        .data = "",
+        .data = "library bytes",
     });
     const path = try temporary_file_path(temporary.dir, "jsn-runtime-x86_64");
     defer std.testing.allocator.free(path);
-    var library: main_module.RuntimeLibrary = undefined;
-    try expectError(
-        error.EndOfStream,
-        main_module.__run_open_runtime_library(std.testing.io, path, &library),
+    try std.testing.checkAllAllocationFailures(
+        std.testing.allocator,
+        read_runtime_library_example,
+        .{path},
     );
-}
-
-//
-// Checks __run_close_runtime_library unmaps and closes a library, so mapping the same file again
-// gives the same bytes.
-//
-test "__run_close_runtime_library releases the file" {
-    var temporary = std.testing.tmpDir(.{});
-    defer temporary.cleanup();
-    try temporary.dir.writeFile(std.testing.io, .{
-        .sub_path = "jsn-runtime-aarch64",
-        .data = "other library bytes",
-    });
-    const path = try temporary_file_path(temporary.dir, "jsn-runtime-aarch64");
-    defer std.testing.allocator.free(path);
-    for (0..2) |_| {
-        var library: main_module.RuntimeLibrary = undefined;
-        try main_module.__run_open_runtime_library(std.testing.io, path, &library);
-        try expectEqualStrings("other library bytes", library.map.memory);
-        main_module.__run_close_runtime_library(std.testing.io, &library);
-    }
 }
 
 //
