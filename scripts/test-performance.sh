@@ -3,7 +3,8 @@
 # Runs every performance test, one at a time so they do not slow each other down, with the jsn
 # compiler given as the first argument, saves each one's output to a log and writes the overview
 # of the results with scripts/write-test-overview.sh. The performance tests are the
-# scripts/perf-*.sh scripts other than perf-test-lib.sh. Exits with code 1, after printing the log
+# scripts/perf-*.sh scripts other than perf-test-lib.sh. Each test runs with bash, so a script
+# that lost its executable bit in a push still runs. Exits with code 1, after printing the log
 # of each failed test, when any test misses a target or fails. Any further arguments name tests to
 # leave out, such as perf-parallel-scaling, which CI leaves out.
 #
@@ -38,7 +39,7 @@ for script in "$repository_root"/scripts/perf-*.sh; do
     echo "--- $name skipped"
     continue
   fi
-  if "$script" "$compiler" > "$log_directory/$name.log" 2>&1; then
+  if bash "$script" "$compiler" > "$log_directory/$name.log" 2>&1; then
     printf 'PASS\t\t%s\n' "$name" >> "$results_file"
   else
     printf 'FAIL\t\t%s (see %s.log)\n' "$name" "$name" >> "$results_file"
@@ -48,7 +49,7 @@ for script in "$repository_root"/scripts/perf-*.sh; do
   cat "$log_directory/$name.log"
 done
 
-"$repository_root/scripts/write-test-overview.sh" "Performance tests" \
+bash "$repository_root/scripts/write-test-overview.sh" "Performance tests" \
   "Each program compiled by the optimized compiler and checked against its targets." \
   "$results_file"
 echo "Logs: $log_directory"

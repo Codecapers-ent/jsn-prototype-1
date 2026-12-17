@@ -64,7 +64,7 @@ run_tests() {
 run_tests jsn-tests src
 run_tests jsn-runtime-tests src/runtime
 
-"$repository_root/scripts/write-test-overview.sh" "Unit tests" \
+bash "$repository_root/scripts/write-test-overview.sh" "Unit tests" \
   "Every function in src/, the compiler and the runtime, each called directly by its own tests." "$results_file"
 echo "Log: $log_file"
 if [ "$exit_code" -ne 0 ]; then

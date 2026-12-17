@@ -5,7 +5,8 @@
 # lines across the two, and exit codes. With no example given it runs every smoke test script
 # (scripts/test-*.sh but the unit, coverage, performance and overview ones) at once, prints PASS or
 # FAIL for each and a summary, and prints the output of each failed one. Given examples or folders,
-# it checks just those, one by one, with a diff for each difference.
+# it checks just those, one by one, with a diff for each difference. Each smoke test script runs
+# with bash, so a script that lost its executable bit in a push still runs its examples.
 #
 
 set -euo pipefail
@@ -55,7 +56,7 @@ fi
 #
 job_count=$(getconf _NPROCESSORS_ONLN 2> /dev/null || sysctl -n hw.ncpu 2> /dev/null || echo 4)
 printf '%s\n' "${scripts[@]}" | xargs -P "$job_count" -I {} bash -c \
-  'name=$(basename "$1" .sh); if "$1" "$2" > "$3/$name.log" 2>&1; then echo 0; else echo 1; fi \
+  'name=$(basename "$1" .sh); if bash "$1" "$2" > "$3/$name.log" 2>&1; then echo 0; else echo 1; fi \
     > "$3/$name.status"' _ {} "$compiler" "$log_directory"
 
 failed_scripts=()

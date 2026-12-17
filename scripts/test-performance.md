@@ -1,6 +1,6 @@
 # test-performance.sh
 
-Runs every performance test, one at a time, with the given compiler, saves each one's output to a log and writes an overview of the results. The performance tests are the `scripts/perf-*.sh` scripts other than `perf-test-lib.sh`, so a new test is picked up without changing this script. [docs/performance.md](../docs/performance.md) lists the tests and their targets.
+Runs every performance test, one at a time, with the given compiler, saves each one's output to a log and writes an overview of the results. The performance tests are the `scripts/perf-*.sh` scripts other than `perf-test-lib.sh`, so a new test is picked up without changing this script. Each test runs with `bash`, so a script that lost its executable bit in a push still runs. [docs/performance.md](../docs/performance.md) lists the tests and their targets.
 
 ```sh
 zig build -Doptimize=ReleaseFast --prefix tmp/release

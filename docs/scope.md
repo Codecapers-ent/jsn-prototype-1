@@ -55,7 +55,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 - ✅ `console` with `console.log` and its relatives, formatted as node's `util.inspect` formats them, and node's behaviour when a write to standard output fails.
 - ✅ `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, on an event loop with node's order.
-- ✅ `global`, `EventTarget`, `Event`, `CustomEvent`, `AbortController`, `AbortSignal` and `DOMException`, as [node-modules.md](node-modules.md#globals-written-in-javascript) explains.
+- ✅ `global`, `EventTarget`, `Event`, `CustomEvent`, `AbortController`, `AbortSignal` and `DOMException`, as [node-modules.md](node-modules.md#globals) explains.
 - ✅ `TextEncoder` and `TextDecoder`, for UTF-8, UTF-16LE and windows-1252, which node also names latin1 and ascii. `TextDecoder` throws `ERR_ENCODING_NOT_SUPPORTED` for the other encodings node's full ICU reads, such as Shift_JIS.
 - ✅ `Buffer`, the `Buffer` of `node:buffer`.
 - ✅ `process`, but not `argv`, `argv0`, `execPath`, `env`, `stdin`, signals or the user and group ids yet, and `stdout` and `stderr` are not `node:stream` streams, as [node-modules.md](node-modules.md#the-process-global) explains.

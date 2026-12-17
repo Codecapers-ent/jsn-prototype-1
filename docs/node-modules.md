@@ -1,23 +1,23 @@
 # Built-in Node.js modules
 
-jsn gives some of node's built-in modules, such as `node:path`, to a program that imports them. Each one is a JavaScript module in `src/node`, which jsn compiles into the program ahead of time like any other module of the program. The executable holds only the built-in modules the program imports, as machine code, and no source text. This doc explains how a specifier reaches one of these modules, how a module calls into the runtime for what JavaScript cannot do, and what a person adding a module must know.
+jsn gives some of node's built-in modules, such as `node:path`, to a program that imports them. A module is either a native module, implemented in Zig in the runtime, or a JavaScript module in `src/node`, which jsn compiles into the program ahead of time like any other module of the program. Embedded JavaScript is banned, so the JavaScript modules that remain are being replaced with native ones, as [Native modules](#native-modules) explains. The executable holds only the built-in modules the program imports, as machine code, and no source text. This doc explains how a specifier reaches one of these modules, how a module calls into the runtime for what JavaScript cannot do, and what a person adding a module must know.
 
 | Module | Source | What it gives |
 | --- | --- | --- |
 | `node:assert` | `src/node/assert.js` | `AssertionError` and `fail`. Calling `assert` itself and the other methods, such as `equal`, `deepStrictEqual` and `throws`, and `node:assert/strict`, are not here yet. |
 | `node:buffer` | `src/node/buffer.js` | `Buffer`, with every encoding node has, its read and write methods for numbers, `isUtf8`, `isAscii`, `isLatin1`, `atob`, `btoa`, `constants`, `kMaxLength`, `kStringMaxLength` and `INSPECT_MAX_BYTES`. `transcode` is undefined, as in a node built without ICU, and `Blob`, `File` and `resolveObjectURL` are not here yet. |
 | `node:events` | `src/node/events.js` | `EventEmitter`, `once`, `on`, `getEventListeners`, `listenerCount`, `getMaxListeners`, `setMaxListeners`, `addAbortListener`, `errorMonitor`, `captureRejectionSymbol` and the rest of node's `events`, but `EventEmitterAsyncResource`, which needs `node:async_hooks`. |
-| `node:module` | `src/node/module.js` | `createRequire`, `isBuiltin`, `builtinModules` and `Module`, from the CommonJS loader, as [module-formats.md](module-formats.md) explains. |
+| `node:module` | native | `createRequire`, `isBuiltin`, `builtinModules` and `Module`, from the CommonJS loader, as [module-formats.md](module-formats.md) explains. |
 | `node:path` | `src/node/path.js` | Every function of node's `path`, for POSIX and Windows paths, with `path.posix` and `path.win32`. |
-| `node:path/posix` | `src/node/path-posix.js` | `path.posix` as a module. |
-| `node:path/win32` | `src/node/path-win32.js` | `path.win32` as a module. |
+| `node:path/posix` | native | `path.posix` as a module. |
+| `node:path/win32` | native | `path.win32` as a module. |
 | `node:process` | `src/node/process.js` | The `process` global as its default export, with its methods and properties as named exports, as the next section explains. |
 | `node:querystring` | `src/node/querystring.js` | `parse`, `stringify`, `escape`, `unescape`, `unescapeBuffer`, and `decode` and `encode` as other names for `parse` and `stringify`. |
 | `node:string_decoder` | `src/node/string-decoder.js` | `StringDecoder`, with `write`, `end`, the legacy `text`, `lastChar`, `lastNeed` and `lastTotal`, in every encoding `node:buffer` has. |
-| `node:timers` | `src/node/timers.js` | The global `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, with `promises`, which is `node:timers/promises`. |
+| `node:timers` | native | The global `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, with `promises`, which is `node:timers/promises`. |
 | `node:timers/promises` | `src/node/timers-promises.js` | `setTimeout`, `setImmediate` and `setInterval` that give promises and async iterators, with an `AbortSignal` and the `ref` option, and `scheduler` with `wait` and `yield`. |
 | `node:util` | `src/node/util.js` | `format`, `formatWithOptions`, `inspect`, `types`, `promisify`, `callbackify`, `isDeepStrictEqual`, `isPartialDeepStrictEqual`, `MIMEType`, `MIMEParams`, `parseArgs`, `diff`, `debounce`, `throttle`, `deprecate`, `debuglog`, `inherits`, `stripVTControlCharacters`, `styleText`, `aborted`, `markPromiseAsHandled`, the transferable abort helpers, `TextEncoder` and `TextDecoder`. |
-| `node:util/types` | `src/node/util-types.js` | `util.types` as a module: `isPromise`, `isMap`, `isProxy` and the other checks of what kind of built-in object a value is. |
+| `node:util/types` | native | `util.types` as a module: `isPromise`, `isMap`, `isProxy` and the other checks of what kind of built-in object a value is. |
 
 ## From a specifier to a module
 
@@ -32,13 +32,33 @@ flowchart LR
     disk --> pipeline
 ```
 
-- **The table.** `src/lib/node-modules.zig` lists every built-in module by name, such as `path` or `path/posix`, with its source, which `@embedFile` builds into the compiler. So the compiler carries the modules, and a program needs no files beside it.
+- **The table.** `src/lib/node-modules.zig` lists every built-in module by name, such as `path` or `path/posix`, with either its JavaScript source, which `@embedFile` builds into the compiler, or its native description: the names it exports and the modules it depends on. So the compiler carries the modules, and a program needs no files beside it.
 - **Resolving.** `__compile_resolve_specifier` in `compiler.zig` resolves every specifier of every `import`, `export ... from` and `import()` with a string literal. A specifier that names a built-in module, as `node:<name>` or as the bare `<name>` as node allows, resolves to the module path `node:<name>`, whatever module imports it. So every import of `node:path` or `path` in a program is the same module, loaded once. A specifier with the `node:` scheme and a name jsn has no module for resolves as a file path and fails as a missing file, as does a bare name jsn has no module for.
 - **Files named like a module.** A file path that resolves to something starting with `node:`, such as `./node:path`, keeps its leading `./`, so a file is never read as a built-in module.
-- **Opening.** `open_module` and `close_module` in `compiler.zig` stand in front of the file opener: for a `node:` path they hand the tokenizer a fixed reader over the embedded source, and for any other path they call the file opener as before. From there a built-in module goes through the same stages as the program's own modules, in a load worker, as [how-it-works.md](how-it-works.md) explains.
+- **Opening.** `open_module` and `close_module` in `compiler.zig` stand in front of the file opener: for a `node:` path they hand the tokenizer a fixed reader over the embedded source, and for any other path they call the file opener as before. From there a built-in module goes through the same stages as the program's own modules, in a load worker, as [how-it-works.md](how-it-works.md) explains. A native module has no file to open: the load worker builds its lowered module from its description instead, as the next section explains.
 - **Imports between built-in modules.** A built-in module imports another by its `node:` specifier, such as `node:path/posix` importing `node:path`.
 
 A built-in module is an ordinary module of the program from then on: it has a place in the load order, its own functions and environment, and the module linker links its imports and exports like any other. Its path, `node:path`, is what an error message or a stack would name.
+
+## Native modules
+
+A native module is a built-in module implemented in Zig in the runtime, in `src/runtime/builtins/node-modules.zig`, with no JavaScript source anywhere. The table in `src/lib/node-modules.zig` describes it by the names it exports, in order, and the specifiers of the modules it depends on. `src/lib/native-module.zig` builds its lowered module from that description, in the load worker, so the linker, the module linker and the runtime treat it as a module like any other:
+
+```mermaid
+flowchart LR
+    table["node-modules.zig<br/>exports and dependencies"] --> build["native-module.zig<br/>builds the lowered module"]
+    build --> cells["one program cell per export,<br/>one for the namespace"]
+    build --> body["body function calls<br/>jsn_native_module_evaluate"]
+    body --> runtime["builtins/node-modules.zig<br/>fills the export cells"]
+    deps["dependencies, as static requests"] --> runtime
+```
+
+- **Cells and exports.** The module has one program cell per export and one for its namespace object. Its instantiate function sets each export cell to EMPTY, so a read before the body runs throws as a read of an uninitialized binding does, and fills the namespace cell with `jsn_module_namespace`, as a lowered module's instantiate function does. The module linker resolves imports of the module against its export cells, so an imported binding is the exporter's cell, live as any other, and the namespace object, `require` and dynamic `import()` give what they give for a JavaScript module. The module's path is its identity, so `node:path/posix` and `path/posix` are the one module.
+- **Dependencies.** Each dependency is a static request, so the runtime evaluates it before the native module's body, in the order the description lists them. The implementation reads a dependency's exports from its export cells, by the dependency's position in the description.
+- **The body.** The body function calls `jsn_native_module_evaluate` with the module's index. The runtime tells the module by its path and runs its implementation, which fills each export cell once, with values it makes in Zig or takes from a dependency or the global object. A path with no implementation is a disagreement between the table and the runtime, and asserts.
+- **Globals.** A native module that defines globals, such as `node:internal/globals/buffer`, is marked and evaluated before the entry module as a JavaScript one is, and its implementation defines the globals on the global object with node's attributes.
+
+[builtin-internals.md](builtin-internals.md#how-a-built-in-function-works) explains how a built-in function is defined in Zig, installed and called. The native modules are `node:module`, `node:path/posix`, `node:path/win32`, `node:timers`, `node:util/types`, `node:internal/globals/buffer` and `node:internal/util/colors`. Each one assembles its exports from another module or the global object, which is what its JavaScript file did. The JavaScript modules that remain, 31 files in `src/node`, are replaced in the same way, smallest and least depended-on first: the remaining globals modules and small internal modules, then `node:process`, `node:assert`, `node:string_decoder`, `node:timers/promises`, `node:events`, `node:querystring`, `node:util` and its internal parts, `node:buffer` and its internal parts, and `node:path` last, since other modules read its halves. A module whose implementation is node's own JavaScript is rewritten in Zig against the runtime's object and function helpers, with its examples and compatibility checks unchanged, so a replacement that changes behaviour fails the same tests the JavaScript module passed.
 
 ## Errors with a code
 
@@ -84,7 +104,7 @@ An `"error"` event with no listener throws: the error itself when it is an `Erro
 
 ## node:buffer
 
-`node:buffer` is node's own `lib/buffer.js` and `lib/internal/buffer.js` from v26.15.0, so a Buffer behaves as node's does, its errors included. A Buffer is a `FastBuffer`, node's subclass of `Uint8Array`, and the `Buffer` global, from `node:internal/globals/buffer`, is the module's `Buffer`. What node's code reads from its C++ binding, `internalBinding('buffer')`, comes from `node:internal/buffer-binding`, in `src/node/internal/buffer-binding.js`.
+`node:buffer` is node's own `lib/buffer.js` and `lib/internal/buffer.js` from v26.15.0, so a Buffer behaves as node's does, its errors included. A Buffer is a `FastBuffer`, node's subclass of `Uint8Array`, and the `Buffer` global, which the native `node:internal/globals/buffer` defines, is the module's `Buffer`. What node's code reads from its C++ binding, `internalBinding('buffer')`, comes from `node:internal/buffer-binding`, in `src/node/internal/buffer-binding.js`.
 
 ```mermaid
 flowchart LR
@@ -123,9 +143,9 @@ flowchart LR
 - **Warnings.** `node:internal/warnings` writes a warning to standard error in a later microtask, as `process.emitWarning` does, in node's words, such as `(node:1234) [DEP0174] DeprecationWarning: ...`, with node's hint about `--trace-deprecation` after the first one. `util.deprecate` warns the first time its function is called, once for each code.
 - **Timers.** `node:timers` gives the global timer functions, so a timer from either runs in the same order. `node:timers/promises` adds a `util.promisify.custom` property to the global `setTimeout` and `setImmediate`, so `util.promisify(setTimeout)` gives its `setTimeout`, as in node. Its `setInterval` is an async generator that keeps one interval timer and hands each tick to the next `next()` call.
 
-## Globals written in JavaScript
+## Globals
 
-Some of node's globals, such as `EventTarget` and `atob`, are written in JavaScript too, as internal modules under `src/node/internal/globals`. Each one puts its globals on the global object when it runs, with the attributes node gives them: a class is writable, configurable and not enumerable, and a function such as `atob` or `structuredClone` is enumerable as well.
+Some of node's globals, such as `EventTarget` and `atob`, come from internal modules under `node:internal/globals`, written in JavaScript in `src/node/internal/globals` or native, as `Buffer` is. Each one puts its globals on the global object when it runs, with the attributes node gives them: a class is writable, configurable and not enumerable, and a function such as `atob` or `structuredClone` is enumerable as well.
 
 | Module | Globals |
 | --- | --- |
@@ -268,8 +288,8 @@ jsn leaves out what Node.js deprecates, as [scope.md](scope.md) lists, so `node:
 
 ## Adding a module
 
-1. Write the module as `src/node/<name>.js`, an ES module, with a comment at the top saying what it gives. A name with a slash, such as `path/posix`, is written as `path-posix.js`.
-2. Add it to `modules` in `src/lib/node-modules.zig`.
+1. Implement the module in Zig in `src/runtime/builtins/node-modules.zig`, as [Native modules](#native-modules) explains. Embedded JavaScript is banned, so a module is never added as a JavaScript file in `src/node`.
+2. Add it to `modules` in `src/lib/node-modules.zig` as a native module, with the names it exports and the modules it depends on, in the order its implementation reads them.
 3. Leave out every function, property and option node deprecates, and list each one in [scope.md](scope.md).
 4. If it needs something JavaScript cannot do, add a native function to `create_native_object` in `node-native.zig`, with its unit test, and list it in the table above. A function that needs the operating system goes through `platform.zig`, as [executables.md](executables.md) explains.
 5. Add examples in `examples/node/<name>/` with a smoke test script, as [examples/node/README.md](../examples/node/README.md) explains, and list the module in the table at the top of this doc and in [scope.md](scope.md).

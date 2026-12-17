@@ -1,9 +1,13 @@
 //
 // The built-in Node.js modules jsn gives, such as node:path, which a program imports as
-// `node:<name>` or by the bare name. Each is a JavaScript module in src/node, built into the
-// compiler with @embedFile and compiled into a program that imports it, like any module of the
-// program, so the executable holds only the built-in modules the program uses and runs them as
-// machine code. docs/node-modules.md explains how they work.
+// `node:<name>` or by the bare name. A module is either a JavaScript module in src/node, built
+// into the compiler with @embedFile and compiled into a program that imports it, or a native
+// module, described here by its exports and dependencies and implemented in Zig in the runtime
+// (src/runtime/builtins/node-modules.zig), which native-module.zig turns into a module the
+// linker links like any other. Embedded JavaScript is banned by CLAUDE.md, so the JavaScript
+// modules that remain are being replaced with native ones. The executable holds only the
+// built-in modules the program uses and runs them as machine code. docs/node-modules.md
+// explains how they work.
 //
 
 const std = @import("std");
@@ -11,15 +15,64 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 //
-// One built-in module: its name without the `node:` scheme, such as `path/posix`, its
-// JavaScript source, and whether it is internal: a part of jsn's own machinery, such as the
-// CommonJS loader, which only the built-in modules and the source the compiler writes around a
-// CommonJS module can import, by its `node:` path alone.
+// A built-in module implemented in Zig in the runtime: the names it exports, in the order its
+// cells are made, and the specifiers of the modules it depends on, which the runtime evaluates
+// before it and whose exports its implementation reads. The runtime tells native modules apart
+// by their module path, so a description here and an implementation there must agree on the
+// exports and the order of the dependencies.
+//
+pub const NativeModule = struct {
+    exports: []const []const u8,
+    dependencies: []const []const u8,
+    //
+    // The mask of the modules that define globals a program importing this module also holds,
+    // as a JavaScript module naming those globals would. node:timers reads its functions from
+    // the global object, as its JavaScript file did by destructuring globalThis, which names
+    // every global, so its mask holds every bit.
+    //
+    global_modules: u64 = 0,
+};
+
+//
+// One built-in module: its name without the `node:` scheme, such as `path/posix`, whether it
+// is internal (a part of jsn's own machinery, such as the CommonJS loader, which only the
+// built-in modules and the source the compiler writes around a CommonJS module can import, by
+// its `node:` path alone), and either its JavaScript source or its native description. Exactly
+// one of `source` and `native` is set.
 //
 pub const NodeModule = struct {
     name: []const u8,
-    source: []const u8,
     is_internal: bool = false,
+    source: ?[]const u8 = null,
+    native: ?NativeModule = null,
+};
+
+//
+// The names node:path/posix and node:path/win32 export: the half itself as the default export
+// and under its own name, and each of its functions and properties as a named export. The two
+// modules export the same names, since each half holds the other.
+//
+const path_half_exports = [_][]const u8{
+    "default", "resolve", "normalize", "isAbsolute", "join", "relative", "toNamespacedPath",
+    "dirname", "basename", "extname", "format", "parse", "matchesGlob", "sep", "delimiter",
+    "posix", "win32",
+};
+
+//
+// The names node:util/types exports: the checks object as the default export and each check as
+// a named export, in the order the default object holds them. isNativeError is left out, as
+// node deprecates it (DEP0197).
+//
+const util_types_exports = [_][]const u8{
+    "default", "isArgumentsObject", "isArrayBuffer", "isAsyncFunction", "isBigIntObject",
+    "isBooleanObject", "isDate", "isExternal", "isGeneratorFunction", "isGeneratorObject",
+    "isMap", "isMapIterator", "isModuleNamespaceObject", "isNumberObject", "isPromise",
+    "isProxy", "isRegExp", "isSet", "isSetIterator", "isSharedArrayBuffer", "isStringObject",
+    "isSymbolObject", "isWeakMap", "isWeakSet", "isAnyArrayBuffer", "isBoxedPrimitive",
+    "isArrayBufferView", "isDataView", "isTypedArray", "isUint8Array", "isUint8ClampedArray",
+    "isUint16Array", "isUint32Array", "isInt8Array", "isInt16Array", "isInt32Array",
+    "isFloat16Array", "isFloat32Array", "isFloat64Array", "isBigInt64Array",
+    "isBigUint64Array", "isKeyObject", "isCryptoKey",
 };
 
 //
@@ -35,7 +88,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/commonjs", .source = @embedFile("../node/internal/commonjs.js"), .is_internal = true },
     .{ .name = "internal/errors", .source = @embedFile("../node/internal/errors.js"), .is_internal = true },
     .{ .name = "internal/globals/abort", .source = @embedFile("../node/internal/globals/abort.js"), .is_internal = true },
-    .{ .name = "internal/globals/buffer", .source = @embedFile("../node/internal/globals/buffer.js"), .is_internal = true },
+    .{ .name = "internal/globals/buffer", .is_internal = true, .native = .{ .exports = &.{}, .dependencies = &.{"node:buffer"} } },
     .{ .name = "internal/globals/clone", .source = @embedFile("../node/internal/globals/clone.js"), .is_internal = true },
     .{ .name = "internal/globals/dom-exception", .source = @embedFile("../node/internal/globals/dom-exception.js"), .is_internal = true },
     .{ .name = "internal/globals/encoding", .source = @embedFile("../node/internal/globals/encoding.js"), .is_internal = true },
@@ -44,7 +97,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/mime", .source = @embedFile("../node/internal/mime.js"), .is_internal = true },
     .{ .name = "internal/primordials", .source = @embedFile("../node/internal/primordials.js"), .is_internal = true },
     .{ .name = "internal/typescript-decorators", .source = @embedFile("../node/internal/typescript-decorators.js"), .is_internal = true },
-    .{ .name = "internal/util/colors", .source = @embedFile("../node/internal/util/colors.js"), .is_internal = true },
+    .{ .name = "internal/util/colors", .is_internal = true, .native = .{ .exports = &.{"default"}, .dependencies = &.{} } },
     .{ .name = "internal/util/comparisons", .source = @embedFile("../node/internal/util/comparisons.js"), .is_internal = true },
     .{ .name = "internal/util/debounce", .source = @embedFile("../node/internal/util/debounce.js"), .is_internal = true },
     .{ .name = "internal/util/diff", .source = @embedFile("../node/internal/util/diff.js"), .is_internal = true },
@@ -53,17 +106,17 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/util/throttle", .source = @embedFile("../node/internal/util/throttle.js"), .is_internal = true },
     .{ .name = "internal/util/types", .source = @embedFile("../node/internal/util/types.js"), .is_internal = true },
     .{ .name = "internal/warnings", .source = @embedFile("../node/internal/warnings.js"), .is_internal = true },
-    .{ .name = "module", .source = @embedFile("../node/module.js") },
+    .{ .name = "module", .native = .{ .exports = &.{ "default", "Module", "builtinModules", "createRequire", "isBuiltin" }, .dependencies = &.{"node:internal/commonjs"} } },
     .{ .name = "path", .source = @embedFile("../node/path.js") },
-    .{ .name = "path/posix", .source = @embedFile("../node/path-posix.js") },
-    .{ .name = "path/win32", .source = @embedFile("../node/path-win32.js") },
+    .{ .name = "path/posix", .native = .{ .exports = &path_half_exports, .dependencies = &.{"node:path"} } },
+    .{ .name = "path/win32", .native = .{ .exports = &path_half_exports, .dependencies = &.{"node:path"} } },
     .{ .name = "process", .source = @embedFile("../node/process.js") },
     .{ .name = "querystring", .source = @embedFile("../node/querystring.js") },
     .{ .name = "string_decoder", .source = @embedFile("../node/string-decoder.js") },
-    .{ .name = "timers", .source = @embedFile("../node/timers.js") },
+    .{ .name = "timers", .native = .{ .exports = &.{ "default", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "promises" }, .dependencies = &.{"node:timers/promises"}, .global_modules = all_global_modules } },
     .{ .name = "timers/promises", .source = @embedFile("../node/timers-promises.js") },
     .{ .name = "util", .source = @embedFile("../node/util.js") },
-    .{ .name = "util/types", .source = @embedFile("../node/util-types.js") },
+    .{ .name = "util/types", .native = .{ .exports = &util_types_exports, .dependencies = &.{"node:internal/util/types"} } },
 };
 
 //
@@ -187,8 +240,9 @@ pub fn internal_module_path(specifier: []const u8) ?[]const u8 {
 }
 
 //
-// Returns the source of the built-in module at `path`, a module path module_path returned, or
-// null when `path` is not the module path of a built-in module.
+// Returns the JavaScript source of the built-in module at `path`, a module path module_path
+// returned, or null when `path` is not the module path of a built-in module, or the module is
+// a native one, which has no source.
 //
 pub fn source_of(path: []const u8) ?[]const u8 {
     if (!is_builtin_path(path)) {
@@ -196,6 +250,18 @@ pub fn source_of(path: []const u8) ?[]const u8 {
     }
     const index = index_of(path[scheme.len..]) orelse return null;
     return modules[index].source;
+}
+
+//
+// Returns the native description of the built-in module at `path`, or null when `path` is not
+// the module path of a built-in module, or the module is a JavaScript one.
+//
+pub fn native_of(path: []const u8) ?NativeModule {
+    if (!is_builtin_path(path)) {
+        return null;
+    }
+    const index = index_of(path[scheme.len..]) orelse return null;
+    return modules[index].native;
 }
 
 //
@@ -214,7 +280,7 @@ pub fn is_builtin_path(path: []const u8) bool {
 pub fn index_of(name: []const u8) ?usize {
     for (modules, 0..) |node_module, index| {
         if (std.mem.eql(u8, node_module.name, name)) {
-            assert(node_module.source.len > 0);
+            assert((node_module.source == null) != (node_module.native == null));
             return index;
         }
     }

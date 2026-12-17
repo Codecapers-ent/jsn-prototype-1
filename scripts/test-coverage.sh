@@ -49,7 +49,7 @@ results_file="$report_directory/coverage.results"
 jq -r '.files[] | [(if .covered_lines == .total_lines then "PASS" else "FAIL" end), "",
   "\(.file | sub(".*/src/"; "src/")): \(.covered_lines) of \(.total_lines) lines ran"] | @tsv' \
   "$coverage_file" | sort -t "$(printf '\t')" -k 3 > "$results_file"
-"$repository_root/scripts/write-test-overview.sh" "Coverage" \
+bash "$repository_root/scripts/write-test-overview.sh" "Coverage" \
   "Every line of src/ outside the test files, the compiler and the runtime, run by the unit tests, one compile and one measure under kcov." \
   "$results_file"
 echo "Report: $report_directory/merged/index.html"
