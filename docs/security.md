@@ -65,3 +65,13 @@ Code that runs from a string at run time (`eval`, the `Function` constructors) i
 **Where it is.** `src/runtime/builtins/regexp-legacy.zig`, which `exec` and `split` in `src/runtime/builtins/regexp.zig` update; [regexp.md](regexp.md) explains them.
 
 **What a stricter mode could do.** Leave the accessors off the `RegExp` constructor and stop recording matches.
+
+## Decorators reach private elements
+
+**What it is.** A decorator on a class element gets a context whose `access.get` and `access.set` read and write that element on any instance, a private one included, and a decorator can replace a method, a getter, a setter or the whole class with a function of its own.
+
+**Why it is a risk.** A decorator imported from another package runs when the class is defined, before any instance exists, and can keep the `access` functions, so it can read and change a private field of every instance later, which `#` otherwise keeps from all code outside the class. A decorator that replaces a method can wrap it to record its arguments, such as a password passed to a `login` method, and the class's source shows only the `@name`.
+
+**Where it is.** `ts-parse-decorators.zig` builds a private element's `access` functions into the class, and `src/node/internal/typescript-decorators.js` hands them to the decorators. The helpers module is internal, and the TypeScript parser refuses a `node:internal/` specifier a program's own code names, in `parse_module_specifier` in `ts-parse-modules.zig`, so a program cannot reach the helpers' state or call them on another class; [typescript-decorators.md](typescript-decorators.md) explains it.
+
+**What a stricter mode could do.** Refuse decorators on private elements, or give their context no `access`, and refuse a decorator that replaces a class.

@@ -258,3 +258,9 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 **Problem.** `asserts` is a type's name in `(): asserts` and starts an assertion signature in `(): asserts value`, and a line break between the two turns the signature back into a type's name. In an interface, `get(): number` is a method named `get` and `get size(): number` is an accessor signature, and `get: number` is a property. A reader has to look past the word to know which one it is. jsn decides as TypeScript does, in `parse_return_type` and `__parse_type_member_is_accessor` in `ts-parse-types.zig`.
 
 **Fix.** Make these words reserved in types, so `asserts`, `get` and `set` always mean the same thing there.
+
+### Decorators have two meanings and run in a hard order
+
+**Problem.** `@d` before a class means one thing with TypeScript's `experimentalDecorators` and another without it: the experimental kind gets the prototype and a property descriptor, may stand before a parameter and runs its decorators in another order, while ECMAScript's decorators get the value and a context object. The same file runs differently by a compiler option. ECMAScript's own decorators run in four passes, static methods first and instance fields last, each element's decorators last first, the class's last of all, and a decorator's `addInitializer` runs its function at one of four points that depend on the element's kind and staticness. Inside the body, the class's own name means the class a class decorator returned, not the class the source wrote. jsn reads only ECMAScript's decorators, erases a parameter's decorators, builds the class in `ts-parse-decorators.zig` and decorates it in `src/node/internal/typescript-decorators.js`, as [typescript-decorators.md](typescript-decorators.md) explains.
+
+**Fix.** Refuse the experimental decorators and parameter decorators, and refuse a class decorator that returns another class, so the class's name keeps one meaning.

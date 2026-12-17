@@ -17,6 +17,7 @@ const syntax_tree = @import("syntax-tree.zig");
 const tokenizer_module = @import("tokenizer.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_import_aliases = @import("ts-parse-import-aliases.zig");
+const parse_decorators = @import("ts-parse-decorators.zig");
 const parse_modules = @import("ts-parse-modules.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
@@ -370,6 +371,29 @@ pub const Parser = struct {
     auto_accessor_count: u32 = 0,
 
     //
+    // The class decorators read before the `class` that parse_class is about to read, as an
+    // ArrayExpression node, or null. parse_class takes them and sets it back to null.
+    //
+    class_decorators: ?NodeIndex = null,
+
+    //
+    // How many decorated classes the module has, which ts-parse-decorators.zig names each one's
+    // state after: `__jsn_decorated_1` and on.
+    //
+    decorated_class_count: u32 = 0,
+
+    //
+    // Where the first decorated class of the module starts, or null for a module with none. Once
+    // the module is read, parse_module_item adds the import of the decorator helpers there.
+    //
+    decorators_location: ?SourceLocation = null,
+
+    //
+    // Whether parse_module_item has added the import of the decorator helpers.
+    //
+    has_decorators_import: bool = false,
+
+    //
     // The tokens peek_at read after `peeked`, in order. advance takes them one at a time, so
     // `peeked` holds a token whenever this does.
     //
@@ -421,6 +445,7 @@ pub fn init_parser(
         .scope_state = undefined,
     };
     parse_scopes.init_scope_state(&parser.scope_state);
+    tokenizer.reads_decorators = true;
     parser.current = try tokenizer_module.next_token(gpa, tokenizer, diagnostic);
     assert(parser.current.location.line >= 1);
     try __note_line_start(gpa, parser);
@@ -458,6 +483,10 @@ pub fn parse_module_item(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex 
 
     if (parser.current.kind == .end_of_file) {
         try parse_scopes.check_module_end(parser);
+        if (parser.decorators_location != null and !parser.has_decorators_import) {
+            parser.has_decorators_import = true;
+            return try parse_decorators.build_helpers_import(gpa, parser);
+        }
         return null;
     }
     parser.context = module_context;

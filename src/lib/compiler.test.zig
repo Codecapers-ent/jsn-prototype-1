@@ -2406,6 +2406,18 @@ test "__compile_allows_internal allows only the compiler's own loader import" {
 }
 
 //
+// Checks only a TypeScript module may import the decorator helpers, and no other internal
+// module.
+//
+test "__compile_allows_typescript_import allows only a TypeScript module's decorator helpers" {
+    const helpers = "node:internal/typescript-decorators";
+    try expect(compiler.__compile_allows_typescript_import("/a/b.ts", helpers));
+    try expect(compiler.__compile_allows_typescript_import("/a/b.mts", helpers));
+    try expect(!compiler.__compile_allows_typescript_import("/a/b.js", helpers));
+    try expect(!compiler.__compile_allows_typescript_import("/a/b.ts", "node:internal/errors"));
+}
+
+//
 // Checks __compile_parent_depth counts the folders of an absolute path.
 //
 test "__compile_parent_depth counts the folders of a path" {

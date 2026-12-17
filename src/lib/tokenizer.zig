@@ -229,6 +229,8 @@ pub const Token = struct {
         pipe_pipe_equal,
         question_question_equal,
         arrow,
+        // `@`, which starts a decorator, read only when reads_decorators is set.
+        at,
         end_of_file,
     };
 };
@@ -279,6 +281,12 @@ pub const Tokenizer = struct {
     // Whether no token has been read yet, so a `#!` line at the start can be skipped.
     //
     is_at_start: bool,
+
+    //
+    // Whether `@` is a token, as it is for the TypeScript parser, which reads decorators. For
+    // every other parser it starts no token of the language.
+    //
+    reads_decorators: bool = false,
 };
 
 //
@@ -416,6 +424,17 @@ pub fn next_token(
             token.kind = .identifier;
             token.text = text.items;
             token.keyword = keyword_of(text.items);
+        },
+        '@' => {
+            if (!tokenizer.reads_decorators) {
+                return __fail(
+                    diagnostic,
+                    token.location,
+                    "This character starts no token of the language.",
+                );
+            }
+            __advance_byte(tokenizer);
+            token.kind = .at;
         },
         else => {
             token.kind = try __next_token_punctuator(tokenizer, diagnostic);
