@@ -1,5 +1,5 @@
 //
-// Intl.PluralRules: English cardinal and ordinal categories, how the digit options change the
+// Intl.PluralRules: English, German and Indonesian categories, how the digit options change the
 // category, notations, selectRange, resolvedOptions and the errors for bad calls.
 //
 
@@ -34,5 +34,15 @@ for (const attempt of [
     attempt()
   } catch (error) {
     console.log(error.name, error.message)
+  }
+}
+
+// German and Indonesian plural rules, and the locales PluralRules supports beyond English.
+console.log(Intl.PluralRules.supportedLocalesOf(["ban", "id-u-co-pinyin", "de-ID"], { localeMatcher: "lookup" }).join(", "))
+for (const locale of ["de-ID", "id"]) {
+  for (const type of ["cardinal", "ordinal"]) {
+    const rules = new Intl.PluralRules(locale, { type })
+    const options = rules.resolvedOptions()
+    console.log(locale, type, options.locale, options.pluralCategories.join(","), [0, 1, 2, 1.5, 21].map((number) => rules.select(number)).join(","))
   }
 }
