@@ -114,17 +114,29 @@ const path_exports = [_][]const u8{
 };
 
 //
+// The names node:assert and node:assert/strict export: the assert function as the
+// default export and each method and class as a named export.
+//
+const assert_exports = [_][]const u8{
+    "default", "Assert", "AssertionError", "deepEqual", "deepStrictEqual",
+    "doesNotMatch", "doesNotReject", "doesNotThrow", "equal", "fail", "ifError",
+    "match", "notDeepEqual", "notDeepStrictEqual", "notEqual", "notStrictEqual",
+    "ok", "partialDeepStrictEqual", "rejects", "strict", "strictEqual", "throws",
+};
+
+//
 // Every built-in module, by name.
 //
 pub const modules = [_]NodeModule{
-    .{ .name = "assert", .native = .{ .exports = &.{ "default", "AssertionError", "fail" }, .dependencies = &.{ "node:internal/errors", "node:internal/assert/myers_diff" } } },
+    .{ .name = "assert", .native = .{ .exports = &assert_exports, .dependencies = &.{ "node:internal/errors", "node:internal/assert/myers_diff", "node:internal/util/comparisons" } } },
+    .{ .name = "assert/strict", .native = .{ .exports = &assert_exports, .dependencies = &.{"node:assert"} } },
     .{ .name = "buffer", .native = .{ .exports = &.{ "default", "Buffer", "transcode", "isUtf8", "isAscii", "isLatin1", "kMaxLength", "kStringMaxLength", "btoa", "atob", "constants" }, .dependencies = &.{ "node:internal/primordials", "node:internal/buffer-binding", "node:util/types", "node:util", "node:internal/errors", "node:internal/buffer" } } },
     .{ .name = "events", .native = .{ .exports = &.{ "default", "EventEmitter", "errorMonitor", "captureRejectionSymbol", "getEventListeners", "listenerCount", "getMaxListeners", "setMaxListeners", "once", "on", "addAbortListener", "init", "usingDomains", "captureRejections", "defaultMaxListeners" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/event-target" } } },
     .{ .name = "internal/assert/myers_diff", .is_internal = true, .native = .{ .exports = &.{ "myersDiff", "printMyersDiff", "printSimpleMyersDiff" }, .dependencies = &.{ "node:internal/errors", "node:internal/util/colors" } } },
     .{ .name = "internal/buffer", .is_internal = true, .native = .{ .exports = &.{ "FastBuffer", "addBufferPrototypeMethods", "alignmentPadding", "markAsUntransferable", "isMarkedAsUntransferable", "createUnsafeBuffer", "createUnsafeAlignedBuffer", "readUInt16BE", "readUInt32BE", "hexSlice", "asciiWrite", "latin1Write", "utf8Write" }, .dependencies = &.{ "node:internal/primordials", "node:internal/buffer-binding", "node:internal/errors", "node:util/types" } } },
     .{ .name = "internal/buffer-binding", .is_internal = true, .native = .{ .exports = &buffer_binding_exports, .dependencies = &.{ "node:internal/errors", "node:internal/globals/encoding" } } },
     .{ .name = "internal/commonjs", .is_internal = true, .native = .{ .exports = &.{ "registerRequires", "builtinModules", "Module", "nodeModulePaths", "default", "isBuiltin", "createRequire" }, .dependencies = &.{"node:path"} } },
-    .{ .name = "internal/errors", .is_internal = true, .native = .{ .exports = &.{ "describeReceived", "ERR_INVALID_ARG_TYPE", "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE", "ERR_UNHANDLED_ERROR", "ERR_MISSING_ARGS", "ERR_INVALID_THIS", "ERR_ILLEGAL_CONSTRUCTOR", "ERR_ENCODING_NOT_SUPPORTED", "ERR_ENCODING_INVALID_ENCODED_DATA", "ERR_FALSY_VALUE_REJECTION", "ERR_INVALID_MIME_SYNTAX", "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL", "ERR_PARSE_ARGS_UNKNOWN_OPTION", "ERR_THROTTLED", "ERR_BUFFER_OUT_OF_BOUNDS", "ERR_INVALID_BUFFER_SIZE", "ERR_INVALID_STATE", "genericNodeError", "validateBuffer", "ERR_UNKNOWN_ENCODING", "AbortError", "validateNumber", "validateInteger", "validateString", "validateOneOf", "validateArray", "validateStringArray", "validateBooleanArray", "validateUnion", "validateBoolean", "validateFunction", "kValidateObjectNone", "kValidateObjectAllowNullable", "kValidateObjectAllowArray", "kValidateObjectAllowFunction", "kValidateObjectAllowObjects", "validateObject", "validateAbortSignal", "inspect" }, .dependencies = &.{} } },
+    .{ .name = "internal/errors", .is_internal = true, .native = .{ .exports = &.{ "describeReceived", "ERR_INVALID_ARG_TYPE", "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE", "ERR_UNHANDLED_ERROR", "ERR_MISSING_ARGS", "ERR_INVALID_THIS", "ERR_ILLEGAL_CONSTRUCTOR", "ERR_ENCODING_NOT_SUPPORTED", "ERR_ENCODING_INVALID_ENCODED_DATA", "ERR_FALSY_VALUE_REJECTION", "ERR_INVALID_MIME_SYNTAX", "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL", "ERR_PARSE_ARGS_UNKNOWN_OPTION", "ERR_THROTTLED", "ERR_BUFFER_OUT_OF_BOUNDS", "ERR_INVALID_BUFFER_SIZE", "ERR_INVALID_STATE", "genericNodeError", "validateBuffer", "ERR_UNKNOWN_ENCODING", "AbortError", "validateNumber", "validateInteger", "validateString", "validateOneOf", "validateArray", "validateStringArray", "validateBooleanArray", "validateUnion", "validateBoolean", "validateFunction", "kValidateObjectNone", "kValidateObjectAllowNullable", "kValidateObjectAllowArray", "kValidateObjectAllowFunction", "kValidateObjectAllowObjects", "validateObject", "validateAbortSignal", "ERR_INVALID_RETURN_VALUE", "ERR_CONSTRUCT_CALL_REQUIRED", "ERR_AMBIGUOUS_ARGUMENT", "inspect" }, .dependencies = &.{} } },
     .{ .name = "internal/globals/abort", .is_internal = true, .native = .{ .exports = &.{ "AbortSignal", "AbortController" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/globals/event-target", "node:internal/errors" } } },
     .{ .name = "internal/globals/buffer", .is_internal = true, .native = .{ .exports = &.{}, .dependencies = &.{"node:buffer"} } },
     .{ .name = "internal/globals/clone", .is_internal = true, .native = .{ .exports = &.{"structuredClone"}, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } } },

@@ -83,6 +83,9 @@ pub const export_names = [_][]const u8{
     "kValidateObjectAllowObjects",
     "validateObject",
     "validateAbortSignal",
+    "ERR_INVALID_RETURN_VALUE",
+    "ERR_CONSTRUCT_CALL_REQUIRED",
+    "ERR_AMBIGUOUS_ARGUMENT",
     "inspect",
 };
 
@@ -111,6 +114,9 @@ pub const Format = enum(u8) {
     invalid_buffer_size,
     invalid_state,
     unknown_encoding,
+    invalid_return_value,
+    construct_call_required,
+    ambiguous_argument,
 };
 
 //
@@ -121,7 +127,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 41);
+    assert(export_names.len == 44);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -374,6 +380,30 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
         2,
     );
     node_shared.state_set(rt, state, "validateAbortSignal", validate_abort_fn);
+    const invalid_return = try make_node_error(
+        rt,
+        state,
+        "TypeError",
+        "ERR_INVALID_RETURN_VALUE",
+        .invalid_return_value,
+    );
+    node_shared.state_set(rt, state, "ERR_INVALID_RETURN_VALUE", invalid_return);
+    const construct_call = try make_node_error(
+        rt,
+        state,
+        "TypeError",
+        "ERR_CONSTRUCT_CALL_REQUIRED",
+        .construct_call_required,
+    );
+    node_shared.state_set(rt, state, "ERR_CONSTRUCT_CALL_REQUIRED", construct_call);
+    const ambiguous = try make_node_error(
+        rt,
+        state,
+        "TypeError",
+        "ERR_AMBIGUOUS_ARGUMENT",
+        .ambiguous_argument,
+    );
+    node_shared.state_set(rt, state, "ERR_AMBIGUOUS_ARGUMENT", ambiguous);
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
     assert(!object.is_constructor(inspect_fn));
@@ -526,7 +556,7 @@ pub fn format_of(rt: *Runtime, class_state: Value) Thrown!Format {
     assert(value_module.is_number(held));
     const number = value_module.to_number_unchecked(held);
     assert(number >= 0);
-    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.unknown_encoding))));
+    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.ambiguous_argument))));
     return @enumFromInt(@as(u8, @intFromFloat(number)));
 }
 
@@ -1183,6 +1213,27 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
                 text(rt, "Unknown encoding: "),
                 try to_text(rt, first),
             });
+        },
+        .invalid_return_value => {
+            return join_pieces(rt, &.{
+                text(rt, "Expected instance of "),
+                try to_text(rt, first),
+                text(rt, " to be returned from the \""),
+                try to_text(rt, second),
+                text(rt, "\" function but got "),
+                try describe_received(rt, third),
+                text(rt, "."),
+            });
+        },
+        .construct_call_required => {
+            return join_pieces(rt, &.{
+                text(rt, "Class constructor "),
+                try to_text(rt, first),
+                text(rt, " cannot be invoked without `new`"),
+            });
+        },
+        .ambiguous_argument => {
+            return first;
         },
     }
 }

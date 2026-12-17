@@ -110,6 +110,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try evaluate_timers(rt, index);
     } else if (std.mem.eql(u8, path, "node:assert")) {
         try node_assert.evaluate_assert(rt, index);
+    } else if (std.mem.eql(u8, path, "node:assert/strict")) {
+        try node_assert.evaluate_assert_strict(rt, index);
     } else if (std.mem.eql(u8, path, "node:process")) {
         try node_process_module.evaluate_process_module(rt, index);
     } else if (std.mem.eql(u8, path, "node:string_decoder")) {
