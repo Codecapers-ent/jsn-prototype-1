@@ -549,14 +549,67 @@ pub fn format_time_or_in(rt: *Runtime, made: Value, time: f64, default_zone: tim
 
 //
 // Writes a time value in `zone`, whatever zone the format's options named, as Temporal's plain
-// types do for their wall-clock fields.
+// types do for their wall-clock fields. The pattern's fields whose letters are in `strip` are
+// left out with the text that joins them, as V8 leaves out a time zone name or an era that the
+// type has no use for.
 //
-pub fn format_time_in(rt: *Runtime, made: Value, time: f64, zone: time_zone.TimeZone, output: *date_format.Output) void {
+pub fn format_time_in(rt: *Runtime, made: Value, time: f64, zone: time_zone.TimeZone, strip: []const u8, output: *date_format.Output) void {
     std.debug.assert(std.math.isFinite(time));
     const gpa = runtime_state.system_allocator(rt);
     const pattern = pattern_of(rt, made);
     defer gpa.free(pattern);
-    date_format.format(output, pattern, time, zone);
+    const kept = gpa.alloc(u8, pattern.len) catch @panic("out of memory");
+    defer gpa.free(kept);
+    date_format.format(output, strip_fields(pattern, strip, kept), time, zone);
+}
+
+//
+// A pattern's fields and the literal text between them, for strip_fields.
+//
+pub const PatternToken = struct { start: usize, end: usize, letter: ?u8, removed: bool = false };
+
+//
+// The pattern without the fields whose letters are in `strip`: each goes with the literal
+// text before it, or with the text after it when it starts the pattern. Writes into `kept`,
+// which must be as long as the pattern.
+//
+pub fn strip_fields(pattern: []const u8, strip: []const u8, kept: []u8) []const u8 {
+    std.debug.assert(kept.len >= pattern.len);
+    var tokens: [64]PatternToken = undefined;
+    var count: usize = 0;
+    var index: usize = 0;
+    while (index < pattern.len) : (count += 1) {
+        if (count == tokens.len) return pattern;
+        const start = index;
+        if (std.ascii.isAlphabetic(pattern[index])) {
+            while (index < pattern.len and pattern[index] == pattern[start]) index += 1;
+            tokens[count] = .{ .start = start, .end = index, .letter = pattern[start] };
+        } else {
+            var quoted = false;
+            while (index < pattern.len and (quoted or !std.ascii.isAlphabetic(pattern[index]))) : (index += 1) {
+                if (pattern[index] == '\'') quoted = !quoted;
+            }
+            tokens[count] = .{ .start = start, .end = index, .letter = null };
+        }
+    }
+    for (tokens[0..count], 0..) |*token, position| {
+        const letter = token.letter orelse continue;
+        if (std.mem.indexOfScalar(u8, strip, letter) == null) continue;
+        token.removed = true;
+        if (position > 0 and tokens[position - 1].letter == null and !tokens[position - 1].removed) {
+            tokens[position - 1].removed = true;
+        } else if (position + 1 < count and tokens[position + 1].letter == null) {
+            tokens[position + 1].removed = true;
+        }
+    }
+    var length: usize = 0;
+    for (tokens[0..count]) |token| {
+        if (token.removed) continue;
+        @memcpy(kept[length..][0 .. token.end - token.start], pattern[token.start..token.end]);
+        length += token.end - token.start;
+    }
+    std.debug.assert(length <= pattern.len);
+    return kept[0..length];
 }
 
 //
@@ -564,6 +617,19 @@ pub fn format_time_in(rt: *Runtime, made: Value, time: f64, zone: time_zone.Time
 // fraction or day-period letter outside quotes. Temporal.PlainDate refuses such a format.
 //
 pub fn has_time_fields(rt: *Runtime, made: Value) bool {
+    return __has_pattern_letter(rt, made, "hHkKmsSabB");
+}
+
+//
+// Whether a format writes part of a date other than the era: a year, quarter, month, week, day
+// or weekday letter outside quotes. Temporal.PlainTime refuses such a format.
+//
+pub fn has_date_fields(rt: *Runtime, made: Value) bool {
+    return __has_pattern_letter(rt, made, "yYuUrQqMLlwWdDFgEec");
+}
+
+pub fn __has_pattern_letter(rt: *Runtime, made: Value, letters: []const u8) bool {
+    std.debug.assert(letters.len > 0);
     const gpa = runtime_state.system_allocator(rt);
     const pattern = pattern_of(rt, made);
     defer gpa.free(pattern);
@@ -571,7 +637,7 @@ pub fn has_time_fields(rt: *Runtime, made: Value) bool {
     for (pattern) |byte| {
         if (byte == '\'') {
             quoted = !quoted;
-        } else if (!quoted and std.mem.indexOfScalar(u8, "hHkKmsSabB", byte) != null) {
+        } else if (!quoted and std.mem.indexOfScalar(u8, letters, byte) != null) {
             return true;
         }
     }

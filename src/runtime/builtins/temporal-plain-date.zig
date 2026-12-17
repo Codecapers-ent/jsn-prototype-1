@@ -659,7 +659,7 @@ pub fn to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     const days: f64 = @floatFromInt(temporal_calendar.epoch_days_of(date));
     var output: date_format.Output = undefined;
-    date_time_format.format_time_in(rt, made, days * milliseconds_per_day, intl_time_zone.utc(), &output);
+    date_time_format.format_time_in(rt, made, days * milliseconds_per_day, intl_time_zone.utc(), "zZOvVxX", &output);
     return string.string_from_wtf8(rt, output.slice());
 }
 

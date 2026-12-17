@@ -352,7 +352,7 @@ pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     return string_value(rt, rounded, zone, iso_precision(precision));
 }
 
-fn iso_precision(precision: temporal.Precision) temporal_iso.Precision {
+pub fn iso_precision(precision: temporal.Precision) temporal_iso.Precision {
     if (precision.unit == .minute) return .minute;
     const digits = precision.digits orelse return .auto;
     return .{ .digits = digits };

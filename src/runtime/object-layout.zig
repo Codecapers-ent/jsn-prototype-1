@@ -84,6 +84,7 @@ pub const ObjectClass = enum(u8) {
     temporal_duration,
     temporal_instant,
     temporal_plain_date,
+    temporal_plain_time,
 };
 
 //
