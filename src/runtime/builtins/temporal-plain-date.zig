@@ -49,6 +49,8 @@ pub fn install(rt: *Runtime) Value {
     inline for (getters) |entry| {
         define.define_getter(rt, prototype, define.key_of(rt, entry[0]), __install_getter(entry[0], entry[1]), null);
     }
+    _ = define.define_method(rt, prototype, "toPlainYearMonth", @import("temporal-plain-year-month.zig").plain_date_to_plain_year_month, 0);
+    _ = define.define_method(rt, prototype, "toPlainMonthDay", @import("temporal-plain-month-day.zig").plain_date_to_plain_month_day, 0);
     _ = define.define_method(rt, prototype, "add", add, 1);
     _ = define.define_method(rt, prototype, "subtract", subtract, 1);
     _ = define.define_method(rt, prototype, "until", until, 1);
@@ -153,8 +155,11 @@ pub fn canonicalize_calendar(rt: *Runtime, text: []const u8) Thrown!void {
 // string whose annotation names the calendar.
 //
 pub fn to_calendar_identifier(rt: *Runtime, value: Value) Thrown!void {
-    if (object_layout.is_class(value, .temporal_plain_date) or object_layout.is_class(value, .temporal_plain_date_time)) {
-        return;
+    const calendared = [_]object_layout.ObjectClass{
+        .temporal_plain_date, .temporal_plain_date_time, .temporal_plain_year_month, .temporal_plain_month_day,
+    };
+    for (calendared) |class| {
+        if (object_layout.is_class(value, class)) return;
     }
     if (!value_module.is_string(value)) {
         return temporal.throw_temporal(rt, .type_error, "Calendar must be string or calendared Temporal object.");
@@ -278,30 +283,47 @@ pub fn resolve_fields(rt: *Runtime, fields: PartialFields, overflow: Overflow) T
     if (fields.month == null and fields.month_code == null) {
         return __resolve_fields_missing(rt);
     }
-    var month = fields.month orelse 0;
-    if (fields.month_code) |code| {
-        if (code.leap or code.month > 12) {
-            return temporal.throw_temporal(rt, .range_error, "MonthCode was not valid for the current calendar.");
-        }
-        if (fields.month != null and month != @as(f64, @floatFromInt(code.month))) {
-            return temporal.throw_temporal(rt, .range_error, "Month does not match monthCode.");
-        }
-        month = @floatFromInt(code.month);
-    }
+    const month = try resolve_month(rt, fields);
     std.debug.assert(month >= 1 and day >= 1);
     if (@abs(year) > 300_000) {
         return throw_outside_limits(rt);
     }
+    const regulated = try regulate_fields(rt, @intFromFloat(year), month, day, overflow);
+    return temporal_calendar.date_of_fields(regulated) orelse throw_outside_limits(rt);
+}
+
+//
+// The month that a month and a month code name together, which must agree; the month code's
+// month when only it is given. The caller has checked that one of them is there.
+//
+pub fn resolve_month(rt: *Runtime, fields: PartialFields) Thrown!f64 {
+    std.debug.assert(fields.month != null or fields.month_code != null);
+    const month = fields.month orelse 0;
+    const code = fields.month_code orelse return month;
+    if (code.leap or code.month > 12) {
+        return temporal.throw_temporal(rt, .range_error, "MonthCode was not valid for the current calendar.");
+    }
+    if (fields.month != null and month != @as(f64, @floatFromInt(code.month))) {
+        return temporal.throw_temporal(rt, .range_error, "Month does not match monthCode.");
+    }
+    return @floatFromInt(code.month);
+}
+
+//
+// RegulateISODate: a month past 12 or a day past the month's end moved into range with
+// "constrain", or node's error with "reject".
+//
+pub fn regulate_fields(rt: *Runtime, year: i64, month: f64, day: f64, overflow: Overflow) Thrown!temporal_calendar.Fields {
+    std.debug.assert(month >= 1 and day >= 1);
     const unregulated = temporal_calendar.Fields{
-        .year = @intFromFloat(year),
+        .year = year,
         .month = @intFromFloat(@min(month, 1e9)),
         .day = @intFromFloat(@min(day, 1e9)),
     };
-    const regulated = temporal_calendar.regulate(unregulated, overflow) orelse {
+    return temporal_calendar.regulate(unregulated, overflow) orelse {
         if (unregulated.month > 12) return temporal.throw_temporal(rt, .range_error, "Month out of range.");
         return temporal.throw_temporal(rt, .range_error, "day value is not in a valid range.");
     };
-    return temporal_calendar.date_of_fields(regulated) orelse throw_outside_limits(rt);
 }
 
 pub fn __resolve_fields_missing(rt: *Runtime) Thrown {
@@ -635,7 +657,7 @@ pub fn with_calendar(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 // ==== Strings ====
 
-const calendar_name_options = [_][]const u8{ "auto", "always", "never", "critical" };
+pub const calendar_name_options = [_][]const u8{ "auto", "always", "never", "critical" };
 
 //
 // TemporalDateToString: the date, then the calendar annotation that calendarName asks for. The

@@ -188,7 +188,9 @@ pub fn time_of_parsed(parsed: temporal_parse.Time) Time {
 // Whether `item` is a Temporal object that IsPartialTemporalObject refuses.
 //
 pub fn is_temporal_value(item: Value) bool {
-    const classes = [_]object_layout.ObjectClass{ .temporal_plain_date, .temporal_plain_time, .temporal_plain_date_time };
+    const classes = [_]object_layout.ObjectClass{
+        .temporal_plain_date, .temporal_plain_time, .temporal_plain_date_time, .temporal_plain_year_month, .temporal_plain_month_day,
+    };
     for (classes) |class| {
         if (object_layout.is_class(item, class)) return true;
     }

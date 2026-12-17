@@ -13,7 +13,9 @@
 # numbers, fields and strings, arithmetic, differences, rounding, with(), strings and their errors;
 # and Temporal.PlainDateTime, PlainDate.prototype.toPlainDateTime and
 # Temporal.Now.plainDateTimeISO: date-times, arithmetic across midnight, differences in every unit,
-# rounding, with(), strings and their errors.
+# rounding, with(), strings and their errors; and Temporal.PlainYearMonth and
+# Temporal.PlainMonthDay: year-months and month-days, the leap day, arithmetic, differences,
+# with(), toPlainDate, strings and their errors.
 #
 
 set -euo pipefail
