@@ -1,9 +1,10 @@
 //
 // Built-in area: node-process. The native functions the process global, in
-// src/node/internal/globals/process.js, calls through `import.meta.jsn`: the high-resolution
-// clock, the time since the program started, its memory use, writes to the standard streams,
-// ending the process, and the hooks through which the runtime runs the process's tick queue and
-// its 'beforeExit' and 'exit' events. docs/node-modules.md explains the process global.
+// node-globals-process.zig, calls directly, and a built-in module still written in
+// JavaScript reaches through `import.meta.jsn`: the high-resolution clock, the time
+// since the program started, its memory use, writes to the standard streams, ending the
+// process, and the hooks through which the runtime runs the process's tick queue and its
+// 'beforeExit' and 'exit' events. docs/node-modules.md explains the process global.
 //
 
 const std = @import("std");

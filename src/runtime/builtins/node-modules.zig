@@ -15,6 +15,11 @@ const errors = @import("../errors.zig");
 const module_records = @import("../module-records.zig");
 const node_diff = @import("node-diff.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
+const node_abort = @import("node-abort.zig");
+const node_clone = @import("node-clone.zig");
+const node_encoding = @import("node-encoding.zig");
+const node_event_target = @import("node-event-target.zig");
+const node_globals_process = @import("node-globals-process.zig");
 const node_primordials = @import("node-primordials.zig");
 const node_warnings = @import("node-warnings.zig");
 const object = @import("../object.zig");
@@ -52,6 +57,16 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_diff.evaluate_util_diff(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/dom-exception")) {
         try node_dom_exception.evaluate_dom_exception(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/event-target")) {
+        try node_event_target.evaluate_event_target(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/encoding")) {
+        try node_encoding.evaluate_encoding(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/clone")) {
+        try node_clone.evaluate_clone(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/abort")) {
+        try node_abort.evaluate_abort(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/process")) {
+        try node_globals_process.evaluate_process(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/primordials")) {
         try node_primordials.evaluate_primordials(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/warnings")) {
