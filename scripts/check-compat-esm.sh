@@ -50,7 +50,7 @@ if [ ! -x "$compiler" ]; then
   exit 1
 fi
 if [ ! -d "$acorn_directory/node_modules/acorn" ]; then
-  "$repository_root/scripts/install-acorn.sh" "$acorn_directory" > /dev/null
+  bash "$repository_root/scripts/install-acorn.sh" "$acorn_directory" > /dev/null
 fi
 
 #

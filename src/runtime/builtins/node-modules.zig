@@ -1,0 +1,322 @@
+//
+// Implements the native built-in Node.js modules in Zig: the modules the table in
+// src/lib/node-modules.zig describes by their exports and dependencies instead of giving
+// JavaScript source for. A native module's body function calls jsn_native_module_evaluate,
+// which reaches evaluate_native_module here; it tells the module by its path and fills its
+// export cells with the values node gives, reading the exports of its dependencies, which the
+// runtime has already evaluated because they are static requests. Embedded JavaScript is
+// banned by CLAUDE.md, so each module taken out of src/node gets its implementation here.
+// docs/node-modules.md explains the mechanism.
+//
+
+const std = @import("std");
+const define = @import("define.zig");
+const errors = @import("../errors.zig");
+const module_records = @import("../module-records.zig");
+const object = @import("../object.zig");
+const program_info = @import("../program-info.zig");
+const property_table = @import("../property-table.zig");
+const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const value_module = @import("../value.zig");
+
+const assert = std.debug.assert;
+const Runtime = runtime_state.Runtime;
+const Thrown = runtime_state.Thrown;
+const Value = value_module.Value;
+const attribute = property_table.attribute;
+const undefined_value = value_module.undefined_value;
+
+//
+// Evaluates the native built-in module at `index`: fills its export cells with the values its
+// implementation makes and returns undefined, or throws what making them threw. The module's
+// dependencies have evaluated already, as its static requests. A path with no implementation
+// here is a disagreement between the module table and this file, so it throws rather than
+// leaving the module's exports unfilled.
+//
+pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
+    const path = program_info.path_of(module_records.info_of(rt, index));
+    assert(path.len > 0);
+    assert(std.mem.startsWith(u8, path, "node:"));
+    if (std.mem.eql(u8, path, "node:internal/globals/buffer")) {
+        try evaluate_globals_buffer(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/util/colors")) {
+        try evaluate_colors(rt, index);
+    } else if (std.mem.eql(u8, path, "node:module")) {
+        try evaluate_module(rt, index);
+    } else if (std.mem.eql(u8, path, "node:path/posix")) {
+        try evaluate_path_half(rt, index, "posix");
+    } else if (std.mem.eql(u8, path, "node:path/win32")) {
+        try evaluate_path_half(rt, index, "win32");
+    } else if (std.mem.eql(u8, path, "node:timers")) {
+        try evaluate_timers(rt, index);
+    } else if (std.mem.eql(u8, path, "node:util/types")) {
+        try evaluate_util_types(rt, index);
+    } else {
+        return errors.throw_type_error(
+            rt,
+            "The native built-in module has no implementation in the runtime.",
+        );
+    }
+    return undefined_value;
+}
+
+//
+// Returns the program cell that holds export `name` of the module at `index`, which the
+// module's description in the table must list. A name it does not list is a disagreement
+// between the table and this file, so it throws.
+//
+pub fn export_cell(rt: *Runtime, index: u64, name: []const u8) Thrown!*u64 {
+    assert(name.len > 0);
+    const exports = program_info.exports_of(module_records.info_of(rt, index));
+    for (exports) |*record| {
+        if (std.mem.eql(u8, program_info.export_name_of(record), name)) {
+            assert(record.kind == program_info.export_kind_global);
+            const cells = program_info.globals_of(rt.program.?);
+            assert(record.slot < cells.len);
+            return &cells[record.slot];
+        }
+    }
+    return errors.throw_type_error(
+        rt,
+        "The native built-in module does not export the name its implementation fills.",
+    );
+}
+
+//
+// Stores `value` in export `name` of the module at `index`. The cell still holds EMPTY, as
+// the module's instantiate function left it, because the body runs once.
+//
+pub fn set_export(rt: *Runtime, index: u64, name: []const u8, value: Value) Thrown!void {
+    const cell = try export_cell(rt, index, name);
+    assert(cell.* == value_module.empty_value);
+    cell.* = value;
+    assert(cell.* == value);
+}
+
+//
+// Returns export `name` of the dependency at `position` in the module at `index`'s
+// dependencies, in the order its description lists them. The dependency has evaluated, so the
+// binding holds its value rather than EMPTY. A name the dependency does not export is a
+// disagreement between the table and this file, so it throws.
+//
+pub fn dependency_export(rt: *Runtime, index: u64, position: u64, name: []const u8) Thrown!Value {
+    assert(name.len > 0);
+    const requested = program_info.requested_modules_of(module_records.info_of(rt, index));
+    assert(position < requested.len);
+    const dependency = requested[position];
+    const exports = program_info.exports_of(module_records.info_of(rt, dependency));
+    for (exports) |*record| {
+        if (std.mem.eql(u8, program_info.export_name_of(record), name)) {
+            if (record.kind == program_info.export_kind_namespace) {
+                return module_records.namespace_of(rt, record.module_index);
+            }
+            assert(record.kind == program_info.export_kind_global);
+            const cells = program_info.globals_of(rt.program.?);
+            assert(record.slot < cells.len);
+            const value = cells[record.slot];
+            assert(value != value_module.empty_value);
+            return value;
+        }
+    }
+    return errors.throw_type_error(
+        rt,
+        "The dependency of a native built-in module does not export the name it reads.",
+    );
+}
+
+//
+// Returns property `name` of `target`, as reading it in JavaScript does, for the values a
+// native module takes from an object another module made.
+//
+pub fn property_of(rt: *Runtime, target: Value, name: []const u8) Thrown!Value {
+    assert(name.len > 0);
+    assert(value_module.is_object(target));
+    return object.get_property(rt, target, define.key_of(rt, name));
+}
+
+//
+// Assigns `value` to property `name` of `target`, as an assignment in JavaScript does, so the
+// property is writable, enumerable and configurable when it is new.
+//
+pub fn set_property_of(rt: *Runtime, target: Value, name: []const u8, value: Value) Thrown!void {
+    assert(name.len > 0);
+    assert(value_module.is_object(target));
+    try object.set_property(rt, target, define.key_of(rt, name), value);
+}
+
+//
+// Defines property `name` of `target` with `value` as an object literal or a destructuring
+// would: writable, enumerable and configurable. The target must not hold the property yet.
+//
+pub fn define_enumerable(rt: *Runtime, target: Value, name: []const u8, value: Value) void {
+    assert(name.len > 0);
+    assert(value_module.is_object(target));
+    define.define_value(rt, target, name, value, attribute.default_data);
+}
+
+//
+// Defines the Buffer global from node:buffer's Buffer export, writable, not enumerable and
+// configurable, as node gives it. The module exports nothing itself.
+//
+pub fn evaluate_globals_buffer(rt: *Runtime, index: u64) Thrown!void {
+    const buffer = try dependency_export(rt, index, 0, "Buffer");
+    assert(value_module.is_object(buffer));
+    const global = runtime_state.intrinsic(rt, .global_object);
+    assert(value_module.is_object(global));
+    define.define_value(
+        rt,
+        global,
+        "Buffer",
+        buffer,
+        attribute.writable | attribute.configurable,
+    );
+}
+
+//
+// Fills node:internal/util/colors' default export: the color names node's built-in modules
+// put in their messages, empty because jsn cannot tell whether standard error is a terminal
+// that shows colors, so its messages have no colors.
+//
+pub fn evaluate_colors(rt: *Runtime, index: u64) Thrown!void {
+    const colors = object.create_plain_object(rt);
+    try set_export(rt, index, "default", colors);
+    const empty = string.string_from_latin1(rt, "");
+    const names = [_][]const u8{
+        "blue", "green", "white", "yellow", "red", "gray", "clear", "reset",
+    };
+    for (names) |name| {
+        define_enumerable(rt, colors, name, empty);
+    }
+    define_enumerable(rt, colors, "hasColors", value_module.false_value);
+    const should_colorize = define.create_function(
+        rt,
+        colors_should_colorize,
+        define.key_of(rt, "shouldColorize"),
+        1,
+    );
+    define_enumerable(rt, colors, "shouldColorize", should_colorize);
+    const refresh = define.create_function(rt, colors_refresh, define.key_of(rt, "refresh"), 0);
+    define_enumerable(rt, colors, "refresh", refresh);
+    assert(value_module.is_object(colors));
+}
+
+//
+// Returns false for whether a stream should be colorized, as jsn's messages have no colors.
+//
+pub fn colors_should_colorize(rt: *Runtime, call: *const define.NativeCall) Thrown!Value {
+    _ = rt;
+    _ = call;
+    return value_module.false_value;
+}
+
+//
+// Refreshes the colors, which stay empty, and returns undefined.
+//
+pub fn colors_refresh(rt: *Runtime, call: *const define.NativeCall) Thrown!Value {
+    _ = rt;
+    _ = call;
+    return undefined_value;
+}
+
+//
+// Fills node:module's exports from the CommonJS loader's: the Module class as the default
+// export and a named one, with builtinModules, createRequire and isBuiltin, and the Module,
+// createRequire and isBuiltin properties node puts on the class itself.
+//
+pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
+    const module_class = try dependency_export(rt, index, 0, "Module");
+    const builtin_modules = try dependency_export(rt, index, 0, "builtinModules");
+    const create_require = try dependency_export(rt, index, 0, "createRequire");
+    const is_builtin = try dependency_export(rt, index, 0, "isBuiltin");
+    assert(value_module.is_object(module_class));
+    assert(value_module.is_object(create_require));
+    try set_property_of(rt, module_class, "Module", module_class);
+    try set_property_of(rt, module_class, "createRequire", create_require);
+    try set_property_of(rt, module_class, "isBuiltin", is_builtin);
+    try set_export(rt, index, "default", module_class);
+    try set_export(rt, index, "Module", module_class);
+    try set_export(rt, index, "builtinModules", builtin_modules);
+    try set_export(rt, index, "createRequire", create_require);
+    try set_export(rt, index, "isBuiltin", is_builtin);
+}
+
+//
+// Fills node:path/posix's or node:path/win32's exports from node:path: the half named
+// `half_name` as the default export, and each other export name from the half's property of
+// that name, as destructuring the half does, so the module's functions are the half's own.
+//
+pub fn evaluate_path_half(rt: *Runtime, index: u64, half_name: []const u8) Thrown!void {
+    assert(half_name.len > 0);
+    const half = try dependency_export(rt, index, 0, half_name);
+    assert(value_module.is_object(half));
+    const exports = program_info.exports_of(module_records.info_of(rt, index));
+    assert(exports.len > 1);
+    for (exports) |*record| {
+        const name = program_info.export_name_of(record);
+        if (std.mem.eql(u8, name, "default")) {
+            try set_export(rt, index, name, half);
+        } else {
+            try set_export(rt, index, name, try property_of(rt, half, name));
+        }
+    }
+}
+
+//
+// Fills node:timers' exports: the global timer functions, so a timer from either runs in the
+// same order, and promises from node:timers/promises, with the default export an object
+// holding them in node's order. Node's deprecated active, enroll, unenroll and _unrefActive
+// (DEP0095, DEP0096, DEP0126, DEP0127) are left out.
+//
+pub fn evaluate_timers(rt: *Runtime, index: u64) Thrown!void {
+    const global = runtime_state.intrinsic(rt, .global_object);
+    assert(value_module.is_object(global));
+    const promises = try dependency_export(rt, index, 0, "default");
+    assert(value_module.is_object(promises));
+    const names = [_][]const u8{
+        "setTimeout", "clearTimeout", "setInterval",
+        "clearInterval", "setImmediate", "clearImmediate",
+    };
+    var functions: [names.len]Value = undefined;
+    for (names, 0..) |name, position| {
+        functions[position] = try property_of(rt, global, name);
+        assert(value_module.is_object(functions[position]));
+        try set_export(rt, index, name, functions[position]);
+    }
+    try set_export(rt, index, "promises", promises);
+    const timers = object.create_plain_object(rt);
+    try set_export(rt, index, "default", timers);
+    const order = [_]usize{ 0, 1, 4, 5, 2, 3 };
+    for (order) |position| {
+        define_enumerable(rt, timers, names[position], functions[position]);
+    }
+    define_enumerable(rt, timers, "promises", promises);
+}
+
+//
+// Fills node:util/types' exports from node:internal/util/types: each check as a named export,
+// from the checks object that module's default export is, and a default export object holding
+// the same checks in the same order, without isNativeError, which node deprecates (DEP0197).
+//
+pub fn evaluate_util_types(rt: *Runtime, index: u64) Thrown!void {
+    const types = try dependency_export(rt, index, 0, "default");
+    assert(value_module.is_object(types));
+    const made = object.create_plain_object(rt);
+    try set_export(rt, index, "default", made);
+    const exports = program_info.exports_of(module_records.info_of(rt, index));
+    assert(exports.len > 1);
+    for (exports) |*record| {
+        const name = program_info.export_name_of(record);
+        if (std.mem.eql(u8, name, "default")) {
+            continue;
+        }
+        const check = try property_of(rt, types, name);
+        assert(value_module.is_object(check));
+        try set_export(rt, index, name, check);
+        define_enumerable(rt, made, name, check);
+    }
+}
+
+test {
+    _ = @import("node-modules.test.zig");
+}

@@ -64,10 +64,10 @@ if [ ! -x "$compiler" ]; then
 fi
 if ! grep -q "\"version\": \"$typescript_version\"" \
   "$tools_directory/node_modules/typescript/package.json" 2> /dev/null; then
-  "$repository_root/scripts/install-typescript.sh" "$tools_directory" > /dev/null
+  bash "$repository_root/scripts/install-typescript.sh" "$tools_directory" > /dev/null
 fi
 if [ ! -d "$tools_directory/node_modules/acorn" ]; then
-  "$repository_root/scripts/install-acorn.sh" "$tools_directory" > /dev/null
+  bash "$repository_root/scripts/install-acorn.sh" "$tools_directory" > /dev/null
 fi
 
 #

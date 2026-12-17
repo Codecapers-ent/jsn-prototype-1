@@ -5,8 +5,9 @@
 # overview of the results with scripts/write-test-overview.sh. The smoke tests are the
 # scripts/test-*.sh scripts other than this one, test-unit.sh, test-coverage.sh,
 # test-performance.sh and test-smoke.sh, which checks the examples it is given and would run every
-# smoke test a second time. Exits with code 1, after
-# printing the log of each failed smoke test, when any smoke test fails. Any further arguments name
+# smoke test a second time. Each smoke test runs with bash, so a script that lost its executable
+# bit in a push still runs its examples. Exits with code 1, after printing the log of each failed
+# smoke test, when any smoke test fails. Any further arguments name
 # smoke tests to leave out, such as test-targets, which CI leaves out.
 #
 
@@ -53,7 +54,7 @@ for script in "${smoke_tests[@]}"; do
 done
 job_count=$(getconf _NPROCESSORS_ONLN 2> /dev/null || sysctl -n hw.ncpu 2> /dev/null || echo 4)
 printf '%s\n' "${smoke_tests[@]}" | xargs -P "$job_count" -I {} bash -c \
-  'name=$(basename "$1" .sh); status=0; "$1" "$2" > "$3/$name.log" 2>&1 || status=$?; \
+  'name=$(basename "$1" .sh); status=0; bash "$1" "$2" > "$3/$name.log" 2>&1 || status=$?; \
     echo "$status" > "$3/$name.status"' _ {} "$compiler" "$log_directory"
 
 : > "$results_file"
@@ -68,7 +69,7 @@ for index in "${!smoke_tests[@]}"; do
   if [ "$status" -ne 0 ] && [ ! -s "$log_directory/$name.log" ]; then
     echo "--- $name failed with exit code $status and an empty log, so it runs once more" >&2
     status=0
-    "${smoke_tests[$index]}" "$compiler" > "$log_directory/$name.log" 2>&1 || status=$?
+    bash "${smoke_tests[$index]}" "$compiler" > "$log_directory/$name.log" 2>&1 || status=$?
   fi
   if [ "$status" -eq 0 ]; then
     printf 'PASS\t\t%s\n' "$name" >> "$results_file"
@@ -80,7 +81,7 @@ for index in "${!smoke_tests[@]}"; do
   fi
 done
 
-"$repository_root/scripts/write-test-overview.sh" "Smoke tests" \
+bash "$repository_root/scripts/write-test-overview.sh" "Smoke tests" \
   "Each example compiled, run and checked for its exact output and exit codes." "$results_file"
 echo "Logs: $log_directory"
 if [ "$failed" -ne 0 ]; then

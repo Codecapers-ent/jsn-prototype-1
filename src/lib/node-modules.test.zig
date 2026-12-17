@@ -47,6 +47,31 @@ test "source_of finds the source of a module path" {
     try expectEqual(null, node_modules.source_of("path"));
     try expectEqual(null, node_modules.source_of("node:no-such-module"));
     try expectEqual(null, node_modules.source_of("lib/path.js"));
+    try expectEqual(null, node_modules.source_of("node:path/posix"));
+}
+
+//
+// Checks native_of gives the description of a native module, with its exports and
+// dependencies, and nothing for a JavaScript module, an unknown module or a file path. Every
+// module in the table is one or the other, never both and never neither.
+//
+test "native_of finds the description of a native module" {
+    const posix = node_modules.native_of("node:path/posix").?;
+    try expect(posix.exports.len > 1);
+    try expectEqualStrings("default", posix.exports[0]);
+    try expectEqual(@as(usize, 1), posix.dependencies.len);
+    try expectEqualStrings("node:path", posix.dependencies[0]);
+    const buffer = node_modules.native_of("node:internal/globals/buffer").?;
+    try expectEqual(@as(usize, 0), buffer.exports.len);
+    try expectEqual(null, node_modules.native_of("node:path"));
+    try expectEqual(null, node_modules.native_of("path/posix"));
+    try expectEqual(null, node_modules.native_of("node:no-such-module"));
+    for (node_modules.modules) |node_module| {
+        const path = node_modules.paths[node_modules.index_of(node_module.name).?];
+        const has_source = node_modules.source_of(path) != null;
+        const has_native = node_modules.native_of(path) != null;
+        try expect(has_source != has_native);
+    }
 }
 
 //

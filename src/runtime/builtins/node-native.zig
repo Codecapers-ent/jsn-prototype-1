@@ -2,9 +2,10 @@
 // Built-in area: node-native. The native functions jsn's built-in Node.js modules call, such as
 // the current directory for path.resolve. They sit on one object that only a built-in module
 // can reach, as `import.meta.jsn`: module-records.zig adds it to the import.meta object of every
-// module whose path starts with `node:`, and a program's own modules never have one. Each
-// built-in module is JavaScript in src/node, so these functions are only what JavaScript cannot
-// do itself. docs/node-modules.md explains how the built-in modules work.
+// module whose path starts with `node:`, and a program's own modules never have one. A built-in
+// module still written in JavaScript in src/node reaches what JavaScript cannot do itself
+// through these functions; a native module calls the runtime directly instead.
+// docs/node-modules.md explains how the built-in modules work.
 //
 
 const std = @import("std");

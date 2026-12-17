@@ -17,6 +17,7 @@ const heap = @import("heap.zig");
 const intern = @import("intern.zig");
 const module_records = @import("module-records.zig");
 const console_builtins = @import("builtins/console.zig");
+const node_modules = @import("builtins/node-modules.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
 const operators = @import("operators.zig");
@@ -613,6 +614,14 @@ pub export fn jsn_function_home_object(rt: *Runtime, target: Value) callconv(.c)
 
 pub export fn jsn_module_namespace(rt: *Runtime, module_index: u64) callconv(.c) Value {
     return module_records.namespace_of(rt, module_index);
+}
+
+//
+// Evaluates a native built-in Node.js module: fills its export cells from its Zig
+// implementation in builtins/node-modules.zig and returns undefined.
+//
+pub export fn jsn_native_module_evaluate(rt: *Runtime, module_index: u64) callconv(.c) Value {
+    return result_of(node_modules.evaluate_native_module(rt, module_index));
 }
 
 pub export fn jsn_import_meta(rt: *Runtime, module_index: u64) callconv(.c) Value {

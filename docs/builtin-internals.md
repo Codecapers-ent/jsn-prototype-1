@@ -2,15 +2,56 @@
 
 Most built-ins are short Zig functions that follow the specification's steps. This doc lists every area, then explains what someone about to change one needs to know first: the console, errors, strings, Math, the global functions, arrays, JSON, functions, symbols and iterator helpers, the Map and Set tables, Proxy, typed arrays and buffers, Date and local time, number formatting and `inspect`. [regexp.md](regexp.md) covers regular expressions, [async.md](async.md) promises and timers, [values-and-objects.md](values-and-objects.md) the values and objects every area works on, and [garbage-collection.md](garbage-collection.md) how WeakMap, WeakSet, WeakRef and FinalizationRegistry are traced.
 
-## How a built-in area is put together
+## How a built-in function works
 
-Each area of built-ins is one file in `src/runtime/builtins` with an `install` function. `registry.zig` calls every area's `install` in an order where each finds the intrinsics it builds on: the fundamental objects first, constructors after `Function.prototype`, iterators after `%IteratorPrototype%`.
+A built-in function is a Zig function in the runtime, wrapped in a JavaScript function object. Compiled JavaScript calls it the same way it calls a compiled function, and it returns a value or throws. The same mechanism gives a program the ECMAScript built-ins, such as `Array.prototype.map`, node's globals, such as `setTimeout`, and the functions of a native Node.js module, such as `node:timers`.
 
-An area makes its functions with `define.zig`. A native body is a Zig function of the runtime and one `NativeCall` that returns `Thrown!Value`, so a throw is a Zig error. `define.zig` wraps it into a function with the compiled-function signature, so the runtime calls native and compiled functions the same way, and gives methods, getters, constants and constructors the attributes the specification gives built-ins.
+```mermaid
+flowchart LR
+    body["Zig native body<br/>fn (rt, call) Thrown!Value"] --> wrap["define.native_code<br/>compiled-function signature"]
+    wrap --> object["function object<br/>name, length, prototype"]
+    object --> install["installed on a prototype,<br/>the global object or a module export"]
+    call["compiled JavaScript calls it<br/>this, arguments, new.target"] --> object
+    object --> result["a value, or the exception marker<br/>with the thrown value pending"]
+```
+
+### Defining one
+
+Each area of built-ins is one file in `src/runtime/builtins`. A native body is a Zig function of the runtime and one `NativeCall` — the function object called, `this`, the arguments and `new.target`, which is `undefined` for a plain call — that returns `Thrown!Value`, so a throw is a Zig error and a return is the call's value. `define.argument` reads an argument, giving `undefined` when the call passed fewer. A body that keeps state, such as a closure the specification makes, keeps it in the three slots of its function object, read with `define.slots_of`.
+
+`define.zig` turns a body into a function object:
+
+- `create_function` makes a plain function, with no [[Construct]] and no `prototype` property, as a method or an arrow function has. Calling it with `new` throws, as node's built-in methods do.
+- `create_constructor` makes a constructor: [[Construct]] reaches the body with `new.target` set, its `prototype` property is non-writable, non-enumerable and non-configurable, the prototype's `constructor` points back, and its own [[Prototype]] is `Function.prototype` or a parent constructor, as a subclass has.
+- Both give the function its `name` and `length` as non-writable, configurable properties, in that order of definition the specification gives, and `Function.prototype` as its [[Prototype]] unless a parent is given. A getter or setter is named `get x` or `set x`, and a symbol method `[Symbol.x]`, as the specification names them.
+- `Function.prototype.toString` gives `function name() { [native code] }` for one, because its function object carries no source text.
+
+### Installing one
+
+Where a function sits decides how a program reaches it, and each place gives it the attributes node's or the specification's function has there:
+
+- **On a prototype or a constructor**, with `define_method` or `define_symbol_method`: a non-enumerable, writable, configurable data property, as built-in methods are. `define_getter` and its setter form make an accessor property, and `define_value` puts a constant or an object with the attributes given, such as a constructor's non-writable constants.
+- **On the global object**, with `global_object.define_global`: writable, configurable and not enumerable, as `Array` and `setTimeout` are. A global a Node.js module defines, such as `Buffer`, is defined the same way when that module runs, as [node-modules.md](node-modules.md#globals) explains.
+- **As a module export**, when a native Node.js module fills its export cells, as the next section explains. The export binding holds the function object itself, so an import, a namespace property and a `require` result all give the one function.
+- **On `import.meta.jsn`**, for the native functions a built-in module still written in JavaScript calls, such as the current directory for `path.resolve`. `module-records.zig` adds that object, made by `node-native.zig` with a null prototype, to the `import.meta` of every module whose path starts with `node:` and to no module of the program, so a program cannot reach it. A native module needs no such object, because its implementation is Zig and calls the runtime directly.
+
+The ECMAScript areas install at startup: each area file has an `install` function, and `registry.zig` calls every one in an order where each finds the intrinsics it builds on, the fundamental objects first, constructors after `Function.prototype`, iterators after `%IteratorPrototype%`. An area stores the objects other code needs, such as its prototype, as intrinsics with `define.set_intrinsic`, so the runtime reaches them without a property lookup a program could change.
 
 An object class of its own, such as a Map's entries or a Date's time, goes in `object_layout.ObjectClass` with a layout struct after the four common object words. Its extra words may only be values, raw heap pointers or integers, so the collector needs no new tracing (see [garbage-collection.md](garbage-collection.md#objects)).
 
-`registry.zig` lists the steps for adding an area.
+### Calling one
+
+Compiled code and the runtime call every function through one signature, `CompiledFunction`, which [runtime-abi.md](runtime-abi.md#the-function-signature) gives: the runtime, the callee, `this`, the argument count and values, and `new.target`, all NaN-boxed words in registers. `define.native_code` wraps a native body into that signature at compile time: it gathers the call into a `NativeCall`, runs the body, and turns its result into the returned word, a thrown value becoming the exception marker with the value kept pending in the runtime, which compiled code checks after every call that can throw. So a built-in needs no entry in the runtime export table and no special case in compiled code: a call site reads the function object, and `invoke_code` runs the code address the object holds, a native body's wrapper or a compiled function's machine code. The stack check in [stack-limits.md](stack-limits.md) covers both, and a body that calls back into JavaScript, such as `Array.prototype.map` calling its callback, does so through `function.call`, which runs the same path again.
+
+The runtime functions compiled code calls directly, such as `jsn_add` or `jsn_get_property`, are a different thing: they are not JavaScript functions, have no function object, and are named in the runtime image's symbol table for the linker, as [runtime-abi.md](runtime-abi.md#calling-the-runtime) explains.
+
+### A Node.js module's functions
+
+A native Node.js module, such as `node:timers` or `node:path/posix`, is implemented in Zig in `builtins/node-modules.zig`, and [node-modules.md](node-modules.md#native-modules) explains the module mechanism in full. Its functions reach a program as module exports: the module table in `src/lib/node-modules.zig` describes the module by its export names and dependencies, the compiler builds a module with one program cell per export, and when the module runs, its implementation fills each cell, with a function object it made with `define.zig`, a value from a dependency module, or a global function, as `node:timers` gives the global timer functions themselves. Because the cells are the module's bindings, a static import, a dynamic `import()` namespace and `require` all give the same function object, `node:timers` and `timers` are the one module, and an internal module stays reachable only from built-in modules. A module still written in JavaScript in `src/node` is compiled into the program like the program's own modules, and reaches Zig only through `import.meta.jsn`; embedded JavaScript is banned, so each such module is replaced with a native one, its examples and compatibility checks unchanged.
+
+### Adding one
+
+`registry.zig` lists the steps for adding an area. In short: write the native bodies in the area's file in `src/runtime/builtins`, make and install their functions with `define.zig` in its `install`, store intrinsics other code needs, and call `install` from `registry.zig` after the areas it builds on. A function for a Node.js module goes in `builtins/node-modules.zig` with its module's description in the table, as [node-modules.md](node-modules.md#adding-a-module) explains. Every function is unit tested in the `<area>.test.zig` beside its file, through the realm a test runtime builds, and covered by an example whose smoke test compares its output with node's, with the docs updated in the same change.
 
 ## Every area
 
@@ -43,6 +84,8 @@ An object class of its own, such as a Map's entries or a Date's time, goes in `o
 | `regexp.zig`, `regexp-legacy.zig` | `RegExp`, its prototype and its legacy static accessors. |
 | `date.zig` | `Date`. |
 | `typed-arrays.zig`, `typed-array-methods.zig`, `data-view.zig`, `atomics.zig` | The buffers, typed arrays, `DataView` and `Atomics`. |
+| `node-native.zig` | The `import.meta.jsn` object of native functions for built-in modules still written in JavaScript. |
+| `node-modules.zig` | The native Node.js modules: fills their export cells when they run, as [node-modules.md](node-modules.md#native-modules) explains. |
 | `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |
 
 ## Well-known symbols

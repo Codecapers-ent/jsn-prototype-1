@@ -25,7 +25,7 @@ Node v26 must be first on the PATH. With another version, or with no `node`, it 
 
 ## Every smoke test
 
-With no example or folder, it runs every `scripts/test-*.sh` script except itself, [test-examples.sh](test-examples.md), [test-unit.sh](test-unit.md), [test-coverage.sh](test-coverage.md) and [test-performance.sh](test-performance.md), so a new smoke test is picked up without changing this script. The scripts run at once, each with its own log, so the whole set takes about as long as the slowest one. It prints `PASS` or `FAIL` for each script. Then, for each failed script, it prints the script's log without its `PASS` lines, so each failed example shows with its diff from node. Last comes a summary:
+With no example or folder, it runs every `scripts/test-*.sh` script except itself, [test-examples.sh](test-examples.md), [test-unit.sh](test-unit.md), [test-coverage.sh](test-coverage.md) and [test-performance.sh](test-performance.md), so a new smoke test is picked up without changing this script. Each script runs with `bash`, so a script that lost its executable bit in a push still runs its examples. The scripts run at once, each with its own log, so the whole set takes about as long as the slowest one. It prints `PASS` or `FAIL` for each script. Then, for each failed script, it prints the script's log without its `PASS` lines, so each failed example shows with its diff from node. Last comes a summary:
 
 | Line | What it gives |
 | --- | --- |

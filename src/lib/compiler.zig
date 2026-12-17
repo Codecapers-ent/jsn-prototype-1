@@ -20,6 +20,7 @@ const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
 const lower_module = @import("lower-module.zig");
 const module_resolver = @import("module-resolver.zig");
+const native_module = @import("native-module.zig");
 const node_modules = @import("node-modules.zig");
 const parser_module = @import("parser.zig");
 const runtime_image = @import("runtime-image.zig");
@@ -1243,8 +1244,10 @@ pub const missing_runtime_function_message = "The runtime has no function named 
 
 //
 // Opens and parses the file `load_job` names with the settings' file opener and `buffer`,
-// keeping the whole module's syntax tree, and lowers it into `lowered`. An ES module or a JSON
-// file is streamed through the tokenizer; a CommonJS module, or a file whose syntax decides its
+// keeping the whole module's syntax tree, and lowers it into `lowered`. A native built-in
+// module has no file: native-module.zig builds its lowered module from its description. An ES
+// module or a JSON file is streamed through the tokenizer; a CommonJS module, or a file whose
+// syntax decides its
 // format, is read whole first, and a CommonJS module is compiled as the ES module
 // commonjs.wrapper_source writes, with `is_wrapped` set, as is an ES module that makes requires,
 // compiled with the require table commonjs.esm_require_source writes. Returns true when `lowered` holds the
@@ -1265,6 +1268,10 @@ pub fn __compile_load_file_lower(
     assert(load_job.path.len > 0);
 
     is_wrapped.* = false;
+    if (node_modules.native_of(load_job.path)) |native| {
+        try native_module.lower_native_module(gpa, native, lowered);
+        return true;
+    }
     const file_opener = worker_settings.file_opener;
     const format = try __compile_module_format(gpa, worker_settings, load_job.path);
     const reader = open_module(file_opener, gpa, load_job.path, buffer) catch |err| {
@@ -1958,7 +1965,9 @@ pub fn __compile_load_file_parse_typescript(
 // module the compiler wrote source around (`is_wrapped`), which may also import the internal
 // built-in modules, `import` for the rest. It adds each file only
 // `import()` or `require` names to the imports of `load_result`, so it is loaded and compiled in
-// for the request to find when it runs.
+// for the request to find when it runs. A native built-in module has no parse to record its
+// dependencies as imports, so its static requests are added to the imports here, as the parser
+// records a JavaScript module's.
 //
 pub fn __compile_load_file_requests(
     gpa: Allocator,
@@ -1985,7 +1994,9 @@ pub fn __compile_load_file_requests(
                     __compile_allows_typescript_import(importer_path, request.specifier)),
         );
         load_result.request_paths.appendAssumeCapacity(path);
-        if (request.is_static) {
+        const is_native_dependency = request.is_static and
+            node_modules.native_of(importer_path) != null;
+        if (request.is_static and !is_native_dependency) {
             continue;
         }
         try load_result.imports.ensureUnusedCapacity(gpa, 1);
@@ -1993,7 +2004,7 @@ pub fn __compile_load_file_requests(
         load_result.imports.appendAssumeCapacity(.{
             .path = import_path,
             .location = request.location,
-            .is_dynamic = true,
+            .is_dynamic = !is_native_dependency,
         });
     }
     try __compile_load_global_modules(gpa, load_result, importer_path, lowered.global_modules);
