@@ -18,6 +18,7 @@ Each module has a smoke test, `scripts/test-node-<module>.sh`, which checks ever
 
 ```sh
 zig build
+scripts/test-node-assert.sh zig-out/bin/jsn
 scripts/test-node-buffer.sh zig-out/bin/jsn
 scripts/test-node-events.sh zig-out/bin/jsn
 scripts/test-node-globals.sh zig-out/bin/jsn

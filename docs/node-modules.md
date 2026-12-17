@@ -4,6 +4,7 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 
 | Module | Source | What it gives |
 | --- | --- | --- |
+| `node:assert` | `src/node/assert.js` | `AssertionError` and `fail`. Calling `assert` itself and the other methods, such as `equal`, `deepStrictEqual` and `throws`, and `node:assert/strict`, are not here yet. |
 | `node:buffer` | `src/node/buffer.js` | `Buffer`, with every encoding node has, its read and write methods for numbers, `isUtf8`, `isAscii`, `isLatin1`, `atob`, `btoa`, `constants`, `kMaxLength`, `kStringMaxLength` and `INSPECT_MAX_BYTES`. `transcode` is undefined, as in a node built without ICU, and `Blob`, `File` and `resolveObjectURL` are not here yet. |
 | `node:events` | `src/node/events.js` | `EventEmitter`, `once`, `on`, `getEventListeners`, `listenerCount`, `getMaxListeners`, `setMaxListeners`, `addAbortListener`, `errorMonitor`, `captureRejectionSymbol` and the rest of node's `events`, but `EventEmitterAsyncResource`, which needs `node:async_hooks`. |
 | `node:module` | `src/node/module.js` | `createRequire`, `isBuiltin`, `builtinModules` and `Module`, from the CommonJS loader, as [module-formats.md](module-formats.md) explains. |
@@ -49,6 +50,17 @@ flowchart LR
     validate --> error["new ERR_INVALID_ARG_TYPE<br>('listener', 'Function', 1)"]
     error --> message["The &quot;listener&quot; argument must be<br>of type function. Received type number (1)"]
 ```
+
+## node:assert
+
+`src/node/assert.js` follows node's `lib/assert.js` and `lib/internal/assert/assertion_error.js` from v26.15.0. This increment gives the two pieces the other assertion functions build on:
+
+- **`AssertionError`** is a subclass of `Error` whose `code` is `ERR_ASSERTION`. Its options carry the `actual` and `expected` values, the `operator` that compared them, a `message` of the caller's own, the `diff` form (`simple` unless the options name another) and `stackStartFn`, the function the stack starts below, which it hands to `Error.captureStackTrace`. With no message, or a `null` one, it generates the message from the values and the operator, as node does: a diff of the two values, made with `node:internal/assert/myers_diff`, for the strict operators, the two values for `deepEqual` and `notDeepEqual`, and `<actual> <operator> <expected>` for every other operator. `generatedMessage` is true when the message given is falsy, also when a falsy message such as `0` or `""` is kept as it is. A `Symbol` message becomes its text. Its `toString` gives `AssertionError [ERR_ASSERTION]: <message>`.
+- **`fail(message)`** throws an `AssertionError` with the operator `fail` and no actual or expected value: `Failed` with no message, the message as it is otherwise, and an `Error` given as the message thrown as it is. Arguments after the message are ignored, as node ignores them, so the older `fail(actual, expected, message, operator)` form reads its first argument as the message.
+
+The values in a generated message are written with the runtime's `inspect`, at every depth and without a custom inspect method. jsn's `inspect` reads only its `depth` and `customInspect` options so far, so an object in a diff is written in jsn's compact form and in key order, where node writes it over several lines with its keys sorted. The header, the `+ actual - expected` line and the diff itself are node's.
+
+The default export is the `assert` function, with `AssertionError` and `fail` as its properties and as named exports. Calling `assert` itself is node's alias of `assert.ok`, which is not here yet, so a call throws an `Error` that names the missing piece rather than passing a check it did not run. The other methods, `ok`, `equal`, `deepEqual`, `deepStrictEqual`, `throws` and the rest, the `Assert` class and `node:assert/strict` are not here yet either, as [scope.md](scope.md) lists.
 
 ## node:events
 

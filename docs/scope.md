@@ -65,6 +65,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 [node-modules.md](node-modules.md) explains how jsn builds these into a program that imports them, as `node:<name>` or by the bare name.
 
+- `node:assert`, with `AssertionError` and `fail` only. Calling `assert` itself and the other methods, such as `ok`, `equal`, `deepEqual`, `deepStrictEqual`, `throws` and `doesNotThrow`, the `Assert` class and `node:assert/strict` are not there yet.
 - ✅ `node:buffer`, node's own code, but these parts:
   - `transcode` is undefined, as in a node built without ICU, and `Blob`, `File` and `resolveObjectURL` are not there yet.
   - `kMaxLength` and `constants.MAX_LENGTH` are 4294967296, the largest `ArrayBuffer` jsn makes, where node's are 2⁵³ - 1, so `Buffer.alloc` names that limit in its errors.
@@ -130,10 +131,10 @@ Each compatibility check counts only what jsn means to give. A check that node v
 
 ## What comes next for Node.js
 
-The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 16 December 2026 jsn passed 283 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
+The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 17 December 2026 jsn passed 306 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
 1. What is left of `process`: `argv`, `argv0`, `execPath` and `env`, which need each system's startup code to pass the arguments and the environment to the runtime. `util.debuglog` and `util.parseArgs` without `args` wait on them, and `util.callbackify` can then call back in `process.nextTick`.
-2. `node:os` (22) and `node:assert` (22): `assert` can reuse `node:internal/util/comparisons` and `myers_diff`, which are already here.
+2. `node:os` (22) and the rest of `node:assert` (19): `assert` can reuse `node:internal/util/comparisons` and `myers_diff`, which are already here.
 3. `URL`, `URLSearchParams` and `node:url` (31, and global checks).
 4. `node:console` (25), and what is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (11: `Blob`, `File`, `resolveObjectURL`, `transcode`).
 5. `node:stream` and the Web Streams API (57 and 49), then `node:readline` (19), `node:tty` (13), `node:perf_hooks` (35) and `node:diagnostics_channel` (9).
