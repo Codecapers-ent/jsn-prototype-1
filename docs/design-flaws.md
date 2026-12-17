@@ -276,3 +276,9 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 **Problem.** In a `.ts` file `<T>value` is a type assertion and `<T>(value: T) => value` a generic arrow function; in a `.tsx` file both start a JSX element, so the same text parses differently by the file's name, and a generic arrow function needs `<T,>` there. Inside an element, whitespace follows its own rule: text loses the whitespace at each line's ends and lines join with one space, but whitespace on one line stays, so `<b>a</b> {x}` keeps the space and the same on two lines loses it. A comment like `/** @jsx h */` also changes which function every element calls. jsn reads JSX in `ts-parse-jsx.zig` as TypeScript does, as [typescript-jsx.md](typescript-jsx.md) explains.
 
 **Fix.** Refuse type assertions with `<` everywhere, keep whitespace in text exactly as written, and take the factory from an import rather than a comment.
+
+### Date arithmetic with months is not reversible
+
+**Problem.** Adding a month keeps the day in the month by moving it to the month's last day, so `2024-01-31` plus one month is `2024-02-29`, and taking that month away again gives `2024-01-29`, not the date it started from. `until` counts months the same way, so the difference of two dates, added back to the first, may not reach the second, and a rounding to months depends on how long the months near the end are. The default `overflow: "constrain"` does this silently; only `"reject"` throws. jsn follows Temporal in `src/runtime/temporal-calendar.zig`, as [temporal.md](temporal.md#plaindate) explains.
+
+**Fix.** Make `overflow: "reject"` the default for date arithmetic, so a date that does not exist is an error the program handles rather than a quiet change of day.
