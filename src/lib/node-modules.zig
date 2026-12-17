@@ -76,10 +76,25 @@ const util_types_exports = [_][]const u8{
 };
 
 //
+// The names node:process exports: the process itself as the default export, the names
+// destructured from it, and the EventEmitter methods as wrappers, in the order the
+// JavaScript module listed them.
+//
+const process_exports = [_][]const u8{
+    "default",   "arch",        "cwd",         "emitWarning", "execArgv",
+    "exit",      "features",    "hrtime",      "memoryUsage", "nextTick",
+    "pid",       "platform",    "release",     "stderr",      "stdout",
+    "title",     "uptime",      "version",     "versions",    "addListener",
+    "emit",      "eventNames",  "getMaxListeners", "listenerCount", "listeners",
+    "off",       "on",          "once",        "prependListener", "prependOnceListener",
+    "rawListeners", "removeAllListeners", "removeListener", "setMaxListeners",
+};
+
+//
 // Every built-in module, by name.
 //
 pub const modules = [_]NodeModule{
-    .{ .name = "assert", .source = @embedFile("../node/assert.js") },
+    .{ .name = "assert", .native = .{ .exports = &.{ "default", "AssertionError", "fail" }, .dependencies = &.{ "node:internal/errors", "node:internal/assert/myers_diff" } } },
     .{ .name = "buffer", .source = @embedFile("../node/buffer.js") },
     .{ .name = "events", .source = @embedFile("../node/events.js") },
     .{ .name = "internal/assert/myers_diff", .is_internal = true, .native = .{ .exports = &.{ "myersDiff", "printMyersDiff", "printSimpleMyersDiff" }, .dependencies = &.{ "node:internal/errors", "node:internal/util/colors" } } },
@@ -110,11 +125,11 @@ pub const modules = [_]NodeModule{
     .{ .name = "path", .source = @embedFile("../node/path.js") },
     .{ .name = "path/posix", .native = .{ .exports = &path_half_exports, .dependencies = &.{"node:path"} } },
     .{ .name = "path/win32", .native = .{ .exports = &path_half_exports, .dependencies = &.{"node:path"} } },
-    .{ .name = "process", .source = @embedFile("../node/process.js") },
+    .{ .name = "process", .native = .{ .exports = &process_exports, .dependencies = &.{"node:internal/globals/process"} } },
     .{ .name = "querystring", .source = @embedFile("../node/querystring.js") },
-    .{ .name = "string_decoder", .source = @embedFile("../node/string-decoder.js") },
+    .{ .name = "string_decoder", .native = .{ .exports = &.{ "default", "StringDecoder" }, .dependencies = &.{ "node:buffer", "node:internal/buffer-binding", "node:internal/errors" } } },
     .{ .name = "timers", .native = .{ .exports = &.{ "default", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "promises" }, .dependencies = &.{"node:timers/promises"}, .global_modules = all_global_modules } },
-    .{ .name = "timers/promises", .source = @embedFile("../node/timers-promises.js") },
+    .{ .name = "timers/promises", .native = .{ .exports = &.{ "default", "setTimeout", "setImmediate", "setInterval", "scheduler" }, .dependencies = &.{"node:internal/errors"}, .global_modules = all_global_modules } },
     .{ .name = "util", .source = @embedFile("../node/util.js") },
     .{ .name = "util/types", .native = .{ .exports = &util_types_exports, .dependencies = &.{"node:internal/util/types"} } },
 };

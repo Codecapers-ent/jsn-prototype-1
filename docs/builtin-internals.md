@@ -96,6 +96,10 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-clone.zig` | `node:internal/globals/clone`: the `structuredClone` global. |
 | `node-encoding.zig` | `node:internal/globals/encoding`: the `TextEncoder`, `TextDecoder`, `atob` and `btoa` globals. |
 | `node-globals-process.zig` | `node:internal/globals/process`: the `process` global, its tick queue, streams and exit events. |
+| `node-assert.zig` | `node:assert`: `AssertionError`, `fail` and the `assert` function. |
+| `node-process-module.zig` | `node:process`: the `process` global as a module, with its named exports and EventEmitter wrappers. |
+| `node-string-decoder.zig` | `node:string_decoder`: `StringDecoder` over split chunks in every encoding. |
+| `node-timers-promises.zig` | `node:timers/promises`: promise timers, the interval async iterator and the scheduler. |
 | `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |
 
 ## Well-known symbols

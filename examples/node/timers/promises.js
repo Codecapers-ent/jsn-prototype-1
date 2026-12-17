@@ -37,3 +37,15 @@ for (const options of [{ ref: 1 }, { signal: 1 }, null]) {
     console.log(error.code, error.message);
   }
 }
+
+const intervalController = new AbortController();
+let ticks = 0;
+try {
+  for await (const value of setInterval(1, "tick", { signal: intervalController.signal })) {
+    console.log(value, ++ticks);
+    if (ticks === 2) intervalController.abort();
+  }
+} catch (error) {
+  console.log(error.name, error.code);
+}
+console.log(promisify(globalThis.setImmediate) === setImmediate);

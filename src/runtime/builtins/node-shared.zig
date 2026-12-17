@@ -40,13 +40,14 @@ pub fn make_state(rt: *Runtime) Value {
 }
 
 //
-// Stores `value` in the shared state under `name`, as a writable, enumerable, configurable
-// property of the state object, which JavaScript code never sees.
+// Stores `value` in the shared state under `name`, replacing any value held there, as a
+// writable, enumerable, configurable property of the state object, which JavaScript code
+// never sees.
 //
 pub fn state_set(rt: *Runtime, state: Value, name: []const u8, value: Value) void {
     assert(name.len > 0);
     assert(value_module.is_object(state));
-    define.define_value(rt, state, name, value, attribute.default_data);
+    define_data(rt, state, name, value, attribute.default_data);
     assert(state_get(rt, state, name) catch unreachable == value);
 }
 
