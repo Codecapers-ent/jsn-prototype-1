@@ -60,7 +60,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `Buffer`, the `Buffer` of `node:buffer`.
 - ✅ `process`, with `argv`, `argv0`, `execPath`, `env`, `stdin`, signals, `kill`, `chdir`, `umask`, `cpuUsage`, `resourceUsage` and the user and group ids, but the standard streams are not `node:stream` streams, a flowing `stdin` blocks waiting for input, removing the last signal listener does not restore the system's default action, and `config`, `report`, `constrainedMemory`, `availableMemory` and `allowedNodeEnvironmentFlags` give less than node's, as [node-modules.md](node-modules.md#the-process-global) explains. `argv` holds the executable's path and then the program's arguments, with no script file between them, so the first argument is `argv[1]`.
 - ✅ `URL`, `URLSearchParams` and `URLPattern`, with `URL.parse`, `URL.canParse`, `URL.createObjectURL` and `URL.revokeObjectURL`, as [url.md](url.md) explains. `createObjectURL` registers a `Blob`, and `buffer.resolveObjectURL` reads it back.
-- ✅ The Web Streams API: `ReadableStream`, `WritableStream` and `TransformStream`, their readers, writers and controllers, byte streams with BYOB readers, the queuing strategies, `TextEncoderStream` and `TextDecoderStream`, and `Blob` and `File`, as [streams.md](streams.md) explains. `CompressionStream` and `DecompressionStream` wait for `node:zlib`.
+- ✅ The Web Streams API: `ReadableStream`, `WritableStream` and `TransformStream`, their readers, writers and controllers, byte streams with BYOB readers, the queuing strategies, `TextEncoderStream` and `TextDecoderStream`, and `Blob` and `File`, as [streams.md](streams.md) explains. `CompressionStream` and `DecompressionStream` are included, as [zlib.md](zlib.md) explains.
 - ✅ `crypto`, `Crypto`, `SubtleCrypto` and `CryptoKey`: the Web Crypto API with digest, HMAC sign and verify, AES encrypt and decrypt, key generation, import and export, derivation and wrapping for secret keys, as [crypto.md](crypto.md) explains. Asymmetric key operations are not there yet.
 - ✅ `atob`, `btoa` and `structuredClone`. `structuredClone` copies what V8 copies, but it cannot tell a `Proxy` from its target, and it can transfer only ArrayBuffers.
 
@@ -85,6 +85,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:stream`, `node:stream/promises` and `node:stream/consumers`, with `Stream`, `Readable`, `Writable`, `Duplex`, `Transform` and `PassThrough`, `pipeline`, `finished`, `compose`, `duplexPair`, `addAbortSignal`, the iterator helpers and the state checks, as [streams.md](streams.md) explains. The `fromWeb` and `toWeb` functions convert between node streams and web streams, and `node:stream/web` exports the web classes. The process standard streams are not `node:stream` streams yet.
 - ✅ `node:string_decoder`.
 - ✅ `node:timers` and `node:timers/promises`.
+- ✅ `node:zlib`, with the deflate, gzip, brotli and zstd functions in their synchronous, callback and stream forms, `constants`, `codes`, `crc32`, `crc32c` and the ZIP archive classes, as [zlib.md](zlib.md) explains. Brotli and zstd compression give stored blocks, so their output does not shrink.
 - ✅ `node:url`, with `domainToASCII`, `domainToUnicode`, `pathToFileURL`, `fileURLToPath`, `fileURLToPathBuffer`, `format` and `urlToHttpOptions`, as [url.md](url.md) explains.
 - ✅ `node:util` and `node:util/types`, but these parts:
   - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and passed to custom inspect methods, but do not change the text. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
@@ -142,12 +143,12 @@ Each compatibility check counts only what jsn means to give. A check that node v
 
 ## What comes next for Node.js
 
-The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 18 December 2026 jsn passed 866 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
+The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 18 December 2026 jsn passed 974 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
 1. What is left around `process`: `util.debuglog` reading `NODE_DEBUG` from `process.env`, `util.parseArgs` without `args` reading `process.argv` from `argv[1]`, and `util.callbackify` calling back in `process.nextTick`.
 2. What is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (`transcode`).
 3. `node:readline` (19), `node:tty` (13), `node:perf_hooks` (35) and `node:diagnostics_channel` (9).
-4. `node:zlib` (104), and the asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
+4. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
 5. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
 6. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.
 7. The rest: `node:test`, `node:sqlite`, `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.

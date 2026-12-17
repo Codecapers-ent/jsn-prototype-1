@@ -123,6 +123,11 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-path.zig` | `node:path`: the POSIX and Windows path functions, `path.posix` and `path.win32`. |
 | `node-crypto.zig` | `node:internal/globals/crypto` and `node:crypto`: the Web Crypto classes and the module surface, as [crypto.md](crypto.md) explains. |
 | `node-crypto-core.zig` | The algorithm core: hashes, HMAC, key derivation, AES, the cipher modes and ChaCha20-Poly1305 as pure functions over byte slices. |
+| `node-zlib.zig` | `node:zlib`: the compression functions and stream classes, `constants`, `codes`, `crc32`, `crc32c` and the ZIP archive classes, as [zlib.md](zlib.md) explains. |
+| `node-zlib-core.zig` | The deflate, gzip and zstd core: checksums, the deflate encoder, the inflate decoder and the frame wrappers as pure functions over byte slices. |
+| `node-brotli-core.zig` | The brotli core: a full decoder and an encoder writing uncompressed meta-blocks. |
+| `node-zip-core.zig` | The ZIP archive core: parsing an archive and writing one, with ZIP64. |
+| `node-zlib-constants.zig` | The `constants` table of `node:zlib`, in node's order. |
 | `node-stream.zig` | `node:stream`, `node:stream/promises` and `node:stream/consumers`: the stream classes, pipeline, finished, compose and the consumers, as [streams.md](streams.md) explains. |
 | `node-web-streams.zig` | `node:internal/globals/web-streams` and `node:stream/web`: the Web Streams classes, `Blob` and `File`, and the object URL registry, as [streams.md](streams.md) explains. |
 | `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |

@@ -196,6 +196,7 @@ const web_stream_exports = [_][]const u8{
     "WritableStreamDefaultController", "TransformStream",
     "TransformStreamDefaultController", "ByteLengthQueuingStrategy",
     "CountQueuingStrategy", "TextEncoderStream", "TextDecoderStream", "Blob", "File",
+    "CompressionStream", "DecompressionStream",
     "createObjectURL", "revokeObjectURL", "resolveObjectURL",
 };
 
@@ -209,11 +210,11 @@ const web_stream_global_names = [_][]const u8{
     "WritableStreamDefaultController", "TransformStream",
     "TransformStreamDefaultController", "ByteLengthQueuingStrategy",
     "CountQueuingStrategy", "TextEncoderStream", "TextDecoderStream", "Blob", "File",
+    "CompressionStream", "DecompressionStream",
 };
 
 //
 // The names node:stream/web exports, in the order its object holds them.
-// CompressionStream and DecompressionStream wait for node:zlib.
 //
 const stream_web_exports = [_][]const u8{
     "default", "ReadableStream", "ReadableStreamTee", "ReadableStreamDefaultReader",
@@ -222,7 +223,7 @@ const stream_web_exports = [_][]const u8{
     "TransformStream", "TransformStreamDefaultController", "WritableStream",
     "WritableStreamDefaultWriter", "WritableStreamDefaultController",
     "ByteLengthQueuingStrategy", "CountQueuingStrategy", "TextEncoderStream",
-    "TextDecoderStream",
+    "TextDecoderStream", "CompressionStream", "DecompressionStream",
 };
 
 //
@@ -292,6 +293,28 @@ const fs_promises_exports = [_][]const u8{
 };
 
 //
+// The names node:zlib exports: the module object as the default export and
+// each of its functions, classes and objects as a named export, in the order
+// the module object holds them.
+//
+const zlib_exports = [_][]const u8{
+    "default", "crc32", "crc32c", "Deflate", "Inflate", "Gzip", "Gunzip",
+    "DeflateRaw", "InflateRaw", "Unzip", "BrotliCompress", "BrotliDecompress",
+    "ZstdCompress", "ZstdDecompress", "deflate", "deflateSync", "gzip",
+    "gzipSync", "deflateRaw", "deflateRawSync", "unzip", "unzipSync", "inflate",
+    "inflateSync", "gunzip", "gunzipSync", "inflateRaw", "inflateRawSync",
+    "brotliCompress", "brotliCompressSync", "brotliDecompress",
+    "brotliDecompressSync", "zstdCompress", "zstdCompressSync",
+    "zstdDecompress", "zstdDecompressSync", "createDeflate", "createInflate",
+    "createDeflateRaw", "createInflateRaw", "createGzip", "createGunzip",
+    "createUnzip", "createBrotliCompress", "createBrotliDecompress",
+    "createZstdCompress", "createZstdDecompress", "constants", "codes",
+    "ZipEntry", "ZipFile", "ZipBuffer", "createZipArchive",
+    "createZipArchiveSync", "zipFiles", "getMaxZipContentSize",
+    "setMaxZipContentSize",
+};
+
+//
 // Every built-in module, by name.
 //
 pub const modules = [_]NodeModule{
@@ -347,6 +370,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "util", .native = .{ .exports = &.{ "inspect", "format", "formatWithOptions", "stripVTControlCharacters", "styleText", "inherits", "callbackify", "promisify", "deprecate", "debuglog", "debug", "isDeepStrictEqual", "isPartialDeepStrictEqual", "markPromiseAsHandled", "aborted", "transferableAbortSignal", "transferableAbortController", "types", "debounce", "throttle", "MIMEType", "MIMEParams", "parseArgs", "diff", "TextEncoder", "TextDecoder", "default" }, .dependencies = &.{ "node:internal/errors", "node:internal/warnings", "node:util/types", "node:internal/util/comparisons", "node:internal/util/debounce", "node:internal/util/throttle", "node:internal/mime", "node:internal/util/parse_args/parse_args", "node:internal/util/diff", "node:timers" }, .global_modules = all_global_modules } },
     .{ .name = "url", .native = .{ .exports = &url_exports, .dependencies = &.{ "node:internal/globals/url", "node:internal/errors", "node:buffer" } } },
     .{ .name = "util/types", .native = .{ .exports = &util_types_exports, .dependencies = &.{"node:internal/util/types"} } },
+    .{ .name = "zlib", .native = .{ .exports = &zlib_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:fs", "node:internal/globals/process" } } },
 };
 
 //

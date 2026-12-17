@@ -35,6 +35,7 @@ scripts/test-node-string-decoder.sh zig-out/bin/jsn
 scripts/test-node-timers.sh zig-out/bin/jsn
 scripts/test-node-url.sh zig-out/bin/jsn
 scripts/test-node-util.sh zig-out/bin/jsn
+scripts/test-node-zlib.sh zig-out/bin/jsn
 scripts/test-smoke.sh zig-out/bin/jsn examples/node/path/posix.js
 ```
 

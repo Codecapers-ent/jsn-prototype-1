@@ -87,7 +87,7 @@ The `signal` option and `addAbortSignal` destroy the stream with an `AbortError`
 
 ## What is not here yet
 
-- `CompressionStream` and `DecompressionStream` wait for `node:zlib`, so they are not globals and `node:stream/web` does not export them.
+- `CompressionStream` and `DecompressionStream` are globals and `node:stream/web` exports them, over the compression cores [zlib.md](zlib.md) explains.
 - A byte stream's enqueue copies the view's bytes rather than transferring its buffer, so the view stays usable after enqueue where node detaches it. A BYOB read that fills from the queue gives a copy of the filled bytes rather than the view itself.
 - `process.stdout`, `process.stderr` and `process.stdin` are still the `EventEmitter` streams [node-modules.md](node-modules.md#the-process-global) explains, not `node:stream` streams. Making them writable and readable streams of these classes, with the platform reads and writes behind `_write` and `_read`, is the next step for the process streams.
 - The iterator helpers apply their function one value at a time, in order. A `concurrency` option is validated, and node may run the function for several values at once while keeping the output order, where jsn does not.
