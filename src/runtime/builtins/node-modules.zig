@@ -14,6 +14,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const module_records = @import("../module-records.zig");
 const node_diff = @import("node-diff.zig");
+const node_commonjs = @import("node-commonjs.zig");
 const node_comparisons = @import("node-comparisons.zig");
 const node_debounce = @import("node-debounce.zig");
 const node_errors = @import("node-errors.zig");
@@ -27,12 +28,15 @@ const node_clone = @import("node-clone.zig");
 const node_encoding = @import("node-encoding.zig");
 const node_event_target = @import("node-event-target.zig");
 const node_globals_process = @import("node-globals-process.zig");
+const node_parse_args = @import("node-parse-args.zig");
+const node_parse_args_utils = @import("node-parse-args-utils.zig");
 const node_primordials = @import("node-primordials.zig");
 const node_querystring = @import("node-querystring.zig");
 const node_process_module = @import("node-process-module.zig");
 const node_string_decoder = @import("node-string-decoder.zig");
 const node_throttle = @import("node-throttle.zig");
 const node_timers_promises = @import("node-timers-promises.zig");
+const node_util = @import("node-util.zig");
 const node_util_types = @import("node-util-types.zig");
 const node_warnings = @import("node-warnings.zig");
 const object = @import("../object.zig");
@@ -118,6 +122,14 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_typescript_decorators.evaluate_typescript_decorators(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/util/comparisons")) {
         try node_comparisons.evaluate_comparisons(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/commonjs")) {
+        try node_commonjs.evaluate_commonjs(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/util/parse_args/utils")) {
+        try node_parse_args_utils.evaluate_parse_args_utils(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/util/parse_args/parse_args")) {
+        try node_parse_args.evaluate_parse_args(rt, index);
+    } else if (std.mem.eql(u8, path, "node:util")) {
+        try node_util.evaluate_util(rt, index);
     } else if (std.mem.eql(u8, path, "node:util/types")) {
         try evaluate_util_types(rt, index);
     } else {

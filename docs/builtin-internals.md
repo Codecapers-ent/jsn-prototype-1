@@ -109,6 +109,10 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-mime.zig` | `node:internal/mime`: `util.MIMEType` and `util.MIMEParams`. |
 | `node-typescript-decorators.zig` | `node:internal/typescript-decorators`: the helpers a decorated TypeScript class calls. |
 | `node-comparisons.zig` | `node:internal/util/comparisons`: deep equality for `node:util` and `node:assert`. |
+| `node-commonjs.zig` | `node:internal/commonjs`: the CommonJS loader, `Module`, `createRequire`, `isBuiltin` and `builtinModules`. |
+| `node-parse-args.zig` | `node:internal/util/parse_args/parse_args`: `util.parseArgs`. |
+| `node-parse-args-utils.zig` | `node:internal/util/parse_args/utils`: the option-reading helpers of `util.parseArgs`. |
+| `node-util.zig` | `node:util`: `inspect`, `format`, `promisify`, `callbackify`, `deprecate`, `styleText` and the rest. |
 | `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |
 
 ## Well-known symbols
