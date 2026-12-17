@@ -615,6 +615,18 @@ pub const macos_index = struct {
     pub const readdir_inode64: u32 = 76;
     pub const closedir: u32 = 77;
     pub const statfs_inode64: u32 = 78;
+    //
+    // The unsuffixed forms of the six functions above that have $INODE64 forms. arm64
+    // libSystem exports only these, and they fill the 64-bit inode structs there; x86_64
+    // exports them too, but they fill the older structs, so the runtime calls them only
+    // on aarch64. Every executable imports both forms, each as a weak import.
+    //
+    pub const stat_aarch64: u32 = 79;
+    pub const lstat_aarch64: u32 = 80;
+    pub const fstat_aarch64: u32 = 81;
+    pub const fdopendir_aarch64: u32 = 82;
+    pub const readdir_aarch64: u32 = 83;
+    pub const statfs_aarch64: u32 = 84;
 };
 
 //
@@ -935,6 +947,29 @@ pub const macos_imports = [_]ImportedFunction{
     .{
         .library = libsystem_path,
         .name = "statfs$INODE64",
+    },    .{
+        .library = libsystem_path,
+        .name = "stat",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "lstat",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fstat",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fdopendir",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "readdir",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "statfs",
     },
 };
 
@@ -1292,7 +1327,7 @@ pub const windows_imports = [_]ImportedFunction{
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.statfs_inode64 + 1);
+    assert(macos_imports.len == macos_index.statfs_aarch64 + 1);
     assert(windows_imports.len == windows_index.SetFileInformationByHandle + 1);
 }
 

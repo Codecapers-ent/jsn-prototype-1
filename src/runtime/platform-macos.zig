@@ -4,10 +4,26 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("platform.zig");
 
 const assert = std.debug.assert;
 const macos_index = platform.macos_index;
+
+//
+// The imports table indexes of the six file functions whose name differs by processor:
+// x86_64 calls the $INODE64 forms, since its unsuffixed forms fill the older structs with
+// 32-bit inodes, and aarch64 calls the unsuffixed forms, the only ones its libSystem has.
+//
+const on_aarch64 = builtin.cpu.arch == .aarch64;
+pub const stat_index: u32 = if (on_aarch64) macos_index.stat_aarch64 else macos_index.stat_inode64;
+pub const lstat_index: u32 = if (on_aarch64) macos_index.lstat_aarch64 else macos_index.lstat_inode64;
+pub const fstat_index: u32 = if (on_aarch64) macos_index.fstat_aarch64 else macos_index.fstat_inode64;
+pub const fdopendir_index: u32 =
+    if (on_aarch64) macos_index.fdopendir_aarch64 else macos_index.fdopendir_inode64;
+pub const readdir_index: u32 =
+    if (on_aarch64) macos_index.readdir_aarch64 else macos_index.readdir_inode64;
+pub const statfs_index: u32 = if (on_aarch64) macos_index.statfs_aarch64 else macos_index.statfs_inode64;
 
 //
 // The clock ids of macOS clock_gettime.
@@ -2152,9 +2168,9 @@ pub fn file_stat_path(
     var path_buffer: [platform.file_path_buffer_length]u8 = undefined;
     var path_error: i32 = 0;
     const path_text = __file_path(path, &path_buffer, &path_error) orelse return path_error;
-    var index = macos_index.lstat_inode64;
+    var index = lstat_index;
     if (follow) {
-        index = macos_index.stat_inode64;
+        index = stat_index;
     }
     const function = imported(StatFunction, imports, index);
     var raw: FileStatus = std.mem.zeroes(FileStatus);
@@ -2173,7 +2189,7 @@ pub fn file_stat_path(
 //
 pub fn file_stat_fd(imports: [*]const u64, fd: i64, out: *platform.FileStat) i32 {
     const descriptor = __file_descriptor(fd) orelse return error_bad_descriptor;
-    const function = imported(FstatFunction, imports, macos_index.fstat_inode64);
+    const function = imported(FstatFunction, imports, fstat_index);
     var raw: FileStatus = std.mem.zeroes(FileStatus);
     const result = function(descriptor, &raw);
     if (result != 0) {
@@ -2585,7 +2601,7 @@ pub fn file_read_directory(
         return error_too_many_open_files_in_system;
     };
     if (slot.directory == null) {
-        const function = imported(FdopendirFunction, imports, macos_index.fdopendir_inode64);
+        const function = imported(FdopendirFunction, imports, fdopendir_index);
         slot.directory = function(descriptor) orelse return read_errno(imports);
     }
     const directory = slot.directory.?;
@@ -2594,7 +2610,7 @@ pub fn file_read_directory(
         if (!slot.has_pending) {
             const error_function = imported(ErrorFunction, imports, macos_index.__error);
             error_function().* = 0;
-            const function = imported(ReaddirFunction, imports, macos_index.readdir_inode64);
+            const function = imported(ReaddirFunction, imports, readdir_index);
             const record = function(directory);
             if (record == null) {
                 const errno_value = error_function().*;
@@ -2659,7 +2675,7 @@ pub fn file_statfs(imports: [*]const u64, path: []const u8, out: *platform.StatF
     var path_buffer: [platform.file_path_buffer_length]u8 = undefined;
     var path_error: i32 = 0;
     const path_text = __file_path(path, &path_buffer, &path_error) orelse return path_error;
-    const function = imported(StatfsFunction, imports, macos_index.statfs_inode64);
+    const function = imported(StatfsFunction, imports, statfs_index);
     var raw: FileSystemStatus = std.mem.zeroes(FileSystemStatus);
     const result = function(path_text, &raw);
     if (result != 0) {

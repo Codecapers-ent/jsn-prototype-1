@@ -368,6 +368,29 @@ pub const macos_imports = [_]ImportedFunction{
     .{
         .library = libsystem_path,
         .name = "statfs$INODE64",
+    },    .{
+        .library = libsystem_path,
+        .name = "stat",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "lstat",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fstat",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fdopendir",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "readdir",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "statfs",
     },
 };
 

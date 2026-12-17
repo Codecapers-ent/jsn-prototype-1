@@ -2365,10 +2365,12 @@ pub const error_name_too_long: i32 = 36;
 pub const error_not_supported: i32 = 38;
 
 //
-// The openat flag bits the file functions use, in the kernel's values, which are the
-// same on x86_64 and aarch64: O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC, O_APPEND,
-// O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC, O_DSYNC, O_SYNC and O_PATH. O_RDONLY is zero, so
-// it needs no constant. O_SYNC holds the O_DSYNC bit as well, as the kernel defines it.
+// The openat flag bits the file functions use, in the kernel's values: O_WRONLY, O_RDWR,
+// O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW, O_CLOEXEC, O_DSYNC, O_SYNC
+// and O_PATH. O_RDONLY is zero, so it needs no constant. O_SYNC holds the O_DSYNC bit as
+// well, as the kernel defines it. O_DIRECTORY and O_NOFOLLOW differ between the two
+// architectures: aarch64 moves them down to make room for O_DIRECT and O_LARGEFILE, so
+// the x86_64 values there would mean O_DIRECT and O_LARGEFILE and fail with EINVAL.
 //
 pub const open_write_only: u64 = 0o1;
 pub const open_read_write: u64 = 0o2;
@@ -2376,8 +2378,14 @@ pub const open_create: u64 = 0o100;
 pub const open_exclusive: u64 = 0o200;
 pub const open_truncate: u64 = 0o1000;
 pub const open_append: u64 = 0o2000;
-pub const open_directory: u64 = 0o200000;
-pub const open_nofollow: u64 = 0o400000;
+pub const open_directory: u64 = switch (builtin.cpu.arch) {
+    .aarch64 => 0o40000,
+    else => 0o200000,
+};
+pub const open_nofollow: u64 = switch (builtin.cpu.arch) {
+    .aarch64 => 0o100000,
+    else => 0o400000,
+};
 pub const open_close_on_exec: u64 = 0o2000000;
 pub const open_data_sync: u64 = 0o10000;
 pub const open_sync: u64 = 0o4010000;

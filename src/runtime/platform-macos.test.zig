@@ -180,7 +180,7 @@ test "file functions call through the imports table" {
     imports[platform.macos_index.open] = @intFromPtr(&fake_open);
     imports[platform.macos_index.close] = @intFromPtr(&fake_close);
     imports[platform.macos_index.__error] = @intFromPtr(&fake_error);
-    imports[platform.macos_index.stat_inode64] = @intFromPtr(&fake_stat);
+    imports[platform_macos.stat_index] = @intFromPtr(&fake_stat);
     var fd: i64 = -1;
     const flags = platform.file_open_read | platform.file_open_directory;
     try testing.expectEqual(
@@ -201,4 +201,41 @@ test "file functions call through the imports table" {
     try testing.expectEqual(@as(i64, 678), status.size);
     try testing.expectEqual(@as(u64, 99), status.ino);
     try testing.expectEqual(@as(i32, 9), platform_macos.file_close(&imports, -1));
+}
+
+//
+// Checks the six file functions whose name differs by processor read the unsuffixed
+// entries on aarch64 and the $INODE64 entries on x86_64, and that the two entries name
+// the same function apart from the suffix.
+//
+test "the stat and directory indexes follow the processor" {
+    const builtin = @import("builtin");
+    const index = platform.macos_index;
+    const pairs = [_][2]u32{
+        .{ platform_macos.stat_index, index.stat_inode64 },
+        .{ platform_macos.lstat_index, index.lstat_inode64 },
+        .{ platform_macos.fstat_index, index.fstat_inode64 },
+        .{ platform_macos.fdopendir_index, index.fdopendir_inode64 },
+        .{ platform_macos.readdir_index, index.readdir_inode64 },
+        .{ platform_macos.statfs_index, index.statfs_inode64 },
+    };
+    const unsuffixed = [_]u32{
+        index.stat_aarch64,
+        index.lstat_aarch64,
+        index.fstat_aarch64,
+        index.fdopendir_aarch64,
+        index.readdir_aarch64,
+        index.statfs_aarch64,
+    };
+    for (pairs, unsuffixed) |pair, other| {
+        if (builtin.cpu.arch == .aarch64) {
+            try testing.expectEqual(other, pair[0]);
+        } else {
+            try testing.expectEqual(pair[1], pair[0]);
+        }
+        const long = platform.macos_imports[pair[1]].name;
+        const short = platform.macos_imports[other].name;
+        try testing.expect(std.mem.endsWith(u8, long, "$INODE64"));
+        try testing.expectEqualStrings(long[0 .. long.len - "$INODE64".len], short);
+    }
 }

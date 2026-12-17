@@ -45,7 +45,9 @@ test "group_libraries splits the imports into runs of one library" {
 test "process imports are in the tables" {
     try testing.expectEqual(@as(usize, 7), os_imports.windows_libraries.len);
     const macos = os_imports.macos_imports;
-    try testing.expectEqualStrings("statfs$INODE64", macos[macos.len - 1].name);
+    try testing.expectEqualStrings("statfs$INODE64", macos[78].name);
+    try testing.expectEqualStrings("statfs", macos[macos.len - 1].name);
+    try testing.expectEqualStrings("stat", macos[79].name);
     try testing.expectEqualStrings("sigaction", macos[47].name);
     try testing.expectEqualStrings("_NSGetEnviron", macos[45].name);
     const windows = os_imports.windows_imports;

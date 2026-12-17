@@ -228,6 +228,10 @@ test "initial_stack_pointers derives the tables from the stack" {
 // the real environment is affected.
 //
 test "the environment overlay sets, replaces and removes variables" {
+    // The overlay grows its arena with mmap, a Linux system call.
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
     const first: [*:0]const u8 = "JSN_OVERLAY_FIRST=one";
     const second: [*:0]const u8 = "JSN_OVERLAY_SECOND=two";
     const duplicate: [*:0]const u8 = "JSN_OVERLAY_FIRST=later";
