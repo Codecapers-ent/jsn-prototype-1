@@ -1,10 +1,10 @@
 //
-// Built-in area: node-buffer. The native functions node:buffer and node:string_decoder call
-// through `import.meta.jsn`, in place of node's internalBinding('buffer'): turning bytes into a
-// string and a string into bytes in each of node's encodings, comparing and searching bytes, and
-// checking whether bytes are ASCII or UTF-8. Each takes the bytes as any ArrayBuffer view or
-// ArrayBuffer, and leaves checking its other arguments to node's JavaScript in src/node, so it
-// only clamps them to keep inside the bytes. docs/node-modules.md explains the buffer modules.
+// Built-in area: node-buffer. The byte functions the native buffer modules call directly, in
+// place of node's internalBinding('buffer'): turning bytes into a string and a string into
+// bytes in each of node's encodings, comparing and searching bytes, and checking whether bytes
+// are ASCII or UTF-8. Each takes the bytes as any ArrayBuffer view or ArrayBuffer, and leaves
+// checking its other arguments to its caller, so it only clamps them to keep inside the bytes.
+// docs/node-modules.md explains the buffer modules.
 //
 // The decoders and encoders give what node's StringBytes does: UTF-8 that a decoder replaces
 // with U+FFFD by the WHATWG Encoding Standard's rules, as V8 does; a lone surrogate written as
@@ -17,9 +17,7 @@ const std = @import("std");
 const define = @import("define.zig");
 const data_view = @import("data-view.zig");
 const errors = @import("../errors.zig");
-const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
-const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const typed_array_object = @import("../typed-array-object.zig");
@@ -34,7 +32,7 @@ const Thrown = runtime_state.Thrown;
 const Value = value_module.Value;
 
 //
-// node's encodings, by the numbers src/node/internal/buffer-binding.js passes.
+// node's encodings, by the numbers the buffer binding numbers them with.
 //
 pub const Encoding = enum(u8) {
     utf8 = 0,
@@ -45,38 +43,6 @@ pub const Encoding = enum(u8) {
     base64url = 5,
     hex = 6,
 };
-
-//
-// Adds the buffer natives to the object of native functions.
-//
-pub fn install(rt: *Runtime, native: Value) void {
-    _ = define.define_method(rt, native, "bufferSlice", buffer_slice, 4);
-    _ = define.define_method(rt, native, "bufferWrite", buffer_write, 5);
-    _ = define.define_method(rt, native, "byteLengthUtf8", byte_length_utf8, 1);
-    _ = define.define_method(rt, native, "stringLengthUtf8", string_length_utf8, 1);
-    _ = define.define_method(rt, native, "bufferCompare", buffer_compare, 6);
-    _ = define.define_method(rt, native, "bufferIndexOf", buffer_index_of, 5);
-    _ = define.define_method(rt, native, "bufferIndexOfByte", buffer_index_of_byte, 4);
-    _ = define.define_method(rt, native, "isUtf8", is_utf8, 1);
-    _ = define.define_method(rt, native, "isAscii", is_ascii, 1);
-    _ = define.define_method(rt, native, "isLatin1", is_latin1, 1);
-    add_number(rt, native, "bufferMaxLength", @floatFromInt(buffer_module.byte_length_max));
-    add_number(rt, native, "stringMaxLength", @floatFromInt(string.length_max));
-}
-
-//
-// Adds a number property to the object of native functions.
-//
-fn add_number(rt: *Runtime, native: Value, name: []const u8, number: f64) void {
-    object.add_property(
-        rt,
-        native,
-        define.key_of(rt, name),
-        value_module.from_number(number),
-        value_module.undefined_value,
-        property_table.attribute.default_data,
-    );
-}
 
 //
 // The bytes an ArrayBuffer view or ArrayBuffer holds: empty when it is detached or out of

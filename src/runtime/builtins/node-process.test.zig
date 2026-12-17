@@ -1,6 +1,6 @@
 //
-// Tests node-process.zig: the natives the process global reaches through import.meta.jsn, and the
-// hooks through which the runtime runs its tick queue and its 'beforeExit' and 'exit' events.
+// Tests node-process.zig: the natives the process global calls directly, and the hooks
+// through which the runtime runs its tick queue and its 'beforeExit' and 'exit' events.
 //
 
 const std = @import("std");
@@ -34,20 +34,6 @@ fn call_native(rt: *Runtime, native: anytype, arguments: []const Value) test_run
 //
 fn element(value: Value, index: usize) f64 {
     return value_module.to_number_unchecked(array.dense_elements_of(value)[index]);
-}
-
-test "install adds the natives and the processor's name" {
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const native = object.create_object(rt, value_module.null_value);
-    node_process.install(rt, native);
-    for ([_][]const u8{ "hrtime", "uptime", "memoryUsage", "writeStream", "exit", "setProcessHooks", "reportWriteError" }) |name| {
-        try testing.expect(object.is_callable(try object.get_property(rt, native, define.key_of(rt, name))));
-    }
-    const arch = try object.get_property(rt, native, define.key_of(rt, "arch"));
-    try testing.expect(value_module.is_string(arch));
 }
 
 test "arch_name gives node's names" {
@@ -144,13 +130,14 @@ test "the hooks do nothing until set, then run the process's functions" {
     try node_process.run_before_exit(rt);
     try testing.expectEqual(@as(u8, 3), try node_process.run_exit(rt, 3));
 
-    const not_function = test_runtime.text(rt, "x");
-    try test_runtime.expect_thrown(rt, call_native(rt, node_process.set_process_hooks, &.{ not_function, not_function, not_function, not_function }), "TypeError");
-
-    // Object.is() with no arguments is true, Math.sign(5) is 1 and Object.keys is ignored.
+    // Object.is() with no arguments is true and Math.sign(5) is 1. The process global sets
+    // the hooks on the runtime directly, as here.
     const is = test_runtime.lookup(rt, "Object.is");
     const sign = test_runtime.lookup(rt, "Math.sign");
-    _ = call_native(rt, node_process.set_process_hooks, &.{ is, is, sign, is }).value;
+    rt.tick_hook = is;
+    rt.before_exit_hook = is;
+    rt.exit_hook = sign;
+    rt.write_failed_hook = is;
     try testing.expectEqual(true, try node_process.run_ticks(rt));
     try node_process.run_before_exit(rt);
     try testing.expectEqual(rt.write_failed_hook, is);
@@ -161,10 +148,16 @@ test "the hooks do nothing until set, then run the process's functions" {
     try testing.expectEqual(@as(u8, 5), try node_process.run_exit(rt, 5));
 
     // A hook that gives no number leaves the status, and one that throws passes the exception on.
-    _ = call_native(rt, node_process.set_process_hooks, &.{ is, is, is, is }).value;
+    rt.tick_hook = is;
+    rt.before_exit_hook = is;
+    rt.exit_hook = is;
+    rt.write_failed_hook = is;
     try testing.expectEqual(@as(u8, 6), try node_process.run_exit(rt, 6));
     const throws = test_runtime.lookup(rt, "Symbol.prototype.toString");
-    _ = call_native(rt, node_process.set_process_hooks, &.{ throws, throws, throws, throws }).value;
+    rt.tick_hook = throws;
+    rt.before_exit_hook = throws;
+    rt.exit_hook = throws;
+    rt.write_failed_hook = throws;
     try testing.expectError(error.Thrown, node_process.run_ticks(rt));
     rt.pending_exception = undefined_value;
     try testing.expectError(error.Thrown, node_process.run_before_exit(rt));

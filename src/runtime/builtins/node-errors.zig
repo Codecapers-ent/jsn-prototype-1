@@ -8,8 +8,7 @@
 // its toString method, as the closure variables of the JavaScript module held them. The
 // other functions hold the shared module state in their first slot, where the module's
 // other exports are kept for the validators to throw through. inspect is the runtime's
-// own, in src/runtime/inspect.zig, as import.meta.jsn.inspect gave it to the JavaScript
-// module, so the module has no dependencies. node-modules.zig evaluates the module by
+// own, in src/runtime/inspect.zig, so the module has no dependencies. node-modules.zig evaluates the module by
 // calling evaluate_errors here. docs/node-modules.md explains how built-in modules work.
 //
 
@@ -117,7 +116,7 @@ pub const Format = enum(u8) {
 //
 // Fills node:internal/errors' exports from the shared state create_errors makes, in the
 // order the JavaScript module exported them. The module has no dependencies: inspect
-// comes from the runtime, as import.meta.jsn.inspect gave it to the JavaScript module.
+// comes from the runtime.
 //
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
@@ -1385,8 +1384,8 @@ pub fn validate_buffer_body(rt: *Runtime, call: *const NativeCall) Thrown!Value 
 }
 
 //
-// inspect(value, depth or options): `value` as node's util.inspect gives it, the
-// runtime's own inspect, as import.meta.jsn.inspect gave it to the JavaScript module. A
+// inspect(value, depth or options): `value` as node's util.inspect gives it, from the
+// runtime's own inspect. A
 // number is how many levels of nested objects are shown in full instead of node's
 // default of 2, and an object is util.inspect's options.
 //

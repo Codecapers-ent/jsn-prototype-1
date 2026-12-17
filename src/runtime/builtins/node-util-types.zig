@@ -254,8 +254,7 @@ pub const named_bodies = .{
 
 //
 // Returns the tag of `value`: the empty text for a value that is not an object, and the
-// object's class name otherwise, as import.meta.jsn's typeTag gave the JavaScript
-// module.
+// object's class name otherwise.
 //
 pub fn tag_of(value: Value) []const u8 {
     if (!value_module.is_object(value)) {

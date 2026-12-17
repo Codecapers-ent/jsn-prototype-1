@@ -150,11 +150,6 @@ pub const Intrinsic = enum(u32) {
     temporal_duration_prototype,
     temporal_instant_prototype,
     temporal_plain_date_prototype,
-    temporal_plain_time_prototype,
-    temporal_plain_date_time_prototype,
-    temporal_plain_year_month_prototype,
-    temporal_plain_month_day_prototype,
-    temporal_zoned_date_time_prototype,
 };
 
 //
@@ -632,7 +627,7 @@ pub const Runtime = struct {
     inspect_function: Value,
 
     //
-    // The process global's hooks, set through setProcessHooks once it has loaded, and undefined
+    // The process global's hooks, set by its module once it has loaded, and undefined
     // before: the function that runs its tick queue, the one that emits 'beforeExit' and the one
     // that emits 'exit' and gives the exit code, and the one that hears of a failed console write.
     //

@@ -1,6 +1,6 @@
 //
-// Tests node-buffer.zig: the codecs, searches and checks node:buffer reaches through
-// import.meta.jsn, directly and as native functions on the shared test runtime.
+// Tests node-buffer.zig: the codecs, searches and checks the native buffer modules call
+// directly, as native functions on the shared test runtime.
 //
 
 const std = @import("std");
@@ -75,20 +75,6 @@ fn expect_write(rt: *Runtime, text: Value, encoding: node_buffer.Encoding, room:
     const outcome = call_native(rt, node_buffer.buffer_write, &.{ view, text, number(@floatFromInt(@intFromEnum(encoding))), number(0), number(@floatFromInt(room)) });
     try test_runtime.expect_number(outcome, @floatFromInt(expected.len));
     try testing.expectEqualSlices(u8, expected, bytes_in(view)[0..expected.len]);
-}
-
-test "install adds the natives and the length limits" {
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const native = object.create_object(rt, value_module.null_value);
-    node_buffer.install(rt, native);
-    for ([_][]const u8{ "bufferSlice", "bufferWrite", "byteLengthUtf8", "stringLengthUtf8", "bufferCompare", "bufferIndexOf", "bufferIndexOfByte", "isUtf8", "isAscii", "isLatin1" }) |name| {
-        try testing.expect(object.is_callable(try object.get_property(rt, native, define.key_of(rt, name))));
-    }
-    try testing.expectEqual(number(4294967296), try object.get_property(rt, native, define.key_of(rt, "bufferMaxLength")));
-    try testing.expectEqual(number(536870888), try object.get_property(rt, native, define.key_of(rt, "stringMaxLength")));
 }
 
 test "bytes_argument reads typed arrays, DataViews and ArrayBuffers and rejects anything else" {
