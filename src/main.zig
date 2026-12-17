@@ -244,13 +244,16 @@ pub fn run(
         },
     };
     defer gpa.free(library_path);
-    var library: RuntimeLibrary = undefined;
-    __run_open_runtime_library(io, library_path, &library) catch |err| {
-        try __run_report_runtime_library_unreadable(stderr, library_path, @errorName(err));
-        return 1;
+    const library_bytes = __run_read_runtime_library(gpa, io, library_path) catch |err| {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                try __run_report_runtime_library_unreadable(stderr, library_path, @errorName(err));
+                return 1;
+            },
+        }
     };
-    defer __run_close_runtime_library(io, &library);
-    const library_bytes = library.map.memory;
+    defer gpa.free(library_bytes);
     var image: RuntimeImage = undefined;
     runtime_image.read_runtime_image(gpa, library_bytes, &image) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -433,64 +436,26 @@ pub fn __run_runtime_library_path_in(
 pub const runtime_library_size_max: u32 = 256 * 1024 * 1024;
 
 //
-// A runtime library file the compiler has open and mapped into memory, read-only. The image read
-// from `map.memory` borrows it, so it stays mapped until the compile has linked the library into
-// the generated binary.
+// Reads the runtime library file at `path`, an absolute path or one relative to the working
+// directory, and returns its bytes, owned by the caller, who frees them with `gpa`. The image
+// read from the bytes borrows them, so they stay alive until the compile has linked the
+// library into the generated binary.
 //
-pub const RuntimeLibrary = struct {
-    file: std.Io.File,
-    map: std.Io.File.MemoryMap,
-};
-
-//
-// Why __run_open_runtime_library could not map a runtime library file: the file could not be
-// opened, measured or mapped, it is empty, or it is at least runtime_library_size_max bytes.
-//
-pub const OpenRuntimeLibraryError = std.Io.File.OpenError ||
-    std.Io.File.LengthError ||
-    std.Io.File.MemoryMap.CreateError ||
-    error{ StreamTooLong, EndOfStream };
-
-//
-// Opens the runtime library file at `path`, an absolute path or one relative to the working
-// directory, and maps it into memory read-only in `library`, which the caller closes with
-// __run_close_runtime_library. The file is mapped rather than read, so its pages count toward
-// the compiler's memory only once the linker touches them at the end of the compile; reading it
-// up front held its mebibytes through the whole parse and raised the compiler's peak memory.
-//
-pub fn __run_open_runtime_library(
+pub fn __run_read_runtime_library(
+    gpa: Allocator,
     io: std.Io,
     path: []const u8,
-    library: *RuntimeLibrary,
-) OpenRuntimeLibraryError!void {
+) std.Io.Dir.ReadFileAllocError![]u8 {
     assert(path.len > 0);
     assert(runtime_library_size_max > 0);
-    var file = try std.Io.Dir.cwd().openFile(io, path, .{});
-    errdefer file.close(io);
-    const length = try file.length(io);
-    if (length == 0) {
-        return error.EndOfStream;
-    }
-    if (length >= runtime_library_size_max) {
-        return error.StreamTooLong;
-    }
-    const map = try std.Io.File.MemoryMap.create(io, file, .{
-        .len = @intCast(length),
-        .protection = .{ .read = true },
-        .populate = false,
-    });
-    library.* = .{ .file = file, .map = map };
-    assert(library.map.memory.len == length);
-}
-
-//
-// Unmaps and closes the runtime library file __run_open_runtime_library opened in `library`.
-// Nothing may borrow its bytes afterwards.
-//
-pub fn __run_close_runtime_library(io: std.Io, library: *RuntimeLibrary) void {
-    assert(library.map.memory.len > 0);
-    library.map.destroy(io);
-    library.file.close(io);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        path,
+        gpa,
+        .limited(runtime_library_size_max),
+    );
+    assert(bytes.len <= runtime_library_size_max);
+    return bytes;
 }
 
 //
