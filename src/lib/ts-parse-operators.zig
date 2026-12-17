@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const parse_jsx = @import("ts-parse-jsx.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_member_call = @import("ts-parse-member-call.zig");
 const parse_patterns = @import("ts-parse-patterns.zig");
@@ -681,6 +682,8 @@ pub fn parse_unary_expression(
                 .is_prefix = true,
             },
         });
+    } else if (parse_jsx.is_jsx_start(parser)) {
+        expression = try parse_jsx.parse_jsx_element(gpa, parser);
     } else if (parser.current.kind == .less) {
         return __parse_unary_expression_type_assertion(gpa, parser, options);
     } else if (parser.current.kind == .private_name and !saw_unary) {

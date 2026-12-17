@@ -73,6 +73,7 @@ const ts_parse_type_declarations = @import("lib/ts-parse-type-declarations.zig")
 const ts_parse_type_arguments = @import("lib/ts-parse-type-arguments.zig");
 const ts_parse_import_aliases = @import("lib/ts-parse-import-aliases.zig");
 const ts_parse_decorators = @import("lib/ts-parse-decorators.zig");
+const ts_parse_jsx = @import("lib/ts-parse-jsx.zig");
 const ts_parse_types = @import("lib/ts-parse-types.zig");
 const ts_parser = @import("lib/ts-parser.zig");
 const worker_allocator = @import("lib/worker-allocator.zig");
@@ -963,6 +964,7 @@ test {
     _ = ts_parse_type_arguments;
     _ = ts_parse_import_aliases;
     _ = ts_parse_decorators;
+    _ = ts_parse_jsx;
     _ = ts_parse_types;
     _ = ts_parser;
     _ = worker_allocator;
