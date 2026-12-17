@@ -1938,6 +1938,7 @@ pub fn __compile_load_file_parse_typescript(
     assert(tree.nodes.items.len == 0);
     assert(module_resolver.is_typescript_path(import_context.importer_path));
 
+    tokenizer.reads_jsx = std.mem.endsWith(u8, import_context.importer_path, ".tsx");
     var parser: ts_parser_module.Parser = undefined;
     try ts_parser_module.init_parser(
         gpa,

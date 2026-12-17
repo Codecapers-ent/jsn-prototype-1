@@ -31,6 +31,7 @@ The front end is everything the compiler does before lowering: it finds every mo
 | `src/lib/ts-parse-import-aliases.zig` | TypeScript's import aliases, `import a = A.B;`, at the top level of a module and in a namespace's body, which it builds into `var a = A.B;`. |
 | `src/lib/ts-parse-auto-accessors.zig` | TypeScript's auto-accessors, which the TypeScript parser builds into a private field with a getter and a setter. |
 | `src/lib/ts-parse-decorators.zig` | TypeScript's decorators, which the TypeScript parser builds into a class that `node:internal/typescript-decorators` decorates, as [typescript-decorators.md](typescript-decorators.md) explains. |
+| `src/lib/ts-parse-jsx.zig` | JSX in a `.tsx` file, which the TypeScript parser reads byte by byte with the tokenizer's jsx functions and builds into factory calls, as [typescript-jsx.md](typescript-jsx.md) explains. |
 | `src/lib/ts-parse-parameter-properties.zig` | TypeScript's parameter properties, which the TypeScript parser builds into fields set in the constructor. |
 | `src/lib/ts-build-nodes.zig` | Builders of the syntax tree nodes the TypeScript parser makes up for the code TypeScript emits, and the rewriting of recorded references. |
 | `src/lib/syntax-tree.zig` | The syntax tree: ESTree's node types in three flat lists. |

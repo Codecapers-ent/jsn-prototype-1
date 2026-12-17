@@ -2228,3 +2228,55 @@ test "next_token reads `@` as a token only when it reads decorators" {
     try std.testing.expectEqualStrings("a", name.text);
     try expect_syntax_error("@a", "1:1 This character starts no token of the language.");
 }
+
+//
+// Tests the `@jsx` pragma of a .tsx file. Method: skip comments that hold `@jsx`, `@jsxFrag`,
+// `@jsx` with a tab and with no name, and check the factory each leaves, then check that a
+// tokenizer that reads no JSX takes no factory.
+//
+test "next_token takes the factory of a `@jsx` comment only when it reads JSX" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { source: []const u8, factory: []const u8 }{
+        .{ .source = "/* @jsx a.b */ x", .factory = "a.b" },
+        .{ .source = "/* @jsxFrag F */ x", .factory = "" },
+        .{ .source = "/* @jsx\th*/ x", .factory = "h" },
+        .{ .source = "/* @js */ x", .factory = "" },
+        .{ .source = "/* @jsx", .factory = "" },
+    };
+    for (cases) |case| {
+        var test_tokenizer: TestTokenizer = undefined;
+        init_test_tokenizer(&test_tokenizer, case.source, .{ .buffer_size = 4 });
+        defer deinit_test_tokenizer(gpa, &test_tokenizer);
+        const tokenizer = &test_tokenizer.tokenizer;
+        tokenizer.reads_jsx = true;
+        _ = tokenizer_module.next_token(gpa, tokenizer, &test_tokenizer.diagnostic) catch {};
+        const factory = tokenizer.jsx_factory[0..tokenizer.jsx_factory_length];
+        try std.testing.expectEqualStrings(case.factory, factory);
+    }
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, "/* @jsx h */ x", .{ .buffer_size = 4 });
+    defer deinit_test_tokenizer(gpa, &test_tokenizer);
+    const tokenizer = &test_tokenizer.tokenizer;
+    _ = try tokenizer_module.next_token(gpa, tokenizer, &test_tokenizer.diagnostic);
+    try std.testing.expectEqual(@as(u8, 0), tokenizer.jsx_factory_length);
+}
+
+//
+// Tests JSX text and strings, which keep line breaks and characters outside ASCII. Method: read
+// text up to `<` and a string across lines, and check their bytes and the line count.
+//
+test "read_jsx_text and read_jsx_string keep line breaks and characters outside ASCII" {
+    const gpa = std.testing.allocator;
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, "é\r\nb<'x\ny'", .{ .buffer_size = 4 });
+    defer deinit_test_tokenizer(gpa, &test_tokenizer);
+    const tokenizer = &test_tokenizer.tokenizer;
+    const diagnostic = &test_tokenizer.diagnostic;
+    tokenizer.reads_jsx = true;
+    const text = try tokenizer_module.read_jsx_text(gpa, tokenizer, diagnostic);
+    try std.testing.expectEqualStrings("é\nb", text);
+    try tokenizer_module.take_jsx_byte(tokenizer, '<', diagnostic, "Expected `<`.");
+    const string = try tokenizer_module.read_jsx_string(gpa, tokenizer, diagnostic);
+    try std.testing.expectEqualStrings("x\ny", string);
+    try std.testing.expectEqual(@as(u32, 3), tokenizer.location.line);
+}

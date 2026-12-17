@@ -288,7 +288,25 @@ pub const Tokenizer = struct {
     // every other parser it starts no token of the language.
     //
     reads_decorators: bool = false,
+
+    //
+    // Whether the source is a .tsx file, whose JSX the TypeScript parser reads with the jsx
+    // functions here, and whose `/** @jsx name */` comment names the factory each element calls.
+    //
+    reads_jsx: bool = false,
+
+    //
+    // The factory a `@jsx` comment named, its first jsx_factory_length bytes, or none when
+    // jsx_factory_length is 0.
+    //
+    jsx_factory: [jsx_factory_capacity]u8 = undefined,
+    jsx_factory_length: u8 = 0,
 };
+
+//
+// The most bytes of a factory name a `@jsx` comment can give, such as `React.createElement`.
+//
+pub const jsx_factory_capacity = 64;
 
 //
 // Sets up `tokenizer` to read the source from `reader`, from line 1, column 1. The tokenizer
@@ -638,6 +656,167 @@ pub fn rescan_template_continuation(
     result.end = tokenizer.offset;
     assert(result.kind == .template_middle or result.kind == .template_tail);
     return result;
+}
+
+//
+// Skips the whitespace and line terminators between the parts of a JSX element, reading the source
+// a byte at a time, as the TypeScript parser does inside a tag.
+//
+pub fn skip_jsx_whitespace(tokenizer: *Tokenizer) error{ReadFailed}!void {
+    assert(tokenizer.reads_jsx);
+
+    while (try __peek_byte(tokenizer, 0)) |byte| {
+        if (__is_jsx_space_byte(byte)) {
+            __advance_byte(tokenizer);
+        } else if (byte == '\n' or byte == '\r') {
+            try __advance_line_terminator(tokenizer);
+        } else {
+            break;
+        }
+    }
+    assert(tokenizer.location.column >= 1);
+}
+
+//
+// Skips whitespace and returns the next byte of a JSX element without reading past it, or null
+// at the end of the source.
+//
+pub fn peek_jsx_byte(tokenizer: *Tokenizer) error{ReadFailed}!?u8 {
+    try skip_jsx_whitespace(tokenizer);
+    const byte = try __peek_byte(tokenizer, 0);
+    assert(byte == null or tokenizer.reader.buffered().len > 0);
+    return byte;
+}
+
+//
+// Skips whitespace and moves past the next byte, which must be `byte`, the `<`, `/`, `>`, `=`, `{`
+// or `}` of a JSX element. Any other byte fills in `diagnostic` with `message` and returns
+// error.InvalidSyntax.
+//
+pub fn take_jsx_byte(
+    tokenizer: *Tokenizer,
+    byte: u8,
+    diagnostic: *Diagnostic,
+    message: []const u8,
+) TokenizeError!void {
+    assert(byte != '\n' and byte != '\r');
+    assert(message.len > 0);
+
+    if (try peek_jsx_byte(tokenizer) != byte) {
+        return __fail(diagnostic, tokenizer.location, message);
+    }
+    __advance_byte(tokenizer);
+}
+
+//
+// Skips whitespace and reads a JSX element or attribute name, such as `div`, `my-element`, `a.b`
+// or `svg:rect`, returning its bytes, which stay until the next token or name is read. A byte that
+// starts no name fills in `diagnostic` and returns error.InvalidSyntax.
+//
+pub fn read_jsx_name(
+    gpa: Allocator,
+    tokenizer: *Tokenizer,
+    diagnostic: *Diagnostic,
+) TokenizeError![]const u8 {
+    const text = &tokenizer.text_buffers[tokenizer.buffer_index];
+    text.clearRetainingCapacity();
+    const first = try peek_jsx_byte(tokenizer) orelse 0;
+    if (!std.ascii.isAlphabetic(first) and first != '$' and first != '_') {
+        return __fail(diagnostic, tokenizer.location, "Expected a JSX name here.");
+    }
+    while (try __peek_byte(tokenizer, 0)) |byte| {
+        if (!__is_jsx_name_byte(byte)) {
+            break;
+        }
+        try __take_byte(gpa, tokenizer, text);
+    }
+    assert(text.items.len > 0);
+    return text.items;
+}
+
+//
+// Skips whitespace and reads a JSX attribute's string in `"` or `'` quotes, which has no escapes
+// and can span lines, returning the bytes between the quotes, which stay until the next token or
+// name is read. A string with no closing quote fills in `diagnostic` and returns
+// error.InvalidSyntax.
+//
+pub fn read_jsx_string(
+    gpa: Allocator,
+    tokenizer: *Tokenizer,
+    diagnostic: *Diagnostic,
+) TokenizeError![]const u8 {
+    const text = &tokenizer.text_buffers[tokenizer.buffer_index];
+    text.clearRetainingCapacity();
+    const location = tokenizer.location;
+    const quote = try peek_jsx_byte(tokenizer) orelse 0;
+    assert(quote == '"' or quote == '\'');
+    __advance_byte(tokenizer);
+    while (true) {
+        const byte = try __peek_byte(tokenizer, 0) orelse {
+            return __fail(diagnostic, location, "This JSX string has no closing quote.");
+        };
+        if (byte == quote) {
+            __advance_byte(tokenizer);
+            return text.items;
+        }
+        try __take_jsx_text_byte(gpa, tokenizer, text, diagnostic);
+    }
+}
+
+//
+// Reads the text of a JSX element up to the next `{` or `<`, as it stands in the source with its
+// whitespace and line breaks, returning its bytes, which stay until the next token or name is
+// read. Text that runs to the end of the source fills in `diagnostic` and returns
+// error.InvalidSyntax.
+//
+pub fn read_jsx_text(
+    gpa: Allocator,
+    tokenizer: *Tokenizer,
+    diagnostic: *Diagnostic,
+) TokenizeError![]const u8 {
+    assert(tokenizer.reads_jsx);
+
+    const text = &tokenizer.text_buffers[tokenizer.buffer_index];
+    text.clearRetainingCapacity();
+    while (true) {
+        const byte = try __peek_byte(tokenizer, 0) orelse {
+            return __fail(diagnostic, tokenizer.location, "This JSX element has no closing tag.");
+        };
+        if (byte == '{' or byte == '<') {
+            return text.items;
+        }
+        try __take_jsx_text_byte(gpa, tokenizer, text, diagnostic);
+    }
+}
+
+//
+// Appends the next character of JSX text or a JSX string to `text` and moves past it, keeping a
+// line break as `\n` and counting its line.
+//
+pub fn __take_jsx_text_byte(
+    gpa: Allocator,
+    tokenizer: *Tokenizer,
+    text: *std.ArrayList(u8),
+    diagnostic: *Diagnostic,
+) TokenizeError!void {
+    const byte = (try __peek_byte(tokenizer, 0)).?;
+    if (byte == '\n' or byte == '\r') {
+        try __advance_line_terminator(tokenizer);
+        try text.append(gpa, '\n');
+        return;
+    }
+    if (byte < 0x80) {
+        try __take_byte(gpa, tokenizer, text);
+        return;
+    }
+    const character = try __peek_character(tokenizer, diagnostic);
+    if (__is_line_terminator_code_point(character.code_point)) {
+        try text.appendSlice(gpa, tokenizer.reader.buffered()[0..character.length]);
+        try __advance_line_terminator(tokenizer);
+        return;
+    }
+    try __take_character(gpa, tokenizer, character, text);
+    assert(text.items.len > 0);
 }
 
 //
@@ -1000,10 +1179,19 @@ pub fn __skip_block_comment(
     const location = tokenizer.location;
     __advance_bytes(tokenizer, 2);
     while (true) {
-        try __skip_run(tokenizer, __is_block_comment_byte);
+        if (tokenizer.reads_jsx) {
+            try __skip_run(tokenizer, __is_jsx_comment_byte);
+        } else {
+            try __skip_run(tokenizer, __is_block_comment_byte);
+        }
         const byte = try __peek_byte(tokenizer, 0) orelse {
             return __fail(diagnostic, location, "This comment has no closing `*/`.");
         };
+        if (byte == '@') {
+            __advance_byte(tokenizer);
+            try __skip_block_comment_jsx_pragma(tokenizer);
+            continue;
+        }
         if (byte == '*') {
             __advance_byte(tokenizer);
             if (try __peek_byte(tokenizer, 0) == '/') {
@@ -1025,6 +1213,38 @@ pub fn __skip_block_comment(
         }
         __advance_bytes(tokenizer, character.length);
     }
+}
+
+//
+// Reads the factory name of a `@jsx name` pragma, after its `@`, into jsx_factory, as TypeScript
+// does for a .tsx file. Anything else after `@`, such as `@jsxFrag` or `@param`, it leaves for the
+// comment to skip.
+//
+pub fn __skip_block_comment_jsx_pragma(tokenizer: *Tokenizer) error{ReadFailed}!void {
+    assert(tokenizer.reader.buffer.len >= 4);
+
+    for ("jsx", 0..) |expected, offset| {
+        if (try __peek_byte(tokenizer, @intCast(offset)) != expected) {
+            return;
+        }
+    }
+    const separator = try __peek_byte(tokenizer, 3) orelse return;
+    if (separator != ' ' and separator != '\t') {
+        return;
+    }
+    __advance_bytes(tokenizer, 3);
+    try __skip_run(tokenizer, __is_jsx_space_byte);
+    var length: u8 = 0;
+    while (try __peek_byte(tokenizer, 0)) |byte| {
+        if (!__is_jsx_factory_byte(byte) or length == jsx_factory_capacity) {
+            break;
+        }
+        tokenizer.jsx_factory[length] = byte;
+        length += 1;
+        __advance_byte(tokenizer);
+    }
+    tokenizer.jsx_factory_length = length;
+    assert(tokenizer.jsx_factory_length <= jsx_factory_capacity);
 }
 
 //
@@ -1115,6 +1335,37 @@ pub fn __is_single_line_comment_byte(byte: u8) bool {
 //
 pub fn __is_block_comment_byte(byte: u8) bool {
     return byte < 0x80 and byte != '*' and byte != '\n' and byte != '\r';
+}
+
+//
+// Returns whether `byte` continues a block comment in a run in a .tsx file, which stops at `@` too,
+// so a `@jsx` pragma can be read.
+//
+pub fn __is_jsx_comment_byte(byte: u8) bool {
+    return __is_block_comment_byte(byte) and byte != '@';
+}
+
+//
+// Returns whether `byte` is a space or a tab, the whitespace JSX skips on one line.
+//
+pub fn __is_jsx_space_byte(byte: u8) bool {
+    return byte == ' ' or byte == '\t';
+}
+
+//
+// Returns whether `byte` can be part of the factory name of a `@jsx` pragma: a name, or names
+// joined by dots.
+//
+pub fn __is_jsx_factory_byte(byte: u8) bool {
+    return byte == '.' or __is_identifier_part_ascii_byte(byte);
+}
+
+//
+// Returns whether `byte` can be part of a JSX element or attribute name: an identifier byte, a
+// `-`, or the `.` and `:` that join names.
+//
+pub fn __is_jsx_name_byte(byte: u8) bool {
+    return byte == '-' or byte == '.' or byte == ':' or __is_identifier_part_ascii_byte(byte);
 }
 
 //
