@@ -12,7 +12,7 @@ A decorator is a function that runs on a class or a class element while the clas
 | `src/lib/ts-parse-statements.zig` | `parse_statement_list_item` calls `parse_decorated_class` at an `@`. |
 | `src/lib/ts-parse-functions.zig` | `parse_parameter` erases a parameter's decorators. |
 | `src/lib/ts-parser.zig` | `parse_module_item` adds the import of the helpers at the end of a module that decorates a class. |
-| `src/node/internal/typescript-decorators.js` | The helpers a decorated class calls when it runs, `node:internal/typescript-decorators`, a port of tslib's `__esDecorate` and `__runInitializers`. |
+| `src/runtime/builtins/node-typescript-decorators.zig` | The helpers a decorated class calls when it runs, the native `node:internal/typescript-decorators`, following tslib's `__esDecorate` and `__runInitializers`. |
 | `src/lib/compiler.zig` | `__compile_allows_typescript_import` lets a TypeScript module import the helpers, though they are an internal module. |
 
 ## What a decorated class becomes
