@@ -13,8 +13,9 @@
 #   is a single TypeScript file the compiler accepts without an error, since a test with an error
 #   baseline checks that the compiler rejects the program, and uses TypeScript's own syntax. It
 #   leaves out the tests that acorn parses as plain JavaScript, which jsn would compile as
-#   JavaScript and so measure nothing of TypeScript, and those that test JavaScript files, helper
-#   libraries or output files.
+#   JavaScript and so measure nothing of TypeScript, those that test JavaScript files, helper
+#   libraries or output files, and those that turn on a legacy feature, experimentalDecorators or
+#   emitDecoratorMetadata, which jsn leaves out, as docs/scope.md lists.
 #
 # For each check, the TypeScript compiler's transpileModule makes the JavaScript, to ES2022 and ES
 # modules, and node v26 runs it as the reference. jsn compiles the TypeScript file itself, and
@@ -226,6 +227,9 @@ const withErrors = new Set([...baselines]
   .map(name => name.replace(/(\(.*\))?\.errors\.txt$/, "")));
 const leftOutSettings = ["filename", "allowjs", "checkjs", "importhelpers", "noemithelpers",
   "outfile", "out", "emitdeclarationonly"];
+// A setting that turns on a legacy feature, which jsn leaves out, so a test that sets it to true
+// measures nothing jsn means to give.
+const legacySetting = /^\/\/\s*@(experimentalDecorators|emitDecoratorMetadata)\s*:\s*true/im;
 const files = [];
 (function walk(folder) {
   for (const entry of readdirSync(folder).sort()) {
@@ -236,6 +240,7 @@ const files = [];
 })(conformanceDirectory);
 let leftOut = 0;
 let javaScript = 0;
+let legacy = 0;
 for (const path of files) {
   const name = basename(path, ".ts");
   const source = readFileSync(path, "utf8");
@@ -250,18 +255,23 @@ for (const path of files) {
     javaScript++;
     continue;
   }
+  if (legacySetting.test(source)) {
+    legacy++;
+    continue;
+  }
   const folders = relative(conformanceDirectory, dirname(path)).split("/");
   const area = folders[0] || name;
   const place = folders.slice(1).concat(name).join(" › ");
   addCheck("Conformance: " + area, place, path, source);
 }
 writeFileSync(jobsFile, jobs.join("\n") + "\n");
-writeFileSync(join(programsDirectory, "left-out.txt"), leftOut + "\t" + javaScript + "\n");
+writeFileSync(join(programsDirectory, "left-out.txt"),
+  leftOut + "\t" + javaScript + "\t" + legacy + "\n");
 console.log("Listed " + handbookCount + " Handbook checks and " + (count - handbookCount) +
-  " conformance tests, and left out " + leftOut + " conformance tests and " + javaScript +
-  " that are plain JavaScript.");
+  " conformance tests, and left out " + leftOut + " conformance tests, " + javaScript +
+  " that are plain JavaScript and " + legacy + " that turn on a legacy feature.");
 EOF
-IFS=$'\t' read -r left_out plain_javascript < "$programs_directory/left-out.txt"
+IFS=$'\t' read -r left_out plain_javascript legacy_tests < "$programs_directory/left-out.txt"
 
 compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
 handbook_url="https://www.typescriptlang.org/docs/handbook/"
@@ -275,5 +285,7 @@ description+=" node v$compat_node_major_version runs, and jsn compiles the TypeS
 description+=" passes when its output and exit code match node's. Every check uses TypeScript's"
 description+=" own syntax: $plain_javascript conformance tests that are plain JavaScript, which"
 description+=" measure nothing of TypeScript, are left out, and so are $left_out that expect a"
-description+=" compile error or test JavaScript files, helpers or output files."
+description+=" compile error or test JavaScript files, helpers or output files, and $legacy_tests that"
+description+=" turn on TypeScript's legacy experimental decorators, which jsn leaves out, as"
+description+=" [scope.md]($(compat_repository_url docs/scope.md)) lists."
 compat_write_checklist "TypeScript compatibility" "$description" "$results_file"
