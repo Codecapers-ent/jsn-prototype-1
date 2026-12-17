@@ -4,7 +4,7 @@ jsn gives compiled programs the ECMA-402 internationalization API, `Intl`, with 
 
 ## English only
 
-Full locale data, as ICU ships it, would add tens of megabytes to every executable. So the runtime has data for two locales, `en` and `en-US`, and the default locale is `en-US`. A program can still ask for any locale: a request that names no English locale falls back to `en-US`, which ECMA-402 allows an implementation to do. Everything else follows the specification. Language tags are checked and canonicalized in full, options are read in the specification's order with its errors, and `resolvedOptions()` reports the locale that was really used.
+Full locale data, as ICU ships it, would add tens of megabytes to every executable. So the runtime has data for two locales, `en` and `en-US`, and the default locale is `en-US`. The exception is `Intl.PluralRules`, which also has German and Indonesian rules, as [PluralRules](#pluralrules) explains. A program can still ask for any locale: a request that names no English locale falls back to `en-US`, which ECMA-402 allows an implementation to do. Everything else follows the specification. Language tags are checked and canonicalized in full, options are read in the specification's order with its errors, and `resolvedOptions()` reports the locale that was really used.
 
 So a program that only uses English gives exactly node's output. A program that asks for another locale gets English text where node would give that locale's, and `supportedLocalesOf` leaves that locale out, so the program can tell.
 
@@ -257,6 +257,8 @@ ICU splits text in Thai, Lao, Khmer, Myanmar, Chinese and Japanese into words wi
 ## PluralRules
 
 `Intl.PluralRules` gives English's categories. A cardinal number is `one` when it is 1 with no visible fraction digits, so `1` is `one` but `1.0` with `minimumFractionDigits: 1` is `other`. An ordinal number is `one`, `two` or `few` when it is an integer ending in 1, 2 or 3 but not 11, 12 or 13, and `other` otherwise. The number is rounded with NumberFormat's digit options first, the same way NumberFormat rounds it, so `select` agrees with what NumberFormat prints. `selectRange` checks its bounds and returns `other`, the only range category English has.
+
+PluralRules is the one service with data beyond English. Its plural rules are a few lines of CLDR each, so it also knows German and Indonesian: `plural_locales` in `intl-plural-rules.zig` lists `de`, `en`, `en-US` and `id`, and `supportedLocalesOf` and the constructor match against that list through `intl.supported_locales_of_in` and `intl.best_available_locale_in`. A tag resolves to its language, as ICU's plural data does, so `de-ID` resolves to `de` and `en-GB` to `en`. German uses the English cardinal rule and has `other` alone as its ordinal category; Indonesian has `other` alone for both. The rule set is stored in the object's `rules` field, so `select` and `resolvedOptions().pluralCategories` follow it. Adding a language means adding it to `plural_locales`, a value to `Rules` and its categories to `categories_of` and `category_of`.
 
 ICU has plural rules for `en` alone, so a requested English tag such as `en-US` or `en-GB` resolves to `en`, while the default locale stays `en-US`. V8 reads `compactDisplay` before the digit options here, unlike NumberFormat, and the constructor does the same.
 

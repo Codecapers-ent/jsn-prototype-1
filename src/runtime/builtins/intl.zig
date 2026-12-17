@@ -269,9 +269,20 @@ pub fn array_of_list(rt: *Runtime, list: *const LocaleList) Value {
 // end, or null.
 //
 pub fn best_available_locale(tag: []const u8) ?[]const u8 {
+    return best_available_locale_in(&available_locales, tag);
+}
+
+//
+// The best match for `tag` among `available`, by the BestAvailableLocale fallback of ECMA-402
+// 9.2.2: the tag itself, then the tag with its last subtag removed, and so on. A service with
+// data for more locales than jsn's English, such as Intl.PluralRules, passes its own list.
+//
+pub fn best_available_locale_in(available_list: []const []const u8, tag: []const u8) ?[]const u8 {
+    std.debug.assert(available_list.len > 0);
+    std.debug.assert(tag.len > 0);
     var candidate = tag;
     while (true) {
-        for (available_locales) |available| {
+        for (available_list) |available| {
             if (std.mem.eql(u8, available, candidate)) return available;
         }
         var position = std.mem.lastIndexOfScalar(u8, candidate, '-') orelse return null;
@@ -283,7 +294,7 @@ pub fn best_available_locale(tag: []const u8) ?[]const u8 {
 //
 // A tag without its Unicode extension, written into `buffer`.
 //
-fn without_unicode_extension(buffer: []u8, tag: []const u8) []const u8 {
+pub fn without_unicode_extension(buffer: []u8, tag: []const u8) []const u8 {
     const private = std.mem.indexOf(u8, tag, "-x-") orelse tag.len;
     const marker = std.mem.indexOf(u8, tag[0..private], "-u-") orelse return tag;
     var end = tag.len;
@@ -472,6 +483,21 @@ pub fn read_locale_matcher(rt: *Runtime, options: Value, comptime owner: []const
 // available one, as an array.
 //
 pub fn supported_locales_of(rt: *Runtime, call: *const NativeCall, comptime owner: []const u8) Thrown!Value {
+    return supported_locales_of_in(rt, call, owner, &available_locales);
+}
+
+//
+// SupportedLocales (ECMA-402 9.2.10) against `available_list`: the requested tags, in order,
+// that have a match among the locales a service has data for.
+//
+pub fn supported_locales_of_in(
+    rt: *Runtime,
+    call: *const NativeCall,
+    comptime owner: []const u8,
+    available_list: []const []const u8,
+) Thrown!Value {
+    std.debug.assert(available_list.len > 0);
+    std.debug.assert(owner.len > 0);
     const gpa = runtime_state.system_allocator(rt);
     var requested = try canonicalize_locale_list(rt, argument(call, 0));
     defer requested.deinit(gpa);
@@ -486,7 +512,7 @@ pub fn supported_locales_of(rt: *Runtime, call: *const NativeCall, comptime owne
     const result = array.create_array(rt, requested.items.items.len);
     for (requested.items.items) |tag| {
         var buffer: [locale_tag.max_length]u8 = undefined;
-        if (best_available_locale(without_unicode_extension(&buffer, tag)) != null) {
+        if (best_available_locale_in(available_list, without_unicode_extension(&buffer, tag)) != null) {
             array.append(rt, result, string.string_from_wtf8(rt, tag));
         }
     }
