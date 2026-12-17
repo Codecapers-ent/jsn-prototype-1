@@ -10,6 +10,7 @@ const std = @import("std");
 const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_control_flow = @import("ts-parse-control-flow.zig");
+const parse_decorators = @import("ts-parse-decorators.zig");
 const parse_enums = @import("ts-parse-enums.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_namespaces = @import("ts-parse-namespaces.zig");
@@ -46,6 +47,9 @@ pub fn parse_statement_list_item(
     }
     if (parser_module.is_keyword(parser, .class)) {
         return parse_classes.parse_class(gpa, parser, .declaration);
+    }
+    if (parse_decorators.is_decorator_start(parser)) {
+        return parse_decorators.parse_decorated_class(gpa, parser);
     }
     if (try parse_enums.is_enum_declaration_start(gpa, parser)) {
         return parse_enums.parse_enum_declaration(gpa, parser, null);

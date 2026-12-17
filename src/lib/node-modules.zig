@@ -42,6 +42,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/globals/process", .source = @embedFile("../node/internal/globals/process.js"), .is_internal = true },
     .{ .name = "internal/mime", .source = @embedFile("../node/internal/mime.js"), .is_internal = true },
     .{ .name = "internal/primordials", .source = @embedFile("../node/internal/primordials.js"), .is_internal = true },
+    .{ .name = "internal/typescript-decorators", .source = @embedFile("../node/internal/typescript-decorators.js"), .is_internal = true },
     .{ .name = "internal/util/colors", .source = @embedFile("../node/internal/util/colors.js"), .is_internal = true },
     .{ .name = "internal/util/comparisons", .source = @embedFile("../node/internal/util/comparisons.js"), .is_internal = true },
     .{ .name = "internal/util/debounce", .source = @embedFile("../node/internal/util/debounce.js"), .is_internal = true },

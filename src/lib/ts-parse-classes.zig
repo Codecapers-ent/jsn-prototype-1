@@ -10,7 +10,9 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const build_nodes = @import("ts-build-nodes.zig");
 const parse_auto_accessors = @import("ts-parse-auto-accessors.zig");
+const parse_decorators = @import("ts-parse-decorators.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
@@ -150,6 +152,22 @@ pub const ClassState = struct {
     // The auto-accessors read so far, whose fields parse_class names once the body is read.
     //
     auto_accessors: std.ArrayList(parse_auto_accessors.AutoAccessor) = .empty,
+
+    //
+    // The decorated elements read so far, which build_decorated_class gives records.
+    //
+    decorated: std.ArrayList(parse_decorators.DecoratedElement) = .empty,
+
+    //
+    // The field of the auto-accessor the element just read became, or null when it was no
+    // auto-accessor: its setter is the element, and the getter is accessor_getter.
+    //
+    accessor_storage: ?NodeIndex = null,
+
+    //
+    // The getter of the auto-accessor the element just read became, or null.
+    //
+    accessor_getter: ?NodeIndex = null,
 };
 
 //
@@ -164,6 +182,9 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
 
     const location = parser.current.location;
     const nodes_start = parser.tree.nodes.items.len;
+    // The class's own decorators, taken now so that a class inside this one has none.
+    const class_decorators = parser.class_decorators;
+    parser.class_decorators = null;
     try parser_module.advance(gpa, parser);
     var id: ?NodeIndex = null;
     const is_name = parser.current.kind == .identifier and
@@ -187,6 +208,16 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
             );
         }
     }
+    // A class declaration records the references to its name, which a decorated class's turn
+    // into the decorated class.
+    const records = kind == .declaration and id != null;
+    var references_start: u32 = 0;
+    if (records) {
+        references_start = build_nodes.begin_recording(parser);
+    }
+    var is_recording = records;
+    defer if (is_recording) build_nodes.end_recording(parser);
+    const depth: u32 = @intCast(parser.scope_state.scopes.items.len);
     if (parser.current.kind == .less) {
         try parse_type_declarations.parse_type_parameters(gpa, parser);
     }
@@ -204,6 +235,7 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
     };
     defer class_state.private_names.deinit(gpa);
     defer class_state.auto_accessors.deinit(gpa);
+    defer class_state.decorated.deinit(gpa);
     if (id) |name| {
         class_state.name = parser_module.node_pointer(parser, name).data.identifier;
     }
@@ -217,7 +249,24 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
                 "Expected `}` to end the class body.",
             );
         }
+        var decorators: ?NodeIndex = null;
+        if (parse_decorators.is_decorator_start(parser)) {
+            decorators = try parse_decorators.parse_decorators(gpa, parser);
+        }
+        class_state.accessor_storage = null;
+        class_state.accessor_getter = null;
+        const element_start = parser.tree.nodes.items.len;
         const element = try parse_class_element(gpa, parser, &class_state);
+        if (decorators) |list| {
+            try parse_decorators.note_element(
+                gpa,
+                parser,
+                &class_state,
+                list,
+                element,
+                element_start,
+            );
+        }
         if (element) |index| {
             try parser_module.push_list_item(gpa, parser, index);
         }
@@ -231,6 +280,10 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
         elements,
     );
     try parser_module.advance(gpa, parser);
+    if (is_recording) {
+        is_recording = false;
+        build_nodes.end_recording(parser);
+    }
     const class: syntax_tree.Class = .{
         .id = id,
         .super_class = super_class,
@@ -239,6 +292,24 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
         .source_start = parser_module.source_offset(parser, location),
         .source_end = parser.previous_end,
     };
+    if (class_decorators != null or class_state.decorated.items.len > 0) {
+        if (kind != .declaration) {
+            return parser_module.fail(
+                parser,
+                location,
+                "jsn reads decorators only on a class declaration yet.",
+            );
+        }
+        return parse_decorators.build_decorated_class(gpa, parser, class, &class_state, .{
+            .class_decorators = class_decorators,
+            .location = location,
+            .references_start = references_start,
+            .depth = depth,
+        });
+    }
+    if (records and parser.records_references == 0) {
+        parser.references.shrinkRetainingCapacity(references_start);
+    }
     if (kind == .expression) {
         return parser_module.add_node(gpa, parser, location, .{ .class_expression = class });
     }
@@ -430,6 +501,8 @@ pub fn __parse_class_element_auto_accessor(
     ) orelse return null;
     try parser_module.push_list_item(gpa, parser, parts.storage);
     try parser_module.push_list_item(gpa, parser, parts.getter);
+    class_state.accessor_storage = parts.storage;
+    class_state.accessor_getter = parts.getter;
     assert(parts.setter < parser.tree.nodes.items.len);
     return parts.setter;
 }

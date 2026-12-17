@@ -292,6 +292,13 @@ pub fn parse_module_specifier(gpa: Allocator, parser: *Parser) ParseError!NodeIn
     if (parser.current.kind != .string_literal) {
         return parser_module.fail(parser, location, "Expected the module's path as a string here.");
     }
+    if (std.mem.startsWith(u8, parser.current.text, "node:internal/")) {
+        return parser_module.fail(
+            parser,
+            location,
+            "Only jsn's own built-in modules can import a `node:internal/` module.",
+        );
+    }
     const listener = parser.module_request_listener;
     try listener.on_module_request(listener.context, gpa, parser.current.text, location);
     const value = try parser_module.add_token_text(gpa, parser);

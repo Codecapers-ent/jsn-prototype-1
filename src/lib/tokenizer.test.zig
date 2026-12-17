@@ -2203,3 +2203,27 @@ test "__next_token_number_check_end accepts only a character that ends a literal
         }
     }
 }
+
+//
+// Tests `@`, which is a token only when the tokenizer reads decorators, as the TypeScript parser
+// asks. Method: read `@a.b` with reads_decorators set and check the tokens, then check that
+// without it `@` starts no token.
+//
+test "next_token reads `@` as a token only when it reads decorators" {
+    const gpa = std.testing.allocator;
+    const source = "@a.b";
+    var test_tokenizer: TestTokenizer = undefined;
+    init_test_tokenizer(&test_tokenizer, source, .{ .buffer_size = 4 });
+    defer deinit_test_tokenizer(gpa, &test_tokenizer);
+    test_tokenizer.tokenizer.reads_decorators = true;
+    const tokenizer = &test_tokenizer.tokenizer;
+    const diagnostic = &test_tokenizer.diagnostic;
+    const at = try tokenizer_module.next_token(gpa, tokenizer, diagnostic);
+    try std.testing.expectEqual(Token.Kind.at, at.kind);
+    try std.testing.expectEqual(@as(u32, 1), at.location.column);
+    try std.testing.expectEqual(@as(u32, 1), at.end);
+    const name = try tokenizer_module.next_token(gpa, tokenizer, diagnostic);
+    try std.testing.expectEqual(Token.Kind.identifier, name.kind);
+    try std.testing.expectEqualStrings("a", name.text);
+    try expect_syntax_error("@a", "1:1 This character starts no token of the language.");
+}

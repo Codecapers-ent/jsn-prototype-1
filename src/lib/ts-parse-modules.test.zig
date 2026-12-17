@@ -571,6 +571,23 @@ test "parse_module_specifier needs a string" {
         1,
         "Expected the module's path as a string here.",
     );
+    try expect_parse_error(
+        "\"node:internal/typescript-decorators\"",
+        parse_modules.parse_module_specifier,
+        1,
+        1,
+        "Only jsn's own built-in modules can import a `node:internal/` module.",
+    );
+    try expect_module_error(
+        "export * from \"node:internal/util/colors\";",
+        1,
+        15,
+        "Only jsn's own built-in modules can import a `node:internal/` module.",
+    );
+    try expect_parse("\"node:internals\"", parse_modules.parse_module_specifier,
+        \\Literal "node:internals"
+        \\
+    );
 }
 
 test "parse_import_attributes parses keys and string values once each" {

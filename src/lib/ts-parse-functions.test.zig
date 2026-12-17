@@ -1123,20 +1123,31 @@ test "parse_parameters erases a `this` parameter and optional and typed rest par
             " rest_element(identifier:c)]",
         try parse_parameters_source(gpa, "(a?: string, b? = 1, ...c: number[])", &buffer),
     );
+    try expectEqualStrings("[]", try parse_parameters_source(gpa, "(this)", &buffer));
+    try expectEqualStrings(
+        "[identifier:a]",
+        try parse_parameters_source(gpa, "(this, a)", &buffer),
+    );
     try expect_parameters_error("(this: Date a)", 1, 13);
-    try expect_parameters_error("(this)", 1, 2);
+    try expect_parameters_error("(this a)", 1, 2);
     try expect_parameters_error("(this: )", 1, 8);
 }
 
-test "__parse_parameters_this reads `this` and its type annotation, and nothing else" {
+test "__parse_parameters_this reads `this` with or without a type annotation, and nothing else" {
     const gpa = std.testing.allocator;
     var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "this: T, this, a: T");
+    try init_test_parser(gpa, &test_parser, "this: T, this, this) this. a: T");
     defer deinit_test_parser(gpa, &test_parser);
 
     const parser = &test_parser.parser;
     try expect(try parse_functions.__parse_parameters_this(gpa, parser));
     try expectEqual(.comma, parser.current.kind);
+    try skip_tokens(gpa, &test_parser, 1);
+    try expect(try parse_functions.__parse_parameters_this(gpa, parser));
+    try expectEqual(.comma, parser.current.kind);
+    try skip_tokens(gpa, &test_parser, 1);
+    try expect(try parse_functions.__parse_parameters_this(gpa, parser));
+    try expectEqual(.right_parenthesis, parser.current.kind);
     try skip_tokens(gpa, &test_parser, 1);
     try expect(!try parse_functions.__parse_parameters_this(gpa, parser));
     try expect(parser_module.is_keyword(parser, .this));

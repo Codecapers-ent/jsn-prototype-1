@@ -14,6 +14,7 @@ const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_operators = @import("ts-parse-operators.zig");
+const parse_decorators = @import("ts-parse-decorators.zig");
 const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
 const parse_patterns = @import("ts-parse-patterns.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
@@ -478,19 +479,24 @@ pub fn parse_parameters(gpa: Allocator, parser: *Parser) ParseError!NodeList {
 }
 
 //
-// Parses the `this` parameter for parse_parameters, which only TypeScript has: `this` and a type
-// annotation as the first parameter, which says what `this` is in the function and is erased.
-// Returns whether there was one, and leaves the current token at the `,` or `)` after it.
+// Parses the `this` parameter for parse_parameters, which only TypeScript has: `this` as the first
+// parameter, with an optional type annotation that says what `this` is in the function, which is
+// erased with it. Returns whether there was one, and leaves the current token at the `,` or `)`
+// after it.
 //
 pub fn __parse_parameters_this(gpa: Allocator, parser: *Parser) ParseError!bool {
     if (!parser_module.is_keyword(parser, .this)) {
         return false;
     }
     const next = try parser_module.peek(gpa, parser);
-    if (next.kind != .colon) {
+    const ends = next.kind == .comma or next.kind == .right_parenthesis;
+    if (next.kind != .colon and !ends) {
         return false;
     }
     try parser_module.advance(gpa, parser);
+    if (ends) {
+        return true;
+    }
     try parse_types.parse_type_annotation(gpa, parser);
     assert(parser.current.kind != .colon);
     return true;
@@ -511,6 +517,9 @@ pub fn parse_parameter(
     assert(parser.context.in_parameters);
     assert(parser.current.kind != .ellipsis);
 
+    if (parse_decorators.is_decorator_start(parser)) {
+        try parse_decorators.parse_parameter_decorators(gpa, parser);
+    }
     const location = parser.current.location;
     var target: NodeIndex = undefined;
     if (try parse_parameter_properties.is_modifier_start(gpa, parser)) {

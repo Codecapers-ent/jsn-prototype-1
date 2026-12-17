@@ -28,6 +28,7 @@ const syntax_tree = @import("syntax-tree.zig");
 const target_module = @import("target.zig");
 const tokenizer_module = @import("tokenizer.zig");
 const ts_parser_module = @import("ts-parser.zig");
+const ts_parse_decorators = @import("ts-parse-decorators.zig");
 const worker_allocator_module = @import("worker-allocator.zig");
 
 const assert = std.debug.assert;
@@ -575,6 +576,19 @@ pub fn __compile_resolve_request(
 //
 pub fn __compile_allows_internal(is_wrapped: bool, kind: module_resolver.RequestKind, location: SourceLocation) bool {
     return is_wrapped and kind == .import and commonjs.is_loader_import(location);
+}
+
+//
+// Returns whether the module at `importer_path` may import `specifier` though it names an
+// internal built-in module: only a TypeScript module, importing the decorator helpers that the
+// TypeScript parser imports for a decorated class. The TypeScript parser refuses every
+// `node:internal/` specifier the module's own code names, so only its own import gets here.
+//
+pub fn __compile_allows_typescript_import(importer_path: []const u8, specifier: []const u8) bool {
+    assert(importer_path.len > 0);
+
+    return module_resolver.is_typescript_path(importer_path) and
+        std.mem.eql(u8, specifier, ts_parse_decorators.helpers_specifier);
 }
 
 //
@@ -1966,7 +1980,9 @@ pub fn __compile_load_file_requests(
             importer_path,
             request.specifier,
             kind,
-            __compile_allows_internal(is_wrapped, kind, request.location),
+            __compile_allows_internal(is_wrapped, kind, request.location) or
+                (request.is_static and
+                    __compile_allows_typescript_import(importer_path, request.specifier)),
         );
         load_result.request_paths.appendAssumeCapacity(path);
         if (request.is_static) {
@@ -2064,7 +2080,8 @@ pub fn __compile_load_file_on_import(
         import_context.importer_path,
         specifier,
         .import,
-        __compile_allows_internal(import_context.allows_internal, .import, location),
+        __compile_allows_internal(import_context.allows_internal, .import, location) or
+            __compile_allows_typescript_import(import_context.importer_path, specifier),
     );
     imports.appendAssumeCapacity(.{
         .path = path,
