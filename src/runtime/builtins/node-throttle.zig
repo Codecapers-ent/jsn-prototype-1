@@ -8,8 +8,7 @@
 // module evaluates changes only what the JavaScript module left unprotected: the then call
 // that marks a dropped call's promise as handled. The clock is the system's monotonic
 // clock in whole milliseconds, as libuv's loop time that node reads is, taken from the
-// platform layer the way import.meta.jsn.monotonicMilliseconds gave it to the JavaScript
-// module. node-modules.zig evaluates the module by calling evaluate_throttle here.
+// platform layer. node-modules.zig evaluates the module by calling evaluate_throttle here.
 // docs/node-modules.md explains how built-in modules work.
 //
 
@@ -157,8 +156,7 @@ pub fn call_module_value(
 
 //
 // Returns whole milliseconds of the system's monotonic clock, as libuv's loop time is:
-// the milliseconds monotonicMilliseconds gave the JavaScript module, floored, from the
-// same platform clock and with the same division, so the epoch and scale match.
+// the platform clock's milliseconds, floored, so the epoch and scale match node's.
 //
 pub fn monotonic_milliseconds(rt: *Runtime) f64 {
     const nanoseconds = platform_module.monotonic_nanoseconds(&rt.platform);

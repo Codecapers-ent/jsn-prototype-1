@@ -974,7 +974,7 @@ pub fn writer_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 //
 // Calls a native function of node-buffer.zig with `arguments` and returns what it
-// returns, as the JavaScript module called it through import.meta.jsn.
+// returns.
 //
 pub fn call_native(
     rt: *Runtime,

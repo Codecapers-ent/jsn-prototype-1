@@ -4,8 +4,7 @@
 // facts (platform, arch, pid, version), its clocks, its memory use, the standard output
 // and error streams, exit and exitCode with the 'beforeExit' and 'exit' events, nextTick
 // and emitWarning. The runtime runs the tick queue and the two events through the hooks
-// this module gives it, as the JavaScript module gave them with setProcessHooks from the
-// natives in node-process.zig, whose functions this file calls directly.
+// this module gives it, and this file calls the natives in node-process.zig directly.
 // node-modules.zig evaluates the module by calling evaluate_process here.
 // docs/node-modules.md explains the process global and how native modules work.
 //
@@ -260,8 +259,7 @@ pub fn define_process_methods(rt: *Runtime, state: Value, process: Value) Thrown
 
 //
 // Gives the runtime the hooks through which it runs the process: the tick queue, the
-// 'beforeExit' and 'exit' events, and the failed console write report, as the JavaScript
-// gave them with setProcessHooks.
+// 'beforeExit' and 'exit' events, and the failed console write report.
 //
 pub fn install_process_hooks(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));

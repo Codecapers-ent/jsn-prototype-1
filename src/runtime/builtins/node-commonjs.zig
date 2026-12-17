@@ -1091,7 +1091,7 @@ pub fn module_path_value(rt: *Runtime, index: Value) Thrown!Value {
 
 //
 // Evaluates module `index` and its imports now, if they have not been, and returns its
-// namespace object, as the native evaluateModule did for require of an ES module. A
+// namespace object, for require of an ES module. A
 // module whose evaluation threw throws the same value. A module that is being
 // evaluated, as in a cycle of requires, gives its namespace as it is. A module that
 // waits on a top-level await cannot be required, so it throws node's
@@ -1136,8 +1136,7 @@ pub const require_async_message = "require() cannot be used on an ESM graph with
 
 //
 // Returns what require gives for module `index`, an evaluated ES module: its
-// namespace, with "__esModule" added when it has a default export, as the native
-// requireFacade gave it.
+// namespace, with "__esModule" added when it has a default export.
 //
 pub fn require_facade_value(rt: *Runtime, index: Value) Thrown!Value {
     assert(index != value_module.empty_value);

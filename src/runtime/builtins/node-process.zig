@@ -1,14 +1,12 @@
 //
 // Built-in area: node-process. The native functions the process global, in
-// node-globals-process.zig, calls directly, and a built-in module still written in
-// JavaScript reaches through `import.meta.jsn`: the high-resolution clock, the time
-// since the program started, its memory use, writes to the standard streams, ending the
-// process, and the hooks through which the runtime runs the process's tick queue and its
-// 'beforeExit' and 'exit' events. docs/node-modules.md explains the process global.
+// node-globals-process.zig, calls directly: the high-resolution clock, the time since the
+// program started, its memory use, writes to the standard streams, ending the process, and
+// the hooks through which the runtime runs the process's tick queue and its 'beforeExit' and
+// 'exit' events. docs/node-modules.md explains the process global.
 //
 
 const std = @import("std");
-const builtin = @import("builtin");
 const array = @import("../array.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
@@ -18,9 +16,7 @@ const function = @import("../function.zig");
 const heap = @import("../heap.zig");
 const inspect = @import("../inspect.zig");
 const node_buffer = @import("node-buffer.zig");
-const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
-const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const value_module = @import("../value.zig");
@@ -31,27 +27,6 @@ const Runtime = runtime_state.Runtime;
 const Thrown = runtime_state.Thrown;
 const Value = value_module.Value;
 const undefined_value = value_module.undefined_value;
-
-//
-// Adds the process natives to the object of native functions.
-//
-pub fn install(rt: *Runtime, native: Value) void {
-    _ = define.define_method(rt, native, "hrtime", hrtime, 0);
-    _ = define.define_method(rt, native, "uptime", uptime, 0);
-    _ = define.define_method(rt, native, "memoryUsage", memory_usage, 0);
-    _ = define.define_method(rt, native, "writeStream", write_stream, 2);
-    _ = define.define_method(rt, native, "exit", exit, 1);
-    _ = define.define_method(rt, native, "setProcessHooks", set_process_hooks, 4);
-    _ = define.define_method(rt, native, "reportWriteError", report_write_error, 0);
-    object.add_property(
-        rt,
-        native,
-        define.key_of(rt, "arch"),
-        string.string_from_latin1(rt, arch_name(builtin.cpu.arch)),
-        undefined_value,
-        property_table.attribute.default_data,
-    );
-}
 
 //
 // Returns node's name for a processor, as process.arch gives it.
@@ -202,28 +177,6 @@ pub fn exit_status(code: f64) u8 {
     }
     const whole: i64 = @intFromFloat(std.math.clamp(@trunc(code), -9.0e18, 9.0e18));
     return @truncate(@as(u64, @bitCast(whole)));
-}
-
-//
-// setProcessHooks(ticks, beforeExit, exit, writeFailed): the functions through which the runtime
-// runs the process: `ticks()` runs the tick queue and returns whether it ran a callback,
-// `beforeExit()` emits 'beforeExit' when the event loop is empty, `exit(code)` emits 'exit' and
-// returns the exit code to end with, and `writeFailed()` hears of each failed console write to
-// standard output, which process.stdout then reports as node's does.
-//
-pub fn set_process_hooks(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const ticks = define.argument(call, 0);
-    const before_exit = define.argument(call, 1);
-    const exit_hook = define.argument(call, 2);
-    const write_failed = define.argument(call, 3);
-    if (!object.is_callable(ticks) or !object.is_callable(before_exit) or !object.is_callable(exit_hook) or !object.is_callable(write_failed)) {
-        return errors.throw_type_error(rt, "setProcessHooks takes four functions");
-    }
-    rt.tick_hook = ticks;
-    rt.before_exit_hook = before_exit;
-    rt.exit_hook = exit_hook;
-    rt.write_failed_hook = write_failed;
-    return undefined_value;
 }
 
 //

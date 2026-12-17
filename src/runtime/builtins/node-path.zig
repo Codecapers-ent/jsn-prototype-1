@@ -6,8 +6,8 @@
 // drive letters and Windows reserved device names. The win32 and posix objects hold
 // each other under their win32 and posix properties, and the module's default export and
 // named exports are the half for the platform the program runs on. resolve reads the
-// current directory from the platform layer, and the platform is the runtime's own, as
-// the JavaScript module read both through import.meta.jsn. join, relative and
+// current directory from the platform layer, and the platform is the runtime's own.
+// join, relative and
 // toNamespacedPath read normalize or resolve from their half object at call time, as the
 // JavaScript read them, and the errors are the ones the JavaScript built: a TypeError
 // from the global TypeError with code ERR_INVALID_ARG_TYPE assigned to it.
@@ -136,8 +136,7 @@ pub fn default_half(rt: *Runtime, objects: PathObjects) Value {
 }
 
 //
-// Returns whether the program runs on Windows, from the runtime's platform, which is
-// where the JavaScript module's import.meta.jsn.platform came from.
+// Returns whether the program runs on Windows, from the runtime's platform.
 //
 pub fn is_windows_platform(rt: *Runtime) bool {
     const windows = rt.platform.os == .windows;
@@ -268,8 +267,8 @@ pub fn call_half_method(
 
 //
 // Returns the absolute path of the current directory as a string, from the platform
-// layer, as import.meta.jsn.cwd gave it. When the system cannot give it, such as when
-// the directory was removed, it throws the error that function threw.
+// layer. When the system cannot give it, such as when the directory was removed, it
+// throws node's error for that.
 //
 pub fn current_directory_value(rt: *Runtime) Thrown!Value {
     var buffer: [4096]u8 = undefined;

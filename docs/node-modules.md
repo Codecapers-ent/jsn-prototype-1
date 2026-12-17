@@ -175,49 +175,6 @@ flowchart TB
 
 `global`, the global object again, is not one of these: `install` in `src/runtime/builtins/global-object.zig` puts it on the global object with `globalThis`.
 
-## Native functions: import.meta.jsn
-
-Every built-in module is native now and calls the runtime's own functions directly, so nothing reaches the native functions through `import.meta.jsn` any more. The object is still made for a module whose path starts with `node:`, which only a built-in module has, and removing it is left for a later change. It holds:
-
-- `import_meta_of` in `src/runtime/module-records.zig` makes a module's `import.meta` object the first time the module reads it. When the module's path starts with `node:`, it adds a `jsn` property, an object that `create_native_object` in `src/runtime/builtins/node-native.zig` makes.
-- The program's own modules have no such property, because their paths never start with `node:`. A program can import a built-in module, but the module never hands `import.meta.jsn` on.
-
-The native object has a null prototype and these members:
-
-| Member | What it gives |
-| --- | --- |
-| `cwd()` | The absolute path of the current directory, as `process.cwd()` gives it, from `current_directory` in the platform layer: `getcwd` on Linux and macOS, `GetCurrentDirectoryW` on Windows, converted to WTF-8. When the system cannot give it, it throws node's `ENOENT: no such file or directory, uv_cwd` error. |
-| `platform` | The operating system as `process.platform` names it: `linux`, `darwin` or `win32`. |
-| `moduleCount()` | How many modules the program has. |
-| `moduleIndexOf(meta)` | The index of the module whose `import.meta` object `meta` is, or -1. |
-| `moduleIndexOfPath(path)` | The index of the module at `path`, such as `/app/a.js` or `node:path`, or -1. |
-| `modulePath(index)` | The path of module `index`. It throws a `TypeError` for an index that names no module, as the next two do. |
-| `evaluateModule(index)` | Evaluates module `index` now if it has not run, and gives its namespace, or throws what its evaluation threw. It throws node's `ERR_REQUIRE_ASYNC_MODULE` error for a module that waits on a top-level `await`. |
-| `inspect(value, depth or options)` | `value` as node's `util.inspect` gives it, the text `console.log` writes for it, from `inspect_with_depth` or, for an options object, `inspect_with_options` in `src/runtime/inspect.zig`. `depth` is how many levels of nested objects it shows before it names one only by its kind, such as `[Object]`: node's 2 when it is not a number, every level for `Infinity`. Node's errors use it to show a value they did not expect, and `util.inspect` uses it with its `depth` option. |
-| `setInspect(inspect)` | Keeps `node:util`'s `inspect`, which the runtime passes to a custom inspect method as its third argument. |
-| `format(...values)` | The text `console.log` writes for `values`, with its `%s`, `%d`, `%i`, `%f`, `%j`, `%o`, `%O`, `%c` and `%%` placeholders, from `format_arguments` in `src/runtime/builtins/console.zig`. `util.format` uses it. |
-| `typeTag(value)` | What kind of object `value` is, as a short name such as `map`, `promise`, `proxy`, `arguments`, `async_function` or `bigint_wrapper`, or `undefined` for a value that is not an object or is a plain one. `util.types` uses it. |
-| `pid()` | The id of the running process, from `process_id` in the platform layer: the `getpid` system call on Linux, `getpid` on macOS and `GetCurrentProcessId` on Windows. Warnings print it as node does. |
-| `monotonicMilliseconds()` | A clock in milliseconds that only goes forward, from `monotonic_nanoseconds` in the platform layer. `util.throttle` reads it, as node reads libuv's clock. |
-| `bufferSlice(view, encoding, start, end)` | The string of a view's bytes from `start` to `end` in one of node's encodings, which `node:internal/buffer-binding` numbers. It throws node's error when the string would be too long. |
-| `bufferWrite(view, string, encoding, offset, length)` | Writes `string` into a view's bytes from `offset`, at most `length` of them, in an encoding, and gives how many it wrote. |
-| `byteLengthUtf8(string)`, `stringLengthUtf8(view)` | How many bytes a string takes as UTF-8, and how many UTF-16 units UTF-8 bytes make. |
-| `bufferCompare(a, b, aStart, aEnd, bStart, bEnd)` | -1, 0 or 1 as a range of `a`'s bytes sorts before, with or after a range of `b`'s. |
-| `bufferIndexOf(view, needle, offset, ucs2, forward)`, `bufferIndexOfByte(view, byte, offset, forward)` | Where bytes or one byte first are from `offset` on, or last are at or before it, or -1, by node's rules for offsets; `ucs2` searches by whole UTF-16 units. |
-| `isUtf8(view)`, `isAscii(view)`, `isLatin1(string)` | Whether bytes are valid UTF-8 or all ASCII, and whether a string fits Latin-1. |
-| `bufferMaxLength`, `stringMaxLength` | The largest `ArrayBuffer` and the longest string jsn makes. |
-| `hrtime()` | The monotonic clock as `[seconds, nanoseconds]`, from `monotonic_nanoseconds` in the platform layer, for `process.hrtime` and `process.hrtime.bigint`. |
-| `uptime()` | The seconds since the program started, for `process.uptime`. |
-| `memoryUsage()` | `[rss, heapTotal, heapUsed]` in bytes, from the heap: the bytes it has mapped and the bytes it holds in use. |
-| `writeStream(fd, chunk)` | Writes a string as UTF-8, or a view's bytes, to standard output (1) or standard error (2), and gives whether the write succeeded. |
-| `exit(code)` | Ends the process at once with the low 8 bits of `code`. |
-| `setProcessHooks(ticks, beforeExit, exit, writeFailed)` | Keeps the process global's functions that the runtime calls: the tick queue, the `beforeExit` and `exit` events, and a failed `console.log` write. |
-| `reportWriteError()` | Writes node's report of an `'error'` event on standard output that nothing listens for. |
-| `arch` | The processor as `process.arch` names it: `x64` or `arm64`. |
-| `requireFacade(index)` | What `require` gives for ES module `index`: its namespace, with `__esModule` added when it has a default export. |
-
-The module functions are for the CommonJS loader, [module-formats.md](module-formats.md) explains how it uses them.
-
 ## The process global
 
 `node:internal/globals/process`, in `src/runtime/builtins/node-globals-process.zig`, makes `process`, an `EventEmitter` as node's is, and `node:process`, in `src/runtime/builtins/node-process-module.zig`, gives it as its default export, with its methods and properties destructured as named exports and its `EventEmitter` methods as wrappers that call them on the process. It has `platform`, `arch`, `pid`, `version`, `versions`, `release`, `title`, `features` and `execArgv`; `cwd()`, `hrtime()` with `hrtime.bigint()`, `uptime()` and `memoryUsage()` with `memoryUsage.rss()`; `exit()` and `exitCode`; `nextTick()`; `emitWarning()`; and `stdout` and `stderr`. The natives it needs are in `src/runtime/builtins/node-process.zig`, which it calls directly.
