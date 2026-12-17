@@ -36,7 +36,8 @@ pub fn init_host_platform(platform: *platform_module.Platform) void {
     switch (builtin.os.tag) {
         .macos => {
             inline for (platform_module.macos_imports, 0..) |function_import, index| {
-                const address = @extern(*const anyopaque, .{ .name = function_import.name });
+                const name = comptime host_import_name(function_import.name);
+                const address = @extern(*const anyopaque, .{ .name = name });
                 host_imports[index] = @intFromPtr(address);
             }
             platform_module.init_platform(platform, .macos, &host_imports);
@@ -53,6 +54,19 @@ pub fn init_host_platform(platform: *platform_module.Platform) void {
             platform_module.init_platform(platform, .linux, &imports_none);
         },
     }
+}
+
+//
+// Returns the symbol name the test binary links for an imports table entry on the host: the
+// name itself, except on aarch64, whose libSystem has no $INODE64 forms, where the suffix is
+// dropped so the entry holds the unsuffixed function the runtime calls there anyway.
+//
+pub fn host_import_name(comptime name: []const u8) []const u8 {
+    const suffix = "$INODE64";
+    if (builtin.cpu.arch == .aarch64 and std.mem.endsWith(u8, name, suffix)) {
+        return name[0 .. name.len - suffix.len];
+    }
+    return name;
 }
 
 //

@@ -681,3 +681,18 @@ test "file functions work in a temporary directory" {
     try testing.expectEqual(@as(i32, 0), platform.file_rmdir(&record, sub_path));
     try testing.expectEqual(@as(i32, 0), platform.file_rmdir(&record, root));
 }
+
+//
+// Checks the test binary drops the $INODE64 suffix only on aarch64, whose libSystem has
+// no such forms, and keeps every other name as written.
+//
+test "host_import_name drops $INODE64 only on aarch64" {
+    const test_runtime = @import("test-runtime.zig");
+    try testing.expectEqualStrings("open", comptime test_runtime.host_import_name("open"));
+    const stat_name = comptime test_runtime.host_import_name("stat$INODE64");
+    if (builtin.cpu.arch == .aarch64) {
+        try testing.expectEqualStrings("stat", stat_name);
+    } else {
+        try testing.expectEqualStrings("stat$INODE64", stat_name);
+    }
+}
