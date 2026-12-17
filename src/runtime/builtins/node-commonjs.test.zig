@@ -3175,7 +3175,12 @@ test "native bridge helpers answer module indexes and paths" {
     try testing.expect(string.length_of(directory) > 0);
     const directory_bytes = try bytes_of(rt, directory);
     defer testing.allocator.free(directory_bytes);
-    try testing.expect(directory_bytes[0] == '/');
+    //
+    // The directory is absolute: a leading slash, or a drive letter and a colon on Windows.
+    //
+    const is_drive = directory_bytes.len > 2 and std.ascii.isAlphabetic(directory_bytes[0]) and
+        directory_bytes[1] == ':';
+    try testing.expect(directory_bytes[0] == '/' or is_drive);
 }
 
 test "require reads the module require method at call time" {
