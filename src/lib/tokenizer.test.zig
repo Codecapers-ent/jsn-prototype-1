@@ -464,6 +464,7 @@ test "keyword_of returns the keyword a name spells" {
     try std.testing.expectEqual(Keyword.instanceof, tokenizer_module.keyword_of("instanceof"));
     try std.testing.expectEqual(Keyword.implements, tokenizer_module.keyword_of("implements"));
     try std.testing.expectEqual(Keyword.eval, tokenizer_module.keyword_of("eval"));
+    try std.testing.expectEqual(Keyword.using, tokenizer_module.keyword_of("using"));
     try std.testing.expectEqual(Keyword.none, tokenizer_module.keyword_of("x"));
     try std.testing.expectEqual(Keyword.none, tokenizer_module.keyword_of("instanceofs"));
     try std.testing.expectEqual(Keyword.none, tokenizer_module.keyword_of("whale"));

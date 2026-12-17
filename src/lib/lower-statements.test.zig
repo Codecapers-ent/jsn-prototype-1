@@ -124,3 +124,39 @@ test "a closure whose own scope is captured takes its closure environment as par
     try expect_calls_in_order(source, &.{ "jsn_function_environment", "jsn_environment_create" });
     try check_allocation_failures(source);
 }
+
+test "a `using` declaration makes a stack, adds its value and disposes it at the block's end" {
+    const source = "{ console.log(0); using a = b, c = null; console.log(a); }\n";
+    try expect_calls_in_order(source, &.{
+        "jsn_call",           "jsn_using_stack",       "jsn_get_global",
+        "jsn_using_add",      "jsn_using_add",         "jsn_get_global",
+        "jsn_call",           "jsn_catch_completion",  "jsn_using_dispose",
+    });
+    try check_allocation_failures(source);
+}
+
+test "an `await using` declaration awaits its disposal in functions and at the top level" {
+    const in_function = "async function f() { await using a = b; return a; }\nf();\n";
+    try expect_calls_in_order(
+        in_function,
+        &.{ "jsn_using_stack", "jsn_using_add", "jsn_using_dispose", "jsn_await" },
+    );
+    try check_allocation_failures(in_function);
+    const top_level = "await using a = b;\nusing c = d;\nconsole.log(a, c);\n";
+    try expect_calls_in_order(
+        top_level,
+        &.{ "jsn_using_stack", "jsn_using_add", "jsn_using_add", "jsn_using_dispose" },
+    );
+    try check_allocation_failures(top_level);
+}
+
+test "a `using` declaration disposes on break, continue, return and a thrown error" {
+    const source = "function g(x) { for (;;) { using a = x; if (a) break; if (!a) continue; " ++
+        "return a; } }\n" ++
+        "function h() { using a = null; throw new Error(\"e\"); }\n" ++
+        "function* k() { using a = null; yield 1; }\n" ++
+        "console.log(g(1), h, k);\n";
+    try expect_calls_in_order(source, &.{ "jsn_using_stack", "jsn_using_add", "jsn_using_dispose" });
+    try expect_no_call("{ let a = 1; console.log(a); }\n", "jsn_using_stack");
+    try check_allocation_failures(source);
+}

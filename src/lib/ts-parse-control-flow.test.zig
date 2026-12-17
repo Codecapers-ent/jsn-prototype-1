@@ -997,3 +997,35 @@ test "parse_control_flow_statement frees everything when an allocation fails" {
         );
     }
 }
+
+test "__parse_switch_check_using refuses a `using` declaration directly in a clause" {
+    const cases = parse_control_flow.__parse_switch_statement_cases;
+    const message = "A `using` declaration cannot stand directly in a `case` or `default` clause. " ++
+        "Put it in a block.";
+    try expect_parse_error("case 1: using a = b; }", cases, 1, 9, message);
+    try expect_parse_error("default: await using a = b; }", cases, 1, 10, message);
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "case 1: { using a = b; } let c = d; e; }");
+    defer deinit_fixture(gpa, &fixture);
+    const list = try cases(gpa, &fixture.parser);
+    try expectEqual(@as(u32, 1), list.count);
+}
+
+test "__parse_for_statement_is_using refuses a `using` head and reads `using of` as a name" {
+    const statement = parse_control_flow.parse_for_statement;
+    const message = "jsn cannot read a `using` declaration in the head of a `for` statement yet. " ++
+        "Declare it in the loop's body.";
+    try expect_parse_error("for (using a of b) ;", statement, 1, 6, message);
+    try expect_parse_error("for (await using a of b) ;", statement, 1, 6, message);
+    try expect_parse_error("for (using a = b;;) ;", statement, 1, 6, message);
+    const gpa = std.testing.allocator;
+    const sources = [_][]const u8{ "for (using of b) ;", "for (using.a of b) ;" };
+    for (sources) |source| {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, source);
+        defer deinit_fixture(gpa, &fixture);
+        const node = try statement(gpa, &fixture.parser);
+        try expect(fixture.parser.tree.nodes.items[node].data == .for_of_statement);
+    }
+}

@@ -998,12 +998,16 @@ pub const ForOf = struct {
 };
 
 //
-// ESTree's kinds of VariableDeclaration.
+// ESTree's kinds of VariableDeclaration, with the explicit resource management proposal's `using`
+// and `await using`, whose bindings are const and whose values are disposed of when their block
+// ends.
 //
 pub const VariableKind = enum {
     @"var",
     let,
     @"const",
+    using,
+    @"await using",
 };
 
 //
@@ -1011,7 +1015,7 @@ pub const VariableKind = enum {
 //
 pub const VariableDeclaration = struct {
     //
-    // `var`, `let` or `const`.
+    // `var`, `let`, `const`, `using` or `await using`.
     //
     kind: VariableKind,
 

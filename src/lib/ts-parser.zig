@@ -285,6 +285,13 @@ pub const Parser = struct {
     yield_or_await_location: ?SourceLocation,
 
     //
+    // The location of an `await` the statement parser has already read, when `await using` turned
+    // out not to start an `await using` declaration, so the next unary expression is its operand.
+    // Null otherwise.
+    //
+    pending_await_location: ?SourceLocation,
+
+    //
     // The names each open scope declares and the names the module exports, for the early errors
     // of ts-parse-scopes.zig.
     //
@@ -442,6 +449,7 @@ pub fn init_parser(
         .context = module_context,
         .cover_initializer_location = null,
         .yield_or_await_location = null,
+        .pending_await_location = null,
         .scope_state = undefined,
     };
     parse_scopes.init_scope_state(&parser.scope_state);

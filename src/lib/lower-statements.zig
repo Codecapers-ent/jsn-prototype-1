@@ -2,7 +2,8 @@
 // Lowers statements and scopes to IR: opening a scope (frame slots for its bindings, a heap
 // environment for its captured ones, EMPTY for its TDZ bindings, its hoisted functions), blocks,
 // variable declarations, if, while, do-while, for with per-iteration bindings, switch, labels,
-// break and continue, return, throw and try with catch and finally. Every exit that leaves a
+// break and continue, return, throw, try with catch and finally, and the disposal of `using` and
+// `await using` declarations' values when their statement list ends. Every exit that leaves a
 // finally block runs it first and every exit that leaves a for-of loop closes its iterator:
 // emit_exit walks the stack of control entries and sends the exit through each in turn.
 //
@@ -236,9 +237,127 @@ pub fn lower_statement_list(
     function: *FunctionLowering,
     statements: NodeList,
 ) Allocator.Error!void {
-    for (syntax_tree.node_list_items(function.module.tree, statements)) |statement| {
-        try lower_statement(gpa, function, statement);
+    const items = syntax_tree.node_list_items(function.module.tree, statements);
+    try lower_statement_items(gpa, function, items);
+}
+
+//
+// Appends the statements `items`, a block, a function body or a module body, in order. From the
+// first `using` or `await using` declaration on, they run in lower_using_items, which disposes of
+// the declared values when the list ends.
+//
+pub fn lower_statement_items(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    items: []const NodeIndex,
+) Allocator.Error!void {
+    for (items, 0..) |item, index| {
+        if (using_kind_of(function, item) != null) {
+            try lower_using_items(gpa, function, items[index..]);
+            return;
+        }
+        try lower_statement(gpa, function, item);
     }
+}
+
+//
+// Returns the kind of `node` when it is a `using` or `await using` declaration, else null.
+//
+pub fn using_kind_of(function: *FunctionLowering, node: NodeIndex) ?syntax_tree.VariableKind {
+    const data = lower_context.node_of(function, node).data;
+    if (data != .variable_declaration) {
+        return null;
+    }
+    const kind = data.variable_declaration.kind;
+    if (kind != .using and kind != .@"await using") {
+        return null;
+    }
+    return kind;
+}
+
+//
+// Appends the statements `items` of a list from its first `using` or `await using` declaration
+// on, like a try statement with a finally block: however the statements end (falling off the end,
+// a throw, a break, continue or return), the values the declarations added to the list's stack
+// are disposed of, last first, then the list goes on the same way, unless disposing threw. A
+// list with an `await using` declaration disposes with an async stack and awaits the disposal.
+//
+pub fn lower_using_items(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    items: []const NodeIndex,
+) Allocator.Error!void {
+    assert(items.len >= 1);
+    assert(using_kind_of(function, items[0]) != null);
+
+    const first_await = __lower_using_items_first_await(function, items);
+    const mark = slot_mark(function);
+    const stack = new_slot(function);
+    const is_async = new_slot(function);
+    var flag = values.false_value;
+    if (first_await != null) {
+        flag = values.true_value;
+    }
+    try constant(gpa, function, is_async, flag);
+    try call(gpa, function, stack, "jsn_using_stack", &.{is_async});
+    const outer = function.handler;
+    const after = new_label(function);
+    const index = try push_control(gpa, function, .finally);
+    const finally_label = new_label(function);
+    const throw_label = new_label(function);
+    {
+        const entry = &function.control.items[index];
+        entry.finally_label = finally_label;
+        entry.completion_slot = new_slot(function);
+        entry.value_slot = new_slot(function);
+    }
+    const completion = function.control.items[index].completion_slot;
+    const thrown = function.control.items[index].value_slot;
+    try constant(gpa, function, thrown, values.empty_value);
+    const saved_stack = function.using_stack;
+    function.using_stack = stack;
+    function.handler = throw_label;
+    for (items) |item| {
+        try lower_statement(gpa, function, item);
+    }
+    function.using_stack = saved_stack;
+    try constant(gpa, function, completion, lower_context.completion_normal);
+    try jump(gpa, function, finally_label);
+    try place(gpa, function, throw_label);
+    try call_infallible(gpa, function, thrown, "jsn_catch_completion", &.{});
+    try constant(gpa, function, completion, lower_context.completion_throw);
+    try place(gpa, function, finally_label);
+    function.handler = outer;
+    var entry = function.control.pop().?;
+    defer entry.exits.deinit(gpa);
+    const disposed = new_slot(function);
+    try call(gpa, function, disposed, "jsn_using_dispose", &.{ stack, thrown });
+    if (first_await) |declaration| {
+        if (function.kind == .async_module_body) {
+            try lower_expressions.lower_top_level_await(gpa, function, declaration, disposed);
+        } else {
+            try call(gpa, function, disposed, "jsn_await", &.{disposed});
+        }
+    }
+    try emit_finally_dispatch(gpa, function, &entry, index, thrown, after);
+    try place(gpa, function, after);
+    release_slots(function, mark);
+}
+
+//
+// Returns the first `await using` declaration among `items`, whose list then disposes with an
+// async stack, or null.
+//
+pub fn __lower_using_items_first_await(
+    function: *FunctionLowering,
+    items: []const NodeIndex,
+) ?NodeIndex {
+    for (items) |item| {
+        if (using_kind_of(function, item) == .@"await using") {
+            return item;
+        }
+    }
+    return null;
 }
 
 //
@@ -370,6 +489,9 @@ pub fn lower_variable_declaration(
         if (declaration.init) |init| {
             const name = lower_references.target_name(function, declaration.id);
             try lower_expressions.lower_named_expression(gpa, function, init, value, name);
+            if (fields.kind == .using or fields.kind == .@"await using") {
+                try __lower_variable_declaration_add_using(gpa, function, fields.kind, value);
+            }
             try lower_patterns.bind_pattern(gpa, function, declaration.id, value, mode);
         } else if (mode == .initialize) {
             try constant(gpa, function, value, values.undefined_value);
@@ -377,6 +499,30 @@ pub fn lower_variable_declaration(
         }
         release_slots(function, mark);
     }
+}
+
+//
+// Appends the call that adds `value`, a `using` or `await using` declaration's value, to the
+// stack of the statement list being lowered, before the declaration binds it.
+//
+pub fn __lower_variable_declaration_add_using(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    kind: syntax_tree.VariableKind,
+    value: ir.Slot,
+) Allocator.Error!void {
+    assert(function.using_stack != no_index);
+    assert(kind == .using or kind == .@"await using");
+
+    const mark = slot_mark(function);
+    const is_await = new_slot(function);
+    var flag = values.false_value;
+    if (kind == .@"await using") {
+        flag = values.true_value;
+    }
+    try constant(gpa, function, is_await, flag);
+    try call(gpa, function, null, "jsn_using_add", &.{ function.using_stack, value, is_await });
+    release_slots(function, mark);
 }
 
 //
@@ -729,6 +875,28 @@ pub fn lower_try(
     var entry = function.control.pop().?;
     defer entry.exits.deinit(gpa);
     try lower_statement(gpa, function, finalizer);
+    try emit_finally_dispatch(gpa, function, &entry, index, thrown, after);
+    try place(gpa, function, after);
+    release_slots(function, mark);
+}
+
+//
+// Appends the end of a finally block, whose control entry `entry`, popped from index `index`,
+// kept its completion: a throw rethrows `thrown`, each exit that went through the block goes on
+// outward, and a normal completion jumps to `after`.
+//
+pub fn emit_finally_dispatch(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    entry: *const ControlEntry,
+    index: u32,
+    thrown: ir.Slot,
+    after: ir.Label,
+) Allocator.Error!void {
+    assert(entry.kind == .finally);
+    assert(index == function.control.items.len);
+
+    const completion = entry.completion_slot;
     const rethrow = new_label(function);
     try branch_if_equal(gpa, function, completion, lower_context.completion_throw, rethrow);
     var exit_labels: std.ArrayList(ir.Label) = .empty;
@@ -751,8 +919,6 @@ pub fn lower_try(
         try place(gpa, function, exit_labels.items[exit_index]);
         try emit_exit_from(gpa, function, exit, function.return_slot, index);
     }
-    try place(gpa, function, after);
-    release_slots(function, mark);
 }
 
 //

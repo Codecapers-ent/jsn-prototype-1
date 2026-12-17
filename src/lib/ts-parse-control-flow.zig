@@ -209,6 +209,7 @@ pub fn __parse_switch_statement_cases(gpa: Allocator, parser: *Parser) ParseErro
                 return parser_module.fail(parser, parser.current.location, "Expected `}` here.");
             }
             const item = try parse_statements.parse_statement_list_item(gpa, parser);
+            try __parse_switch_check_using(parser, item);
             try parser_module.push_list_item(gpa, parser, item);
         }
         const consequent = try parser_module.finish_list(gpa, parser, consequent_start);
@@ -294,6 +295,14 @@ pub fn __parse_for_statement_after_parenthesis(
             return __parse_for_statement_fail_await(parser, where);
         }
         return parse_for_rest(gpa, parser, location, declaration);
+    }
+    if (try __parse_for_statement_is_using(gpa, parser)) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "jsn cannot read a `using` declaration in the head of a `for` statement yet. " ++
+                "Declare it in the loop's body.",
+        );
     }
     if (await_location != null and parser_module.is_keyword(parser, .@"async")) {
         //
@@ -636,6 +645,45 @@ pub fn parse_catch_clause(gpa: Allocator, parser: *Parser) ParseError!NodeIndex 
             .body = body,
         },
     });
+}
+
+//
+// Refuses `item`, a statement of a case or default clause, when it is a `using` or `await using`
+// declaration, which cannot stand directly in a clause, since a clause has no block of its own to
+// dispose of the value at the end of. A block in the clause can hold one.
+//
+pub fn __parse_switch_check_using(parser: *Parser, item: NodeIndex) SyntaxError!void {
+    const node = parser_module.node_pointer(parser, item);
+    if (node.data != .variable_declaration) {
+        return;
+    }
+    const kind = node.data.variable_declaration.kind;
+    if (kind != .using and kind != .@"await using") {
+        return;
+    }
+    return parser_module.fail(
+        parser,
+        node.location,
+        "A `using` declaration cannot stand directly in a `case` or `default` clause. " ++
+            "Put it in a block.",
+    );
+}
+
+//
+// Returns whether the head of a `for` statement, at the current token, starts with a `using` or
+// `await using` declaration: `using` and a name other than `of` on the same line, or `await`,
+// where it is a keyword, and `using` on the same line. `for (using of x)` iterates into the
+// variable `using`.
+//
+pub fn __parse_for_statement_is_using(gpa: Allocator, parser: *Parser) ParseError!bool {
+    if (try parse_statements.is_await_using_start(gpa, parser)) {
+        return true;
+    }
+    if (!try parse_statements.is_using_declaration_start(gpa, parser)) {
+        return false;
+    }
+    const after = try parser_module.peek(gpa, parser);
+    return after.keyword != .of or after.is_escaped;
 }
 
 test {

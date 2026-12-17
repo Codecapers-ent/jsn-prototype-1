@@ -82,6 +82,14 @@ pub const resource_kind = struct {
     // closure GetDisposeMethod makes does.
     //
     pub const sync_method: f64 = 3;
+
+    //
+    // A `using` declaration's value in a block that also holds an `await using` declaration, so
+    // the block disposes of its values with an async stack: calls the value's [Symbol.dispose]
+    // with the value as `this` and does not await what it returns. Before it, disposing awaits
+    // once if an `await using` of null or undefined asked for an await that has not happened.
+    //
+    pub const unawaited: f64 = 4;
 };
 
 //
@@ -262,33 +270,44 @@ pub fn use_body(comptime flavor: Flavor) NativeBody {
         fn body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             const stack = try pending_stack(rt, call.this, flavor, "use");
             const value = argument(call, 0);
-            if (value_module.is_nullish(value)) {
-                if (flavor.is_async) {
-                    add_resource(rt, stack, resource_kind.method, value, undefined_value);
-                }
-                return value;
-            }
-            if (!value_module.is_object(value)) {
-                return errors.throw_type_error(rt, "An object is expected with `using` declarations");
-            }
-            if (flavor.is_async) {
-                const async_key = runtime_state.well_known_symbol(rt, .async_dispose);
-                const async_method = try dispose_method(rt, value, async_key);
-                if (async_method != undefined_value) {
-                    add_resource(rt, stack, resource_kind.method, value, async_method);
-                    return value;
-                }
-            }
-            const key = runtime_state.well_known_symbol(rt, .dispose);
-            const method = try dispose_method(rt, value, key);
-            if (method == undefined_value) {
-                return errors.throw_not_callable(rt, key, "function");
-            }
-            const kind = if (flavor.is_async) resource_kind.sync_method else resource_kind.method;
-            add_resource(rt, stack, kind, value, method);
+            const sync_kind = if (flavor.is_async) resource_kind.sync_method else resource_kind.method;
+            try use_resource(rt, stack, value, flavor.is_async, sync_kind);
             return value;
         }
     }.body;
+}
+
+//
+// AddDisposableResource for use() and for `using` and `await using` declarations: adds `value`
+// with its dispose method, read now. With `is_await`, the value's [Symbol.asyncDispose] comes
+// first, and null or undefined adds a resource with no method, which makes disposing await once;
+// otherwise null and undefined add nothing. A value with only [Symbol.dispose] is added as a
+// resource of `sync_kind`. Any other value throws a TypeError.
+//
+pub fn use_resource(rt: *Runtime, stack: *DisposableStackObject, value: Value, is_await: bool, sync_kind: f64) Thrown!void {
+    if (value_module.is_nullish(value)) {
+        if (is_await) {
+            add_resource(rt, stack, resource_kind.method, value, undefined_value);
+        }
+        return;
+    }
+    if (!value_module.is_object(value)) {
+        return errors.throw_type_error(rt, "An object is expected with `using` declarations");
+    }
+    if (is_await) {
+        const async_key = runtime_state.well_known_symbol(rt, .async_dispose);
+        const async_method = try dispose_method(rt, value, async_key);
+        if (async_method != undefined_value) {
+            add_resource(rt, stack, resource_kind.method, value, async_method);
+            return;
+        }
+    }
+    const key = runtime_state.well_known_symbol(rt, .dispose);
+    const method = try dispose_method(rt, value, key);
+    if (method == undefined_value) {
+        return errors.throw_not_callable(rt, key, "function");
+    }
+    add_resource(rt, stack, sync_kind, value, method);
 }
 
 //
@@ -372,20 +391,32 @@ pub fn stack_dispose(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (stack.disposed != 0) {
         return undefined_value;
     }
+    try dispose_resources(rt, stack, null);
+    return undefined_value;
+}
+
+//
+// DisposeResources with the sync-dispose hint: marks the stack disposed and calls its resources,
+// last first. `earlier` is the error the block threw, or null; each error a resource throws is
+// joined over it. Throws the joined error when a resource threw, and returns otherwise, even when
+// `earlier` is set, so the caller goes on with the block's own completion.
+//
+pub fn dispose_resources(rt: *Runtime, stack: *DisposableStackObject, earlier: ?Value) Thrown!void {
     const resources = take_resources(rt, stack);
-    var thrown: ?Value = null;
+    var thrown: ?Value = earlier;
+    var has_thrown = false;
     var index = array.length_of(resources) / 3;
     while (index > 0) {
         index -= 1;
         const triple = array.dense_elements_of(resources)[index * 3 ..][0..3];
         _ = call_resource(rt, triple[0], triple[1], triple[2]) catch {
             thrown = combine_errors(rt, thrown, take_thrown(rt));
+            has_thrown = true;
         };
     }
-    if (thrown) |error_value| {
-        return runtime_state.throw_value(rt, error_value);
+    if (has_thrown) {
+        return runtime_state.throw_value(rt, thrown.?);
     }
-    return undefined_value;
 }
 
 //
@@ -394,7 +425,7 @@ pub fn stack_dispose(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn call_resource(rt: *Runtime, kind: Value, value: Value, method: Value) Thrown!Value {
     const kind_number = value_module.to_number_unchecked(kind);
-    if (kind_number == resource_kind.method) {
+    if (kind_number == resource_kind.method or kind_number == resource_kind.unawaited) {
         return function.call(rt, method, value, &.{});
     }
     if (kind_number == resource_kind.adopted) {
@@ -465,7 +496,14 @@ pub const async_state = struct {
     //
     pub const has_awaited: usize = 5;
 
-    pub const count: usize = 6;
+    //
+    // The error the block of an `await using` declaration threw, which disposing starts from, or
+    // EMPTY. The promise rejects only when the error thrown so far is another one, which a
+    // resource threw.
+    //
+    pub const earlier: usize = 6;
+
+    pub const count: usize = 7;
 };
 
 //
@@ -485,17 +523,27 @@ pub fn stack_dispose_async(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         promise.fulfill_promise(rt, result, undefined_value);
         return result;
     }
+    try start_async_dispose(rt, stack, result, empty_value);
+    return result;
+}
+
+//
+// DisposeResources with the async-dispose hint: marks the stack disposed and starts disposing of
+// its resources, last first, settling `result` once done. `earlier` is the error the block threw,
+// or EMPTY; `result` rejects only when a resource threw.
+//
+pub fn start_async_dispose(rt: *Runtime, stack: *DisposableStackObject, result: Value, earlier: Value) Thrown!void {
     const resources = take_resources(rt, stack);
     var values: [async_state.count]Value = undefined;
     values[async_state.promise_value] = result;
     values[async_state.resources] = resources;
     values[async_state.remaining] = value_module.from_number(@floatFromInt(array.length_of(resources) / 3));
-    values[async_state.thrown] = empty_value;
+    values[async_state.thrown] = earlier;
     values[async_state.needs_await] = value_module.false_value;
     values[async_state.has_awaited] = value_module.false_value;
+    values[async_state.earlier] = earlier;
     const state = array.create_array_from(rt, &values);
     try continue_async_dispose(rt, state);
-    return result;
 }
 
 //
@@ -511,9 +559,14 @@ pub fn continue_async_dispose(rt: *Runtime, state: Value) Thrown!void {
         if (remaining == 0) {
             break;
         }
+        const triple = array.dense_elements_of(resources)[(remaining - 1) * 3 ..][0..3];
+        const is_unawaited = value_module.to_number_unchecked(triple[0]) == resource_kind.unawaited;
+        if (is_unawaited and fields[async_state.needs_await] == value_module.true_value and fields[async_state.has_awaited] == value_module.false_value) {
+            fields[async_state.needs_await] = value_module.false_value;
+            return await_then_continue(rt, state, undefined_value);
+        }
         remaining -= 1;
         fields[async_state.remaining] = value_module.from_number(@floatFromInt(remaining));
-        const triple = array.dense_elements_of(resources)[remaining * 3 ..][0..3];
         if (triple[2] == undefined_value) {
             fields[async_state.needs_await] = value_module.true_value;
             continue;
@@ -522,6 +575,9 @@ pub fn continue_async_dispose(rt: *Runtime, state: Value) Thrown!void {
             record_async_error(rt, state, take_thrown(rt));
             continue;
         };
+        if (is_unawaited) {
+            continue;
+        }
         array.dense_elements_of(state)[async_state.has_awaited] = value_module.true_value;
         return await_then_continue(rt, state, result);
     }
@@ -531,7 +587,7 @@ pub fn continue_async_dispose(rt: *Runtime, state: Value) Thrown!void {
         return await_then_continue(rt, state, undefined_value);
     }
     const result = fields[async_state.promise_value];
-    if (fields[async_state.thrown] != empty_value) {
+    if (fields[async_state.thrown] != fields[async_state.earlier]) {
         promise.reject_promise(rt, result, fields[async_state.thrown]);
         return;
     }
@@ -657,6 +713,61 @@ pub fn return_undefined(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     _ = rt;
     _ = call;
     return undefined_value;
+}
+
+//
+// A new stack for the values of a block's `using` and `await using` declarations: a
+// DisposableStack, or an AsyncDisposableStack when `is_async`, as when the block holds an `await
+// using` declaration. The program never sees it.
+//
+pub fn create_using_stack(rt: *Runtime, is_async: bool) Value {
+    if (is_async) {
+        return create_stack(rt, .async_disposable_stack, runtime_state.intrinsic(rt, .async_disposable_stack_prototype));
+    }
+    return create_stack(rt, .disposable_stack, runtime_state.intrinsic(rt, .disposable_stack_prototype));
+}
+
+//
+// Adds the value of a `using` declaration, or of an `await using` one when `is_await`, to the
+// block's stack. A `using` value in a block that disposes with an async stack is not awaited.
+//
+pub fn add_using_value(rt: *Runtime, stack_value: Value, value: Value, is_await: bool) Thrown!void {
+    const stack = object_layout.layout_of(DisposableStackObject, stack_value);
+    assert(stack.disposed == 0);
+    const is_async_stack = object_layout.is_class(stack_value, .async_disposable_stack);
+    assert(is_async_stack or !is_await);
+    var sync_kind = resource_kind.method;
+    if (is_await) {
+        sync_kind = resource_kind.sync_method;
+    } else if (is_async_stack) {
+        sync_kind = resource_kind.unawaited;
+    }
+    try use_resource(rt, stack, value, is_await, sync_kind);
+}
+
+//
+// Disposes of a block's sync stack at its end. `earlier` is the error the block threw, or null
+// when it completed some other way. Throws when a value's dispose method threw.
+//
+pub fn dispose_using_stack(rt: *Runtime, stack_value: Value, earlier: ?Value) Thrown!void {
+    assert(object_layout.is_class(stack_value, .disposable_stack));
+    const stack = object_layout.layout_of(DisposableStackObject, stack_value);
+    assert(stack.disposed == 0);
+    try dispose_resources(rt, stack, earlier);
+}
+
+//
+// Disposes of a block's async stack at its end and returns a promise to await, which rejects
+// when a value's dispose method threw or its result rejected. `earlier` is the error the block
+// threw, or null.
+//
+pub fn dispose_using_stack_async(rt: *Runtime, stack_value: Value, earlier: ?Value) Thrown!Value {
+    assert(object_layout.is_class(stack_value, .async_disposable_stack));
+    const stack = object_layout.layout_of(DisposableStackObject, stack_value);
+    assert(stack.disposed == 0);
+    const result = promise.create_intrinsic_promise(rt);
+    try start_async_dispose(rt, stack, result, earlier orelse empty_value);
+    return result;
 }
 
 test {

@@ -2,7 +2,7 @@
 
 A smoke test of block scoping. It runs each `.js` file in `examples/language/block-scope` and its subfolders with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. A file that another example imports is checked as an entry too, since node runs it as one.
 
-The examples cover `let`, `const` and function declarations living only in their block while `var` belongs to the function, and loops making a new `let` binding for each iteration.
+The examples cover `let`, `const` and function declarations living only in their block while `var` belongs to the function, loops making a new `let` binding for each iteration, and `using` and `await using` declarations, whose values are disposed when their block ends.
 
 ```sh
 zig build

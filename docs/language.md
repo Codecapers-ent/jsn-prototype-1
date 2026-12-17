@@ -34,7 +34,7 @@ The folders of `examples/` hold a program for each area of the language and the 
 
 ## The grammar
 
-The parser reads every module with the whole grammar of an ECMAScript 2025 module. It accepts every module that a JavaScript engine accepts as an ECMAScript 2025 module and reports a syntax error, with its early errors, for the rest. [The parser's grammar](#the-parsers-grammar) gives the grammar, and the compiler compiles every module that keeps to it.
+The parser reads every module with the whole grammar of an ECMAScript 2025 module. It accepts every module that a JavaScript engine accepts as an ECMAScript 2025 module and reports a syntax error, with its early errors, for the rest. [The parser's grammar](#the-parsers-grammar) gives the grammar, and the compiler compiles every module that keeps to it. It also reads `using` and `await using` declarations, from ECMAScript 2026's explicit resource management, which [using-declarations.md](using-declarations.md) explains.
 
 A module whose file ends in `.ts`, `.mts`, `.cts` or `.tsx` is TypeScript, and the compiler reads it with the TypeScript parser and the grammar in [The TypeScript grammar](#the-typescript-grammar).
 
@@ -50,7 +50,8 @@ The grammar is in EBNF (ISO 14977). Text in double quotes is a terminal: a punct
 module                    = { module_item } ;
 module_item               = import_declaration | export_declaration | statement_list_item ;
 statement_list_item       = statement | declaration ;
-declaration               = function_declaration | class_declaration | lexical_declaration ;
+declaration               = function_declaration | class_declaration | lexical_declaration
+                          | using_declaration | await_using_declaration ;
 
 statement                 = block_statement | variable_statement | empty_statement
                           | expression_statement | if_statement | do_while_statement
@@ -66,6 +67,16 @@ variable_declaration_list = variable_declaration , { "," , variable_declaration 
 variable_declaration      = binding_target , [ "=" , assignment_expression ] ;
                             (* A const declaration and a pattern need the initializer,
                                except as the binding of a for-in or for-of statement. *)
+using_declaration         = "using" , using_binding_list , ";" ;
+                            (* No line terminator after "using", and the next token is an
+                               identifier. Not directly in a case or default clause. *)
+await_using_declaration   = "await" , "using" , using_binding_list , ";" ;
+                            (* Only where "await" is an operator, with no line terminator
+                               after "await" or "using". Not directly in a case clause. *)
+using_binding_list        = using_binding , { "," , using_binding } ;
+using_binding             = binding_identifier , "=" , assignment_expression ;
+                            (* jsn does not read a using declaration in the head of a for,
+                               for-in or for-of statement yet. *)
 empty_statement           = ";" ;
 expression_statement      = expression , ";" ;
                             (* It cannot start with "{", "function", "class", "let [" or
@@ -407,6 +418,7 @@ type_parameter            = [ "const" ] , [ "in" ] , [ "out" ] , identifier ,
 
 ```ebnf
 declaration               = function_declaration | class_declaration | lexical_declaration
+                          | using_declaration | await_using_declaration
                           | type_alias_declaration | interface_declaration | enum_declaration
                           | namespace_declaration | ambient_declaration ;
 type_alias_declaration    = "type" , identifier , [ type_parameters ] , "=" , type , ";" ;
@@ -502,6 +514,13 @@ variable_declaration      = binding_target , [ "!" ] , [ type_annotation ] ,
                             [ "=" , assignment_expression ] ;
                             (* "!" is a definite assignment assertion, on a name with a type
                                and no initializer. *)
+using_binding             = binding_identifier , [ type_annotation ] , "=" ,
+                            assignment_expression ;
+for_binding               = ( "var" | "let" | "const" | "using" | "await" , "using" ) ,
+                            binding_target , [ type_annotation ]
+                          | left_hand_side_expression ;
+                            (* "using" and "await using" bind a name, in a for-of
+                               statement only. *)
 catch_clause              = "catch" , [ "(" , binding_target , [ type_annotation ] , ")" ] ,
                             block_statement ;
                             (* The type of a catch parameter is "any" or "unknown". *)
@@ -714,6 +733,10 @@ parameter                 = { decorator } , binding_target , [ "?" ] , [ type_an
 parameter_modifier        = "public" | "private" | "protected" | "readonly" | "override" ;
 variable_declaration      = binding_target , [ type_annotation ] ,
                             [ "=" , assignment_expression ] ;
+using_binding             = binding_identifier , [ type_annotation ] , "=" ,
+                            assignment_expression ;
+                            (* The TypeScript parser does not read a using declaration in
+                               the head of a for statement yet. *)
 arrow_function            = [ "async" ] , ( identifier | [ type_parameters ] , parameters ,
                             [ return_type_annotation ] ) , "=>" ,
                             ( function_body | assignment_expression ) ;
@@ -782,6 +805,7 @@ export_declaration        = "export" , ( variable_statement | declaration | func
                                nothing. *)
 
 declaration               = function_declaration | class_declaration | lexical_declaration
+                          | using_declaration | await_using_declaration
                           | type_alias_declaration | interface_declaration
                           | enum_declaration | namespace_declaration
                           | ambient_declaration ;

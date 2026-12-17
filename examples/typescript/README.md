@@ -35,6 +35,7 @@ Every `.ts` file in a feature folder, searched recursively, is an example, and t
 | `type-assertions` | [test-typescript-type-assertions.sh](../../scripts/test-typescript-type-assertions.md) | Type assertions with `as`, `as const` and `satisfies`, and the non-null assertion `!`. |
 | `type-only-imports` | [test-typescript-type-only-imports.sh](../../scripts/test-typescript-type-only-imports.md) | `import type`, `export type { }` and `export { type X }`, which load nothing. |
 | `types` | [test-typescript-types.sh](../../scripts/test-typescript-types.md) | The types an annotation holds: unions, literals, arrays, tuples, generic, object and function types. |
+| `using` | [test-typescript-using.sh](../../scripts/test-typescript-using.md) | `using` and `await using` declarations, disposed when their block ends, and the errors they join. |
 
 ## Writing an example
 

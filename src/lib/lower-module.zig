@@ -797,9 +797,7 @@ pub fn compile_module_function(
     if (is_instantiate) {
         try emit_module_instantiation(gpa, &function);
     } else {
-        for (items) |item| {
-            try lower_statements.lower_statement(gpa, &function, item);
-        }
+        try lower_statements.lower_statement_items(gpa, &function, items);
     }
     const result = lower_context.new_slot(&function);
     try lower_context.constant(gpa, &function, result, values.undefined_value);

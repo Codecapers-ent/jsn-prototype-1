@@ -709,7 +709,8 @@ pub fn __declare_lexical_default(
 }
 
 //
-// Declares the bindings of one statement when it is a let, const, class or function declaration.
+// Declares the bindings of one statement when it is a let, const, using, await using, class or
+// function declaration. Only a `let` binding can be assigned.
 //
 pub fn __declare_lexical_one(
     gpa: Allocator,
@@ -723,7 +724,7 @@ pub fn __declare_lexical_one(
                 return;
             }
             var kind: BindingKind = .let_binding;
-            if (declaration.kind == .@"const") {
+            if (declaration.kind != .let) {
                 kind = .const_binding;
             }
             const declarators = syntax_tree.node_list_items(
@@ -1210,7 +1211,12 @@ pub fn analyse_node(
             }
             try analyse_for_each(gpa, analyser, node_index, fields.left, fields.right, fields.body);
         },
-        .variable_declaration => |fields| try analyse_list(gpa, analyser, fields.declarations),
+        .variable_declaration => |fields| {
+            if (fields.kind == .@"await using") {
+                __analyse_node_note_await(analyser);
+            }
+            try analyse_list(gpa, analyser, fields.declarations);
+        },
         .variable_declarator => |fields| {
             try analyse_node(gpa, analyser, fields.id);
             if (fields.init) |init| {
@@ -1246,8 +1252,8 @@ pub fn __analyse_node_export_local(
 }
 
 //
-// Records an `await` or `for await` at the current place: at the top level of the module it
-// makes the module body async.
+// Records an `await`, `for await` or `await using` at the current place: at the top level of the
+// module it makes the module body async.
 //
 pub fn __analyse_node_note_await(analyser: *Analyser) void {
     const scopes = analyser.analysis.scopes.items;

@@ -46,6 +46,12 @@ When work on jsn turns up another design flaw or weird behaviour that the new mo
 
 **Fix.** Make a missing semicolon a compile error where the two parses differ: after `return`, `throw`, `break`, `continue` and `yield` followed by a line break and an expression, and before a line that starts with `(`, `[`, `/`, `+`, `-` or a template literal.
 
+### `using` is a name and a keyword
+
+**Problem.** `using` starts a declaration only when a name follows it on the same line, and is an ordinary name everywhere else, so `using x = f()` disposes of `x` when its block ends while `using\nx = f()` is the name `using` followed by an assignment to `x`, which disposes of nothing. `await using x = f()` declares, while `await using` alone awaits a variable named `using`, and `for (using of items)` binds a loop variable named `using`. A reader, and a parser looking one token ahead, cannot tell which until two tokens later. jsn reads all of these in `parse-statements.zig` and `ts-parse-statements.zig`, with the `await` case left in `pending_await_location`, as [using-declarations.md](using-declarations.md) explains.
+
+**Fix.** Make `using` a reserved word, so it can never be a name, and refuse a line break between `using` and the name it binds.
+
 ### Implicit globals and `with`
 
 **Problem.** Outside strict code, assigning to an undeclared name makes a global variable, and `with` makes what a name refers to depend on run-time values. ES modules, which is all jsn compiles, are already strict code, so jsn already rejects both.
