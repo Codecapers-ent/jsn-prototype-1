@@ -14,7 +14,11 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const module_records = @import("../module-records.zig");
 const node_diff = @import("node-diff.zig");
+const node_comparisons = @import("node-comparisons.zig");
 const node_debounce = @import("node-debounce.zig");
+const node_errors = @import("node-errors.zig");
+const node_mime = @import("node-mime.zig");
+const node_typescript_decorators = @import("node-typescript-decorators.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
 const node_events = @import("node-events.zig");
 const node_abort = @import("node-abort.zig");
@@ -106,6 +110,14 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_debounce.evaluate_debounce(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/util/throttle")) {
         try node_throttle.evaluate_throttle(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/errors")) {
+        try node_errors.evaluate_errors(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/mime")) {
+        try node_mime.evaluate_mime(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/typescript-decorators")) {
+        try node_typescript_decorators.evaluate_typescript_decorators(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/util/comparisons")) {
+        try node_comparisons.evaluate_comparisons(rt, index);
     } else if (std.mem.eql(u8, path, "node:util/types")) {
         try evaluate_util_types(rt, index);
     } else {

@@ -1,0 +1,1366 @@
+//
+// Tests node-errors.zig: the exports of node:internal/errors against a full runtime,
+// made through create_errors as evaluate_errors makes them: the coded error classes
+// and their messages, describeReceived, genericNodeError, AbortError, the validators,
+// the kValidateObject constants and inspect.
+//
+
+const std = @import("std");
+const array_module = @import("../array.zig");
+const bigint = @import("../bigint.zig");
+const define = @import("define.zig");
+const function = @import("../function.zig");
+const node_errors = @import("node-errors.zig");
+const node_shared = @import("node-shared.zig");
+const object = @import("../object.zig");
+const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const test_runtime = @import("../test-runtime.zig");
+const value_module = @import("../value.zig");
+
+const testing = std.testing;
+const Runtime = runtime_state.Runtime;
+const Value = value_module.Value;
+const undefined_value = value_module.undefined_value;
+
+//
+// Returns property `name` of `target`, failing the test when reading it throws.
+//
+fn property(rt: *Runtime, target: Value, name: []const u8) !Value {
+    return object.get_property(rt, target, define.key_of(rt, name));
+}
+
+//
+// Returns the text of a Latin-1 string value, failing the test when it is not one.
+//
+fn text_of(rt: *Runtime, value: Value) ![]const u8 {
+    try testing.expect(value_module.is_string(value));
+    const units = string.units_of(rt, value);
+    try testing.expect(units.latin1 != null);
+    return units.latin1.?;
+}
+
+//
+// Returns a string value for ASCII text.
+//
+fn text(rt: *Runtime, bytes: []const u8) Value {
+    return node_shared.text_value(rt, bytes);
+}
+
+//
+// Returns a number value.
+//
+fn number(value: f64) Value {
+    return value_module.from_number(value);
+}
+
+//
+// Returns the export `name` from the shared state create_errors made.
+//
+fn export_of(rt: *Runtime, state: Value, name: []const u8) !Value {
+    return node_shared.state_get(rt, state, name);
+}
+
+//
+// Calls `callee` with `arguments`, failing the test when it throws, and returns what
+// it returned.
+//
+fn call_value(rt: *Runtime, callee: Value, arguments: []const Value) !Value {
+    const outcome = test_runtime.outcome_of(
+        rt,
+        function.call(rt, callee, undefined_value, arguments),
+    );
+    switch (outcome) {
+        .value => |value| return value,
+        .thrown => return error.TestUnexpectedThrow,
+    }
+}
+
+//
+// Calls `callee` with `arguments`, failing the test when it returns, and returns the
+// value it threw.
+//
+fn call_thrown(rt: *Runtime, callee: Value, arguments: []const Value) !Value {
+    const outcome = test_runtime.outcome_of(
+        rt,
+        function.call(rt, callee, undefined_value, arguments),
+    );
+    switch (outcome) {
+        .value => return error.TestExpectedThrow,
+        .thrown => |thrown| return thrown,
+    }
+}
+
+//
+// Constructs `constructor` with `arguments`, failing the test when it throws, and
+// returns the error it made.
+//
+fn construct_value(rt: *Runtime, constructor: Value, arguments: []const Value) !Value {
+    const outcome = test_runtime.outcome_of(
+        rt,
+        function.construct(rt, constructor, arguments, constructor),
+    );
+    switch (outcome) {
+        .value => |value| return value,
+        .thrown => return error.TestUnexpectedThrow,
+    }
+}
+
+//
+// Checks an error value carries the name, code and message given.
+//
+fn expect_error(
+    rt: *Runtime,
+    error_value: Value,
+    name: []const u8,
+    code: []const u8,
+    message: []const u8,
+) !void {
+    try testing.expect(value_module.is_object(error_value));
+    try testing.expectEqualStrings(name, try text_of(rt, try property(rt, error_value, "name")));
+    try testing.expectEqualStrings(code, try text_of(rt, try property(rt, error_value, "code")));
+    const actual = try property(rt, error_value, "message");
+    try testing.expectEqualStrings(message, try text_of(rt, actual));
+}
+
+//
+// Checks constructing the export `name` with `arguments` makes an error with the base
+// name, code and message given, whose toString gives "Name [code]: message".
+//
+fn expect_constructed(
+    rt: *Runtime,
+    state: Value,
+    name: []const u8,
+    arguments: []const Value,
+    base_name: []const u8,
+    code: []const u8,
+    message: []const u8,
+) !void {
+    const constructor = try export_of(rt, state, name);
+    const made = try construct_value(rt, constructor, arguments);
+    try expect_error(rt, made, base_name, code, message);
+    const prototype = try property(rt, constructor, "prototype");
+    try testing.expectEqual(prototype, try object.get_prototype_of(rt, made));
+    const to_string = try property(rt, prototype, "toString");
+    const outcome = test_runtime.outcome_of(rt, function.call(rt, to_string, made, &.{}));
+    switch (outcome) {
+        .value => |value| {
+            var buffer: [512]u8 = undefined;
+            const expected = try std.fmt.bufPrint(
+                &buffer,
+                "{s} [{s}]: {s}",
+                .{ base_name, code, message },
+            );
+            try testing.expectEqualStrings(expected, try text_of(rt, value));
+        },
+        .thrown => return error.TestUnexpectedThrow,
+    }
+}
+
+//
+// Checks calling the validator export `name` with `arguments` throws an error with
+// the name, code and message given.
+//
+fn expect_validator_throws(
+    rt: *Runtime,
+    state: Value,
+    name: []const u8,
+    arguments: []const Value,
+    error_name: []const u8,
+    code: []const u8,
+    message: []const u8,
+) !void {
+    const validator = try export_of(rt, state, name);
+    const thrown = try call_thrown(rt, validator, arguments);
+    try expect_error(rt, thrown, error_name, code, message);
+}
+
+//
+// Checks calling the validator export `name` with `arguments` returns undefined.
+//
+fn expect_validator_passes(
+    rt: *Runtime,
+    state: Value,
+    name: []const u8,
+    arguments: []const Value,
+) !void {
+    const validator = try export_of(rt, state, name);
+    const returned = try call_value(rt, validator, arguments);
+    try testing.expectEqual(undefined_value, returned);
+}
+
+//
+// Returns an array holding `values`.
+//
+fn array_of(rt: *Runtime, values: []const Value) Value {
+    return array_module.create_array_from(rt, values);
+}
+
+//
+// Returns an object holding `values` under `names`, in order.
+//
+fn object_with(rt: *Runtime, names: []const []const u8, values: []const Value) Value {
+    const made = object.create_plain_object(rt);
+    for (names, values) |name, value| {
+        node_shared.define_data(rt, made, name, value, 7);
+    }
+    return made;
+}
+
+//
+// Returns the descriptor of property `name` of `target`, failing when it has none.
+//
+fn descriptor_of(rt: *Runtime, target: Value, name: []const u8) !object.PropertyDescriptor {
+    var descriptor: object.PropertyDescriptor = .{};
+    const found = try object.get_own_property(rt, target, define.key_of(rt, name), &descriptor);
+    try testing.expect(found);
+    return descriptor;
+}
+
+//
+// Checks a data descriptor's value and its writable, enumerable and configurable bits.
+//
+fn expect_data_descriptor(
+    descriptor: object.PropertyDescriptor,
+    value: Value,
+    writable: bool,
+    enumerable: bool,
+    configurable: bool,
+) !void {
+    try testing.expect(!object.is_accessor_descriptor(&descriptor));
+    try testing.expectEqual(value, descriptor.value);
+    const fields = object.descriptor_field;
+    try testing.expectEqual(writable, descriptor.fields & fields.writable != 0);
+    try testing.expectEqual(enumerable, descriptor.fields & fields.enumerable != 0);
+    try testing.expectEqual(configurable, descriptor.fields & fields.configurable != 0);
+}
+
+test "the exports are made in the JavaScript module's order with its names and lengths" {
+    //
+    // Every export is present in file order, the plain functions and classes carry the
+    // name and length their declarations gave them, the coded classes extend their
+    // base, and the kValidateObject constants hold node's bits.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const expected_names = [_][]const u8{
+        "describeReceived",                    "ERR_INVALID_ARG_TYPE",
+        "ERR_OUT_OF_RANGE",                    "ERR_INVALID_ARG_VALUE",
+        "ERR_UNHANDLED_ERROR",                 "ERR_MISSING_ARGS",
+        "ERR_INVALID_THIS",                    "ERR_ILLEGAL_CONSTRUCTOR",
+        "ERR_ENCODING_NOT_SUPPORTED",          "ERR_ENCODING_INVALID_ENCODED_DATA",
+        "ERR_FALSY_VALUE_REJECTION",           "ERR_INVALID_MIME_SYNTAX",
+        "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL",
+        "ERR_PARSE_ARGS_UNKNOWN_OPTION",       "ERR_THROTTLED",
+        "ERR_BUFFER_OUT_OF_BOUNDS",            "ERR_INVALID_BUFFER_SIZE",
+        "ERR_INVALID_STATE",                   "genericNodeError",
+        "validateBuffer",                      "ERR_UNKNOWN_ENCODING",
+        "AbortError",                          "validateNumber",
+        "validateInteger",                     "validateString",
+        "validateOneOf",                       "validateArray",
+        "validateStringArray",                 "validateBooleanArray",
+        "validateUnion",                       "validateBoolean",
+        "validateFunction",                    "kValidateObjectNone",
+        "kValidateObjectAllowNullable",        "kValidateObjectAllowArray",
+        "kValidateObjectAllowFunction",        "kValidateObjectAllowObjects",
+        "validateObject",                      "validateAbortSignal",
+        "inspect",
+    };
+    try testing.expectEqual(expected_names.len, node_errors.export_names.len);
+    for (expected_names, node_errors.export_names) |expected, actual| {
+        try testing.expectEqualStrings(expected, actual);
+        const value = try export_of(rt, state, actual);
+        try testing.expect(value != undefined_value);
+    }
+    const lengths = [_]struct { name: []const u8, length: f64 }{
+        .{ .name = "describeReceived", .length = 1 },
+        .{ .name = "genericNodeError", .length = 2 },
+        .{ .name = "validateBuffer", .length = 1 },
+        .{ .name = "AbortError", .length = 0 },
+        .{ .name = "validateNumber", .length = 2 },
+        .{ .name = "validateInteger", .length = 2 },
+        .{ .name = "validateString", .length = 2 },
+        .{ .name = "validateOneOf", .length = 3 },
+        .{ .name = "validateArray", .length = 2 },
+        .{ .name = "validateStringArray", .length = 2 },
+        .{ .name = "validateBooleanArray", .length = 2 },
+        .{ .name = "validateUnion", .length = 3 },
+        .{ .name = "validateBoolean", .length = 2 },
+        .{ .name = "validateFunction", .length = 2 },
+        .{ .name = "validateObject", .length = 2 },
+        .{ .name = "validateAbortSignal", .length = 2 },
+        .{ .name = "inspect", .length = 1 },
+    };
+    for (lengths) |entry| {
+        const value = try export_of(rt, state, entry.name);
+        const name = try property(rt, value, "name");
+        try testing.expectEqualStrings(entry.name, try text_of(rt, name));
+        const length = try property(rt, value, "length");
+        try testing.expectEqual(entry.length, value_module.to_number_unchecked(length));
+    }
+    const inspect_fn = try export_of(rt, state, "inspect");
+    try testing.expect(!object.is_constructor(inspect_fn));
+    try testing.expectEqual(undefined_value, try property(rt, inspect_fn, "prototype"));
+    const describe = try export_of(rt, state, "describeReceived");
+    try testing.expect(object.is_constructor(describe));
+    const constants = [_]struct { name: []const u8, value: f64 }{
+        .{ .name = "kValidateObjectNone", .value = 0 },
+        .{ .name = "kValidateObjectAllowNullable", .value = 1 },
+        .{ .name = "kValidateObjectAllowArray", .value = 2 },
+        .{ .name = "kValidateObjectAllowFunction", .value = 4 },
+        .{ .name = "kValidateObjectAllowObjects", .value = 6 },
+    };
+    for (constants) |entry| {
+        const value = try export_of(rt, state, entry.name);
+        try testing.expectEqual(entry.value, value_module.to_number_unchecked(value));
+    }
+    const type_error = runtime_state.intrinsic(rt, .type_error_constructor);
+    const range_error = runtime_state.intrinsic(rt, .range_error_constructor);
+    const error_constructor = runtime_state.intrinsic(rt, .error_constructor);
+    const bases = [_]struct { name: []const u8, base: Value, base_name: []const u8 }{
+        .{ .name = "ERR_INVALID_ARG_TYPE", .base = type_error, .base_name = "TypeError" },
+        .{ .name = "ERR_OUT_OF_RANGE", .base = range_error, .base_name = "RangeError" },
+        .{ .name = "ERR_UNHANDLED_ERROR", .base = error_constructor, .base_name = "Error" },
+        .{ .name = "AbortError", .base = error_constructor, .base_name = "AbortError" },
+    };
+    for (bases) |entry| {
+        const constructor = try export_of(rt, state, entry.name);
+        try testing.expectEqual(entry.base, try object.get_prototype_of(rt, constructor));
+        const base_prototype = try property(rt, entry.base, "prototype");
+        const prototype = try property(rt, constructor, "prototype");
+        try testing.expectEqual(base_prototype, try object.get_prototype_of(rt, prototype));
+        const name = try property(rt, constructor, "name");
+        try testing.expectEqualStrings(entry.base_name, try text_of(rt, name));
+        const length = try property(rt, constructor, "length");
+        try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(length));
+    }
+    const invalid_state = try export_of(rt, state, "ERR_INVALID_STATE");
+    const type_variant = try property(rt, invalid_state, "TypeError");
+    const range_variant = try property(rt, invalid_state, "RangeError");
+    try testing.expectEqual(type_error, try object.get_prototype_of(rt, type_variant));
+    try testing.expectEqual(range_error, try object.get_prototype_of(rt, range_variant));
+    const variant_descriptor = try descriptor_of(rt, invalid_state, "TypeError");
+    try expect_data_descriptor(variant_descriptor, type_variant, true, true, true);
+}
+
+test "each coded error class builds node's message and carries its code" {
+    //
+    // Every ERR_ constructor, constructed with sample arguments, gives an error with
+    // its base's name, its code as an enumerable assigned property, node's message and
+    // the "Name [code]: message" toString.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_INVALID_ARG_TYPE",
+        &.{ text(rt, "x"), text(rt, "string"), number(1) },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"x\" argument must be of type string. Received type number (1)",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_OUT_OF_RANGE",
+        &.{ text(rt, "x"), text(rt, ">= 0"), number(-1) },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"x\" is out of range. It must be >= 0. Received -1",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_INVALID_ARG_VALUE",
+        &.{ text(rt, "x"), number(1) },
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+        "The argument 'x' is invalid. Received 1",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_UNHANDLED_ERROR",
+        &.{},
+        "Error",
+        "ERR_UNHANDLED_ERROR",
+        "Unhandled error.",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_UNHANDLED_ERROR",
+        &.{text(rt, "boom")},
+        "Error",
+        "ERR_UNHANDLED_ERROR",
+        "Unhandled error. (boom)",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_MISSING_ARGS",
+        &.{ text(rt, "a"), text(rt, "b"), text(rt, "c") },
+        "TypeError",
+        "ERR_MISSING_ARGS",
+        "The \"a\", \"b\", and \"c\" arguments must be specified",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_INVALID_THIS",
+        &.{text(rt, "Foo")},
+        "TypeError",
+        "ERR_INVALID_THIS",
+        "Value of \"this\" must be of type Foo",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_ILLEGAL_CONSTRUCTOR",
+        &.{},
+        "TypeError",
+        "ERR_ILLEGAL_CONSTRUCTOR",
+        "Illegal constructor",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_ENCODING_NOT_SUPPORTED",
+        &.{text(rt, "utf-99")},
+        "RangeError",
+        "ERR_ENCODING_NOT_SUPPORTED",
+        "The \"utf-99\" encoding is not supported",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_ENCODING_INVALID_ENCODED_DATA",
+        &.{text(rt, "utf8")},
+        "TypeError",
+        "ERR_ENCODING_INVALID_ENCODED_DATA",
+        "The encoded data was not valid for encoding utf8",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_FALSY_VALUE_REJECTION",
+        &.{},
+        "Error",
+        "ERR_FALSY_VALUE_REJECTION",
+        "Promise was rejected with falsy value",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_INVALID_MIME_SYNTAX",
+        &.{ text(rt, "type"), text(rt, "x/y z"), number(3) },
+        "TypeError",
+        "ERR_INVALID_MIME_SYNTAX",
+        "The MIME syntax for a type in \"x/y z\" is invalid at 3",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_INVALID_MIME_SYNTAX",
+        &.{ text(rt, "type"), text(rt, "x"), number(-1) },
+        "TypeError",
+        "ERR_INVALID_MIME_SYNTAX",
+        "The MIME syntax for a type in \"x\" is invalid",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_PARSE_ARGS_INVALID_OPTION_VALUE",
+        &.{text(rt, "a message of its own")},
+        "TypeError",
+        "ERR_PARSE_ARGS_INVALID_OPTION_VALUE",
+        "a message of its own",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_PARSE_ARGS_INVALID_OPTION_VALUE",
+        &.{number(42)},
+        "TypeError",
+        "ERR_PARSE_ARGS_INVALID_OPTION_VALUE",
+        "42",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL",
+        &.{text(rt, "foo")},
+        "TypeError",
+        "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL",
+        "Unexpected argument 'foo'. This command does not take positional arguments",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_PARSE_ARGS_UNKNOWN_OPTION",
+        &.{ text(rt, "--foo"), value_module.true_value },
+        "TypeError",
+        "ERR_PARSE_ARGS_UNKNOWN_OPTION",
+        "Unknown option '--foo'. To specify a positional argument starting with a " ++
+            "'-', place it at the end of the command after '--', as in '-- \"--foo\"",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_PARSE_ARGS_UNKNOWN_OPTION",
+        &.{ text(rt, "--foo"), value_module.false_value },
+        "TypeError",
+        "ERR_PARSE_ARGS_UNKNOWN_OPTION",
+        "Unknown option '--foo'",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_THROTTLED",
+        &.{},
+        "Error",
+        "ERR_THROTTLED",
+        "The call was dropped by the throttled function",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_BUFFER_OUT_OF_BOUNDS",
+        &.{},
+        "RangeError",
+        "ERR_BUFFER_OUT_OF_BOUNDS",
+        "Attempt to access memory outside buffer bounds",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_BUFFER_OUT_OF_BOUNDS",
+        &.{text(rt, "buf")},
+        "RangeError",
+        "ERR_BUFFER_OUT_OF_BOUNDS",
+        "\"buf\" is outside of buffer bounds",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_INVALID_BUFFER_SIZE",
+        &.{number(8)},
+        "RangeError",
+        "ERR_INVALID_BUFFER_SIZE",
+        "Buffer size must be a multiple of 8",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_INVALID_STATE",
+        &.{text(rt, "bad")},
+        "Error",
+        "ERR_INVALID_STATE",
+        "Invalid state: bad",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_UNKNOWN_ENCODING",
+        &.{text(rt, "utf-99")},
+        "TypeError",
+        "ERR_UNKNOWN_ENCODING",
+        "Unknown encoding: utf-99",
+    );
+    const invalid_state = try export_of(rt, state, "ERR_INVALID_STATE");
+    const type_variant = try property(rt, invalid_state, "TypeError");
+    const made = try construct_value(rt, type_variant, &.{text(rt, "bad")});
+    try expect_error(rt, made, "TypeError", "ERR_INVALID_STATE", "Invalid state: bad");
+    const range_variant = try property(rt, invalid_state, "RangeError");
+    const range_made = try construct_value(rt, range_variant, &.{text(rt, "bad")});
+    try expect_error(rt, range_made, "RangeError", "ERR_INVALID_STATE", "Invalid state: bad");
+    const constructor = try export_of(rt, state, "ERR_INVALID_ARG_TYPE");
+    const instance = try construct_value(
+        rt,
+        constructor,
+        &.{ text(rt, "x"), text(rt, "string"), number(1) },
+    );
+    const code_descriptor = try descriptor_of(rt, instance, "code");
+    const code_value = try property(rt, instance, "code");
+    try expect_data_descriptor(code_descriptor, code_value, true, true, true);
+    const name_descriptor = try descriptor_of(rt, constructor, "name");
+    const constructor_name = try property(rt, constructor, "name");
+    try expect_data_descriptor(name_descriptor, constructor_name, false, false, true);
+    const prototype_descriptor = try descriptor_of(rt, constructor, "prototype");
+    const prototype = try property(rt, constructor, "prototype");
+    try expect_data_descriptor(prototype_descriptor, prototype, false, false, false);
+    const to_string = try property(rt, prototype, "toString");
+    const to_string_descriptor = try descriptor_of(rt, prototype, "toString");
+    try expect_data_descriptor(to_string_descriptor, to_string, true, false, true);
+    const to_string_name = try property(rt, to_string, "name");
+    try testing.expectEqualStrings("toString", try text_of(rt, to_string_name));
+    const thrown = try call_thrown(rt, constructor, &.{});
+    try testing.expectEqualStrings(
+        "Class constructor NodeError cannot be invoked without 'new'",
+        try text_of(rt, try property(rt, thrown, "message")),
+    );
+}
+
+test "describeReceived writes a value as node writes it" {
+    //
+    // Null, undefined, each primitive kind, a function, an object with a constructor
+    // name, an object with none, and strings short, long and holding a quote.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const describe = try export_of(rt, state, "describeReceived");
+    const cases = [_]struct { value: Value, expected: []const u8 }{
+        .{ .value = value_module.null_value, .expected = "null" },
+        .{ .value = undefined_value, .expected = "undefined" },
+        .{ .value = bigint.from_integer(rt, 10), .expected = "type bigint (10n)" },
+        .{ .value = number(-0.0), .expected = "type number (-0)" },
+        .{ .value = number(0), .expected = "type number (0)" },
+        .{ .value = number(1.5), .expected = "type number (1.5)" },
+        .{ .value = value_module.true_value, .expected = "type boolean (true)" },
+        .{ .value = text(rt, "hi"), .expected = "type string ('hi')" },
+        .{ .value = text(rt, "it's"), .expected = "type string (\"it's\")" },
+        .{
+            .value = text(rt, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            .expected = "type string ('aaaaaaaaaaaaaaaaaaaaaaaaa...')",
+        },
+    };
+    for (cases) |case| {
+        const described = try call_value(rt, describe, &.{case.value});
+        try testing.expectEqualStrings(case.expected, try text_of(rt, described));
+    }
+    const symbol_constructor = test_runtime.lookup(rt, "Symbol");
+    const symbol = try call_value(rt, symbol_constructor, &.{text(rt, "x")});
+    const symbol_described = try call_value(rt, describe, &.{symbol});
+    try testing.expectEqualStrings("type symbol (Symbol(x))", try text_of(rt, symbol_described));
+    const validate_string = try export_of(rt, state, "validateString");
+    const function_described = try call_value(rt, describe, &.{validate_string});
+    try testing.expectEqualStrings(
+        "function validateString",
+        try text_of(rt, function_described),
+    );
+    const plain = object_with(rt, &.{"a"}, &.{number(1)});
+    const plain_described = try call_value(rt, describe, &.{plain});
+    try testing.expectEqualStrings("an instance of Object", try text_of(rt, plain_described));
+    const list = array_of(rt, &.{number(1)});
+    const list_described = try call_value(rt, describe, &.{list});
+    try testing.expectEqualStrings("an instance of Array", try text_of(rt, list_described));
+    const bare = object.create_object(rt, value_module.null_value);
+    const bare_described = try call_value(rt, describe, &.{bare});
+    const inspect_fn = try export_of(rt, state, "inspect");
+    const inspected = try call_value(rt, inspect_fn, &.{bare});
+    try testing.expectEqualStrings(try text_of(rt, inspected), try text_of(rt, bare_described));
+}
+
+test "ERR_INVALID_ARG_TYPE sorts the expected list as node writes it" {
+    //
+    // Type names, class names and other wording, alone and mixed, a property name, a
+    // name ending in " argument", and Object moving among the instances.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const constructor = try export_of(rt, state, "ERR_INVALID_ARG_TYPE");
+    const cases = [_]struct { arguments: []const Value, message: []const u8 }{
+        .{
+            .arguments = &.{
+                text(rt, "options.x"),
+                array_of(rt, &.{ text(rt, "string"), text(rt, "number") }),
+                value_module.true_value,
+            },
+            .message = "The \"options.x\" property must be one of type string or " ++
+                "number. Received type boolean (true)",
+        },
+        .{
+            .arguments = &.{
+                text(rt, "x"),
+                array_of(rt, &.{
+                    text(rt, "Buffer"),
+                    text(rt, "TypedArray"),
+                    text(rt, "DataView"),
+                }),
+                number(1),
+            },
+            .message = "The \"x\" argument must be an instance of Buffer, TypedArray, " ++
+                "or DataView. Received type number (1)",
+        },
+        .{
+            .arguments = &.{
+                text(rt, "x"),
+                array_of(rt, &.{ text(rt, "object"), text(rt, "Buffer") }),
+                number(1),
+            },
+            .message = "The \"x\" argument must be an instance of Buffer or Object. " ++
+                "Received type number (1)",
+        },
+        .{
+            .arguments = &.{ text(rt, "the first argument"), text(rt, "Function"), number(1) },
+            .message = "The the first argument must be of type function. " ++
+                "Received type number (1)",
+        },
+        .{
+            .arguments = &.{
+                text(rt, "x"),
+                array_of(rt, &.{ text(rt, "a string"), text(rt, "an object") }),
+                number(1),
+            },
+            .message = "The \"x\" argument must be one of a string or an object. " ++
+                "Received type number (1)",
+        },
+        .{
+            .arguments = &.{ text(rt, "x"), text(rt, "Iterable"), number(1) },
+            .message = "The \"x\" argument must be an instance of Iterable. " ++
+                "Received type number (1)",
+        },
+        .{
+            .arguments = &.{ text(rt, "x"), text(rt, "('a'|'b')"), number(1) },
+            .message = "The \"x\" argument must be ('a'|'b'). Received type number (1)",
+        },
+        .{
+            .arguments = &.{
+                text(rt, "x"),
+                array_of(rt, &.{ text(rt, "string"), text(rt, "Buffer"), text(rt, "a thing") }),
+                value_module.null_value,
+            },
+            .message = "The \"x\" argument must be of type string or an instance of " ++
+                "Buffer or a thing. Received null",
+        },
+        .{
+            .arguments = &.{
+                text(rt, "x"),
+                array_of(rt, &.{ text(rt, "string"), text(rt, "number"), text(rt, "boolean") }),
+                value_module.null_value,
+            },
+            .message = "The \"x\" argument must be one of type string, number, or " ++
+                "boolean. Received null",
+        },
+    };
+    for (cases) |case| {
+        const made = try construct_value(rt, constructor, case.arguments);
+        try expect_error(rt, made, "TypeError", "ERR_INVALID_ARG_TYPE", case.message);
+    }
+}
+
+test "ERR_OUT_OF_RANGE and ERR_INVALID_ARG_VALUE show the received value" {
+    //
+    // A large integer and a large BigInt with digit groups, a small BigInt, a property
+    // name with a reason, and an inspected value cut at 128 code units.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_OUT_OF_RANGE",
+        &.{ text(rt, "x"), text(rt, ">= 0"), number(123456789012) },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"x\" is out of range. It must be >= 0. Received 123_456_789_012",
+    );
+    const big = bigint.from_integer(rt, -123456789012);
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_OUT_OF_RANGE",
+        &.{ text(rt, "x"), text(rt, ">= 0"), big },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"x\" is out of range. It must be >= 0. Received -123_456_789_012n",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_OUT_OF_RANGE",
+        &.{ text(rt, "x"), text(rt, ">= 0"), bigint.from_integer(rt, 5) },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"x\" is out of range. It must be >= 0. Received 5n",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_INVALID_ARG_VALUE",
+        &.{ text(rt, "a.b"), text(rt, "v"), text(rt, "must be ok") },
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+        "The property 'a.b' must be ok. Received 'v'",
+    );
+    const constructor = try export_of(rt, state, "ERR_INVALID_ARG_VALUE");
+    const long = text(rt, "a" ** 200);
+    const made = try construct_value(rt, constructor, &.{ text(rt, "x"), long });
+    const message = try text_of(rt, try property(rt, made, "message"));
+    const opening = "The argument 'x' is invalid. Received '";
+    try testing.expect(std.mem.startsWith(u8, message, opening));
+    try testing.expect(std.mem.endsWith(u8, message, "..."));
+    try testing.expectEqual(opening.len + 127 + 3, message.len);
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_MISSING_ARGS",
+        &.{text(rt, "a")},
+        "TypeError",
+        "ERR_MISSING_ARGS",
+        "The \"a\" argument must be specified",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_MISSING_ARGS",
+        &.{ text(rt, "a"), text(rt, "b") },
+        "TypeError",
+        "ERR_MISSING_ARGS",
+        "The \"a\" and \"b\" arguments must be specified",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_MISSING_ARGS",
+        &.{},
+        "TypeError",
+        "ERR_MISSING_ARGS",
+        "The , and undefined arguments must be specified",
+    );
+}
+
+test "genericNodeError, AbortError and inspect give node's values" {
+    //
+    // genericNodeError assigns its properties onto an Error, AbortError carries its
+    // code, name, default message and cause and refuses options of the wrong type, and
+    // inspect writes a value with node's default options and a depth.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const generic = try export_of(rt, state, "genericNodeError");
+    const properties = object_with(
+        rt,
+        &.{ "code", "extra" },
+        &.{ text(rt, "X"), number(1) },
+    );
+    const made = try call_value(rt, generic, &.{ text(rt, "m"), properties });
+    try testing.expectEqualStrings("m", try text_of(rt, try property(rt, made, "message")));
+    try testing.expectEqualStrings("Error", try text_of(rt, try property(rt, made, "name")));
+    try testing.expectEqualStrings("X", try text_of(rt, try property(rt, made, "code")));
+    try testing.expectEqual(@as(f64, 1), value_module.to_number_unchecked(
+        try property(rt, made, "extra"),
+    ));
+    const code_descriptor = try descriptor_of(rt, made, "code");
+    const assigned_code = try property(rt, made, "code");
+    try expect_data_descriptor(code_descriptor, assigned_code, true, true, true);
+    const bare = try call_value(rt, generic, &.{number(42)});
+    try testing.expectEqualStrings("42", try text_of(rt, try property(rt, bare, "message")));
+    const abort_error = try export_of(rt, state, "AbortError");
+    const aborted = try construct_value(rt, abort_error, &.{});
+    try expect_error(rt, aborted, "AbortError", "ABORT_ERR", "The operation was aborted");
+    const name_descriptor = try descriptor_of(rt, aborted, "name");
+    const assigned_name = try property(rt, aborted, "name");
+    try expect_data_descriptor(name_descriptor, assigned_name, true, true, true);
+    const options = object_with(rt, &.{"cause"}, &.{number(42)});
+    const with_cause = try construct_value(rt, abort_error, &.{ undefined_value, options });
+    try expect_error(rt, with_cause, "AbortError", "ABORT_ERR", "The operation was aborted");
+    try testing.expectEqual(@as(f64, 42), value_module.to_number_unchecked(
+        try property(rt, with_cause, "cause"),
+    ));
+    const custom = try construct_value(
+        rt,
+        abort_error,
+        &.{ text(rt, "stopped"), value_module.null_value },
+    );
+    try expect_error(rt, custom, "AbortError", "ABORT_ERR", "stopped");
+    const outcome = test_runtime.outcome_of(
+        rt,
+        function.construct(rt, abort_error, &.{ text(rt, "m"), number(5) }, abort_error),
+    );
+    switch (outcome) {
+        .value => return error.TestExpectedThrow,
+        .thrown => |thrown| {
+            try expect_error(
+                rt,
+                thrown,
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type object. Received type number (5)",
+            );
+        },
+    }
+    const function_options = test_runtime.outcome_of(
+        rt,
+        function.construct(rt, abort_error, &.{ text(rt, "m"), generic }, abort_error),
+    );
+    switch (function_options) {
+        .value => return error.TestExpectedThrow,
+        .thrown => |thrown| {
+            try testing.expectEqualStrings(
+                "ERR_INVALID_ARG_TYPE",
+                try text_of(rt, try property(rt, thrown, "code")),
+            );
+        },
+    }
+    const no_new = try call_thrown(rt, abort_error, &.{});
+    try testing.expectEqualStrings(
+        "Class constructor AbortError cannot be invoked without 'new'",
+        try text_of(rt, try property(rt, no_new, "message")),
+    );
+    const other = try export_of(rt, state, "ERR_INVALID_STATE");
+    const subclassed = try function.construct(rt, abort_error, &.{}, other);
+    const other_prototype = try property(rt, other, "prototype");
+    try testing.expectEqual(other_prototype, try object.get_prototype_of(rt, subclassed));
+    const inspect_fn = try export_of(rt, state, "inspect");
+    const shown = try call_value(rt, inspect_fn, &.{text(rt, "x")});
+    try testing.expectEqualStrings("'x'", try text_of(rt, shown));
+    const nested = object_with(rt, &.{"a"}, &.{object_with(rt, &.{"b"}, &.{number(1)})});
+    const shallow = try call_value(rt, inspect_fn, &.{ nested, number(0) });
+    try testing.expectEqualStrings("{ a: [Object] }", try text_of(rt, shallow));
+    const with_options = object_with(rt, &.{"depth"}, &.{number(0)});
+    const by_options = try call_value(rt, inspect_fn, &.{ nested, with_options });
+    try testing.expectEqualStrings("{ a: [Object] }", try text_of(rt, by_options));
+}
+
+test "the number, string, boolean and function validators throw node's errors" {
+    //
+    // validateNumber with each bound and NaN, validateInteger with its defaults and
+    // bounds, and validateString, validateBoolean and validateFunction, passing and
+    // failing.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    try expect_validator_passes(rt, state, "validateNumber", &.{ number(1), text(rt, "n") });
+    try expect_validator_passes(
+        rt,
+        state,
+        "validateNumber",
+        &.{ number(std.math.nan(f64)), text(rt, "n") },
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateNumber",
+        &.{ text(rt, "x"), text(rt, "n") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"n\" argument must be of type number. Received type string ('x')",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateNumber",
+        &.{ number(-1), text(rt, "n"), number(0) },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"n\" is out of range. It must be >= 0. Received -1",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateNumber",
+        &.{ number(11), text(rt, "n"), undefined_value, number(10) },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"n\" is out of range. It must be <= 10. Received 11",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateNumber",
+        &.{ number(11), text(rt, "n"), number(0), number(10) },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"n\" is out of range. It must be >= 0 && <= 10. Received 11",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateNumber",
+        &.{ number(std.math.nan(f64)), text(rt, "n"), number(0) },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"n\" is out of range. It must be >= 0. Received NaN",
+    );
+    try expect_validator_passes(rt, state, "validateInteger", &.{ number(1), text(rt, "n") });
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateInteger",
+        &.{ text(rt, "x"), text(rt, "n") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"n\" argument must be of type number. Received type string ('x')",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateInteger",
+        &.{ number(1.5), text(rt, "n") },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"n\" is out of range. It must be an integer. Received 1.5",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateInteger",
+        &.{ number(11), text(rt, "n"), number(0), number(10) },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"n\" is out of range. It must be >= 0 && <= 10. Received 11",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateInteger",
+        &.{ number(9007199254740992), text(rt, "n") },
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+        "The value of \"n\" is out of range. It must be >= -9007199254740991 && " ++
+            "<= 9007199254740991. Received 9_007_199_254_740_992",
+    );
+    try expect_validator_passes(rt, state, "validateString", &.{ text(rt, "x"), text(rt, "s") });
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateString",
+        &.{ number(1), text(rt, "s") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"s\" argument must be of type string. Received type number (1)",
+    );
+    try expect_validator_passes(
+        rt,
+        state,
+        "validateBoolean",
+        &.{ value_module.true_value, text(rt, "b") },
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateBoolean",
+        &.{ number(1), text(rt, "b") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"b\" argument must be of type boolean. Received type number (1)",
+    );
+    const validate_string = try export_of(rt, state, "validateString");
+    try expect_validator_passes(
+        rt,
+        state,
+        "validateFunction",
+        &.{ validate_string, text(rt, "f") },
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateFunction",
+        &.{ number(1), text(rt, "f") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"f\" argument must be of type function. Received type number (1)",
+    );
+}
+
+test "the choice, array and buffer validators throw node's errors" {
+    //
+    // validateOneOf and validateUnion listing their choices, validateArray and its
+    // length, the string and boolean array validators naming the element, and
+    // validateBuffer with a view and without one.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const choices = array_of(
+        rt,
+        &.{ text(rt, "a"), text(rt, "b"), number(1), value_module.null_value },
+    );
+    try expect_validator_passes(
+        rt,
+        state,
+        "validateOneOf",
+        &.{ text(rt, "a"), text(rt, "x"), choices },
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateOneOf",
+        &.{ text(rt, "c"), text(rt, "x"), choices },
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+        "The argument 'x' must be one of: 'a', 'b', 1, null. Received 'c'",
+    );
+    const union_choices = array_of(rt, &.{ text(rt, "a"), text(rt, "b") });
+    try expect_validator_passes(
+        rt,
+        state,
+        "validateUnion",
+        &.{ text(rt, "b"), text(rt, "x"), union_choices },
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateUnion",
+        &.{ text(rt, "c"), text(rt, "x"), union_choices },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"x\" argument must be ('a|b'). Received type string ('c')",
+    );
+    const one = array_of(rt, &.{number(1)});
+    try expect_validator_passes(rt, state, "validateArray", &.{ one, text(rt, "a") });
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateArray",
+        &.{ number(1), text(rt, "a") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"a\" argument must be an instance of Array. Received type number (1)",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateArray",
+        &.{ one, text(rt, "a"), number(2) },
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+        "The argument 'a' must have a length of at least 2. Received [ 1 ]",
+    );
+    const strings = array_of(rt, &.{ text(rt, "a"), text(rt, "b") });
+    try expect_validator_passes(rt, state, "validateStringArray", &.{ strings, text(rt, "a") });
+    const mixed_strings = array_of(rt, &.{ text(rt, "a"), number(1) });
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateStringArray",
+        &.{ mixed_strings, text(rt, "a") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"a[1]\" argument must be of type string. Received type number (1)",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateStringArray",
+        &.{ number(1), text(rt, "a") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"a\" argument must be an instance of Array. Received type number (1)",
+    );
+    const booleans = array_of(rt, &.{ value_module.true_value, value_module.false_value });
+    try expect_validator_passes(rt, state, "validateBooleanArray", &.{ booleans, text(rt, "a") });
+    const mixed_booleans = array_of(rt, &.{ value_module.true_value, number(1) });
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateBooleanArray",
+        &.{ mixed_booleans, text(rt, "a") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"a[1]\" argument must be of type boolean. Received type number (1)",
+    );
+    const uint8_array = test_runtime.lookup(rt, "Uint8Array");
+    const view = try construct_value(rt, uint8_array, &.{number(1)});
+    try expect_validator_passes(rt, state, "validateBuffer", &.{view});
+    const array_buffer = test_runtime.lookup(rt, "ArrayBuffer");
+    const buffer = try construct_value(rt, array_buffer, &.{number(1)});
+    const data_view = test_runtime.lookup(rt, "DataView");
+    const data = try construct_value(rt, data_view, &.{buffer});
+    try expect_validator_passes(rt, state, "validateBuffer", &.{ data, text(rt, "buf") });
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateBuffer",
+        &.{number(1)},
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"buffer\" argument must be an instance of Buffer, TypedArray, or " ++
+            "DataView. Received type number (1)",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateBuffer",
+        &.{ buffer, text(rt, "buf") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"buf\" argument must be an instance of Buffer, TypedArray, or " ++
+            "DataView. Received an instance of ArrayBuffer",
+    );
+}
+
+test "validateObject and validateAbortSignal take node's options" {
+    //
+    // Each kValidateObject bit letting its value through and refusing it without the
+    // bit, and validateAbortSignal with undefined, a signal-like object, and values
+    // that read as no signal.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const plain = object.create_plain_object(rt);
+    try expect_validator_passes(rt, state, "validateObject", &.{ plain, text(rt, "o") });
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateObject",
+        &.{ value_module.null_value, text(rt, "o") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"o\" argument must be of type object. Received null",
+    );
+    try expect_validator_passes(
+        rt,
+        state,
+        "validateObject",
+        &.{ value_module.null_value, text(rt, "o"), number(1) },
+    );
+    const list = array_of(rt, &.{});
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateObject",
+        &.{ list, text(rt, "o") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"o\" argument must be of type object. Received an instance of Array",
+    );
+    try expect_validator_passes(rt, state, "validateObject", &.{ list, text(rt, "o"), number(2) });
+    const validate_string = try export_of(rt, state, "validateString");
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateObject",
+        &.{ validate_string, text(rt, "o") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"o\" argument must be of type object. Received function validateString",
+    );
+    try expect_validator_passes(
+        rt,
+        state,
+        "validateObject",
+        &.{ validate_string, text(rt, "o"), number(4) },
+    );
+    try expect_validator_passes(
+        rt,
+        state,
+        "validateObject",
+        &.{ list, text(rt, "o"), number(6) },
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateObject",
+        &.{ number(1), text(rt, "o"), number(7) },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"o\" argument must be of type object. Received type number (1)",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateObject",
+        &.{ undefined_value, text(rt, "o"), number(7) },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"o\" argument must be of type object. Received undefined",
+    );
+    try expect_validator_passes(
+        rt,
+        state,
+        "validateAbortSignal",
+        &.{ undefined_value, text(rt, "s") },
+    );
+    const signal = object_with(rt, &.{"aborted"}, &.{value_module.false_value});
+    try expect_validator_passes(rt, state, "validateAbortSignal", &.{ signal, text(rt, "s") });
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateAbortSignal",
+        &.{ plain, text(rt, "s") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"s\" argument must be an instance of AbortSignal. " ++
+            "Received an instance of Object",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateAbortSignal",
+        &.{ value_module.null_value, text(rt, "s") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"s\" argument must be an instance of AbortSignal. Received null",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateAbortSignal",
+        &.{ validate_string, text(rt, "s") },
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+        "The \"s\" argument must be an instance of AbortSignal. " ++
+            "Received function validateString",
+    );
+}
+
+test "the message helpers join and group as node writes them" {
+    //
+    // join_choices for two and three choices, add_numerical_separator for positive and
+    // negative digit text, is_class_name, type_name_of and the plain functions
+    // returning an object under new, as function declarations do.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const two = array_of(rt, &.{ text(rt, "a"), text(rt, "b") });
+    const joined_two = try node_errors.join_choices(rt, two, "or");
+    try testing.expectEqualStrings("a or b", try text_of(rt, joined_two));
+    const three = array_of(rt, &.{ text(rt, "a"), text(rt, "b"), text(rt, "c") });
+    const joined_three = try node_errors.join_choices(rt, three, "and");
+    try testing.expectEqualStrings("a, b, and c", try text_of(rt, joined_three));
+    const grouped = try node_errors.add_numerical_separator(rt, text(rt, "1234567"));
+    try testing.expectEqualStrings("1_234_567", try text_of(rt, grouped));
+    const grouped_negative = try node_errors.add_numerical_separator(rt, text(rt, "-1234"));
+    try testing.expectEqualStrings("-1_234", try text_of(rt, grouped_negative));
+    const ungrouped = try node_errors.add_numerical_separator(rt, text(rt, "123"));
+    try testing.expectEqualStrings("123", try text_of(rt, ungrouped));
+    try testing.expect(node_errors.is_class_name(rt, text(rt, "Buffer2")));
+    try testing.expect(!node_errors.is_class_name(rt, text(rt, "buffer")));
+    try testing.expect(!node_errors.is_class_name(rt, text(rt, "Buf-fer")));
+    try testing.expect(!node_errors.is_class_name(rt, text(rt, "")));
+    try testing.expectEqualStrings("object", node_errors.type_name_of(rt, text(rt, "Object")).?);
+    try testing.expect(node_errors.type_name_of(rt, text(rt, "Buffer")) == null);
+    try testing.expect(node_errors.type_name_of(rt, number(1)) == null);
+    const validate_string = try export_of(rt, state, "validateString");
+    const made = try construct_value(rt, validate_string, &.{ text(rt, "x"), text(rt, "s") });
+    try testing.expect(value_module.is_object(made));
+    const prototype = try property(rt, validate_string, "prototype");
+    try testing.expectEqual(prototype, try object.get_prototype_of(rt, made));
+    const describe = try export_of(rt, state, "describeReceived");
+    const described = try construct_value(rt, describe, &.{number(1)});
+    try testing.expect(value_module.is_object(described));
+    const describe_prototype = try property(rt, describe, "prototype");
+    try testing.expectEqual(describe_prototype, try object.get_prototype_of(rt, described));
+}
