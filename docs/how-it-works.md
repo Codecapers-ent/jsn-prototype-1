@@ -40,7 +40,7 @@ The linker runs once, on the calling thread, after every module has its machine 
 - **Startup.** A small startup routine is the executable's entry point. On macOS and Windows it gathers the addresses of the system library functions the runtime calls, then it calls `jsn_runtime_start`, which never returns.
 - **File formats.** The linker writes an ELF file for Linux, a Mach-O file for macOS, with its imports from libSystem and an ad-hoc code signature, and a PE file for Windows, with its imports from kernel32.dll and bcryptprimitives.dll. It streams the parts of the file to disk in order.
 
-[executables.md](executables.md) explains the layout, each file format, the startup routine and the platform layer for each operating system in full.
+[executables.md](executables.md) explains the layout, each file format, the startup routine and the platform layer for each operating system in full. [binary-layout.md](binary-layout.md) describes what ends up in the compiler, the runtime library files and a generated executable on each target, as measured from built files.
 
 ### Stage timings
 
