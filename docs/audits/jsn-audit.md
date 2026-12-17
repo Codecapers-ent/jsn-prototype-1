@@ -10,7 +10,7 @@ Date: 2026-12-17. The Zig code that replaced the embedded Node.js JavaScript was
 
 ## Commits reviewed
 
-The embedded JavaScript in `src/node/` was replaced with Zig over about 25 commits on 2026-12-17, from ac0a500 ("Banned embedded JavaScript and made seven Node modules native") to 8dedea7 ("Added os, process properties, URL, console, stream, Web Streams, fs and crypto"). The last JavaScript files were deleted in d74015f and 84b11ef. Before ac0a500, `src/lib/node-modules.zig` built 39 JavaScript files into the compiler with `@embedFile`.
+The embedded JavaScript in `src/node/` was replaced with Zig over about 25 commits on 2026-12-17, from ac0a500 ("Banned embedded JavaScript and made seven Node modules native") to 8dedea7 ("Added os, process properties, URL, console, stream, Web Streams, fs and crypto"). The 23 JavaScript files left over were deleted afterwards: 9 in d74015f to 685246b, and the last 14 (6,914 lines) in the commit that updated this note, so `src/node/` no longer exists. Before ac0a500, `src/lib/node-modules.zig` built 39 JavaScript files into the compiler with `@embedFile`.
 
 ## Code quality
 
@@ -21,7 +21,7 @@ The embedded JavaScript in `src/node/` was replaced with Zig over about 25 commi
 - **One very large commit.** 8dedea7 adds 74,173 lines across 115 files (os, URL, console, stream, Web Streams, fs and crypto) in one change, which is too big to review.
 - **Home-made cryptography.** `node-crypto-core.zig` implements AES-192, RIPEMD-160, AES-GCM, AES-CCM and ChaCha20-Poly1305 itself, because `std.crypto` lacks them or has only one-shot forms. Its unit tests are 1,435 lines; home-made cryptography needs checking against published test vectors.
 - **Module dispatch by string.** `evaluate_native_module` in `node-modules.zig` picks a module with 52 `std.mem.eql` comparisons on its path.
-- **Dead JavaScript left behind.** 23 JavaScript files (12,040 lines) stayed in `src/node/` after their Zig replacements, although CLAUDE.md asks for them to be removed. They were deleted later in d74015f and 84b11ef.
+- **Dead JavaScript left behind.** 23 JavaScript files (12,040 lines) stayed in `src/node/` after their Zig replacements, although CLAUDE.md asks for them to be removed. They have all been deleted since, and `src/node/` no longer exists.
 
 ## Binary check
 
