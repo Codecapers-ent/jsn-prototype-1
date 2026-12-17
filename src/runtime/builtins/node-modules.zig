@@ -13,6 +13,10 @@ const std = @import("std");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const module_records = @import("../module-records.zig");
+const node_diff = @import("node-diff.zig");
+const node_dom_exception = @import("node-dom-exception.zig");
+const node_primordials = @import("node-primordials.zig");
+const node_warnings = @import("node-warnings.zig");
 const object = @import("../object.zig");
 const program_info = @import("../program-info.zig");
 const property_table = @import("../property-table.zig");
@@ -42,6 +46,16 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try evaluate_globals_buffer(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/util/colors")) {
         try evaluate_colors(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/assert/myers_diff")) {
+        try node_diff.evaluate_myers_diff(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/util/diff")) {
+        try node_diff.evaluate_util_diff(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/dom-exception")) {
+        try node_dom_exception.evaluate_dom_exception(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/primordials")) {
+        try node_primordials.evaluate_primordials(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/warnings")) {
+        try node_warnings.evaluate_warnings(rt, index);
     } else if (std.mem.eql(u8, path, "node:module")) {
         try evaluate_module(rt, index);
     } else if (std.mem.eql(u8, path, "node:path/posix")) {
