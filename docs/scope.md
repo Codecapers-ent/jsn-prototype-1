@@ -107,6 +107,27 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 | `SlowBuffer` and the `noAssert` argument of the read and write methods | DEP0030, DEP0102 | Not there, as in node 26, which removed them. `Buffer.allocUnsafeSlow()` does what `SlowBuffer` did. |
 | `constants`, `domain`, `sys`, `_tls_common`, `_tls_wrap` and the `_http_*` modules | DEP0008, DEP0032, DEP0025, DEP0192, DEP0199 | Not in `builtinModules`, and `isBuiltin` gives `false`. jsn does not give the modules either. |
 
+## Left out because they are legacy
+
+New work on jsn adds no feature that its own language or platform calls legacy or deprecated, as [CLAUDE.md](../CLAUDE.md) says, and the compatibility checks leave such features out rather than count them as failures. These are left out so far:
+
+| Left out | Why it is legacy | What jsn does instead |
+| --- | --- | --- |
+| TypeScript's experimental decorators, `experimentalDecorators`, and the type metadata `emitDecoratorMetadata` adds | TypeScript keeps them for code written before ECMAScript's decorators, which TypeScript 5.0 took up in their place. | jsn reads ECMAScript's decorators, as [typescript-decorators.md](typescript-decorators.md) explains, so a program written for the experimental ones runs with ECMAScript's meaning. The [TypeScript compatibility check](../scripts/check-compat-typescript.md) leaves out the tests that set either option. |
+
+Some legacy features were in jsn before this rule and stay, since the rule is for new work: TypeScript's `module` keyword for a namespace, the erasing of decorators on a parameter, and ECMAScript's legacy features that [security.md](security.md) lists, such as `__proto__` and the `RegExp` legacy static accessors.
+
+## Left out of the compatibility checklists
+
+Each compatibility check counts only what jsn means to give. A check that node v26 fails itself is listed with the note "node v26 fails this too" and left out of the count in every checklist. Beyond that, each checklist leaves out:
+
+| Checklist | What it leaves out |
+| --- | --- |
+| [ECMAScript](../scripts/check-compat-esm.md) | The tests of the compatibility table that run source text with `eval` or a `Function` constructor, which jsn bans, and its tests past ES2025. Tests that need sloppy mode fail in node too, since every program is a module. |
+| [JavaScript standard library](../scripts/check-compat-stdlib.md) | Every entry of MDN's browser compatibility data that is not on the standards track, and every member node v26 does not have, such as one of a proposal node does not ship yet. |
+| [Node.js](../scripts/check-compat-node.md) | Every name node itself cannot reach from an ES module, such as `require` and `__dirname`, and every API node deprecates, as [Left out because Node.js deprecates them](#left-out-because-nodejs-deprecates-them) lists. |
+| [TypeScript](../scripts/check-compat-typescript.md) | The conformance tests that expect a compile error, that are more than one file, that test JavaScript files, helper libraries or output files, that are plain JavaScript, which measure nothing of TypeScript, and that turn on the experimental decorators, as [Left out because they are legacy](#left-out-because-they-are-legacy) lists. |
+
 ## What comes next for Node.js
 
 The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 16 December 2026 jsn passed 283 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
