@@ -1,15 +1,22 @@
 //
 // Encodes the startup code at an executable's entry point: a few instructions that align the
-// stack, put the operating system, the imports table, the runtime image's address and the
-// ProgramInfo record in the argument registers and call jsn_runtime_start, which never returns.
-// The addresses are left as fixups for the linker, which knows where everything goes.
+// stack, put the operating system, the imports table, the runtime image's address, the
+// ProgramInfo record and the program's arguments and environment in the argument registers and
+// call jsn_runtime_start, which never returns. The addresses are left as fixups for the linker,
+// which knows where everything goes.
 //
-// Linux starts the entry with the stack aligned and no return address, macOS's dyld calls it
-// like a C function, and Windows calls it with the Win64 convention. The stub aligns the stack
-// itself and calls the runtime with the C convention of the runtime image (System V on x86_64,
-// AAPCS64 on aarch64), so it is the same on every system but for the imports table. On Windows
-// each DLL's import address table ends with a zero entry, so the stub first copies the tables
-// one after another into the contiguous table the runtime reads.
+// Linux starts the entry with the stack aligned and no return address, the argument count at
+// the top of the stack, then the argument pointers, a zero pointer, the environment pointers
+// and a zero pointer; the stub passes that first stack address as the fifth argument and zero
+// as the sixth, and the runtime derives the two pointer tables from it. macOS's dyld calls the
+// entry like a C main function, with the argument count, the argument table and the environment
+// table in the first three registers; the stub moves the two tables to the fifth and sixth
+// argument registers before it overwrites the first registers. Windows passes zero for both,
+// and the runtime reads the command line and the environment through its imports there. The
+// stub aligns the stack itself and calls the runtime with the C convention of the runtime image
+// (System V on x86_64, AAPCS64 on aarch64). On Windows each DLL's import address table ends
+// with a zero entry, so the stub first copies the tables one after another into the contiguous
+// table the runtime reads.
 //
 
 const std = @import("std");
@@ -26,7 +33,7 @@ const Target = target_module.Target;
 //
 // The most bytes a stub takes.
 //
-pub const stub_size_max: u32 = 128;
+pub const stub_size_max: u32 = 160;
 
 //
 // The most fixups a stub has.
@@ -142,11 +149,25 @@ pub fn __encode_stub_x86_64(
     const encoder = x86_64_encoder;
     if (operating_system == .linux) {
         //
-        // `xor ebp, ebp` marks the outermost frame for debuggers, as the ELF ABI asks.
+        // `mov r8, rsp` keeps the initial stack address, where the argument count and the
+        // argument and environment tables lie, as the fifth argument, before the alignment
+        // below moves the stack pointer. `xor ebp, ebp` marks the outermost frame for
+        // debuggers, as the ELF ABI asks.
         //
+        __encode_stub_append(stub, &encoder.encode_mov_register64_register64(.r8, .rsp));
         __encode_stub_append(stub, &.{ 0x31, 0xED });
     }
     __encode_stub_append(stub, &encoder.encode_and_rsp_immediate8(-16));
+    if (operating_system == .macos) {
+        //
+        // dyld calls the entry with the argument count in rdi, the argument table in rsi and
+        // the environment table in rdx. `mov r8, rsi` and `mov r9, rdx` move the tables to
+        // the fifth and sixth argument registers before the instructions below overwrite rdi,
+        // rsi and rdx.
+        //
+        __encode_stub_append(stub, &encoder.encode_mov_register64_register64(.r8, .rsi));
+        __encode_stub_append(stub, &encoder.encode_mov_register64_register64(.r9, .rdx));
+    }
     if (operating_system == .windows) {
         __encode_stub_lea(stub, .rdi, .imports_table);
         for (os_imports.windows_libraries, 0..) |library, index| {
@@ -169,6 +190,21 @@ pub fn __encode_stub_x86_64(
     }
     __encode_stub_lea(stub, .rdx, .runtime_base);
     __encode_stub_lea(stub, .rcx, .program_info);
+    if (operating_system == .linux) {
+        //
+        // `xor r9d, r9d` passes zero as the sixth argument: the environment table's address
+        // follows from the initial stack address in r8.
+        //
+        __encode_stub_append(stub, &.{ 0x45, 0x31, 0xC9 });
+    }
+    if (operating_system == .windows) {
+        //
+        // `xor r8d, r8d` and `xor r9d, r9d` pass zero as the fifth and sixth arguments: the
+        // runtime reads the command line and the environment through its imports on Windows.
+        //
+        __encode_stub_append(stub, &.{ 0x45, 0x31, 0xC0 });
+        __encode_stub_append(stub, &.{ 0x45, 0x31, 0xC9 });
+    }
     __encode_stub_fixup(stub, stub.length + 1, .x86_64_pc_relative_32, .runtime_start);
     __encode_stub_append(stub, &encoder.encode_call_relative32(0));
     //
@@ -203,9 +239,25 @@ pub fn __encode_stub_aarch64(
     if (operating_system == .linux) {
         //
         // A zero frame pointer and link register mark the outermost frame for debuggers.
+        // `add x4, sp, #0` keeps the initial stack address, where the argument count and the
+        // argument and environment tables lie, as the fifth argument, and `movz x5, #0`
+        // passes zero as the sixth, because the environment table's address follows from the
+        // stack address.
         //
         __encode_stub_append(stub, &encoder.encode_movz(.x29, 0, 0));
         __encode_stub_append(stub, &encoder.encode_movz(.x30, 0, 0));
+        __encode_stub_append(stub, &encoder.encode_add_immediate(.x4, .sp, 0));
+        __encode_stub_append(stub, &encoder.encode_movz(.x5, 0, 0));
+    }
+    if (operating_system == .macos) {
+        //
+        // dyld calls the entry with the argument count in x0, the argument table in x1 and
+        // the environment table in x2. `mov x4, x1` and `mov x5, x2` move the tables to the
+        // fifth and sixth argument registers before the instructions below overwrite x0, x1
+        // and x2.
+        //
+        __encode_stub_append(stub, &encoder.encode_mov_register(.x4, .x1));
+        __encode_stub_append(stub, &encoder.encode_mov_register(.x5, .x2));
     }
     __encode_stub_append(stub, &encoder.encode_movz(.x0, @intCast(os_number), 0));
     if (operating_system == .linux) {

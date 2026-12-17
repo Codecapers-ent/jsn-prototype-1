@@ -89,6 +89,7 @@ pub const Intrinsic = enum(u32) {
     immediate_prototype,
     console_object,
     console_log,
+    console_state,
     map_prototype,
     map_constructor,
     map_iterator_prototype,
@@ -635,6 +636,22 @@ pub const Runtime = struct {
     before_exit_hook: Value,
     exit_hook: Value,
     write_failed_hook: Value,
+
+    //
+    // The process global's signal hook, set by its module once it has loaded and undefined
+    // before: the event loop calls it once for each signal that arrived, with the signal
+    // number as its one argument, and it emits the signal's event. It has a default so
+    // the Runtime literal in realm.zig need not name it.
+    //
+    signal_hook: Value = value_module.undefined_value,
+
+    //
+    // How many signal listeners the process global has, which it keeps up to date. The
+    // event loop stays alive while this is above zero, as node's loop stays alive for a
+    // signal handler, and caps its wait so a signal is delivered promptly. It has a
+    // default so the Runtime literal in realm.zig need not name it.
+    //
+    signal_listeners: u32 = 0,
 };
 
 //

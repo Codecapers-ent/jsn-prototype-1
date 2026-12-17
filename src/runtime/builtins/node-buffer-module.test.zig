@@ -222,7 +222,7 @@ test "default export and constants" {
     try expect_keys(rt, default, &.{
         "Buffer", "transcode", "isUtf8", "isAscii", "isLatin1",
         "kMaxLength", "kStringMaxLength", "btoa", "atob", "constants",
-        "INSPECT_MAX_BYTES",
+        "INSPECT_MAX_BYTES", "Blob", "resolveObjectURL", "File",
     });
     try testing.expectEqual(undefined_value, try property(rt, default, "transcode"));
     try expect_number(try property(rt, default, "kMaxLength"), 4294967296);
@@ -231,7 +231,6 @@ test "default export and constants" {
     try expect_keys(rt, constants, &.{ "MAX_LENGTH", "MAX_STRING_LENGTH" });
     try expect_number(try property(rt, constants, "MAX_LENGTH"), 4294967296);
     try expect_number(try property(rt, constants, "MAX_STRING_LENGTH"), 536870888);
-    try testing.expectEqual(undefined_value, try property(rt, default, "Blob"));
     try testing.expectEqual(undefined_value, try property(rt, default, "SlowBuffer"));
     const atob = try property(rt, state, "atob");
     const decoded = try function.call(rt, atob, undefined_value, &.{text(rt, "aGk=")});

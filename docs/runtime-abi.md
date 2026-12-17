@@ -40,7 +40,7 @@ fn (runtime: *Runtime, callee: u64, this: u64, argument_count: u64, arguments: [
 
 ## The records the linker writes
 
-The linker writes a `ProgramInfo` record into the executable's data and passes its address to `jsn_runtime_start`. Every address in these records is a link-time address. `apply_relocations` adds the load slide, the image's actual base minus its linked base, to every slot the relocation table lists, before anything else reads them. The slide is 0 on Linux and Windows, where executables load at their linked address, and non-zero on macOS. [executables.md](executables.md#starting-the-program) explains the startup that leads here.
+The linker writes a `ProgramInfo` record into the executable's data and passes its address to `jsn_runtime_start`, as the fourth of its six arguments: the operating system number, the imports table address, the runtime image's base address, the `ProgramInfo` address, and the argument and environment addresses, which on Linux are the initial stack address and zero, on macOS the argument and environment tables dyld passed, and on Windows zero and zero. [executables.md](executables.md#starting-the-program) explains how the startup stub puts them in registers. Every address in these records is a link-time address. `apply_relocations` adds the load slide, the image's actual base minus its linked base, to every slot the relocation table lists, before anything else reads them. The slide is 0 on Linux and Windows, where executables load at their linked address, and non-zero on macOS. [executables.md](executables.md#starting-the-program) explains the startup that leads here.
 
 ```mermaid
 flowchart LR
@@ -67,7 +67,8 @@ flowchart LR
 - the realm's intrinsic objects, the well-known symbols and the interned common names, each an array indexed by an enum, so a built-in reaches `Array.prototype` or the name `length` with one load;
 - the intern table, the `Symbol.for` registry, the job queue, the timers, the immediates and the loop's clock;
 - the unhandled rejections, the module records and the `ProgramInfo`;
-- `native_depth` and `inspect_depth`, which stop runaway recursion inside the runtime and circular structures in `console.log`.
+- `native_depth` and `inspect_depth`, which stop runaway recursion inside the runtime and circular structures in `console.log`;
+- the process global's hooks, `signal_hook` among them, which the event loop calls once per delivered signal with the signal number, and `signal_listeners`, the count of signal listeners that keeps the loop alive. Both have defaults in the `Runtime` struct, so the literal that creates the runtime need not name them.
 
 Then `create_runtime` sets up system memory and the heap, interns the common names, makes the well-known symbols and installs every built-in area on the realm. [builtin-internals.md](builtin-internals.md) explains how an area is installed.
 

@@ -6,9 +6,9 @@
 // node-native.zig. The typed array checks read %TypedArray%.prototype's
 // Symbol.toStringTag getter, captured when the module evaluates, as the JavaScript
 // module captured it. isNativeError is here only for node's own modules: node:util/types
-// leaves it out, because node deprecates it (DEP0197). isExternal, isKeyObject and
-// isCryptoKey are always false, because jsn has no external values and no node:crypto
-// yet. node-modules.zig evaluates the module by calling evaluate_internal_util_types
+// leaves it out, because node deprecates it (DEP0197). isExternal is always false, because jsn has no external values.
+// isKeyObject and isCryptoKey read the brand symbols node:crypto defines on
+// the keys it makes. node-modules.zig evaluates the module by calling evaluate_internal_util_types
 // here. docs/node-modules.md explains how built-in modules work.
 //
 
@@ -248,8 +248,8 @@ pub const named_bodies = .{
     .{ "isFloat64Array", is_float64_array_body },
     .{ "isBigInt64Array", is_big_int64_array_body },
     .{ "isBigUint64Array", is_big_uint64_array_body },
-    .{ "isKeyObject", always_false_body },
-    .{ "isCryptoKey", always_false_body },
+    .{ "isKeyObject", is_key_object_body },
+    .{ "isCryptoKey", is_crypto_key_body },
 };
 
 //
@@ -341,13 +341,48 @@ pub fn is_boxed_primitive_body(rt: *Runtime, call: *const NativeCall) Thrown!Val
 }
 
 //
-// Returns false, for isExternal, isKeyObject and isCryptoKey, which jsn has no values
-// for.
+// Returns false, for isExternal, which jsn has no values for.
 //
 pub fn always_false_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     _ = rt;
     _ = call;
     return value_module.false_value;
+}
+
+//
+// Returns whether the first argument holds the brand symbol `brand_name`
+// names, which node:crypto defines on the keys it makes.
+//
+pub fn has_brand(rt: *Runtime, value: Value, brand_name: []const u8) Thrown!bool {
+    assert(brand_name.len > 0);
+    if (!value_module.is_object(value)) {
+        return false;
+    }
+    const symbol_global = try node_shared.read_global(rt, "Symbol");
+    const brand = try node_shared.call_method(
+        rt,
+        symbol_global,
+        "for",
+        &.{node_shared.text_value(rt, brand_name)},
+    );
+    const held = try object.get_property(rt, value, brand);
+    return held == value_module.true_value;
+}
+
+//
+// Returns whether the first argument is a KeyObject node:crypto made.
+//
+pub fn is_key_object_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const held = try has_brand(rt, argument(call, 0), "jsn.keyObject");
+    return value_module.from_boolean(held);
+}
+
+//
+// Returns whether the first argument is a CryptoKey node:crypto made.
+//
+pub fn is_crypto_key_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const held = try has_brand(rt, argument(call, 0), "jsn.cryptoKey");
+    return value_module.from_boolean(held);
 }
 
 //

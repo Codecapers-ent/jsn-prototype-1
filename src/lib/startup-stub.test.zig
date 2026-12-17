@@ -15,30 +15,38 @@ fn code_of(stub: *const Stub) []const u8 {
     return stub.code[0..stub.length];
 }
 
-test "encode_stub calls the runtime from Linux on x86_64 with no imports" {
+test "encode_stub calls the runtime from Linux on x86_64 with the initial stack" {
     const stub = startup_stub.encode_stub(.x86_64_linux);
     try testing.expectEqualSlices(u8, &.{
+        0x49, 0x89, 0xE0, // mov r8, rsp
         0x31, 0xED, // xor ebp, ebp
         0x48, 0x83, 0xE4, 0xF0, // and rsp, -16
         0xBF, 0x00, 0x00, 0x00, 0x00, // mov edi, 0
         0x31, 0xF6, // xor esi, esi
         0x48, 0x8D, 0x15, 0x00, 0x00, 0x00, 0x00, // lea rdx, [rip]
         0x48, 0x8D, 0x0D, 0x00, 0x00, 0x00, 0x00, // lea rcx, [rip]
+        0x45, 0x31, 0xC9, // xor r9d, r9d
         0xE8, 0x00, 0x00, 0x00, 0x00, // call
         0x0F, 0x0B, // ud2
     }, code_of(&stub));
     try testing.expectEqual(@as(u32, 3), stub.fixup_count);
-    try testing.expectEqual(@as(u32, 16), stub.fixups[0].offset);
+    try testing.expectEqual(@as(u32, 19), stub.fixups[0].offset);
     try testing.expectEqual(startup_stub.StubTarget.runtime_base, stub.fixups[0].target);
-    try testing.expectEqual(@as(u32, 23), stub.fixups[1].offset);
+    try testing.expectEqual(@as(u32, 26), stub.fixups[1].offset);
     try testing.expectEqual(startup_stub.StubTarget.program_info, stub.fixups[1].target);
-    try testing.expectEqual(@as(u32, 28), stub.fixups[2].offset);
+    try testing.expectEqual(@as(u32, 34), stub.fixups[2].offset);
     try testing.expectEqual(startup_stub.StubTarget.runtime_start, stub.fixups[2].target);
 }
 
 test "encode_stub passes the __got on macOS and copies the import tables on Windows" {
     const macos = startup_stub.encode_stub(.x86_64_macos);
-    try testing.expectEqualSlices(u8, &.{ 0xBF, 0x01, 0x00, 0x00, 0x00 }, code_of(&macos)[4..9]);
+    // and rsp, -16, then dyld's argument and environment tables move from rsi and rdx to
+    // the fifth and sixth argument registers before rdi, rsi and rdx are overwritten.
+    try testing.expectEqualSlices(u8, &.{ 0x48, 0x83, 0xE4, 0xF0 }, code_of(&macos)[0..4]);
+    try testing.expectEqualSlices(u8, &.{ 0x49, 0x89, 0xF0 }, code_of(&macos)[4..7]);
+    try testing.expectEqualSlices(u8, &.{ 0x49, 0x89, 0xD1 }, code_of(&macos)[7..10]);
+    try testing.expectEqualSlices(u8, &.{ 0xBF, 0x01, 0x00, 0x00, 0x00 }, code_of(&macos)[10..15]);
+    try testing.expectEqual(@as(u32, 43), macos.length);
     try testing.expectEqual(startup_stub.StubTarget.imports_table, macos.fixups[0].target);
     try testing.expectEqual(@as(u32, 4), macos.fixup_count);
 
@@ -47,27 +55,39 @@ test "encode_stub passes the __got on macOS and copies the import tables on Wind
     try testing.expectEqualSlices(u8, &.{ 0x48, 0x8D, 0x3D }, code[4..7]);
     try testing.expectEqualSlices(u8, &.{ 0xB9, 0x0E, 0x00, 0x00, 0x00 }, code[18..23]);
     try testing.expectEqualSlices(u8, &.{ 0xF3, 0x48, 0xA5 }, code[23..26]);
-    try testing.expectEqual(@as(u32, 7), windows.fixup_count);
+    try testing.expectEqual(@as(u32, 12), windows.fixup_count);
     try testing.expectEqual(startup_stub.StubTarget.imports_table, windows.fixups[0].target);
     try testing.expectEqual(
         startup_stub.StubTarget{ .import_library = 1 },
         windows.fixups[2].target,
     );
-    try testing.expectEqualSlices(u8, &.{ 0xBF, 0x02, 0x00, 0x00, 0x00 }, code[41..46]);
+    try testing.expectEqualSlices(u8, &.{ 0xBF, 0x02, 0x00, 0x00, 0x00 }, code[116..121]);
+    // Zero as the fifth and sixth arguments, after the four lea and mov instructions.
+    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC0 }, code[142..145]);
+    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC9 }, code[145..148]);
+    try testing.expectEqual(@as(u32, 155), windows.length);
 }
 
 test "encode_stub calls the runtime with adrp and add on aarch64" {
     const linux = startup_stub.encode_stub(.aarch64_linux);
-    try testing.expectEqual(@as(u32, 10 * 4), linux.length);
+    try testing.expectEqual(@as(u32, 12 * 4), linux.length);
     try testing.expectEqualSlices(u8, &.{ 0x1D, 0x00, 0x80, 0xD2 }, code_of(&linux)[0..4]);
-    try testing.expectEqualSlices(u8, &.{ 0x00, 0x00, 0x20, 0xD4 }, code_of(&linux)[36..40]);
+    // add x4, sp, #0 keeps the initial stack address as the fifth argument; movz x5, #0
+    // passes zero as the sixth.
+    try testing.expectEqualSlices(u8, &.{ 0xE4, 0x03, 0x00, 0x91 }, code_of(&linux)[8..12]);
+    try testing.expectEqualSlices(u8, &.{ 0x05, 0x00, 0x80, 0xD2 }, code_of(&linux)[12..16]);
+    try testing.expectEqualSlices(u8, &.{ 0x00, 0x00, 0x20, 0xD4 }, code_of(&linux)[44..48]);
     try testing.expectEqual(@as(u32, 5), linux.fixup_count);
-    try testing.expectEqual(@as(u32, 16), linux.fixups[0].offset);
-    try testing.expectEqual(@as(u32, 32), linux.fixups[4].offset);
+    try testing.expectEqual(@as(u32, 24), linux.fixups[0].offset);
+    try testing.expectEqual(@as(u32, 40), linux.fixups[4].offset);
 
     const macos = startup_stub.encode_stub(.aarch64_macos);
-    try testing.expectEqual(@as(u32, 9 * 4), macos.length);
-    try testing.expectEqualSlices(u8, &.{ 0x20, 0x00, 0x80, 0xD2 }, code_of(&macos)[0..4]);
+    try testing.expectEqual(@as(u32, 11 * 4), macos.length);
+    // mov x4, x1 and mov x5, x2 move dyld's argument and environment tables to the fifth
+    // and sixth argument registers before x0 is overwritten with the system number.
+    try testing.expectEqualSlices(u8, &.{ 0xE4, 0x03, 0x01, 0xAA }, code_of(&macos)[0..4]);
+    try testing.expectEqualSlices(u8, &.{ 0xE5, 0x03, 0x02, 0xAA }, code_of(&macos)[4..8]);
+    try testing.expectEqualSlices(u8, &.{ 0x20, 0x00, 0x80, 0xD2 }, code_of(&macos)[8..12]);
     try testing.expectEqual(@as(u32, 7), macos.fixup_count);
     try testing.expectEqual(startup_stub.StubTarget.imports_table, macos.fixups[0].target);
 }
@@ -93,7 +113,8 @@ test "__encode_stub_aarch64 clears the frame registers on Linux" {
     startup_stub.__encode_stub_aarch64(&stub, .linux, 0);
     try testing.expectEqualSlices(u8, &.{ 0x1D, 0x00, 0x80, 0xD2 }, code_of(&stub)[0..4]);
     try testing.expectEqualSlices(u8, &.{ 0x1E, 0x00, 0x80, 0xD2 }, code_of(&stub)[4..8]);
-    try testing.expectEqualSlices(u8, &.{ 0x01, 0x00, 0x80, 0xD2 }, code_of(&stub)[12..16]);
+    try testing.expectEqualSlices(u8, &.{ 0xE4, 0x03, 0x00, 0x91 }, code_of(&stub)[8..12]);
+    try testing.expectEqualSlices(u8, &.{ 0x01, 0x00, 0x80, 0xD2 }, code_of(&stub)[20..24]);
     try testing.expectEqual(@as(u32, 5), stub.fixup_count);
 }
 

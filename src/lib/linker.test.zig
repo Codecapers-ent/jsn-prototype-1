@@ -550,9 +550,9 @@ test "__write_program_stub points every fixup at its target" {
     @memcpy(linux_code[0..linux.length], linux.code[0..linux.length]);
     linker.__write_program_stub(&writer, &linux, linux_code[0..linux.length]);
     const stub_address: u64 = 0x400000 + 0x800;
-    try testing.expectEqual(@as(u64, 0x403000), stub_target(&linux_code, 16, stub_address));
-    try testing.expectEqual(@as(u64, 0x404030), stub_target(&linux_code, 23, stub_address));
-    try testing.expectEqual(@as(u64, 0x403040), stub_target(&linux_code, 28, stub_address));
+    try testing.expectEqual(@as(u64, 0x403000), stub_target(&linux_code, 19, stub_address));
+    try testing.expectEqual(@as(u64, 0x404030), stub_target(&linux_code, 26, stub_address));
+    try testing.expectEqual(@as(u64, 0x403040), stub_target(&linux_code, 34, stub_address));
 
     init_test_program(&program, .windows, .x86_64);
     program.layout.imports_table_offset = 0x10;

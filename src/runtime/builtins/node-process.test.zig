@@ -170,3 +170,71 @@ test "the hooks do nothing until set, then run the process's functions" {
     rt.write_failed_hook = undefined_value;
     _ = string;
 }
+
+test "environment names and entries" {
+    //
+    // A name is empty or holds an equals sign is refused, an entry splits at its
+    // first equals sign after a leading one, and Windows names compare without case.
+    //
+    try testing.expect(node_process.is_environment_name("PATH"));
+    try testing.expect(!node_process.is_environment_name(""));
+    try testing.expect(!node_process.is_environment_name("A=B"));
+    const entry = node_process.split_environment_entry("A=b=c");
+    try testing.expectEqualStrings("A", entry.name);
+    try testing.expectEqualStrings("b=c", entry.value);
+    const drive = node_process.split_environment_entry("=C:=C:\\work");
+    try testing.expectEqualStrings("=C:", drive.name);
+    try testing.expectEqualStrings("C:\\work", drive.value);
+    const bare = node_process.split_environment_entry("NAME");
+    try testing.expectEqualStrings("NAME", bare.name);
+    try testing.expectEqualStrings("", bare.value);
+    try testing.expect(node_process.environment_names_equal("Path", "PATH", true));
+    try testing.expect(!node_process.environment_names_equal("Path", "PATH", false));
+}
+
+test "octal masks, cpu differences and error descriptions" {
+    //
+    // An octal string parses, other text does not, a cpu difference never goes
+    // below zero, and known error names have node's descriptions.
+    //
+    try testing.expectEqual(@as(?u32, 0o022), node_process.parse_octal_mask("022"));
+    try testing.expectEqual(@as(?u32, 0), node_process.parse_octal_mask("0"));
+    try testing.expectEqual(@as(?u32, null), node_process.parse_octal_mask(""));
+    try testing.expectEqual(@as(?u32, null), node_process.parse_octal_mask("08"));
+    try testing.expectEqual(@as(?u32, null), node_process.parse_octal_mask("77777777777"));
+    try testing.expectEqual(@as(f64, 30), node_process.cpu_usage_difference(100, 70));
+    try testing.expectEqual(@as(f64, 0), node_process.cpu_usage_difference(100, 100));
+    try testing.expectEqual(@as(f64, 0), node_process.cpu_usage_difference(100, 250));
+    try testing.expectEqualStrings(
+        "no such file or directory",
+        node_process.error_description("ENOENT"),
+    );
+    try testing.expectEqualStrings("unknown error", node_process.error_description("EWHAT"));
+}
+
+test "encoding names and chunk text" {
+    //
+    // Node's encoding spellings are taken in any case, and bytes become the hex and
+    // base64 text a stdin chunk in those encodings holds.
+    //
+    try testing.expect(node_process.is_encoding_name("utf8"));
+    try testing.expect(node_process.is_encoding_name("UTF-8"));
+    try testing.expect(node_process.is_encoding_name("base64url"));
+    try testing.expect(!node_process.is_encoding_name("bogus"));
+    var hex: std.ArrayList(u8) = .empty;
+    defer hex.deinit(testing.allocator);
+    try node_process.append_hex(&hex, testing.allocator, &.{ 0x00, 0xab, 0xff });
+    try testing.expectEqualStrings("00abff", hex.items);
+    var base64: std.ArrayList(u8) = .empty;
+    defer base64.deinit(testing.allocator);
+    try node_process.append_base64(&base64, testing.allocator, "hello", false);
+    try testing.expectEqualStrings("aGVsbG8=", base64.items);
+    var url: std.ArrayList(u8) = .empty;
+    defer url.deinit(testing.allocator);
+    try node_process.append_base64(&url, testing.allocator, &.{ 0xfb, 0xff }, true);
+    try testing.expectEqualStrings("-_8", url.items);
+    var empty: std.ArrayList(u8) = .empty;
+    defer empty.deinit(testing.allocator);
+    try node_process.append_base64(&empty, testing.allocator, "", false);
+    try testing.expectEqualStrings("", empty.items);
+}

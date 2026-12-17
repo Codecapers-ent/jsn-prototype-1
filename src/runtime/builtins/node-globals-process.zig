@@ -1,9 +1,10 @@
 //
 // Implements node:internal/globals/process in Zig: the process global, and
 // node:process's default export. It is an EventEmitter, as node's is, with the process's
-// facts (platform, arch, pid, version), its clocks, its memory use, the standard output
-// and error streams, exit and exitCode with the 'beforeExit' and 'exit' events, nextTick
-// and emitWarning. The runtime runs the tick queue and the two events through the hooks
+// facts (platform, arch, pid, version), its arguments and environment, its clocks and
+// resource use, the standard streams, exit and exitCode with the 'beforeExit' and 'exit'
+// events, nextTick, emitWarning and signal listeners. The runtime runs the tick queue,
+// the two events and signal delivery through the hooks
 // this module gives it, and this file calls the natives in node-process.zig directly.
 // node-modules.zig evaluates the module by calling evaluate_process here.
 // docs/node-modules.md explains the process global and how native modules work.
@@ -14,14 +15,17 @@ const array = @import("../array.zig");
 const builtin = @import("builtin");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
+const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const node_modules = @import("node-modules.zig");
 const node_native = @import("node-native.zig");
+const node_os = @import("node-os.zig");
 const node_process = @import("node-process.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const operators = @import("../operators.zig");
 const platform_module = @import("../platform.zig");
+const proxy = @import("../proxy.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
@@ -50,30 +54,22 @@ pub fn evaluate_process(rt: *Runtime, index: u64) Thrown!void {
     const state = try make_module_state(rt, index);
     const process = try create_process(rt, state);
     node_shared.state_set(rt, state, "process", process);
-    try define_process_facts(rt, state, process);
-    try define_process_methods(rt, state, process);
+    const stdout = try make_stream(rt, state, 1);
+    node_shared.state_set(rt, state, "stdout", stdout);
+    const stderr = try make_stream(rt, state, 2);
+    node_shared.state_set(rt, state, "stderr", stderr);
+    const stdin = try make_stdin(rt, state);
+    node_shared.state_set(rt, state, "stdin", stdin);
+    try define_process_properties(rt, state, process);
     try install_process_hooks(rt, state);
-    const emit_warning = node_shared.make_plain_function(
-        rt,
-        process_emit_warning,
-        "emitWarning",
-        4,
-        state,
-    );
-    define_process_value(rt, process, "emitWarning", emit_warning);
     const write_warning = try node_shared.state_get(rt, state, "writeWarning");
-    _ = try node_shared.call_method(
+    _ = try call_event_emitter_method(
         rt,
+        state,
         process,
         "on",
         &.{ node_shared.text_value(rt, "warning"), write_warning },
     );
-    const stdout = try make_stream(rt, state, 1);
-    node_shared.state_set(rt, state, "stdout", stdout);
-    define_process_value(rt, process, "stdout", stdout);
-    const stderr = try make_stream(rt, state, 2);
-    node_shared.state_set(rt, state, "stderr", stderr);
-    define_process_value(rt, process, "stderr", stderr);
     node_shared.define_global(rt, "process", process, false);
     try node_modules.set_export(rt, index, "default", process);
     assert(value_module.is_object(process));
@@ -89,6 +85,19 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "exitCode", undefined_value);
     node_shared.state_set(rt, state, "exiting", value_module.false_value);
     node_shared.state_set(rt, state, "tickQueue", node_shared.make_array(rt));
+    node_shared.state_set(rt, state, "signalInstalled", object.create_plain_object(rt));
+    node_shared.state_set(rt, state, "finalizationCallbacks", node_shared.make_array(rt));
+    const before_exit_callbacks = node_shared.make_array(rt);
+    node_shared.state_set(rt, state, "finalizationBeforeExitCallbacks", before_exit_callbacks);
+    node_shared.state_set(rt, state, "sourceMapsEnabled", value_module.false_value);
+    const allowed = try make_empty_set(rt);
+    node_shared.state_set(rt, state, "allowedNodeEnvironmentFlags", allowed);
+    const finalization = try make_finalization(rt, state);
+    node_shared.state_set(rt, state, "finalization", finalization);
+    const report = try make_report(rt, state);
+    node_shared.state_set(rt, state, "report", report);
+    const environment = try make_environment(rt, state);
+    node_shared.state_set(rt, state, "env", environment);
     const symbol_constructor = try node_shared.read_global(rt, "Symbol");
     const description = node_shared.text_value(rt, "kConsoleWriteFailed");
     const symbol = try function.call(rt, symbol_constructor, undefined_value, &.{description});
@@ -96,8 +105,9 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     const event_emitter = try node_modules.dependency_export(rt, index, 0, "EventEmitter");
     node_shared.state_set(rt, state, "EventEmitter", event_emitter);
     const error_names = [_][]const u8{
-        "ERR_INVALID_ARG_TYPE", "ERR_OUT_OF_RANGE", "validateFunction",
-        "validateInteger",      "validateString",
+        "ERR_INVALID_ARG_TYPE",  "ERR_INVALID_ARG_VALUE", "ERR_OUT_OF_RANGE",
+        "ERR_UNKNOWN_ENCODING",  "validateFunction",      "validateInteger",
+        "validateNumber",        "validateString",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 1, name);
@@ -117,25 +127,290 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
 pub fn create_process(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
     const event_emitter = try node_shared.state_get(rt, state, "EventEmitter");
-    const prototype = try node_shared.property(rt, event_emitter, "prototype");
+    const emitter_prototype = try node_shared.property(rt, event_emitter, "prototype");
+    const prototype = object.create_object(rt, emitter_prototype);
+    const constructor = node_shared.make_plain_function(
+        rt,
+        process_constructor,
+        "process",
+        0,
+        state,
+    );
+    const constructor_attributes = attribute.writable | attribute.configurable;
+    object.define_property_with_attributes(
+        rt,
+        prototype,
+        define.key_of(rt, "constructor"),
+        constructor,
+        constructor_attributes,
+    );
+    try define_signal_methods(rt, state, prototype);
     const process = object.create_object(rt, prototype);
     _ = try function.call(rt, event_emitter, process, &.{});
     const tag_key = runtime_state.well_known_symbol(rt, .to_string_tag);
     const tag = node_shared.text_value(rt, "process");
-    object.define_property_with_attributes(
-        rt,
-        process,
-        tag_key,
-        tag,
-        attribute.configurable,
-    );
+    const tag_attributes = attribute.writable | attribute.configurable;
+    object.define_property_with_attributes(rt, process, tag_key, tag, tag_attributes);
     assert(value_module.is_object(process));
     return process;
 }
 
 //
-// Defines one of the process's own properties, writable, enumerable and configurable, as
-// the JavaScript define helper did, in the order node gives them.
+// The process constructor on the process prototype, which node gives and a program
+// does not call to make another process: it gives undefined.
+//
+pub fn process_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Defines the EventEmitter listener methods on the process prototype, wrapped so a
+// signal listener installs the system's signal handler and keeps the runtime's count
+// of signal listeners current, as node's process does for a signal name. The methods
+// keep node's names and lengths and are not enumerable, as class methods are.
+//
+pub fn define_signal_methods(rt: *Runtime, state: Value, prototype: Value) Thrown!void {
+    assert(value_module.is_object(prototype));
+    const methods = [_]struct { name: []const u8, function_name: []const u8, length: u32 }{
+        .{ .name = "on", .function_name = "addListener", .length = 2 },
+        .{ .name = "addListener", .function_name = "addListener", .length = 2 },
+        .{ .name = "once", .function_name = "once", .length = 2 },
+        .{ .name = "prependListener", .function_name = "prependListener", .length = 2 },
+        .{ .name = "prependOnceListener", .function_name = "prependOnceListener", .length = 2 },
+        .{ .name = "removeListener", .function_name = "removeListener", .length = 2 },
+        .{ .name = "off", .function_name = "removeListener", .length = 2 },
+        .{ .name = "removeAllListeners", .function_name = "removeAllListeners", .length = 1 },
+    };
+    inline for (methods) |method| {
+        const made = node_shared.make_plain_function(
+            rt,
+            signal_listener_method,
+            method.function_name,
+            method.length,
+            state,
+        );
+        define.slots_of(made)[1] = node_shared.text_value(rt, method.name);
+        const attributes = attribute.writable | attribute.configurable;
+        object.define_property_with_attributes(
+            rt,
+            prototype,
+            define.key_of(rt, method.name),
+            made,
+            attributes,
+        );
+    }
+    assert(value_module.is_object(prototype));
+}
+
+//
+// One wrapped listener method: calls the EventEmitter method of the same name on
+// `this`, then brings the signal handlers and the runtime's signal listener count up
+// to date, so adding a 'SIGINT' listener installs its handler and removing the last
+// one is counted. The platform layer has no way to take a handler out again, so a
+// signal whose listeners are all removed stays handled and its event reaches no
+// listener, where node restores the system's default action.
+//
+pub fn signal_listener_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const name_value = define.slots_of(call.callee)[1];
+    assert(value_module.is_string(name_value));
+    const name = try method_name_of(rt, name_value);
+    const result = try call_event_emitter_method(rt, state, call.this, name, call.arguments);
+    if (call.this == try node_shared.state_get(rt, state, "process")) {
+        try sync_signal_listeners(rt, state);
+    }
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// Returns the listener method name a wrapped method holds in its second slot, as
+// text the caller does not own.
+//
+pub fn method_name_of(rt: *Runtime, name_value: Value) Thrown![]const u8 {
+    assert(value_module.is_string(name_value));
+    const names = [_][]const u8{
+        "on",           "addListener",        "once",       "prependListener",
+        "prependOnceListener", "removeListener", "off",   "removeAllListeners",
+    };
+    for (names) |name| {
+        if (string.equals_latin1(rt, name_value, name)) {
+            return name;
+        }
+    }
+    assert(false);
+    return "on";
+}
+
+//
+// Calls an EventEmitter prototype method on `target`, reading the method from the
+// prototype so the process prototype's wrapped methods do not call themselves.
+//
+pub fn call_event_emitter_method(
+    rt: *Runtime,
+    state: Value,
+    target: Value,
+    name: []const u8,
+    arguments: []const Value,
+) Thrown!Value {
+    assert(name.len > 0);
+    const event_emitter = try node_shared.state_get(rt, state, "EventEmitter");
+    const prototype = try node_shared.property(rt, event_emitter, "prototype");
+    const method = try node_shared.property(rt, prototype, name);
+    assert(object.is_callable(method));
+    return function.call(rt, method, target, arguments);
+}
+
+//
+// Returns how many listeners the process has for the event `name`, through
+// EventEmitter's listenerCount.
+//
+pub fn process_listener_count(rt: *Runtime, state: Value, name: []const u8) Thrown!u32 {
+    assert(name.len > 0);
+    const process = try node_shared.state_get(rt, state, "process");
+    const name_value = node_shared.text_value(rt, name);
+    const count = try call_event_emitter_method(
+        rt,
+        state,
+        process,
+        "listenerCount",
+        &.{name_value},
+    );
+    const number = value_module.to_number_unchecked(count);
+    assert(number >= 0);
+    return @intFromFloat(number);
+}
+
+//
+// Brings the signal handlers and the runtime's count of signal listeners up to date
+// with the process's listeners: a signal with a listener and no handler yet gets
+// one installed through the platform layer, and rt.signal_listeners holds the total,
+// which the event loop reads to know a signal event can reach a listener.
+//
+pub fn sync_signal_listeners(rt: *Runtime, state: Value) Thrown!void {
+    assert(value_module.is_object(state));
+    const installed = try node_shared.state_get(rt, state, "signalInstalled");
+    var total: u32 = 0;
+    for (node_os.signal_constants) |signal| {
+        const number = signal_number_on(rt.platform.os, signal) orelse {
+            continue;
+        };
+        const count = try process_listener_count(rt, state, signal.name);
+        total += count;
+        if (count > 0) {
+            const already = try node_shared.property(rt, installed, signal.name);
+            if (!conversions.to_boolean(already)) {
+                _ = platform_module.install_signal_handler(&rt.platform, number);
+                try node_shared.set_property(rt, installed, signal.name, value_module.true_value);
+            }
+        }
+    }
+    rt.signal_listeners = total;
+    assert(rt.signal_listeners == total);
+}
+
+//
+// Returns a signal constant's number on `os`, or null where the system does not
+// define the signal, as os.constants.signals leaves it out there. The values are
+// node:os's own table, so process and os.constants.signals agree.
+//
+pub fn signal_number_on(os: platform_module.Os, signal: node_os.OsConstant) ?u32 {
+    assert(signal.name.len > 0);
+    var value: ?i32 = null;
+    switch (os) {
+        .linux => {
+            value = signal.linux;
+        },
+        .macos => {
+            value = signal.macos;
+        },
+        .windows => {
+            value = signal.windows;
+        },
+    }
+    if (value) |number| {
+        assert(number > 0);
+        return @intCast(number);
+    }
+    return null;
+}
+
+//
+// Returns the number of the signal `name` names on this system, or null for a name
+// this system does not define, such as SIGUSR1 on Windows.
+//
+pub fn signal_number_named(rt: *Runtime, name: []const u8) ?u32 {
+    assert(name.len > 0);
+    for (node_os.signal_constants) |signal| {
+        if (std.mem.eql(u8, signal.name, name)) {
+            return signal_number_on(rt.platform.os, signal);
+        }
+    }
+    return null;
+}
+
+//
+// The runtime's signal hook: a signal arrived, and the event loop calls this with
+// the signal's number. It emits the event on the process with the name and number,
+// as node's signal listeners are called, then brings the listener count up to
+// date, since a once listener has taken itself off. A name argument is taken as
+// the name itself, so the hook gives the same event either way it is called.
+//
+pub fn signal_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const given = argument(call, 0);
+    var name_value = given;
+    var number_value = undefined_value;
+    if (value_module.is_number(given)) {
+        const number: u32 = @intFromFloat(value_module.to_number_unchecked(given));
+        number_value = given;
+        name_value = node_shared.text_value(rt, signal_name_of(rt, number));
+    }
+    if (value_module.is_string(given)) {
+        var name_buffer: [32]u8 = undefined;
+        if (try text_into_buffer(rt, given, &name_buffer)) |name| {
+            if (signal_number_named(rt, name)) |number| {
+                number_value = value_module.from_number(@floatFromInt(number));
+            }
+        }
+    }
+    assert(value_module.is_string(name_value));
+    const process = try node_shared.state_get(rt, state, "process");
+    _ = try call_event_emitter_method(
+        rt,
+        state,
+        process,
+        "emit",
+        &.{ name_value, name_value, number_value },
+    );
+    try sync_signal_listeners(rt, state);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Returns the name of signal `number` on this system, the first name node:os's
+// table gives it, or an empty name for a number no signal has, such as a real-time
+// signal node's process does not name either.
+//
+pub fn signal_name_of(rt: *Runtime, number: u32) []const u8 {
+    assert(number < 1024);
+    for (node_os.signal_constants) |signal| {
+        if (signal_number_on(rt.platform.os, signal)) |candidate| {
+            if (candidate == number) {
+                return signal.name;
+            }
+        }
+    }
+    assert(number < 1024);
+    return "";
+}
+
+//
+// Defines one of the process's own properties, writable, enumerable and configurable,
+// as most of node's are.
 //
 pub fn define_process_value(rt: *Runtime, process: Value, name: []const u8, value: Value) void {
     assert(name.len > 0);
@@ -144,23 +419,115 @@ pub fn define_process_value(rt: *Runtime, process: Value, name: []const u8, valu
 }
 
 //
-// Defines the process's facts in node's order: title, version, versions, arch, platform,
-// release, execArgv, features and pid, then the exitCode accessor, enumerable and not
-// configurable.
+// Defines one of the process's own properties with the attributes given, for the
+// facts node makes read-only, such as version and pid.
 //
-pub fn define_process_facts(rt: *Runtime, state: Value, process: Value) Thrown!void {
+pub fn define_process_value_with_attributes(
+    rt: *Runtime,
+    process: Value,
+    name: []const u8,
+    value: Value,
+    attributes: u64,
+) void {
+    assert(name.len > 0);
     assert(value_module.is_object(process));
-    define_process_value(rt, process, "title", node_shared.text_value(rt, "node"));
-    define_process_value(rt, process, "version", node_shared.text_value(rt, "v" ++ node_version));
+    node_shared.define_data(rt, process, name, value, attributes);
+}
+
+//
+// Defines one of the process's methods: a plain function with node's name and length
+// for it, holding the shared state, writable, enumerable and configurable. Gives the
+// function back for the methods that hold another function, such as hrtime.bigint.
+//
+pub fn define_process_function(
+    rt: *Runtime,
+    state: Value,
+    process: Value,
+    name: []const u8,
+    comptime body: define.NativeBody,
+    function_name: []const u8,
+    length: u32,
+) Value {
+    assert(name.len > 0);
+    assert(value_module.is_object(process));
+    const made = node_shared.make_plain_function(rt, body, function_name, length, state);
+    define_process_value(rt, process, name, made);
+    assert(object.is_callable(made));
+    return made;
+}
+
+//
+// Defines an accessor on the process, enumerable and configurable, with node's names
+// for its getter and setter: "get" and "set", or a name of their own such as
+// getStdout when `getter_name` gives one. A null setter defines a getter alone, as
+// node's stdout, stdin, stderr and report have.
+//
+pub fn define_process_accessor(
+    rt: *Runtime,
+    state: Value,
+    process: Value,
+    name: []const u8,
+    comptime getter: define.NativeBody,
+    getter_name: []const u8,
+    comptime setter: ?define.NativeBody,
+    attributes: u64,
+) void {
+    assert(name.len > 0);
+    assert(getter_name.len > 0);
+    const key = define.key_of(rt, name);
+    const getter_function = define.create_function(
+        rt,
+        getter,
+        node_shared.text_value(rt, getter_name),
+        0,
+    );
+    define.slots_of(getter_function)[0] = state;
+    var setter_function = undefined_value;
+    if (setter) |body| {
+        setter_function = define.create_function(
+            rt,
+            body,
+            node_shared.text_value(rt, "set"),
+            1,
+        );
+        define.slots_of(setter_function)[0] = state;
+    }
+    object.define_accessor_with_attributes(
+        rt,
+        process,
+        key,
+        getter_function,
+        setter_function,
+        attributes,
+    );
+    assert(value_module.is_object(process));
+}
+
+//
+// Defines the process's properties in node's order, with node's attributes, names
+// and lengths: the version facts, the clocks and resource use, the methods, the
+// standard streams, and at the end env, title, argv, execArgv, pid, ppid, execPath,
+// debugPort, argv0 and report. Node's internal names, such as _rawDebug and binding,
+// and the parts jsn does not give yet, such as loadEnvFile and execve, are left out,
+// as docs/node-modules.md lists. argv holds the executable's path and then the
+// program's own arguments: a compiled program has no script file for argv[1] to
+// name, as a node program run with -e has none, so the first argument a person
+// gives the program is argv[1].
+//
+pub fn define_process_properties(rt: *Runtime, state: Value, process: Value) Thrown!void {
+    assert(value_module.is_object(process));
+    const read_only = attribute.enumerable | attribute.configurable;
+    const version = node_shared.text_value(rt, "v" ++ node_version);
+    define_process_value_with_attributes(rt, process, "version", version, read_only);
     const versions = object.create_object(rt, value_module.null_value);
-    const version = node_shared.text_value(rt, node_version);
-    node_shared.define_data(rt, versions, "node", version, attribute.default_data);
+    const node = node_shared.text_value(rt, node_version);
+    node_shared.define_data(rt, versions, "node", node, attribute.default_data);
     _ = try object.set_integrity_level(rt, versions, true);
-    define_process_value(rt, process, "versions", versions);
+    define_process_value_with_attributes(rt, process, "versions", versions, read_only);
     const arch = node_shared.text_value(rt, node_process.arch_name(builtin.cpu.arch));
-    define_process_value(rt, process, "arch", arch);
+    define_process_value_with_attributes(rt, process, "arch", arch, read_only);
     const platform = node_shared.text_value(rt, node_native.platform_name(rt.platform.os));
-    define_process_value(rt, process, "platform", platform);
+    define_process_value_with_attributes(rt, process, "platform", platform, read_only);
     const release = object.create_object(rt, value_module.null_value);
     node_shared.define_data(
         rt,
@@ -170,34 +537,236 @@ pub fn define_process_facts(rt: *Runtime, state: Value, process: Value) Thrown!v
         attribute.default_data,
     );
     _ = try object.set_integrity_level(rt, release, true);
-    define_process_value(rt, process, "release", release);
-    define_process_value(rt, process, "execArgv", node_shared.make_array(rt));
-    define_process_value(rt, process, "features", try make_features(rt));
-    const pid = platform_module.process_id(&rt.platform);
-    define_process_value(rt, process, "pid", value_module.from_number(@floatFromInt(pid)));
-    const key = define.key_of(rt, "exitCode");
-    const getter = define.create_function(
+    define_process_value_with_attributes(rt, process, "release", release, read_only);
+    define_process_accessor(
         rt,
-        exit_code_getter,
-        define.accessor_name(rt, key, "get "),
-        0,
-    );
-    define.slots_of(getter)[0] = state;
-    const setter = define.create_function(
-        rt,
-        exit_code_setter,
-        define.accessor_name(rt, key, "set "),
-        1,
-    );
-    define.slots_of(setter)[0] = state;
-    object.define_accessor_with_attributes(
-        rt,
+        state,
         process,
-        key,
-        getter,
-        setter,
+        "exitCode",
+        exit_code_getter,
+        "get",
+        exit_code_setter,
         attribute.enumerable,
     );
+    const config = try make_config(rt);
+    define_process_value_with_attributes(rt, process, "config", config, read_only);
+    _ = define_process_function(rt, state, process, "uptime", process_uptime, "uptime", 0);
+    _ = define_process_function(rt, state, process, "cpuUsage", process_cpu_usage, "cpuUsage", 1);
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "threadCpuUsage",
+        process_cpu_usage,
+        "threadCpuUsage",
+        1,
+    );
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "resourceUsage",
+        process_resource_usage,
+        "resourceUsage",
+        0,
+    );
+    const memory_usage = define_process_function(
+        rt,
+        state,
+        process,
+        "memoryUsage",
+        process_memory_usage,
+        "memoryUsage",
+        0,
+    );
+    const rss = node_shared.make_plain_function(rt, memory_usage_rss, "rss", 0, state);
+    try node_shared.set_property(rt, memory_usage, "rss", rss);
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "constrainedMemory",
+        process_constrained_memory,
+        "constrainedMemory",
+        0,
+    );
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "availableMemory",
+        process_available_memory,
+        "availableMemory",
+        0,
+    );
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "getActiveResourcesInfo",
+        process_active_resources,
+        "getActiveResourcesInfo",
+        0,
+    );
+    _ = define_process_function(rt, state, process, "kill", process_kill, "kill", 2);
+    _ = define_process_function(rt, state, process, "exit", process_exit, "exit", 1);
+    _ = define_process_function(rt, state, process, "ref", process_ref, "ref", 1);
+    _ = define_process_function(rt, state, process, "unref", process_unref, "unref", 1);
+    define_process_accessor(
+        rt,
+        state,
+        process,
+        "finalization",
+        finalization_getter,
+        "get",
+        finalization_setter,
+        read_only,
+    );
+    const hrtime = define_process_function(
+        rt, state, process, "hrtime", process_hrtime, "hrtime", 1,
+    );
+    const bigint = node_shared.make_plain_function(rt, hrtime_bigint, "bigint", 0, state);
+    try node_shared.set_property(rt, hrtime, "bigint", bigint);
+    _ = define_process_function(rt, state, process, "openStdin", process_open_stdin, "", 0);
+    if (rt.platform.os != .windows) {
+        _ = define_process_function(rt, state, process, "getuid", process_getuid, "getuid", 0);
+        _ = define_process_function(rt, state, process, "geteuid", process_geteuid, "geteuid", 0);
+        _ = define_process_function(rt, state, process, "getgid", process_getgid, "getgid", 0);
+        _ = define_process_function(rt, state, process, "getegid", process_getegid, "getegid", 0);
+        _ = define_process_function(
+            rt,
+            state,
+            process,
+            "getgroups",
+            process_getgroups,
+            "getgroups",
+            0,
+        );
+    }
+    define_process_accessor(
+        rt,
+        state,
+        process,
+        "allowedNodeEnvironmentFlags",
+        allowed_flags_getter,
+        "get",
+        allowed_flags_setter,
+        read_only,
+    );
+    const features = try make_features(rt);
+    define_process_value_with_attributes(rt, process, "features", features, attribute.enumerable);
+    const emit_warning = node_shared.make_plain_function(
+        rt,
+        process_emit_warning,
+        "emitWarning",
+        4,
+        state,
+    );
+    define_process_value(rt, process, "emitWarning", emit_warning);
+    _ = define_process_function(rt, state, process, "nextTick", process_next_tick, "nextTick", 1);
+    define_process_accessor(
+        rt,
+        state,
+        process,
+        "sourceMapsEnabled",
+        source_maps_getter,
+        "get",
+        null,
+        read_only,
+    );
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "setSourceMapsEnabled",
+        process_set_source_maps,
+        "setSourceMapsEnabled",
+        1,
+    );
+    define_process_accessor(
+        rt,
+        state,
+        process,
+        "stdout",
+        stdout_getter,
+        "getStdout",
+        null,
+        read_only,
+    );
+    define_process_accessor(rt, state, process, "stdin", stdin_getter, "getStdin", null, read_only);
+    define_process_accessor(
+        rt,
+        state,
+        process,
+        "stderr",
+        stderr_getter,
+        "getStderr",
+        null,
+        read_only,
+    );
+    _ = define_process_function(rt, state, process, "abort", process_abort, "abort", 0);
+    _ = define_process_function(rt, state, process, "umask", process_umask, "wrappedUmask", 1);
+    _ = define_process_function(rt, state, process, "chdir", process_chdir, "", 1);
+    _ = define_process_function(rt, state, process, "cwd", process_cwd, "wrappedCwd", 0);
+    if (rt.platform.os != .windows) {
+        _ = define_process_function(rt, state, process, "setegid", process_setegid, "", 1);
+        _ = define_process_function(rt, state, process, "seteuid", process_seteuid, "", 1);
+        _ = define_process_function(rt, state, process, "setgid", process_setgid, "", 1);
+        _ = define_process_function(rt, state, process, "setuid", process_setuid, "", 1);
+    }
+    const environment = try node_shared.state_get(rt, state, "env");
+    define_process_value(rt, process, "env", environment);
+    const exec_path = try executable_path_value(rt);
+    node_shared.state_set(rt, state, "execPath", exec_path);
+    const argv0 = try argument_zero_value(rt, exec_path);
+    define_process_value(rt, process, "title", argv0);
+    const argv = try make_argv(rt, exec_path);
+    node_shared.state_set(rt, state, "argv", argv);
+    define_process_value(rt, process, "argv", argv);
+    define_process_value(rt, process, "execArgv", node_shared.make_array(rt));
+    const pid = platform_module.process_id(&rt.platform);
+    const pid_value = value_module.from_number(@floatFromInt(pid));
+    define_process_value_with_attributes(rt, process, "pid", pid_value, read_only);
+    const ppid = platform_module.parent_process_id(&rt.platform);
+    define_process_value(rt, process, "ppid", value_module.from_number(@floatFromInt(ppid)));
+    define_process_value(rt, process, "execPath", exec_path);
+    define_process_value(rt, process, "debugPort", value_module.from_number(9229));
+    define_process_value_with_attributes(rt, process, "argv0", argv0, attribute.enumerable);
+    define_process_accessor(rt, state, process, "report", report_getter, "get", null, read_only);
+    assert(value_module.is_object(process));
+}
+
+//
+// Makes process.config: node's build configuration object, of which jsn gives the
+// fields alone, variables holding the processor names and target_defaults empty,
+// since a compiled program was not built by node's build system and the figures
+// node lists there describe that build, not the program.
+//
+pub fn make_config(rt: *Runtime) Thrown!Value {
+    const config = object.create_plain_object(rt);
+    const variables = object.create_plain_object(rt);
+    const arch = node_shared.text_value(rt, node_process.arch_name(builtin.cpu.arch));
+    node_shared.define_data(rt, variables, "host_arch", arch, attribute.default_data);
+    node_shared.define_data(rt, variables, "target_arch", arch, attribute.default_data);
+    const variables_attributes = attribute.enumerable;
+    node_shared.define_data(rt, config, "variables", variables, variables_attributes);
+    const target_defaults = object.create_plain_object(rt);
+    node_shared.define_data(rt, config, "target_defaults", target_defaults, attribute.default_data);
+    assert(value_module.is_object(config));
+    return config;
+}
+
+//
+// Makes an empty Set, for allowedNodeEnvironmentFlags: jsn takes no node options,
+// so no flag is allowed in NODE_OPTIONS, and the set a program reads is empty where
+// node's holds node's flags.
+//
+pub fn make_empty_set(rt: *Runtime) Thrown!Value {
+    const constructor = runtime_state.intrinsic(rt, .set_constructor);
+    assert(value_module.is_object(constructor));
+    const made = try function.construct(rt, constructor, &.{}, constructor);
+    assert(value_module.is_object(made));
+    return made;
 }
 
 //
@@ -227,39 +796,9 @@ pub fn make_features(rt: *Runtime) Thrown!Value {
 }
 
 //
-// Defines the process's methods in node's order: cwd, exit, hrtime with its bigint,
-// uptime, memoryUsage with its rss, and nextTick, each a plain function as the JavaScript
-// function expressions were.
-//
-pub fn define_process_methods(rt: *Runtime, state: Value, process: Value) Thrown!void {
-    assert(value_module.is_object(process));
-    const cwd = node_shared.make_plain_function(rt, process_cwd, "cwd", 0, state);
-    define_process_value(rt, process, "cwd", cwd);
-    const exit = node_shared.make_plain_function(rt, process_exit, "exit", 1, state);
-    define_process_value(rt, process, "exit", exit);
-    const hrtime = node_shared.make_plain_function(rt, process_hrtime, "hrtime", 0, state);
-    const bigint = node_shared.make_plain_function(rt, hrtime_bigint, "bigint", 0, state);
-    try node_shared.set_property(rt, hrtime, "bigint", bigint);
-    define_process_value(rt, process, "hrtime", hrtime);
-    const uptime = node_shared.make_plain_function(rt, process_uptime, "uptime", 0, state);
-    define_process_value(rt, process, "uptime", uptime);
-    const memory_usage = node_shared.make_plain_function(
-        rt,
-        process_memory_usage,
-        "memoryUsage",
-        0,
-        state,
-    );
-    const rss = node_shared.make_plain_function(rt, memory_usage_rss, "rss", 0, state);
-    try node_shared.set_property(rt, memory_usage, "rss", rss);
-    define_process_value(rt, process, "memoryUsage", memory_usage);
-    const next_tick = node_shared.make_plain_function(rt, process_next_tick, "nextTick", 1, state);
-    define_process_value(rt, process, "nextTick", next_tick);
-}
-
-//
 // Gives the runtime the hooks through which it runs the process: the tick queue, the
-// 'beforeExit' and 'exit' events, and the failed console write report.
+// 'beforeExit' and 'exit' events, the failed console write report and signal
+// delivery, with the signal listener count starting at none.
 //
 pub fn install_process_hooks(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
@@ -279,10 +818,13 @@ pub fn install_process_hooks(rt: *Runtime, state: Value) Thrown!void {
         0,
         state,
     );
+    const signal_hook = node_shared.make_plain_function(rt, signal_hook_body, "", 1, state);
     rt.tick_hook = ticks;
     rt.before_exit_hook = before_exit;
     rt.exit_hook = exit;
     rt.write_failed_hook = write_failed;
+    rt.signal_hook = signal_hook;
+    rt.signal_listeners = 0;
 }
 
 //
@@ -610,6 +1152,7 @@ pub fn emit_before_exit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         "emit",
         &.{ node_shared.text_value(rt, "beforeExit"), code },
     );
+    try run_finalization_callbacks(rt, state);
     return node_shared.finish_construct(made, undefined_value);
 }
 
@@ -808,6 +1351,2471 @@ pub fn is_error_value(rt: *Runtime, value: Value) Thrown!bool {
 }
 
 //
+// Returns the text of a string value in a buffer the caller owns, as WTF-8 bytes
+// for the platform layer, which the caller frees with the system allocator.
+//
+pub fn text_bytes(rt: *Runtime, value: Value) Thrown!std.ArrayList(u8) {
+    assert(value_module.is_string(value));
+    var bytes: std.ArrayList(u8) = .empty;
+    const gpa = runtime_state.system_allocator(rt);
+    string.append_utf8(rt, &bytes, gpa, value, false) catch {
+        return throw_out_of_memory(rt);
+    };
+    assert(bytes.items.len >= string.length_of(value));
+    return bytes;
+}
+
+//
+// Copies a string value's text into `buffer` as WTF-8 and returns it, or null when
+// it does not fit, for a short name such as a signal's.
+//
+pub fn text_into_buffer(rt: *Runtime, value: Value, buffer: []u8) Thrown!?[]u8 {
+    assert(value_module.is_string(value));
+    assert(buffer.len > 0);
+    var bytes = try text_bytes(rt, value);
+    defer bytes.deinit(runtime_state.system_allocator(rt));
+    if (bytes.items.len > buffer.len) {
+        return null;
+    }
+    @memcpy(buffer[0..bytes.items.len], bytes.items);
+    assert(bytes.items.len <= buffer.len);
+    return buffer[0..bytes.items.len];
+}
+
+//
+// Returns a string value of WTF-8 bytes from the platform layer, such as an
+// argument or an environment value.
+//
+pub fn text_from_platform(rt: *Runtime, bytes: []const u8) Value {
+    assert(bytes.len < (1 << 32));
+    const made = string.string_from_wtf8(rt, bytes);
+    assert(value_module.is_string(made));
+    return made;
+}
+
+//
+// Throws an error of `kind` with node's `code` property and `message`, for the
+// coded errors node:internal/errors does not export, such as ERR_UNKNOWN_SIGNAL.
+//
+pub fn throw_coded_error(
+    rt: *Runtime,
+    kind: errors.ErrorKind,
+    code: []const u8,
+    message: []const u8,
+) Thrown {
+    assert(code.len > 0);
+    assert(message.len > 0);
+    const made = errors.create_error(rt, kind, message);
+    node_shared.define_data(
+        rt,
+        made,
+        "code",
+        node_shared.text_value(rt, code),
+        attribute.default_data,
+    );
+    assert(value_module.is_object(made));
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// Returns node's name for an error number on this system, from node:os's errno
+// table, or "UNKNOWN" for a number the table does not name. The platform layer
+// gives the number with either sign, as a system errno or a libuv code, so its
+// size is what is looked up.
+//
+pub fn error_name_of(rt: *Runtime, code: i32) []const u8 {
+    assert(code != 0);
+    const size: i32 = @intCast(@abs(code));
+    for (node_os.errno_constants) |constant| {
+        var value: ?i32 = null;
+        switch (rt.platform.os) {
+            .linux => {
+                value = constant.linux;
+            },
+            .macos => {
+                value = constant.macos;
+            },
+            .windows => {
+                value = constant.windows;
+            },
+        }
+        if (value) |number| {
+            if (number == size) {
+                return constant.name;
+            }
+        }
+    }
+    assert(size > 0);
+    return "UNKNOWN";
+}
+
+//
+// Throws node's system error for a failed call: an Error whose code is the error
+// name, whose errno is the negative error number and whose syscall names the call,
+// with `message` as its message, as process.kill and process.chdir throw.
+//
+pub fn throw_system_error(
+    rt: *Runtime,
+    code: i32,
+    syscall: []const u8,
+    message: []const u8,
+) Thrown {
+    assert(code != 0);
+    assert(syscall.len > 0);
+    const name = error_name_of(rt, code);
+    const made = errors.create_error(rt, .@"error", message);
+    node_shared.define_data(
+        rt,
+        made,
+        "errno",
+        value_module.from_number(-@as(f64, @floatFromInt(@abs(code)))),
+        attribute.default_data,
+    );
+    const syscall_value = node_shared.text_value(rt, syscall);
+    node_shared.define_data(rt, made, "syscall", syscall_value, attribute.default_data);
+    node_shared.define_data(
+        rt,
+        made,
+        "code",
+        node_shared.text_value(rt, name),
+        attribute.default_data,
+    );
+    assert(value_module.is_object(made));
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// Returns the executable's path as a string, from the platform layer, or an empty
+// string where the system does not give it, for process.execPath and argv[0].
+//
+pub fn executable_path_value(rt: *Runtime) Thrown!Value {
+    const gpa = runtime_state.system_allocator(rt);
+    const buffer = gpa.alloc(u8, 65536) catch {
+        return throw_out_of_memory(rt);
+    };
+    defer gpa.free(buffer);
+    if (platform_module.executable_path(&rt.platform, buffer)) |path| {
+        assert(path.len > 0);
+        return text_from_platform(rt, path);
+    }
+    assert(buffer.len > 0);
+    return node_shared.text_value(rt, "");
+}
+
+//
+// Returns argument `index` the program was started with, as a string, or null
+// where there is no such argument or it does not fit the buffer read into.
+//
+pub fn argument_value(rt: *Runtime, index: u32) Thrown!?Value {
+    assert(index < 1000000);
+    const gpa = runtime_state.system_allocator(rt);
+    const buffer = gpa.alloc(u8, 65536) catch {
+        return throw_out_of_memory(rt);
+    };
+    defer gpa.free(buffer);
+    if (platform_module.argument_at(&rt.platform, index, buffer)) |text| {
+        assert(text.len <= buffer.len);
+        return text_from_platform(rt, text);
+    }
+    return null;
+}
+
+//
+// Returns process.argv0: the first argument the program was started with, as it was
+// given, or the executable's path where the system gives no argument at all.
+//
+pub fn argument_zero_value(rt: *Runtime, exec_path: Value) Thrown!Value {
+    assert(value_module.is_string(exec_path));
+    if (try argument_value(rt, 0)) |argv0| {
+        assert(value_module.is_string(argv0));
+        return argv0;
+    }
+    assert(value_module.is_string(exec_path));
+    return exec_path;
+}
+
+//
+// Makes process.argv: the executable's path, then the program's own arguments in
+// order. A compiled program has no script file, so no entry stands between the
+// executable and the first argument, as in a node program run with -e.
+//
+pub fn make_argv(rt: *Runtime, exec_path: Value) Thrown!Value {
+    assert(value_module.is_string(exec_path));
+    const argv = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, argv, exec_path);
+    const count = platform_module.argument_count(&rt.platform);
+    var index: u32 = 1;
+    while (index < count) : (index += 1) {
+        if (try argument_value(rt, index)) |argument_text| {
+            _ = try node_shared.array_push(rt, argv, argument_text);
+        } else {
+            _ = try node_shared.array_push(rt, argv, node_shared.text_value(rt, ""));
+        }
+    }
+    assert(try node_shared.array_length(rt, argv) >= 1);
+    return argv;
+}
+
+//
+// One environment entry read from the platform layer, its name and value as WTF-8
+// bytes the caller owns and frees.
+//
+pub const EnvironmentPair = struct {
+    name: []u8,
+    value: []u8,
+};
+
+//
+// Reads every environment entry from the platform layer into a list the caller
+// owns, each name and value copied, for process.env's traps to answer from. The
+// caller frees the list with free_environment_pairs.
+//
+pub fn read_environment_pairs(
+    rt: *Runtime,
+    gpa: std.mem.Allocator,
+) Thrown!std.ArrayList(EnvironmentPair) {
+    var pairs: std.ArrayList(EnvironmentPair) = .empty;
+    errdefer free_environment_pairs(gpa, &pairs);
+    const buffer = gpa.alloc(u8, 1048576) catch {
+        return throw_out_of_memory(rt);
+    };
+    defer gpa.free(buffer);
+    const count = platform_module.environment_count(&rt.platform);
+    var index: u32 = 0;
+    while (index < count) : (index += 1) {
+        const entry = platform_module.environment_at(&rt.platform, index, buffer) orelse {
+            continue;
+        };
+        const split = node_process.split_environment_entry(entry);
+        const name = gpa.dupe(u8, split.name) catch {
+            return throw_out_of_memory(rt);
+        };
+        errdefer gpa.free(name);
+        const value = gpa.dupe(u8, split.value) catch {
+            return throw_out_of_memory(rt);
+        };
+        pairs.append(gpa, .{
+            .name = name,
+            .value = value,
+        }) catch {
+            gpa.free(name);
+            gpa.free(value);
+            return throw_out_of_memory(rt);
+        };
+    }
+    assert(pairs.items.len <= count);
+    return pairs;
+}
+
+//
+// Frees a list read_environment_pairs made, its names, values and the list itself.
+//
+pub fn free_environment_pairs(gpa: std.mem.Allocator, pairs: *std.ArrayList(EnvironmentPair)) void {
+    for (pairs.items) |pair| {
+        gpa.free(pair.name);
+        gpa.free(pair.value);
+    }
+    pairs.deinit(gpa);
+}
+
+//
+// Returns the value of the environment variable `name` as a string, or null where
+// no variable of that name is set. Names compare without letter case on Windows,
+// as node's process.env reads them there.
+//
+pub fn environment_lookup(rt: *Runtime, name: []const u8) Thrown!?Value {
+    assert(name.len > 0);
+    const gpa = runtime_state.system_allocator(rt);
+    var pairs = try read_environment_pairs(rt, gpa);
+    defer free_environment_pairs(gpa, &pairs);
+    const ignore_case = rt.platform.os == .windows;
+    for (pairs.items) |pair| {
+        if (node_process.environment_names_equal(pair.name, name, ignore_case)) {
+            assert(pair.value.len < (1 << 32));
+            return text_from_platform(rt, pair.value);
+        }
+    }
+    return null;
+}
+
+//
+// Makes process.env: a Proxy whose traps read and write the live environment
+// through the platform layer, so an assignment calls set_environment and a read
+// sees the value the system holds now. Its target is an ordinary object on a
+// prototype holding only a constructor, as node's env is, so a name no variable
+// holds falls through to Object.prototype's methods, such as toString. Inspecting
+// it shows a Proxy, where node shows the variables, because jsn's inspect reads a
+// proxy's target.
+//
+pub fn make_environment(rt: *Runtime, state: Value) Thrown!Value {
+    assert(value_module.is_object(state));
+    const prototype = object.create_plain_object(rt);
+    const object_constructor = try node_shared.read_global(rt, "Object");
+    const constructor_attributes = attribute.writable | attribute.configurable;
+    object.define_property_with_attributes(
+        rt,
+        prototype,
+        define.key_of(rt, "constructor"),
+        object_constructor,
+        constructor_attributes,
+    );
+    const target = object.create_object(rt, prototype);
+    const handler = object.create_plain_object(rt);
+    const traps = [_]struct { name: []const u8, body: define.NativeBody, length: u32 }{
+        .{ .name = "get", .body = environment_get, .length = 3 },
+        .{ .name = "set", .body = environment_set, .length = 4 },
+        .{ .name = "has", .body = environment_has, .length = 2 },
+        .{ .name = "deleteProperty", .body = environment_delete, .length = 2 },
+        .{ .name = "ownKeys", .body = environment_own_keys, .length = 1 },
+        .{ .name = "getOwnPropertyDescriptor", .body = environment_descriptor, .length = 2 },
+        .{ .name = "defineProperty", .body = environment_define, .length = 3 },
+        .{ .name = "preventExtensions", .body = environment_prevent_extensions, .length = 1 },
+        .{ .name = "isExtensible", .body = environment_is_extensible, .length = 1 },
+    };
+    inline for (traps) |trap| {
+        const made = node_shared.make_plain_function(rt, trap.body, trap.name, trap.length, state);
+        node_shared.define_data(rt, handler, trap.name, made, attribute.default_data);
+    }
+    const environment = try proxy.create(rt, target, handler);
+    assert(value_module.is_object(environment));
+    return environment;
+}
+
+//
+// The env get trap: the variable's value where one is set, and the target's
+// property otherwise, so process.env.toString is Object.prototype's. A symbol key
+// reads as undefined, as node's does.
+//
+pub fn environment_get(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const target = argument(call, 0);
+    const key = argument(call, 1);
+    const receiver = argument(call, 2);
+    if (value_module.is_symbol(key)) {
+        return undefined_value;
+    }
+    assert(value_module.is_string(key));
+    var name = try text_bytes(rt, key);
+    defer name.deinit(runtime_state.system_allocator(rt));
+    if (name.items.len > 0) {
+        if (try environment_lookup(rt, name.items)) |value| {
+            assert(value_module.is_string(value));
+            return value;
+        }
+    }
+    assert(value_module.is_object(target));
+    return object.get(rt, target, object.key_from_string(rt, key), receiver);
+}
+
+//
+// The env set trap: writes the variable through the platform layer, the value
+// converted to a string as node converts it, so a number, null and undefined are
+// stored as their text and a symbol throws. A symbol key throws as node's does,
+// and an empty name or one holding an equals sign is silently left unset.
+//
+pub fn environment_set(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const key = argument(call, 1);
+    if (value_module.is_symbol(key)) {
+        return errors.throw_type_error(rt, "Cannot convert a Symbol value to a string");
+    }
+    assert(value_module.is_string(key));
+    var name = try text_bytes(rt, key);
+    defer name.deinit(runtime_state.system_allocator(rt));
+    const value_text = try node_shared.to_string_value(rt, argument(call, 2));
+    var value = try text_bytes(rt, value_text);
+    defer value.deinit(runtime_state.system_allocator(rt));
+    if (node_process.is_environment_name(name.items)) {
+        _ = platform_module.set_environment(&rt.platform, name.items, value.items);
+    }
+    return value_module.true_value;
+}
+
+//
+// The env has trap: whether a variable of the name is set, or the target holds
+// the property, as 'toString' in process.env tells it. A symbol is never there.
+//
+pub fn environment_has(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const target = argument(call, 0);
+    const key = argument(call, 1);
+    if (value_module.is_symbol(key)) {
+        return value_module.false_value;
+    }
+    assert(value_module.is_string(key));
+    var name = try text_bytes(rt, key);
+    defer name.deinit(runtime_state.system_allocator(rt));
+    if (name.items.len > 0) {
+        if (try environment_lookup(rt, name.items)) |value| {
+            assert(value_module.is_string(value));
+            return value_module.true_value;
+        }
+    }
+    assert(value_module.is_object(target));
+    const key_value = object.key_from_string(rt, key);
+    if (try object.has_property(rt, target, key_value)) {
+        return value_module.true_value;
+    }
+    return value_module.false_value;
+}
+
+//
+// The env deleteProperty trap: takes the variable out of the environment through
+// the platform layer and gives true, as node's delete process.env.NAME does. A
+// symbol key gives true and deletes no variable.
+//
+pub fn environment_delete(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const key = argument(call, 1);
+    if (value_module.is_symbol(key)) {
+        return value_module.true_value;
+    }
+    assert(value_module.is_string(key));
+    var name = try text_bytes(rt, key);
+    defer name.deinit(runtime_state.system_allocator(rt));
+    if (node_process.is_environment_name(name.items)) {
+        _ = platform_module.set_environment(&rt.platform, name.items, null);
+    }
+    return value_module.true_value;
+}
+
+//
+// The env ownKeys trap: every variable's name, in the order the system holds
+// them, each name once, as Object.keys(process.env) gives them.
+//
+pub fn environment_own_keys(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    const gpa = runtime_state.system_allocator(rt);
+    var pairs = try read_environment_pairs(rt, gpa);
+    defer free_environment_pairs(gpa, &pairs);
+    const keys = node_shared.make_array(rt);
+    const ignore_case = rt.platform.os == .windows;
+    for (pairs.items, 0..) |pair, position| {
+        var seen = false;
+        for (pairs.items[0..position]) |earlier| {
+            if (node_process.environment_names_equal(earlier.name, pair.name, ignore_case)) {
+                seen = true;
+            }
+        }
+        if (!seen) {
+            _ = try node_shared.array_push(rt, keys, text_from_platform(rt, pair.name));
+        }
+    }
+    assert(value_module.is_object(keys));
+    return keys;
+}
+
+//
+// The env getOwnPropertyDescriptor trap: a variable's descriptor, writable,
+// enumerable and configurable with its value, or undefined where no variable of
+// the name is set, as node's gives.
+//
+pub fn environment_descriptor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const key = argument(call, 1);
+    if (value_module.is_symbol(key)) {
+        return undefined_value;
+    }
+    assert(value_module.is_string(key));
+    var name = try text_bytes(rt, key);
+    defer name.deinit(runtime_state.system_allocator(rt));
+    if (name.items.len == 0) {
+        return undefined_value;
+    }
+    const value = try environment_lookup(rt, name.items) orelse {
+        return undefined_value;
+    };
+    const descriptor = object.create_plain_object(rt);
+    node_shared.define_data(rt, descriptor, "value", value, attribute.default_data);
+    const writable = value_module.true_value;
+    node_shared.define_data(rt, descriptor, "writable", writable, attribute.default_data);
+    node_shared.define_data(rt, descriptor, "enumerable", writable, attribute.default_data);
+    node_shared.define_data(rt, descriptor, "configurable", writable, attribute.default_data);
+    assert(value_module.is_object(descriptor));
+    return descriptor;
+}
+
+//
+// The env defineProperty trap: node takes only a configurable, writable and
+// enumerable data descriptor, whose value it stores as an assignment does, and
+// throws ERR_INVALID_OBJECT_DEFINE_PROPERTY for any other, as here.
+//
+pub fn environment_define(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const key = argument(call, 1);
+    const descriptor = argument(call, 2);
+    if (value_module.is_symbol(key)) {
+        return errors.throw_type_error(rt, "Cannot convert a Symbol value to a string");
+    }
+    assert(value_module.is_string(key));
+    assert(value_module.is_object(descriptor));
+    const getter = try node_shared.property(rt, descriptor, "get");
+    const setter = try node_shared.property(rt, descriptor, "set");
+    if (getter != undefined_value or setter != undefined_value) {
+        const message = "'process.env' does not accept an accessor(getter/setter) descriptor";
+        return throw_coded_error(rt, .type_error, "ERR_INVALID_OBJECT_DEFINE_PROPERTY", message);
+    }
+    const writable = try node_shared.property(rt, descriptor, "writable");
+    const enumerable = try node_shared.property(rt, descriptor, "enumerable");
+    const configurable = try node_shared.property(rt, descriptor, "configurable");
+    var accepted = conversions.to_boolean(writable);
+    if (!conversions.to_boolean(enumerable)) {
+        accepted = false;
+    }
+    if (!conversions.to_boolean(configurable)) {
+        accepted = false;
+    }
+    if (!accepted) {
+        const message = "'process.env' only accepts a configurable, writable, " ++
+            "and enumerable data descriptor";
+        return throw_coded_error(rt, .type_error, "ERR_INVALID_OBJECT_DEFINE_PROPERTY", message);
+    }
+    const value = try node_shared.property(rt, descriptor, "value");
+    var name = try text_bytes(rt, key);
+    defer name.deinit(runtime_state.system_allocator(rt));
+    const value_text = try node_shared.to_string_value(rt, value);
+    var value_bytes = try text_bytes(rt, value_text);
+    defer value_bytes.deinit(runtime_state.system_allocator(rt));
+    if (node_process.is_environment_name(name.items)) {
+        _ = platform_module.set_environment(&rt.platform, name.items, value_bytes.items);
+    }
+    return value_module.true_value;
+}
+
+//
+// The env preventExtensions trap: node refuses to freeze or seal process.env,
+// throwing a TypeError, as here.
+//
+pub fn environment_prevent_extensions(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    assert(rt.platform.os == .linux or rt.platform.os == .macos or rt.platform.os == .windows);
+    return errors.throw_type_error(rt, "Cannot prevent extensions");
+}
+
+//
+// The env isExtensible trap: process.env always takes a new variable, so it is
+// extensible, as node's is.
+//
+pub fn environment_is_extensible(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    _ = call;
+    return value_module.true_value;
+}
+
+//
+// stdout, stdin and stderr getters: the stream the module made, held in the shared
+// state, as node's lazy getters give the one stream each time.
+//
+pub fn stdout_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const stream = try node_shared.state_get(rt, state, "stdout");
+    assert(value_module.is_object(stream));
+    return stream;
+}
+
+//
+// The stdin getter, as stdout_getter gives standard output.
+//
+pub fn stdin_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const stream = try node_shared.state_get(rt, state, "stdin");
+    assert(value_module.is_object(stream));
+    return stream;
+}
+
+//
+// The stderr getter, as stdout_getter gives standard output.
+//
+pub fn stderr_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const stream = try node_shared.state_get(rt, state, "stderr");
+    assert(value_module.is_object(stream));
+    return stream;
+}
+
+//
+// openStdin(): process.stdin, as node's gives it.
+//
+pub fn process_open_stdin(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const stream = try node_shared.state_get(rt, state, "stdin");
+    assert(value_module.is_object(stream));
+    return node_shared.finish_construct(made, stream);
+}
+
+//
+// The allowedNodeEnvironmentFlags getter and setter: the set held in the shared
+// state, empty at first, which a program may replace as node's allows.
+//
+pub fn allowed_flags_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const flags = try node_shared.state_get(rt, state, "allowedNodeEnvironmentFlags");
+    assert(flags != undefined_value);
+    return flags;
+}
+
+//
+// The allowedNodeEnvironmentFlags setter, storing what it is given.
+//
+pub fn allowed_flags_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const value = argument(call, 0);
+    try node_shared.set_property(rt, state, "allowedNodeEnvironmentFlags", value);
+    assert(value != value_module.empty_value);
+    return undefined_value;
+}
+
+//
+// The finalization getter and setter: the object held in the shared state, which
+// a program may replace as node's allows.
+//
+pub fn finalization_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const finalization = try node_shared.state_get(rt, state, "finalization");
+    assert(finalization != undefined_value);
+    return finalization;
+}
+
+//
+// The finalization setter, storing what it is given.
+//
+pub fn finalization_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const value = argument(call, 0);
+    try node_shared.set_property(rt, state, "finalization", value);
+    assert(value != value_module.empty_value);
+    return undefined_value;
+}
+
+//
+// The sourceMapsEnabled getter: whether source maps are on, held in the shared
+// state. jsn keeps no source maps, so the flag changes no other behaviour.
+//
+pub fn source_maps_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const enabled = try node_shared.state_get(rt, state, "sourceMapsEnabled");
+    assert(enabled == value_module.true_value or enabled == value_module.false_value);
+    return enabled;
+}
+
+//
+// setSourceMapsEnabled(enabled): stores the flag sourceMapsEnabled gives.
+//
+pub fn process_set_source_maps(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const enabled = value_module.from_boolean(conversions.to_boolean(argument(call, 0)));
+    try node_shared.set_property(rt, state, "sourceMapsEnabled", enabled);
+    assert(enabled == value_module.true_value or enabled == value_module.false_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// The report getter: the report object held in the shared state.
+//
+pub fn report_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const report = try node_shared.state_get(rt, state, "report");
+    assert(value_module.is_object(report));
+    return report;
+}
+
+//
+// cpuUsage(previous) and threadCpuUsage(previous): the user and system time the
+// process has used, in microseconds, less a previous reading where one is given,
+// validated as node validates it. jsn runs a program on one thread, so the thread
+// reading is the process reading.
+//
+pub fn process_cpu_usage(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    var previous_user: f64 = 0;
+    var previous_system: f64 = 0;
+    const previous = argument(call, 0);
+    if (previous != undefined_value and previous != value_module.null_value) {
+        if (!node_shared.has_object_type(previous)) {
+            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+            const name = node_shared.text_value(rt, "prevValue");
+            const kind = node_shared.text_value(rt, "object");
+            return node_shared.throw_node_error(rt, constructor, &.{ name, kind, previous });
+        }
+        previous_user = try previous_cpu_figure(rt, state, previous, "user");
+        previous_system = try previous_cpu_figure(rt, state, previous, "system");
+    }
+    const usage = platform_module.cpu_usage(&rt.platform);
+    const result = object.create_plain_object(rt);
+    const user = node_process.cpu_usage_difference(usage.user_microseconds, previous_user);
+    const system = node_process.cpu_usage_difference(usage.system_microseconds, previous_system);
+    node_shared.define_data(
+        rt,
+        result,
+        "user",
+        value_module.from_number(user),
+        attribute.default_data,
+    );
+    node_shared.define_data(
+        rt,
+        result,
+        "system",
+        value_module.from_number(system),
+        attribute.default_data,
+    );
+    assert(value_module.is_object(result));
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// Returns one figure of a previous cpuUsage reading, validated as a number under
+// its prevValue name, as node validates it.
+//
+pub fn previous_cpu_figure(
+    rt: *Runtime,
+    state: Value,
+    previous: Value,
+    name: []const u8,
+) Thrown!f64 {
+    assert(name.len > 0);
+    const value = try node_shared.property(rt, previous, name);
+    if (!value_module.is_number(value)) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+        var full_name: [64]u8 = undefined;
+        const written = std.fmt.bufPrint(&full_name, "prevValue.{s}", .{name}) catch unreachable;
+        const name_value = node_shared.text_value(rt, written);
+        const kind = node_shared.text_value(rt, "number");
+        return node_shared.throw_node_error(rt, constructor, &.{ name_value, kind, value });
+    }
+    const number = value_module.to_number_unchecked(value);
+    return number;
+}
+
+//
+// resourceUsage(): the process's resource use as node's object, its fields in
+// node's order, from the platform layer's reading.
+//
+pub fn process_resource_usage(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const result = try resource_usage_object(rt);
+    assert(value_module.is_object(result));
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// Makes the resourceUsage object from the platform layer's reading, for
+// process.resourceUsage and the report's resourceUsage field.
+//
+pub fn resource_usage_object(rt: *Runtime) Thrown!Value {
+    const usage = platform_module.resource_usage(&rt.platform);
+    const result = object.create_plain_object(rt);
+    const fields = [_]struct { name: []const u8, value: u64 }{
+        .{ .name = "userCPUTime", .value = usage.user_microseconds },
+        .{ .name = "systemCPUTime", .value = usage.system_microseconds },
+        .{ .name = "maxRSS", .value = usage.max_rss_kilobytes },
+        .{ .name = "sharedMemorySize", .value = usage.shared_memory_kilobytes },
+        .{ .name = "unsharedDataSize", .value = usage.unshared_data_kilobytes },
+        .{ .name = "unsharedStackSize", .value = usage.unshared_stack_kilobytes },
+        .{ .name = "minorPageFault", .value = usage.minor_page_faults },
+        .{ .name = "majorPageFault", .value = usage.major_page_faults },
+        .{ .name = "swappedOut", .value = usage.swapped_out },
+        .{ .name = "fsRead", .value = usage.fs_read },
+        .{ .name = "fsWrite", .value = usage.fs_write },
+        .{ .name = "ipcSent", .value = usage.ipc_sent },
+        .{ .name = "ipcReceived", .value = usage.ipc_received },
+        .{ .name = "signalsCount", .value = usage.signals_received },
+        .{ .name = "voluntaryContextSwitches", .value = usage.voluntary_context_switches },
+        .{ .name = "involuntaryContextSwitches", .value = usage.involuntary_context_switches },
+    };
+    for (fields) |field| {
+        const value = value_module.from_number(@floatFromInt(field.value));
+        node_shared.define_data(rt, result, field.name, value, attribute.default_data);
+    }
+    assert(value_module.is_object(result));
+    return result;
+}
+
+//
+// constrainedMemory(): the memory limit the system puts on the process, which
+// jsn's platform layer does not read, so it gives 0, as node gives where no limit
+// is set.
+//
+pub fn process_constrained_memory(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, value_module.from_number(0));
+}
+
+//
+// availableMemory(): the memory the process may still use, which jsn's platform
+// layer does not read, so it gives 0 where node gives the system's figure.
+//
+pub fn process_available_memory(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, value_module.from_number(0));
+}
+
+//
+// getActiveResourcesInfo(): the kinds of resource keeping the event loop alive.
+// jsn does not track them by kind, so it gives an empty array where node lists
+// names such as PipeWrap.
+//
+pub fn process_active_resources(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const resources = node_shared.make_array(rt);
+    assert(try node_shared.array_length(rt, resources) == 0);
+    return node_shared.finish_construct(made, resources);
+}
+
+//
+// ref(object) and unref(object): keep the event loop alive for an object or stop
+// keeping it alive, by calling the object's own ref or unref method where it has
+// one, as a timer's are called. An object with neither is left alone, as node's
+// does with one it does not track.
+//
+pub fn process_ref(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    try call_ref_method(rt, argument(call, 0), "ref");
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// unref(object), as process_ref does for ref.
+//
+pub fn process_unref(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    try call_ref_method(rt, argument(call, 0), "unref");
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Calls the ref or unref method of `target` where it is an object holding one.
+//
+pub fn call_ref_method(rt: *Runtime, target: Value, name: []const u8) Thrown!void {
+    assert(name.len > 0);
+    if (!value_module.is_object(target)) {
+        return;
+    }
+    const method = try node_shared.property(rt, target, name);
+    if (object.is_callable(method)) {
+        _ = try function.call(rt, method, target, &.{});
+    }
+    assert(name.len > 0);
+}
+
+//
+// kill(pid, signal): sends `signal`, SIGTERM where none is given, to the process
+// `pid` names, and gives true. The pid is validated as an integer and the signal
+// as a name this system defines or a number, with node's errors, and a failure
+// from the system throws node's kill error.
+//
+pub fn process_kill(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const pid_value = argument(call, 0);
+    var pid_is_integer = value_module.is_number(pid_value);
+    if (pid_is_integer) {
+        const number = value_module.to_number_unchecked(pid_value);
+        if (!std.math.isFinite(number) or @floor(number) != number) {
+            pid_is_integer = false;
+        }
+    }
+    if (!pid_is_integer) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+        const name = node_shared.text_value(rt, "pid");
+        const kind = node_shared.text_value(rt, "number");
+        return node_shared.throw_node_error(rt, constructor, &.{ name, kind, pid_value });
+    }
+    const pid_number = value_module.to_number_unchecked(pid_value);
+    const pid: i64 = @intFromFloat(std.math.clamp(pid_number, -9.0e18, 9.0e18));
+    const signal = try signal_argument(rt, argument(call, 1));
+    if (platform_module.kill_process(&rt.platform, pid, signal)) |code| {
+        const name = error_name_of(rt, code);
+        var message_buffer: [128]u8 = undefined;
+        const message = std.fmt.bufPrint(&message_buffer, "kill {s}", .{name}) catch unreachable;
+        return throw_system_error(rt, code, "kill", message);
+    }
+    assert(signal < 1024);
+    return node_shared.finish_construct(made, value_module.true_value);
+}
+
+//
+// Returns the signal number a kill argument names: SIGTERM for undefined and
+// null, the number itself for an integer, and the named signal's number for a
+// string. Anything else throws node's ERR_UNKNOWN_SIGNAL.
+//
+pub fn signal_argument(rt: *Runtime, value: Value) Thrown!u32 {
+    if (value == undefined_value or value == value_module.null_value) {
+        const term = signal_number_named(rt, "SIGTERM") orelse 15;
+        assert(term > 0);
+        return term;
+    }
+    if (value_module.is_number(value)) {
+        const number = value_module.to_number_unchecked(value);
+        if (std.math.isFinite(number) and @floor(number) == number and number >= 0) {
+            if (number > 65535) {
+                return throw_system_error(rt, 22, "kill", "kill EINVAL");
+            }
+            assert(number <= 65535);
+            return @intFromFloat(number);
+        }
+        return throw_unknown_signal(rt, value);
+    }
+    if (value_module.is_string(value)) {
+        var buffer: [64]u8 = undefined;
+        if (try text_into_buffer(rt, value, &buffer)) |name| {
+            if (signal_number_named(rt, name)) |number| {
+                assert(number > 0);
+                return number;
+            }
+        }
+        return throw_unknown_signal(rt, value);
+    }
+    assert(value != undefined_value);
+    return throw_unknown_signal(rt, value);
+}
+
+//
+// Throws node's ERR_UNKNOWN_SIGNAL for a signal argument, naming it as node does.
+//
+pub fn throw_unknown_signal(rt: *Runtime, value: Value) Thrown {
+    var message: errors.MessageText = .empty;
+    errors.append_text(rt, &message, "Unknown signal: ");
+    errors.append_plain_value(rt, &message, value);
+    const made = errors.create_error(rt, .type_error, message.items);
+    message.deinit(runtime_state.system_allocator(rt));
+    node_shared.define_data(
+        rt,
+        made,
+        "code",
+        node_shared.text_value(rt, "ERR_UNKNOWN_SIGNAL"),
+        attribute.default_data,
+    );
+    assert(value_module.is_object(made));
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// abort(): ends the program at once with SIGABRT, as node's does, without the
+// 'exit' event. Where the signal is ignored the program ends with its status.
+//
+pub fn process_abort(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    const signal = signal_number_named(rt, "SIGABRT") orelse 6;
+    const pid: i64 = @intCast(platform_module.process_id(&rt.platform));
+    _ = platform_module.kill_process(&rt.platform, pid, signal);
+    assert(signal > 0);
+    platform_module.exit_process(&rt.platform, 134);
+}
+
+//
+// umask(mask): sets the file mode mask and gives the mask it replaced. The mask
+// is a number or an octal string, validated as node validates it, and with no
+// mask the current one is read by setting it to 0 and back, as node's gives it.
+//
+pub fn process_umask(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const value = argument(call, 0);
+    if (value == undefined_value) {
+        const current = platform_module.file_mode_mask(&rt.platform, 0);
+        _ = platform_module.file_mode_mask(&rt.platform, current);
+        const result = value_module.from_number(@floatFromInt(current));
+        return node_shared.finish_construct(made, result);
+    }
+    var mask: u32 = 0;
+    if (value_module.is_string(value)) {
+        var bytes = try text_bytes(rt, value);
+        defer bytes.deinit(runtime_state.system_allocator(rt));
+        mask = node_process.parse_octal_mask(bytes.items) orelse {
+            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
+            const name = node_shared.text_value(rt, "mask");
+            const reason = node_shared.text_value(
+                rt,
+                "must be a 32-bit unsigned integer or an octal string",
+            );
+            return node_shared.throw_node_error(rt, constructor, &.{ name, value, reason });
+        };
+    } else {
+        const validated = try validate_integer_argument(rt, state, value, "mask", 0, 4294967295);
+        mask = @intCast(validated);
+    }
+    const previous = platform_module.file_mode_mask(&rt.platform, mask);
+    assert(mask <= 0xffff_ffff);
+    const result = value_module.from_number(@floatFromInt(previous));
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// Validates `value` as an integer between `minimum` and `maximum` through
+// node:internal/errors' validateInteger, which throws node's errors, and gives
+// the integer.
+//
+pub fn validate_integer_argument(
+    rt: *Runtime,
+    state: Value,
+    value: Value,
+    name: []const u8,
+    minimum: i64,
+    maximum: i64,
+) Thrown!i64 {
+    assert(name.len > 0);
+    assert(minimum < maximum);
+    const validate = try node_shared.state_get(rt, state, "validateInteger");
+    const arguments = [_]Value{
+        value,
+        node_shared.text_value(rt, name),
+        value_module.from_number(@floatFromInt(minimum)),
+        value_module.from_number(@floatFromInt(maximum)),
+    };
+    _ = try function.call(rt, validate, undefined_value, &arguments);
+    assert(value_module.is_number(value));
+    const number = value_module.to_number_unchecked(value);
+    assert(number >= @as(f64, @floatFromInt(minimum)));
+    return @intFromFloat(number);
+}
+
+//
+// chdir(directory): changes the current directory, validated as a string, and
+// throws node's error, naming the directory left and the one refused, where the
+// system refuses it.
+//
+pub fn process_chdir(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const directory = argument(call, 0);
+    if (!value_module.is_string(directory)) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+        const name = node_shared.text_value(rt, "directory");
+        const kind = node_shared.text_value(rt, "string");
+        return node_shared.throw_node_error(rt, constructor, &.{ name, kind, directory });
+    }
+    var bytes = try text_bytes(rt, directory);
+    defer bytes.deinit(runtime_state.system_allocator(rt));
+    if (bytes.items.len == 0) {
+        return throw_chdir_error(rt, call, 2, directory);
+    }
+    if (platform_module.change_directory(&rt.platform, bytes.items)) |code| {
+        return throw_chdir_error(rt, call, code, directory);
+    }
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Throws node's chdir error: the error name and its description, the directory
+// the program is in as path and the one refused as dest.
+//
+pub fn throw_chdir_error(
+    rt: *Runtime,
+    call: *const NativeCall,
+    code: i32,
+    directory: Value,
+) Thrown {
+    assert(code != 0);
+    assert(value_module.is_string(directory));
+    const name = error_name_of(rt, code);
+    const description = node_process.error_description(name);
+    var current: Value = node_shared.text_value(rt, "");
+    if (node_native.cwd(rt, call)) |cwd| {
+        current = cwd;
+    } else |_| {
+        rt.pending_exception = undefined_value;
+    }
+    var message: errors.MessageText = .empty;
+    errors.append_text(rt, &message, name);
+    errors.append_text(rt, &message, ": ");
+    errors.append_text(rt, &message, description);
+    errors.append_text(rt, &message, ", chdir '");
+    errors.append_string(rt, &message, current);
+    errors.append_text(rt, &message, "' -> '");
+    errors.append_string(rt, &message, directory);
+    errors.append_text(rt, &message, "'");
+    const made = errors.create_error(rt, .@"error", message.items);
+    message.deinit(runtime_state.system_allocator(rt));
+    node_shared.define_data(
+        rt,
+        made,
+        "errno",
+        value_module.from_number(-@as(f64, @floatFromInt(@abs(code)))),
+        attribute.default_data,
+    );
+    node_shared.define_data(
+        rt,
+        made,
+        "syscall",
+        node_shared.text_value(rt, "chdir"),
+        attribute.default_data,
+    );
+    node_shared.define_data(
+        rt,
+        made,
+        "code",
+        node_shared.text_value(rt, name),
+        attribute.default_data,
+    );
+    node_shared.define_data(rt, made, "path", current, attribute.default_data);
+    node_shared.define_data(rt, made, "dest", directory, attribute.default_data);
+    assert(value_module.is_object(made));
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// getuid, geteuid, getgid and getegid: the process's user and group ids from the
+// platform layer, absent on Windows as node's are. Where the platform layer
+// gives no ids the reading is undefined.
+//
+pub fn process_getuid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const result = try process_id_value(rt, .user);
+    assert(result != value_module.empty_value);
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// geteuid(), as process_getuid does for the user id.
+//
+pub fn process_geteuid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const result = try process_id_value(rt, .effective_user);
+    assert(result != value_module.empty_value);
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// getgid(), as process_getuid does for the user id.
+//
+pub fn process_getgid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const result = try process_id_value(rt, .group);
+    assert(result != value_module.empty_value);
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// getegid(), as process_getuid does for the user id.
+//
+pub fn process_getegid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const result = try process_id_value(rt, .effective_group);
+    assert(result != value_module.empty_value);
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// Which of the process's ids a reading or a setting names.
+//
+pub const ProcessIdKind = enum {
+    user,
+    effective_user,
+    group,
+    effective_group,
+};
+
+//
+// Returns one of the process's ids as a number, or undefined where the platform
+// layer gives no ids.
+//
+pub fn process_id_value(rt: *Runtime, kind: ProcessIdKind) Thrown!Value {
+    const ids = platform_module.process_ids(&rt.platform) orelse {
+        return undefined_value;
+    };
+    var id: u32 = 0;
+    switch (kind) {
+        .user => {
+            id = ids.user;
+        },
+        .effective_user => {
+            id = ids.effective_user;
+        },
+        .group => {
+            id = ids.group;
+        },
+        .effective_group => {
+            id = ids.effective_group;
+        },
+    }
+    assert(id <= 0xffff_ffff);
+    return value_module.from_number(@floatFromInt(id));
+}
+
+//
+// getgroups(): the supplementary group ids, of which jsn's platform layer reads
+// only the effective group, so the array holds that one where node lists every
+// group the process belongs to.
+//
+pub fn process_getgroups(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const groups = node_shared.make_array(rt);
+    const effective = try process_id_value(rt, .effective_group);
+    if (effective != undefined_value) {
+        _ = try node_shared.array_push(rt, groups, effective);
+    }
+    assert(value_module.is_object(groups));
+    return node_shared.finish_construct(made, groups);
+}
+
+//
+// setuid(id), seteuid(id), setgid(id) and setegid(id): set one of the process's
+// ids through the platform layer, validated as node validates it. A name in place
+// of a number throws node's ERR_UNKNOWN_CREDENTIAL, since jsn reads no user or
+// group database to resolve it, where node resolves a name that exists.
+//
+pub fn process_setuid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    try set_process_id(rt, call, .user);
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// seteuid(id), as process_setuid does for the user id.
+//
+pub fn process_seteuid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    try set_process_id(rt, call, .effective_user);
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// setgid(id), as process_setuid does for the user id.
+//
+pub fn process_setgid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    try set_process_id(rt, call, .group);
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// setegid(id), as process_setuid does for the user id.
+//
+pub fn process_setegid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    try set_process_id(rt, call, .effective_group);
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Sets the id `kind` names from the call's first argument, validated and with
+// node's errors, through the platform layer.
+//
+pub fn set_process_id(rt: *Runtime, call: *const NativeCall, kind: ProcessIdKind) Thrown!void {
+    const state = node_shared.state_of(call);
+    const value = argument(call, 0);
+    if (value_module.is_string(value)) {
+        var message: errors.MessageText = .empty;
+        if (kind == .user or kind == .effective_user) {
+            errors.append_text(rt, &message, "User identifier does not exist: ");
+        } else {
+            errors.append_text(rt, &message, "Group identifier does not exist: ");
+        }
+        errors.append_string(rt, &message, value);
+        const made = errors.create_error(rt, .@"error", message.items);
+        message.deinit(runtime_state.system_allocator(rt));
+        node_shared.define_data(
+            rt,
+            made,
+            "code",
+            node_shared.text_value(rt, "ERR_UNKNOWN_CREDENTIAL"),
+            attribute.default_data,
+        );
+        return runtime_state.throw_value(rt, made);
+    }
+    const validated = try validate_integer_argument(rt, state, value, "id", 0, 4294967295);
+    const id: u32 = @intCast(validated);
+    var outcome: ?i32 = null;
+    var syscall: []const u8 = "setuid";
+    switch (kind) {
+        .user => {
+            outcome = platform_module.set_user_id(&rt.platform, id, false);
+            syscall = "setuid";
+        },
+        .effective_user => {
+            outcome = platform_module.set_user_id(&rt.platform, id, true);
+            syscall = "seteuid";
+        },
+        .group => {
+            outcome = platform_module.set_group_id(&rt.platform, id, false);
+            syscall = "setgid";
+        },
+        .effective_group => {
+            outcome = platform_module.set_group_id(&rt.platform, id, true);
+            syscall = "setegid";
+        },
+    }
+    if (outcome) |code| {
+        const name = error_name_of(rt, code);
+        const description = node_process.error_description(name);
+        var message_buffer: [256]u8 = undefined;
+        const message = std.fmt.bufPrint(
+            &message_buffer,
+            "{s}: {s}, {s}",
+            .{ name, description, syscall },
+        ) catch unreachable;
+        return throw_system_error(rt, code, syscall, message);
+    }
+    assert(id <= 0xffff_ffff);
+}
+
+//
+// Makes process.finalization: register, registerBeforeExit and unregister, which
+// hold a callback against an object and run it as the program ends, as node's
+// does. The callbacks are held in the shared state's lists, which keeps the
+// objects alive until then, where node holds them weakly.
+//
+pub fn make_finalization(rt: *Runtime, state: Value) Thrown!Value {
+    assert(value_module.is_object(state));
+    const finalization = object.create_plain_object(rt);
+    const methods = [_]struct { name: []const u8, body: define.NativeBody, length: u32 }{
+        .{ .name = "register", .body = finalization_register, .length = 2 },
+        .{ .name = "registerBeforeExit", .body = finalization_register_before_exit, .length = 2 },
+        .{ .name = "unregister", .body = finalization_unregister, .length = 1 },
+    };
+    inline for (methods) |method| {
+        const made = node_shared.make_plain_function(
+            rt, method.body, method.name, method.length, state,
+        );
+        node_shared.define_data(rt, finalization, method.name, made, attribute.default_data);
+    }
+    assert(value_module.is_object(finalization));
+    return finalization;
+}
+
+//
+// register(object, callback): holds `callback` to run as the program ends and
+// gives the unregister function for the registration, as node's does. The object
+// is validated as node validates it; a callback that is not a function is held
+// and never called, as node's register takes it.
+//
+pub fn finalization_register(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const unregister = try register_finalization(rt, call, "finalizationCallbacks");
+    assert(object.is_callable(unregister));
+    return node_shared.finish_construct(made, unregister);
+}
+
+//
+// registerBeforeExit(object, callback), as finalization_register does, for the
+// callbacks that run at 'beforeExit'.
+//
+pub fn finalization_register_before_exit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const unregister = try register_finalization(rt, call, "finalizationBeforeExitCallbacks");
+    assert(object.is_callable(unregister));
+    return node_shared.finish_construct(made, unregister);
+}
+
+//
+// Holds one finalization registration in the state's list `list_name` and gives
+// its unregister function, which holds the entry in its second slot.
+//
+pub fn register_finalization(
+    rt: *Runtime,
+    call: *const NativeCall,
+    list_name: []const u8,
+) Thrown!Value {
+    assert(list_name.len > 0);
+    const state = node_shared.state_of(call);
+    const target = argument(call, 0);
+    if (!value_module.is_object(target)) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+        const name = node_shared.text_value(rt, "obj");
+        const kind = node_shared.text_value(rt, "object");
+        return node_shared.throw_node_error(rt, constructor, &.{ name, kind, target });
+    }
+    const entry = object.create_plain_object(rt);
+    node_shared.define_data(rt, entry, "ref", target, attribute.default_data);
+    node_shared.define_data(rt, entry, "callback", argument(call, 1), attribute.default_data);
+    node_shared.define_data(rt, entry, "list", node_shared.text_value(rt, list_name),
+        attribute.default_data);
+    const list = try node_shared.state_get(rt, state, list_name);
+    _ = try node_shared.array_push(rt, list, entry);
+    const unregister = node_shared.make_plain_function(
+        rt,
+        finalization_unregister_entry,
+        "unregister",
+        1,
+        state,
+    );
+    define.slots_of(unregister)[1] = entry;
+    assert(object.is_callable(unregister));
+    return unregister;
+}
+
+//
+// unregister(object): takes every registration held against `object` out of both
+// lists, as node's does. An argument that is not an object unregisters no entry.
+//
+pub fn finalization_unregister(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    try remove_finalization_ref(rt, state, argument(call, 0));
+    assert(call.callee != undefined_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// The unregister function a registration gives: takes that entry out of its list.
+//
+pub fn finalization_unregister_entry(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const entry = define.slots_of(call.callee)[1];
+    assert(value_module.is_object(entry));
+    const list_name_value = try node_shared.property(rt, entry, "list");
+    var buffer: [64]u8 = undefined;
+    if (try text_into_buffer(rt, list_name_value, &buffer)) |list_name| {
+        const list = try node_shared.state_get(rt, state, list_name);
+        try remove_array_entry(rt, list, entry);
+    }
+    assert(value_module.is_object(entry));
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Takes every finalization entry held against `target` out of both lists.
+//
+pub fn remove_finalization_ref(rt: *Runtime, state: Value, target: Value) Thrown!void {
+    assert(value_module.is_object(state));
+    const names = [_][]const u8{ "finalizationCallbacks", "finalizationBeforeExitCallbacks" };
+    for (names) |name| {
+        const list = try node_shared.state_get(rt, state, name);
+        var index: u64 = 0;
+        while (index < try node_shared.array_length(rt, list)) {
+            const entry = try node_shared.array_at(rt, list, index);
+            const ref = try node_shared.property(rt, entry, "ref");
+            if (ref == target) {
+                _ = try node_shared.array_remove_at(rt, list, index);
+            } else {
+                index += 1;
+            }
+        }
+    }
+    assert(target != value_module.empty_value);
+}
+
+//
+// Takes `entry` out of the array `list` where it is there.
+//
+pub fn remove_array_entry(rt: *Runtime, list: Value, entry: Value) Thrown!void {
+    assert(value_module.is_object(list));
+    var index: u64 = 0;
+    while (index < try node_shared.array_length(rt, list)) : (index += 1) {
+        if (try node_shared.array_at(rt, list, index) == entry) {
+            _ = try node_shared.array_remove_at(rt, list, index);
+            return;
+        }
+    }
+    assert(index >= try node_shared.array_length(rt, list));
+}
+
+//
+// Runs the finalization callbacks as the program ends: the registerBeforeExit
+// list, then the register list, each callback that is a function called with no
+// arguments. Both lists are emptied first, so a callback registering another
+// callback does not run it in the same ending.
+//
+pub fn run_finalization_callbacks(rt: *Runtime, state: Value) Thrown!void {
+    assert(value_module.is_object(state));
+    const names = [_][]const u8{ "finalizationBeforeExitCallbacks", "finalizationCallbacks" };
+    for (names) |name| {
+        const list = try node_shared.state_get(rt, state, name);
+        const entries = try node_shared.array_copy(rt, list);
+        try node_shared.set_property(rt, list, "length", value_module.from_number(0));
+        var index: u64 = 0;
+        while (index < try node_shared.array_length(rt, entries)) : (index += 1) {
+            const entry = try node_shared.array_at(rt, entries, index);
+            const callback = try node_shared.property(rt, entry, "callback");
+            if (object.is_callable(callback)) {
+                _ = try function.call(rt, callback, undefined_value, &.{});
+            }
+        }
+    }
+    assert(value_module.is_object(state));
+}
+
+//
+// Makes process.report: writeReport and getReport with the settings accessors
+// node gives, their values held in the shared state. getReport gives the report
+// object's fields in node's order with the readings jsn has; writeReport throws,
+// since jsn writes no report file yet, as docs/node-modules.md lists.
+//
+pub fn make_report(rt: *Runtime, state: Value) Thrown!Value {
+    assert(value_module.is_object(state));
+    const settings = object.create_plain_object(rt);
+    node_shared.state_set(rt, state, "reportSettings", settings);
+    const defaults = [_]struct { name: []const u8, value: Value }{
+        .{ .name = "directory", .value = node_shared.text_value(rt, "") },
+        .{ .name = "filename", .value = node_shared.text_value(rt, "") },
+        .{ .name = "compact", .value = value_module.false_value },
+        .{ .name = "excludeNetwork", .value = value_module.false_value },
+        .{ .name = "signal", .value = node_shared.text_value(rt, "SIGUSR2") },
+        .{ .name = "reportOnFatalError", .value = value_module.false_value },
+        .{ .name = "reportOnSignal", .value = value_module.false_value },
+        .{ .name = "reportOnUncaughtException", .value = value_module.false_value },
+        .{ .name = "excludeEnv", .value = value_module.false_value },
+    };
+    for (defaults) |setting| {
+        node_shared.define_data(rt, settings, setting.name, setting.value, attribute.default_data);
+    }
+    const report = object.create_plain_object(rt);
+    const write_report = node_shared.make_plain_function(rt, report_write, "writeReport", 2, state);
+    node_shared.define_data(rt, report, "writeReport", write_report, attribute.default_data);
+    const get_report = node_shared.make_plain_function(rt, report_get, "getReport", 1, state);
+    node_shared.define_data(rt, report, "getReport", get_report, attribute.default_data);
+    for (defaults) |setting| {
+        define_report_setting(rt, state, report, setting.name);
+    }
+    assert(value_module.is_object(report));
+    return report;
+}
+
+//
+// Defines one report setting accessor, enumerable and configurable, with node's
+// "get <name>" and "set <name>" names, holding the setting's name in each
+// function's second slot.
+//
+pub fn define_report_setting(rt: *Runtime, state: Value, report: Value, name: []const u8) void {
+    assert(name.len > 0);
+    assert(value_module.is_object(report));
+    const key = define.key_of(rt, name);
+    const getter = define.create_function(
+        rt,
+        report_setting_getter,
+        define.accessor_name(rt, key, "get "),
+        0,
+    );
+    define.slots_of(getter)[0] = state;
+    define.slots_of(getter)[1] = node_shared.text_value(rt, name);
+    const setter = define.create_function(
+        rt,
+        report_setting_setter,
+        define.accessor_name(rt, key, "set "),
+        1,
+    );
+    define.slots_of(setter)[0] = state;
+    define.slots_of(setter)[1] = node_shared.text_value(rt, name);
+    const attributes = attribute.enumerable | attribute.configurable;
+    object.define_accessor_with_attributes(rt, report, key, getter, setter, attributes);
+    assert(value_module.is_object(report));
+}
+
+//
+// Returns the report setting name an accessor holds in its second slot, as text
+// the caller does not own, from the names make_report defines.
+//
+pub fn report_setting_name(rt: *Runtime, call: *const NativeCall) []const u8 {
+    const name_value = define.slots_of(call.callee)[1];
+    assert(value_module.is_string(name_value));
+    const names = [_][]const u8{
+        "directory",   "filename",    "compact",     "excludeNetwork", "signal",
+        "reportOnFatalError", "reportOnSignal", "reportOnUncaughtException", "excludeEnv",
+    };
+    for (names) |name| {
+        if (string.equals_latin1(rt, name_value, name)) {
+            return name;
+        }
+    }
+    assert(false);
+    return "directory";
+}
+
+//
+// A report setting getter: the value held in the shared state's settings.
+//
+pub fn report_setting_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const settings = try node_shared.state_get(rt, state, "reportSettings");
+    const value = try node_shared.property(rt, settings, report_setting_name(rt, call));
+    assert(value != value_module.empty_value);
+    return value;
+}
+
+//
+// A report setting setter: stores the value, converting a directory or filename
+// to a string and validating the signal name as node does, which throws
+// ERR_UNKNOWN_SIGNAL for a name this system does not define.
+//
+pub fn report_setting_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const settings = try node_shared.state_get(rt, state, "reportSettings");
+    const name = report_setting_name(rt, call);
+    var value = argument(call, 0);
+    if (std.mem.eql(u8, name, "signal")) {
+        _ = try signal_argument(rt, value);
+        if (!value_module.is_string(value)) {
+            value = try node_shared.to_string_value(rt, value);
+        }
+    }
+    if (std.mem.eql(u8, name, "directory") or std.mem.eql(u8, name, "filename")) {
+        value = try node_shared.to_string_value(rt, value);
+    }
+    try node_shared.set_property(rt, settings, name, value);
+    assert(value != value_module.empty_value);
+    return undefined_value;
+}
+
+//
+// report.writeReport(filename, error): node writes the report to a file. jsn's
+// platform layer writes no file yet, so it throws an error naming that, where
+// node gives the file's name.
+//
+pub fn report_write(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = call;
+    assert(rt.platform.os == .linux or rt.platform.os == .macos or rt.platform.os == .windows);
+    const message = "process.report.writeReport is not implemented in jsn";
+    return throw_coded_error(rt, .@"error", "ERR_NOT_IMPLEMENTED", message);
+}
+
+//
+// report.getReport(error): the report object, its fields in node's order: a
+// header naming the process, the heap and resource readings jsn has, and the
+// environment variables. The stack, library and worker fields are empty, since
+// jsn keeps none of them. An error argument is validated as node validates it.
+//
+pub fn report_get(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const given = argument(call, 0);
+    if (given != undefined_value and !value_module.is_object(given)) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+        const name = node_shared.text_value(rt, "err");
+        const kind = node_shared.text_value(rt, "object");
+        return node_shared.throw_node_error(rt, constructor, &.{ name, kind, given });
+    }
+    const report = object.create_plain_object(rt);
+    const header = try report_header(rt, state, call);
+    node_shared.define_data(rt, report, "header", header, attribute.default_data);
+    const stack = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        stack,
+        "message",
+        node_shared.text_value(rt, ""),
+        attribute.default_data,
+    );
+    node_shared.define_data(rt, stack, "stack", node_shared.make_array(rt), attribute.default_data);
+    node_shared.define_data(rt, report, "javascriptStack", stack, attribute.default_data);
+    const heap = try report_heap(rt, call);
+    node_shared.define_data(rt, report, "javascriptHeap", heap, attribute.default_data);
+    node_shared.define_data(
+        rt,
+        report,
+        "nativeStack",
+        node_shared.make_array(rt),
+        attribute.default_data,
+    );
+    const usage = try resource_usage_object(rt);
+    node_shared.define_data(rt, report, "resourceUsage", usage, attribute.default_data);
+    const thread_usage = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        report,
+        "uvthreadResourceUsage",
+        thread_usage,
+        attribute.default_data,
+    );
+    node_shared.define_data(rt, report, "libuv", node_shared.make_array(rt),
+        attribute.default_data);
+    node_shared.define_data(rt, report, "workers", node_shared.make_array(rt),
+        attribute.default_data);
+    const environment = try report_environment(rt, state);
+    const variables_name = "environmentVariables";
+    node_shared.define_data(rt, report, variables_name, environment, attribute.default_data);
+    const limits = object.create_plain_object(rt);
+    node_shared.define_data(rt, report, "userLimits", limits, attribute.default_data);
+    node_shared.define_data(
+        rt,
+        report,
+        "sharedObjects",
+        node_shared.make_array(rt),
+        attribute.default_data,
+    );
+    assert(value_module.is_object(report));
+    return node_shared.finish_construct(made, report);
+}
+
+//
+// Makes the report's header: the version, event and trigger node gives a
+// getReport call, the process id, the current directory, the command line from
+// argv, and the version, processor and platform names.
+//
+pub fn report_header(rt: *Runtime, state: Value, call: *const NativeCall) Thrown!Value {
+    assert(value_module.is_object(state));
+    const header = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        header,
+        "reportVersion",
+        value_module.from_number(5),
+        attribute.default_data,
+    );
+    const event = node_shared.text_value(rt, "JavaScript API");
+    node_shared.define_data(rt, header, "event", event, attribute.default_data);
+    const trigger = node_shared.text_value(rt, "GetReport");
+    node_shared.define_data(rt, header, "trigger", trigger, attribute.default_data);
+    node_shared.define_data(rt, header, "filename", value_module.null_value,
+        attribute.default_data);
+    const pid = platform_module.process_id(&rt.platform);
+    const pid_value = value_module.from_number(@floatFromInt(pid));
+    node_shared.define_data(rt, header, "processId", pid_value, attribute.default_data);
+    node_shared.define_data(rt, header, "threadId", value_module.from_number(0),
+        attribute.default_data);
+    var cwd: Value = node_shared.text_value(rt, "");
+    if (node_native.cwd(rt, call)) |value| {
+        cwd = value;
+    } else |_| {
+        rt.pending_exception = undefined_value;
+    }
+    node_shared.define_data(rt, header, "cwd", cwd, attribute.default_data);
+    var command_line = node_shared.make_array(rt);
+    if (node_shared.state_get(rt, state, "argv")) |argv| {
+        if (value_module.is_object(argv)) {
+            command_line = try node_shared.array_copy(rt, argv);
+        }
+    } else |_| {
+        rt.pending_exception = undefined_value;
+    }
+    node_shared.define_data(rt, header, "commandLine", command_line, attribute.default_data);
+    const version = node_shared.text_value(rt, "v" ++ node_version);
+    node_shared.define_data(rt, header, "nodejsVersion", version, attribute.default_data);
+    const arch = node_shared.text_value(rt, node_process.arch_name(builtin.cpu.arch));
+    node_shared.define_data(rt, header, "arch", arch, attribute.default_data);
+    const platform = node_shared.text_value(rt, node_native.platform_name(rt.platform.os));
+    node_shared.define_data(rt, header, "platform", platform, attribute.default_data);
+    assert(value_module.is_object(header));
+    return header;
+}
+
+//
+// Makes the report's javascriptHeap field from the memory usage reading: the
+// heap's total and used bytes under node's names for them.
+//
+pub fn report_heap(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const usage = try node_process.memory_usage(rt, call);
+    const heap = object.create_plain_object(rt);
+    const total = try node_shared.array_at(rt, usage, 1);
+    const used = try node_shared.array_at(rt, usage, 2);
+    node_shared.define_data(rt, heap, "totalMemory", total, attribute.default_data);
+    node_shared.define_data(rt, heap, "usedMemory", used, attribute.default_data);
+    assert(value_module.is_object(heap));
+    return heap;
+}
+
+//
+// Makes the report's environmentVariables field: a plain object of the variables
+// and their values, or an empty object where the report settings exclude them.
+//
+pub fn report_environment(rt: *Runtime, state: Value) Thrown!Value {
+    assert(value_module.is_object(state));
+    const made = object.create_plain_object(rt);
+    const settings = try node_shared.state_get(rt, state, "reportSettings");
+    const excluded = try node_shared.property(rt, settings, "excludeEnv");
+    if (conversions.to_boolean(excluded)) {
+        return made;
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    var pairs = try read_environment_pairs(rt, gpa);
+    defer free_environment_pairs(gpa, &pairs);
+    for (pairs.items) |pair| {
+        const key = object.key_from_bytes(rt, pair.name);
+        const value = text_from_platform(rt, pair.value);
+        object.define_property_with_attributes(rt, made, key, value, attribute.default_data);
+    }
+    assert(value_module.is_object(made));
+    return made;
+}
+
+//
+// Makes process.stdin: an EventEmitter with fd 0, readable, isTTY where standard
+// input is a terminal, setEncoding, pause, resume, isPaused, read, destroy, pipe
+// and unpipe, and 'data', 'readable', 'end', 'close' and 'error' events. It is not
+// a node:stream stream, as stdout and stderr are not. Reading blocks in the
+// platform layer, so a flowing stdin waits for input inside its read turn and
+// timers and other work wait with it, where node's stdin is read by the event
+// loop without blocking it; at the end of the input the 'end' and 'close' events
+// follow the last chunk, as node's do.
+//
+pub fn make_stdin(rt: *Runtime, state: Value) Thrown!Value {
+    assert(value_module.is_object(state));
+    const event_emitter = try node_shared.state_get(rt, state, "EventEmitter");
+    const prototype = try node_shared.property(rt, event_emitter, "prototype");
+    const stream = object.create_object(rt, prototype);
+    _ = try function.call(rt, event_emitter, stream, &.{});
+    const held = object.create_plain_object(rt);
+    node_shared.define_data(rt, held, "stream", stream, attribute.default_data);
+    node_shared.define_data(rt, held, "fd", value_module.from_number(0), attribute.default_data);
+    node_shared.define_data(rt, held, "encoding", value_module.null_value, attribute.default_data);
+    node_shared.define_data(rt, held, "flowing", value_module.null_value, attribute.default_data);
+    node_shared.define_data(rt, held, "ended", value_module.false_value, attribute.default_data);
+    node_shared.define_data(rt, held, "destroyed", value_module.false_value,
+        attribute.default_data);
+    node_shared.define_data(rt, held, "reading", value_module.false_value, attribute.default_data);
+    node_shared.define_data(rt, held, "buffered", value_module.null_value, attribute.default_data);
+    try node_shared.set_property(rt, stream, "fd", value_module.from_number(0));
+    try node_shared.set_property(rt, stream, "readable", value_module.true_value);
+    try node_shared.set_property(rt, stream, "readableFlowing", value_module.null_value);
+    try node_shared.set_property(rt, stream, "readableEnded", value_module.false_value);
+    try node_shared.set_property(rt, stream, "destroyed", value_module.false_value);
+    if (platform_module.stream_is_tty(&rt.platform, .standard_input)) {
+        try node_shared.set_property(rt, stream, "isTTY", value_module.true_value);
+    }
+    const methods = [_]struct { name: []const u8, body: define.NativeBody, length: u32 }{
+        .{ .name = "setEncoding", .body = stdin_set_encoding, .length = 1 },
+        .{ .name = "pause", .body = stdin_pause, .length = 0 },
+        .{ .name = "resume", .body = stdin_resume, .length = 0 },
+        .{ .name = "isPaused", .body = stdin_is_paused, .length = 0 },
+        .{ .name = "read", .body = stdin_read, .length = 1 },
+        .{ .name = "destroy", .body = stdin_destroy, .length = 2 },
+        .{ .name = "pipe", .body = stdin_pipe, .length = 2 },
+        .{ .name = "unpipe", .body = stdin_unpipe, .length = 1 },
+        .{ .name = "on", .body = stdin_on, .length = 2 },
+        .{ .name = "addListener", .body = stdin_on, .length = 2 },
+        .{ .name = "once", .body = stdin_once, .length = 2 },
+        .{ .name = "prependListener", .body = stdin_prepend, .length = 2 },
+        .{ .name = "prependOnceListener", .body = stdin_prepend_once, .length = 2 },
+    };
+    inline for (methods) |method| {
+        const made = make_stream_function(rt, method.body, method.name, method.length, state, held);
+        try node_shared.set_property(rt, stream, method.name, made);
+    }
+    assert(value_module.is_object(stream));
+    return stream;
+}
+
+//
+// Returns whether stdin's held state flag `name` is set.
+//
+pub fn stdin_flag(rt: *Runtime, held: Value, name: []const u8) Thrown!bool {
+    assert(name.len > 0);
+    const value = try node_shared.property(rt, held, name);
+    assert(value == value_module.true_value or value == value_module.false_value);
+    return conversions.to_boolean(value);
+}
+
+//
+// Sets stdin's flowing state in its held state and on the stream itself, where
+// readableFlowing gives it: true flowing, false paused and null neither yet.
+//
+pub fn stdin_set_flowing(rt: *Runtime, held: Value, flowing: Value) Thrown!void {
+    assert(value_module.is_object(held));
+    try node_shared.set_property(rt, held, "flowing", flowing);
+    const stream = try node_shared.property(rt, held, "stream");
+    try node_shared.set_property(rt, stream, "readableFlowing", flowing);
+    assert(flowing != value_module.empty_value);
+}
+
+//
+// on(event, listener) and addListener on stdin: registers the listener through
+// EventEmitter, then a 'data' listener starts the flow and a 'readable' listener
+// starts a read turn, as node's stream does, unless stdin is paused or ended.
+//
+pub fn stdin_on(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return stdin_add_listener(rt, call, "on");
+}
+
+//
+// once(event, listener) on stdin, as stdin_on does for on.
+//
+pub fn stdin_once(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return stdin_add_listener(rt, call, "once");
+}
+
+//
+// prependListener(event, listener) on stdin, as stdin_on does for on.
+//
+pub fn stdin_prepend(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return stdin_add_listener(rt, call, "prependListener");
+}
+
+//
+// prependOnceListener(event, listener) on stdin, as stdin_on does for on.
+//
+pub fn stdin_prepend_once(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return stdin_add_listener(rt, call, "prependOnceListener");
+}
+
+//
+// Registers a listener on stdin through the EventEmitter method `name` and
+// starts reading where the event calls for it, giving stdin back as node's
+// listener methods do.
+//
+pub fn stdin_add_listener(
+    rt: *Runtime,
+    call: *const NativeCall,
+    name: []const u8,
+) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const held = stream_state_of(call);
+    const stream = try node_shared.property(rt, held, "stream");
+    _ = try call_event_emitter_method(rt, state, stream, name, call.arguments);
+    const event = argument(call, 0);
+    if (value_module.is_string(event)) {
+        if (string.equals_latin1(rt, event, "data")) {
+            const flowing = try node_shared.property(rt, held, "flowing");
+            if (flowing != value_module.false_value) {
+                try stdin_start_flowing(rt, state, held);
+            }
+        }
+        if (string.equals_latin1(rt, event, "readable")) {
+            try stdin_schedule_read(rt, state, held);
+        }
+    }
+    assert(value_module.is_object(stream));
+    return node_shared.finish_construct(made, stream);
+}
+
+//
+// Starts stdin flowing where it is not ended or destroyed: readableFlowing
+// becomes true, a 'resume' event is emitted on the change, and a read turn is
+// scheduled on the next immediate, as node's resume does in its own turn order.
+//
+pub fn stdin_start_flowing(rt: *Runtime, state: Value, held: Value) Thrown!void {
+    assert(value_module.is_object(held));
+    if (try stdin_flag(rt, held, "ended")) {
+        return;
+    }
+    if (try stdin_flag(rt, held, "destroyed")) {
+        return;
+    }
+    const flowing = try node_shared.property(rt, held, "flowing");
+    try stdin_set_flowing(rt, held, value_module.true_value);
+    if (flowing != value_module.true_value) {
+        const stream = try node_shared.property(rt, held, "stream");
+        _ = try call_event_emitter_method(
+            rt,
+            state,
+            stream,
+            "emit",
+            &.{node_shared.text_value(rt, "resume")},
+        );
+    }
+    try stdin_schedule_read(rt, state, held);
+}
+
+//
+// Schedules one stdin read turn on the next immediate, where no turn is already
+// scheduled and stdin is not ended or destroyed. The turn blocks reading, so it
+// runs after the work already queued, as node's flowing read does.
+//
+pub fn stdin_schedule_read(rt: *Runtime, state: Value, held: Value) Thrown!void {
+    assert(value_module.is_object(held));
+    if (try stdin_flag(rt, held, "reading")) {
+        return;
+    }
+    if (try stdin_flag(rt, held, "ended")) {
+        return;
+    }
+    if (try stdin_flag(rt, held, "destroyed")) {
+        return;
+    }
+    try node_shared.set_property(rt, held, "reading", value_module.true_value);
+    const turn = make_stream_function(rt, stdin_read_turn, "readStdin", 0, state, held);
+    const set_immediate = try node_shared.read_global(rt, "setImmediate");
+    _ = try function.call(rt, set_immediate, undefined_value, &.{turn});
+    assert(object.is_callable(turn));
+}
+
+//
+// One stdin read turn: reads one chunk, blocking until input or its end, and
+// gives it to the 'data' listeners where stdin is flowing, or holds it and
+// emits 'readable' where it is not. At the end of the input stdin finishes,
+// with 'end' and 'close'; a failed read emits 'error' and finishes. A flowing
+// stdin schedules the next turn, so chunks keep coming until pause, destroy or
+// the end.
+//
+pub fn stdin_read_turn(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const held = stream_state_of(call);
+    try node_shared.set_property(rt, held, "reading", value_module.false_value);
+    if (try stdin_flag(rt, held, "destroyed")) {
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    if (try stdin_flag(rt, held, "ended")) {
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    const chunk = stdin_read_chunk(rt, held) catch {
+        const failure = rt.pending_exception;
+        rt.pending_exception = undefined_value;
+        const stream = try node_shared.property(rt, held, "stream");
+        const listeners = try call_event_emitter_method(
+            rt,
+            state,
+            stream,
+            "listenerCount",
+            &.{node_shared.text_value(rt, "error")},
+        );
+        if (value_module.to_number_unchecked(listeners) == 0) {
+            return runtime_state.throw_value(rt, failure);
+        }
+        _ = try call_event_emitter_method(
+            rt,
+            state,
+            stream,
+            "emit",
+            &.{ node_shared.text_value(rt, "error"), failure },
+        );
+        try stdin_finish(rt, state, held);
+        return node_shared.finish_construct(made, undefined_value);
+    };
+    if (chunk == value_module.null_value) {
+        try stdin_finish(rt, state, held);
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    const flowing = try node_shared.property(rt, held, "flowing");
+    const stream = try node_shared.property(rt, held, "stream");
+    if (flowing == value_module.true_value) {
+        _ = try call_event_emitter_method(
+            rt,
+            state,
+            stream,
+            "emit",
+            &.{ node_shared.text_value(rt, "data"), chunk },
+        );
+        const still_flowing = try node_shared.property(rt, held, "flowing");
+        if (still_flowing == value_module.true_value) {
+            try stdin_schedule_read(rt, state, held);
+        }
+    } else {
+        try node_shared.set_property(rt, held, "buffered", chunk);
+        _ = try call_event_emitter_method(
+            rt,
+            state,
+            stream,
+            "emit",
+            &.{node_shared.text_value(rt, "readable")},
+        );
+    }
+    assert(value_module.is_object(stream));
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Reads one chunk from standard input through the platform layer, blocking, and
+// gives it in stdin's encoding, or null at the end of the input. A failed read
+// throws node's read error, which the read turn's caller lets end the program
+// where no 'error' listener takes it, as an uncaught error there does in node.
+//
+pub fn stdin_read_chunk(rt: *Runtime, held: Value) Thrown!Value {
+    assert(value_module.is_object(held));
+    const gpa = runtime_state.system_allocator(rt);
+    const buffer = gpa.alloc(u8, 65536) catch {
+        return throw_out_of_memory(rt);
+    };
+    defer gpa.free(buffer);
+    const count = platform_module.read_standard_input(&rt.platform, buffer);
+    if (count == 0) {
+        return value_module.null_value;
+    }
+    if (count < 0) {
+        const code: i32 = @intCast(count);
+        const name = error_name_of(rt, code);
+        const description = node_process.error_description(name);
+        var message_buffer: [256]u8 = undefined;
+        const message = std.fmt.bufPrint(
+            &message_buffer,
+            "{s}: {s}, read",
+            .{ name, description },
+        ) catch unreachable;
+        return throw_system_error(rt, code, "read", message);
+    }
+    assert(count > 0);
+    const bytes = buffer[0..@intCast(count)];
+    return stdin_chunk_value(rt, held, bytes);
+}
+
+//
+// Gives a chunk of bytes in stdin's encoding: a Buffer where no encoding is set,
+// as node's data chunks are, and a string in the encoding where one is.
+//
+pub fn stdin_chunk_value(rt: *Runtime, held: Value, bytes: []const u8) Thrown!Value {
+    assert(bytes.len > 0);
+    const encoding = try node_shared.property(rt, held, "encoding");
+    if (encoding == value_module.null_value) {
+        return bytes_value(rt, bytes);
+    }
+    assert(value_module.is_string(encoding));
+    var name_buffer: [32]u8 = undefined;
+    const name = try text_into_buffer(rt, encoding, &name_buffer) orelse {
+        return bytes_value(rt, bytes);
+    };
+    if (std.ascii.eqlIgnoreCase(name, "utf8") or std.ascii.eqlIgnoreCase(name, "utf-8")) {
+        return text_from_platform(rt, bytes);
+    }
+    if (std.ascii.eqlIgnoreCase(name, "hex")) {
+        return encoded_text_value(rt, bytes, .hex);
+    }
+    if (std.ascii.eqlIgnoreCase(name, "base64")) {
+        return encoded_text_value(rt, bytes, .base64);
+    }
+    if (std.ascii.eqlIgnoreCase(name, "base64url")) {
+        return encoded_text_value(rt, bytes, .base64url);
+    }
+    if (std.ascii.eqlIgnoreCase(name, "utf16le") or std.ascii.eqlIgnoreCase(name, "utf-16le")) {
+        return utf16_text_value(rt, bytes);
+    }
+    if (std.ascii.eqlIgnoreCase(name, "ucs2") or std.ascii.eqlIgnoreCase(name, "ucs-2")) {
+        return utf16_text_value(rt, bytes);
+    }
+    if (std.ascii.eqlIgnoreCase(name, "ascii")) {
+        return ascii_text_value(rt, bytes);
+    }
+    assert(name.len > 0);
+    return string.string_from_latin1(rt, bytes);
+}
+
+//
+// Which text encoding a chunk is written in, for encoded_text_value.
+//
+pub const ChunkEncoding = enum {
+    hex,
+    base64,
+    base64url,
+};
+
+//
+// Gives bytes as hex or base64 text, as a chunk in either encoding is given.
+//
+pub fn encoded_text_value(rt: *Runtime, bytes: []const u8, encoding: ChunkEncoding) Thrown!Value {
+    assert(bytes.len > 0);
+    const gpa = runtime_state.system_allocator(rt);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    switch (encoding) {
+        .hex => {
+            node_process.append_hex(&text, gpa, bytes) catch {
+                return throw_out_of_memory(rt);
+            };
+        },
+        .base64 => {
+            node_process.append_base64(&text, gpa, bytes, false) catch {
+                return throw_out_of_memory(rt);
+            };
+        },
+        .base64url => {
+            node_process.append_base64(&text, gpa, bytes, true) catch {
+                return throw_out_of_memory(rt);
+            };
+        },
+    }
+    assert(text.items.len > 0);
+    return string.string_from_latin1(rt, text.items);
+}
+
+//
+// Gives bytes as UTF-16LE text, a trailing odd byte left out, as a chunk in the
+// utf16le encoding is given. A character split between chunks is not held over,
+// where node's decoder holds it.
+//
+pub fn utf16_text_value(rt: *Runtime, bytes: []const u8) Thrown!Value {
+    assert(bytes.len > 0);
+    const gpa = runtime_state.system_allocator(rt);
+    const units = gpa.alloc(u16, bytes.len / 2) catch {
+        return throw_out_of_memory(rt);
+    };
+    defer gpa.free(units);
+    for (units, 0..) |*unit, index| {
+        unit.* = @as(u16, bytes[index * 2]) | (@as(u16, bytes[index * 2 + 1]) << 8);
+    }
+    assert(units.len == bytes.len / 2);
+    return string.string_from_utf16(rt, units);
+}
+
+//
+// Gives bytes as ASCII text, each byte's high bit cleared, as a chunk in the
+// ascii encoding is given.
+//
+pub fn ascii_text_value(rt: *Runtime, bytes: []const u8) Thrown!Value {
+    assert(bytes.len > 0);
+    const gpa = runtime_state.system_allocator(rt);
+    const masked = gpa.alloc(u8, bytes.len) catch {
+        return throw_out_of_memory(rt);
+    };
+    defer gpa.free(masked);
+    for (bytes, 0..) |byte, index| {
+        masked[index] = byte & 0x7f;
+    }
+    assert(masked.len == bytes.len);
+    return string.string_from_latin1(rt, masked);
+}
+
+//
+// Gives bytes as a Buffer, through Buffer.from where Buffer is loaded, and as a
+// Uint8Array where it is not, since a program that never names Buffer does not
+// hold the buffer module.
+//
+pub fn bytes_value(rt: *Runtime, bytes: []const u8) Thrown!Value {
+    assert(bytes.len > 0);
+    const numbers = node_shared.make_array(rt);
+    for (bytes) |byte| {
+        _ = try node_shared.array_push(rt, numbers, value_module.from_number(@floatFromInt(byte)));
+    }
+    const buffer = node_shared.read_global(rt, "Buffer") catch blk: {
+        rt.pending_exception = undefined_value;
+        break :blk undefined_value;
+    };
+    if (object.is_callable(buffer)) {
+        return node_shared.call_method(rt, buffer, "from", &.{numbers});
+    }
+    const uint8_array = try node_shared.read_global(rt, "Uint8Array");
+    const made = try node_shared.call_method(rt, uint8_array, "from", &.{numbers});
+    assert(value_module.is_object(made));
+    return made;
+}
+
+//
+// Finishes stdin at the end of its input: readable becomes false, readableEnded
+// true, and 'end' then 'close' are emitted, as node's are.
+//
+pub fn stdin_finish(rt: *Runtime, state: Value, held: Value) Thrown!void {
+    assert(value_module.is_object(held));
+    if (try stdin_flag(rt, held, "ended")) {
+        return;
+    }
+    try node_shared.set_property(rt, held, "ended", value_module.true_value);
+    const stream = try node_shared.property(rt, held, "stream");
+    try node_shared.set_property(rt, stream, "readable", value_module.false_value);
+    try node_shared.set_property(rt, stream, "readableEnded", value_module.true_value);
+    _ = try call_event_emitter_method(
+        rt,
+        state,
+        stream,
+        "emit",
+        &.{node_shared.text_value(rt, "end")},
+    );
+    _ = try call_event_emitter_method(
+        rt,
+        state,
+        stream,
+        "emit",
+        &.{node_shared.text_value(rt, "close")},
+    );
+    assert(value_module.is_object(stream));
+}
+
+//
+// setEncoding(encoding): sets the encoding data chunks are given in, validated
+// as node validates it, and gives stdin back.
+//
+pub fn stdin_set_encoding(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const held = stream_state_of(call);
+    const encoding = argument(call, 0);
+    var valid = value_module.is_string(encoding);
+    if (valid) {
+        var buffer: [32]u8 = undefined;
+        if (try text_into_buffer(rt, encoding, &buffer)) |name| {
+            valid = node_process.is_encoding_name(name);
+        } else {
+            valid = false;
+        }
+    }
+    if (!valid) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_UNKNOWN_ENCODING");
+        return node_shared.throw_node_error(rt, constructor, &.{encoding});
+    }
+    try node_shared.set_property(rt, held, "encoding", encoding);
+    const stream = try node_shared.property(rt, held, "stream");
+    assert(value_module.is_object(stream));
+    return node_shared.finish_construct(made, stream);
+}
+
+//
+// pause(): stops the flow, readableFlowing becoming false with a 'pause' event
+// on the change, and gives stdin back. A read already waiting for input still
+// gives its chunk when input comes, since the platform layer's read cannot be
+// called off.
+//
+pub fn stdin_pause(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const held = stream_state_of(call);
+    const flowing = try node_shared.property(rt, held, "flowing");
+    try stdin_set_flowing(rt, held, value_module.false_value);
+    const stream = try node_shared.property(rt, held, "stream");
+    if (flowing == value_module.true_value) {
+        _ = try call_event_emitter_method(
+            rt,
+            state,
+            stream,
+            "emit",
+            &.{node_shared.text_value(rt, "pause")},
+        );
+    }
+    assert(value_module.is_object(stream));
+    return node_shared.finish_construct(made, stream);
+}
+
+//
+// resume(): starts the flow and gives stdin back, as node's does.
+//
+pub fn stdin_resume(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const held = stream_state_of(call);
+    try stdin_start_flowing(rt, state, held);
+    const stream = try node_shared.property(rt, held, "stream");
+    assert(value_module.is_object(stream));
+    return node_shared.finish_construct(made, stream);
+}
+
+//
+// isPaused(): whether stdin is paused, readableFlowing being false.
+//
+pub fn stdin_is_paused(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const held = stream_state_of(call);
+    const flowing = try node_shared.property(rt, held, "flowing");
+    const paused = value_module.from_boolean(flowing == value_module.false_value);
+    assert(paused == value_module.true_value or paused == value_module.false_value);
+    return node_shared.finish_construct(made, paused);
+}
+
+//
+// read(size): gives the chunk a 'readable' turn held, or reads one chunk now,
+// blocking, and gives it, or null at the end of the input, where stdin finishes
+// with 'end' and 'close'. The size is left out of account: a chunk is given
+// whole, where node's read gives at most size bytes.
+//
+pub fn stdin_read(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const held = stream_state_of(call);
+    const buffered = try node_shared.property(rt, held, "buffered");
+    if (buffered != value_module.null_value) {
+        try node_shared.set_property(rt, held, "buffered", value_module.null_value);
+        try stdin_schedule_read(rt, state, held);
+        return node_shared.finish_construct(made, buffered);
+    }
+    if (try stdin_flag(rt, held, "ended")) {
+        return node_shared.finish_construct(made, value_module.null_value);
+    }
+    if (try stdin_flag(rt, held, "destroyed")) {
+        return node_shared.finish_construct(made, value_module.null_value);
+    }
+    const chunk = try stdin_read_chunk(rt, held);
+    if (chunk == value_module.null_value) {
+        try stdin_finish(rt, state, held);
+        return node_shared.finish_construct(made, value_module.null_value);
+    }
+    assert(chunk != value_module.empty_value);
+    return node_shared.finish_construct(made, chunk);
+}
+
+//
+// destroy(error): ends stdin at once, destroyed becoming true and readable
+// false, emits 'error' where an error is given and then 'close', and gives
+// stdin back, as node's stream destroy does.
+//
+pub fn stdin_destroy(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const held = stream_state_of(call);
+    const stream = try node_shared.property(rt, held, "stream");
+    const already = try stdin_flag(rt, held, "destroyed");
+    try node_shared.set_property(rt, held, "destroyed", value_module.true_value);
+    try node_shared.set_property(rt, stream, "destroyed", value_module.true_value);
+    try node_shared.set_property(rt, stream, "readable", value_module.false_value);
+    if (!already) {
+        const given = argument(call, 0);
+        if (given != undefined_value and given != value_module.null_value) {
+            _ = try call_event_emitter_method(
+                rt,
+                state,
+                stream,
+                "emit",
+                &.{ node_shared.text_value(rt, "error"), given },
+            );
+        }
+        _ = try call_event_emitter_method(
+            rt,
+            state,
+            stream,
+            "emit",
+            &.{node_shared.text_value(rt, "close")},
+        );
+    }
+    assert(value_module.is_object(stream));
+    return node_shared.finish_construct(made, stream);
+}
+
+//
+// pipe(destination): writes each chunk to the destination and ends it at the
+// end of the input, giving the destination back, as node's pipe does. The
+// destination's backpressure is left out of account.
+//
+pub fn stdin_pipe(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const held = stream_state_of(call);
+    const stream = try node_shared.property(rt, held, "stream");
+    const destination = argument(call, 0);
+    const on_data = make_stream_function(rt, stdin_pipe_data, "ondata", 1, state, held);
+    const held_destination = object.create_plain_object(rt);
+    node_shared.define_data(rt, held_destination, "destination", destination,
+        attribute.default_data);
+    node_shared.define_data(rt, held_destination, "held", held, attribute.default_data);
+    define.slots_of(on_data)[1] = held_destination;
+    _ = try node_shared.call_method(
+        rt, stream, "on",
+        &.{ node_shared.text_value(rt, "data"), on_data },
+    );
+    const on_end = node_shared.make_plain_function(rt, stdin_pipe_end, "onend", 0, state);
+    define.slots_of(on_end)[1] = held_destination;
+    _ = try node_shared.call_method(
+        rt, stream, "on",
+        &.{ node_shared.text_value(rt, "end"), on_end },
+    );
+    assert(destination != value_module.empty_value);
+    return node_shared.finish_construct(made, destination);
+}
+
+//
+// A pipe's data listener: writes the chunk to the destination its second slot
+// holds.
+//
+pub fn stdin_pipe_data(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const held = define.slots_of(call.callee)[1];
+    assert(value_module.is_object(held));
+    const destination = try node_shared.property(rt, held, "destination");
+    const result = try node_shared.call_method(rt, destination, "write", &.{argument(call, 0)});
+    assert(result != value_module.empty_value);
+    return undefined_value;
+}
+
+//
+// A pipe's end listener: ends the destination its second slot holds, where it
+// has an end method.
+//
+pub fn stdin_pipe_end(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const held = define.slots_of(call.callee)[1];
+    assert(value_module.is_object(held));
+    const destination = try node_shared.property(rt, held, "destination");
+    if (value_module.is_object(destination)) {
+        const end = try node_shared.property(rt, destination, "end");
+        if (object.is_callable(end)) {
+            _ = try function.call(rt, end, destination, &.{});
+        }
+    }
+    assert(value_module.is_object(held));
+    return undefined_value;
+}
+
+//
+// unpipe(destination): pauses stdin, giving it back. Which destination is
+// unpiped is left out of account: the pipe's listeners stay, and resume starts
+// the flow to them again.
+//
+pub fn stdin_unpipe(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const held = stream_state_of(call);
+    try stdin_set_flowing(rt, held, value_module.false_value);
+    const stream = try node_shared.property(rt, held, "stream");
+    assert(value_module.is_object(stream));
+    return node_shared.finish_construct(made, stream);
+}
+
+//
 // Makes one standard stream: an EventEmitter with node's write, which takes a string in
 // an encoding or a Buffer and calls its callback on the next tick, and end. A write that
 // fails passes the error to its callback, and the writes that fail in one turn of the
@@ -845,6 +3853,13 @@ pub fn make_stream(rt: *Runtime, state: Value, fd: u64) Thrown!Value {
     try object.set_property(rt, stream, symbol, failed_handler);
     try node_shared.set_property(rt, stream, "fd", fd_value);
     try node_shared.set_property(rt, stream, "writable", value_module.true_value);
+    var stream_kind = platform_module.Stream.standard_output;
+    if (fd == 2) {
+        stream_kind = .standard_error;
+    }
+    if (platform_module.stream_is_tty(&rt.platform, stream_kind)) {
+        try node_shared.set_property(rt, stream, "isTTY", value_module.true_value);
+    }
     const write = make_stream_function(rt, stream_write, "write", 3, state, held);
     try node_shared.set_property(rt, stream, "write", write);
     const end = make_stream_function(rt, stream_end, "end", 3, state, held);
