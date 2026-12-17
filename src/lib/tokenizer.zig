@@ -80,6 +80,7 @@ pub const Keyword = enum {
     of,
     set,
     target,
+    using,
     arguments,
     eval,
 };

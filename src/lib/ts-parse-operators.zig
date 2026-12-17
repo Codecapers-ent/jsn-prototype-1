@@ -628,7 +628,8 @@ pub const UnaryOptions = struct {
 // Parses a unary expression and returns its node: a unary operator, `await` or prefix `++` or
 // `--` and its operand, or a left-hand-side expression with an optional postfix `++` or `--` on
 // the same line, or a private name before `in`. A `**` after it takes it as the left operand,
-// unless it is a unary expression, and groups right to left.
+// unless it is a unary expression, and groups right to left. An `await` the statement parser has
+// already read, at parser.pending_await_location, takes the unary expression as its operand.
 //
 pub fn parse_unary_expression(
     gpa: Allocator,
@@ -644,7 +645,14 @@ pub fn parse_unary_expression(
         .is_update_operand = false,
     };
     var expression: NodeIndex = undefined;
-    if (parser_module.is_keyword(parser, .@"await") and parser.context.is_async) {
+    if (parser.pending_await_location) |await_location| {
+        parser.pending_await_location = null;
+        const argument = try parse_unary_expression(gpa, parser, operand_options);
+        expression = try parser_module.add_node(gpa, parser, await_location, .{
+            .await_expression = argument,
+        });
+        saw_unary = true;
+    } else if (parser_module.is_keyword(parser, .@"await") and parser.context.is_async) {
         expression = try parse_await_expression(gpa, parser, operand_options);
         saw_unary = true;
     } else if (unary_operator_of(parser)) |operator| {

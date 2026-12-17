@@ -13,7 +13,7 @@ There are two backends, one per processor. The machine code does not depend on t
 | `src/lib/lower-context.zig` | The state lowering shares, bindings and where they live, calls, the exception handler and the stack of control entries. |
 | `src/lib/lower-module.zig` | `lower_module`, the entry point: one module's syntax tree to IR functions, data blobs and its module record. |
 | `src/lib/lower-functions.zig` | Functions, prologues, closures and `super(...)`. |
-| `src/lib/lower-statements.zig` | Scopes, control flow, `try`, `catch` and `finally`, and `emit_exit`. |
+| `src/lib/lower-statements.zig` | Scopes, control flow, `try`, `catch` and `finally`, `using` declarations, as [using-declarations.md](using-declarations.md) explains, and `emit_exit`. |
 | `src/lib/lower-expressions.zig` | Expressions, calls, literals, templates, `yield` and `await`. |
 | `src/lib/lower-references.zig` | Assignment, update and `delete`. |
 | `src/lib/lower-patterns.zig` | Destructuring. |

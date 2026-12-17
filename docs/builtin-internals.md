@@ -79,7 +79,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `timer.zig` | Node's timer functions and `queueMicrotask`. |
 | `console.zig` | Node's `console`. |
 | `collections.zig` | `Map`, `Set`, `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry`. |
-| `disposable-stack.zig` | `DisposableStack`, `AsyncDisposableStack` and the iterator dispose methods. |
+| `disposable-stack.zig` | `DisposableStack`, `AsyncDisposableStack`, the iterator dispose methods and the stacks of `using` declarations. |
 | `proxy-reflect.zig` | `Proxy` and `Reflect`. |
 | `regexp.zig`, `regexp-legacy.zig` | `RegExp`, its prototype and its legacy static accessors. |
 | `date.zig` | `Date`. |
@@ -106,7 +106,7 @@ The well-known symbols are made once, when the runtime starts, and kept in `Runt
 
 ## DisposableStack, AsyncDisposableStack and the iterator dispose methods
 
-`builtins/disposable-stack.zig` holds `DisposableStack`, `AsyncDisposableStack`, `Iterator.prototype[Symbol.dispose]` and `AsyncIterator.prototype[Symbol.asyncDispose]`. The two constructors share their code: each method body is made at compile time from a `Flavor` (the object class, the name and the intrinsic prototype). A stack is an object of class `disposable_stack` or `async_disposable_stack` with two words: `resources`, an internal array of three values for each resource (a `resource_kind`, the value and the function to call), and `disposed`, 0 or 1.
+`builtins/disposable-stack.zig` holds `DisposableStack`, `AsyncDisposableStack`, `Iterator.prototype[Symbol.dispose]` and `AsyncIterator.prototype[Symbol.asyncDispose]`. The two constructors share their code: each method body is made at compile time from a `Flavor` (the object class, the name and the intrinsic prototype). A stack is an object of class `disposable_stack` or `async_disposable_stack` with two words: `resources`, an internal array of three values for each resource (a `resource_kind`, the value and the function to call), and `disposed`, 0 or 1. A block with `using` declarations disposes of its values through the same code, as [using-declarations.md](using-declarations.md) explains.
 
 - **Adding.** `use` reads the value's `[Symbol.dispose]` method once, when it is added, and keeps it, so changing the method later changes nothing. `null` and `undefined` add nothing. `adopt` keeps the value and its callback, `defer` only the callback. Each checks the receiver first, then whether the stack is disposed (a `ReferenceError` in V8's words), then the argument.
 - **Disposing.** `dispose`, which is also `[Symbol.dispose]` (the same function, as in node), marks the stack disposed, takes the array and calls the resources from last to first: a `use` resource as `method.call(value)`, an `adopt` one as `callback(value)` and a `defer` one as `callback()`. When a call throws, disposing goes on, and each later error becomes a `SuppressedError` whose `error` is the new error and whose `suppressed` is what was thrown before, so the newest error is outermost. Disposing a disposed stack does nothing.

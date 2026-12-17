@@ -377,6 +377,18 @@ test "declare_lexical declares let, const, class and function declarations and t
     );
 }
 
+test "declare_lexical declares `using` and `await using` names as constants" {
+    try expect_summary(
+        \\using a = null; await using b = null;
+        \\
+    ,
+        \\s0 module function 0
+        \\b0 a const_binding s0 cell 2
+        \\b1 b const_binding s0 cell 1
+        \\
+    );
+}
+
 test "__declare_lexical_default declares a named declaration by name and anything else hidden" {
     try expect_summary(
         \\export default class C {}
@@ -736,8 +748,12 @@ test "__analyse_node_note_await marks only an await of the module's own body" {
 
 test "analyse_module marks a module with await or for await at its top level" {
     const gpa = std.testing.allocator;
-    const sources = [_][]const u8{ "await 1;\n", "for await (const x of []) {}\n", "1;\n" };
-    const expected = [_]bool{ true, true, false };
+    const sources = [_][]const u8{
+        "await 1;\n",                         "for await (const x of []) {}\n", "1;\n",
+        "await using a = null;\n",            "using b = null;\n",
+        "async function f() { await using c = null; }\n",
+    };
+    const expected = [_]bool{ true, true, false, true, false, false };
     for (sources, expected) |source, is_async| {
         var analysed: Analysed = undefined;
         try init_analysed(gpa, source, &analysed);

@@ -30,10 +30,12 @@ const NodeList = syntax_tree.NodeList;
 const ParseError = parser_module.ParseError;
 const Parser = parser_module.Parser;
 const SourceLocation = @import("diagnostic.zig").SourceLocation;
+const Token = tokenizer_module.Token;
 
 //
 // Parses one item of a statement list: a function, async function, class or abstract class
-// declaration, a `let` or `const` declaration, an interface or type alias, or any statement. A
+// declaration, a `let`, `const`, `using` or `await using` declaration, an interface or type
+// alias, or any statement. A
 // module item, a block and a function body are lists of these. An interface, a type alias and a
 // function's overload signature are erased, and an empty statement takes their place in the tree.
 //
@@ -67,6 +69,14 @@ pub fn parse_statement_list_item(
         assert(parser_module.is_keyword(parser, .function));
         return parse_functions.parse_function(gpa, parser, .declaration, true, location);
     }
+    if (try is_using_declaration_start(gpa, parser)) {
+        const declaration = try parse_using_declaration(gpa, parser, location, .using);
+        try parser_module.consume_semicolon(gpa, parser);
+        return declaration;
+    }
+    if (try is_await_using_start(gpa, parser)) {
+        return parse_await_using_statement(gpa, parser);
+    }
     if (parser.current.kind == .identifier) {
         if (try parse_type_declarations.is_type_declaration_start(gpa, parser)) {
             try parse_type_declarations.parse_type_declaration(gpa, parser);
@@ -85,6 +95,139 @@ pub fn parse_statement_list_item(
         }
     }
     return parse_statement(gpa, parser);
+}
+
+//
+// Returns whether the current token is `using` followed on the same line by a name that can be
+// bound, which starts a `using` declaration. Any other `using` is the name of a variable. It
+// peeks, so the caller calls it only where the current token starts a statement.
+//
+pub fn is_using_declaration_start(gpa: Allocator, parser: *Parser) ParseError!bool {
+    if (!parser_module.is_keyword(parser, .using)) {
+        return false;
+    }
+    const after = try parser_module.peek(gpa, parser);
+    return __is_using_binding_start(after);
+}
+
+//
+// Returns whether `token`, the token after `using`, starts the binding of a `using` declaration:
+// a name that is no reserved word, on the same line.
+//
+pub fn __is_using_binding_start(token: *const Token) bool {
+    if (token.kind != .identifier or token.newline_before) {
+        return false;
+    }
+    return token.is_escaped or !tokenizer_module.is_reserved_word(token.keyword);
+}
+
+//
+// Returns whether the current token is `await`, where it is a keyword, followed on the same line
+// by `using`, which may start an `await using` declaration. Whether it does depends on the token
+// after `using`, which parse_await_using_statement reads.
+//
+pub fn is_await_using_start(gpa: Allocator, parser: *Parser) ParseError!bool {
+    if (!parser_module.is_keyword(parser, .@"await") or !parser.context.is_async) {
+        return false;
+    }
+    const after = try parser_module.peek(gpa, parser);
+    if (after.kind != .identifier or after.keyword != .using or after.is_escaped) {
+        return false;
+    }
+    return !after.newline_before;
+}
+
+//
+// Parses a statement that starts with `await using`: an `await using` declaration when a name
+// that can be bound follows `using` on the same line, otherwise an expression statement that
+// awaits the variable `using`, as in `await using;`. The parser has one token of lookahead, so it
+// reads the `await` first and leaves it in parser.pending_await_location for the expression.
+//
+pub fn parse_await_using_statement(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    assert(parser_module.is_keyword(parser, .@"await"));
+    assert(parser.pending_await_location == null);
+
+    const location = parser.current.location;
+    if (parser.context.in_parameters) {
+        return parser_module.fail(
+            parser,
+            location,
+            "An async function's parameters cannot hold an `await` expression.",
+        );
+    }
+    try parser_module.advance(gpa, parser);
+    if (try is_using_declaration_start(gpa, parser)) {
+        const declaration = try parse_using_declaration(gpa, parser, location, .@"await using");
+        try parser_module.consume_semicolon(gpa, parser);
+        return declaration;
+    }
+    if (parser.yield_or_await_location == null) {
+        parser.yield_or_await_location = location;
+    }
+    parser.pending_await_location = location;
+    const expression = try parse_operators.parse_expression(gpa, parser, true);
+    assert(parser.pending_await_location == null);
+    try parser_module.consume_semicolon(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{ .expression_statement = expression });
+}
+
+//
+// Parses a `using` or `await using` declaration, which starts at `location`, from its `using`, the
+// current token, to the end of its last declarator, and leaves the `;` to the caller. Each
+// declarator binds a name, not a pattern, with an optional type annotation, which is erased, and
+// needs an initializer. The names are lexical and cannot be assigned.
+//
+pub fn parse_using_declaration(
+    gpa: Allocator,
+    parser: *Parser,
+    location: SourceLocation,
+    kind: syntax_tree.VariableKind,
+) ParseError!NodeIndex {
+    assert(parser_module.is_keyword(parser, .using));
+    assert(kind == .using or kind == .@"await using");
+
+    try parser_module.advance(gpa, parser);
+    const start = parser_module.begin_list(parser);
+    while (true) {
+        const declarator_location = parser.current.location;
+        if (parser.current.kind != .identifier) {
+            return parser_module.fail(
+                parser,
+                declarator_location,
+                "A `using` declaration binds a name, not a pattern.",
+            );
+        }
+        const id = try parse_patterns.parse_binding_target(gpa, parser, .lexical);
+        if (parser.current.kind == .colon) {
+            try parse_types.parse_type_annotation(gpa, parser);
+        }
+        if (!try parser_module.eat(gpa, parser, .equal)) {
+            return parser_module.fail(
+                parser,
+                declarator_location,
+                "A `using` declaration needs an initializer, `= value`.",
+            );
+        }
+        const init = try parse_operators.parse_assignment_expression(gpa, parser, true);
+        const declarator = try parser_module.add_node(gpa, parser, declarator_location, .{
+            .variable_declarator = .{
+                .id = id,
+                .init = init,
+            },
+        });
+        try parser_module.push_list_item(gpa, parser, declarator);
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            break;
+        }
+    }
+    const declarations = try parser_module.finish_list(gpa, parser, start);
+    assert(declarations.count >= 1);
+    return parser_module.add_node(gpa, parser, location, .{
+        .variable_declaration = .{
+            .kind = kind,
+            .declarations = declarations,
+        },
+    });
 }
 
 //

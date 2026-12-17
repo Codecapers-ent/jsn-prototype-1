@@ -249,3 +249,91 @@ test "AsyncIterator.prototype[Symbol.asyncDispose] calls return with undefined a
     const broken = try function.call(rt, dispose, iterator, &.{});
     try testing.expectEqual(promise_state.rejected, (try settle(rt, broken)).state);
 }
+
+//
+// Makes a resource whose Symbol.dispose, or Symbol.asyncDispose when `is_async`, is the
+// recording function.
+//
+fn recorded_resource(rt: *Runtime, record: Value, is_async: bool) !Value {
+    const resource = object.create_plain_object(rt);
+    var symbol = runtime_state.well_known_symbol(rt, .dispose);
+    if (is_async) {
+        symbol = runtime_state.well_known_symbol(rt, .async_dispose);
+    }
+    try object.set_property(rt, resource, symbol, record);
+    return resource;
+}
+
+//
+// The outcome of a call that returns nothing: undefined, or what it threw.
+//
+fn outcome_of_void(rt: *Runtime, result: Thrown!void) test_runtime.Outcome {
+    if (result) {
+        return test_runtime.outcome_of(rt, undefined_value);
+    } else |failure| {
+        return test_runtime.outcome_of(rt, failure);
+    }
+}
+
+test "a `using` stack disposes its values last first and joins an earlier error" {
+    const disposable_stack = @import("disposable-stack.zig");
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const record = recorder(rt);
+    const stack = disposable_stack.create_using_stack(rt, false);
+    const first = try recorded_resource(rt, record, false);
+    const second = try recorded_resource(rt, record, false);
+    try disposable_stack.add_using_value(rt, stack, first, false);
+    try disposable_stack.add_using_value(rt, stack, value_module.null_value, false);
+    try disposable_stack.add_using_value(rt, stack, second, false);
+    try disposable_stack.dispose_using_stack(rt, stack, null);
+    const expected = [_]Value{ second, number(0), undefined_value, first, number(0), undefined_value };
+    try testing.expectEqualSlices(Value, &expected, calls_of(record));
+    const bad = disposable_stack.create_using_stack(rt, false);
+    try test_runtime.expect_thrown(rt, outcome_of_void(rt, disposable_stack.add_using_value(rt, bad, number(5), false)), "TypeError");
+    const throwing = disposable_stack.create_using_stack(rt, false);
+    _ = try test_runtime.call_value(rt, "DisposableStack.prototype.adopt", throwing, &.{ test_runtime.text(rt, "late"), record });
+    const earlier = test_runtime.text(rt, "early");
+    const thrown = outcome_of_void(rt, disposable_stack.dispose_using_stack(rt, throwing, earlier)).thrown;
+    try test_runtime.expect_text(rt, .{ .value = try object.get_property(rt, thrown, object.key_from_bytes(rt, "error")) }, "late");
+    try test_runtime.expect_text(rt, .{ .value = try object.get_property(rt, thrown, object.key_from_bytes(rt, "suppressed")) }, "early");
+    const quiet = disposable_stack.create_using_stack(rt, false);
+    try disposable_stack.dispose_using_stack(rt, quiet, earlier);
+}
+
+test "an `await using` stack awaits its values, but not the `using` ones, and rejects on error" {
+    const disposable_stack = @import("disposable-stack.zig");
+    const promise_state = @import("../object-layout.zig").promise_state;
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const record = recorder(rt);
+    const stack = disposable_stack.create_using_stack(rt, true);
+    const awaited = try recorded_resource(rt, record, true);
+    const sync_awaited = try recorded_resource(rt, record, false);
+    const unawaited = try recorded_resource(rt, record, false);
+    try disposable_stack.add_using_value(rt, stack, awaited, true);
+    try disposable_stack.add_using_value(rt, stack, sync_awaited, true);
+    try disposable_stack.add_using_value(rt, stack, value_module.null_value, true);
+    try disposable_stack.add_using_value(rt, stack, unawaited, false);
+    const disposing = try disposable_stack.dispose_using_stack_async(rt, stack, null);
+    const outcome = try settle(rt, disposing);
+    try testing.expectEqual(promise_state.fulfilled, outcome.state);
+    const expected = [_]Value{ unawaited, number(0), undefined_value, sync_awaited, number(0), undefined_value, awaited, number(0), undefined_value };
+    try testing.expectEqualSlices(Value, &expected, calls_of(record));
+    const only_sync = disposable_stack.create_using_stack(rt, true);
+    try disposable_stack.add_using_value(rt, only_sync, try recorded_resource(rt, record, false), false);
+    try testing.expectEqual(promise_state.fulfilled, (try settle(rt, try disposable_stack.dispose_using_stack_async(rt, only_sync, null))).state);
+    const throwing = disposable_stack.create_using_stack(rt, true);
+    _ = try test_runtime.call_value(rt, "AsyncDisposableStack.prototype.adopt", throwing, &.{ test_runtime.text(rt, "late"), record });
+    const rejected = try settle(rt, try disposable_stack.dispose_using_stack_async(rt, throwing, test_runtime.text(rt, "early")));
+    try testing.expectEqual(promise_state.rejected, rejected.state);
+    try test_runtime.expect_text(rt, .{ .value = try object.get_property(rt, rejected.result, object.key_from_bytes(rt, "suppressed")) }, "early");
+    const kept = disposable_stack.create_using_stack(rt, true);
+    const early = test_runtime.text(rt, "kept");
+    const kept_outcome = try settle(rt, try disposable_stack.dispose_using_stack_async(rt, kept, early));
+    try testing.expectEqual(promise_state.fulfilled, kept_outcome.state);
+}

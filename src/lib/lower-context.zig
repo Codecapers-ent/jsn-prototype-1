@@ -533,6 +533,12 @@ pub const FunctionLowering = struct {
     // outside an optional chain.
     //
     optional_label: u32,
+
+    //
+    // The slot holding the stack of the `using` and `await using` values of the statement list
+    // being lowered, or no_index outside a list that holds such a declaration.
+    //
+    using_stack: ir.Slot,
 };
 
 //
@@ -560,6 +566,7 @@ pub fn init_function_lowering(
         .label_names = .empty,
         .pending_label_count = 0,
         .optional_label = no_index,
+        .using_stack = no_index,
     };
     lower_builder.init_builder(&function.builder);
     function.throw_label = lower_builder.new_label(&function.builder);

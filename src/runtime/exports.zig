@@ -17,6 +17,7 @@ const heap = @import("heap.zig");
 const intern = @import("intern.zig");
 const module_records = @import("module-records.zig");
 const console_builtins = @import("builtins/console.zig");
+const disposable_stack = @import("builtins/disposable-stack.zig");
 const node_modules = @import("builtins/node-modules.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
@@ -473,6 +474,51 @@ pub export fn jsn_rethrow(rt: *Runtime, value: Value) callconv(.c) Value {
         return exception_value;
     }
     return result_of(runtime_state.throw_value(rt, value));
+}
+
+//
+// `using` and `await using` declarations. A block that holds one keeps a stack of its values,
+// which jsn_using_stack makes, jsn_using_add fills and jsn_using_dispose disposes of when the
+// block ends, however it ends.
+//
+
+//
+// A new stack for a block's values, async when `is_async` is true.
+//
+pub export fn jsn_using_stack(rt: *Runtime, is_async: Value) callconv(.c) Value {
+    return disposable_stack.create_using_stack(rt, is_async == value_module.true_value);
+}
+
+//
+// Adds a declaration's value to the block's stack, awaited when `is_await` is true.
+//
+pub export fn jsn_using_add(rt: *Runtime, stack: Value, value: Value, is_await: Value) callconv(.c) Value {
+    disposable_stack.add_using_value(rt, stack, value, is_await == value_module.true_value) catch {
+        return exception_value;
+    };
+    return undefined_value;
+}
+
+//
+// Disposes of the block's stack once it ends. `thrown` is what the block threw, as
+// jsn_catch_completion took it, or EMPTY when it ended another way; a generator's return
+// completion counts as no error. A sync stack throws when a dispose method threw and returns
+// undefined otherwise; an async stack returns the promise for the block to await.
+//
+pub export fn jsn_using_dispose(rt: *Runtime, stack: Value, thrown: Value) callconv(.c) Value {
+    var earlier: ?Value = thrown;
+    if (thrown == value_module.empty_value) {
+        earlier = null;
+    } else if (value_module.is_object(thrown) and object_layout.class_of(thrown) == .return_completion) {
+        earlier = null;
+    }
+    if (object_layout.is_class(stack, .async_disposable_stack)) {
+        return result_of(disposable_stack.dispose_using_stack_async(rt, stack, earlier));
+    }
+    disposable_stack.dispose_using_stack(rt, stack, earlier) catch {
+        return exception_value;
+    };
+    return undefined_value;
 }
 
 //

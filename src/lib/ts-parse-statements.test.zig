@@ -1021,6 +1021,9 @@ test "parse_statement_list_item frees everything when an allocation fails" {
         \\function k(): void;
         \\abstract class C { abstract m(): void; private n = 1; }
         \\throw i;
+        \\using j: J = k, l = m;
+        \\await using n = o;
+        \\await using;
     });
 }
 
@@ -1044,4 +1047,186 @@ test "parse_statement_list_item reads enums and namespaces" {
     try expect_statement_kind("module M { f(); }", "variable_declaration");
     try expect_statement_kind("namespace N { type T = 1; }", "empty_statement");
     try expect_statement_kind("namespace\nN", "expression_statement");
+}
+
+test "parse_statement_list_item parses `using` and `await using` declarations" {
+    try expect_parse("using a = b, c = d;", parse_statements.parse_statement_list_item,
+        \\VariableDeclaration kind=using
+        \\  declarations:
+        \\    VariableDeclarator
+        \\      id: Identifier a
+        \\      init: Identifier b
+        \\    VariableDeclarator
+        \\      id: Identifier c
+        \\      init: Identifier d
+        \\
+    );
+    try expect_parse("using g: Disposable = h", parse_statements.parse_statement_list_item,
+        \\VariableDeclaration kind=using
+        \\  declarations:
+        \\    VariableDeclarator
+        \\      id: Identifier g
+        \\      init: Identifier h
+        \\
+    );
+    try expect_parse("await using e = f", parse_statements.parse_statement_list_item,
+        \\VariableDeclaration kind=await using
+        \\  declarations:
+        \\    VariableDeclarator
+        \\      id: Identifier e
+        \\      init: Identifier f
+        \\
+    );
+    try expect_parse("using[0] = 1;", parse_statements.parse_statement_list_item,
+        \\ExpressionStatement
+        \\  expression: AssignmentExpression operator==
+        \\    left: MemberExpression computed
+        \\      object: Identifier using
+        \\      property: Literal 0
+        \\    right: Literal 1
+        \\
+    );
+}
+
+test "is_using_declaration_start needs `using` and a name on one line" {
+    const cases = [_]struct {
+        source: []const u8,
+        is_start: bool,
+    }{
+        .{ .source = "using a", .is_start = true },
+        .{ .source = "using of", .is_start = true },
+        .{ .source = "using \\u0061", .is_start = true },
+        .{ .source = "using\na", .is_start = false },
+        .{ .source = "using in", .is_start = false },
+        .{ .source = "using [a]", .is_start = false },
+        .{ .source = "using;", .is_start = false },
+        .{ .source = "\\u0075sing a", .is_start = false },
+        .{ .source = "other a", .is_start = false },
+    };
+    const gpa = std.testing.allocator;
+    for (cases) |case| {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, case.source);
+        defer deinit_fixture(gpa, &fixture);
+        try expectEqual(
+            case.is_start,
+            try parse_statements.is_using_declaration_start(gpa, &fixture.parser),
+        );
+    }
+}
+
+test "__is_using_binding_start takes a name that is no reserved word" {
+    const gpa = std.testing.allocator;
+    const sources = [_][]const u8{ "a   ", "\na  ", "if  ", "\\u0069f", "(   " };
+    const expected = [_]bool{ true, false, false, true, false };
+    for (sources, expected) |source, is_start| {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, source);
+        defer deinit_fixture(gpa, &fixture);
+        try expectEqual(is_start, parse_statements.__is_using_binding_start(&fixture.parser.current));
+    }
+}
+
+test "is_await_using_start needs `await`, where it is a keyword, and `using` on one line" {
+    const cases = [_]struct {
+        source: []const u8,
+        is_start: bool,
+    }{
+        .{ .source = "await using", .is_start = true },
+        .{ .source = "await\nusing", .is_start = false },
+        .{ .source = "await \\u0075sing", .is_start = false },
+        .{ .source = "await x", .is_start = false },
+        .{ .source = "await (", .is_start = false },
+        .{ .source = "using x", .is_start = false },
+    };
+    const gpa = std.testing.allocator;
+    for (cases) |case| {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, case.source);
+        defer deinit_fixture(gpa, &fixture);
+        try expectEqual(
+            case.is_start,
+            try parse_statements.is_await_using_start(gpa, &fixture.parser),
+        );
+        fixture.parser.context.is_async = false;
+        try expectEqual(false, try parse_statements.is_await_using_start(gpa, &fixture.parser));
+    }
+}
+
+test "parse_await_using_statement awaits the variable `using` when no name follows" {
+    try expect_parse("await using;", parse_statements.parse_await_using_statement,
+        \\ExpressionStatement
+        \\  expression: AwaitExpression
+        \\    argument: Identifier using
+        \\
+    );
+    try expect_parse("await using.a + 1, b", parse_statements.parse_await_using_statement,
+        \\ExpressionStatement
+        \\  expression: SequenceExpression
+        \\    expressions:
+        \\      BinaryExpression operator=+
+        \\        left: AwaitExpression
+        \\          argument: MemberExpression
+        \\            object: Identifier using
+        \\            property: Identifier a
+        \\        right: Literal 1
+        \\      Identifier b
+        \\
+    );
+    try expect_parse("await using\nx", parse_items_twice,
+        \\ExpressionStatement
+        \\  expression: Identifier x
+        \\
+    );
+}
+
+test "parse_await_using_statement refuses `await` in an async function's parameters" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "await using a = b");
+    defer deinit_fixture(gpa, &fixture);
+    fixture.parser.context.in_parameters = true;
+    try expectError(
+        error.InvalidSyntax,
+        parse_statements.parse_await_using_statement(gpa, &fixture.parser),
+    );
+    try expect_diagnostic(
+        &fixture,
+        1,
+        1,
+        "An async function's parameters cannot hold an `await` expression.",
+    );
+}
+
+test "parse_using_declaration needs a name and an initializer for each declarator" {
+    try expect_parse_error(
+        "using a",
+        parse_statements.parse_statement_list_item,
+        1,
+        7,
+        "A `using` declaration needs an initializer, `= value`.",
+    );
+    try expect_parse_error(
+        "using a = b, [c] = d",
+        parse_statements.parse_statement_list_item,
+        1,
+        14,
+        "A `using` declaration binds a name, not a pattern.",
+    );
+    try expect_parse_error(
+        "using a = 1, a = 2",
+        parse_statements.parse_statement_list_item,
+        1,
+        14,
+        "This name is already declared in this scope.",
+    );
+}
+
+//
+// Parses two statement list items of `source` and returns the second, so a test can check where
+// the first one ended.
+//
+fn parse_items_twice(gpa: Allocator, parser: *Parser) !NodeIndex {
+    _ = try parse_statements.parse_statement_list_item(gpa, parser);
+    return parse_statements.parse_statement_list_item(gpa, parser);
 }
