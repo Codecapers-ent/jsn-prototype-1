@@ -5,8 +5,8 @@
 // which reaches evaluate_native_module here; it tells the module by its path and fills its
 // export cells with the values node gives, reading the exports of its dependencies, which the
 // runtime has already evaluated because they are static requests. Embedded JavaScript is
-// banned by CLAUDE.md, so each module taken out of src/node gets its implementation here.
-// docs/node-modules.md explains the mechanism.
+// banned by CLAUDE.md, so every built-in module gets its implementation here or in a file
+// beside this one. docs/node-modules.md explains the mechanism.
 //
 
 const std = @import("std");
@@ -24,6 +24,10 @@ const node_dom_exception = @import("node-dom-exception.zig");
 const node_events = @import("node-events.zig");
 const node_abort = @import("node-abort.zig");
 const node_assert = @import("node-assert.zig");
+const node_buffer_binding = @import("node-buffer-binding.zig");
+const node_buffer_module = @import("node-buffer-module.zig");
+const node_internal_buffer = @import("node-internal-buffer.zig");
+const node_path = @import("node-path.zig");
 const node_clone = @import("node-clone.zig");
 const node_encoding = @import("node-encoding.zig");
 const node_event_target = @import("node-event-target.zig");
@@ -90,6 +94,14 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_warnings.evaluate_warnings(rt, index);
     } else if (std.mem.eql(u8, path, "node:module")) {
         try evaluate_module(rt, index);
+    } else if (std.mem.eql(u8, path, "node:buffer")) {
+        try node_buffer_module.evaluate_buffer_module(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/buffer")) {
+        try node_internal_buffer.evaluate_internal_buffer(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/buffer-binding")) {
+        try node_buffer_binding.evaluate_buffer_binding(rt, index);
+    } else if (std.mem.eql(u8, path, "node:path")) {
+        try node_path.evaluate_path(rt, index);
     } else if (std.mem.eql(u8, path, "node:path/posix")) {
         try evaluate_path_half(rt, index, "posix");
     } else if (std.mem.eql(u8, path, "node:path/win32")) {

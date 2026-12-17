@@ -47,7 +47,7 @@ The runtime functions compiled code calls directly, such as `jsn_add` or `jsn_ge
 
 ### A Node.js module's functions
 
-A native Node.js module, such as `node:timers` or `node:path/posix`, is implemented in Zig in `builtins/node-modules.zig`, and [node-modules.md](node-modules.md#native-modules) explains the module mechanism in full. Its functions reach a program as module exports: the module table in `src/lib/node-modules.zig` describes the module by its export names and dependencies, the compiler builds a module with one program cell per export, and when the module runs, its implementation fills each cell, with a function object it made with `define.zig`, a value from a dependency module, or a global function, as `node:timers` gives the global timer functions themselves. Because the cells are the module's bindings, a static import, a dynamic `import()` namespace and `require` all give the same function object, `node:timers` and `timers` are the one module, and an internal module stays reachable only from built-in modules. A module still written in JavaScript in `src/node` is compiled into the program like the program's own modules, and reaches Zig only through `import.meta.jsn`; embedded JavaScript is banned, so each such module is replaced with a native one, its examples and compatibility checks unchanged.
+A native Node.js module, such as `node:timers` or `node:path/posix`, is implemented in Zig in `builtins/node-modules.zig`, and [node-modules.md](node-modules.md#native-modules) explains the module mechanism in full. Its functions reach a program as module exports: the module table in `src/lib/node-modules.zig` describes the module by its export names and dependencies, the compiler builds a module with one program cell per export, and when the module runs, its implementation fills each cell, with a function object it made with `define.zig`, a value from a dependency module, or a global function, as `node:timers` gives the global timer functions themselves. Because the cells are the module's bindings, a static import, a dynamic `import()` namespace and `require` all give the same function object, `node:timers` and `timers` are the one module, and an internal module stays reachable only from built-in modules. Embedded JavaScript is banned and none remains: every built-in module is native.
 
 ### Adding one
 
@@ -84,7 +84,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `regexp.zig`, `regexp-legacy.zig` | `RegExp`, its prototype and its legacy static accessors. |
 | `date.zig` | `Date`. |
 | `typed-arrays.zig`, `typed-array-methods.zig`, `data-view.zig`, `atomics.zig` | The buffers, typed arrays, `DataView` and `Atomics`. |
-| `node-native.zig` | The `import.meta.jsn` object of native functions for built-in modules still written in JavaScript. |
+| `node-native.zig` | Helpers native modules call directly: the platform name, the current directory, and the kind tag `util.types` reads. |
 | `node-modules.zig` | The native Node.js modules: fills their export cells when they run, as [node-modules.md](node-modules.md#native-modules) explains. |
 | `node-dom-exception.zig` | The `DOMException` global: an Error subclass whose name, message and legacy code are read through getters. |
 | `node-primordials.zig` | `node:internal/primordials`: JavaScript's built-ins under node's primordial names, taken when the module evaluates. |
@@ -113,6 +113,10 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-parse-args.zig` | `node:internal/util/parse_args/parse_args`: `util.parseArgs`. |
 | `node-parse-args-utils.zig` | `node:internal/util/parse_args/utils`: the option-reading helpers of `util.parseArgs`. |
 | `node-util.zig` | `node:util`: `inspect`, `format`, `promisify`, `callbackify`, `deprecate`, `styleText` and the rest. |
+| `node-buffer-binding.zig` | `node:internal/buffer-binding`: the slices, writes, compare, copy, fill, search and swap helpers of `node:buffer`. |
+| `node-internal-buffer.zig` | `node:internal/buffer`: `FastBuffer` and the number reads and writes on `Buffer.prototype`. |
+| `node-buffer-module.zig` | `node:buffer`: `Buffer`, `constants`, `transcode`, `isUtf8`, `isAscii` and `isLatin1`. |
+| `node-path.zig` | `node:path`: the POSIX and Windows path functions, `path.posix` and `path.win32`. |
 | `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |
 
 ## Well-known symbols

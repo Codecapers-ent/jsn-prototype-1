@@ -2152,9 +2152,9 @@ fn __resolve_builtin_fails(gpa: Allocator, settings: *const compiler.WorkerSetti
 }
 
 //
-// Checks open_module serves a built-in module's source from the compiler and any other path
-// from the file opener, that an unknown `node:` module is a missing file, and that close_module
-// frees both kinds of stream.
+// Checks open_module gives FileNotFound for a built-in module, which is native and has no
+// file to open, without asking the file opener, and serves any other path from the file
+// opener, which close_module closes.
 //
 test "open_module and close_module" {
     const gpa = std.testing.allocator;
@@ -2168,11 +2168,7 @@ test "open_module and close_module" {
     const opener = memory_file_opener(&memory_files);
     var buffer: [64]u8 = undefined;
 
-    const builtin = try compiler.open_module(opener, gpa, "node:path", &buffer);
-    const source = try builtin.allocRemaining(gpa, .unlimited);
-    defer gpa.free(source);
-    compiler.close_module(opener, gpa, "node:path", builtin);
-    try std.testing.expect(std.mem.indexOf(u8, source, "export default path") != null);
+    try expectError(error.FileNotFound, compiler.open_module(opener, gpa, "node:path", &buffer));
     try expectEqual(@as(u32, 0), open_count.load(.monotonic));
 
     const file = try compiler.open_module(opener, gpa, "main.js", &buffer);
@@ -2180,7 +2176,7 @@ test "open_module and close_module" {
     try expectEqual(@as(u32, 1), open_count.load(.monotonic));
 
     try expectError(error.FileNotFound, compiler.open_module(opener, gpa, "node:no-such", &buffer));
-    try expectError(error.OutOfMemory, compiler.open_module(opener, std.testing.failing_allocator, "node:path", &buffer));
+    try expectEqual(@as(u32, 1), open_count.load(.monotonic));
 }
 
 //

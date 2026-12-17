@@ -1,13 +1,11 @@
 //
 // The built-in Node.js modules jsn gives, such as node:path, which a program imports as
-// `node:<name>` or by the bare name. A module is either a JavaScript module in src/node, built
-// into the compiler with @embedFile and compiled into a program that imports it, or a native
-// module, described here by its exports and dependencies and implemented in Zig in the runtime
+// `node:<name>` or by the bare name. Every module is a native module, described here by its
+// exports and dependencies and implemented in Zig in the runtime
 // (src/runtime/builtins/node-modules.zig), which native-module.zig turns into a module the
-// linker links like any other. Embedded JavaScript is banned by CLAUDE.md, so the JavaScript
-// modules that remain are being replaced with native ones. The executable holds only the
-// built-in modules the program uses and runs them as machine code. docs/node-modules.md
-// explains how they work.
+// linker links like any other. Embedded JavaScript is banned by CLAUDE.md, so no module
+// carries JavaScript source. The executable holds only the built-in modules the program uses
+// and runs them as machine code. docs/node-modules.md explains how they work.
 //
 
 const std = @import("std");
@@ -37,14 +35,12 @@ pub const NativeModule = struct {
 // One built-in module: its name without the `node:` scheme, such as `path/posix`, whether it
 // is internal (a part of jsn's own machinery, such as the CommonJS loader, which only the
 // built-in modules and the source the compiler writes around a CommonJS module can import, by
-// its `node:` path alone), and either its JavaScript source or its native description. Exactly
-// one of `source` and `native` is set.
+// its `node:` path alone), and its native description.
 //
 pub const NodeModule = struct {
     name: []const u8,
     is_internal: bool = false,
-    source: ?[]const u8 = null,
-    native: ?NativeModule = null,
+    native: NativeModule,
 };
 
 //
@@ -91,15 +87,42 @@ const process_exports = [_][]const u8{
 };
 
 //
+// The names node:internal/buffer-binding exports, in the order its JavaScript module
+// exported them: what node's buffer modules read from internalBinding('buffer') and
+// internal/util.
+//
+const buffer_binding_exports = [_][]const u8{
+    "encodingsMap", "kMaxLength", "kStringMaxLength", "kIsEncodingSymbol",
+    "customInspectSymbol", "atob", "btoa", "normalizeEncoding", "lazyDOMException",
+    "utf8Slice", "ucs2Slice", "latin1Slice", "asciiSlice", "base64Slice",
+    "base64urlSlice", "hexSlice", "utf8WriteStatic", "ucs2Write", "latin1WriteStatic",
+    "asciiWriteStatic", "base64Write", "base64urlWrite", "hexWrite", "byteLengthUtf8",
+    "stringLengthUtf8", "isUtf8", "isAscii", "isLatin1", "byteLengthUtf8Fast", "compare",
+    "compareOffset", "copy", "fill", "indexOfBuffer", "indexOfNumber", "indexOfString",
+    "swap16", "swap32", "swap64", "createUnsafeArrayBuffer", "arrayBufferAlignedOffset",
+    "setDetachKey", "ALL_PROPERTIES", "ONLY_ENUMERABLE", "getOwnNonIndexProperties",
+};
+
+//
+// The names node:path exports: the platform half as the default export, its functions and
+// properties as named exports, and both halves under their own names.
+//
+const path_exports = [_][]const u8{
+    "default", "resolve", "normalize", "isAbsolute", "join", "relative",
+    "toNamespacedPath", "dirname", "basename", "extname", "format", "parse",
+    "matchesGlob", "sep", "delimiter", "win32", "posix",
+};
+
+//
 // Every built-in module, by name.
 //
 pub const modules = [_]NodeModule{
     .{ .name = "assert", .native = .{ .exports = &.{ "default", "AssertionError", "fail" }, .dependencies = &.{ "node:internal/errors", "node:internal/assert/myers_diff" } } },
-    .{ .name = "buffer", .source = @embedFile("../node/buffer.js") },
+    .{ .name = "buffer", .native = .{ .exports = &.{ "default", "Buffer", "transcode", "isUtf8", "isAscii", "isLatin1", "kMaxLength", "kStringMaxLength", "btoa", "atob", "constants" }, .dependencies = &.{ "node:internal/primordials", "node:internal/buffer-binding", "node:util/types", "node:util", "node:internal/errors", "node:internal/buffer" } } },
     .{ .name = "events", .native = .{ .exports = &.{ "default", "EventEmitter", "errorMonitor", "captureRejectionSymbol", "getEventListeners", "listenerCount", "getMaxListeners", "setMaxListeners", "once", "on", "addAbortListener", "init", "usingDomains", "captureRejections", "defaultMaxListeners" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/event-target" } } },
     .{ .name = "internal/assert/myers_diff", .is_internal = true, .native = .{ .exports = &.{ "myersDiff", "printMyersDiff", "printSimpleMyersDiff" }, .dependencies = &.{ "node:internal/errors", "node:internal/util/colors" } } },
-    .{ .name = "internal/buffer", .source = @embedFile("../node/internal/buffer.js"), .is_internal = true },
-    .{ .name = "internal/buffer-binding", .source = @embedFile("../node/internal/buffer-binding.js"), .is_internal = true },
+    .{ .name = "internal/buffer", .is_internal = true, .native = .{ .exports = &.{ "FastBuffer", "addBufferPrototypeMethods", "alignmentPadding", "markAsUntransferable", "isMarkedAsUntransferable", "createUnsafeBuffer", "createUnsafeAlignedBuffer", "readUInt16BE", "readUInt32BE", "hexSlice", "asciiWrite", "latin1Write", "utf8Write" }, .dependencies = &.{ "node:internal/primordials", "node:internal/buffer-binding", "node:internal/errors", "node:util/types" } } },
+    .{ .name = "internal/buffer-binding", .is_internal = true, .native = .{ .exports = &buffer_binding_exports, .dependencies = &.{ "node:internal/errors", "node:internal/globals/encoding" } } },
     .{ .name = "internal/commonjs", .is_internal = true, .native = .{ .exports = &.{ "registerRequires", "builtinModules", "Module", "nodeModulePaths", "default", "isBuiltin", "createRequire" }, .dependencies = &.{"node:path"} } },
     .{ .name = "internal/errors", .is_internal = true, .native = .{ .exports = &.{ "describeReceived", "ERR_INVALID_ARG_TYPE", "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE", "ERR_UNHANDLED_ERROR", "ERR_MISSING_ARGS", "ERR_INVALID_THIS", "ERR_ILLEGAL_CONSTRUCTOR", "ERR_ENCODING_NOT_SUPPORTED", "ERR_ENCODING_INVALID_ENCODED_DATA", "ERR_FALSY_VALUE_REJECTION", "ERR_INVALID_MIME_SYNTAX", "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL", "ERR_PARSE_ARGS_UNKNOWN_OPTION", "ERR_THROTTLED", "ERR_BUFFER_OUT_OF_BOUNDS", "ERR_INVALID_BUFFER_SIZE", "ERR_INVALID_STATE", "genericNodeError", "validateBuffer", "ERR_UNKNOWN_ENCODING", "AbortError", "validateNumber", "validateInteger", "validateString", "validateOneOf", "validateArray", "validateStringArray", "validateBooleanArray", "validateUnion", "validateBoolean", "validateFunction", "kValidateObjectNone", "kValidateObjectAllowNullable", "kValidateObjectAllowArray", "kValidateObjectAllowFunction", "kValidateObjectAllowObjects", "validateObject", "validateAbortSignal", "inspect" }, .dependencies = &.{} } },
     .{ .name = "internal/globals/abort", .is_internal = true, .native = .{ .exports = &.{ "AbortSignal", "AbortController" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/globals/event-target", "node:internal/errors" } } },
@@ -122,7 +145,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/util/types", .is_internal = true, .native = .{ .exports = &.{ "default", "isArgumentsObject", "isArrayBuffer", "isAsyncFunction", "isBigIntObject", "isBooleanObject", "isDate", "isExternal", "isGeneratorFunction", "isGeneratorObject", "isMap", "isMapIterator", "isNativeError", "isModuleNamespaceObject", "isNumberObject", "isPromise", "isProxy", "isRegExp", "isSet", "isSetIterator", "isSharedArrayBuffer", "isStringObject", "isSymbolObject", "isWeakMap", "isWeakSet", "isAnyArrayBuffer", "isBoxedPrimitive", "isArrayBufferView", "isDataView", "isTypedArray", "isUint8Array", "isUint8ClampedArray", "isUint16Array", "isUint32Array", "isInt8Array", "isInt16Array", "isInt32Array", "isFloat16Array", "isFloat32Array", "isFloat64Array", "isBigInt64Array", "isBigUint64Array", "isKeyObject", "isCryptoKey" }, .dependencies = &.{} } },
     .{ .name = "internal/warnings", .is_internal = true, .native = .{ .exports = &.{ "emitWarning", "writeWarning" }, .dependencies = &.{} } },
     .{ .name = "module", .native = .{ .exports = &.{ "default", "Module", "builtinModules", "createRequire", "isBuiltin" }, .dependencies = &.{"node:internal/commonjs"} } },
-    .{ .name = "path", .source = @embedFile("../node/path.js") },
+    .{ .name = "path", .native = .{ .exports = &path_exports, .dependencies = &.{} } },
     .{ .name = "path/posix", .native = .{ .exports = &path_half_exports, .dependencies = &.{"node:path"} } },
     .{ .name = "path/win32", .native = .{ .exports = &path_half_exports, .dependencies = &.{"node:path"} } },
     .{ .name = "process", .native = .{ .exports = &process_exports, .dependencies = &.{"node:internal/globals/process"} } },
@@ -255,21 +278,8 @@ pub fn internal_module_path(specifier: []const u8) ?[]const u8 {
 }
 
 //
-// Returns the JavaScript source of the built-in module at `path`, a module path module_path
-// returned, or null when `path` is not the module path of a built-in module, or the module is
-// a native one, which has no source.
-//
-pub fn source_of(path: []const u8) ?[]const u8 {
-    if (!is_builtin_path(path)) {
-        return null;
-    }
-    const index = index_of(path[scheme.len..]) orelse return null;
-    return modules[index].source;
-}
-
-//
 // Returns the native description of the built-in module at `path`, or null when `path` is not
-// the module path of a built-in module, or the module is a JavaScript one.
+// the module path of a built-in module.
 //
 pub fn native_of(path: []const u8) ?NativeModule {
     if (!is_builtin_path(path)) {
@@ -295,7 +305,7 @@ pub fn is_builtin_path(path: []const u8) bool {
 pub fn index_of(name: []const u8) ?usize {
     for (modules, 0..) |node_module, index| {
         if (std.mem.eql(u8, node_module.name, name)) {
-            assert((node_module.source == null) != (node_module.native == null));
+            assert(node_module.native.exports.len > 0 or node_module.is_internal);
             return index;
         }
     }
