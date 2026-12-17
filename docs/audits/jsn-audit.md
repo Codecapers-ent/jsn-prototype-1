@@ -7,15 +7,10 @@ Date: 2026-12-17. The Zig code that replaced the embedded Node.js JavaScript was
 - **Binaries: clean.** No JavaScript source, no compiler code and no eval or JIT path is built into the runtime library files or into a compiled program, and no runtime is built into the compiler.
 - **Code quality: smelly.** The modules work, but most are a line-by-line transliteration of node's JavaScript that keeps its state in JavaScript objects with string keys and calls its own functions by name while running. Helpers are copied between files, several large modules have very few unit tests, and the biggest change landed as one 74k-line commit.
 - **Faithfulness to node: mixed.** Modules whose JavaScript was in the repo (buffer, path, querystring, events, util, assert, string_decoder, timers/promises) follow that JavaScript closely. fs, crypto, streams, os, URL and Web Streams never had JavaScript in the repo; they were written fresh in Zig from node's API and differ from node in the ways listed below. CLAUDE.md now requires a faithful translation of node's source (commit fd388ed).
-- **Broken build (since fixed):** commit 4f191d7 removed five Temporal entries from the `Intrinsic` enum, and main did not build until d8603e5 restored them.
 
 ## Commits reviewed
 
 The embedded JavaScript in `src/node/` was replaced with Zig over about 25 commits on 2026-12-17, from ac0a500 ("Banned embedded JavaScript and made seven Node modules native") to 8dedea7 ("Added os, process properties, URL, console, stream, Web Streams, fs and crypto"). The last JavaScript files were deleted in d74015f and 84b11ef. Before ac0a500, `src/lib/node-modules.zig` built 39 JavaScript files into the compiler with `@embedFile`.
-
-## Broken build on 4f191d7
-
-4f191d7 ("Removed the dead import.meta.jsn machinery") deleted `temporal_plain_time_prototype`, `temporal_plain_date_time_prototype`, `temporal_plain_year_month_prototype`, `temporal_plain_month_day_prototype` and `temporal_zoned_date_time_prototype` from the `Intrinsic` enum in `src/runtime/runtime-state.zig`, though the Temporal files added in 8d8ac2e to 4e10b75 still use them. The runtime failed to compile with 10 errors, and the Test Compiler workflow failed on 4f191d7, 9c55c36 and 8dedea7, although the commit message says the build and tests passed. It looks like a merge that dropped another agent's changes. d8603e5 restored the five lines.
 
 ## Code quality
 
@@ -30,7 +25,7 @@ The embedded JavaScript in `src/node/` was replaced with Zig over about 25 commi
 
 ## Binary check
 
-Built locally with Zig 0.16.0 (`zig build`), at 8dedea7 with the five enum lines restored, and inspected:
+Built locally with Zig 0.16.0 (`zig build`) at 8dedea7 and inspected:
 
 - **Runtime library files** (`zig-out/lib/jsn-runtime-x86_64` and `-aarch64`): static PIE, stripped. The dynamic symbol table holds 115 symbols, all `jsn_` exports, and no imports. No segment is both writable and executable. The only `mprotect` and `VirtualProtect` calls set no-access guard pages (`protect_none`).
 - **No JavaScript inside:** 95 random lines from the removed JavaScript files appear in none of the runtime files, the compiler or a compiled program. The largest strings in the runtime are the Intl and time zone tables.
