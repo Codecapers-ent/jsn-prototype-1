@@ -652,9 +652,9 @@ pub fn __compile_is_file(
 }
 
 //
-// Opens the module at `path` as open_file does: a built-in Node.js module from the compiler's
-// own copy of its source, and any other path with `file_opener`. Close the stream with
-// close_module.
+// Opens the module at `path` as open_file does. A built-in Node.js module is native, so it
+// has no file to open and its path gives FileNotFound here; the load worker builds its
+// lowered module from its description instead. Close the stream with close_module.
 //
 pub fn open_module(
     file_opener: FileOpener,
@@ -663,12 +663,10 @@ pub fn open_module(
     buffer: []u8,
 ) OpenFileError!*std.Io.Reader {
     assert(path.len > 0);
+    assert(buffer.len > 0);
 
     if (node_modules.is_builtin_path(path)) {
-        const source = node_modules.source_of(path) orelse return error.FileNotFound;
-        const reader = try gpa.create(std.Io.Reader);
-        reader.* = std.Io.Reader.fixed(source);
-        return reader;
+        return error.FileNotFound;
     }
     return file_opener.open_file(file_opener.context, gpa, path, buffer);
 }
@@ -682,10 +680,8 @@ pub fn close_module(
     path: []const u8,
     reader: *std.Io.Reader,
 ) void {
-    if (node_modules.is_builtin_path(path)) {
-        gpa.destroy(reader);
-        return;
-    }
+    assert(path.len > 0);
+    assert(!node_modules.is_builtin_path(path));
     file_opener.close_file(file_opener.context, gpa, reader);
 }
 

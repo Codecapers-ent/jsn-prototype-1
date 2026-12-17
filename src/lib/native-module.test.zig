@@ -97,7 +97,7 @@ test "every native module in the table lowers" {
     const gpa = testing.allocator;
     var native_count: usize = 0;
     for (node_modules.modules) |node_module| {
-        const native = node_module.native orelse continue;
+        const native = node_module.native;
         native_count += 1;
         var lowered: lower_module.LoweredModule = undefined;
         try native_module.lower_native_module(gpa, native, &lowered);
@@ -106,7 +106,7 @@ test "every native module in the table lowers" {
         try testing.expectEqual(native.dependencies.len, lowered.requested_modules.len);
         try testing.expectEqual(@as(u32, @intCast(native.exports.len + 1)), lowered.global_count);
     }
-    try testing.expect(native_count > 0);
+    try testing.expectEqual(node_modules.modules.len, native_count);
 }
 
 test "lower_native_module frees what it made when an allocation fails" {
