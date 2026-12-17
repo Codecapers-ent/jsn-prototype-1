@@ -57,6 +57,7 @@ pub fn install(rt: *Runtime) Value {
     _ = define.define_method(rt, prototype, "since", since, 1);
     _ = define.define_method(rt, prototype, "equals", equals, 1);
     _ = define.define_method(rt, prototype, "toPlainDateTime", @import("temporal-plain-date-time.zig").plain_date_to_plain_date_time, 0);
+    _ = define.define_method(rt, prototype, "toZonedDateTime", @import("temporal-zoned-date-time.zig").plain_date_to_zoned_date_time, 1);
     _ = define.define_method(rt, prototype, "with", with, 1);
     _ = define.define_method(rt, prototype, "withCalendar", with_calendar, 1);
     _ = define.define_method(rt, prototype, "toLocaleString", to_locale_string, 0);
@@ -103,6 +104,8 @@ pub fn throw_calendar_error(rt: *Runtime, failure: temporal_calendar.Error) Thro
         error.InvalidDate => temporal.throw_temporal(rt, .range_error, "not a valid ISO date."),
         error.OutOfRange => throw_outside_limits(rt),
         error.EpochDaysOutOfRange => temporal.throw_temporal(rt, .range_error, "epoch days exceed maximum range."),
+        error.DayRange => temporal.throw_temporal(rt, .range_error, "Not in a valid ISO day range."),
+        error.EpochRange => temporal.throw_temporal(rt, .range_error, "Instant nanoseconds are not within a valid epoch range."),
     };
 }
 
@@ -156,7 +159,8 @@ pub fn canonicalize_calendar(rt: *Runtime, text: []const u8) Thrown!void {
 //
 pub fn to_calendar_identifier(rt: *Runtime, value: Value) Thrown!void {
     const calendared = [_]object_layout.ObjectClass{
-        .temporal_plain_date, .temporal_plain_date_time, .temporal_plain_year_month, .temporal_plain_month_day,
+        .temporal_plain_date,      .temporal_plain_date_time, .temporal_plain_year_month, .temporal_plain_month_day,
+        .temporal_zoned_date_time,
     };
     for (calendared) |class| {
         if (object_layout.is_class(value, class)) return;
@@ -343,6 +347,10 @@ pub fn to_plain_date(rt: *Runtime, item: Value, options: Value, comptime owner: 
         if (object_layout.is_class(item, .temporal_plain_date_time)) {
             _ = try get_overflow(rt, options, owner);
             return date_of(item);
+        }
+        if (object_layout.is_class(item, .temporal_zoned_date_time)) {
+            _ = try get_overflow(rt, options, owner);
+            return @import("temporal-zoned-date-time.zig").local_date_time(item).date;
         }
         const calendar = try object.get(rt, item, define.key_of(rt, "calendar"), item);
         if (calendar != undefined_value) try to_calendar_identifier(rt, calendar);

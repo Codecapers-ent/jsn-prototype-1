@@ -58,6 +58,7 @@ pub fn install(rt: *Runtime) Value {
     _ = define.define_method(rt, prototype, "toString", to_string, 0);
     _ = define.define_method(rt, prototype, "toJSON", to_json, 0);
     _ = define.define_method(rt, prototype, "valueOf", value_of, 0);
+    _ = define.define_method(rt, prototype, "toZonedDateTimeISO", @import("temporal-zoned-date-time.zig").instant_to_zoned_date_time, 1);
     define.define_string_tag(rt, prototype, class_name);
     define.set_intrinsic(rt, .temporal_instant_prototype, prototype);
     return constructor;
@@ -98,7 +99,7 @@ fn this_epoch(rt: *Runtime, this: Value, comptime method: []const u8) Thrown!i12
 // A BigInt's value as epoch nanoseconds. V8 passes temporal_rs a 128-bit sign and magnitude,
 // so a magnitude of 2^127 or more is refused before the range check; both say the same thing.
 //
-fn epoch_of_bigint(rt: *Runtime, value: Value) Thrown!i128 {
+pub fn epoch_of_bigint(rt: *Runtime, value: Value) Thrown!i128 {
     const number = bigint.const_of(value);
     const nanoseconds = number.toInt(i128) catch null;
     if (nanoseconds == null or nanoseconds.? == std.math.minInt(i128) or !temporal_iso.is_valid_epoch_nanoseconds(nanoseconds.?)) {
@@ -116,7 +117,7 @@ pub fn bigint_of(rt: *Runtime, nanoseconds: i128) Value {
 //
 // ToBigInt(argument), as BigInt::FromObject does it: an object becomes a primitive first.
 //
-fn to_bigint(rt: *Runtime, argument_value: Value) Thrown!Value {
+pub fn to_bigint(rt: *Runtime, argument_value: Value) Thrown!Value {
     const primitive_value = try conversions.to_primitive(rt, argument_value, .number);
     return primitive.to_bigint(rt, primitive_value);
 }
@@ -136,6 +137,7 @@ pub fn construct(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn to_instant(rt: *Runtime, item: Value) Thrown!i128 {
     if (object_layout.is_class(item, .temporal_instant)) return epoch_of(item);
+    if (object_layout.is_class(item, .temporal_zoned_date_time)) return @import("temporal-zoned-date-time.zig").zoned_of(item).epoch;
     const primitive_value = try conversions.to_primitive(rt, item, .string);
     if (!value_module.is_string(primitive_value)) {
         return temporal.throw_temporal(rt, .type_error, "Instant argument must be Instant or string.");

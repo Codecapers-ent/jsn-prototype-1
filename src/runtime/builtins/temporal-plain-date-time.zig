@@ -78,6 +78,7 @@ pub fn install(rt: *Runtime) Value {
     _ = define.define_method(rt, prototype, "valueOf", value_of, 0);
     _ = define.define_method(rt, prototype, "toPlainDate", to_plain_date, 0);
     _ = define.define_method(rt, prototype, "toPlainTime", to_plain_time, 0);
+    _ = define.define_method(rt, prototype, "toZonedDateTime", @import("temporal-zoned-date-time.zig").plain_date_time_to_zoned_date_time, 1);
     define.define_string_tag(rt, prototype, class_name);
     define.set_intrinsic(rt, .temporal_plain_date_time_prototype, prototype);
     return constructor;
@@ -212,6 +213,10 @@ pub fn to_plain_date_time(rt: *Runtime, item: Value, options: Value, comptime ow
         if (object_layout.is_class(item, .temporal_plain_date)) {
             _ = try temporal_plain_date.get_overflow(rt, options, owner);
             return check_limits(rt, .{ .date = temporal_plain_date.date_of(item), .time = .{} });
+        }
+        if (object_layout.is_class(item, .temporal_zoned_date_time)) {
+            _ = try temporal_plain_date.get_overflow(rt, options, owner);
+            return @import("temporal-zoned-date-time.zig").local_date_time(item);
         }
         const calendar = try object.get(rt, item, define.key_of(rt, "calendar"), item);
         if (calendar != undefined_value) try temporal_plain_date.to_calendar_identifier(rt, calendar);

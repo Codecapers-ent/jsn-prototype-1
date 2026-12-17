@@ -232,6 +232,20 @@ fn remove_keyword(buffer: []u8, tag: []const u8, key: []const u8) []const u8 {
 // CreateDateTimeFormat(newTarget, locales, options, required, defaults).
 //
 pub fn create(rt: *Runtime, new_target: Value, locales: Value, options_argument: Value, required: Required, defaults: Defaults) Thrown!Value {
+    return create_in(rt, new_target, locales, options_argument, required, defaults, null);
+}
+
+//
+// The time zone a Temporal.ZonedDateTime formats itself in, and its ID for the TypeError that
+// a timeZone option meets.
+//
+pub const Zoned = struct { zone: time_zone.TimeZone, id: Value };
+
+//
+// CreateDateTimeFormat with a ZonedDateTime's time zone: the format takes that zone, refuses a
+// timeZone option, and adds a short time zone name to the defaults.
+//
+pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argument: Value, required: Required, defaults: Defaults, zoned: ?Zoned) Thrown!Value {
     const made = try intl.create_service_object(rt, .intl_date_time_format, new_target, .intl_date_time_format_prototype, field.count);
     const gpa = runtime_state.system_allocator(rt);
     var requested = try intl.canonicalize_locale_list(rt, locales);
@@ -282,7 +296,17 @@ pub fn create(rt: *Runtime, new_target: Value, locales: Value, options_argument:
     // The time zone.
     const zone_option = try object.get(rt, options, define.key_of(rt, "timeZone"), options);
     var zone_text: Text = Text.of("UTC");
-    if (zone_option != undefined_value) {
+    if (zoned) |given| {
+        if (zone_option != undefined_value) {
+            var message: errors.MessageText = .empty;
+            errors.append_text(rt, &message, "Invalid time zone specified: ");
+            errors.append_string(rt, &message, given.id);
+            return errors.throw_built(rt, .type_error, &message);
+        }
+        var writer: std.Io.Writer = .fixed(&zone_text.bytes);
+        time_zone.write_id(&writer, given.zone) catch unreachable;
+        zone_text.len = writer.buffered().len;
+    } else if (zone_option != undefined_value) {
         const zone_string = try conversions.to_string(rt, zone_option);
         var buffer: [64]u8 = undefined;
         const units = string.units_of(rt, zone_string);
@@ -347,9 +371,11 @@ pub fn create(rt: *Runtime, new_target: Value, locales: Value, options_argument:
         has_time = true;
         any_component = true;
     }
+    var has_zone_name = false;
     if (try intl.get_string_option(rt, options, "timeZoneName", &time_zone_names, owner)) |index| {
         skeleton.append(time_zone_skeletons[index]);
         any_component = true;
+        has_zone_name = true;
     }
     _ = try intl.get_string_option(rt, options, "formatMatcher", &.{ "basic", "best fit" }, owner);
     const date_style = try intl.get_string_option(rt, options, "dateStyle", &style_names, owner);
@@ -381,6 +407,7 @@ pub fn create(rt: *Runtime, new_target: Value, locales: Value, options_argument:
             // An hour that only the defaults add keeps the locale's own hour cycle, as V8 does:
             // the skeleton's letter picks 12 or 24 hours, and the pattern isn't rewritten.
         }
+        if (need_defaults and zoned != null and !has_zone_name) skeleton.append("z");
         if (has_hour) interval_cycle = hour_cycle;
         const best = date_pattern.best_pattern(skeleton.slice(), generator_hour, .{ .match_hour_length = true });
         pattern = date_pattern.replace_hour_cycle(best.slice(), interval_cycle);
@@ -400,7 +427,7 @@ pub fn create(rt: *Runtime, new_target: Value, locales: Value, options_argument:
     fields[field.calendar] = string.string_from_latin1(rt, resolved.values[0]);
     fields[field.numbering_system] = string.string_from_latin1(rt, resolved.values[2]);
     fields[field.time_zone] = string.string_from_latin1(rt, zone_text.slice());
-    fields[field.zone_defaulted] = value_module.from_boolean(zone_option == undefined_value);
+    fields[field.zone_defaulted] = value_module.from_boolean(zone_option == undefined_value and zoned == null);
     fields[field.pattern] = string.string_from_wtf8(rt, pattern.slice());
     if (date_style) |index| fields[field.date_style] = value_module.from_number(@floatFromInt(index));
     if (time_style) |index| fields[field.time_style] = value_module.from_number(@floatFromInt(index));

@@ -88,6 +88,7 @@ pub const ObjectClass = enum(u8) {
     temporal_plain_date_time,
     temporal_plain_year_month,
     temporal_plain_month_day,
+    temporal_zoned_date_time,
 };
 
 //

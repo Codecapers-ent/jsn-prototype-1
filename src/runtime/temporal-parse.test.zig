@@ -95,3 +95,13 @@ test "time zone identifiers and time zones taken from strings" {
     try std.testing.expect(parse.parse_time_zone_from_string("2020-01-01T00:00+01:00:30") == null);
     try std.testing.expect(parse.parse_time_zone_from_string("nonsense") == null);
 }
+
+test "UTC offsets alone" {
+    const temporal_parse_module = @import("temporal-parse.zig");
+    try std.testing.expectEqual(@as(i64, 19_800_000_000_000), (try temporal_parse_module.parse_utc_offset("+05:30")).nanoseconds());
+    try std.testing.expectEqual(@as(i64, -75_000_000_000), (try temporal_parse_module.parse_utc_offset("-00:01:15")).nanoseconds());
+    try std.testing.expectEqual(@as(i64, 3_600_000_000_500), (try temporal_parse_module.parse_utc_offset("+01:00:00.0000005")).nanoseconds());
+    try std.testing.expectError(error.OffsetNeedsSign, temporal_parse_module.parse_utc_offset("05:30"));
+    try std.testing.expect(std.meta.isError(temporal_parse_module.parse_utc_offset("+05:30x")));
+    try std.testing.expectError(error.FractionalTimeMoreThanNineDigits, temporal_parse_module.parse_utc_offset("+01:00:00.0000000001"));
+}

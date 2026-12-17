@@ -15,7 +15,9 @@
 # Temporal.Now.plainDateTimeISO: date-times, arithmetic across midnight, differences in every unit,
 # rounding, with(), strings and their errors; and Temporal.PlainYearMonth and
 # Temporal.PlainMonthDay: year-months and month-days, the leap day, arithmetic, differences,
-# with(), toPlainDate, strings and their errors.
+# with(), toPlainDate, strings and their errors; and Temporal.ZonedDateTime and the conversions to
+# it: time zones, daylight saving gaps and overlaps, arithmetic, differences in the zone's days,
+# rounding, transitions, strings and their errors.
 #
 
 set -euo pipefail
