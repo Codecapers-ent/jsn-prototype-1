@@ -1,6 +1,6 @@
 # Built-in internals
 
-Most built-ins are short Zig functions that follow the specification's steps. This doc lists every area, then explains what someone about to change one needs to know first: the console, errors, strings, Math, the global functions, arrays, JSON, functions, symbols and iterator helpers, the Map and Set tables, Proxy, typed arrays and buffers, Date and local time, number formatting and `inspect`. [regexp.md](regexp.md) covers regular expressions, [async.md](async.md) promises and timers, [values-and-objects.md](values-and-objects.md) the values and objects every area works on, and [garbage-collection.md](garbage-collection.md) how WeakMap, WeakSet, WeakRef and FinalizationRegistry are traced.
+Most built-ins are short Zig functions that follow the specification's steps. They are part of the runtime and standard library, which are their own library file per processor, in the `lib` folder beside the compiler, linked into a generated binary when jsn compiles a program and never built into the compiler itself. This doc lists every area, then explains what someone about to change one needs to know first: the console, errors, strings, Math, the global functions, arrays, JSON, functions, symbols and iterator helpers, the Map and Set tables, Proxy, typed arrays and buffers, Date and local time, number formatting and `inspect`. [regexp.md](regexp.md) covers regular expressions, [async.md](async.md) promises and timers, [values-and-objects.md](values-and-objects.md) the values and objects every area works on, and [garbage-collection.md](garbage-collection.md) how WeakMap, WeakSet, WeakRef and FinalizationRegistry are traced.
 
 ## How a built-in function works
 
@@ -86,6 +86,10 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `typed-arrays.zig`, `typed-array-methods.zig`, `data-view.zig`, `atomics.zig` | The buffers, typed arrays, `DataView` and `Atomics`. |
 | `node-native.zig` | The `import.meta.jsn` object of native functions for built-in modules still written in JavaScript. |
 | `node-modules.zig` | The native Node.js modules: fills their export cells when they run, as [node-modules.md](node-modules.md#native-modules) explains. |
+| `node-dom-exception.zig` | The `DOMException` global: an Error subclass whose name, message and legacy code are read through getters. |
+| `node-primordials.zig` | `node:internal/primordials`: JavaScript's built-ins under node's primordial names, taken when the module evaluates. |
+| `node-warnings.zig` | `node:internal/warnings`: the warning line `process.emitWarning` writes on standard error. |
+| `node-diff.zig` | `node:internal/assert/myers_diff` and `node:internal/util/diff`: node's Myers diff and how it is printed. |
 | `uint8-base64.zig` | `Uint8Array.fromBase64`, `fromHex`, and `toBase64`, `setFromBase64`, `toHex` and `setFromHex` on its prototype. |
 
 ## Well-known symbols

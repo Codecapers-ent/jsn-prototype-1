@@ -1,6 +1,7 @@
 //
 // Reads a runtime image: the static position-independent ELF executable build.zig compiles from
-// src/runtime for one processor and jsn embeds. The linker places the image's loadable segments
+// src/runtime for one processor into its own library file, which the compiler reads from the
+// lib folder beside it when it compiles a program. The linker places the image's loadable segments
 // in every executable it writes, so it needs the segments, the address of each function the
 // generated code calls, found by name in the image's symbol table, and the slots the image's
 // R_X86_64_RELATIVE or R_AARCH64_RELATIVE relocations name, which hold absolute addresses that

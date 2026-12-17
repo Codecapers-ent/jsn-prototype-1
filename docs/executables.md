@@ -30,11 +30,11 @@ In `src/runtime`, the executable side:
 - `program-info.zig`: the ProgramInfo record the linker writes, and the slide for macOS.
 - `platform.zig`: the one interface the runtime uses to reach the operating system, with `platform-linux.zig`, `platform-macos.zig` and `platform-windows.zig` behind it.
 
-`build.zig` builds the two runtime images, and `src/main.zig` embeds them in the compiler with `@embedFile`.
+`build.zig` builds the two runtime library files and installs them in the `lib` folder beside the `bin` folder the compiler is installed in: `zig-out/lib/jsn-runtime-x86_64` and `zig-out/lib/jsn-runtime-aarch64` beside `zig-out/bin/jsn`. The runtime is its own library file, linked into a generated binary, and no runtime is built into the compiler itself, as [CLAUDE.md](../CLAUDE.md) states. When jsn compiles a program, `src/main.zig` reads the library file for the target processor from that `lib` folder, resolved from the compiler executable's own path, so it works from any working directory and at any install prefix, and links only that processor's library into the generated binary. A library file that is missing or cannot be read ends the compile with an error naming the path it looked for; there is no runtime in the compiler to fall back to. The generated binary holds the program's compiled code and the runtime library linked into it, and no compiler code.
 
 ## The runtime image
 
-The runtime is compiled once per processor, not once per target. `build.zig` builds `src/runtime/runtime.zig` for `freestanding` into a static, position-independent ELF executable, always with `ReleaseFast`, whatever `-Doptimize` says, because every compiled program runs it. The options keep the code free of anything an operating system would have to supply:
+The runtime is compiled once per processor, not once per target. `build.zig` builds `src/runtime/runtime.zig` for `freestanding` into a static, position-independent ELF executable, always with `ReleaseFast`, whatever `-Doptimize` says, because every compiled program runs it. That executable is the runtime library file: the compiler reads its bytes from disk at compile time and the linker places its segments in the generated binary, so the library is linked in as native code and the generated binary needs no library file beside it when it runs. The options keep the code free of anything an operating system would have to supply:
 
 - `single_threaded`, so there is no thread-local storage.
 - No stack protector, because it reads its canary from thread-local storage.
