@@ -15,3 +15,13 @@ try {
   console.log(thrown.name, thrown.code, thrown.message);
 }
 console.log(Object.keys(DOMException.prototype).length);
+class SubError extends DOMException {}
+const sub = new SubError("sub", "TimeoutError");
+console.log(sub instanceof SubError, sub instanceof DOMException, sub.name, sub.code);
+console.log(DOMException.length, DOMException.name, Object.keys(DOMException).length);
+console.log(Object.getOwnPropertyDescriptor(DOMException.prototype, "name").enumerable);
+try {
+  DOMException("m");
+} catch (thrown) {
+  console.log(thrown.name, thrown.message);
+}

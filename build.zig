@@ -1,9 +1,16 @@
 //
-// Builds the jsn compiler, the runtime images it links into every executable, the measure command
-// the performance tests time compiles with, and their unit tests.
+// Builds the jsn compiler, the runtime library files it links into every executable, the measure
+// command the performance tests time compiles with, and their unit tests.
 //
-//   zig build          builds the compiler into zig-out/bin/jsn and measure beside it
+//   zig build          builds the compiler into zig-out/bin/jsn, measure beside it and the
+//                      runtime library files into zig-out/lib/jsn-runtime-x86_64 and
+//                      zig-out/lib/jsn-runtime-aarch64
 //   zig build test     runs every unit test
+//
+// The runtime is its own library file per processor, installed in the lib folder beside the bin
+// folder the compiler is in. The compiler reads the target processor's library file from there
+// when it compiles a program and links it into the generated binary; no runtime is built into
+// the compiler itself (see CLAUDE.md).
 //
 // Every binary is built with the LLVM backend, because kcov reads the line tables LLVM writes;
 // the line tables of Zig's own backend give kcov no lines to count. scripts/test-coverage.sh runs
@@ -31,7 +38,6 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
-    embed_runtime_images(compiler.root_module, runtime_images);
     b.installArtifact(compiler);
 
     const measure = b.addExecutable(.{
@@ -54,7 +60,7 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
-    embed_runtime_images(unit_tests.root_module, runtime_images);
+    add_runtime_library_paths(b, unit_tests.root_module, runtime_images);
     b.installArtifact(unit_tests);
     // The runtime's own tests, built for the host from src/runtime/runtime.zig with the LLVM
     // backend, as `zig test -fllvm src/runtime/runtime.zig` does. scripts/test-unit.sh and
@@ -75,30 +81,36 @@ pub fn build(b: *std.Build) void {
 }
 
 //
-// Makes the runtime images importable in `module` as "jsn-runtime-x86_64" and
-// "jsn-runtime-aarch64", so src/main.zig builds them into jsn with @embedFile.
+// Gives `module`, the unit tests' root module, the paths of the two runtime library files as
+// the build options runtime_library_x86_64_path and runtime_library_aarch64_path, so the tests
+// read the library files from disk as the compiler does. The compiler itself gets no path here:
+// it finds the library file beside its own executable when it runs, so no runtime is built
+// into it.
 //
-pub fn embed_runtime_images(module: *std.Build.Module, runtime_images: RuntimeImages) void {
-    module.addAnonymousImport("jsn-runtime-x86_64", .{
-        .root_source_file = runtime_images.x86_64,
-    });
-    module.addAnonymousImport("jsn-runtime-aarch64", .{
-        .root_source_file = runtime_images.aarch64,
-    });
+pub fn add_runtime_library_paths(
+    b: *std.Build,
+    module: *std.Build.Module,
+    runtime_images: RuntimeImages,
+) void {
+    const options = b.addOptions();
+    options.addOptionPath("runtime_library_x86_64_path", runtime_images.x86_64);
+    options.addOptionPath("runtime_library_aarch64_path", runtime_images.aarch64);
+    module.addOptions("build_options", options);
 }
 
 //
-// The two runtime images jsn embeds and places in every executable it writes: one for x86_64
-// targets and one for aarch64 targets.
+// The two runtime library files, one for x86_64 targets and one for aarch64 targets. The
+// compiler reads the target processor's file and places its segments in every executable it
+// writes for that processor.
 //
 pub const RuntimeImages = struct {
     //
-    // The x86_64 image, for x86_64-linux, x86_64-macos and x86_64-windows.
+    // The x86_64 library file, for x86_64-linux, x86_64-macos and x86_64-windows.
     //
     x86_64: std.Build.LazyPath,
 
     //
-    // The aarch64 image, for aarch64-linux and aarch64-macos.
+    // The aarch64 library file, for aarch64-linux and aarch64-macos.
     //
     aarch64: std.Build.LazyPath,
 };
@@ -166,9 +178,12 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
 }
 
 //
-// Installs the runtime images as zig-out/lib/jsn-runtime-x86_64 and jsn-runtime-aarch64, so
-// `zig build` builds them and they can be inspected with readelf.
+// Installs the runtime library files as zig-out/lib/jsn-runtime-x86_64 and
+// zig-out/lib/jsn-runtime-aarch64, in the lib folder beside the bin folder the compiler is
+// installed in, where the compiler reads the target processor's file from when it compiles a
+// program.
 //
+
 pub fn install_runtime_images(b: *std.Build, runtime_images: RuntimeImages) void {
     const install_x86_64 = b.addInstallFile(runtime_images.x86_64, "lib/jsn-runtime-x86_64");
     const install_aarch64 = b.addInstallFile(runtime_images.aarch64, "lib/jsn-runtime-aarch64");

@@ -7,6 +7,7 @@
 //
 
 const std = @import("std");
+const build_options = @import("build_options");
 const chunked_reader_module = @import("chunked-reader.zig");
 const compiler = @import("compiler.zig");
 const commonjs = @import("commonjs.zig");
@@ -289,24 +290,33 @@ fn memory_file_opener(memory_files: *const MemoryFiles) compiler.FileOpener {
 }
 
 //
-// The runtime image of the processor the tests run on, read once from the image build.zig embeds
-// and kept until the tests end.
+// The runtime image of the processor the tests run on, read once from the runtime library
+// file build.zig gives the tests the path of, and kept until the tests end. The bytes are kept
+// too, because the image borrows them.
 //
 var test_runtime_storage: runtime_image_module.RuntimeImage = undefined;
+var test_runtime_bytes: []const u8 = "";
 var test_runtime_loaded = false;
 
 //
-// Returns the runtime image of the processor the tests run on, reading it the first time.
+// Returns the runtime image of the processor the tests run on, reading its library file the
+// first time, as the compiler reads the file beside it.
 //
 fn test_runtime() *const runtime_image_module.RuntimeImage {
     if (!test_runtime_loaded) {
-        var bytes: []const u8 = @embedFile("jsn-runtime-x86_64");
+        var path: []const u8 = build_options.runtime_library_x86_64_path;
         if (target_module.target_processor(target_module.host_target) == .aarch64) {
-            bytes = @embedFile("jsn-runtime-aarch64");
+            path = build_options.runtime_library_aarch64_path;
         }
+        test_runtime_bytes = std.Io.Dir.cwd().readFileAlloc(
+            std.testing.io,
+            path,
+            std.heap.page_allocator,
+            .unlimited,
+        ) catch unreachable;
         runtime_image_module.read_runtime_image(
             std.heap.page_allocator,
-            bytes,
+            test_runtime_bytes,
             &test_runtime_storage,
         ) catch unreachable;
         test_runtime_loaded = true;

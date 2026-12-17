@@ -1,6 +1,6 @@
 # The runtime ABI and modules at run time
 
-Compiled code and the runtime meet at a fixed interface: the functions the runtime exports, the shape of a value, how a throw is signalled, and the records the linker writes for the runtime to read. This doc explains that interface, the runtime state behind it, and how the runtime links and evaluates the program's modules. [code-generation.md](code-generation.md) explains the compiler's side, and [runtime.md](runtime.md) gives the overview of the runtime.
+Compiled code and the runtime meet at a fixed interface: the functions the runtime exports, how a value is laid out, how a throw is signalled, and the records the linker writes for the runtime to read. The runtime is its own library file per processor, in the `lib` folder beside the compiler, and the compiler links the target processor's library into the generated binary; it is never built into the compiler, and the generated binary holds no compiler code. This doc explains that interface, the runtime state behind it, and how the runtime links and evaluates the program's modules. [code-generation.md](code-generation.md) explains the compiler's side, and [runtime.md](runtime.md) gives the overview of the runtime.
 
 ## Where the code is
 
