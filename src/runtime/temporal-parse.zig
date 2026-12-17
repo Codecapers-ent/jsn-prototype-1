@@ -154,6 +154,16 @@ pub const Offset = struct {
     minute: MinuteOffset,
     second: ?u8,
     fraction: ?Fraction,
+
+    //
+    // The offset in nanoseconds, its seconds and fraction taking the sign of its minutes.
+    //
+    pub fn nanoseconds(offset: Offset) i64 {
+        const fraction: i64 = if (offset.fraction) |found| found.nanoseconds() orelse 0 else 0;
+        const seconds = @as(i64, @abs(offset.minute.minutes())) * 60 + (offset.second orelse 0);
+        const total = seconds * 1_000_000_000 + fraction;
+        return if (offset.minute.negative) -total else total;
+    }
 };
 
 pub const OffsetOrZ = union(enum) { z, offset: Offset };
@@ -756,6 +766,20 @@ pub fn parse_time_zone_identifier(source: []const u8) Error!Zone {
     const zone = try parse_zone(&cursor);
     try cursor.close();
     return zone;
+}
+
+//
+// UtcOffset::from_utf8: a whole string that is a UTC offset, to the minute or finer, as the
+// offset field of a ZonedDateTime property bag gives it.
+//
+pub fn parse_utc_offset(source: []const u8) Error!Offset {
+    var cursor = Cursor{ .source = source };
+    const offset = try parse_offset(&cursor);
+    try cursor.close();
+    if (offset.fraction) |fraction| {
+        if (fraction.nanoseconds() == null) return error.FractionalTimeMoreThanNineDigits;
+    }
+    return offset;
 }
 
 //

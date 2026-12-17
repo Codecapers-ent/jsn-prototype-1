@@ -2,9 +2,9 @@
 // Built-in area: Temporal.Duration (ECMA-262 Temporal, 7). A duration's ten fields live in the
 // words of a TemporalObject: years to milliseconds one word each, microseconds and nanoseconds
 // two each. The records, their parsing, validity and string form are in duration-record.zig,
-// which Intl.DurationFormat shares; rounding is in ../temporal-math.zig. relativeTo needs
-// Temporal.ZonedDateTime too, which does not exist yet, so a relativeTo option is read and
-// checked and then refused. docs/temporal.md describes the class.
+// which Intl.DurationFormat shares; rounding is in ../temporal-math.zig. relativeTo is not
+// built yet, so a relativeTo option is read and checked and then refused. docs/temporal.md
+// describes the class.
 //
 
 const std = @import("std");

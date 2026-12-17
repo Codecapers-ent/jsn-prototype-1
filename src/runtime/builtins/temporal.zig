@@ -50,6 +50,7 @@ pub fn install(rt: *Runtime) void {
     define_class(rt, temporal, "PlainDateTime", @import("temporal-plain-date-time.zig").install(rt));
     define_class(rt, temporal, "PlainYearMonth", @import("temporal-plain-year-month.zig").install(rt));
     define_class(rt, temporal, "PlainMonthDay", @import("temporal-plain-month-day.zig").install(rt));
+    define_class(rt, temporal, "ZonedDateTime", @import("temporal-zoned-date-time.zig").install(rt));
     define.define_string_tag(rt, temporal, "Temporal");
     global_object.define_global(rt, "Temporal", temporal);
 }

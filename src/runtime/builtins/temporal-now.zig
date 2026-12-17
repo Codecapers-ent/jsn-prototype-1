@@ -26,6 +26,7 @@ pub fn install(rt: *Runtime) Value {
     _ = define.define_method(rt, now, "instant", instant, 0);
     _ = define.define_method(rt, now, "timeZoneId", time_zone_id, 0);
     _ = define.define_method(rt, now, "plainDateTimeISO", plain_date_time_iso, 0);
+    _ = define.define_method(rt, now, "zonedDateTimeISO", @import("temporal-zoned-date-time.zig").now, 0);
     _ = define.define_method(rt, now, "plainDateISO", plain_date_iso, 0);
     _ = define.define_method(rt, now, "plainTimeISO", plain_time_iso, 0);
     define.define_string_tag(rt, now, "Temporal.Now");

@@ -53,7 +53,11 @@ pub const DateDuration = struct {
 // InvalidDate is a day or month that `reject` refuses; OutOfRange a date past the limits; and
 // EpochDaysOutOfRange a day count that temporal_rs refuses before it checks the limits.
 //
-pub const Error = error{ InvalidDate, OutOfRange, EpochDaysOutOfRange };
+//
+// DayRange and EpochRange come from a time zone that turns a date-time into an instant: a local
+// time too far from the epoch, or an instant outside an Instant's range.
+//
+pub const Error = error{ InvalidDate, OutOfRange, EpochDaysOutOfRange, DayRange, EpochRange };
 
 //
 // The largest epoch day count temporal_rs balances a date to before it checks the limits.
@@ -296,30 +300,53 @@ pub fn round_difference(
 }
 
 //
-// The two date-times a difference runs between, each a date and its nanoseconds since midnight.
+// The time zone of a ZonedDateTime difference: how it turns a local date and time of day into
+// an instant (GetEpochNanosecondsFor with `compatible`), and the exact instants of both ends.
+//
+pub const Zone = struct {
+    context: *const anyopaque,
+    convert: *const fn (context: *const anyopaque, date: Date, time: i64) Error!i128,
+    origin_epoch: i128,
+    dest_epoch: i128,
+};
+
+//
+// The two date-times a difference runs between, each a date and its nanoseconds since midnight,
+// and the time zone that places them when they belong to ZonedDateTimes.
 //
 pub const DateTimeEnds = struct {
     origin: Date,
     origin_time: i64 = 0,
     dest: Date,
     dest_time: i64 = 0,
+    zone: ?Zone = null,
 
     //
-    // The nanoseconds from the epoch of `date` at the origin's time of day, as UTC.
+    // The nanoseconds from the epoch of `date` at the origin's time of day: as UTC, or in the
+    // time zone.
     //
-    pub fn at_origin_time(ends: DateTimeEnds, date: Date) i128 {
+    pub fn at_origin_time(ends: DateTimeEnds, date: Date) Error!i128 {
+        if (ends.zone) |zone| return zone.convert(zone.context, date, ends.origin_time);
         return @as(i128, epoch_days_of(date)) * temporal_math.nanoseconds_per_day + ends.origin_time;
     }
 
+    pub fn origin_nanoseconds(ends: DateTimeEnds) i128 {
+        if (ends.zone) |zone| return zone.origin_epoch;
+        return @as(i128, epoch_days_of(ends.origin)) * temporal_math.nanoseconds_per_day + ends.origin_time;
+    }
+
     pub fn dest_nanoseconds(ends: DateTimeEnds) i128 {
+        if (ends.zone) |zone| return zone.dest_epoch;
         return @as(i128, epoch_days_of(ends.dest)) * temporal_math.nanoseconds_per_day + ends.dest_time;
     }
 };
 
 //
 // NudgeToCalendarUnit and BubbleRelativeDuration from `ends.origin`: the smallest unit's count
-// is truncated to the increment, the dates a step either side are found, and the destination's
-// progress between them is rounded. `sign` is the whole duration's, its time included.
+// is truncated to the increment, the date-times a step either side are found (a step further
+// out when the destination lies beyond them, as a time zone can make it), and the
+// destination's progress between them is rounded. `sign` is the whole duration's, its time
+// included.
 //
 pub fn round_calendar_difference(
     ends: DateTimeEnds,
@@ -335,6 +362,49 @@ pub fn round_calendar_difference(
     if (sign == 0) {
         return duration;
     }
+    const step: i64 = increment;
+    var window = try __round_calendar_window(ends, duration, sign, smallest, step, false);
+    const dest = ends.dest_nanoseconds();
+    var expanded = false;
+    const outside = sign * (dest - window.start_epoch) < 0 or sign * (window.end_epoch - dest) < 0;
+    if (outside and (smallest == .year or smallest == .month)) {
+        window = try __round_calendar_window(ends, duration, sign, smallest, step, true);
+        expanded = true;
+    }
+    const numerator: i128 = @intCast(@abs(dest - window.start_epoch));
+    const denominator: i128 = @intCast(@abs(window.end_epoch - window.start_epoch));
+    std.debug.assert(denominator > 0);
+    const scaled: i128 = sign * (@as(i128, @abs(window.r1)) * denominator + numerator * step);
+    const rounded = @divExact(temporal_math.round_to_increment(scaled, step * denominator, mode), denominator);
+    var result = window.start;
+    var nudged = window.start_epoch;
+    if (rounded == window.r1 + step * sign) {
+        result = window.end;
+        nudged = window.end_epoch;
+        expanded = true;
+    }
+    if (!expanded or smallest == .week or largest == smallest) {
+        return result;
+    }
+    return bubble(ends, result, sign, nudged, largest, temporal_math.larger(smallest, .day));
+}
+
+//
+// ComputeNudgeWindow: the durations of `r1` and a step further of the smallest unit, and the
+// instants they reach from the origin. `shift` moves both a step further, for a destination
+// past the first window.
+//
+pub const NudgeWindow = struct {
+    r1: i64,
+    start: DateDuration,
+    end: DateDuration,
+    start_epoch: i128,
+    end_epoch: i128,
+};
+
+pub fn __round_calendar_window(ends: DateTimeEnds, duration: DateDuration, sign: i64, smallest: Unit, step: i64, shift: bool) Error!NudgeWindow {
+    std.debug.assert(sign == -1 or sign == 1);
+    std.debug.assert(step >= 1);
     var start: DateDuration = .{};
     const value: i64 = switch (smallest) {
         .year => duration.years,
@@ -352,24 +422,19 @@ pub fn round_calendar_difference(
             break :blk duration.days;
         },
     };
-    const step: i64 = increment;
-    const truncated = @divTrunc(value, step) * step;
+    var r1 = @divTrunc(value, step) * step;
+    if (shift) {
+        r1 += step * sign;
+    }
     var end = start;
-    __round_difference_set_unit(&start, smallest, truncated);
-    __round_difference_set_unit(&end, smallest, truncated + step * sign);
-    const start_nanoseconds = ends.at_origin_time(try add(ends.origin, start, .constrain));
-    const end_nanoseconds = ends.at_origin_time(try add(ends.origin, end, .constrain));
-    const numerator: i128 = @intCast(@abs(ends.dest_nanoseconds() - start_nanoseconds));
-    const denominator: i128 = @intCast(@abs(end_nanoseconds - start_nanoseconds));
-    const scaled: i128 = sign * (@as(i128, @abs(truncated)) * denominator + numerator * step);
-    const rounded = @divExact(temporal_math.round_to_increment(scaled, step * denominator, mode), denominator);
-    if (rounded != truncated + step * sign) {
-        return start;
+    __round_difference_set_unit(&start, smallest, r1);
+    __round_difference_set_unit(&end, smallest, r1 + step * sign);
+    var start_epoch = ends.origin_nanoseconds();
+    if (start.sign() != 0) {
+        start_epoch = try ends.at_origin_time(try add(ends.origin, start, .constrain));
     }
-    if (largest == smallest) {
-        return end;
-    }
-    return bubble(ends, end, sign, end_nanoseconds, largest, smallest);
+    const end_epoch = try ends.at_origin_time(try add(ends.origin, end, .constrain));
+    return .{ .r1 = r1, .start = start, .end = end, .start_epoch = start_epoch, .end_epoch = end_epoch };
 }
 
 //
@@ -400,7 +465,7 @@ pub fn bubble(ends: DateTimeEnds, duration: DateDuration, sign: i64, nudged: i12
         if (unit == .week) {
             carried.weeks = result.weeks + sign;
         }
-        const carried_nanoseconds = ends.at_origin_time(try add(ends.origin, carried, .constrain));
+        const carried_nanoseconds = try ends.at_origin_time(try add(ends.origin, carried, .constrain));
         if (sign * (nudged - carried_nanoseconds) < 0) {
             break;
         }
@@ -460,9 +525,12 @@ pub fn round_date_time_difference(
     mode: RoundingMode,
 ) Error!DateTimeDuration {
     const sign = duration.sign();
-    if (smallest.is_calendar()) {
+    if (smallest.is_calendar() or (ends.zone != null and smallest == .day)) {
         const date = try round_calendar_difference(ends, duration.date, sign, largest, smallest, increment, mode);
         return .{ .date = date };
+    }
+    if (ends.zone != null) {
+        return nudge_to_zoned_time(ends, duration, if (sign == 0) 1 else sign, largest, smallest, increment, mode);
     }
     const day = temporal_math.nanoseconds_per_day;
     const total = duration.time + @as(i128, duration.date.days) * day;
@@ -480,6 +548,49 @@ pub fn round_date_time_difference(
         return result;
     }
     const nudged = ends.dest_nanoseconds() + (rounded - total);
+    const bubbled = try bubble(ends, result.date, sign, nudged, largest, .day);
+    if (std.meta.eql(bubbled, result.date)) {
+        return result;
+    }
+    return .{ .date = bubbled };
+}
+
+//
+// NudgeToZonedTime and BubbleRelativeDuration: the time part rounded within the day the date
+// part reaches, whose length the time zone sets, carrying into the next day when the rounded
+// time passes that day's end.
+//
+pub fn nudge_to_zoned_time(
+    ends: DateTimeEnds,
+    duration: DateTimeDuration,
+    sign: i64,
+    largest: Unit,
+    smallest: Unit,
+    increment: u32,
+    mode: RoundingMode,
+) Error!DateTimeDuration {
+    std.debug.assert(ends.zone != null);
+    std.debug.assert(sign == -1 or sign == 1);
+    const start_date = try add(ends.origin, duration.date, .constrain);
+    const end_date = temporal_iso.date_of_epoch_days(epoch_days_of(start_date) + sign);
+    const start = try ends.at_origin_time(start_date);
+    const end = try ends.at_origin_time(end_date);
+    const unit = smallest.nanoseconds().? * increment;
+    var rounded = temporal_math.round_to_increment(duration.time, unit, mode);
+    const beyond = rounded - (end - start);
+    var result = DateTimeDuration{ .date = duration.date };
+    var nudged = rounded + start;
+    var expanded = false;
+    if (std.math.sign(beyond) != -sign) {
+        rounded = temporal_math.round_to_increment(beyond, unit, mode);
+        nudged = rounded + end;
+        result.date.days += sign;
+        expanded = true;
+    }
+    result.time = rounded;
+    if (!expanded) {
+        return result;
+    }
     const bubbled = try bubble(ends, result.date, sign, nudged, largest, .day);
     if (std.meta.eql(bubbled, result.date)) {
         return result;
