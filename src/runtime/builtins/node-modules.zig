@@ -50,6 +50,7 @@ const node_web_streams = @import("node-web-streams.zig");
 const node_util = @import("node-util.zig");
 const node_util_types = @import("node-util-types.zig");
 const node_warnings = @import("node-warnings.zig");
+const node_zlib = @import("node-zlib.zig");
 const object = @import("../object.zig");
 const program_info = @import("../program-info.zig");
 const property_table = @import("../property-table.zig");
@@ -177,6 +178,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_parse_args.evaluate_parse_args(rt, index);
     } else if (std.mem.eql(u8, path, "node:util")) {
         try node_util.evaluate_util(rt, index);
+    } else if (std.mem.eql(u8, path, "node:zlib")) {
+        try node_zlib.evaluate_zlib(rt, index);
     } else if (std.mem.eql(u8, path, "node:util/types")) {
         try evaluate_util_types(rt, index);
     } else {

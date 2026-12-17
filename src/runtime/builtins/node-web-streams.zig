@@ -4,8 +4,8 @@
 // (default and byte streams, with BYOB readers), WritableStream, TransformStream,
 // the queuing strategies, TextEncoderStream and TextDecoderStream, and Blob and
 // File with the object URL registry URL.createObjectURL and
-// buffer.resolveObjectURL share. CompressionStream and DecompressionStream wait
-// for node:zlib and are not here. Each instance keeps its working state in a
+// buffer.resolveObjectURL share, and CompressionStream and
+// DecompressionStream over the zlib and brotli cores. Each instance keeps its working state in a
 // record only this module reaches, held in a WeakMap keyed by the instance, as
 // the other globals modules keep theirs. docs/streams.md explains how streams
 // work and docs/node-modules.md how built-in modules work.
@@ -16,7 +16,9 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const brotli_core = @import("node-brotli-core.zig");
 const node_modules = @import("node-modules.zig");
+const zlib_core = @import("node-zlib-core.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const operators = @import("../operators.zig");
@@ -3685,6 +3687,11 @@ pub fn transform_write_done(rt: *Runtime, call: *const NativeCall) Thrown!Value 
         promise.fulfill_promise(rt, made, undefined_value);
         return undefined_value;
     }
+    const queue = field(rt, readable_record, "queue");
+    if (try list_length(rt, queue) == 0) {
+        promise.fulfill_promise(rt, made, undefined_value);
+        return undefined_value;
+    }
     set_field(rt, task, "writePromise", made);
     return undefined_value;
 }
@@ -4820,6 +4827,206 @@ pub fn resolve_object_url(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     return make_blob_instance(rt, state, prototype, bytes, field(rt, record, "type"));
 }
 
+
+//
+// The CompressionStream constructor: a transform stream compressing byte
+// chunks in the format named, "gzip", "deflate", "deflate-raw" or
+// "brotli", as node gives. The input gathers and the output comes when
+// the writable side closes.
+//
+pub fn compression_stream_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return compression_constructor(rt, call, "CompressionStream", true);
+}
+
+//
+// The DecompressionStream constructor: a transform stream decompressing
+// byte chunks in the format named.
+//
+pub fn decompression_stream_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return compression_constructor(rt, call, "DecompressionStream", false);
+}
+
+//
+// Makes a compression or decompression stream instance for the format
+// argument, refusing a format node does not give with its
+// ERR_INVALID_ARG_VALUE message.
+//
+pub fn compression_constructor(
+    rt: *Runtime,
+    call: *const NativeCall,
+    class_name: []const u8,
+    compressing: bool,
+) Thrown!Value {
+    const state = node_shared.state_of(call);
+    try node_shared.require_new(rt, call, class_name);
+    const format = try read_compression_format(rt, state, class_name, argument(call, 0));
+    const task = make_record(rt);
+    set_field(rt, task, "state", state);
+    set_field(rt, task, "format", node_shared.text_value(rt, format));
+    set_field_bool(rt, task, "compressing", compressing);
+    set_field(rt, task, "chunks", node_shared.make_array(rt));
+    const transform = make_closure(rt, compression_transform, "", 2, task);
+    set_field(rt, task, "transformAlgorithm", transform);
+    const flush = make_closure(rt, compression_flush, "", 1, task);
+    set_field(rt, task, "flushAlgorithm", flush);
+    try make_transform_sides(rt, state, task, undefined_value, undefined_value);
+    const class = try node_shared.state_get(rt, state, class_name);
+    const fallback = try property(rt, class, "prototype");
+    const prototype = try node_shared.prototype_from_new_target(rt, call, fallback);
+    const instance = object.create_object(rt, prototype);
+    try set_instance_record(rt, state, "transforms", instance, task);
+    set_field(rt, task, "stream", instance);
+    assert(value_module.is_object(instance));
+    return instance;
+}
+
+//
+// Returns the compression format a constructor argument names, as one
+// of the module's constants, or throws node's error for another value.
+//
+pub fn read_compression_format(
+    rt: *Runtime,
+    state: Value,
+    class_name: []const u8,
+    given: Value,
+) Thrown![]const u8 {
+    assert(class_name.len > 0);
+    assert(value_module.is_object(state));
+    const formats = [_][]const u8{ "gzip", "deflate", "deflate-raw", "brotli" };
+    if (value_module.is_string(given)) {
+        for (formats) |format| {
+            if (string.equals_latin1(rt, given, format)) {
+                return format;
+            }
+        }
+    }
+    var message: errors.MessageText = .empty;
+    errors.append_text(rt, &message, "Failed to construct '");
+    errors.append_text(rt, &message, class_name);
+    errors.append_text(rt, &message, "': 1st argument '");
+    if (value_module.is_string(given)) {
+        errors.append_string(rt, &message, given);
+    } else if (given == undefined_value) {
+        errors.append_text(rt, &message, "undefined");
+    } else {
+        errors.append_value(rt, &message, given);
+    }
+    errors.append_text(
+        rt,
+        &message,
+        "' is not a valid enum value of type CompressionFormat.",
+    );
+    const words = string.string_from_wtf8(rt, message.items);
+    message.deinit(runtime_state.system_allocator(rt));
+    const made = try make_coded_type_error(rt, "ERR_INVALID_ARG_VALUE", words);
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// Makes a TypeError with the given code and message value.
+//
+pub fn make_coded_type_error(rt: *Runtime, code: []const u8, words: Value) Thrown!Value {
+    assert(code.len > 0);
+    const constructor = try node_shared.read_global(rt, "TypeError");
+    const made = try function.construct(rt, constructor, &.{words}, constructor);
+    try node_shared.set_property(rt, made, "code", node_shared.text_value(rt, code));
+    assert(value_module.is_object(made));
+    return made;
+}
+
+//
+// A compression stream's transform: gathers the byte chunk, refusing a
+// chunk that is not a BufferSource with node's TypeError.
+//
+pub fn compression_transform(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const task = held_of(call);
+    const chunk = argument(call, 0);
+    if (!try is_array_buffer_view(rt, chunk)) {
+        if (!try is_array_buffer(rt, chunk)) {
+            return throw_type_error(rt, "The \"chunk\" argument must be an ArrayBufferView");
+        }
+    }
+    const held = try copy_bytes(rt, chunk);
+    const chunks = field(rt, task, "chunks");
+    _ = try node_shared.array_push(rt, chunks, held);
+    assert(value_module.is_object(task));
+    return undefined_value;
+}
+
+//
+// A compression stream's flush: runs the format over the gathered
+// input and enqueues the output, or throws the error a corrupt input
+// gives, which errors both sides.
+//
+pub fn compression_flush(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const task = held_of(call);
+    assert(value_module.is_object(task));
+    const chunks = field(rt, task, "chunks");
+    const count = try list_length(rt, chunks);
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(runtime_state.system_allocator(rt));
+    var index: u64 = 0;
+    while (index < count) : (index += 1) {
+        const chunk = try list_at(rt, chunks, index);
+        const length = try byte_length_of(rt, chunk);
+        var at: u64 = 0;
+        while (at < length) : (at += 1) {
+            const byte = try list_at(rt, chunk, at);
+            const number = try conversions.to_length(rt, byte);
+            joined.append(runtime_state.system_allocator(rt), @intFromFloat(number)) catch {
+                runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+            };
+        }
+    }
+    const format = field(rt, task, "format");
+    const compressing = field_bool(rt, task, "compressing");
+    const allocator = runtime_state.system_allocator(rt);
+    const result = run_compression(allocator, rt, format, compressing, joined.items) catch {
+        return throw_type_error(rt, "The compressed data is corrupt");
+    };
+    defer allocator.free(result);
+    if (result.len > 0) {
+        const made = try make_uint8_array(rt, result.len);
+        for (result, 0..) |byte, at| {
+            try node_shared.array_set(rt, made, at, value_module.from_number(@floatFromInt(byte)));
+        }
+        const readable_record = field(rt, task, "readableRecord");
+        try readable_enqueue(rt, readable_record, made);
+    }
+    assert(value_module.is_object(task));
+    return undefined_value;
+}
+
+//
+// Runs one compression format over `data` in the direction given.
+//
+pub fn run_compression(
+    allocator: std.mem.Allocator,
+    rt: *Runtime,
+    format: Value,
+    compressing: bool,
+    data: []const u8,
+) ![]u8 {
+    assert(value_module.is_string(format));
+    if (string.equals_latin1(rt, format, "brotli")) {
+        if (compressing) {
+            return brotli_core.compress_stored(allocator, data);
+        }
+        return brotli_core.decompress(allocator, data, null);
+    }
+    var wrapper = zlib_core.Wrapper.zlib;
+    if (string.equals_latin1(rt, format, "gzip")) {
+        wrapper = .gzip;
+    }
+    if (string.equals_latin1(rt, format, "deflate-raw")) {
+        wrapper = .raw;
+    }
+    if (compressing) {
+        return zlib_core.deflate(allocator, data, wrapper, .{});
+    }
+    return zlib_core.inflate(allocator, data, wrapper, &.{}, null);
+}
+
 //
 // Makes one WebIDL class: its prototype on Object.prototype with the methods and
 // accessors the caller defines, its Symbol.toStringTag, and the constructor kept
@@ -4874,6 +5081,14 @@ pub fn create_classes(rt: *Runtime, state: Value) Thrown!void {
     _ = try make_web_class(rt, state, text_encoder_stream_constructor, "TextEncoderStream", 0);
     _ = try make_web_class(rt, state, text_decoder_stream_constructor, "TextDecoderStream", 0);
     _ = try make_web_class(rt, state, blob_constructor, "Blob", 0);
+    _ = try make_web_class(rt, state, compression_stream_constructor, "CompressionStream", 1);
+    _ = try make_web_class(
+        rt,
+        state,
+        decompression_stream_constructor,
+        "DecompressionStream",
+        1,
+    );
     try create_file_class(rt, state);
     try define_prototypes(rt, state);
 }
@@ -5211,6 +5426,28 @@ pub fn define_prototypes(rt: *Runtime, state: Value) Thrown!void {
     );
     node_shared.define_tag(rt, prototype, "Blob");
 
+    prototype = try prototype_of_class(rt, state, "CompressionStream");
+    node_shared.define_accessor_on(rt, prototype, "readable", transform_get_readable, null,
+        state,
+        true,
+    );
+    node_shared.define_accessor_on(rt, prototype, "writable", transform_get_writable, null,
+        state,
+        true,
+    );
+    node_shared.define_tag(rt, prototype, "CompressionStream");
+
+    prototype = try prototype_of_class(rt, state, "DecompressionStream");
+    node_shared.define_accessor_on(rt, prototype, "readable", transform_get_readable, null,
+        state,
+        true,
+    );
+    node_shared.define_accessor_on(rt, prototype, "writable", transform_get_writable, null,
+        state,
+        true,
+    );
+    node_shared.define_tag(rt, prototype, "DecompressionStream");
+
     prototype = try prototype_of_class(rt, state, "File");
     node_shared.define_accessor_on(rt, prototype, "name", file_get_name, null, state, true);
     node_shared.define_accessor_on(rt, prototype, "lastModified", file_get_last_modified, null,
@@ -5243,6 +5480,8 @@ pub const class_names = [_][]const u8{
     "TextDecoderStream",
     "Blob",
     "File",
+    "CompressionStream",
+    "DecompressionStream",
 };
 
 //
@@ -5268,7 +5507,7 @@ pub fn evaluate_web_stream_globals(rt: *Runtime, index: u64) Thrown!void {
     for (map_names) |name| {
         node_shared.state_set(rt, state, name, try node_shared.make_weak_map(rt));
     }
-    const error_names = [_][]const u8{ "ERR_INVALID_THIS", "ERR_INVALID_ARG_TYPE" };
+    const error_names = [_][]const u8{ "ERR_INVALID_THIS", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE" };
     for (error_names) |name| {
         const constructor = try node_modules.dependency_export(rt, index, 0, name);
         node_shared.state_set(rt, state, name, constructor);
@@ -5305,8 +5544,7 @@ pub fn evaluate_web_stream_globals(rt: *Runtime, index: u64) Thrown!void {
 //
 // Fills node:stream/web's exports from the globals module's classes, in node's
 // order, with a default object holding them. ReadableStreamTee is the tee
-// function node exports there, and CompressionStream and DecompressionStream wait
-// for node:zlib. The dependency is node:internal/globals/web-streams.
+// function node exports there. The dependency is node:internal/globals/web-streams.
 //
 pub fn evaluate_stream_web(rt: *Runtime, index: u64) Thrown!void {
     const names = [_][]const u8{
@@ -5325,6 +5563,8 @@ pub fn evaluate_stream_web(rt: *Runtime, index: u64) Thrown!void {
         "CountQueuingStrategy",
         "TextEncoderStream",
         "TextDecoderStream",
+        "CompressionStream",
+        "DecompressionStream",
     };
     const made = object.create_plain_object(rt);
     try node_modules.set_export(rt, index, "default", made);

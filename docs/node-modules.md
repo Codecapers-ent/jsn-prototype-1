@@ -22,7 +22,8 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 | `node:stream` | native | `Stream`, `Readable`, `Writable`, `Duplex`, `Transform` and `PassThrough`, with `pipeline`, `finished`, `compose`, `duplexPair`, `addAbortSignal`, the state checks and the default highWaterMark functions, as [streams.md](streams.md) explains. |
 | `node:stream/promises` | native | `pipeline` and `finished` giving promises, the same functions `stream.promises` holds. |
 | `node:stream/consumers` | native | `text`, `json`, `buffer`, `arrayBuffer`, `bytes` and `blob`, gathering a whole stream. |
-| `node:stream/web` | native | The Web Streams classes, the same as the globals, as [streams.md](streams.md) explains. `CompressionStream` and `DecompressionStream` wait for `node:zlib`. |
+| `node:stream/web` | native | The Web Streams classes, the same as the globals, including `CompressionStream` and `DecompressionStream`, as [streams.md](streams.md) explains. |
+| `node:zlib` | native | The deflate, gzip, brotli and zstd functions in their synchronous, callback and Transform stream forms, `constants`, `codes`, `crc32`, `crc32c` and the ZIP archive classes `ZipEntry`, `ZipBuffer` and `ZipFile`, as [zlib.md](zlib.md) explains. |
 | `node:string_decoder` | native | `StringDecoder`, with `write`, `end`, the legacy `text`, `lastChar`, `lastNeed` and `lastTotal`, in every encoding `node:buffer` has. |
 | `node:timers` | native | The global `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, with `promises`, which is `node:timers/promises`. |
 | `node:timers/promises` | native | `setTimeout`, `setImmediate` and `setInterval` that give promises and async iterators, with an `AbortSignal` and the `ref` option, and `scheduler` with `wait` and `yield`. |
