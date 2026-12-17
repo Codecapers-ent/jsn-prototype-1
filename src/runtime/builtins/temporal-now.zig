@@ -25,6 +25,7 @@ pub fn install(rt: *Runtime) Value {
     const now = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
     _ = define.define_method(rt, now, "instant", instant, 0);
     _ = define.define_method(rt, now, "timeZoneId", time_zone_id, 0);
+    _ = define.define_method(rt, now, "plainDateTimeISO", plain_date_time_iso, 0);
     _ = define.define_method(rt, now, "plainDateISO", plain_date_iso, 0);
     _ = define.define_method(rt, now, "plainTimeISO", plain_time_iso, 0);
     define.define_string_tag(rt, now, "Temporal.Now");
@@ -74,6 +75,15 @@ pub fn plain_date_iso(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn plain_time_iso(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const local = try local_now(rt, call);
     return temporal_plain_time.create(rt, local.time, value_module.undefined_value);
+}
+
+//
+// Temporal.Now.plainDateTimeISO(temporalTimeZoneLike): the date and time of day now in the
+// time zone.
+//
+pub fn plain_date_time_iso(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const local = try local_now(rt, call);
+    return @import("temporal-plain-date-time.zig").create(rt, local, value_module.undefined_value);
 }
 
 test {

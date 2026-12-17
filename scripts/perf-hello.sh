@@ -16,7 +16,11 @@ source "$(dirname "$0")/perf-test-lib.sh"
 perf_test_start hello
 
 time_target_seconds=0.05
-memory_target_kib=$((8 * 1024))
+#
+# 10 MiB leaves room for the Windows runner, which counts about 3 MiB more than Linux for the same
+# compile of hello.js.
+#
+memory_target_kib=$((10 * 1024))
 
 perf_measure "$1" "$perf_repository_root/examples/hello.js" "$perf_work_directory/program"
 perf_check "Compile time" "$perf_seconds" "$time_target_seconds" s
