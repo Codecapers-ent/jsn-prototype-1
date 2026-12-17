@@ -39,9 +39,9 @@ test "module_path gives null for other specifiers" {
 // bare name, an unknown module or a file path.
 //
 test "source_of finds the source of a module path" {
-    const assert_source = node_modules.source_of("node:assert").?;
-    try expect(std.mem.indexOf(u8, assert_source, "export class AssertionError") != null);
-    try expect(std.mem.indexOf(u8, assert_source, "export function fail") != null);
+    const querystring_source = node_modules.source_of("node:querystring").?;
+    try expect(std.mem.indexOf(u8, querystring_source, "node:querystring") != null);
+    try expectEqual(null, node_modules.source_of("node:assert"));
     const source = node_modules.source_of("node:path").?;
     try expect(std.mem.indexOf(u8, source, "export default path") != null);
     try expectEqual(null, node_modules.source_of("path"));

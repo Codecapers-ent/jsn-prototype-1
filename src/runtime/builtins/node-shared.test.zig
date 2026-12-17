@@ -37,6 +37,9 @@ test "state holds values and globals are defined with their attributes" {
     node_shared.state_set(rt, state, "answer", value_module.from_number(42));
     const answer = try node_shared.state_get(rt, state, "answer");
     try testing.expectEqual(@as(f64, 42), value_module.to_number_unchecked(answer));
+    node_shared.state_set(rt, state, "answer", value_module.from_number(43));
+    const replaced = try node_shared.state_get(rt, state, "answer");
+    try testing.expectEqual(@as(f64, 43), value_module.to_number_unchecked(replaced));
     const held = object.create_plain_object(rt);
     node_shared.define_global(rt, "sharedTestGlobal", held, true);
     try testing.expectEqual(held, try node_shared.read_global(rt, "sharedTestGlobal"));
