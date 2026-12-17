@@ -54,3 +54,12 @@ test "bad options, values and receivers throw" {
     try test_runtime.expect_thrown(rt, call(rt, "Intl.DateTimeFormat.prototype.formatRange", made, &.{ undefined_value, number(1) }), "TypeError");
     try test_runtime.expect_thrown(rt, call(rt, "Intl.DateTimeFormat.prototype.resolvedOptions", undefined_value, &.{}), "TypeError");
 }
+
+test "strip_fields leaves out fields with their joining text" {
+    const date_time_format = @import("intl-date-time-format.zig");
+    var kept: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("h:mm:ss a", date_time_format.strip_fields("h:mm:ss a z", "z", &kept));
+    try std.testing.expectEqualStrings("h:mm:ss a", date_time_format.strip_fields("G, h:mm:ss a", "Gz", &kept));
+    try std.testing.expectEqualStrings("M/d/y 'at' h", date_time_format.strip_fields("M/d/y 'at' h", "z", &kept));
+    try std.testing.expectEqualStrings("", date_time_format.strip_fields("zzzz", "z", &kept));
+}
