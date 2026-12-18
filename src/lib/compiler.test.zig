@@ -646,6 +646,22 @@ test "compile runs with fewer workers when the system cannot start them" {
 }
 
 //
+// Checks the worker count compile starts is the count asked for, cut to the CPU count, and
+// that an unreported CPU count of 0 leaves the count asked for as it is.
+//
+test "compile worker count is cut to the CPU count" {
+    try expectEqual(@as(u32, 10), compiler.__compile_worker_count(10, 0));
+    try expectEqual(@as(u32, 10), compiler.__compile_worker_count(10, 10));
+    try expectEqual(@as(u32, 10), compiler.__compile_worker_count(10, 16));
+    try expectEqual(@as(u32, 4), compiler.__compile_worker_count(10, 4));
+    try expectEqual(@as(u32, 1), compiler.__compile_worker_count(10, 1));
+    try expectEqual(@as(u32, 1), compiler.__compile_worker_count(1, 4));
+    const limit = compiler.__compile_worker_limit(10);
+    try expect(limit >= 1);
+    try expect(limit <= 10);
+}
+
+//
 // Checks compile reports a tokenizer error in the entry module at its path, line and column.
 //
 test "compile reports a tokenizer error" {

@@ -54,9 +54,11 @@ pub const parallel_max: u32 = 256;
 
 //
 // The size of each worker's read buffer. The tokenizer reads every file through one, so this is
-// the most of any file in memory at once. It is large enough that a file takes few reads.
+// the most of any file in memory at once. It is large enough that a file takes few reads, and
+// small enough that the buffer on each worker's stack, whose pages the stack probing of a large
+// frame touches, adds little to the compiler's peak memory for each worker.
 //
-pub const read_buffer_size: u32 = 64 * 1024;
+pub const read_buffer_size: u32 = 16 * 1024;
 
 comptime {
     assert(parallel_default >= 1);
@@ -286,13 +288,53 @@ pub fn __compile_parent_depth(directory: ?[]const u8) u32 {
 }
 
 //
+// Returns how many workers compile starts for a request of `parallel` workers on a machine
+// with `cpu_count` CPUs: `parallel`, cut to the CPU count, because loading a module is work
+// for a CPU and a worker past the CPU count only adds its stack, its allocator and its read
+// buffer to the compiler's peak memory while it waits for a CPU. A `cpu_count` of 0, which
+// __compile_worker_limit gives when the system cannot report a count, leaves `parallel` as
+// it is.
+//
+pub fn __compile_worker_count(parallel: u32, cpu_count: usize) u32 {
+    assert(parallel >= 1);
+    assert(parallel <= parallel_max);
+
+    if (cpu_count == 0) {
+        return parallel;
+    }
+    if (cpu_count >= parallel) {
+        return parallel;
+    }
+    const count: u32 = @intCast(cpu_count);
+    assert(count >= 1);
+    assert(count < parallel);
+    return count;
+}
+
+//
+// Returns how many workers compile starts for a request of `parallel` workers on this
+// machine, from __compile_worker_count and the CPU count the system reports.
+//
+pub fn __compile_worker_limit(parallel: u32) u32 {
+    assert(parallel >= 1);
+    assert(parallel <= parallel_max);
+
+    const cpu_count = std.Thread.getCpuCount() catch 0;
+    const count = __compile_worker_count(parallel, cpu_count);
+    assert(count >= 1);
+    assert(count <= parallel);
+    return count;
+}
+
+//
 // Compiles the program whose entry module is at `entry_path` into an executable for
 // `options.target` and gives it to `output`. It opens every file with `file_opener`, up to
-// `options.parallel` at once, using `io` to run the workers. Only the calling thread uses `gpa`;
-// each worker makes its own allocator. When the program has an error, it fills in
-// `error_report`, which the caller then frees with free_error_report, and returns
-// error.InvalidSyntax or error.InvalidProgram. When the entry file cannot be loaded, it returns an
-// EntryFileError, and when `output` fails, error.OutputFailed.
+// `options.parallel` at once and no more than the machine has CPUs, using `io` to run the
+// workers. Only the calling thread uses `gpa`; each worker makes its own allocator. When
+// the program has an error, it fills in `error_report`, which the caller then frees with
+// free_error_report, and returns error.InvalidSyntax or error.InvalidProgram. When the
+// entry file cannot be loaded, it returns an EntryFileError, and when `output` fails,
+// error.OutputFailed.
 //
 pub fn compile(
     gpa: Allocator,
@@ -308,9 +350,10 @@ pub fn compile(
     assert(options.parallel <= parallel_max);
     assert(options.runtime.processor == target_module.target_processor(options.target));
 
-    const job_buffer = try gpa.alloc(LoadJob, options.parallel);
+    const worker_limit = __compile_worker_limit(options.parallel);
+    const job_buffer = try gpa.alloc(LoadJob, worker_limit);
     defer gpa.free(job_buffer);
-    const report_buffer = try gpa.alloc(LoadReport, options.parallel);
+    const report_buffer = try gpa.alloc(LoadReport, worker_limit);
     defer gpa.free(report_buffer);
 
     var channels: LoadChannels = .{
@@ -330,7 +373,7 @@ pub fn compile(
         &group,
         &channels,
         &worker_settings,
-        options.parallel,
+        worker_limit,
     );
     defer __compile_stop_workers(io, &group, &channels);
 

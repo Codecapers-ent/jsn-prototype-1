@@ -1,8 +1,12 @@
 //
 // Signal listeners: a listener for a signal name receives the name and number
 // when the process sends itself that signal, and removing it takes the count
-// back down. SIGUSR1 is not a Windows signal, so the example sends SIGTERM,
-// which every system names, and the listener keeps the program alive for it.
+// back down. SIGUSR1 is not a Windows signal, so away from Windows the example
+// sends SIGTERM, which every system names, and the listener keeps the program
+// alive for it. On Windows node cannot deliver SIGTERM to a listener:
+// process.kill with SIGTERM ends the process there, listener or not, so the
+// example checks the listener count and removes the listener instead of
+// sending a signal that would end it before the timer runs.
 //
 
 let heard = 0
@@ -14,5 +18,10 @@ const listener = (name, number) => {
 }
 process.on("SIGTERM", listener)
 console.log(process.listenerCount("SIGTERM"))
-process.kill(process.pid, "SIGTERM")
+if (process.platform === "win32") {
+  process.removeListener("SIGTERM", listener)
+  console.log(process.listenerCount("SIGTERM"))
+} else {
+  process.kill(process.pid, "SIGTERM")
+}
 setTimeout(() => console.log("done", heard), 50)

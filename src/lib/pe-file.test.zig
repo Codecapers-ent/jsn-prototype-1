@@ -70,6 +70,7 @@ test "write_headers describes a fixed-base console program with a section per se
     try testing.expectEqual(@as(u32, 0x8000), optional.size_of_image);
     try testing.expect(!optional.dll_flags.DYNAMIC_BASE);
     try testing.expect(optional.dll_flags.NX_COMPAT);
+    try testing.expectEqual(@as(u64, 16 * 1024 * 1024), pe_file.stack_reserve);
     try testing.expectEqual(pe_file.stack_reserve, optional.size_of_stack_reserve);
     try testing.expectEqual(@as(u32, 0x2000), optional.standard.size_of_code);
     try testing.expectEqual(@as(u32, 0x600), optional.standard.size_of_initialized_data);

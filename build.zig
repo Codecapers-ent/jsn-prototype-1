@@ -40,6 +40,20 @@ pub fn stack_check_of(cpu_arch: std.Target.Cpu.Arch) bool {
 }
 
 //
+// Puts each function and each data item of `artifact` in a section of its own and drops the
+// sections no kept section refers to, so code and data the artifact never reaches take no
+// room in its file. The compiler and measure hold less to page in when they start, and the
+// runtime image the compiler reads and holds through every compile, and links into every
+// generated binary, is smaller. The unit test binaries keep every section, because kcov
+// reads their line tables to count the lines the tests run.
+//
+pub fn discard_unused_sections(artifact: *std.Build.Step.Compile) void {
+    artifact.link_function_sections = true;
+    artifact.link_data_sections = true;
+    artifact.link_gc_sections = true;
+}
+
+//
 // Registers the install steps for the compiler and measure and the test step for their unit tests.
 //
 pub fn build(b: *std.Build) void {
@@ -59,6 +73,7 @@ pub fn build(b: *std.Build) void {
         .use_llvm = true,
     });
     compiler.stack_size = 16 * 1024 * 1024;
+    discard_unused_sections(compiler);
     b.installArtifact(compiler);
 
     const measure = b.addExecutable(.{
@@ -71,6 +86,7 @@ pub fn build(b: *std.Build) void {
         .use_llvm = true,
     });
     measure.stack_size = 16 * 1024 * 1024;
+    discard_unused_sections(measure);
     b.installArtifact(measure);
 
     const unit_tests = b.addTest(.{
@@ -432,6 +448,7 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
         .linkage = .static,
         .use_llvm = true,
     });
+    discard_unused_sections(image);
     image.pie = true;
     image.entry = .{ .symbol_name = "jsn_runtime_start" };
     image.rdynamic = true;
