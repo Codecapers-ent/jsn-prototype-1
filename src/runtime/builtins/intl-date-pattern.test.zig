@@ -38,3 +38,15 @@ test "skeleton_of and the hour-cycle rewrites" {
     try std.testing.expect(pattern.hour_cycle_of("'h' HH:mm") == .h23);
     try std.testing.expectEqualStrings("HHmm", pattern.replace_skeleton_hour_cycle("ahhmm", .h23).slice());
 }
+
+test "the ISO 8601 calendar has its own patterns and the Gregorian one is the default" {
+    try std.testing.expectEqual(pattern.CalendarSystem.iso8601, pattern.CalendarSystem.of_name("iso8601"));
+    try std.testing.expectEqual(pattern.CalendarSystem.gregory, pattern.CalendarSystem.of_name("gregory"));
+    try std.testing.expectEqual(pattern.CalendarSystem.gregory, pattern.CalendarSystem.of_name("japanese"));
+    try std.testing.expectEqualStrings("y-MM-dd", pattern.CalendarSystem.iso8601.data().patterns[7]);
+    try std.testing.expectEqualStrings("M/d/yy", pattern.CalendarSystem.gregory.data().patterns[7]);
+    const iso = pattern.Options{ .match_hour_length = true, .calendar = .iso8601 };
+    try std.testing.expectEqualStrings("y-MM-dd", pattern.best_pattern("yMd", 'h', iso).slice());
+    try std.testing.expectEqualStrings("y MMM d", pattern.best_pattern("yMMMd", 'h', iso).slice());
+    try std.testing.expectEqualStrings("MMMM d", pattern.best_pattern("MMMMd", 'h', iso).slice());
+}

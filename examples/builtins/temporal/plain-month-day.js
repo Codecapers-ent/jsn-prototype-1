@@ -30,5 +30,9 @@ attempt("empty with", () => leap.with({}));
 attempt("no year", () => leap.toPlainDate({}));
 attempt("past the end", () => leap.toPlainDate({ year: 275761 }));
 attempt("valueOf", () => leap.valueOf());
+// toLocaleString needs the month-day's own calendar, iso8601, and leaves out the year.
+console.log(leap.toLocaleString("en", { calendar: "iso8601" }), leap.toLocaleString("en-u-ca-iso8601", { dateStyle: "medium" }));
+attempt("Gregorian calendar", () => leap.toLocaleString("en"));
+attempt("year alone", () => leap.toLocaleString("en", { calendar: "iso8601", year: "numeric" }));
 attempt("not a month-day", () => Temporal.PlainMonthDay.from(5));
 attempt("without new", () => Temporal.PlainMonthDay(1, 1));

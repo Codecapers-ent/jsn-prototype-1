@@ -47,6 +47,12 @@ console.log(range.formatRangeToParts(time, time + 2 * 86400000))
 const hours = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "numeric", timeZone: "UTC" })
 console.log(hours.formatRange(time, time + 36 * 60000), "|", hours.formatRange(time, time + 86400000))
 
+// The ISO 8601 calendar writes years first, with numeric months and days padded.
+const iso = new Intl.DateTimeFormat("en", { calendar: "iso8601", timeZone: "UTC" })
+console.log(iso.format(time), iso.resolvedOptions().calendar)
+const isoLong = new Intl.DateTimeFormat("en-u-ca-iso8601", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" })
+console.log(isoLong.format(time), "|", isoLong.formatRange(time, time + 2 * 86400000))
+
 const date = new Date(time)
 console.log(date.toLocaleString("en-US", { timeZone: "UTC" }))
 console.log(date.toLocaleDateString("en-US", { timeZone: "America/Los_Angeles", month: "long" }))

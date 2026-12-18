@@ -92,76 +92,85 @@ for (const [period, rule] of rule_set.map) {
 }
 if (period_of_hour.some((period) => period === null || period < 2)) fail("day-period rules leave an hour out")
 
-const date_time_patterns = strings(["DateTimePatterns"])
-const at_time = strings(["DateTimePatterns%atTime"])
-if (date_time_patterns.length < 9 || at_time.length !== 4) fail("unexpected DateTimePatterns")
 
 //
-// availableFormats: en's entries in order, then root's that en lacks. ICU skips the entries
-// that are plural tables (they hold more than one pattern).
-//
-const available_formats = []
-const seen = new Set()
-for (const name of ["en", "root"]) {
-  const node = locales[name].map.get("calendar").map.get("gregorian").map.get("availableFormats")
-  if (!node || node.type === "alias") continue
-  for (const [skeleton, value] of node.map) {
-    if (seen.has(skeleton) || value.list.length !== 1 || typeof value.list[0] !== "string") continue
-    seen.add(skeleton)
-    available_formats.push([skeleton, value.list[0]])
-  }
-}
-
-//
-// appendItems, by DateTimePatternGenerator field.
+// The pattern data of one calendar: its standard patterns, its availableFormats (en's entries
+// in order, then root's that en lacks; ICU skips the entries that are plural tables, which hold
+// more than one pattern), its appendItems by DateTimePatternGenerator field and its
+// intervalFormats. English has no ISO 8601 data of its own, so that calendar's comes from root.
 //
 const append_names = [
   "Era", "Year", "Quarter", "Month", "Week", null, "Day-Of-Week", null, null, "Day", null, "Hour",
   "Minute", "Second", null, "Timezone",
 ]
-const append_items = append_names.map((name) => {
-  if (name === null) return null
-  return lookup([...gregorian, "appendItems", name]).list[0]
-})
-
-//
-// intervalFormats, ordered the way ICU's hash table of them iterates: its slots in index
-// order, where each skeleton lands by its UTF-16 hash with open addressing, in a table of 127
-// slots (ICU's default size, which 30-odd entries never grow).
-//
 const interval_fields = { G: 0, y: 1, M: 2, d: 3, a: 4, B: 4, h: 5, H: 5, m: 6 }
-const interval_node = lookup([...gregorian, "intervalFormats"])
-const interval_fallback = interval_node.map.get("fallback").list[0]
-const intervals = new Map()
-for (const name of ["en", "root"]) {
-  const node = locales[name].map.get("calendar").map.get("gregorian").map.get("intervalFormats")
-  if (!node || node.type === "alias") continue
-  for (const [skeleton, value] of node.map) {
-    if (skeleton === "fallback") continue
-    for (const [letter, pattern] of value.map) {
-      if (!(letter in interval_fields)) continue
-      if (!intervals.has(skeleton)) intervals.set(skeleton, new Array(9).fill(null))
-      const slots = intervals.get(skeleton)
-      if (slots[interval_fields[letter]] === null) slots[interval_fields[letter]] = pattern.list[0]
+
+function calendar_data(calendar) {
+  const path = ["calendar", calendar]
+  const patterns = lookup([...path, "DateTimePatterns"]).list
+  if (patterns.length < 9) fail(`unexpected ${calendar} DateTimePatterns`)
+
+  const available_formats = []
+  const seen = new Set()
+  for (const name of ["en", "root"]) {
+    const node = locales[name].map.get("calendar").map.get(calendar)?.map.get("availableFormats")
+    if (!node || node.type === "alias") continue
+    for (const [skeleton, value] of node.map) {
+      if (seen.has(skeleton) || value.list.length !== 1 || typeof value.list[0] !== "string") continue
+      seen.add(skeleton)
+      available_formats.push([skeleton, value.list[0]])
     }
   }
+
+  const append_items = append_names.map((name) => {
+    if (name === null) return null
+    return lookup([...path, "appendItems", name]).list[0]
+  })
+
+  //
+  // intervalFormats, ordered the way ICU's hash table of them iterates: its slots in index
+  // order, where each skeleton lands by its UTF-16 hash with open addressing, in a table of 127
+  // slots (ICU's default size, which 30-odd entries never grow).
+  //
+  const interval_fallback = lookup([...path, "intervalFormats"]).map.get("fallback").list[0]
+  const intervals = new Map()
+  for (const name of ["en", "root"]) {
+    const node = locales[name].map.get("calendar").map.get(calendar)?.map.get("intervalFormats")
+    if (!node || node.type === "alias") continue
+    for (const [skeleton, value] of node.map) {
+      if (skeleton === "fallback") continue
+      for (const [letter, pattern] of value.map) {
+        if (!(letter in interval_fields)) continue
+        if (!intervals.has(skeleton)) intervals.set(skeleton, new Array(9).fill(null))
+        const slots = intervals.get(skeleton)
+        if (slots[interval_fields[letter]] === null) slots[interval_fields[letter]] = pattern.list[0]
+      }
+    }
+  }
+  const table_length = 127
+  const slots = new Array(table_length).fill(null)
+  for (const skeleton of intervals.keys()) {
+    const hash = icu_hash(skeleton) & 0x7fffffff
+    let index = (hash ^ 0x4000000) % table_length
+    const jump = (hash % (table_length - 1)) + 1
+    while (slots[index] !== null) index = (index + jump) % table_length
+    slots[index] = skeleton
+  }
+  const interval_order = slots.filter((skeleton) => skeleton !== null)
+  return { patterns, available_formats, append_items, intervals, interval_order, interval_fallback }
 }
+
 function icu_hash(text) {
   let hash = 0
   const increment = Math.trunc((text.length - 32) / 32) + 1
   for (let index = 0; index < text.length; index += increment) hash = (Math.imul(hash, 37) + text.charCodeAt(index)) >>> 0
   return hash === 0 ? 1 : hash
 }
-const table_length = 127
-const slots = new Array(table_length).fill(null)
-for (const skeleton of intervals.keys()) {
-  const hash = icu_hash(skeleton) & 0x7fffffff
-  let index = (hash ^ 0x4000000) % table_length
-  const jump = (hash % (table_length - 1)) + 1
-  while (slots[index] !== null) index = (index + jump) % table_length
-  slots[index] = skeleton
-}
-const interval_order = slots.filter((skeleton) => skeleton !== null)
+
+const at_time = strings(["DateTimePatterns%atTime"])
+if (at_time.length !== 4) fail("unexpected DateTimePatterns%atTime")
+const gregorian_data = calendar_data("gregorian")
+const iso8601_data = calendar_data("iso8601")
 
 //
 // Output.
@@ -201,29 +210,44 @@ emit(`pub const has_midnight = ${has_midnight};`)
 emit(`pub const has_noon = ${has_noon};`)
 emit("")
 emit("// The standard patterns: time full, long, medium, short; date full, long, medium, short; the glue.")
-emit(`pub const date_time_patterns = [9][]const u8{ ${date_time_patterns.slice(0, 9).map(text).join(", ")} };`)
+emit(`pub const date_time_patterns = [9][]const u8{ ${gregorian_data.patterns.slice(0, 9).map(text).join(", ")} };`)
 emit("")
 emit("// How a date and a time join for each date style, full to short: {1} is the date, {0} the time.")
 emit(`pub const at_time = [4][]const u8{ ${at_time.map(text).join(", ")} };`)
 emit("")
-emit("// availableFormats, in ICU's order: skeleton, pattern.")
-emit("pub const available_formats = [_][2][]const u8{")
-for (const [skeleton, pattern] of available_formats) emit(`    .{ ${text(skeleton)}, ${text(pattern)} },`)
-emit("};")
-emit("")
-emit("// appendItems by DateTimePatternGenerator field (era, year, quarter, month, week of year, week of")
-emit("// month, weekday, day of year, weekday in month, day, day period, hour, minute, second, fraction, zone).")
-emit("pub const append_items = [16]?[]const u8{")
-for (const item of append_items) emit(`    ${text(item)},`)
-emit("};")
-emit("")
-emit("// intervalFormats in the order ICU's table of them iterates. Each entry's patterns are by the")
-emit("// largest field that differs: era, year, month, day, AM/PM, hour, minute, second, millisecond.")
 emit("pub const Interval = struct { skeleton: []const u8, patterns: [9]?[]const u8 };")
-emit("pub const intervals = [_]Interval{")
-for (const skeleton of interval_order) emit(`    .{ .skeleton = ${text(skeleton)}, .patterns = ${list(intervals.get(skeleton))} },`)
-emit("};")
-emit(`pub const interval_fallback = ${text(interval_fallback)};`)
 emit("")
+
+//
+// Writes one calendar's patterns, available formats, append items and intervals, with `prefix`
+// before each name.
+//
+function emit_calendar(prefix, data, title) {
+  emit(`// ${title}: the standard patterns, time full, long, medium, short, then date full, long,`)
+  emit("// medium, short. The glue between a date and a time is English's Gregorian glue in every calendar.")
+  emit(`pub const ${prefix}patterns = [8][]const u8{ ${data.patterns.slice(0, 8).map(text).join(", ")} };`)
+  emit("")
+  emit(`// ${title}: availableFormats, in ICU's order: skeleton, pattern.`)
+  emit(`pub const ${prefix}available_formats = [_][2][]const u8{`)
+  for (const [skeleton, pattern] of data.available_formats) emit(`    .{ ${text(skeleton)}, ${text(pattern)} },`)
+  emit("};")
+  emit("")
+  emit(`// ${title}: appendItems by DateTimePatternGenerator field (era, year, quarter, month, week of`)
+  emit("// year, week of month, weekday, day of year, weekday in month, day, day period, hour, minute,")
+  emit("// second, fraction, zone).")
+  emit(`pub const ${prefix}append_items = [16]?[]const u8{`)
+  for (const item of data.append_items) emit(`    ${text(item)},`)
+  emit("};")
+  emit("")
+  emit(`// ${title}: intervalFormats in the order ICU's table of them iterates. Each entry's patterns are`)
+  emit("// by the largest field that differs: era, year, month, day, AM/PM, hour, minute, second, millisecond.")
+  emit(`pub const ${prefix}intervals = [_]Interval{`)
+  for (const skeleton of data.interval_order) emit(`    .{ .skeleton = ${text(skeleton)}, .patterns = ${list(data.intervals.get(skeleton))} },`)
+  emit("};")
+  emit(`pub const ${prefix}interval_fallback = ${text(data.interval_fallback)};`)
+  emit("")
+}
+emit_calendar("", gregorian_data, "Gregorian")
+emit_calendar("iso8601_", iso8601_data, "ISO 8601")
 writeFileSync(output, lines.join("\n"))
-console.log(`wrote ${output}: ${available_formats.length} formats, ${interval_order.length} interval skeletons`)
+console.log(`wrote ${output}: ${gregorian_data.available_formats.length} Gregorian and ${iso8601_data.available_formats.length} ISO 8601 formats, ${gregorian_data.interval_order.length} and ${iso8601_data.interval_order.length} interval skeletons`)

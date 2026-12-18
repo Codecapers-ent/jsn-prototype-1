@@ -126,3 +126,17 @@ test "the strings" {
     try test_runtime.expect_thrown(rt, method(rt, "valueOf", sample, &.{}), "TypeError");
     try test_runtime.expect_thrown(rt, method(rt, "toLocaleString", sample, &.{}), "RangeError");
 }
+
+test "toLocaleString writes the fields a month-day has with the iso8601 calendar" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const sample = try value_of(construct(rt, &.{ number(3), number(5) }));
+    const iso = text(rt, "iso8601");
+    try test_runtime.expect_text(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{.{ "calendar", iso }}) }), "03-05");
+    try test_runtime.expect_text(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{ .{ "calendar", iso }, .{ "dateStyle", text(rt, "medium") } }) }), "Mar 5");
+    try test_runtime.expect_text(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{ .{ "calendar", iso }, .{ "day", text(rt, "numeric") } }) }), "5");
+    try test_runtime.expect_thrown(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{ .{ "calendar", iso }, .{ "year", text(rt, "numeric") } }) }), "TypeError");
+    try test_runtime.expect_thrown(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{ .{ "calendar", iso }, .{ "timeStyle", text(rt, "short") } }) }), "TypeError");
+}

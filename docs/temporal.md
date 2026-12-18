@@ -227,7 +227,7 @@ The constructor keeps the reference year it is given and checks the whole date a
 
 ### toLocaleString
 
-node formats a PlainYearMonth or PlainMonthDay with the `iso8601` calendar, which the `Intl.DateTimeFormat` must use too, and throws `Mismatched calendars.` otherwise. jsn's `Intl.DateTimeFormat` knows only the `gregory` calendar, so both classes' `toLocaleString` throws `Mismatched calendars.` for every locale and option, after the TypeError that a `timeStyle` gives. This is a known difference from node, which gives strings such as `2024-02` and `February 29`; it goes away when `Intl.DateTimeFormat` learns the `iso8601` calendar.
+node formats a PlainYearMonth or PlainMonthDay with the `iso8601` calendar, which the `Intl.DateTimeFormat` must use too, so jsn does the same in `locale_string_of_calendar_date` in `temporal-plain-year-month.zig`. It makes a new `Intl.DateTimeFormat` with the date fields as defaults and throws `Invalid option : timeStyle` for a `timeStyle`. Then it throws `Mismatched calendars.` unless the format's calendar, from the `calendar` option or the `-u-ca-` keyword, is `iso8601`, so `toLocaleString()` with no options throws, as in node. A `CalendarDateKind` names the fields each class lacks, which are taken out of the pattern, and the fields it keeps: when a time field is asked for, or no kept field is left, as for `{ day: "numeric" }` on a year-month or a weekday alone, it throws `Invalid argument for Temporal [object Temporal.PlainYearMonth]`. Otherwise it writes the date at midnight UTC in UTC, so `2024-03` and `{ dateStyle: "full" }` gives `2024 March` for a year-month, and `03-05` and `March 5` for a month-day. node writes an empty string for an `era` alone on a year-month; jsn throws there.
 
 ## ZonedDateTime
 

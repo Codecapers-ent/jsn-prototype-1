@@ -36,6 +36,7 @@ const Thrown = runtime_state.Thrown;
 const Value = value_module.Value;
 const Text = date_pattern.Text;
 const HourCycle = date_pattern.HourCycle;
+const CalendarSystem = date_pattern.CalendarSystem;
 const argument = define.argument;
 const undefined_value = value_module.undefined_value;
 
@@ -270,7 +271,10 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
         hour_cycle_option = @enumFromInt(index);
     }
     if (hour12 != null) hour_cycle_option = null;
-    const calendar_option: ?[]const u8 = if (calendar != undefined_value and string.equals_latin1(rt, calendar, "gregory")) "gregory" else null;
+    var calendar_option: ?[]const u8 = null;
+    for (intl.supported_calendars) |name| {
+        if (calendar != undefined_value and string.equals_latin1(rt, calendar, name)) calendar_option = name;
+    }
 
     // ResolveLocale with the keys ca, hc and nu. The hc keyword stays out of the locale when the
     // options chose another hour cycle.
@@ -292,6 +296,7 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
     }
     // The pattern generator's hour letter comes from the locale's hc keyword, as requested.
     const generator_hour: u8 = if (extension_cycle) |cycle| cycle.letter() else 'h';
+    const system = CalendarSystem.of_name(resolved.values[0]);
 
     // The time zone.
     const zone_option = try object.get(rt, options, define.key_of(rt, "timeZone"), options);
@@ -387,7 +392,7 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
         if (any_component) return errors.throw_type_error(rt, "Invalid option : option");
         if (required == .date and time_style != null) return errors.throw_type_error(rt, "Invalid option : timeStyle");
         if (required == .time and date_style != null) return errors.throw_type_error(rt, "Invalid option : dateStyle");
-        pattern = style_pattern(date_style, time_style, extension_cycle != null, hour_cycle, generator_hour);
+        pattern = style_pattern(date_style, time_style, extension_cycle != null, hour_cycle, generator_hour, system);
         if (time_style != null) interval_cycle = hour_cycle;
     } else {
         // ToDateTimeOptions' defaults.
@@ -409,7 +414,7 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
         }
         if (need_defaults and zoned != null and !has_zone_name) skeleton.append("z");
         if (has_hour) interval_cycle = hour_cycle;
-        const best = date_pattern.best_pattern(skeleton.slice(), generator_hour, .{ .match_hour_length = true });
+        const best = date_pattern.best_pattern(skeleton.slice(), generator_hour, .{ .match_hour_length = true, .calendar = system });
         pattern = date_pattern.replace_hour_cycle(best.slice(), interval_cycle);
     }
 
@@ -437,26 +442,31 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
 }
 
 //
-// The pattern of a dateStyle, a timeStyle or both: the locale's, with the time written in the
-// hour cycle asked for.
+// The pattern of a dateStyle, a timeStyle or both: the calendar's, with the time written in the
+// hour cycle asked for, joined by English's Gregorian glue. An ISO 8601 time pattern such as
+// "HH:mm" in a 12-hour locale goes through the generator with the hour letter swapped, which
+// keeps its two-digit hour ("hh:mm a"), as ICU does.
 //
-fn style_pattern(date_style: ?usize, time_style: ?usize, locale_has_cycle: bool, hour_cycle: HourCycle, generator_hour: u8) Text {
+pub fn style_pattern(date_style: ?usize, time_style: ?usize, locale_has_cycle: bool, hour_cycle: HourCycle, generator_hour: u8, system: CalendarSystem) Text {
+    std.debug.assert(date_style != null or time_style != null);
+    const data = system.data();
     var time: Text = .{};
     if (time_style) |index| {
+        std.debug.assert(index < 4);
         if (locale_has_cycle) {
             const skeletons = [_][]const u8{ "jmmsszzzz", "jmmssz", "jmmss", "jmm" };
-            time = date_pattern.best_pattern(skeletons[index], generator_hour, .{});
+            time = date_pattern.best_pattern(skeletons[index], generator_hour, .{ .calendar = system });
         } else {
-            time = Text.of(table_time_pattern(index));
+            time = Text.of(data.patterns[index]);
         }
         if (date_pattern.hour_cycle_of(time.slice()) != hour_cycle) {
             const skeleton = date_pattern.skeleton_of(time.slice());
             const replaced = date_pattern.replace_skeleton_hour_cycle(skeleton.slice(), hour_cycle);
-            const best = date_pattern.best_pattern(replaced.slice(), generator_hour, .{ .match_hour_length = true });
+            const best = date_pattern.best_pattern(replaced.slice(), generator_hour, .{ .match_hour_length = true, .calendar = system });
             time = date_pattern.replace_hour_cycle(best.slice(), hour_cycle);
         }
     }
-    const date_text: ?[]const u8 = if (date_style) |index| @import("intl-date-table.zig").date_time_patterns[4 + index] else null;
+    const date_text: ?[]const u8 = if (date_style) |index| data.patterns[4 + index] else null;
     if (date_text) |text| {
         if (time_style == null) return Text.of(text);
         return date_pattern.format(@import("intl-date-table.zig").at_time[date_style.?], &.{ time.slice(), text });
@@ -464,8 +474,14 @@ fn style_pattern(date_style: ?usize, time_style: ?usize, locale_has_cycle: bool,
     return time;
 }
 
-fn table_time_pattern(index: usize) []const u8 {
-    return @import("intl-date-table.zig").date_time_patterns[index];
+//
+// The calendar system a format resolved to.
+//
+pub fn system_of(rt: *Runtime, made: Value) CalendarSystem {
+    const name = intl.fields_of(made)[field.calendar];
+    std.debug.assert(value_module.is_string(name));
+    if (string.equals_latin1(rt, name, "iso8601")) return .iso8601;
+    return .gregory;
 }
 
 //
@@ -556,7 +572,7 @@ pub fn format_time(rt: *Runtime, made: Value, time: f64, output: *date_format.Ou
     const gpa = runtime_state.system_allocator(rt);
     const pattern = pattern_of(rt, made);
     defer gpa.free(pattern);
-    date_format.format(output, pattern, time, zone_of(rt, made));
+    date_format.format(output, pattern, time, zone_of(rt, made), system_of(rt, made));
 }
 
 //
@@ -571,7 +587,7 @@ pub fn format_time_or_in(rt: *Runtime, made: Value, time: f64, default_zone: tim
     const gpa = runtime_state.system_allocator(rt);
     const pattern = pattern_of(rt, made);
     defer gpa.free(pattern);
-    date_format.format(output, pattern, time, default_zone);
+    date_format.format(output, pattern, time, default_zone, system_of(rt, made));
 }
 
 //
@@ -587,7 +603,7 @@ pub fn format_time_in(rt: *Runtime, made: Value, time: f64, zone: time_zone.Time
     defer gpa.free(pattern);
     const kept = gpa.alloc(u8, pattern.len) catch @panic("out of memory");
     defer gpa.free(kept);
-    date_format.format(output, strip_fields(pattern, strip, kept), time, zone);
+    date_format.format(output, strip_fields(pattern, strip, kept), time, zone, system_of(rt, made));
 }
 
 //
@@ -806,10 +822,11 @@ fn format_range_common(rt: *Runtime, call: *const NativeCall, range: *Range, com
     const zone = zone_of(rt, made);
     const hour_letter: u8 = @intCast(index_at(intl.fields_of(made), field.interval_hour));
     const skeleton = date_pattern.skeleton_of(pattern);
-    const interval = date_interval.IntervalFormat.init(skeleton.slice(), hour_letter);
-    const first_index = interval.format_range(&range.output, date_format.Calendar.of(x, zone), date_format.Calendar.of(y, zone));
+    const system = system_of(rt, made);
+    const interval = date_interval.IntervalFormat.init(skeleton.slice(), hour_letter, system);
+    const first_index = interval.format_range(&range.output, date_format.calendar_in(x, zone, system), date_format.calendar_in(y, zone, system));
     range.spans = date_interval.spans_of(&range.output, first_index);
-    if (range.spans == null) date_format.format(&range.output, pattern, x, zone);
+    if (range.spans == null) date_format.format(&range.output, pattern, x, zone, system);
 }
 
 //
