@@ -77,8 +77,14 @@ test "error names carry each system's errno" {
     const entry = node_fs.error_name_of(rt, 2);
     try testing.expect(entry != null);
     try testing.expectEqualStrings("ENOENT", entry.?.name);
+    try testing.expectEqual(@as(i32, 26), node_fs.errno_of(rt, "ETXTBSY"));
+    try testing.expectEqual(@as(i32, 37), node_fs.errno_of(rt, "ENOLCK"));
     rt.platform.os = .macos;
     try testing.expectEqual(@as(i32, 63), node_fs.errno_of(rt, "ENAMETOOLONG"));
+    try testing.expectEqual(@as(i32, 77), node_fs.errno_of(rt, "ENOLCK"));
+    const lock_entry = node_fs.error_name_of(rt, 77);
+    try testing.expect(lock_entry != null);
+    try testing.expectEqualStrings("ENOLCK", lock_entry.?.name);
     try testing.expect(node_fs.error_name_of(rt, 9999) == null);
     rt.platform.os = .linux;
 }
@@ -89,6 +95,12 @@ test "windows error codes map to node error names" {
     try testing.expectEqual(@as(i32, 2), errno_value);
     try testing.expectEqualStrings("EEXIST", node_fs.windows_error_name(183, &errno_value));
     try testing.expectEqualStrings("ENOTDIR", node_fs.windows_error_name(267, &errno_value));
+    try testing.expectEqualStrings("ENOENT", node_fs.windows_error_name(123, &errno_value));
+    try testing.expectEqualStrings("ENOTSUP", node_fs.windows_error_name(50, &errno_value));
+    try testing.expectEqualStrings("EISDIR", node_fs.windows_error_name(1, &errno_value));
+    try testing.expectEqualStrings("EXDEV", node_fs.windows_error_name(17, &errno_value));
+    try testing.expectEqualStrings("ENOTEMPTY", node_fs.windows_error_name(145, &errno_value));
+    try testing.expectEqual(@as(i32, 41), errno_value);
     try testing.expectEqualStrings("UNKNOWN", node_fs.windows_error_name(9999, &errno_value));
 }
 
@@ -111,6 +123,23 @@ test "flag numbers read in the running system's values" {
     const append = node_fs.flags_of_number(rt, 1 | 1024);
     try testing.expect(append.bits & platform_module.file_open_append != 0);
     try testing.expect(append.bits & platform_module.file_open_read == 0);
+    const linux_sync = node_fs.flags_of_number(rt, 1 | 1052672);
+    try testing.expect(linux_sync.bits & platform_module.file_open_sync != 0);
+    try testing.expect(linux_sync.bits & platform_module.file_open_datasync != 0);
+    rt.platform.os = .macos;
+    const macos_sync = node_fs.flags_of_number(rt, 1 | 128);
+    try testing.expect(macos_sync.bits & platform_module.file_open_sync != 0);
+    try testing.expect(macos_sync.bits & platform_module.file_open_datasync == 0);
+    const macos_datasync = node_fs.flags_of_number(rt, 1 | 4194304);
+    try testing.expect(macos_datasync.bits & platform_module.file_open_datasync != 0);
+    try testing.expect(macos_datasync.bits & platform_module.file_open_sync == 0);
+    rt.platform.os = .windows;
+    const windows_create = node_fs.flags_of_number(rt, 1 | 256 | 512);
+    try testing.expect(windows_create.bits & platform_module.file_open_write != 0);
+    try testing.expect(windows_create.bits & platform_module.file_open_create != 0);
+    try testing.expect(windows_create.bits & platform_module.file_open_truncate != 0);
+    try testing.expect(windows_create.bits & platform_module.file_open_sync == 0);
+    rt.platform.os = .linux;
 }
 
 test "constants differ by system where the systems differ" {
@@ -150,6 +179,30 @@ test "path joining and parents follow the separator" {
     var no_parent = node_fs.parent_path_bytes(rt, "note.txt");
     defer no_parent.deinit(gpa);
     try testing.expectEqual(@as(usize, 0), no_parent.items.len);
+    var glob_result = node_fs.glob_result_path(rt, "sub/deep/note.txt");
+    defer glob_result.deinit(gpa);
+    try testing.expectEqualStrings("sub/deep/note.txt", glob_result.items);
+    try testing.expectEqualStrings(
+        "note.txt",
+        node_fs.watch_filename(rt, "/tmp/folder/note.txt"),
+    );
+    try testing.expectEqualStrings(
+        "folder\\note.txt",
+        node_fs.watch_filename(rt, "/tmp/folder\\note.txt"),
+    );
+    rt.platform.os = .windows;
+    var windows_glob_result = node_fs.glob_result_path(rt, "sub/deep/note.txt");
+    defer windows_glob_result.deinit(gpa);
+    try testing.expectEqualStrings("sub\\deep\\note.txt", windows_glob_result.items);
+    try testing.expectEqualStrings(
+        "note.txt",
+        node_fs.watch_filename(rt, "C:\\folder\\note.txt"),
+    );
+    try testing.expectEqualStrings(
+        "note.txt",
+        node_fs.watch_filename(rt, "folder/note.txt"),
+    );
+    rt.platform.os = .linux;
 }
 
 test "export names hold node order without exists" {

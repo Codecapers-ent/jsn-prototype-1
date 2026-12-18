@@ -1381,7 +1381,7 @@ pub const open_close_on_exec: i32 = 0x0100_0000;
 // directory, and AT_SYMLINK_NOFOLLOW, in the values of macOS fcntl.h and sys/stat.h.
 //
 pub const at_current_directory: i32 = -2;
-pub const at_symlink_nofollow: i32 = 0x0100;
+pub const at_symlink_nofollow: i32 = 0x0020;
 
 //
 // The most bytes one read or write call moves, 0x7ffff000, the limit Linux applies to

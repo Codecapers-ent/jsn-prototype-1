@@ -473,6 +473,7 @@ pub const error_names = [_]ErrorName{
     .{ .name = "ENOENT", .linux = 2, .macos = 2, .description = "no such file or directory" },
     .{ .name = "EINTR", .linux = 4, .macos = 4, .description = "interrupted system call" },
     .{ .name = "EIO", .linux = 5, .macos = 5, .description = "i/o error" },
+    .{ .name = "E2BIG", .linux = 7, .macos = 7, .description = "argument list too long" },
     .{ .name = "EBADF", .linux = 9, .macos = 9, .description = "bad file descriptor" },
     .{ .name = "EAGAIN", .linux = 11, .macos = 35,
         .description = "resource temporarily unavailable" },
@@ -491,12 +492,17 @@ pub const error_names = [_]ErrorName{
     .{ .name = "EINVAL", .linux = 22, .macos = 22, .description = "invalid argument" },
     .{ .name = "ENFILE", .linux = 23, .macos = 23, .description = "file table overflow" },
     .{ .name = "EMFILE", .linux = 24, .macos = 24, .description = "too many open files" },
+    .{ .name = "ETXTBSY", .linux = 26, .macos = 26, .description = "text file is busy" },
     .{ .name = "EFBIG", .linux = 27, .macos = 27, .description = "file too large" },
     .{ .name = "ENOSPC", .linux = 28, .macos = 28, .description = "no space left on device" },
     .{ .name = "ESPIPE", .linux = 29, .macos = 29, .description = "invalid seek" },
     .{ .name = "EROFS", .linux = 30, .macos = 30, .description = "read-only file system" },
     .{ .name = "EMLINK", .linux = 31, .macos = 31, .description = "too many links" },
     .{ .name = "EPIPE", .linux = 32, .macos = 32, .description = "broken pipe" },
+    .{ .name = "ERANGE", .linux = 34, .macos = 34,
+        .description = "result too large" },
+    .{ .name = "ENOLCK", .linux = 37, .macos = 77,
+        .description = "no locks available" },
     .{ .name = "ENAMETOOLONG", .linux = 36, .macos = 63, .description = "file name too long" },
     .{ .name = "ENOSYS", .linux = 38, .macos = 78, .description = "function not implemented" },
     .{ .name = "ENOTEMPTY", .linux = 39, .macos = 66, .description = "directory not empty" },
@@ -549,23 +555,35 @@ pub fn errno_of(rt: *Runtime, name: []const u8) i32 {
 
 //
 // Maps a Windows error code to the errno name and value node reports for it, as
-// libuv's uv_translate_sys_error does for the file errors. Returns the name, and
-// stores the errno value node gives, which is the C runtime's value for the name.
+// libuv's uv_translate_sys_error does for the file errors, with ERROR_DIRECTORY
+// giving ENOTDIR for the directory operations node reports that way. Returns the
+// name, and stores the errno value node gives, which is the C runtime's value
+// for the name where the C runtime has one.
 //
 pub fn windows_error_name(code: i32, out_errno: *i32) []const u8 {
     assert(code > 0);
     const mapped: struct { name: []const u8, value: i32 } = switch (code) {
-        2, 3, 18 => .{ .name = "ENOENT", .value = 2 },
-        5 => .{ .name = "EPERM", .value = 1 },
-        6 => .{ .name = "EBADF", .value = 9 },
-        32, 33 => .{ .name = "EBUSY", .value = 16 },
+        1 => .{ .name = "EISDIR", .value = 21 },
+        2, 3, 15, 18, 123, 126, 161, 203, 4392 => .{ .name = "ENOENT", .value = 2 },
+        4 => .{ .name = "EMFILE", .value = 24 },
+        5, 1314 => .{ .name = "EPERM", .value = 1 },
+        6, 1004 => .{ .name = "EBADF", .value = 9 },
+        8, 14 => .{ .name = "ENOMEM", .value = 12 },
+        13, 87, 122, 1463, 4390, 4391 => .{ .name = "EINVAL", .value = 22 },
+        17 => .{ .name = "EXDEV", .value = 18 },
+        19 => .{ .name = "EROFS", .value = 30 },
+        23, 31, 1117 => .{ .name = "EIO", .value = 5 },
+        32, 33, 231 => .{ .name = "EBUSY", .value = 16 },
+        39, 82, 112 => .{ .name = "ENOSPC", .value = 28 },
+        50 => .{ .name = "ENOTSUP", .value = 95 },
         80, 183 => .{ .name = "EEXIST", .value = 17 },
-        87 => .{ .name = "EINVAL", .value = 22 },
-        112 => .{ .name = "ENOSPC", .value = 28 },
-        145 => .{ .name = "ENOTEMPTY", .value = 39 },
-        206 => .{ .name = "ENAMETOOLONG", .value = 38 },
+        109, 230, 233 => .{ .name = "EPIPE", .value = 32 },
+        111, 206 => .{ .name = "ENAMETOOLONG", .value = 38 },
+        145 => .{ .name = "ENOTEMPTY", .value = 41 },
+        1921 => .{ .name = "ELOOP", .value = 40 },
+        208 => .{ .name = "E2BIG", .value = 7 },
         267 => .{ .name = "ENOTDIR", .value = 20 },
-        4390, 4391 => .{ .name = "EINVAL", .value = 22 },
+        740, 1920 => .{ .name = "EACCES", .value = 13 },
         else => .{ .name = "UNKNOWN", .value = code },
     };
     out_errno.* = mapped.value;
@@ -1295,6 +1313,16 @@ pub fn flags_of_number(rt: *Runtime, number: i64) OpenFlags {
     }
     if (number & constants.o_nofollow != 0) {
         bits |= platform_module.file_open_nofollow;
+    }
+    if (constants.o_sync != 0) {
+        if (number & constants.o_sync == constants.o_sync) {
+            bits |= platform_module.file_open_sync;
+        }
+    }
+    if (constants.o_dsync != 0) {
+        if (number & constants.o_dsync != 0) {
+            bits |= platform_module.file_open_datasync;
+        }
     }
     assert(bits != 0);
     return .{ .bits = bits, .text = "" };
@@ -4425,11 +4453,33 @@ pub fn glob_path_matches(pattern: []const u8, path: []const u8) bool {
 }
 
 //
+// Returns a glob result path in the running system's separator form, from the
+// relative path `relative` the matching built with / separators, in a list the
+// caller frees. Node gives glob results joined with the system separator, so a
+// result below a subfolder holds a backslash on Windows.
+//
+pub fn glob_result_path(rt: *Runtime, relative: []const u8) std.ArrayList(u8) {
+    assert(relative.len > 0);
+    const gpa = runtime_state.system_allocator(rt);
+    var result: std.ArrayList(u8) = .empty;
+    result.appendSlice(gpa, relative) catch out_of_memory(rt);
+    if (rt.platform.os == .windows) {
+        for (result.items) |*byte| {
+            if (byte.* == '/') {
+                byte.* = '\\';
+            }
+        }
+    }
+    assert(result.items.len == relative.len);
+    return result;
+}
+
+//
 // Adds every path under folder `folder` matching glob `pattern` to array
-// `made`, as paths relative to the folder with / separators, recursing into
-// subfolders. Entries the pattern's first segment cannot match a leading dot
-// of are still visited, as node's glob visits them when the pattern names the
-// dot.
+// `made`, as paths relative to the folder with the running system's
+// separators, recursing into subfolders. Entries the pattern's first segment
+// cannot match a leading dot of are still visited, as node's glob visits them
+// when the pattern names the dot.
 //
 pub fn collect_glob(
     rt: *Runtime,
@@ -4476,7 +4526,9 @@ pub fn collect_glob(
             }
         }
         if (glob_path_matches(pattern, relative.items)) {
-            _ = try node_shared.array_push(rt, made, text_from_bytes(rt, relative.items));
+            var result = glob_result_path(rt, relative.items);
+            defer result.deinit(gpa);
+            _ = try node_shared.array_push(rt, made, text_from_bytes(rt, result.items));
         }
         if (type_bits == 0o040000) {
             try collect_glob(
@@ -6164,6 +6216,27 @@ pub fn read_watch_options(
 }
 
 //
+// Returns the file name part of path `path`, after its last separator, for a
+// watcher event to carry. A backslash separates path parts on Windows, and is
+// a file name character on the other systems, so it separates only there.
+//
+pub fn watch_filename(rt: *Runtime, path: []const u8) []const u8 {
+    assert(path.len > 0);
+    var start: usize = 0;
+    for (path, 0..) |byte, index| {
+        if (byte == '/') {
+            start = index + 1;
+        } else {
+            if (byte == '\\' and rt.platform.os == .windows) {
+                start = index + 1;
+            }
+        }
+    }
+    assert(start <= path.len);
+    return path[start..];
+}
+
+//
 // fs.watch(): watches a path by polling it, emitting change and rename events
 // with the file name, as node's watcher does. Polling is this module's way of
 // watching on every system; the events and their order are node's.
@@ -6183,11 +6256,7 @@ pub fn watch_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!is_function(listener)) {
         listener = argument(call, 1);
     }
-    var filename = path.text;
-    const slash = std.mem.lastIndexOfScalar(u8, path.bytes.items, '/');
-    if (slash) |index| {
-        filename = text_from_bytes(rt, path.bytes.items[index + 1 ..]);
-    }
+    const filename = text_from_bytes(rt, watch_filename(rt, path.bytes.items));
     set_field(rt, task, "filename", filename);
     set_field(rt, task, "snapshot", stat_snapshot(rt, path.bytes.items));
     set_field_bool(rt, task, "closed", false);
@@ -6279,11 +6348,7 @@ pub fn promises_watch_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     set_field(rt, task, "kind", node_shared.text_value(rt, "promisesWatch"));
     set_field(rt, task, "path", path.text);
     _ = try read_watch_options(rt, state, argument(call, 1), task);
-    var filename = path.text;
-    const slash = std.mem.lastIndexOfScalar(u8, path.bytes.items, '/');
-    if (slash) |index| {
-        filename = text_from_bytes(rt, path.bytes.items[index + 1 ..]);
-    }
+    const filename = text_from_bytes(rt, watch_filename(rt, path.bytes.items));
     set_field(rt, task, "filename", filename);
     set_field(rt, task, "snapshot", stat_snapshot(rt, path.bytes.items));
     set_field_bool(rt, task, "closed", false);
