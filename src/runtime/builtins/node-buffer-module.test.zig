@@ -12,6 +12,7 @@ const buffer_module = @import("node-buffer-module.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
 const internal = @import("node-internal-buffer.zig");
+const node_buffer = @import("node-buffer.zig");
 const node_errors = @import("node-errors.zig");
 const node_primordials = @import("node-primordials.zig");
 const node_shared = @import("node-shared.zig");
@@ -208,8 +209,8 @@ pub fn expect_keys(rt: *Runtime, target: Value, expected: []const []const u8) !v
 }
 
 //
-// Goal: the default export and constants have node's keys in order, transcode is
-// undefined and the deprecated names are absent.
+// Goal: the default export and constants have node's keys in order, transcode is the
+// module's function and the deprecated names are absent.
 // Method: create the module and read the keys and values of the default export.
 //
 test "default export and constants" {
@@ -224,7 +225,10 @@ test "default export and constants" {
         "kMaxLength", "kStringMaxLength", "btoa", "atob", "constants",
         "INSPECT_MAX_BYTES", "Blob", "resolveObjectURL", "File",
     });
-    try testing.expectEqual(undefined_value, try property(rt, default, "transcode"));
+    try testing.expectEqual(
+        try property(rt, state, "transcode"),
+        try property(rt, default, "transcode"),
+    );
     try expect_number(try property(rt, default, "kMaxLength"), 4294967296);
     try expect_number(try property(rt, default, "INSPECT_MAX_BYTES"), 50);
     const constants = try property(rt, default, "constants");
@@ -657,4 +661,53 @@ test "isUtf8, isAscii and isLatin1" {
     const code = try property(rt, rt.pending_exception, "code");
     try expect_text(rt, code, "ERR_INVALID_ARG_TYPE");
     rt.pending_exception = undefined_value;
+}
+
+//
+// Goal: transcode re-encodes bytes as node's ICU binding does and throws node's errors.
+// Method: transcode UTF-8 to Latin-1 and UTF-16LE, an empty source, an encoding transcode
+// does not take, invalid UTF-8 to UTF-16LE and a string source.
+//
+test "transcode" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    const buffer = try buffer_of(rt, state);
+    const hex = text(rt, "hex");
+    const source = try call_method(rt, buffer, "from", &.{ text(rt, "68c3a9e282ac"), hex });
+    const to_latin1 = [_]Value{ source, text(rt, "UTF-8"), text(rt, "binary") };
+    const latin1 = try call_state(rt, state, "transcode", &to_latin1);
+    try testing.expect(try buffer_module.is_buffer_value(rt, state, latin1));
+    const latin1_bytes = try node_buffer.bytes_argument(rt, latin1);
+    try testing.expectEqualSlices(u8, &.{ 0x68, 0xe9, 0x3f }, latin1_bytes);
+    const to_wide = [_]Value{ source, undefined_value, text(rt, "ucs2") };
+    const wide = try call_state(rt, state, "transcode", &to_wide);
+    const wide_bytes = [_]u8{ 0x68, 0x00, 0xe9, 0x00, 0xac, 0x20 };
+    try testing.expectEqualSlices(u8, &wide_bytes, try node_buffer.bytes_argument(rt, wide));
+    const empty = try call_method(rt, buffer, "alloc", &.{value_module.from_number(0)});
+    const to_nothing = [_]Value{ empty, text(rt, "x"), text(rt, "y") };
+    const nothing = try call_state(rt, state, "transcode", &to_nothing);
+    try expect_number(try property(rt, nothing, "length"), 0);
+    const unsupported = [_]Value{ source, hex, text(rt, "utf8") };
+    try testing.expectError(error.Thrown, call_state(rt, state, "transcode", &unsupported));
+    const illegal = rt.pending_exception;
+    rt.pending_exception = undefined_value;
+    try expect_text(rt, try property(rt, illegal, "code"), "U_ILLEGAL_ARGUMENT_ERROR");
+    try expect_number(try property(rt, illegal, "errno"), 1);
+    const message = "Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR]";
+    try expect_text(rt, try property(rt, illegal, "message"), message);
+    const invalid = try call_method(rt, buffer, "from", &.{ text(rt, "41c3"), hex });
+    const invalid_arguments = [_]Value{ invalid, text(rt, "utf8"), text(rt, "utf16le") };
+    try testing.expectError(error.Thrown, call_state(rt, state, "transcode", &invalid_arguments));
+    const invalid_char = rt.pending_exception;
+    rt.pending_exception = undefined_value;
+    try expect_text(rt, try property(rt, invalid_char, "code"), "U_INVALID_CHAR_FOUND");
+    try expect_number(try property(rt, invalid_char, "errno"), 10);
+    const string_arguments = [_]Value{ text(rt, "hi"), text(rt, "utf8"), text(rt, "ucs2") };
+    try testing.expectError(error.Thrown, call_state(rt, state, "transcode", &string_arguments));
+    const wrong_type = rt.pending_exception;
+    rt.pending_exception = undefined_value;
+    try expect_text(rt, try property(rt, wrong_type, "code"), "ERR_INVALID_ARG_TYPE");
 }
