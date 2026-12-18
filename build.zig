@@ -6,6 +6,10 @@
 //                      runtime library files into zig-out/lib/jsn-runtime-x86_64 and
 //                      zig-out/lib/jsn-runtime-aarch64
 //   zig build test     runs every unit test
+//   zig build test-file -Dtest-files=<path>.test.zig,...
+//                      runs the unit tests of the test files named, in one
+//                      test binary, with -Dtest-filter=<text> to run only
+//                      the tests whose names hold the text
 //
 // The runtime is its own library file per processor, installed in the lib folder beside the bin
 // folder the compiler is in. The compiler reads the target processor's library file from there
@@ -54,6 +58,7 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
+    compiler.stack_size = 16 * 1024 * 1024;
     b.installArtifact(compiler);
 
     const measure = b.addExecutable(.{
@@ -65,6 +70,7 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
+    measure.stack_size = 16 * 1024 * 1024;
     b.installArtifact(measure);
 
     const unit_tests = b.addTest(.{
@@ -76,6 +82,7 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
+    unit_tests.stack_size = 16 * 1024 * 1024;
     add_runtime_library_paths(b, unit_tests.root_module, runtime_images);
     b.installArtifact(unit_tests);
     // The runtime's own tests, built for the host from src/runtime/runtime.zig with the LLVM
@@ -90,10 +97,246 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
+    runtime_tests.stack_size = 16 * 1024 * 1024;
     b.installArtifact(runtime_tests);
     const test_step = b.step("test", "Run every unit test of the compiler and the runtime.");
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
     test_step.dependOn(&b.addRunArtifact(runtime_tests).step);
+    add_test_file_step(b, target, optimize, runtime_images);
+}
+
+//
+// Registers the test-file step, which builds and runs the unit tests of the
+// test files -Dtest-files names, comma separated, or the one test file
+// -Dtest-file names, in one test binary, so fixing a handful of files' tests
+// compiles those files and what they import instead of every test in the
+// compiler and the runtime. -Dtest-filter narrows the run to the tests whose
+// names hold the text. A file that imports the build options gets the runtime
+// library paths in them, as the full unit tests do, because compiler tests
+// read the library files from disk; a build whose files import no build
+// options does not wait for the runtime images.
+//
+pub fn add_test_file_step(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    runtime_images: RuntimeImages,
+) void {
+    const step = b.step(
+        "test-file",
+        "Run the unit tests of the test files -Dtest-files names.",
+    );
+    const test_files = b.option(
+        []const u8,
+        "test-files",
+        "Comma-separated test files to build and run in one binary",
+    );
+    const test_file = b.option(
+        []const u8,
+        "test-file",
+        "The test file to build and run, such as src/runtime/builtins/node-stream.test.zig",
+    );
+    const listed = test_files orelse test_file orelse {
+        step.dependOn(&b.addFail(
+            "zig build test-file needs -Dtest-files=<path>.test.zig,...",
+        ).step);
+        return;
+    };
+    var paths: std.ArrayList([]const u8) = .empty;
+    var split = std.mem.splitScalar(u8, listed, ',');
+    while (split.next()) |path| {
+        const trimmed = std.mem.trim(u8, path, " ");
+        if (!std.mem.endsWith(u8, trimmed, ".test.zig")) {
+            step.dependOn(&b.addFail(
+                "every -Dtest-files entry must end in .test.zig",
+            ).step);
+            return;
+        }
+        paths.append(b.allocator, trimmed) catch {
+            return;
+        };
+    }
+    if (paths.items.len == 0) {
+        step.dependOn(&b.addFail(
+            "zig build test-file needs -Dtest-files=<path>.test.zig,...",
+        ).step);
+        return;
+    }
+    const test_filter = b.option(
+        []const u8,
+        "test-filter",
+        "Run only the tests whose names hold this text",
+    );
+    var filters: []const []const u8 = &.{};
+    if (test_filter) |filter| {
+        filters = &.{filter};
+    }
+    const options = b.addOptions();
+    options.addOptionPath("runtime_library_x86_64_path", runtime_images.x86_64);
+    options.addOptionPath("runtime_library_aarch64_path", runtime_images.aarch64);
+    var modules = std.StringHashMap(*std.Build.Module).init(b.allocator);
+    var root_source: std.ArrayList(u8) = .empty;
+    root_source.appendSlice(b.allocator, "comptime {\n") catch {
+        return;
+    };
+    for (paths.items, 0..) |path, index| {
+        _ = test_file_module(
+            b,
+            target,
+            optimize,
+            options,
+            &modules,
+            path,
+        ) orelse {
+            step.dependOn(&b.addFail(
+                "a -Dtest-files entry, or a file it imports, could not be read",
+            ).step);
+            return;
+        };
+        root_source.appendSlice(
+            b.allocator,
+            b.fmt("    _ = @import(\"test_file_{d}\");\n", .{index}),
+        ) catch {
+            return;
+        };
+    }
+    root_source.appendSlice(b.allocator, "}\n") catch {
+        return;
+    };
+    const write_files = b.addWriteFiles();
+    const root_module = b.createModule(.{
+        .root_source_file = write_files.add(
+            "test-files-root.zig",
+            root_source.items,
+        ),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (paths.items, 0..) |path, index| {
+        root_module.addImport(
+            b.fmt("test_file_{d}", .{index}),
+            modules.get(path).?,
+        );
+    }
+    var name: []const u8 = "test-files-tests";
+    if (paths.items.len == 1) {
+        const base_name = std.fs.path.basename(paths.items[0]);
+        name = b.fmt("{s}-tests", .{
+            base_name[0 .. base_name.len - ".test.zig".len],
+        });
+    }
+    const file_tests = b.addTest(.{
+        .name = name,
+        .root_module = root_module,
+        .filters = filters,
+        .use_llvm = true,
+    });
+    file_tests.stack_size = 16 * 1024 * 1024;
+    step.dependOn(&b.addRunArtifact(file_tests).step);
+}
+
+//
+// Returns the module rooted at the file `path` names, for the test-file step,
+// with an import-table entry for every file it imports by a relative path,
+// each entry the module of that file, built the same way. Rooting a build at
+// one test file alone leaves its imports from folders above its own outside
+// the module path, which Zig refuses; giving every imported file its own
+// module, entered in the import table under the exact text of the import,
+// keeps each file's imports resolvable while only the chosen test file and
+// what it reaches are compiled. Files imported more than once, and import
+// cycles, share one module. Gives null when a file cannot be read.
+//
+pub fn test_file_module(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    options: *std.Build.Step.Options,
+    modules: *std.StringHashMap(*std.Build.Module),
+    path: []const u8,
+) ?*std.Build.Module {
+    if (modules.get(path)) |held| {
+        return held;
+    }
+    const module = b.createModule(.{
+        .root_source_file = b.path(path),
+        .target = target,
+        .optimize = optimize,
+    });
+    modules.put(path, module) catch {
+        return null;
+    };
+    const source = b.build_root.handle.readFileAlloc(
+        b.graph.io,
+        path,
+        b.allocator,
+        .limited(64 * 1024 * 1024),
+    ) catch {
+        return null;
+    };
+    if (std.mem.indexOf(u8, source, "@import(\"build_options\")") != null) {
+        module.addOptions("build_options", options);
+    }
+    var rest = source;
+    while (std.mem.indexOf(u8, rest, "@import(\"")) |at| {
+        rest = rest[at + "@import(\"".len ..];
+        const end = std.mem.indexOfScalar(u8, rest, '"') orelse {
+            break;
+        };
+        const import_path = rest[0..end];
+        rest = rest[end..];
+        if (!std.mem.endsWith(u8, import_path, ".zig")) {
+            continue;
+        }
+        const joined = std.fs.path.join(b.allocator, &.{
+            std.fs.path.dirname(path) orelse ".",
+            import_path,
+        }) catch {
+            return null;
+        };
+        const resolved = normalised_path(b, joined) orelse {
+            return null;
+        };
+        const imported = test_file_module(
+            b,
+            target,
+            optimize,
+            options,
+            modules,
+            resolved,
+        ) orelse {
+            return null;
+        };
+        module.addImport(import_path, imported);
+    }
+    return module;
+}
+
+//
+// Returns `path` with its "." and ".." parts folded away, so the same file
+// reached by different relative imports is one module in the test-file step.
+// Gives null when the path climbs above the repository root.
+//
+pub fn normalised_path(b: *std.Build, path: []const u8) ?[]const u8 {
+    var parts: std.ArrayList([]const u8) = .empty;
+    var split = std.mem.splitScalar(u8, path, '/');
+    while (split.next()) |part| {
+        if (part.len == 0 or std.mem.eql(u8, part, ".")) {
+            continue;
+        }
+        if (std.mem.eql(u8, part, "..")) {
+            if (parts.items.len == 0) {
+                return null;
+            }
+            _ = parts.pop();
+            continue;
+        }
+        parts.append(b.allocator, part) catch {
+            return null;
+        };
+    }
+    return std.mem.join(b.allocator, "/", parts.items) catch {
+        return null;
+    };
 }
 
 //
