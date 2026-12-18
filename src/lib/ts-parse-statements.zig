@@ -87,7 +87,7 @@ pub fn parse_statement_list_item(
             return parse_classes.parse_class(gpa, parser, .declaration);
         }
         if (try parse_ambient.is_ambient_declaration_start(gpa, parser)) {
-            try parse_ambient.parse_ambient_declaration(gpa, parser);
+            _ = try parse_ambient.parse_ambient_declaration(gpa, parser);
             return parser_module.add_node(gpa, parser, location, .empty_statement);
         }
         if (try parse_namespaces.is_namespace_declaration_start(gpa, parser)) {

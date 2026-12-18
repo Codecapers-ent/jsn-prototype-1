@@ -70,42 +70,53 @@ pub fn is_declaration_word(token: *const Token) bool {
 
 //
 // Parses an ambient declaration from its `declare`, the current token, which
-// is_ambient_declaration_start accepted, and erases it.
+// is_ambient_declaration_start accepted, and erases it. Returns whether it declares a value, as
+// parse_ambient_element does.
 //
-pub fn parse_ambient_declaration(gpa: Allocator, parser: *Parser) ParseError!void {
+pub fn parse_ambient_declaration(gpa: Allocator, parser: *Parser) ParseError!bool {
     assert(is_contextual_word(&parser.current, "declare"));
 
     try parser_module.advance(gpa, parser);
-    try parse_ambient_element(gpa, parser);
+    const declares_value = try parse_ambient_element(gpa, parser);
     assert(parser.previous_end > 0);
+    return declares_value;
 }
 
 //
 // Parses the declaration that follows `declare`, or that stands in an ambient namespace or module,
 // and erases it: a variable, function, class, enum, namespace, module or global declaration, an
-// interface or a type alias.
+// interface or a type alias. Returns whether it declares a value: a variable, function, class or
+// enum, or a namespace, module or global whose body declares one. TypeScript counts such a
+// declaration as instantiating the namespace that holds it, as its getModuleInstanceState does,
+// so that namespace still gets its object. jsn reads one file at a time, as transpileModule does,
+// so a `const enum` counts too.
 //
-pub fn parse_ambient_element(gpa: Allocator, parser: *Parser) ParseError!void {
+pub fn parse_ambient_element(gpa: Allocator, parser: *Parser) ParseError!bool {
     const token = &parser.current;
     if (parser_module.is_keyword(parser, .@"const")) {
         const next = try parser_module.peek(gpa, parser);
         if (is_contextual_word(next, "enum")) {
-            return parse_ambient_enum_declaration(gpa, parser);
+            try parse_ambient_enum_declaration(gpa, parser);
+            return true;
         }
     }
     const is_variable = parser_module.is_keyword(parser, .@"var") or
         parser_module.is_keyword(parser, .let) or parser_module.is_keyword(parser, .@"const");
     if (is_variable) {
-        return parse_ambient_variable_declaration(gpa, parser);
+        try parse_ambient_variable_declaration(gpa, parser);
+        return true;
     }
     if (parser_module.is_keyword(parser, .function)) {
-        return parse_ambient_function_declaration(gpa, parser);
+        try parse_ambient_function_declaration(gpa, parser);
+        return true;
     }
     if (parser_module.is_keyword(parser, .class) or is_contextual_word(token, "abstract")) {
-        return parse_ambient_class_declaration(gpa, parser);
+        try parse_ambient_class_declaration(gpa, parser);
+        return true;
     }
     if (is_contextual_word(token, "enum")) {
-        return parse_ambient_enum_declaration(gpa, parser);
+        try parse_ambient_enum_declaration(gpa, parser);
+        return true;
     }
     if (is_contextual_word(token, "namespace") or is_contextual_word(token, "module")) {
         return parse_ambient_module_declaration(gpa, parser);
@@ -116,7 +127,8 @@ pub fn parse_ambient_element(gpa: Allocator, parser: *Parser) ParseError!void {
     }
     if (token.kind == .identifier) {
         if (try parse_type_declarations.is_type_declaration_start(gpa, parser)) {
-            return parse_type_declarations.parse_type_declaration(gpa, parser);
+            try parse_type_declarations.parse_type_declaration(gpa, parser);
+            return false;
         }
     }
     return parser_module.fail(parser, token.location, "Expected a declaration here.");
@@ -330,9 +342,9 @@ pub fn parse_ambient_enum_declaration(gpa: Allocator, parser: *Parser) ParseErro
 //
 // Parses an ambient namespace or module declaration, `namespace` or `module` and a name with any
 // number of `.` and names, then its body, or `module` and a string with a body or a `;`, and
-// erases it.
+// erases it. Returns whether its body declares a value.
 //
-pub fn parse_ambient_module_declaration(gpa: Allocator, parser: *Parser) ParseError!void {
+pub fn parse_ambient_module_declaration(gpa: Allocator, parser: *Parser) ParseError!bool {
     assert(parser.current.kind == .identifier);
 
     const is_module = is_contextual_word(&parser.current, "module");
@@ -340,7 +352,8 @@ pub fn parse_ambient_module_declaration(gpa: Allocator, parser: *Parser) ParseEr
     if (is_module and parser.current.kind == .string_literal) {
         try parser_module.advance(gpa, parser);
         if (parser.current.kind != .left_brace) {
-            return parser_module.consume_semicolon(gpa, parser);
+            try parser_module.consume_semicolon(gpa, parser);
+            return false;
         }
         return parse_ambient_module_body(gpa, parser);
     }
@@ -348,19 +361,21 @@ pub fn parse_ambient_module_declaration(gpa: Allocator, parser: *Parser) ParseEr
     while (try parser_module.eat(gpa, parser, .period)) {
         _ = try parser_module.expect(gpa, parser, .identifier, "Expected a name here.");
     }
-    try parse_ambient_module_body(gpa, parser);
+    const declares_value = try parse_ambient_module_body(gpa, parser);
     assert(parser.previous_end > 0);
+    return declares_value;
 }
 
 //
 // Parses the body of an ambient namespace, module or global declaration, its elements between
-// `{` and `}`, and erases it.
+// `{` and `}`, and erases it. Returns whether any element declares a value.
 //
-pub fn parse_ambient_module_body(gpa: Allocator, parser: *Parser) ParseError!void {
+pub fn parse_ambient_module_body(gpa: Allocator, parser: *Parser) ParseError!bool {
     if (parser.current.kind != .left_brace) {
         return parser_module.fail(parser, parser.current.location, "Expected `{` here.");
     }
     try parser_module.advance(gpa, parser);
+    var declares_value = false;
     while (parser.current.kind != .right_brace) {
         if (parser.current.kind == .end_of_file) {
             return parser_module.fail(parser, parser.current.location, "Expected `}` here.");
@@ -368,33 +383,39 @@ pub fn parse_ambient_module_body(gpa: Allocator, parser: *Parser) ParseError!voi
         if (try parser_module.eat(gpa, parser, .semicolon)) {
             continue;
         }
-        try parse_ambient_module_element(gpa, parser);
+        if (try parse_ambient_module_element(gpa, parser)) {
+            declares_value = true;
+        }
     }
     try parser_module.advance(gpa, parser);
     assert(parser.previous_end > 0);
+    return declares_value;
 }
 
 //
 // Parses one element of an ambient namespace or module body and erases it: an import, an export
 // of names, `export =` or `export as namespace`, or a declaration with an optional `export`,
-// `default` and `declare` before it.
+// `default` and `declare` before it. Returns whether it declares a value; an import or an export
+// that is no declaration declares none.
 //
-pub fn parse_ambient_module_element(gpa: Allocator, parser: *Parser) ParseError!void {
+pub fn parse_ambient_module_element(gpa: Allocator, parser: *Parser) ParseError!bool {
     assert(parser.current.kind != .right_brace);
 
     if (parser_module.is_keyword(parser, .import)) {
-        return parse_ambient_import(gpa, parser);
+        try parse_ambient_import(gpa, parser);
+        return false;
     }
     if (try parser_module.eat_keyword(gpa, parser, .@"export")) {
         if (try __parse_ambient_module_element_export(gpa, parser)) {
-            return;
+            return false;
         }
     }
     if (try is_ambient_declaration_start(gpa, parser)) {
         try parser_module.advance(gpa, parser);
     }
-    try parse_ambient_element(gpa, parser);
+    const declares_value = try parse_ambient_element(gpa, parser);
     assert(parser.previous_end > 0);
+    return declares_value;
 }
 
 //

@@ -121,7 +121,7 @@ fn expect_erased(
     try init_test_parser(gpa, &test_parser, source);
     defer deinit_test_parser(gpa, &test_parser);
 
-    try function(gpa, &test_parser.parser);
+    _ = try function(gpa, &test_parser.parser);
     try expectEqual(kind, test_parser.parser.current.kind);
     try expectEqual(line, test_parser.parser.current.location.line);
     try expectEqual(column, test_parser.parser.current.location.column);
@@ -207,7 +207,21 @@ fn parse_declaration_with_allocator(gpa: Allocator, source: []const u8) !void {
     var test_parser: TestParser = undefined;
     try init_test_parser(gpa, &test_parser, source);
     defer deinit_test_parser(gpa, &test_parser);
-    try parse_ambient.parse_ambient_declaration(gpa, &test_parser.parser);
+    _ = try parse_ambient.parse_ambient_declaration(gpa, &test_parser.parser);
+}
+
+//
+// Calls `function`, as function(gpa, parser), on `source` and checks that it returns `expected`,
+// whether the declaration declares a value, and reads all of `source`.
+//
+fn expect_value(source: []const u8, comptime function: anytype, expected: bool) !void {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, source);
+    defer deinit_test_parser(gpa, &test_parser);
+
+    try expectEqual(expected, try function(gpa, &test_parser.parser));
+    try expectEqual(.end_of_file, test_parser.parser.current.kind);
 }
 
 test "is_ambient_declaration_start needs `declare` and a declaration word on its line" {
@@ -252,6 +266,43 @@ test "parse_ambient_element reads each kind of declaration" {
     try expect_erased("type B = 1;", function, .end_of_file, 1, 12);
     try expect_type_error("type = 1", function, 1, 1, "Expected a declaration here.");
     try expect_type_error("(a)", function, 1, 1, "Expected a declaration here.");
+}
+
+test "parse_ambient_declaration and parse_ambient_element say whether a value is declared" {
+    const declaration = parse_ambient.parse_ambient_declaration;
+    try expect_value("declare var a;", declaration, true);
+    try expect_value("declare interface B {}", declaration, false);
+    const function = parse_ambient.parse_ambient_element;
+    try expect_value("let a;", function, true);
+    try expect_value("const a: 1;", function, true);
+    try expect_value("const enum B { C }", function, true);
+    try expect_value("function a(): void;", function, true);
+    try expect_value("class B {}", function, true);
+    try expect_value("abstract class B {}", function, true);
+    try expect_value("enum B { C }", function, true);
+    try expect_value("namespace N { var a: 1 }", function, true);
+    try expect_value("namespace N { interface B {} }", function, false);
+    try expect_value("module \"m\";", function, false);
+    try expect_value("global { var a: 1 }", function, true);
+    try expect_value("global { type B = 1; }", function, false);
+    try expect_value("interface B {}", function, false);
+    try expect_value("type B = 1;", function, false);
+}
+
+test "the ambient module rules say whether their body declares a value" {
+    const declaration = parse_ambient.parse_ambient_module_declaration;
+    try expect_value("namespace N.O { function a(): void }", declaration, true);
+    try expect_value("namespace N {}", declaration, false);
+    try expect_value("module \"m\" { var a: 1 }", declaration, true);
+    try expect_value("module \"m\"", declaration, false);
+    const body = parse_ambient.parse_ambient_module_body;
+    try expect_value("{ ; interface B {} class B {} }", body, true);
+    try expect_value("{ ; type B = 1; }", body, false);
+    const element = parse_ambient.parse_ambient_module_element;
+    try expect_value("import \"m\";", element, false);
+    try expect_value("export { a };", element, false);
+    try expect_value("export declare var a;", element, true);
+    try expect_value("export namespace N { export type B = 1; }", element, false);
 }
 
 test "parse_ambient_variable_declaration reads names, types and literal initializers" {
