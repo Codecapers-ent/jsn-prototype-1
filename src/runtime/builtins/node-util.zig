@@ -28,6 +28,7 @@ const inspect_module = @import("../inspect.zig");
 const iteration = @import("../iteration.zig");
 const node_modules = @import("node-modules.zig");
 const node_os = @import("node-os.zig");
+const node_uv_errors = @import("node-uv-errors.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const operators = @import("../operators.zig");
@@ -421,9 +422,9 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
     const state = node_shared.make_state(rt);
     const error_names = [_][]const u8{
         "ERR_FALSY_VALUE_REJECTION", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE",
-        "kValidateObjectAllowArray", "validateAbortSignal",  "validateBoolean",
-        "validateFunction",          "validateObject",       "validateOneOf",
-        "validateString",
+        "ERR_OUT_OF_RANGE",          "kValidateObjectAllowArray", "validateAbortSignal",
+        "validateBoolean",           "validateFunction",     "validateNumber",
+        "validateObject",            "validateOneOf",        "validateString",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 0, name);
@@ -458,8 +459,9 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
         "stripVTControlCharacters",           "styleText",
         "inherits",         "callbackify",    "promisify",
         "deprecate",        "debuglog",       "debug",
-        "convertProcessSignalToExitCode",     "parseEnv",
-        "isDeepStrictEqual",                  "isPartialDeepStrictEqual",
+        "convertProcessSignalToExitCode",     "getSystemErrorMap",
+        "getSystemErrorName",                 "getSystemErrorMessage",
+        "parseEnv",                           "isDeepStrictEqual",                  "isPartialDeepStrictEqual",
         "markPromiseAsHandled",               "aborted",
         "transferableAbortSignal",            "transferableAbortController",
         "types",            "debounce",       "throttle",
@@ -815,6 +817,30 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
     set_state_value(rt, state, "convertProcessSignalToExitCode", convert);
     const parse_env = node_shared.make_plain_function(rt, parse_env_body, "parseEnv", 1, state);
     set_state_value(rt, state, "parseEnv", parse_env);
+    const error_map = node_shared.make_plain_function(
+        rt,
+        get_system_error_map_body,
+        "getSystemErrorMap",
+        0,
+        state,
+    );
+    set_state_value(rt, state, "getSystemErrorMap", error_map);
+    const error_name = node_shared.make_plain_function(
+        rt,
+        get_system_error_name_body,
+        "getSystemErrorName",
+        1,
+        state,
+    );
+    set_state_value(rt, state, "getSystemErrorName", error_name);
+    const error_message = node_shared.make_plain_function(
+        rt,
+        get_system_error_message_body,
+        "getSystemErrorMessage",
+        1,
+        state,
+    );
+    set_state_value(rt, state, "getSystemErrorMessage", error_message);
     try create_promisify(rt, state);
     try create_codes_warned(rt, state);
     const deprecate = node_shared.make_plain_function(rt, deprecate_body, "deprecate", 3, state);
@@ -2713,6 +2739,78 @@ pub fn convert_process_signal_to_exit_code_body(rt: *Runtime, call: *const Nativ
 }
 
 //
+// Checks `err` as node's getSystemErrorName and getSystemErrorMessage do: validateNumber
+// names it "err", and a number that is not a negative safe integer throws
+// ERR_OUT_OF_RANGE. Returns the integer.
+//
+pub fn validate_system_error(rt: *Runtime, state: Value, err: Value) Thrown!f64 {
+    const name = node_shared.text_value(rt, "err");
+    _ = try call_module_value(rt, state, "validateNumber", &.{ err, name });
+    assert(value_module.is_number(err));
+    const number = value_module.to_number_unchecked(err);
+    const is_safe_integer = std.math.isFinite(number) and @trunc(number) == number and
+        @abs(number) <= 9007199254740991;
+    if (number >= 0 or !is_safe_integer) {
+        const range = node_shared.text_value(rt, "a negative integer");
+        return throw_node_error(rt, state, "ERR_OUT_OF_RANGE", &.{ name, range, err });
+    }
+    return number;
+}
+
+//
+// getSystemErrorName(err): validates err, then gives the name node's error map holds for
+// it, from node-uv-errors.zig for the system jsn runs on, or "Unknown system error <err>".
+//
+pub fn get_system_error_name_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const err = argument(call, 0);
+    const number = try validate_system_error(rt, state, err);
+    const code: i64 = @intFromFloat(number);
+    if (node_uv_errors.find_by_code(code, rt.platform.os)) |entry| {
+        return node_shared.finish_construct(made, node_shared.text_value(rt, entry.name));
+    }
+    const prefix = node_shared.text_value(rt, "Unknown system error ");
+    const text_value = try operators.add(rt, prefix, err);
+    return node_shared.finish_construct(made, text_value);
+}
+
+//
+// getSystemErrorMessage(err): validates err, then gives the message uv_strerror_r gives
+// for it on the system jsn runs on. Node's binding reads err as a 32-bit integer, which
+// saturates on the systems node builds for, so a code past that range is clamped here.
+//
+pub fn get_system_error_message_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const number = try validate_system_error(rt, state, argument(call, 0));
+    const lowest: f64 = @floatFromInt(std.math.minInt(i32));
+    const code: i32 = @intFromFloat(@max(number, lowest));
+    var buffer: [50]u8 = undefined;
+    const message = node_uv_errors.message_for(code, rt.platform.os, &buffer);
+    return node_shared.finish_construct(made, node_shared.text_value(rt, message));
+}
+
+//
+// getSystemErrorMap(): a new Map from each code of node-uv-errors.zig on the system jsn
+// runs on to a [name, message] array, built in the table's order as node's GetErrMap
+// builds it.
+//
+pub fn get_system_error_map_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const map = try node_shared.make_map(rt);
+    for (node_uv_errors.uv_errors) |entry| {
+        const pair = node_shared.make_array(rt);
+        array_module.append(rt, pair, node_shared.text_value(rt, entry.name));
+        array_module.append(rt, pair, node_shared.text_value(rt, entry.message));
+        const code: f64 = @floatFromInt(node_uv_errors.code_on(entry, rt.platform.os));
+        const key = value_module.from_number(code);
+        _ = try node_shared.call_map(rt, map, "set", &.{ key, pair });
+    }
+    return node_shared.finish_construct(made, map);
+}
+
+//
 // parseEnv(content): validates content with validateString and gives the keys and values
 // node's Dotenv::ParseContent finds in it, from src/node_dotenv.cc in v26.15.0, as a
 // null-prototype object with the keys in the byte order of node's std::map. The content
@@ -3098,7 +3196,9 @@ pub fn make_default_object(rt: *Runtime, state: Value) Thrown!Value {
         "callbackify",       "convertProcessSignalToExitCode",
         "debug",             "debuglog",
         "deprecate",         "format",         "styleText",
-        "formatWithOptions", "inherits",       "inspect",
+        "formatWithOptions", "getSystemErrorMap",
+        "getSystemErrorName",                  "getSystemErrorMessage",
+        "inherits",          "inspect",
         "isDeepStrictEqual", "isPartialDeepStrictEqual",
         "markPromiseAsHandled",                "promisify",
         "stripVTControlCharacters",            "transferableAbortSignal",

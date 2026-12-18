@@ -118,6 +118,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-url-parser.zig` | The WHATWG URL parser, host parser, punycode and percent encoding the URL classes run on. |
 | `node-url-pattern.zig` | The URL pattern compiler: a component pattern to a regular expression source and its group names. |
 | `node-util.zig` | `node:util`: `inspect`, `format`, `promisify`, `callbackify`, `deprecate`, `styleText` and the rest. |
+| `node-uv-errors.zig` | libuv's error table, with each name's message and code on Linux, macOS and Windows, for `util.getSystemErrorName`, `getSystemErrorMap` and `getSystemErrorMessage`. |
 | `node-buffer-binding.zig` | `node:internal/buffer-binding`: the slices, writes, compare, copy, fill, search and swap helpers of `node:buffer`. |
 | `node-internal-buffer.zig` | `node:internal/buffer`: `FastBuffer` and the number reads and writes on `Buffer.prototype`. |
 | `node-buffer-module.zig` | `node:buffer`: `Buffer`, `constants`, `transcode`, `isUtf8`, `isAscii` and `isLatin1`. |

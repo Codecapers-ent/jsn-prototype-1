@@ -1,5 +1,6 @@
 // The smaller helpers of node:util: inherits, debounce, throttle, aborted, debuglog,
-// convertProcessSignalToExitCode and the text encoders it shares with the globals.
+// convertProcessSignalToExitCode, the system error functions and the text encoders it
+// shares with the globals.
 import util from "node:util";
 
 function Animal() {}
@@ -42,4 +43,17 @@ try {
   util.convertProcessSignalToExitCode("SIGNOTASIGNAL");
 } catch (error) {
   console.log(error.code, error.message);
+}
+
+const errorMap = util.getSystemErrorMap();
+const [noEntryCode] = [...errorMap].find(([, [name]]) => name === "ENOENT");
+console.log(errorMap.size, errorMap === util.getSystemErrorMap(), errorMap.get(noEntryCode));
+console.log(util.getSystemErrorName(noEntryCode), util.getSystemErrorMessage(noEntryCode));
+console.log(util.getSystemErrorName(-4095), util.getSystemErrorMessage(-4095), util.getSystemErrorName(-1234), util.getSystemErrorMessage(-1234));
+for (const value of [0, -1.5, "x"]) {
+  try {
+    util.getSystemErrorName(value);
+  } catch (error) {
+    console.log(error.code, error.message);
+  }
 }
