@@ -38,6 +38,7 @@ test "the errors a malformed string reports" {
         .{ "2020-01-01T00:00Z[!foo=bar]", error.UnrecognizedCritical },
         .{ "2020-01-01T00:00Z[!u-ca=iso8601][u-ca=gregory]", error.DuplicateCriticalCalendar },
         .{ "2020-01-01T00:00:00+01:00:00.1234567891", error.FractionalTimeMoreThanNineDigits },
+        .{ "1970-01-01T00:00:00.1234567890", error.FractionalTimeMoreThanNineDigits },
     };
     for (cases) |case| {
         try std.testing.expectError(case[1], parse.parse_ixdtf(case[0], .date_time));

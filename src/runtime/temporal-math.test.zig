@@ -51,6 +51,8 @@ test "division to a Number and increment checks" {
     try testing.expectEqual(@as(f64, 1.5), temporal_math.divide_to_number(3, 2));
     try testing.expectEqual(@as(f64, 1e-9), temporal_math.divide_to_number(1, 1_000_000_000));
     try testing.expectEqual(@as(f64, 9007199254740994), temporal_math.divide_to_number(9007199254740993999, 1000));
+    try testing.expectEqual(@as(f64, 2.5), temporal_math.divide_to_number(100_000_000_000_000_000_000, 40_000_000_000_000_000_000));
+    try testing.expectEqual(@as(f64, -0.75), temporal_math.divide_to_number(-3 << 60, 4 << 60));
     try testing.expectEqual(@as(?temporal_math.IncrementProblem, null), temporal_math.validate_increment(15, 60, false));
     try testing.expectEqual(@as(?temporal_math.IncrementProblem, .exceeds_maximum), temporal_math.validate_increment(60, 60, false));
     try testing.expectEqual(@as(?temporal_math.IncrementProblem, null), temporal_math.validate_increment(60, 60, true));

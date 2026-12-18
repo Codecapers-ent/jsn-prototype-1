@@ -132,6 +132,11 @@ test "until, since, toPlainDate and the strings" {
     const sample = try value_of(from(rt, text(rt, "2024-02"), undefined_value));
     const other = text(rt, "2026-07");
     try expect_string(rt, method(rt, "until", sample, &.{other}), "Duration", "P2Y5M");
+    // The same month gives a zero duration, even at the latest month, whose first day the
+    // difference could not otherwise step past.
+    try expect_string(rt, method(rt, "until", sample, &.{text(rt, "2024-02")}), "Duration", "PT0S");
+    const latest = try value_of(from(rt, text(rt, "+275760-09"), undefined_value));
+    try expect_string(rt, method(rt, "until", latest, &.{text(rt, "+275760-09")}), "Duration", "PT0S");
     try expect_string(rt, method(rt, "since", sample, &.{ other, object_with(rt, &.{.{ "largestUnit", text(rt, "month") }}) }), "Duration", "-P29M");
     try expect_string(rt, method(rt, "until", sample, &.{ other, object_with(rt, &.{ .{ "smallestUnit", text(rt, "year") }, .{ "roundingMode", text(rt, "ceil") } }) }), "Duration", "P3Y");
     try test_runtime.expect_thrown(rt, method(rt, "until", sample, &.{ other, object_with(rt, &.{.{ "largestUnit", text(rt, "day") }}) }), "RangeError");

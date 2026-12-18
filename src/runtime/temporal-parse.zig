@@ -670,11 +670,17 @@ fn check_time_ambiguity(source: []const u8) Error!void {
 }
 
 //
-// temporal_rs's parse_ixdtf: one production and the checks Temporal adds to it.
+// temporal_rs's parse_ixdtf: one production and the checks Temporal adds to it, a time or
+// an offset with more than nine fraction digits among them.
 //
 pub fn parse_ixdtf(source: []const u8, variant: Variant) Error!Record {
     var annotations = Annotations{};
     var record = try parse_variant(source, variant, &annotations);
+    if (record.time) |time| {
+        if (time.fraction) |fraction| {
+            if (fraction.nanoseconds() == null) return error.FractionalTimeMoreThanNineDigits;
+        }
+    }
     if (record.offset) |offset| switch (offset) {
         .offset => |found| if (found.fraction) |fraction| {
             if (fraction.nanoseconds() == null) return error.FractionalTimeMoreThanNineDigits;

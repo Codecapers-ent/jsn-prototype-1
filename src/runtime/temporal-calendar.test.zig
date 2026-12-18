@@ -107,4 +107,15 @@ test "rounding a difference" {
     try expect_duration(.{ .weeks = 50 }, try temporal_calendar.round_difference(start, end, weekly, .week, .day, 7, .ceil));
     try expect_duration(.{}, try temporal_calendar.round_difference(start, start, .{}, .year, .month, 1, .ceil));
     try testing.expectError(error.OutOfRange, temporal_calendar.round_difference(date(275760, 9, 1), date(275760, 9, 13), .{ .days = 12 }, .year, .year, 1, .ceil));
+    // Rounding to days counts whole days, so it needs no window past the latest date.
+    try expect_duration(.{ .days = 12 }, try temporal_calendar.round_difference(date(275760, 9, 1), date(275760, 9, 13), .{ .days = 12 }, .day, .day, 1, .ceil));
+}
+
+test "the total of a difference in a calendar unit" {
+    const ends: temporal_calendar.DateTimeEnds = .{ .origin = date(2024, 1, 1), .dest = date(2024, 2, 15) };
+    try testing.expectEqual(@as(f64, 1.4827586206896552), try temporal_calendar.total_calendar_difference(ends, .{ .months = 1, .days = 14 }, 1, .month));
+    const year: temporal_calendar.DateTimeEnds = .{ .origin = date(2024, 1, 1), .dest = date(2025, 1, 1) };
+    try testing.expectEqual(@as(f64, 1), try temporal_calendar.total_calendar_difference(year, .{ .years = 1 }, 1, .year));
+    const back: temporal_calendar.DateTimeEnds = .{ .origin = date(2024, 3, 1), .dest = date(2024, 2, 15) };
+    try testing.expectEqual(@as(f64, -0.5172413793103449), try temporal_calendar.total_calendar_difference(back, .{ .days = -15 }, -1, .month));
 }

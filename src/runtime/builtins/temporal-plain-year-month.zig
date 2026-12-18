@@ -308,6 +308,9 @@ pub fn difference(rt: *Runtime, call: *const NativeCall, comptime method: []cons
     if (temporal_math.larger(largest, smallest) != largest) {
         return temporal.throw_temporal(rt, .range_error, "smallestUnit was larger than largestunit in DifferenceeSettings");
     }
+    if (temporal_calendar.compare(date, other) == 0) {
+        return temporal_duration.create(rt, &duration_record.Record{}, undefined_value);
+    }
     const start = try first_day(rt, date);
     const end = try first_day(rt, other);
     const mode = if (is_since) temporal_math.negate_mode(given_mode) else given_mode;
