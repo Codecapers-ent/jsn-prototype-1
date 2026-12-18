@@ -57,7 +57,58 @@ pub const Parser = struct {
     length: usize,
     position: usize,
     buffer: std.ArrayList(u16),
+
+    //
+    // The text parsed, which a parse record's source is cut from.
+    //
+    text: Value = undefined_value,
+
+    //
+    // Whether to make a JSON Parse Record for each value, as JSON.parse does with a reviver.
+    //
+    recording: bool = false,
+
+    //
+    // The parse record of the value parsed last, when recording.
+    //
+    last_record: Value = undefined_value,
 };
+
+//
+// The elements of a JSON Parse Record, kept as an array so the collector sees them: the value
+// parsed, the source text of a primitive (else undefined), the records of an array's elements
+// (else undefined) and, for an object, a null-prototype object from each member's name to its
+// record, the last member of a name winning (else undefined).
+//
+pub const parse_record = struct {
+    pub const value: f64 = 0;
+    pub const source: f64 = 1;
+    pub const elements: f64 = 2;
+    pub const entries: f64 = 3;
+};
+
+//
+// Makes a JSON Parse Record (CreateJSONParseRecord) from its parts.
+//
+pub fn create_parse_record(rt: *Runtime, value: Value, source: Value, elements: Value, entries: Value) Value {
+    assert(source == undefined_value or !value_module.is_object(value));
+    const record = array.create_array(rt, 0);
+    array.append(rt, record, value);
+    array.append(rt, record, source);
+    array.append(rt, record, elements);
+    array.append(rt, record, entries);
+    assert(array.length_of(record) == 4);
+    return record;
+}
+
+//
+// Reads one part of a parse record.
+//
+pub fn record_part(rt: *Runtime, record: Value, part: f64) Value {
+    assert(value_module.is_object(record));
+    assert(part >= parse_record.value and part <= parse_record.entries);
+    return object.get_property(rt, record, object.key_from_number(rt, part)) catch unreachable;
+}
 
 //
 // JSON.parse(text, reviver): parses the text and, with a callable reviver, walks the result
@@ -73,6 +124,8 @@ pub fn parse(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         .length = string.units_length(units),
         .position = 0,
         .buffer = .empty,
+        .text = text,
+        .recording = object.is_callable(reviver),
     };
     defer parser.buffer.deinit(runtime_state.system_allocator(rt));
     skip_white_space(&parser);
@@ -87,7 +140,7 @@ pub fn parse(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const root = object.create_plain_object(rt);
     const empty = string.string_from_latin1(rt, "");
     try object.create_data_property_or_throw(rt, root, object.key_from_string(rt, empty), result);
-    return internalize(rt, root, object.key_from_string(rt, empty), reviver);
+    return internalize(rt, root, object.key_from_string(rt, empty), reviver, parser.last_record);
 }
 
 //
@@ -200,13 +253,28 @@ pub fn parse_value(parser: *Parser) Thrown!Value {
     if (parser.position >= parser.length) {
         return unexpected(parser);
     }
-    switch (peek(parser)) {
-        '{' => {
-            return parse_object(parser);
-        },
-        '[' => {
-            return parse_array(parser);
-        },
+    const unit = peek(parser);
+    if (unit == '{') {
+        return parse_object(parser);
+    }
+    if (unit == '[') {
+        return parse_array(parser);
+    }
+    const start = parser.position;
+    const value = try parse_primitive(parser, unit);
+    if (parser.recording) {
+        const source = string.substring(rt, parser.text, @intCast(start), @intCast(parser.position));
+        parser.last_record = create_parse_record(rt, value, source, undefined_value, undefined_value);
+    }
+    return value;
+}
+
+//
+// Parses a JSON string, number, boolean or null starting with `unit`.
+//
+pub fn parse_primitive(parser: *Parser, unit: u16) Thrown!Value {
+    assert(unit != '{' and unit != '[');
+    switch (unit) {
         '"' => {
             return parse_string(parser);
         },
@@ -234,6 +302,12 @@ pub fn parse_value(parser: *Parser) Thrown!Value {
 pub fn parse_object(parser: *Parser) Thrown!Value {
     const rt = parser.rt;
     const result = object.create_plain_object(rt);
+    var entries = undefined_value;
+    if (parser.recording) {
+        entries = object.create_object(rt, value_module.null_value);
+        parser.last_record = create_parse_record(rt, result, undefined_value, undefined_value, entries);
+    }
+    const record = parser.last_record;
     parser.position += 1;
     skip_white_space(parser);
     if (peek(parser) == '}' and parser.position < parser.length) {
@@ -254,6 +328,10 @@ pub fn parse_object(parser: *Parser) Thrown!Value {
         skip_white_space(parser);
         const member = try parse_value(parser);
         try object.create_data_property_or_throw(rt, result, object.key_from_string(rt, name), member);
+        if (parser.recording) {
+            try object.create_data_property_or_throw(rt, entries, object.key_from_string(rt, name), parser.last_record);
+            parser.last_record = record;
+        }
         skip_white_space(parser);
         if (parser.position >= parser.length) {
             return unexpected(parser);
@@ -276,6 +354,12 @@ pub fn parse_object(parser: *Parser) Thrown!Value {
 pub fn parse_array(parser: *Parser) Thrown!Value {
     const rt = parser.rt;
     const result = array.create_array(rt, 0);
+    var elements = undefined_value;
+    if (parser.recording) {
+        elements = array.create_array(rt, 0);
+        parser.last_record = create_parse_record(rt, result, undefined_value, elements, undefined_value);
+    }
+    const record = parser.last_record;
     parser.position += 1;
     skip_white_space(parser);
     if (peek(parser) == ']' and parser.position < parser.length) {
@@ -286,6 +370,10 @@ pub fn parse_array(parser: *Parser) Thrown!Value {
         skip_white_space(parser);
         const element = try parse_value(parser);
         array.append(rt, result, element);
+        if (parser.recording) {
+            array.append(rt, elements, parser.last_record);
+            parser.last_record = record;
+        }
         skip_white_space(parser);
         if (parser.position >= parser.length) {
             return unexpected(parser);
@@ -445,20 +533,43 @@ pub fn parse_number(parser: *Parser) Thrown!Value {
 }
 
 //
-// InternalizeJSONProperty(holder, name, reviver): revives the children of the value first, then
-// calls the reviver with the holder as `this`.
+// InternalizeJSONProperty(holder, name, reviver, parseRecord): revives the children of the value
+// first, then calls the reviver with the holder as `this` and a context object. When the value is
+// still the one parsed, the context of a primitive has its source text, and each child gets its
+// own parse record; a value the reviver replaced gets none. `record` is undefined for none.
 //
-pub fn internalize(rt: *Runtime, holder: Value, name: Value, reviver: Value) Thrown!Value {
+pub fn internalize(rt: *Runtime, holder: Value, name: Value, reviver: Value, record: Value) Thrown!Value {
+    assert(object.is_callable(reviver));
+    assert(record == undefined_value or value_module.is_object(record));
     try object.enter_native(rt);
     defer object.leave_native(rt);
     const current = try object.get_property(rt, holder, name);
+    const context = object.create_plain_object(rt);
+    var elements = undefined_value;
+    var entries = undefined_value;
+    if (record != undefined_value and conversions.same_value(rt, record_part(rt, record, parse_record.value), current)) {
+        if (!value_module.is_object(current)) {
+            const source = record_part(rt, record, parse_record.source);
+            try object.create_data_property_or_throw(rt, context, define.key_of(rt, "source"), source);
+        }
+        elements = record_part(rt, record, parse_record.elements);
+        entries = record_part(rt, record, parse_record.entries);
+    }
     if (value_module.is_object(current)) {
         if (try object.is_array_or_throw(rt, current)) {
             const length = try conversions.length_of_array_like(rt, current);
+            var element_count: f64 = 0;
+            if (elements != undefined_value) {
+                element_count = @floatFromInt(array.length_of(elements));
+            }
             var index: f64 = 0;
             while (index < length) : (index += 1) {
                 const key = object.key_from_number(rt, index);
-                try internalize_element(rt, current, key, reviver);
+                var element_record = undefined_value;
+                if (index < element_count) {
+                    element_record = record_part(rt, elements, index);
+                }
+                try internalize_element(rt, current, key, reviver, element_record);
             }
         } else {
             const keys = try object.own_property_keys(rt, current);
@@ -466,12 +577,16 @@ pub fn internalize(rt: *Runtime, holder: Value, name: Value, reviver: Value) Thr
             defer runtime_state.system_allocator(rt).free(listed);
             for (object.keys_of(keys), listed) |key, enumerable| {
                 if (enumerable) {
-                    try internalize_element(rt, current, key, reviver);
+                    var entry_record = undefined_value;
+                    if (entries != undefined_value) {
+                        entry_record = try object.get_property(rt, entries, key);
+                    }
+                    try internalize_element(rt, current, key, reviver, entry_record);
                 }
             }
         }
     }
-    const arguments = [_]Value{ object.key_to_value(rt, name), current };
+    const arguments = [_]Value{ object.key_to_value(rt, name), current, context };
     return function.call(rt, reviver, holder, &arguments);
 }
 
@@ -479,8 +594,8 @@ pub fn internalize(rt: *Runtime, holder: Value, name: Value, reviver: Value) Thr
 // Revives one property of an object or array: deletes it when the reviver returned undefined,
 // otherwise sets it with CreateDataProperty.
 //
-pub fn internalize_element(rt: *Runtime, target: Value, key: Value, reviver: Value) Thrown!void {
-    const revived = try internalize(rt, target, key, reviver);
+pub fn internalize_element(rt: *Runtime, target: Value, key: Value, reviver: Value, record: Value) Thrown!void {
+    const revived = try internalize(rt, target, key, reviver, record);
     if (revived == undefined_value) {
         _ = try object.delete(rt, target, key);
     } else {

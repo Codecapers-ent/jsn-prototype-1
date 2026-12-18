@@ -11,10 +11,10 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const async_function = @import("../async-function.zig");
 const iteration = @import("../iteration.zig");
 const iterator_builtins = @import("iterator.zig");
 const object = @import("../object.zig");
-const promise = @import("../promise.zig");
 const object_layout = @import("../object-layout.zig");
 const operators = @import("../operators.zig");
 const property_table = @import("../property-table.zig");
@@ -1406,266 +1406,127 @@ pub fn with(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// The slots of Array.fromAsync's state array, which its native closures share.
-//
-pub const from_async_slot = struct {
-    pub const result: f64 = 0;
-    pub const promise: f64 = 1;
-    pub const map_function: f64 = 2;
-    pub const this_argument: f64 = 3;
-    pub const mode: f64 = 4;
-    pub const iterator: f64 = 5;
-    pub const next_method: f64 = 6;
-    pub const length: f64 = 7;
-    pub const index: f64 = 8;
-};
-
-//
-// The ways Array.fromAsync reads its input.
-//
-pub const from_async_mode = struct {
-    pub const async_iterator: f64 = 0;
-    pub const sync_iterator: f64 = 1;
-    pub const array_like: f64 = 2;
-};
-
-//
-// Reads a number slot of a fromAsync state.
-//
-pub fn state_number(rt: *Runtime, state: Value, slot: f64) Thrown!f64 {
-    return value_module.to_number_unchecked(try get_at(rt, state, slot));
-}
-
-//
-// Array.fromAsync(items, mapFn, thisArg): a promise of the array of the awaited elements of an
-// async iterable, a sync iterable or an array-like.
+// Array.fromAsync(asyncItems, mapfn, thisArg): returns the promise of an async function whose
+// body is from_async_closure, the specification's fromAsyncClosure, run on a coroutine so each
+// Await suspends it.
 //
 pub fn array_from_async(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = promise.create_intrinsic_promise(rt);
-    const state = array.create_array(rt, 0);
-    from_async_start(rt, call, state, made) catch {
-        promise.reject_promise(rt, made, promise.take_exception(rt));
-    };
-    return made;
+    const closure = define.create_function(rt, from_async_closure, runtime_state.name_value(rt, .empty), 0);
+    assert(object.is_callable(closure));
+    const arguments = [_]Value{ argument(call, 0), argument(call, 1), argument(call, 2) };
+    const result = try async_function.start_async_function(rt, closure, call.this, &arguments);
+    assert(value_module.is_object(result));
+    return result;
 }
 
 //
-// Sets up a fromAsync state and reads the first element.
+// fromAsyncClosure: reads an async iterable, a sync iterable (through an async-from-sync
+// iterator) or an array-like, awaiting each value and each mapped value, into a new array or a
+// new object of the this-value constructor.
 //
-pub fn from_async_start(rt: *Runtime, call: *const NativeCall, state: Value, made: Value) Thrown!void {
-    const items = argument(call, 0);
+pub fn from_async_closure(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const constructor = call.this;
+    const async_items = argument(call, 0);
     const map_function = argument(call, 1);
-    try set_at(rt, state, from_async_slot.result, array.create_array(rt, 0));
-    try set_at(rt, state, from_async_slot.promise, made);
-    try set_at(rt, state, from_async_slot.map_function, map_function);
-    try set_at(rt, state, from_async_slot.this_argument, argument(call, 2));
-    try set_at(rt, state, from_async_slot.index, value_module.from_number(0));
-    try set_at(rt, state, from_async_slot.mode, value_module.from_number(from_async_mode.array_like));
+    const this_argument = argument(call, 2);
+    assert(call.arguments.len >= 3);
     if (map_function != undefined_value) {
         try require_callable(rt, map_function);
     }
-    var mode = from_async_mode.array_like;
-    var method = undefined_value;
-    if (!value_module.is_nullish(items)) {
-        method = try conversions.get_method(rt, items, runtime_state.well_known_symbol(rt, .async_iterator));
-        mode = from_async_mode.async_iterator;
-        if (method == undefined_value) {
-            method = try conversions.get_method(rt, items, runtime_state.well_known_symbol(rt, .iterator));
-            mode = from_async_mode.sync_iterator;
+    const using_async_iterator = try conversions.get_method(rt, async_items, runtime_state.well_known_symbol(rt, .async_iterator));
+    var using_sync_iterator = undefined_value;
+    if (using_async_iterator == undefined_value) {
+        using_sync_iterator = try conversions.get_method(rt, async_items, runtime_state.well_known_symbol(rt, .iterator));
+    }
+    if (using_async_iterator != undefined_value) {
+        const record = try from_async_iterator_record(rt, async_items, using_async_iterator, iteration.record_async);
+        return from_async_iterate(rt, constructor, record, map_function, this_argument);
+    }
+    if (using_sync_iterator != undefined_value) {
+        const record = try from_async_iterator_record(rt, async_items, using_sync_iterator, iteration.record_sync_as_async);
+        return from_async_iterate(rt, constructor, record, map_function, this_argument);
+    }
+    const array_like = try conversions.to_object(rt, async_items);
+    const length = try conversions.length_of_array_like(rt, array_like);
+    var result: Value = undefined;
+    if (object.is_constructor(constructor)) {
+        result = try function.construct(rt, constructor, &.{value_module.from_number(length)}, constructor);
+    } else {
+        result = try array_create(rt, length);
+    }
+    var index: f64 = 0;
+    while (index < length) : (index += 1) {
+        const element = try async_function.await_value(rt, try get_at(rt, array_like, index));
+        var mapped = element;
+        if (map_function != undefined_value) {
+            const arguments = [_]Value{ element, value_module.from_number(index) };
+            mapped = try async_function.await_value(rt, try function.call(rt, map_function, this_argument, &arguments));
         }
+        try object.create_data_property_or_throw(rt, result, key_at(rt, index), mapped);
     }
-    if (method == undefined_value) {
-        const source = try conversions.to_object(rt, items);
-        try set_at(rt, state, from_async_slot.iterator, source);
-        const length = try conversions.length_of_array_like(rt, source);
-        try set_at(rt, state, from_async_slot.length, value_module.from_number(length));
-        return from_async_step(rt, state);
-    }
+    try set_length(rt, result, length);
+    assert(index == length);
+    return result;
+}
+
+//
+// GetIteratorFromMethod with a method already read, as an async record or, for a sync
+// iterator, as the record of CreateAsyncFromSyncIterator.
+//
+pub fn from_async_iterator_record(rt: *Runtime, items: Value, method: Value, kind: u64) Thrown!Value {
+    assert(kind == iteration.record_async or kind == iteration.record_sync_as_async);
     const iterator = try function.call(rt, method, items, &.{});
     if (!value_module.is_object(iterator)) {
         return errors.throw_type_error(rt, "Result of the Symbol.asyncIterator method is not an object");
     }
     const next_method = try object.get(rt, iterator, define.key_of(rt, "next"), iterator);
-    try set_at(rt, state, from_async_slot.mode, value_module.from_number(mode));
-    try set_at(rt, state, from_async_slot.iterator, iterator);
-    try set_at(rt, state, from_async_slot.next_method, next_method);
-    return from_async_step(rt, state);
+    const record = iteration.create_record(rt, iterator, next_method, kind);
+    assert(value_module.is_object(record));
+    return record;
 }
 
 //
-// Awaits a value, continuing with native closures that capture the state.
+// The iterator branch of fromAsyncClosure: steps the record, maps and stores each value, and
+// closes the iterator (awaiting its return) when mapping or storing throws.
 //
-pub fn from_async_await(
-    rt: *Runtime,
-    state: Value,
-    awaited: Value,
-    comptime on_fulfilled: define.NativeBody,
-    comptime on_rejected: define.NativeBody,
-) Thrown!void {
-    const constructor = runtime_state.intrinsic(rt, .promise_constructor);
-    const settled = try promise.promise_resolve(rt, constructor, awaited);
-    const fulfilled = define.create_function(rt, on_fulfilled, runtime_state.name_value(rt, .empty), 1);
-    define.slots_of(fulfilled)[0] = state;
-    const rejected = define.create_function(rt, on_rejected, runtime_state.name_value(rt, .empty), 1);
-    define.slots_of(rejected)[0] = state;
-    promise.perform_then(rt, settled, fulfilled, rejected, null, undefined_value);
-}
-
-//
-// Reads the next element of a fromAsync input, or settles its promise at the end.
-//
-pub fn from_async_step(rt: *Runtime, state: Value) Thrown!void {
-    const mode = try state_number(rt, state, from_async_slot.mode);
-    const index = try state_number(rt, state, from_async_slot.index);
-    const source = try get_at(rt, state, from_async_slot.iterator);
-    if (mode == from_async_mode.array_like) {
-        const length = try state_number(rt, state, from_async_slot.length);
-        if (index >= length) {
-            return from_async_finish(rt, state);
+pub fn from_async_iterate(rt: *Runtime, constructor: Value, record: Value, map_function: Value, this_argument: Value) Thrown!Value {
+    assert(value_module.is_object(record));
+    assert(map_function == undefined_value or object.is_callable(map_function));
+    var result: Value = undefined;
+    if (object.is_constructor(constructor)) {
+        result = try function.construct(rt, constructor, &.{}, constructor);
+    } else {
+        result = array.create_array(rt, 0);
+    }
+    var index: f64 = 0;
+    while (true) : (index += 1) {
+        if (index >= safe_length_max) {
+            const thrown = errors.throw_type_error(rt, "Array.fromAsync input is too long");
+            iteration.close_on_throw(rt, record);
+            return thrown;
         }
-        const element = try get_at(rt, source, index);
-        return from_async_await(rt, state, element, from_async_value_body, from_async_rejected_body);
-    }
-    const next_method = try get_at(rt, state, from_async_slot.next_method);
-    const result = try function.call(rt, next_method, source, &.{});
-    if (mode == from_async_mode.async_iterator) {
-        return from_async_await(rt, state, result, from_async_result_body, from_async_plain_rejected_body);
-    }
-    try from_async_result(rt, state, result, true);
-}
-
-//
-// Handles an iterator result: settles at done, else awaits (sync) or uses (async) its value.
-//
-pub fn from_async_result(rt: *Runtime, state: Value, result: Value, await_value: bool) Thrown!void {
-    if (!value_module.is_object(result)) {
-        var message: errors.MessageText = .empty;
-        errors.append_text(rt, &message, "Iterator result ");
-        errors.append_value(rt, &message, result);
-        errors.append_text(rt, &message, " is not an object");
-        return errors.throw_built(rt, .type_error, &message);
-    }
-    const done = try object.get(rt, result, define.key_of(rt, "done"), result);
-    if (conversions.to_boolean(done)) {
-        return from_async_finish(rt, state);
-    }
-    const element = try object.get(rt, result, define.key_of(rt, "value"), result);
-    if (await_value) {
-        return from_async_await(rt, state, element, from_async_value_body, from_async_rejected_body);
-    }
-    try from_async_value(rt, state, element);
-}
-
-//
-// Maps an element (awaiting the mapped value) or stores it.
-//
-pub fn from_async_value(rt: *Runtime, state: Value, element: Value) Thrown!void {
-    const map_function = try get_at(rt, state, from_async_slot.map_function);
-    if (map_function == undefined_value) {
-        return from_async_store(rt, state, element);
-    }
-    const index = try get_at(rt, state, from_async_slot.index);
-    const this_argument = try get_at(rt, state, from_async_slot.this_argument);
-    const mapped = try function.call(rt, map_function, this_argument, &.{ element, index });
-    try from_async_await(rt, state, mapped, from_async_store_body, from_async_rejected_body);
-}
-
-//
-// Stores an element at the next index and reads the one after.
-//
-pub fn from_async_store(rt: *Runtime, state: Value, element: Value) Thrown!void {
-    const index = try state_number(rt, state, from_async_slot.index);
-    const result = try get_at(rt, state, from_async_slot.result);
-    if (!try object.create_data_property(rt, result, key_at(rt, index), element)) {
-        return errors.throw_type_error_key(rt, "Cannot add property ", key_at(rt, index), ", object is not extensible");
-    }
-    try set_at(rt, state, from_async_slot.index, value_module.from_number(index + 1));
-    try from_async_step(rt, state);
-}
-
-//
-// Sets the result's length and fulfills the promise with it.
-//
-pub fn from_async_finish(rt: *Runtime, state: Value) Thrown!void {
-    const result = try get_at(rt, state, from_async_slot.result);
-    try set_length(rt, result, try state_number(rt, state, from_async_slot.index));
-    promise.fulfill_promise(rt, try get_at(rt, state, from_async_slot.promise), result);
-}
-
-//
-// Rejects the promise, first calling the iterator's return method when `close` (its outcome
-// ignored).
-//
-pub fn from_async_fail(rt: *Runtime, state: Value, reason: Value, close: bool) Value {
-    const mode = state_number(rt, state, from_async_slot.mode) catch from_async_mode.array_like;
-    if (close and mode != from_async_mode.array_like) {
-        if (get_at(rt, state, from_async_slot.iterator)) |iterator| {
-            const return_key = define.key_of(rt, "return");
-            if (conversions.get_method(rt, iterator, return_key)) |method| {
-                if (method != undefined_value) {
-                    _ = function.call(rt, method, iterator, &.{}) catch {
-                        _ = promise.take_exception(rt);
-                    };
-                }
-            } else |_| {
-                _ = promise.take_exception(rt);
-            }
-        } else |_| {
-            _ = promise.take_exception(rt);
+        const next = try iteration.step(rt, record);
+        if (next == value_module.empty_value) {
+            try set_length(rt, result, index);
+            return result;
         }
+        var mapped = next;
+        if (map_function != undefined_value) {
+            const arguments = [_]Value{ next, value_module.from_number(index) };
+            mapped = function.call(rt, map_function, this_argument, &arguments) catch |thrown| {
+                iteration.close_on_throw(rt, record);
+                return thrown;
+            };
+            mapped = async_function.await_value(rt, mapped) catch |thrown| {
+                iteration.close_on_throw(rt, record);
+                return thrown;
+            };
+        }
+        object.create_data_property_or_throw(rt, result, key_at(rt, index), mapped) catch |thrown| {
+            iteration.close_on_throw(rt, record);
+            return thrown;
+        };
     }
-    const made = get_at(rt, state, from_async_slot.promise) catch {
-        return undefined_value;
-    };
-    promise.reject_promise(rt, made, reason);
-    return undefined_value;
-}
-
-//
-// The continuation after an awaited element: map or store it.
-//
-pub fn from_async_value_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = define.slots_of(call.callee)[0];
-    from_async_value(rt, state, argument(call, 0)) catch {
-        return from_async_fail(rt, state, promise.take_exception(rt), true);
-    };
-    return undefined_value;
-}
-
-//
-// The continuation after an awaited mapped value: store it.
-//
-pub fn from_async_store_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = define.slots_of(call.callee)[0];
-    from_async_store(rt, state, argument(call, 0)) catch {
-        return from_async_fail(rt, state, promise.take_exception(rt), false);
-    };
-    return undefined_value;
-}
-
-//
-// The continuation after an async iterator's awaited next() result.
-//
-pub fn from_async_result_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = define.slots_of(call.callee)[0];
-    from_async_result(rt, state, argument(call, 0), false) catch {
-        return from_async_fail(rt, state, promise.take_exception(rt), false);
-    };
-    return undefined_value;
-}
-
-//
-// A rejected element or mapped value: close the iterator and reject.
-//
-pub fn from_async_rejected_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return from_async_fail(rt, define.slots_of(call.callee)[0], argument(call, 0), true);
-}
-
-//
-// A rejected next() result: reject without closing.
-//
-pub fn from_async_plain_rejected_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return from_async_fail(rt, define.slots_of(call.callee)[0], argument(call, 0), false);
 }
 
 test {

@@ -83,7 +83,7 @@ An async generator combines both. `async_generator_enqueue`, behind `next`, `thr
 
 - **Arrays.** When the value is an array whose `Symbol.iterator` is still the original `Array.prototype.values` and whose iterator prototype's `next` is the original, `get_iterator` marks the record as a plain array and steps through the elements directly, with no iterator object and no result objects. Replacing either method turns the shortcut off. `yield*` never uses it, because it calls the iterator's methods itself.
 - **Async.** `for await` uses `Symbol.asyncIterator`, or else a sync iterator whose values it awaits, as the specification's async-from-sync iterator does, closing the sync iterator when a value is a rejected promise. `yield*` in an async generator over a sync iterator does the same in `generator.yield_delegate` for a value from `next` or `throw` that can't be awaited, but not for one from `return`, as AsyncFromSyncIteratorContinuation's closeOnRejection says.
-- **Closing.** `close_iterator` calls `return` for a normal exit and throws if it throws or gives a non-object. `close_on_throw` calls it for a throw and keeps the original exception.
+- **Closing.** `close_iterator` calls `return` for a normal exit and throws if it throws or gives a non-object. On an async-from-sync record it also reads `done`, awaits `value` and awaits once more, as AsyncIteratorClose does through the async-from-sync wrapper's `return`, so later reactions run in the same turn as in node. `close_on_throw` calls it for a throw and keeps the original exception.
 - **for-in.** `for_in_create` collects the enumerable string keys of the object and its prototypes, each once, own keys first, and `for_in_step` skips keys deleted since the loop started.
 
 ## Promises

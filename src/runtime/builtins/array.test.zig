@@ -425,3 +425,34 @@ test "Array.fromAsync reads iterables, async iterables and array-likes" {
     promise.untrack_rejection(rt, made);
     rt.unhandled_rejections.clearRetainingCapacity();
 }
+
+test "Array.fromAsync constructs `this` and closes the iterator when the map function throws" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = object_layout.promise_state;
+    const length_key = object.key_from_bytes(rt, "length");
+
+    // With Object as `this`, the result is an object, not an array, with its length set.
+    const items = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(3), number(4) });
+    const made = try test_runtime.call_value(rt, "Array.fromAsync", test_runtime.lookup(rt, "Object"), &.{items});
+    try testing.expectEqual(state.fulfilled, try settle(rt, made));
+    const result = promise.promise_of(made).result;
+    try testing.expect(!object.is_array(result));
+    try testing.expectEqual(number(2), try object.get_property(rt, result, length_key));
+    try testing.expectEqual(number(4), try object.get_property(rt, result, object.index_key(1)));
+
+    // A sync iterator whose return is Array.prototype.push, which sets its length to 0.
+    const values = try test_runtime.call_value(rt, "Array.prototype.values", items, &.{});
+    try object.set_property(rt, values, runtime_state.name_value(rt, .@"return"), test_runtime.lookup(rt, "Array.prototype.push"));
+    const iterable = object.create_plain_object(rt);
+    const returns_values = try test_runtime.call_value(rt, "Function.prototype.bind", test_runtime.lookup(rt, "Object"), &.{ undefined_value, values });
+    try object.set_property(rt, iterable, runtime_state.well_known_symbol(rt, .iterator), returns_values);
+    const throwing = test_runtime.lookup(rt, "Array.prototype.join");
+    const failed = try test_runtime.call_value(rt, "Array.fromAsync", undefined_value, &.{ iterable, throwing });
+    try testing.expectEqual(state.rejected, try settle(rt, failed));
+    try testing.expectEqual(number(0), try object.get_property(rt, values, length_key));
+    promise.untrack_rejection(rt, failed);
+    rt.unhandled_rejections.clearRetainingCapacity();
+}

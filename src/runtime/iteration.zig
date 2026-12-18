@@ -269,6 +269,16 @@ pub fn close_iterator(rt: *Runtime, record_value: Value) Thrown!void {
     if (!value_module.is_object(result)) {
         return errors.throw_type_error(rt, "Iterator result is not an object");
     }
+    if (record.is_async == record_sync_as_async) {
+        //
+        // The async-from-sync iterator's return awaits the result's value
+        // (AsyncFromSyncIteratorContinuation) and AsyncIteratorClose then awaits the promise
+        // that settles with it, one more turn.
+        //
+        _ = try object.get_named(rt, result, .done);
+        _ = try async_function.await_value(rt, try object.get_named(rt, result, .value));
+        _ = try async_function.await_value(rt, undefined_value);
+    }
 }
 
 //

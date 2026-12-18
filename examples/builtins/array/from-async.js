@@ -28,3 +28,36 @@ try {
   console.log(error.message)
 }
 console.log(Array.fromAsync([]) instanceof Promise)
+
+// With another constructor as `this`, fromAsync makes an instance of it.
+class Collected {
+  constructor() {
+    this.kind = "collected"
+  }
+}
+const collected = await Array.fromAsync.call(Collected, ["x", "y"])
+console.log(collected.kind, collected.length, collected[1], collected instanceof Collected)
+
+// A map function that throws closes the iterator it was reading.
+const closing = {
+  [Symbol.iterator]() {
+    let count = 0
+    return {
+      next: () => ({ value: count++, done: false }),
+      return() {
+        console.log("closed after", count)
+        return {}
+      },
+    }
+  },
+}
+try {
+  await Array.fromAsync(closing, (value) => {
+    if (value === 2) {
+      throw new Error("map failed")
+    }
+    return value
+  })
+} catch (error) {
+  console.log(error.message)
+}

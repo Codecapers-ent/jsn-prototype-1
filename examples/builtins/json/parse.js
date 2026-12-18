@@ -68,3 +68,25 @@ console.log(
   typeof JSON.parse,
   JSON.stringify(JSON.parse(JSON.stringify({ round: ["trip", 1] }))),
 )
+
+// The reviver's third argument has the source text of each primitive it has not replaced, so a
+// big number can keep its digits.
+const sources = JSON.parse('{"big": 12345678901234567890, "list": [1.0, "x", true]}', (key, value, context) =>
+  typeof value === "number" && context.source.length > 15 ? BigInt(context.source) : value,
+)
+console.log(typeof sources.big, String(sources.big))
+const seen = []
+JSON.parse("[1.50, {\"k\": null}]", (key, value, context) => {
+  seen.push(key + "=" + ("source" in context ? context.source : "(none)"))
+  return value
+})
+console.log(seen.join(" "))
+const replacedSources = []
+JSON.parse('{"a": 1, "b": 2}', function (key, value, context) {
+  if (key === "a") {
+    this.b = 3
+  }
+  replacedSources.push(key + ":" + context.source)
+  return value
+})
+console.log(replacedSources.join(" "))
