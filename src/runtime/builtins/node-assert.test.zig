@@ -740,3 +740,653 @@ fn await_outcome(rt: *Runtime, promise_value: Value) !test_runtime.Outcome {
     }
     return error.TestUnexpectedResult;
 }
+
+//
+// The tests below drive node:assert and node:assert/strict through the native
+// module harness, as a compiled program importing the modules does.
+//
+const node_modules_test = @import("node-modules.test.zig");
+
+//
+// Returns property `name` of `target` for the module tests.
+//
+fn mod_prop(rt: *Runtime, target: Value, name: []const u8) !Value {
+    return node_shared.property(rt, target, name);
+}
+
+//
+// Returns a string value for Latin-1 text for the module tests.
+//
+fn mod_text(rt: *Runtime, bytes: []const u8) Value {
+    return test_runtime.text(rt, bytes);
+}
+
+//
+// Returns a number value for the module tests.
+//
+fn mod_num(value: f64) Value {
+    return test_runtime.number(value);
+}
+
+//
+// Returns the value JSON.parse gives for `bytes`.
+//
+fn mod_json(rt: *Runtime, bytes: []const u8) !Value {
+    return test_runtime.call_value(rt, "JSON.parse", undefined_value, &.{mod_text(rt, bytes)});
+}
+
+
+//
+// Checks that property `name` of `target` is the Latin-1 text `expected`.
+//
+fn mod_expect_prop_text(
+    rt: *Runtime,
+    target: Value,
+    name: []const u8,
+    expected: []const u8,
+) !void {
+    try testing.expectEqualStrings(expected, try text_of(rt, try mod_prop(rt, target, name)));
+}
+
+//
+// Calls method `name` of `target` and returns its outcome.
+//
+fn mod_call(
+    rt: *Runtime,
+    target: Value,
+    name: []const u8,
+    arguments: []const Value,
+) test_runtime.Outcome {
+    return test_runtime.outcome_of(rt, node_shared.call_method(rt, target, name, arguments));
+}
+
+//
+// Checks that `outcome` returned undefined, as a passing assertion does.
+//
+fn mod_expect_pass(outcome: test_runtime.Outcome) !void {
+    try testing.expect(outcome == .value);
+    try testing.expectEqual(undefined_value, outcome.value);
+}
+
+//
+// Checks that `outcome` threw an AssertionError with operator `operator`, code
+// ERR_ASSERTION and a message holding `part`.
+//
+fn mod_expect_failure(
+    rt: *Runtime,
+    outcome: test_runtime.Outcome,
+    operator: []const u8,
+    part: []const u8,
+) !void {
+    try testing.expect(outcome == .thrown);
+    const thrown = outcome.thrown;
+    try mod_expect_prop_text(rt, thrown, "name", "AssertionError");
+    try mod_expect_prop_text(rt, thrown, "code", "ERR_ASSERTION");
+    try mod_expect_prop_text(rt, thrown, "operator", operator);
+    const message = try text_of(rt, try mod_prop(rt, thrown, "message"));
+    try testing.expect(std.mem.indexOf(u8, message, part) != null);
+}
+
+//
+// A function for the module tests that throws a TypeError with message "typed".
+//
+fn mod_throw_type(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = call;
+    const made = errors.create_error(rt, .type_error, "typed");
+    rt.pending_exception = made;
+    return error.Thrown;
+}
+
+//
+// A function for the module tests that throws a RangeError with message "ranged".
+//
+fn mod_throw_range(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = call;
+    const made = errors.create_error(rt, .range_error, "ranged");
+    rt.pending_exception = made;
+    return error.Thrown;
+}
+
+//
+// A function for the module tests that returns 7 without throwing.
+//
+fn mod_return_seven(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = rt;
+    _ = call;
+    return mod_num(7);
+}
+
+//
+// A validation function for the module tests that accepts every error it is given.
+//
+fn mod_accept_error(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = rt;
+    _ = call;
+    return value_module.true_value;
+}
+
+//
+// A validation function for the module tests that refuses every error it is given.
+//
+fn mod_refuse_error(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = rt;
+    _ = call;
+    return value_module.false_value;
+}
+
+//
+// Makes a plain function of `body` for the module tests, holding an empty state.
+//
+fn mod_function(rt: *Runtime, comptime body: define.NativeBody) Value {
+    return node_shared.make_plain_function(rt, body, "", 0, node_shared.make_state(rt));
+}
+
+test "node:assert default export and node:assert/strict through the harness" {
+    //
+    // The default export is the assert function itself, holding every method, the
+    // strict function and the Assert class, each the same value as its named
+    // export, with node's names and lengths. node:assert/strict gives the strict
+    // function as its default, and assert.strict is that same function.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const assert_function = modules.export_of("node:assert", "default");
+    try testing.expect(object.is_callable(assert_function));
+    try testing.expectEqualStrings(
+        "assert",
+        try text_of(rt, try mod_prop(rt, assert_function, "name")),
+    );
+    try testing.expectEqual(
+        @as(f64, 0),
+        value_module.to_number_unchecked(try mod_prop(rt, assert_function, "length")),
+    );
+    const entries = [_]struct { name: []const u8, length: f64 }{
+        .{ .name = "AssertionError", .length = 1 },
+        .{ .name = "ok", .length = 0 },
+        .{ .name = "fail", .length = 1 },
+        .{ .name = "equal", .length = 2 },
+        .{ .name = "notEqual", .length = 2 },
+        .{ .name = "deepEqual", .length = 2 },
+        .{ .name = "notDeepEqual", .length = 2 },
+        .{ .name = "deepStrictEqual", .length = 2 },
+        .{ .name = "notDeepStrictEqual", .length = 2 },
+        .{ .name = "strictEqual", .length = 2 },
+        .{ .name = "notStrictEqual", .length = 2 },
+        .{ .name = "partialDeepStrictEqual", .length = 2 },
+        .{ .name = "match", .length = 2 },
+        .{ .name = "doesNotMatch", .length = 2 },
+        .{ .name = "throws", .length = 1 },
+        .{ .name = "rejects", .length = 1 },
+        .{ .name = "doesNotThrow", .length = 1 },
+        .{ .name = "doesNotReject", .length = 1 },
+        .{ .name = "ifError", .length = 1 },
+        .{ .name = "strict", .length = 0 },
+        .{ .name = "Assert", .length = 1 },
+    };
+    for (entries) |entry| {
+        const held = try mod_prop(rt, assert_function, entry.name);
+        try testing.expectEqual(modules.export_of("node:assert", entry.name), held);
+        try testing.expect(object.is_callable(held));
+        const length = try mod_prop(rt, held, "length");
+        try testing.expectEqual(entry.length, value_module.to_number_unchecked(length));
+    }
+    const strict = modules.export_of("node:assert/strict", "default");
+    try testing.expectEqual(try mod_prop(rt, assert_function, "strict"), strict);
+    try testing.expectEqual(strict, try mod_prop(rt, strict, "strict"));
+    try testing.expectEqual(
+        modules.export_of("node:assert", "AssertionError"),
+        modules.export_of("node:assert/strict", "AssertionError"),
+    );
+    try testing.expectEqual(
+        modules.export_of("node:assert", "Assert"),
+        modules.export_of("node:assert/strict", "Assert"),
+    );
+    const strict_equal = modules.export_of("node:assert", "strictEqual");
+    try testing.expectEqual(strict_equal, try mod_prop(rt, strict, "equal"));
+    try testing.expectEqual(
+        modules.export_of("node:assert", "deepStrictEqual"),
+        try mod_prop(rt, strict, "deepEqual"),
+    );
+}
+
+test "ok, equal and the comparisons pass and fail through node:assert" {
+    //
+    // Every comparison passes the values node passes and fails the values node
+    // fails, with node's operator, code and message, a message argument replaces
+    // the generated message, and the strict module compares strictly where the
+    // loose module compares loosely.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const assert_function = modules.export_of("node:assert", "default");
+    const strict = modules.export_of("node:assert/strict", "default");
+    const one = mod_num(1);
+    const two = mod_num(2);
+    const one_text = mod_text(rt, "1");
+    try mod_expect_pass(mod_call(rt, assert_function, "ok", &.{value_module.true_value}));
+    try mod_expect_pass(mod_call(rt, assert_function, "ok", &.{mod_text(rt, "x")}));
+    try mod_expect_failure(rt, mod_call(rt, assert_function, "ok", &.{mod_num(0)}), "==", "falsy");
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "ok", &.{ value_module.false_value, mod_text(rt, "custom") }),
+        "==",
+        "custom",
+    );
+    const called = test_runtime.outcome_of(
+        rt,
+        function.call(rt, assert_function, undefined_value, &.{one}),
+    );
+    try mod_expect_pass(called);
+    const called_fail = test_runtime.outcome_of(
+        rt,
+        function.call(rt, assert_function, undefined_value, &.{mod_num(0)}),
+    );
+    try mod_expect_failure(rt, called_fail, "==", "falsy");
+    try mod_expect_pass(mod_call(rt, assert_function, "equal", &.{ one, one_text }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "equal", &.{ one, two }),
+        "==",
+        "1 == 2",
+    );
+    try mod_expect_pass(mod_call(rt, assert_function, "notEqual", &.{ one, two }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "notEqual", &.{ one, one_text }),
+        "!=",
+        "1 != '1'",
+    );
+    try mod_expect_pass(mod_call(rt, assert_function, "strictEqual", &.{ one, one }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "strictEqual", &.{ one, one_text }),
+        "strictEqual",
+        "strictly equal",
+    );
+    try mod_expect_pass(mod_call(rt, assert_function, "notStrictEqual", &.{ one, one_text }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "notStrictEqual", &.{ one, one }),
+        "notStrictEqual",
+        "strictly unequal",
+    );
+    const nan = mod_num(std.math.nan(f64));
+    try mod_expect_pass(mod_call(rt, assert_function, "strictEqual", &.{ nan, nan }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "strictEqual", &.{ mod_num(0), mod_num(-0.0) }),
+        "strictEqual",
+        "strictly equal",
+    );
+    const loose_first = try mod_json(rt, "{\"x\":1,\"list\":[1,2]}");
+    const loose_second = try mod_json(rt, "{\"x\":\"1\",\"list\":[1,2]}");
+    const same = try mod_json(rt, "{\"x\":1,\"list\":[1,2]}");
+    const other = try mod_json(rt, "{\"x\":2}");
+    const deep_loose = mod_call(rt, assert_function, "deepEqual", &.{ loose_first, loose_second });
+    try mod_expect_pass(deep_loose);
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "deepEqual", &.{ loose_first, other }),
+        "deepEqual",
+        "loosely deep-equal",
+    );
+    try mod_expect_pass(mod_call(rt, assert_function, "deepStrictEqual", &.{ loose_first, same }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "deepStrictEqual", &.{ loose_first, loose_second }),
+        "deepStrictEqual",
+        "strictly deep-equal",
+    );
+    try mod_expect_pass(
+        mod_call(rt, assert_function, "notDeepEqual", &.{ loose_first, other }),
+    );
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "notDeepEqual", &.{ loose_first, same }),
+        "notDeepEqual",
+        "loosely deep-equal",
+    );
+    try mod_expect_pass(
+        mod_call(rt, assert_function, "notDeepStrictEqual", &.{ loose_first, loose_second }),
+    );
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "notDeepStrictEqual", &.{ loose_first, same }),
+        "notDeepStrictEqual",
+        "strictly deep-equal",
+    );
+    const whole = try mod_json(rt, "{\"x\":1,\"y\":2}");
+    const part = try mod_json(rt, "{\"x\":1}");
+    try mod_expect_pass(
+        mod_call(rt, assert_function, "partialDeepStrictEqual", &.{ whole, part }),
+    );
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "partialDeepStrictEqual", &.{ part, other }),
+        "partialDeepStrictEqual",
+        "partially and strictly deep-equal",
+    );
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, strict, "equal", &.{ one, one_text }),
+        "strictEqual",
+        "strictly equal",
+    );
+    try mod_expect_pass(mod_call(rt, strict, "equal", &.{ one, one }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, strict, "deepEqual", &.{ loose_first, loose_second }),
+        "deepStrictEqual",
+        "strictly deep-equal",
+    );
+    try mod_expect_pass(mod_call(rt, strict, "ok", &.{one}));
+    const custom = mod_call(rt, assert_function, "equal", &.{ one, two, mod_text(rt, "mine") });
+    try mod_expect_failure(rt, custom, "==", "mine");
+    try testing.expectEqual(
+        value_module.false_value,
+        try mod_prop(rt, custom.thrown, "generatedMessage"),
+    );
+    try testing.expectEqual(one, try mod_prop(rt, custom.thrown, "actual"));
+    try testing.expectEqual(two, try mod_prop(rt, custom.thrown, "expected"));
+}
+
+test "fail, ifError, match and doesNotMatch through node:assert" {
+    //
+    // fail throws "Failed", a given message, or a given Error as it is. ifError
+    // passes null and undefined and fails every other value. match and
+    // doesNotMatch pass and fail against a RegExp and refuse a string that is not
+    // a string and a pattern that is not a RegExp.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const assert_function = modules.export_of("node:assert", "default");
+    try mod_expect_failure(rt, mod_call(rt, assert_function, "fail", &.{}), "fail", "Failed");
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "fail", &.{mod_text(rt, "nope")}),
+        "fail",
+        "nope",
+    );
+    const boom = errors.create_error(rt, .type_error, "te");
+    const rethrown = mod_call(rt, assert_function, "fail", &.{boom});
+    try testing.expect(rethrown == .thrown);
+    try testing.expectEqual(boom, rethrown.thrown);
+    try mod_expect_pass(mod_call(rt, assert_function, "ifError", &.{value_module.null_value}));
+    try mod_expect_pass(mod_call(rt, assert_function, "ifError", &.{undefined_value}));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "ifError", &.{boom}),
+        "ifError",
+        "ifError got unwanted exception: te",
+    );
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "ifError", &.{mod_text(rt, "x")}),
+        "ifError",
+        "ifError got unwanted exception: 'x'",
+    );
+    const regexp_class = test_runtime.lookup(rt, "RegExp");
+    const ell = try function.construct(rt, regexp_class, &.{mod_text(rt, "ell")}, regexp_class);
+    const zed = try function.construct(rt, regexp_class, &.{mod_text(rt, "z")}, regexp_class);
+    const hello = mod_text(rt, "hello");
+    try mod_expect_pass(mod_call(rt, assert_function, "match", &.{ hello, ell }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "match", &.{ hello, zed }),
+        "match",
+        "did not match the regular expression /z/",
+    );
+    try mod_expect_pass(mod_call(rt, assert_function, "doesNotMatch", &.{ hello, zed }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "doesNotMatch", &.{ hello, ell }),
+        "doesNotMatch",
+        "expected to not match the regular expression /ell/",
+    );
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "match", &.{ mod_num(5), ell }),
+        "match",
+        "must be of type string",
+    );
+    const bad_pattern = mod_call(rt, assert_function, "match", &.{ hello, mod_text(rt, "ell") });
+    try testing.expect(bad_pattern == .thrown);
+    try testing.expectEqualStrings(
+        "TypeError",
+        try text_of(rt, try mod_prop(rt, bad_pattern.thrown, "name")),
+    );
+    try testing.expectEqualStrings(
+        "ERR_INVALID_ARG_TYPE",
+        try text_of(rt, try mod_prop(rt, bad_pattern.thrown, "code")),
+    );
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "match", &.{ hello, zed, mod_text(rt, "why") }),
+        "match",
+        "why",
+    );
+}
+
+test "throws and doesNotThrow through node:assert" {
+    //
+    // throws passes with no matcher, a constructor, a RegExp, an object of
+    // properties and a validation function, and fails when nothing throws or the
+    // matcher refuses the error. doesNotThrow passes a quiet function, passes an
+    // error of another kind through, and fails an error it was told to watch for.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const assert_function = modules.export_of("node:assert", "default");
+    const throw_type = mod_function(rt, mod_throw_type);
+    const quiet = mod_function(rt, mod_return_seven);
+    try mod_expect_pass(mod_call(rt, assert_function, "throws", &.{throw_type}));
+    const type_error = test_runtime.lookup(rt, "TypeError");
+    const range_error = test_runtime.lookup(rt, "RangeError");
+    try mod_expect_pass(mod_call(rt, assert_function, "throws", &.{ throw_type, type_error }));
+    const regexp_class = test_runtime.lookup(rt, "RegExp");
+    const typed = try function.construct(rt, regexp_class, &.{mod_text(rt, "typ")}, regexp_class);
+    try mod_expect_pass(mod_call(rt, assert_function, "throws", &.{ throw_type, typed }));
+    const by_name = try mod_json(rt, "{\"name\":\"TypeError\",\"message\":\"typed\"}");
+    try mod_expect_pass(mod_call(rt, assert_function, "throws", &.{ throw_type, by_name }));
+    const accept = mod_function(rt, mod_accept_error);
+    try mod_expect_pass(mod_call(rt, assert_function, "throws", &.{ throw_type, accept }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "throws", &.{quiet}),
+        "throws",
+        "Missing expected exception",
+    );
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "throws", &.{ throw_type, range_error }),
+        "throws",
+        "instance of \"RangeError\"",
+    );
+    const refuse = mod_function(rt, mod_refuse_error);
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "throws", &.{ throw_type, refuse }),
+        "throws",
+        "validation function",
+    );
+    try mod_expect_pass(mod_call(rt, assert_function, "doesNotThrow", &.{quiet}));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "doesNotThrow", &.{throw_type}),
+        "doesNotThrow",
+        "Got unwanted exception",
+    );
+    const other = mod_call(rt, assert_function, "doesNotThrow", &.{ throw_type, range_error });
+    try testing.expect(other == .thrown);
+    try testing.expectEqualStrings(
+        "TypeError",
+        try text_of(rt, try mod_prop(rt, other.thrown, "name")),
+    );
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, assert_function, "doesNotThrow", &.{ throw_type, type_error }),
+        "doesNotThrow",
+        "Got unwanted exception",
+    );
+}
+
+test "rejects and doesNotReject through node:assert" {
+    //
+    // rejects passes a rejected promise and a function returning one, with a
+    // constructor matcher, and fails a promise that fulfils. doesNotReject passes
+    // a fulfilled promise and fails a rejected one. Both give promises.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const assert_function = modules.export_of("node:assert", "default");
+    const promise_class = test_runtime.lookup(rt, "Promise");
+    const boom = errors.create_error(rt, .type_error, "rejected");
+    const rejected = try node_shared.call_method(rt, promise_class, "reject", &.{boom});
+    const fulfilled = try node_shared.call_method(rt, promise_class, "resolve", &.{mod_num(1)});
+    var outcome = mod_call(rt, assert_function, "rejects", &.{rejected});
+    try testing.expect(outcome == .value);
+    try testing.expect(value_module.is_object(outcome.value));
+    var awaited = try await_outcome(rt, outcome.value);
+    try testing.expect(awaited == .value);
+    const type_error = test_runtime.lookup(rt, "TypeError");
+    const rejected_again = try node_shared.call_method(rt, promise_class, "reject", &.{boom});
+    outcome = mod_call(rt, assert_function, "rejects", &.{ rejected_again, type_error });
+    awaited = try await_outcome(rt, outcome.value);
+    try testing.expect(awaited == .value);
+    outcome = mod_call(rt, assert_function, "rejects", &.{fulfilled});
+    awaited = try await_outcome(rt, outcome.value);
+    try mod_expect_failure(rt, awaited, "rejects", "Missing expected rejection");
+    const fulfilled_again = try node_shared.call_method(
+        rt,
+        promise_class,
+        "resolve",
+        &.{mod_num(2)},
+    );
+    outcome = mod_call(rt, assert_function, "doesNotReject", &.{fulfilled_again});
+    awaited = try await_outcome(rt, outcome.value);
+    try testing.expect(awaited == .value);
+    const rejected_third = try node_shared.call_method(rt, promise_class, "reject", &.{boom});
+    outcome = mod_call(rt, assert_function, "doesNotReject", &.{rejected_third});
+    awaited = try await_outcome(rt, outcome.value);
+    try mod_expect_failure(rt, awaited, "doesNotReject", "Got unwanted rejection");
+    const throw_type = mod_function(rt, mod_throw_type);
+    outcome = mod_call(rt, assert_function, "rejects", &.{throw_type});
+    try testing.expect(outcome == .value);
+    awaited = try await_outcome(rt, outcome.value);
+    try testing.expect(awaited == .value);
+    const quiet = mod_function(rt, mod_return_seven);
+    outcome = mod_call(rt, assert_function, "doesNotReject", &.{quiet});
+    awaited = try await_outcome(rt, outcome.value);
+    try testing.expect(awaited == .value);
+}
+
+test "AssertionError and the Assert class through node:assert" {
+    //
+    // AssertionError keeps its message, actual, expected, operator and code, is an
+    // Error, and generates node's message when none is given. An Assert instance
+    // compares as its options direct, and its methods pass and fail as the
+    // module's do.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const constructor = modules.export_of("node:assert", "AssertionError");
+    const options = try mod_json(rt, "{\"message\":\"m\",\"operator\":\"===\"}");
+    try node_shared.set_property(rt, options, "actual", mod_num(1));
+    try node_shared.set_property(rt, options, "expected", mod_num(2));
+    const made = try function.construct(rt, constructor, &.{options}, constructor);
+    try mod_expect_prop_text(rt, made, "name", "AssertionError");
+    try mod_expect_prop_text(rt, made, "code", "ERR_ASSERTION");
+    try mod_expect_prop_text(rt, made, "message", "m");
+    try mod_expect_prop_text(rt, made, "operator", "===");
+    try testing.expectEqual(
+        @as(f64, 1),
+        value_module.to_number_unchecked(try mod_prop(rt, made, "actual")),
+    );
+    try testing.expectEqual(
+        @as(f64, 2),
+        value_module.to_number_unchecked(try mod_prop(rt, made, "expected")),
+    );
+    try testing.expectEqual(
+        value_module.false_value,
+        try mod_prop(rt, made, "generatedMessage"),
+    );
+    const error_class = test_runtime.lookup(rt, "Error");
+    const error_prototype = try mod_prop(rt, error_class, "prototype");
+    const made_prototype = try object.get_prototype_of(rt, made);
+    const made_grandparent = try object.get_prototype_of(rt, made_prototype);
+    try testing.expectEqual(error_prototype, made_grandparent);
+    const generated_options = try mod_json(rt, "{\"operator\":\"strictEqual\"}");
+    try node_shared.set_property(rt, generated_options, "actual", mod_num(1));
+    try node_shared.set_property(rt, generated_options, "expected", mod_num(2));
+    const generated = try function.construct(rt, constructor, &.{generated_options}, constructor);
+    try testing.expectEqual(
+        value_module.true_value,
+        try mod_prop(rt, generated, "generatedMessage"),
+    );
+    const generated_message = try text_of(rt, try mod_prop(rt, generated, "message"));
+    try testing.expect(std.mem.indexOf(u8, generated_message, "1 !== 2") != null);
+    const assert_class = modules.export_of("node:assert", "Assert");
+    const strict_options = try mod_json(rt, "{\"strict\":true}");
+    const strict_instance = try function.construct(
+        rt,
+        assert_class,
+        &.{strict_options},
+        assert_class,
+    );
+    try testing.expect(value_module.is_object(strict_instance));
+    try mod_expect_pass(mod_call(rt, strict_instance, "ok", &.{value_module.true_value}));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, strict_instance, "equal", &.{ mod_num(1), mod_text(rt, "1") }),
+        "strictEqual",
+        "strictly equal",
+    );
+    try mod_expect_pass(mod_call(rt, strict_instance, "equal", &.{ mod_num(1), mod_num(1) }));
+    const loose_options = try mod_json(rt, "{\"strict\":false}");
+    const loose_instance = try function.construct(
+        rt,
+        assert_class,
+        &.{loose_options},
+        assert_class,
+    );
+    try mod_expect_pass(mod_call(rt, loose_instance, "equal", &.{ mod_num(1), mod_text(rt, "1") }));
+    try mod_expect_failure(
+        rt,
+        mod_call(rt, loose_instance, "equal", &.{ mod_num(1), mod_num(2) }),
+        "==",
+        "1 == 2",
+    );
+    const bare = try function.construct(rt, assert_class, &.{}, assert_class);
+    try mod_expect_pass(mod_call(rt, bare, "ok", &.{mod_num(1)}));
+    try mod_expect_failure(rt, mod_call(rt, bare, "fail", &.{}), "fail", "Failed");
+}

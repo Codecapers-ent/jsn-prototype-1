@@ -608,7 +608,7 @@ pub const Hasher = struct {
     // outputLength option reaches the hash.
     //
     pub fn final(self: *Hasher, out: []u8) void {
-        assert(out.len > 0);
+        assert(out.len > 0 or self.algorithm == .shake128 or self.algorithm == .shake256);
         assert(@intFromEnum(self.algorithm) == @intFromEnum(self.state));
         switch (self.state) {
             .shake128 => |*algorithm_state| algorithm_state.final(out),
@@ -639,7 +639,7 @@ pub const Hasher = struct {
 // Hasher.final: the digest length, or any positive length for SHAKE.
 //
 pub fn hash_once(algorithm: HashAlgorithm, data: []const u8, out: []u8) void {
-    assert(out.len > 0);
+    assert(out.len > 0 or algorithm == .shake128 or algorithm == .shake256);
     assert(hash_digest_length(algorithm) >= 16);
     var hasher = Hasher.init(algorithm);
     hasher.update(data);

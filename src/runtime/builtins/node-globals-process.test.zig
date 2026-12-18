@@ -537,3 +537,741 @@ fn fake_count(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown
     _ = call;
     return value_module.from_number(0);
 }
+
+//
+// The tests below drive node:process through the native module harness, as a
+// compiled program importing the module does. exit, abort and the setuid family
+// are checked for presence only and never called, and every setting a test
+// changes is put back before the test ends.
+//
+const node_modules_test = @import("node-modules.test.zig");
+
+//
+// Returns property `name` of `target` for the module tests.
+//
+fn mod_prop(rt: *Runtime, target: Value, name: []const u8) !Value {
+    return node_shared.property(rt, target, name);
+}
+
+//
+// Returns a string value for Latin-1 text for the module tests.
+//
+fn mod_text(rt: *Runtime, bytes: []const u8) Value {
+    return test_runtime.text(rt, bytes);
+}
+
+//
+// Calls method `name` of `target` and returns its outcome.
+//
+fn mod_call(
+    rt: *Runtime,
+    target: Value,
+    name: []const u8,
+    arguments: []const Value,
+) test_runtime.Outcome {
+    return test_runtime.outcome_of(rt, node_shared.call_method(rt, target, name, arguments));
+}
+
+//
+// Checks that `value` is a string with the Latin-1 text `expected`.
+//
+fn mod_expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
+    try testing.expect(value_module.is_string(value));
+    try testing.expect(string.equals_latin1(rt, value, expected));
+}
+
+//
+// Checks that `outcome` threw an error whose name is `name` and whose code is
+// `code`, when a code is given.
+//
+fn mod_expect_thrown(
+    rt: *Runtime,
+    outcome: test_runtime.Outcome,
+    name: []const u8,
+    code: ?[]const u8,
+) !void {
+    try testing.expect(outcome == .thrown);
+    try mod_expect_text(rt, try mod_prop(rt, outcome.thrown, "name"), name);
+    if (code) |expected| {
+        try mod_expect_text(rt, try mod_prop(rt, outcome.thrown, "code"), expected);
+    }
+}
+
+//
+// Records its first argument in the array in its second slot, for the module
+// tests of nextTick, listeners and ref and unref.
+//
+fn mod_record(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const seen = define.slots_of(call.callee)[1];
+    _ = try node_shared.array_push(rt, seen, define.argument(call, 0));
+    return value_module.undefined_value;
+}
+
+//
+// Makes a recording function and the array it records into, for the module tests.
+//
+fn mod_recorder(rt: *Runtime) struct { function: Value, seen: Value } {
+    const seen = node_shared.make_array(rt);
+    const made = node_shared.make_plain_function(
+        rt,
+        mod_record,
+        "record",
+        1,
+        node_shared.make_state(rt),
+    );
+    define.slots_of(made)[1] = seen;
+    return .{ .function = made, .seen = seen };
+}
+
+//
+// Runs the queued ticks of `rt` through its tick hook.
+//
+fn mod_run_ticks(rt: *Runtime) !void {
+    _ = try function.call(rt, rt.tick_hook, value_module.undefined_value, &.{});
+}
+
+
+//
+// Sets property `name` of `target` to `value` and returns the outcome, undefined as
+// the value when the assignment returns.
+//
+fn outcome_of_set(
+    rt: *Runtime,
+    target: Value,
+    name: []const u8,
+    value: Value,
+) test_runtime.Outcome {
+    node_shared.set_property(rt, target, name, value) catch {
+        const thrown = rt.pending_exception;
+        rt.pending_exception = value_module.undefined_value;
+        return .{ .thrown = thrown };
+    };
+    return .{ .value = value_module.undefined_value };
+}
+
+test "node:process default export is the global process with node's members" {
+    //
+    // The default export is the global process object, every named export is the
+    // member of that name, and the methods node gives the process are callable
+    // with node's lengths. exit and abort are among them and are not called.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    try testing.expect(value_module.is_object(process));
+    try testing.expectEqual(process, test_runtime.lookup(rt, "process"));
+    const methods = [_]struct { name: []const u8, length: f64 }{
+        .{ .name = "abort", .length = 0 },
+        .{ .name = "chdir", .length = 1 },
+        .{ .name = "cpuUsage", .length = 1 },
+        .{ .name = "cwd", .length = 0 },
+        .{ .name = "emitWarning", .length = 4 },
+        .{ .name = "exit", .length = 1 },
+        .{ .name = "getActiveResourcesInfo", .length = 0 },
+        .{ .name = "hrtime", .length = 1 },
+        .{ .name = "kill", .length = 2 },
+        .{ .name = "memoryUsage", .length = 0 },
+        .{ .name = "nextTick", .length = 1 },
+        .{ .name = "openStdin", .length = 0 },
+        .{ .name = "ref", .length = 1 },
+        .{ .name = "resourceUsage", .length = 0 },
+        .{ .name = "setSourceMapsEnabled", .length = 1 },
+        .{ .name = "threadCpuUsage", .length = 1 },
+        .{ .name = "umask", .length = 1 },
+        .{ .name = "unref", .length = 1 },
+        .{ .name = "uptime", .length = 0 },
+        .{ .name = "availableMemory", .length = 0 },
+        .{ .name = "constrainedMemory", .length = 0 },
+        .{ .name = "on", .length = 2 },
+        .{ .name = "once", .length = 2 },
+        .{ .name = "emit", .length = 1 },
+        .{ .name = "listenerCount", .length = 2 },
+        .{ .name = "removeAllListeners", .length = 1 },
+        .{ .name = "setMaxListeners", .length = 1 },
+        .{ .name = "getMaxListeners", .length = 0 },
+    };
+    for (methods) |method| {
+        const held = try mod_prop(rt, process, method.name);
+        try testing.expect(object.is_callable(held));
+        try testing.expectEqual(modules.export_of("node:process", method.name), held);
+        const length = try mod_prop(rt, held, "length");
+        try testing.expectEqual(method.length, value_module.to_number_unchecked(length));
+    }
+    const values = [_][]const u8{
+        "arch", "argv", "argv0", "config", "debugPort", "env", "execArgv",
+        "execPath", "features", "pid", "platform", "ppid", "release", "report",
+        "stderr", "stdin", "stdout", "title", "version", "versions",
+        "allowedNodeEnvironmentFlags", "finalization", "sourceMapsEnabled",
+    };
+    for (values) |name| {
+        try testing.expectEqual(
+            modules.export_of("node:process", name),
+            try mod_prop(rt, process, name),
+        );
+    }
+    if (rt.platform.os != .windows) {
+        for ([_][]const u8{
+            "getuid", "geteuid", "getgid", "getegid", "getgroups",
+            "setuid", "seteuid", "setgid", "setegid",
+        }) |name| {
+            try testing.expect(object.is_callable(try mod_prop(rt, process, name)));
+        }
+    }
+}
+
+test "process facts: version, versions, config, features and release" {
+    //
+    // version is the v26 version with a leading v, versions.node is the same
+    // without it and versions is frozen, config.variables names the processor,
+    // features holds jsn's flags and is frozen, and release names node.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const version = try mod_prop(rt, process, "version");
+    try testing.expect(value_module.is_string(version));
+    const version_units = string.units_of(rt, version);
+    try testing.expect(version_units.latin1 != null);
+    try testing.expect(std.mem.startsWith(u8, version_units.latin1.?, "v26."));
+    const versions = try mod_prop(rt, process, "versions");
+    const node_version = try mod_prop(rt, versions, "node");
+    try testing.expect(value_module.is_string(node_version));
+    const node_units = string.units_of(rt, node_version);
+    try testing.expect(std.mem.startsWith(u8, node_units.latin1.?, "26."));
+    try testing.expectEqual(version_units.latin1.?.len, node_units.latin1.?.len + 1);
+    const frozen = try test_runtime.call_value(
+        rt,
+        "Object.isFrozen",
+        value_module.undefined_value,
+        &.{versions},
+    );
+    try testing.expectEqual(value_module.true_value, frozen);
+    const config = try mod_prop(rt, process, "config");
+    const variables = try mod_prop(rt, config, "variables");
+    const arch = try mod_prop(rt, process, "arch");
+    try testing.expect(string.equals(rt, try mod_prop(rt, variables, "host_arch"), arch));
+    try testing.expect(string.equals(rt, try mod_prop(rt, variables, "target_arch"), arch));
+    try testing.expect(value_module.is_object(try mod_prop(rt, config, "target_defaults")));
+    const features = try mod_prop(rt, process, "features");
+    const flags = [_]struct { name: []const u8, value: Value }{
+        .{ .name = "inspector", .value = value_module.false_value },
+        .{ .name = "ipv6", .value = value_module.true_value },
+        .{ .name = "tls", .value = value_module.false_value },
+        .{ .name = "cached_builtins", .value = value_module.true_value },
+        .{ .name = "require_module", .value = value_module.true_value },
+        .{ .name = "typescript", .value = value_module.false_value },
+    };
+    for (flags) |flag| {
+        try testing.expectEqual(flag.value, try mod_prop(rt, features, flag.name));
+    }
+    const features_frozen = try test_runtime.call_value(
+        rt,
+        "Object.isFrozen",
+        value_module.undefined_value,
+        &.{features},
+    );
+    try testing.expectEqual(value_module.true_value, features_frozen);
+    const release = try mod_prop(rt, process, "release");
+    try mod_expect_text(rt, try mod_prop(rt, release, "name"), "node");
+    const platform = try mod_prop(rt, process, "platform");
+    try testing.expect(value_module.is_string(platform));
+    try testing.expect(string.length_of(platform) > 0);
+    const allowed = try mod_prop(rt, process, "allowedNodeEnvironmentFlags");
+    const set_class = test_runtime.lookup(rt, "Set");
+    const set_prototype = try mod_prop(rt, set_class, "prototype");
+    try testing.expectEqual(set_prototype, try object.get_prototype_of(rt, allowed));
+    const has = mod_call(rt, allowed, "has", &.{mod_text(rt, "--inspect")});
+    try testing.expectEqual(value_module.false_value, has.value);
+    try testing.expectEqual(
+        value_module.false_value,
+        try mod_prop(rt, process, "sourceMapsEnabled"),
+    );
+    _ = mod_call(rt, process, "setSourceMapsEnabled", &.{value_module.true_value});
+    try testing.expectEqual(
+        value_module.true_value,
+        try mod_prop(rt, process, "sourceMapsEnabled"),
+    );
+    _ = mod_call(rt, process, "setSourceMapsEnabled", &.{value_module.false_value});
+    try testing.expectEqual(
+        value_module.false_value,
+        try mod_prop(rt, process, "sourceMapsEnabled"),
+    );
+}
+
+test "process identity, argv, title, exitCode and env" {
+    //
+    // pid and ppid are numbers with pid above zero, argv holds the executable
+    // path first, argv0 and execPath are non-empty strings, debugPort is 9229,
+    // title and exitCode read back what they are set to and are put back, an
+    // exitCode node refuses throws, and env sets, converts, reads and deletes.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const pid = try mod_prop(rt, process, "pid");
+    try testing.expect(value_module.is_number(pid));
+    try testing.expect(value_module.to_number_unchecked(pid) > 0);
+    const ppid = try mod_prop(rt, process, "ppid");
+    try testing.expect(value_module.is_number(ppid));
+    try testing.expect(value_module.to_number_unchecked(ppid) >= 0);
+    const argv = try mod_prop(rt, process, "argv");
+    try testing.expect(try node_shared.array_length(rt, argv) >= 1);
+    const exec_path = try mod_prop(rt, process, "execPath");
+    try testing.expect(value_module.is_string(exec_path));
+    try testing.expect(string.length_of(exec_path) > 0);
+    try testing.expect(string.equals(rt, try node_shared.array_at(rt, argv, 0), exec_path));
+    const argv0 = try mod_prop(rt, process, "argv0");
+    try testing.expect(value_module.is_string(argv0));
+    try testing.expect(string.length_of(argv0) > 0);
+    const exec_argv = try mod_prop(rt, process, "execArgv");
+    try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, exec_argv));
+    try testing.expectEqual(
+        @as(f64, 9229),
+        value_module.to_number_unchecked(try mod_prop(rt, process, "debugPort")),
+    );
+    const old_title = try mod_prop(rt, process, "title");
+    try testing.expect(value_module.is_string(old_title));
+    try node_shared.set_property(rt, process, "title", mod_text(rt, "jsn-test-title"));
+    try mod_expect_text(rt, try mod_prop(rt, process, "title"), "jsn-test-title");
+    try node_shared.set_property(rt, process, "title", old_title);
+    try testing.expectEqual(
+        value_module.undefined_value,
+        try mod_prop(rt, process, "exitCode"),
+    );
+    try node_shared.set_property(rt, process, "exitCode", test_runtime.number(3));
+    try testing.expectEqual(
+        @as(f64, 3),
+        value_module.to_number_unchecked(try mod_prop(rt, process, "exitCode")),
+    );
+    try node_shared.set_property(rt, process, "exitCode", mod_text(rt, "4"));
+    try mod_expect_text(rt, try mod_prop(rt, process, "exitCode"), "4");
+    const bad_code = outcome_of_set(rt, process, "exitCode", mod_text(rt, "soon"));
+    try testing.expect(bad_code == .thrown);
+    try node_shared.set_property(rt, process, "exitCode", value_module.undefined_value);
+    try testing.expectEqual(
+        value_module.undefined_value,
+        try mod_prop(rt, process, "exitCode"),
+    );
+    const env = try mod_prop(rt, process, "env");
+    try testing.expect(value_module.is_object(env));
+    try node_shared.set_property(rt, env, "JSN_MODULE_TEST", mod_text(rt, "yes"));
+    try mod_expect_text(rt, try mod_prop(rt, env, "JSN_MODULE_TEST"), "yes");
+    try node_shared.set_property(rt, env, "JSN_MODULE_TEST", test_runtime.number(42));
+    try mod_expect_text(rt, try mod_prop(rt, env, "JSN_MODULE_TEST"), "42");
+    const deleted = try object.delete(rt, env, define.key_of(rt, "JSN_MODULE_TEST"));
+    try testing.expect(deleted);
+    try testing.expectEqual(
+        value_module.undefined_value,
+        try mod_prop(rt, env, "JSN_MODULE_TEST"),
+    );
+    const path = try mod_prop(rt, env, "PATH");
+    try testing.expect(value_module.is_string(path) or path == value_module.undefined_value);
+}
+
+test "process cwd, chdir, umask and kill" {
+    //
+    // cwd gives the current directory, chdir moves and moves back, a missing
+    // directory and a non-string throw node's errors, umask reads and restores
+    // the mask by number and by octal string, and kill with signal 0 to this
+    // process gives true where a bad pid or signal name throws.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const start = mod_call(rt, process, "cwd", &.{});
+    try testing.expect(start == .value);
+    try testing.expect(value_module.is_string(start.value));
+    try testing.expect(string.length_of(start.value) > 0);
+    const dot = mod_call(rt, process, "chdir", &.{mod_text(rt, ".")});
+    try testing.expect(dot == .value);
+    try testing.expectEqual(value_module.undefined_value, dot.value);
+    const still = mod_call(rt, process, "cwd", &.{});
+    try testing.expect(string.equals(rt, still.value, start.value));
+    if (rt.platform.os != .windows) {
+        _ = mod_call(rt, process, "chdir", &.{mod_text(rt, "/tmp")});
+        const moved = mod_call(rt, process, "cwd", &.{});
+        try testing.expect(string.length_of(moved.value) > 0);
+        try testing.expect(!string.equals(rt, moved.value, start.value) or
+            string.equals_latin1(rt, start.value, "/tmp"));
+        _ = mod_call(rt, process, "chdir", &.{start.value});
+        const back = mod_call(rt, process, "cwd", &.{});
+        try testing.expect(string.equals(rt, back.value, start.value));
+    }
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "chdir", &.{mod_text(rt, "/no-such-directory-jsn")}),
+        "Error",
+        "ENOENT",
+    );
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "chdir", &.{test_runtime.number(5)}),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+    const mask = mod_call(rt, process, "umask", &.{});
+    try testing.expect(mask == .value);
+    try testing.expect(value_module.is_number(mask.value));
+    const mask_number = value_module.to_number_unchecked(mask.value);
+    try testing.expect(mask_number >= 0 and mask_number <= 0o777);
+    const previous = mod_call(rt, process, "umask", &.{test_runtime.number(0o022)});
+    try testing.expectEqual(mask_number, value_module.to_number_unchecked(previous.value));
+    const now = mod_call(rt, process, "umask", &.{});
+    try testing.expectEqual(@as(f64, 0o022), value_module.to_number_unchecked(now.value));
+    _ = mod_call(rt, process, "umask", &.{mod_text(rt, "077")});
+    const by_string = mod_call(rt, process, "umask", &.{});
+    try testing.expectEqual(@as(f64, 0o077), value_module.to_number_unchecked(by_string.value));
+    _ = mod_call(rt, process, "umask", &.{mask.value});
+    const restored = mod_call(rt, process, "umask", &.{});
+    try testing.expectEqual(mask_number, value_module.to_number_unchecked(restored.value));
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "umask", &.{mod_text(rt, "xyz")}),
+        "TypeError",
+        null,
+    );
+    const pid = try mod_prop(rt, process, "pid");
+    const alive = mod_call(rt, process, "kill", &.{ pid, test_runtime.number(0) });
+    try testing.expectEqual(value_module.true_value, alive.value);
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "kill", &.{ pid, mod_text(rt, "SIGFOO") }),
+        "TypeError",
+        null,
+    );
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "kill", &.{mod_text(rt, "x")}),
+        "TypeError",
+        null,
+    );
+}
+
+test "process clocks and usage readings" {
+    //
+    // uptime gives seconds, hrtime gives a pair and a difference from a previous
+    // pair, hrtime.bigint gives a BigInt, memoryUsage and its rss give byte
+    // counts, cpuUsage and threadCpuUsage give user and system times and a
+    // difference from a previous reading, resourceUsage gives node's fields, and
+    // the memory and resource lists give numbers and an array.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const uptime = mod_call(rt, process, "uptime", &.{});
+    try testing.expect(uptime == .value);
+    try testing.expect(value_module.to_number_unchecked(uptime.value) >= 0);
+    const pair = mod_call(rt, process, "hrtime", &.{});
+    try testing.expect(pair == .value);
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, pair.value));
+    for (0..2) |index| {
+        const held = try node_shared.array_at(rt, pair.value, index);
+        try testing.expect(value_module.is_number(held));
+        try testing.expect(value_module.to_number_unchecked(held) >= 0);
+    }
+    const seconds = value_module.to_number_unchecked(try node_shared.array_at(rt, pair.value, 0));
+    const nanos = value_module.to_number_unchecked(try node_shared.array_at(rt, pair.value, 1));
+    try testing.expect(nanos < 1_000_000_000);
+    _ = seconds;
+    const difference = mod_call(rt, process, "hrtime", &.{pair.value});
+    try testing.expect(difference == .value);
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, difference.value));
+    const hrtime = try mod_prop(rt, process, "hrtime");
+    const bigint = mod_call(rt, hrtime, "bigint", &.{});
+    try testing.expect(bigint == .value);
+    try testing.expect(value_module.is_bigint(bigint.value));
+    const usage = mod_call(rt, process, "memoryUsage", &.{});
+    try testing.expect(usage == .value);
+    for ([_][]const u8{ "rss", "heapTotal", "heapUsed", "external", "arrayBuffers" }) |name| {
+        const held = try mod_prop(rt, usage.value, name);
+        try testing.expect(value_module.is_number(held));
+        try testing.expect(value_module.to_number_unchecked(held) >= 0);
+    }
+    try testing.expect(value_module.to_number_unchecked(try mod_prop(rt, usage.value, "rss")) > 0);
+    const memory_usage = try mod_prop(rt, process, "memoryUsage");
+    const rss = mod_call(rt, memory_usage, "rss", &.{});
+    try testing.expect(rss == .value);
+    try testing.expect(value_module.to_number_unchecked(rss.value) > 0);
+    for ([_][]const u8{ "cpuUsage", "threadCpuUsage" }) |name| {
+        const reading = mod_call(rt, process, name, &.{});
+        try testing.expect(reading == .value);
+        for ([_][]const u8{ "user", "system" }) |field| {
+            const held = try mod_prop(rt, reading.value, field);
+            try testing.expect(value_module.is_number(held));
+            try testing.expect(value_module.to_number_unchecked(held) >= 0);
+        }
+        const diff = mod_call(rt, process, name, &.{reading.value});
+        try testing.expect(diff == .value);
+        try testing.expect(value_module.is_number(try mod_prop(rt, diff.value, "user")));
+    }
+    const bad_previous = object.create_plain_object(rt);
+    node_shared.define_data(rt, bad_previous, "user", mod_text(rt, "x"), 7);
+    node_shared.define_data(rt, bad_previous, "system", test_runtime.number(0), 7);
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "cpuUsage", &.{bad_previous}),
+        "TypeError",
+        null,
+    );
+    const resources = mod_call(rt, process, "resourceUsage", &.{});
+    try testing.expect(resources == .value);
+    const fields = [_][]const u8{
+        "userCPUTime", "systemCPUTime", "maxRSS", "sharedMemorySize",
+        "unsharedDataSize", "unsharedStackSize", "minorPageFault",
+        "majorPageFault", "swappedOut", "fsRead", "fsWrite", "ipcSent",
+        "ipcReceived", "signalsCount", "voluntaryContextSwitches",
+        "involuntaryContextSwitches",
+    };
+    for (fields) |field| {
+        const held = try mod_prop(rt, resources.value, field);
+        try testing.expect(value_module.is_number(held));
+    }
+    for ([_][]const u8{ "constrainedMemory", "availableMemory" }) |name| {
+        const held = mod_call(rt, process, name, &.{});
+        try testing.expect(held == .value);
+        try testing.expect(value_module.is_number(held.value));
+        try testing.expect(value_module.to_number_unchecked(held.value) >= 0);
+    }
+    const active = mod_call(rt, process, "getActiveResourcesInfo", &.{});
+    try testing.expect(active == .value);
+    _ = try node_shared.array_length(rt, active.value);
+    if (rt.platform.os != .windows) {
+        for ([_][]const u8{ "getuid", "geteuid", "getgid", "getegid" }) |name| {
+            const held = mod_call(rt, process, name, &.{});
+            try testing.expect(held == .value);
+            try testing.expect(value_module.to_number_unchecked(held.value) >= 0);
+        }
+        const groups = mod_call(rt, process, "getgroups", &.{});
+        try testing.expect(groups == .value);
+        const group_count = try node_shared.array_length(rt, groups.value);
+        for (0..group_count) |index| {
+            const held = try node_shared.array_at(rt, groups.value, index);
+            try testing.expect(value_module.is_number(held));
+        }
+    }
+}
+
+test "process nextTick, listeners and emitWarning" {
+    //
+    // nextTick queues callbacks with their arguments in order and refuses a
+    // non-function, on, once, prependListener, emit, listenerCount, listeners,
+    // eventNames, removeListener and removeAllListeners follow the EventEmitter
+    // the process is, the listener limit reads and restores, and emitWarning
+    // delivers a warning error to a warning listener on the next tick.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const recorder = mod_recorder(rt);
+    _ = mod_call(rt, process, "nextTick", &.{ recorder.function, test_runtime.number(1) });
+    _ = mod_call(rt, process, "nextTick", &.{ recorder.function, test_runtime.number(2) });
+    try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, recorder.seen));
+    try mod_run_ticks(rt);
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, recorder.seen));
+    try testing.expectEqual(
+        @as(f64, 1),
+        value_module.to_number_unchecked(try node_shared.array_at(rt, recorder.seen, 0)),
+    );
+    try testing.expectEqual(
+        @as(f64, 2),
+        value_module.to_number_unchecked(try node_shared.array_at(rt, recorder.seen, 1)),
+    );
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "nextTick", &.{test_runtime.number(5)}),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+    const heard = mod_recorder(rt);
+    const event = mod_text(rt, "jsn-test-event");
+    _ = mod_call(rt, process, "on", &.{ event, heard.function });
+    const count = mod_call(rt, process, "listenerCount", &.{event});
+    try testing.expectEqual(@as(f64, 1), value_module.to_number_unchecked(count.value));
+    const emitted = mod_call(rt, process, "emit", &.{ event, mod_text(rt, "payload") });
+    try testing.expectEqual(value_module.true_value, emitted.value);
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, heard.seen));
+    try mod_expect_text(rt, try node_shared.array_at(rt, heard.seen, 0), "payload");
+    const listeners = mod_call(rt, process, "listeners", &.{event});
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, listeners.value));
+    try testing.expectEqual(heard.function, try node_shared.array_at(rt, listeners.value, 0));
+    const raw = mod_call(rt, process, "rawListeners", &.{event});
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, raw.value));
+    const names = mod_call(rt, process, "eventNames", &.{});
+    try testing.expect(try node_shared.array_length(rt, names.value) >= 1);
+    _ = mod_call(rt, process, "removeListener", &.{ event, heard.function });
+    const after_remove = mod_call(rt, process, "listenerCount", &.{event});
+    try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(after_remove.value));
+    const once_heard = mod_recorder(rt);
+    _ = mod_call(rt, process, "once", &.{ event, once_heard.function });
+    _ = mod_call(rt, process, "emit", &.{ event, test_runtime.number(9) });
+    _ = mod_call(rt, process, "emit", &.{ event, test_runtime.number(10) });
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, once_heard.seen));
+    const prepended = mod_recorder(rt);
+    _ = mod_call(rt, process, "prependListener", &.{ event, prepended.function });
+    _ = mod_call(rt, process, "emit", &.{ event, test_runtime.number(11) });
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, prepended.seen));
+    _ = mod_call(rt, process, "removeAllListeners", &.{event});
+    const cleared = mod_call(rt, process, "listenerCount", &.{event});
+    try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(cleared.value));
+    const no_listener = mod_call(rt, process, "emit", &.{event});
+    try testing.expectEqual(value_module.false_value, no_listener.value);
+    const limit = mod_call(rt, process, "getMaxListeners", &.{});
+    try testing.expect(value_module.is_number(limit.value));
+    _ = mod_call(rt, process, "setMaxListeners", &.{test_runtime.number(25)});
+    const raised = mod_call(rt, process, "getMaxListeners", &.{});
+    try testing.expectEqual(@as(f64, 25), value_module.to_number_unchecked(raised.value));
+    _ = mod_call(rt, process, "setMaxListeners", &.{limit.value});
+    const warnings = mod_recorder(rt);
+    _ = mod_call(rt, process, "once", &.{ mod_text(rt, "warning"), warnings.function });
+    const warned = mod_call(rt, process, "emitWarning", &.{
+        mod_text(rt, "careful now"),
+        mod_text(rt, "JsnWarning"),
+        mod_text(rt, "JSN001"),
+    });
+    try testing.expect(warned == .value);
+    try testing.expectEqual(value_module.undefined_value, warned.value);
+    try mod_run_ticks(rt);
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, warnings.seen));
+    const warning = try node_shared.array_at(rt, warnings.seen, 0);
+    try mod_expect_text(rt, try mod_prop(rt, warning, "message"), "careful now");
+    try mod_expect_text(rt, try mod_prop(rt, warning, "name"), "JsnWarning");
+    try mod_expect_text(rt, try mod_prop(rt, warning, "code"), "JSN001");
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "emitWarning", &.{test_runtime.number(5)}),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+}
+
+test "process streams, report, finalization, ref and unref" {
+    //
+    // stdin, stdout and stderr are the same objects on every read, with node's
+    // file descriptors and readable and writable flags, openStdin gives stdin,
+    // report holds its settings and getReport gives a report object,
+    // finalization registers and unregisters, and ref and unref call the
+    // object's own methods and leave other values alone.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const stdin = try mod_prop(rt, process, "stdin");
+    const stdout = try mod_prop(rt, process, "stdout");
+    const stderr = try mod_prop(rt, process, "stderr");
+    try testing.expectEqual(stdin, try mod_prop(rt, process, "stdin"));
+    try testing.expectEqual(stdout, try mod_prop(rt, process, "stdout"));
+    try testing.expectEqual(stderr, try mod_prop(rt, process, "stderr"));
+    try testing.expect(stdin != stdout and stdout != stderr);
+    try testing.expectEqual(
+        @as(f64, 0),
+        value_module.to_number_unchecked(try mod_prop(rt, stdin, "fd")),
+    );
+    try testing.expectEqual(
+        @as(f64, 1),
+        value_module.to_number_unchecked(try mod_prop(rt, stdout, "fd")),
+    );
+    try testing.expectEqual(
+        @as(f64, 2),
+        value_module.to_number_unchecked(try mod_prop(rt, stderr, "fd")),
+    );
+    try testing.expectEqual(value_module.true_value, try mod_prop(rt, stdin, "readable"));
+    try testing.expectEqual(value_module.true_value, try mod_prop(rt, stdout, "writable"));
+    try testing.expectEqual(value_module.true_value, try mod_prop(rt, stderr, "writable"));
+    for ([_][]const u8{ "write", "on", "once", "end", "cork", "uncork" }) |name| {
+        try testing.expect(object.is_callable(try mod_prop(rt, stdout, name)));
+        try testing.expect(object.is_callable(try mod_prop(rt, stderr, name)));
+    }
+    for ([_][]const u8{ "read", "pause", "resume", "setEncoding", "isPaused" }) |name| {
+        try testing.expect(object.is_callable(try mod_prop(rt, stdin, name)));
+    }
+    const is_tty = try mod_prop(rt, stdout, "isTTY");
+    try testing.expect(value_module.is_boolean(is_tty) or
+        is_tty == value_module.undefined_value);
+    const opened = mod_call(rt, process, "openStdin", &.{});
+    try testing.expectEqual(stdin, opened.value);
+    const empty_write = mod_call(rt, stdout, "write", &.{mod_text(rt, "")});
+    try testing.expect(empty_write == .value);
+    const report = try mod_prop(rt, process, "report");
+    try testing.expect(value_module.is_object(report));
+    try testing.expectEqual(report, try mod_prop(rt, process, "report"));
+    for ([_][]const u8{ "writeReport", "getReport" }) |name| {
+        try testing.expect(object.is_callable(try mod_prop(rt, report, name)));
+    }
+    for ([_][]const u8{ "directory", "filename", "signal" }) |name| {
+        try testing.expect(value_module.is_string(try mod_prop(rt, report, name)));
+    }
+    for ([_][]const u8{
+        "compact", "excludeNetwork", "reportOnFatalError", "reportOnSignal",
+        "reportOnUncaughtException", "excludeEnv",
+    }) |name| {
+        try testing.expect(value_module.is_boolean(try mod_prop(rt, report, name)));
+    }
+    const made_report = mod_call(rt, report, "getReport", &.{});
+    try testing.expect(made_report == .value);
+    try testing.expect(value_module.is_object(try mod_prop(rt, made_report.value, "header")));
+    const old_filename = try mod_prop(rt, report, "filename");
+    try node_shared.set_property(rt, report, "filename", mod_text(rt, "jsn-report.json"));
+    try mod_expect_text(rt, try mod_prop(rt, report, "filename"), "jsn-report.json");
+    try node_shared.set_property(rt, report, "filename", old_filename);
+    const bad_signal = outcome_of_set(rt, report, "signal", mod_text(rt, "SIGFOO"));
+    try testing.expect(bad_signal == .thrown);
+    const finalization = try mod_prop(rt, process, "finalization");
+    for ([_][]const u8{ "register", "registerBeforeExit", "unregister" }) |name| {
+        try testing.expect(object.is_callable(try mod_prop(rt, finalization, name)));
+    }
+    const target = object.create_plain_object(rt);
+    const recorder = mod_recorder(rt);
+    const unregister = mod_call(rt, finalization, "register", &.{ target, recorder.function });
+    try testing.expect(unregister == .value);
+    try testing.expect(object.is_callable(unregister.value));
+    const removed = mod_call(rt, finalization, "unregister", &.{target});
+    try testing.expect(removed == .value);
+    const ref_recorder = mod_recorder(rt);
+    const ref_target = object.create_plain_object(rt);
+    node_shared.define_data(rt, ref_target, "ref", ref_recorder.function, 7);
+    node_shared.define_data(rt, ref_target, "unref", ref_recorder.function, 7);
+    const refed = mod_call(rt, process, "ref", &.{ref_target});
+    try testing.expectEqual(value_module.undefined_value, refed.value);
+    const unrefed = mod_call(rt, process, "unref", &.{ref_target});
+    try testing.expectEqual(value_module.undefined_value, unrefed.value);
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, ref_recorder.seen));
+    const plain = mod_call(rt, process, "ref", &.{object.create_plain_object(rt)});
+    try testing.expectEqual(value_module.undefined_value, plain.value);
+    const number_ref = mod_call(rt, process, "unref", &.{test_runtime.number(5)});
+    try testing.expectEqual(value_module.undefined_value, number_ref.value);
+}

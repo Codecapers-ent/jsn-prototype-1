@@ -478,7 +478,7 @@ pub fn throw_not_implemented(rt: *Runtime, what: []const u8) Thrown {
     var message: errors.MessageText = .empty;
     errors.append_text(rt, &message, what);
     errors.append_text(rt, &message, " is not implemented in jsn yet");
-    const made = try make_coded_error(rt, "Error", "ERR_NOT_IMPLEMENTED", "");
+    const made = try make_coded_error(rt, "Error", "ERR_NOT_IMPLEMENTED", what);
     const words = message_value(rt, &message);
     try set_property(rt, made, "message", words);
     return runtime_state.throw_value(rt, made);
@@ -4024,7 +4024,7 @@ pub fn import_secret_key(
         if (bytes.len != 16 and bytes.len != 24 and bytes.len != 32) {
             return throw_dom_exception(rt, state, "DataError", "Invalid key length");
         }
-        var allowed: []const []const u8 = &.{ "encrypt", "decrypt" };
+        var allowed: []const []const u8 = &.{ "encrypt", "decrypt", "wrapKey", "unwrapKey" };
         if (std.mem.eql(u8, name, "AES-KW")) {
             allowed = &.{ "wrapKey", "unwrapKey" };
         }
@@ -5106,7 +5106,6 @@ pub fn aes_key_wrap(
     }
     for (out.items[0..8]) |byte| {
         if (byte != 0xa6) {
-            out.deinit(gpa);
             return throw_dom_exception(
                 rt,
                 state,
@@ -5301,7 +5300,7 @@ pub fn subtle_supports_body(rt: *Runtime, call: *const NativeCall) Thrown!Value 
 pub fn get_random_values_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(call);
     const crypto = try node_shared.state_get(rt, state, "crypto");
-    if (call.this != crypto and !field_bool(rt, state, "moduleGetRandomValues")) {
+    if (call.this != crypto) {
         const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_THIS");
         return node_shared.throw_node_error(rt, constructor, &.{text(rt, "Crypto")});
     }
@@ -5934,32 +5933,29 @@ pub fn make_unimplemented_class(
     if (value_module.is_object(parent)) {
         class_parent = parent;
     }
-    const constructor = node_shared.create_class(
-        rt,
-        not_implemented_body,
-        name,
-        length,
-        prototype,
-        class_parent,
-        state,
-    );
-    define.slots_of(constructor)[1] = text(rt, name);
-    if (constructible) {
-        const made = node_shared.create_class(
+    const constructor = blk: {
+        if (constructible) {
+            break :blk node_shared.create_class(
+                rt,
+                certificate_constructor_body,
+                name,
+                length,
+                prototype,
+                class_parent,
+                state,
+            );
+        }
+        break :blk node_shared.create_class(
             rt,
-            certificate_constructor_body,
+            not_implemented_body,
             name,
             length,
             prototype,
             class_parent,
             state,
         );
-        define.slots_of(made)[1] = text(rt, name);
-        for (methods) |method| {
-            define_unimplemented_method(rt, state, prototype, method);
-        }
-        return made;
-    }
+    };
+    define.slots_of(constructor)[1] = text(rt, name);
     for (methods) |method| {
         define_unimplemented_method(rt, state, prototype, method);
     }

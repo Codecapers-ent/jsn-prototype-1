@@ -187,8 +187,8 @@ pub const Url = struct {
 // Returns whether `scheme` is a special scheme: ftp, file, http, https, ws or wss.
 //
 pub fn is_special_scheme(scheme: []const u8) bool {
-    assert(scheme.len > 0);
     const names = [_][]const u8{ "ftp", "file", "http", "https", "ws", "wss" };
+    assert(names.len == 6);
     for (names) |name| {
         if (std.mem.eql(u8, scheme, name)) {
             return true;

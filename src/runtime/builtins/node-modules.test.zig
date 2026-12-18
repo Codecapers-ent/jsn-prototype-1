@@ -21,6 +21,7 @@ const ModuleInfo = program_info.ModuleInfo;
 const ProgramInfo = program_info.ProgramInfo;
 const Runtime = runtime_state.Runtime;
 const Value = value_module.Value;
+const undefined_value = value_module.undefined_value;
 
 //
 // A ProgramInfo followed by its module records, as the linker lays them out, for a program of
@@ -356,3 +357,419 @@ test "evaluate_native_module fills module and util/types exports" {
     try testing.expectEqual(is_map, try property(rt, globals[10], "isMap"));
     try testing.expect(globals[10] != types);
 }
+
+//
+// Every native built-in module, evaluated in one test runtime from the module table the
+// compiler uses (src/lib/node-modules.zig), so a test can drive a module's exports the way a
+// compiled program does. The records are laid out as the linker lays them out: one module per
+// table entry, one global cell per export, requested modules in dependency order. Modules
+// evaluate in dependency order, each once, as a program importing all of them would run them.
+//
+pub const NativeModules = struct {
+    program: Program(53),
+    exports: [][]ExportInfo,
+    requested: [][]u64,
+    globals: []u64,
+    evaluated: []bool,
+
+    //
+    // Builds the records from the table, points `rt` at them and evaluates every module.
+    // The struct must not move between init and deinit, because the runtime holds addresses
+    // into it.
+    //
+    pub fn init(self: *NativeModules, rt: *Runtime) !void {
+        const allocator = testing.allocator;
+        comptime std.debug.assert(table_modules.len == 53);
+        self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
+        errdefer allocator.free(self.exports);
+        self.requested = try allocator.alloc([]u64, table_modules.len);
+        errdefer allocator.free(self.requested);
+        self.evaluated = try allocator.alloc(bool, table_modules.len);
+        errdefer allocator.free(self.evaluated);
+        var slot: u64 = 0;
+        for (table_modules) |entry| {
+            slot += entry.exports.len;
+        }
+        self.globals = try allocator.alloc(u64, slot);
+        errdefer allocator.free(self.globals);
+        @memset(self.globals, value_module.empty_value);
+        @memset(self.evaluated, false);
+        slot = 0;
+        for (table_modules, 0..) |entry, index| {
+            const records = try allocator.alloc(ExportInfo, entry.exports.len);
+            self.exports[index] = records;
+            for (entry.exports, 0..) |name, position| {
+                records[position] = export_record(name, slot);
+                slot += 1;
+            }
+            const dependencies = try allocator.alloc(u64, entry.dependencies.len);
+            self.requested[index] = dependencies;
+            for (entry.dependencies, 0..) |specifier, position| {
+                dependencies[position] = index_of_path(specifier).?;
+            }
+            self.program.modules[index] = module_info(entry.path, records, dependencies);
+        }
+        self.program.program = .{
+            .module_count = table_modules.len,
+            .globals_address = 0,
+            .globals_count = 0,
+            .relocations_address = 0,
+            .relocation_count = 0,
+            .linked_image_base = 0,
+        };
+        self.program.program.globals_address = @intFromPtr(self.globals.ptr);
+        self.program.program.globals_count = self.globals.len;
+        rt.program = &self.program.program;
+        module_records.init_module_records(rt);
+        for (0..table_modules.len) |index| {
+            try self.evaluate(rt, index);
+        }
+    }
+
+    //
+    // Evaluates the module at `index` after its dependencies, once.
+    //
+    fn evaluate(self: *NativeModules, rt: *Runtime, index: usize) !void {
+        if (self.evaluated[index]) {
+            return;
+        }
+        self.evaluated[index] = true;
+        for (self.requested[index]) |dependency| {
+            try self.evaluate(rt, @intCast(dependency));
+        }
+        _ = try node_modules.evaluate_native_module(rt, index);
+    }
+
+    //
+    // Frees the records and the module records of `rt`. Call before the runtime deinits.
+    //
+    pub fn deinit(self: *NativeModules, rt: *Runtime) void {
+        module_records.deinit_module_records(rt);
+        const allocator = testing.allocator;
+        for (self.exports) |records| {
+            allocator.free(records);
+        }
+        for (self.requested) |dependencies| {
+            allocator.free(dependencies);
+        }
+        allocator.free(self.exports);
+        allocator.free(self.requested);
+        allocator.free(self.globals);
+        allocator.free(self.evaluated);
+    }
+
+    //
+    // Returns export `name` of the module at `path`, such as "default" of "node:fs".
+    //
+    pub fn export_of(self: *NativeModules, path: []const u8, name: []const u8) Value {
+        const index = index_of_path(path).?;
+        for (table_modules[index].exports, 0..) |export_name, position| {
+            if (std.mem.eql(u8, export_name, name)) {
+                const slot = self.exports[index][position].slot;
+                return self.globals[slot];
+            }
+        }
+        std.debug.panic("module {s} exports no {s}", .{ path, name });
+    }
+};
+
+
+//
+// Returns the index in table_modules of the module at `path`, or null.
+//
+fn index_of_path(path: []const u8) ?usize {
+    for (table_modules, 0..) |entry, index| {
+        if (std.mem.eql(u8, entry.path, path)) {
+            return index;
+        }
+    }
+    return null;
+}
+
+test "every native module evaluates and fills its export cells" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    for (modules.globals) |cell| {
+        try testing.expect(cell != value_module.empty_value);
+    }
+    const fs = modules.export_of("node:fs", "default");
+    try testing.expect(value_module.is_object(fs));
+    try testing.expectEqual(undefined_value, try property(rt, fs, "default"));
+}
+
+//
+// The module table of src/lib/node-modules.zig, copied here because a runtime test
+// cannot import outside src/runtime/: each module path, its export names in cell
+// order and its dependency paths in order. The evaluate-every-module test fails if
+// this copy and the runtime disagree.
+//
+const table_modules = [_]struct {
+    path: []const u8,
+    exports: []const []const u8,
+    dependencies: []const []const u8,
+}{
+    .{ .path = "node:assert", .exports = &.{ "default", "Assert", "AssertionError", "deepEqual",
+        "deepStrictEqual", "doesNotMatch", "doesNotReject", "doesNotThrow", "equal", "fail",
+        "ifError", "match", "notDeepEqual", "notDeepStrictEqual", "notEqual", "notStrictEqual",
+        "ok", "partialDeepStrictEqual", "rejects", "strict", "strictEqual", "throws" },
+        .dependencies = &.{ "node:internal/errors", "node:internal/assert/myers_diff",
+        "node:internal/util/comparisons" } },
+    .{ .path = "node:assert/strict", .exports = &.{ "default", "Assert", "AssertionError",
+        "deepEqual", "deepStrictEqual", "doesNotMatch", "doesNotReject", "doesNotThrow", "equal",
+        "fail", "ifError", "match", "notDeepEqual", "notDeepStrictEqual", "notEqual",
+        "notStrictEqual", "ok", "partialDeepStrictEqual", "rejects", "strict", "strictEqual",
+        "throws" }, .dependencies = &.{ "node:assert" } },
+    .{ .path = "node:buffer", .exports = &.{ "default", "Buffer", "transcode", "isUtf8", "isAscii",
+        "isLatin1", "kMaxLength", "kStringMaxLength", "btoa", "atob", "constants", "Blob",
+        "resolveObjectURL", "File" }, .dependencies = &.{ "node:internal/primordials",
+        "node:internal/buffer-binding", "node:util/types", "node:util", "node:internal/errors",
+        "node:internal/buffer", "node:internal/globals/web-streams" } },
+    .{ .path = "node:console", .exports = &.{ "default", "log", "info", "debug", "warn", "error",
+        "dir", "time", "timeEnd", "timeLog", "trace", "assert", "clear", "count", "countReset",
+        "group", "groupEnd", "table", "dirxml", "groupCollapsed", "Console", "profile",
+        "profileEnd", "timeStamp", "context", "createTask" }, .dependencies = &.{  } },
+    .{ .path = "node:crypto", .exports = &.{ "default", "argon2", "argon2Sync", "checkPrime",
+        "checkPrimeSync", "createCipheriv", "createDecipheriv", "createDiffieHellman",
+        "createDiffieHellmanGroup", "createECDH", "createHash", "createHmac", "createMac",
+        "createPrivateKey", "createPublicKey", "createSecretKey", "createSign", "createVerify",
+        "diffieHellman", "generatePrime", "generatePrimeSync", "getCiphers", "getCipherInfo",
+        "getCurves", "getDiffieHellman", "getHashes", "getMacs", "hkdf", "hkdfSync", "parsePKCS12",
+        "pbkdf2", "pbkdf2Sync", "generateKeyPair", "generateKeyPairSync", "generateKey",
+        "generateKeySync", "privateDecrypt", "privateEncrypt", "publicDecrypt", "publicEncrypt",
+        "randomBytes", "randomFill", "randomFillSync", "randomInt", "randomUUID", "randomUUIDv7",
+        "scrypt", "scryptSync", "sign", "setEngine", "timingSafeEqual", "getFips", "setFips",
+        "verify", "hash", "encapsulate", "decapsulate", "Certificate", "Cipheriv", "Decipheriv",
+        "DiffieHellman", "DiffieHellmanGroup", "ECDH", "Hash", "Hmac", "KeyObject", "Sign",
+        "Verify", "X509Certificate", "secureHeapUsed", "constants", "webcrypto", "subtle",
+        "getRandomValues" }, .dependencies = &.{ "node:internal/globals/crypto", "node:buffer",
+        "node:stream", "node:internal/globals/process" } },
+    .{ .path = "node:events", .exports = &.{ "default", "EventEmitter", "errorMonitor",
+        "captureRejectionSymbol", "getEventListeners", "listenerCount", "getMaxListeners",
+        "setMaxListeners", "once", "on", "addAbortListener", "init", "usingDomains",
+        "captureRejections", "defaultMaxListeners" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/globals/event-target" } },
+    .{ .path = "node:internal/assert/myers_diff", .exports = &.{ "myersDiff", "printMyersDiff",
+        "printSimpleMyersDiff" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/util/colors" } },
+    .{ .path = "node:internal/buffer", .exports = &.{ "FastBuffer", "addBufferPrototypeMethods",
+        "alignmentPadding", "markAsUntransferable", "isMarkedAsUntransferable",
+        "createUnsafeBuffer", "createUnsafeAlignedBuffer", "readUInt16BE", "readUInt32BE",
+        "hexSlice", "asciiWrite", "latin1Write", "utf8Write" }, .dependencies = &.{
+        "node:internal/primordials", "node:internal/buffer-binding", "node:internal/errors",
+        "node:util/types" } },
+    .{ .path = "node:internal/buffer-binding", .exports = &.{ "encodingsMap", "kMaxLength",
+        "kStringMaxLength", "kIsEncodingSymbol", "customInspectSymbol", "atob", "btoa",
+        "normalizeEncoding", "lazyDOMException", "utf8Slice", "ucs2Slice", "latin1Slice",
+        "asciiSlice", "base64Slice", "base64urlSlice", "hexSlice", "utf8WriteStatic", "ucs2Write",
+        "latin1WriteStatic", "asciiWriteStatic", "base64Write", "base64urlWrite", "hexWrite",
+        "byteLengthUtf8", "stringLengthUtf8", "isUtf8", "isAscii", "isLatin1", "byteLengthUtf8Fast",
+        "compare", "compareOffset", "copy", "fill", "indexOfBuffer", "indexOfNumber",
+        "indexOfString", "swap16", "swap32", "swap64", "createUnsafeArrayBuffer",
+        "arrayBufferAlignedOffset", "setDetachKey", "ALL_PROPERTIES", "ONLY_ENUMERABLE",
+        "getOwnNonIndexProperties" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/globals/encoding" } },
+    .{ .path = "node:internal/commonjs", .exports = &.{ "registerRequires", "builtinModules",
+        "Module", "nodeModulePaths", "default", "isBuiltin", "createRequire" }, .dependencies = &.{
+        "node:path" } },
+    .{ .path = "node:internal/errors", .exports = &.{ "describeReceived", "ERR_INVALID_ARG_TYPE",
+        "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE", "ERR_UNHANDLED_ERROR", "ERR_MISSING_ARGS",
+        "ERR_INVALID_THIS", "ERR_ILLEGAL_CONSTRUCTOR", "ERR_ENCODING_NOT_SUPPORTED",
+        "ERR_ENCODING_INVALID_ENCODED_DATA", "ERR_FALSY_VALUE_REJECTION", "ERR_INVALID_MIME_SYNTAX",
+        "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL",
+        "ERR_PARSE_ARGS_UNKNOWN_OPTION", "ERR_THROTTLED", "ERR_BUFFER_OUT_OF_BOUNDS",
+        "ERR_INVALID_BUFFER_SIZE", "ERR_INVALID_STATE", "genericNodeError", "validateBuffer",
+        "ERR_UNKNOWN_ENCODING", "AbortError", "validateNumber", "validateInteger", "validateString",
+        "validateOneOf", "validateArray", "validateStringArray", "validateBooleanArray",
+        "validateUnion", "validateBoolean", "validateFunction", "kValidateObjectNone",
+        "kValidateObjectAllowNullable", "kValidateObjectAllowArray", "kValidateObjectAllowFunction",
+        "kValidateObjectAllowObjects", "validateObject", "validateAbortSignal",
+        "ERR_INVALID_RETURN_VALUE", "ERR_CONSTRUCT_CALL_REQUIRED", "ERR_AMBIGUOUS_ARGUMENT",
+        "inspect" }, .dependencies = &.{  } },
+    .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
+        .dependencies = &.{ "node:internal/globals/dom-exception",
+        "node:internal/globals/event-target", "node:internal/errors" } },
+    .{ .path = "node:internal/globals/buffer", .exports = &.{  }, .dependencies = &.{ "node:buffer"
+        } },
+    .{ .path = "node:internal/globals/crypto", .exports = &.{ "default", "Crypto", "SubtleCrypto",
+        "CryptoKey", "sharedState" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/globals/dom-exception" } },
+    .{ .path = "node:internal/globals/clone", .exports = &.{ "structuredClone" }, .dependencies =
+        &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
+    .{ .path = "node:internal/globals/dom-exception", .exports = &.{ "default", "DOMException" },
+        .dependencies = &.{  } },
+    .{ .path = "node:internal/globals/encoding", .exports = &.{ "TextEncoder", "TextDecoder",
+        "btoa", "atob" }, .dependencies = &.{ "node:internal/globals/dom-exception",
+        "node:internal/errors" } },
+    .{ .path = "node:internal/globals/event-target", .exports = &.{ "Event", "trustEvent",
+        "CustomEvent", "targetListeners", "EventTarget", "ErrorEvent", "MessageEvent", "CloseEvent"
+        }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
+    .{ .path = "node:internal/globals/process", .exports = &.{ "default" }, .dependencies = &.{
+        "node:events", "node:internal/errors", "node:internal/warnings" } },
+    .{ .path = "node:internal/globals/url", .exports = &.{ "URL", "URLPattern", "URLSearchParams" },
+        .dependencies = &.{ "node:internal/errors", "node:internal/globals/web-streams" } },
+    .{ .path = "node:internal/globals/web-streams", .exports = &.{ "ReadableStream",
+        "ReadableStreamDefaultReader", "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest",
+        "ReadableByteStreamController", "ReadableStreamDefaultController", "WritableStream",
+        "WritableStreamDefaultWriter", "WritableStreamDefaultController", "TransformStream",
+        "TransformStreamDefaultController", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
+        "TextEncoderStream", "TextDecoderStream", "Blob", "File", "CompressionStream",
+        "DecompressionStream", "createObjectURL", "revokeObjectURL", "resolveObjectURL" },
+        .dependencies = &.{ "node:internal/errors", "node:internal/globals/encoding",
+        "node:internal/globals/abort" } },
+    .{ .path = "node:internal/mime", .exports = &.{ "MIMEParams", "MIMEType" }, .dependencies = &.{
+        "node:internal/errors" } },
+    .{ .path = "node:internal/primordials", .exports = &.{ "default" }, .dependencies = &.{  } },
+    .{ .path = "node:internal/typescript-decorators", .exports = &.{ "prepare", "decorate",
+        "initialize", "startInstance", "endInstance", "finishClass", "privateMethod", "privateGet",
+        "privateSet" }, .dependencies = &.{  } },
+    .{ .path = "node:internal/util/colors", .exports = &.{ "default" }, .dependencies = &.{  } },
+    .{ .path = "node:internal/util/comparisons", .exports = &.{ "isDeepEqual", "isDeepStrictEqual",
+        "isPartialStrictEqual" }, .dependencies = &.{ "node:internal/primordials",
+        "node:internal/util/types" } },
+    .{ .path = "node:internal/util/debounce", .exports = &.{ "default" }, .dependencies = &.{
+        "node:internal/errors", "node:events", "node:timers" } },
+    .{ .path = "node:internal/util/diff", .exports = &.{ "diff" }, .dependencies = &.{
+        "node:internal/errors", "node:internal/assert/myers_diff" } },
+    .{ .path = "node:internal/util/parse_args/parse_args", .exports = &.{ "parseArgs" },
+        .dependencies = &.{ "node:internal/primordials", "node:internal/errors",
+        "node:internal/util/parse_args/utils" } },
+    .{ .path = "node:internal/util/parse_args/utils", .exports = &.{ "findLongOptionForShort",
+        "isLoneLongOption", "isLoneShortOption", "isLongOptionAndValue", "isOptionValue",
+        "isOptionLikeValue", "isShortOptionAndValue", "isShortOptionGroup", "useDefaultValueOption",
+        "objectGetOwn", "optionsGetOwn" }, .dependencies = &.{ "node:internal/primordials",
+        "node:internal/errors" } },
+    .{ .path = "node:internal/util/throttle", .exports = &.{ "default" }, .dependencies = &.{
+        "node:internal/errors", "node:events", "node:timers" } },
+    .{ .path = "node:internal/util/types", .exports = &.{ "default", "isArgumentsObject",
+        "isArrayBuffer", "isAsyncFunction", "isBigIntObject", "isBooleanObject", "isDate",
+        "isExternal", "isGeneratorFunction", "isGeneratorObject", "isMap", "isMapIterator",
+        "isNativeError", "isModuleNamespaceObject", "isNumberObject", "isPromise", "isProxy",
+        "isRegExp", "isSet", "isSetIterator", "isSharedArrayBuffer", "isStringObject",
+        "isSymbolObject", "isWeakMap", "isWeakSet", "isAnyArrayBuffer", "isBoxedPrimitive",
+        "isArrayBufferView", "isDataView", "isTypedArray", "isUint8Array", "isUint8ClampedArray",
+        "isUint16Array", "isUint32Array", "isInt8Array", "isInt16Array", "isInt32Array",
+        "isFloat16Array", "isFloat32Array", "isFloat64Array", "isBigInt64Array", "isBigUint64Array",
+        "isKeyObject", "isCryptoKey" }, .dependencies = &.{  } },
+    .{ .path = "node:internal/warnings", .exports = &.{ "emitWarning", "writeWarning" },
+        .dependencies = &.{  } },
+    .{ .path = "node:fs", .exports = &.{ "default", "appendFile", "appendFileSync", "access",
+        "accessSync", "chown", "chownSync", "chmod", "chmodSync", "close", "closeSync", "copyFile",
+        "copyFileSync", "cp", "cpSync", "createReadStream", "createWriteStream", "existsSync",
+        "fchown", "fchownSync", "fchmod", "fchmodSync", "fdatasync", "fdatasyncSync", "fstat",
+        "fstatSync", "fsync", "fsyncSync", "ftruncate", "ftruncateSync", "futimes", "futimesSync",
+        "glob", "globSync", "lchown", "lchownSync", "lchmod", "lchmodSync", "link", "linkSync",
+        "lstat", "lstatSync", "lutimes", "lutimesSync", "mkdir", "mkdirSync", "mkdtemp",
+        "mkdtempSync", "mkdtempDisposableSync", "mkstemp", "mkstempSync", "open", "openSync",
+        "openAsBlob", "openAsBlobSync", "readdir", "readdirSync", "read", "readSync", "readv",
+        "readvSync", "readFile", "readFileSync", "readlink", "readlinkSync", "realpath",
+        "realpathSync", "rename", "renameSync", "rm", "rmSync", "rmdir", "rmdirSync", "stat",
+        "statfs", "statSync", "statfsSync", "symlink", "symlinkSync", "truncate", "truncateSync",
+        "unwatchFile", "unlink", "unlinkSync", "utimes", "utimesSync", "watch", "watchFile",
+        "writeFile", "writeFileSync", "write", "writeSync", "writev", "writevSync", "Dirent",
+        "Stats", "ReadStream", "WriteStream", "FileReadStream", "FileWriteStream", "Utf8Stream",
+        "_toUnixTimestamp", "Dir", "opendir", "opendirSync", "constants", "promises" },
+        .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:events",
+        "node:internal/globals/process", "node:url" } },
+    .{ .path = "node:fs/promises", .exports = &.{ "default", "access", "copyFile", "cp", "glob",
+        "open", "opendir", "rename", "truncate", "rm", "rmdir", "mkdir", "readdir", "readlink",
+        "symlink", "lstat", "stat", "statfs", "link", "unlink", "chmod", "lchmod", "lchown",
+        "chown", "utimes", "lutimes", "realpath", "mkdtemp", "mkdtempDisposable", "mkstemp",
+        "writeFile", "appendFile", "readFile", "watch", "constants" }, .dependencies = &.{ "node:fs"
+        } },
+    .{ .path = "node:module", .exports = &.{ "default", "Module", "builtinModules", "createRequire",
+        "isBuiltin" }, .dependencies = &.{ "node:internal/commonjs" } },
+    .{ .path = "node:os", .exports = &.{ "default", "arch", "availableParallelism", "cpus",
+        "endianness", "freemem", "getPriority", "homedir", "hostname", "loadavg",
+        "networkInterfaces", "platform", "release", "setPriority", "tmpdir", "totalmem", "type",
+        "userInfo", "uptime", "version", "machine", "constants", "EOL", "devNull" }, .dependencies =
+        &.{ "node:internal/errors", "node:buffer" } },
+    .{ .path = "node:path", .exports = &.{ "default", "resolve", "normalize", "isAbsolute", "join",
+        "relative", "toNamespacedPath", "dirname", "basename", "extname", "format", "parse",
+        "matchesGlob", "sep", "delimiter", "win32", "posix" }, .dependencies = &.{  } },
+    .{ .path = "node:path/posix", .exports = &.{ "default", "resolve", "normalize", "isAbsolute",
+        "join", "relative", "toNamespacedPath", "dirname", "basename", "extname", "format", "parse",
+        "matchesGlob", "sep", "delimiter", "posix", "win32" }, .dependencies = &.{ "node:path" } },
+    .{ .path = "node:path/win32", .exports = &.{ "default", "resolve", "normalize", "isAbsolute",
+        "join", "relative", "toNamespacedPath", "dirname", "basename", "extname", "format", "parse",
+        "matchesGlob", "sep", "delimiter", "posix", "win32" }, .dependencies = &.{ "node:path" } },
+    .{ .path = "node:process", .exports = &.{ "default", "abort", "allowedNodeEnvironmentFlags",
+        "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
+        "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "exit",
+        "exitCode", "features", "finalization", "getActiveResourcesInfo", "getegid", "geteuid",
+        "getgid", "getgroups", "getuid", "hrtime", "kill", "memoryUsage", "nextTick", "openStdin",
+        "pid", "platform", "ppid", "ref", "release", "report", "resourceUsage",
+        "setSourceMapsEnabled", "setegid", "seteuid", "setgid", "setuid", "sourceMapsEnabled",
+        "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask", "unref", "uptime",
+        "version", "versions", "addListener", "emit", "eventNames", "getMaxListeners",
+        "listenerCount", "listeners", "off", "on", "once", "prependListener", "prependOnceListener",
+        "rawListeners", "removeAllListeners", "removeListener", "setMaxListeners" }, .dependencies =
+        &.{ "node:internal/globals/process" } },
+    .{ .path = "node:querystring", .exports = &.{ "default", "unescapeBuffer", "unescape", "escape",
+        "stringify", "encode", "parse", "decode" }, .dependencies = &.{ "node:buffer" } },
+    .{ .path = "node:stream", .exports = &.{ "default", "isDestroyed", "isDisturbed", "isErrored",
+        "isReadable", "isWritable", "Readable", "Writable", "Duplex", "Transform", "PassThrough",
+        "duplexPair", "pipeline", "addAbortSignal", "finished", "destroy", "compose",
+        "setDefaultHighWaterMark", "getDefaultHighWaterMark", "promises", "Stream",
+        "_isArrayBufferView", "_isUint8Array", "_uint8ArrayToBuffer" }, .dependencies = &.{
+        "node:events", "node:internal/errors", "node:buffer", "node:string_decoder",
+        "node:internal/globals/process", "node:internal/globals/web-streams" } },
+    .{ .path = "node:stream/consumers", .exports = &.{ "default", "arrayBuffer", "blob", "buffer",
+        "bytes", "text", "json" }, .dependencies = &.{ "node:stream" } },
+    .{ .path = "node:stream/promises", .exports = &.{ "default", "finished", "pipeline" },
+        .dependencies = &.{ "node:stream" } },
+    .{ .path = "node:stream/web", .exports = &.{ "default", "ReadableStream", "ReadableStreamTee",
+        "ReadableStreamDefaultReader", "ReadableStreamBYOBReader", "ReadableStreamBYOBRequest",
+        "ReadableByteStreamController", "ReadableStreamDefaultController", "TransformStream",
+        "TransformStreamDefaultController", "WritableStream", "WritableStreamDefaultWriter",
+        "WritableStreamDefaultController", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
+        "TextEncoderStream", "TextDecoderStream", "CompressionStream", "DecompressionStream" },
+        .dependencies = &.{ "node:internal/globals/web-streams" } },
+    .{ .path = "node:string_decoder", .exports = &.{ "default", "StringDecoder" }, .dependencies =
+        &.{ "node:buffer", "node:internal/buffer-binding", "node:internal/errors" } },
+    .{ .path = "node:timers", .exports = &.{ "default", "setTimeout", "clearTimeout", "setInterval",
+        "clearInterval", "setImmediate", "clearImmediate", "promises" }, .dependencies = &.{
+        "node:timers/promises" } },
+    .{ .path = "node:timers/promises", .exports = &.{ "default", "setTimeout", "setImmediate",
+        "setInterval", "scheduler" }, .dependencies = &.{ "node:internal/errors" } },
+    .{ .path = "node:util", .exports = &.{ "inspect", "format", "formatWithOptions",
+        "stripVTControlCharacters", "styleText", "inherits", "callbackify", "promisify",
+        "deprecate", "debuglog", "debug", "isDeepStrictEqual", "isPartialDeepStrictEqual",
+        "markPromiseAsHandled", "aborted", "transferableAbortSignal", "transferableAbortController",
+        "types", "debounce", "throttle", "MIMEType", "MIMEParams", "parseArgs", "diff",
+        "TextEncoder", "TextDecoder", "default" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/warnings", "node:util/types", "node:internal/util/comparisons",
+        "node:internal/util/debounce", "node:internal/util/throttle", "node:internal/mime",
+        "node:internal/util/parse_args/parse_args", "node:internal/util/diff", "node:timers" } },
+    .{ .path = "node:url", .exports = &.{ "default", "URL", "URLPattern", "URLSearchParams",
+        "domainToASCII", "domainToUnicode", "pathToFileURL", "fileURLToPath", "fileURLToPathBuffer",
+        "format", "urlToHttpOptions" }, .dependencies = &.{ "node:internal/globals/url",
+        "node:internal/errors", "node:buffer" } },
+    .{ .path = "node:util/types", .exports = &.{ "default", "isArgumentsObject", "isArrayBuffer",
+        "isAsyncFunction", "isBigIntObject", "isBooleanObject", "isDate", "isExternal",
+        "isGeneratorFunction", "isGeneratorObject", "isMap", "isMapIterator",
+        "isModuleNamespaceObject", "isNumberObject", "isPromise", "isProxy", "isRegExp", "isSet",
+        "isSetIterator", "isSharedArrayBuffer", "isStringObject", "isSymbolObject", "isWeakMap",
+        "isWeakSet", "isAnyArrayBuffer", "isBoxedPrimitive", "isArrayBufferView", "isDataView",
+        "isTypedArray", "isUint8Array", "isUint8ClampedArray", "isUint16Array", "isUint32Array",
+        "isInt8Array", "isInt16Array", "isInt32Array", "isFloat16Array", "isFloat32Array",
+        "isFloat64Array", "isBigInt64Array", "isBigUint64Array", "isKeyObject", "isCryptoKey" },
+        .dependencies = &.{ "node:internal/util/types" } },
+    .{ .path = "node:zlib", .exports = &.{ "default", "crc32", "crc32c", "Deflate", "Inflate",
+        "Gzip", "Gunzip", "DeflateRaw", "InflateRaw", "Unzip", "BrotliCompress", "BrotliDecompress",
+        "ZstdCompress", "ZstdDecompress", "deflate", "deflateSync", "gzip", "gzipSync",
+        "deflateRaw", "deflateRawSync", "unzip", "unzipSync", "inflate", "inflateSync", "gunzip",
+        "gunzipSync", "inflateRaw", "inflateRawSync", "brotliCompress", "brotliCompressSync",
+        "brotliDecompress", "brotliDecompressSync", "zstdCompress", "zstdCompressSync",
+        "zstdDecompress", "zstdDecompressSync", "createDeflate", "createInflate",
+        "createDeflateRaw", "createInflateRaw", "createGzip", "createGunzip", "createUnzip",
+        "createBrotliCompress", "createBrotliDecompress", "createZstdCompress",
+        "createZstdDecompress", "constants", "codes", "ZipEntry", "ZipFile", "ZipBuffer",
+        "createZipArchive", "createZipArchiveSync", "zipFiles", "getMaxZipContentSize",
+        "setMaxZipContentSize" }, .dependencies = &.{ "node:internal/errors", "node:buffer",
+        "node:stream", "node:fs", "node:internal/globals/process" } },
+};
