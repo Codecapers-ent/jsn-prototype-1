@@ -143,11 +143,11 @@ Each compatibility check counts only what jsn means to give. A check that node v
 
 ## What comes next for Node.js
 
-The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 18 December 2026 jsn passed 974 of its 1675 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
+The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 18 December 2026 jsn passed 985 of its 1677 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
 1. What is left around `process`: `util.debuglog` reading `NODE_DEBUG` from `process.env`, `util.parseArgs` without `args` reading `process.argv` from `argv[1]`, and `util.callbackify` calling back in `process.nextTick`.
 2. What is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (`transcode`).
-3. `node:readline` (19), `node:tty` (13), `node:perf_hooks` (35) and `node:diagnostics_channel` (9).
+3. `node:readline` (19), `node:tty` (13) and `node:perf_hooks` (35).
 4. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
 5. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
 6. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.

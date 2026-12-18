@@ -366,7 +366,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(53),
+    program: Program(54),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -379,7 +379,7 @@ pub const NativeModules = struct {
     //
     pub fn init(self: *NativeModules, rt: *Runtime) !void {
         const allocator = testing.allocator;
-        comptime std.debug.assert(table_modules.len == 53);
+        comptime std.debug.assert(table_modules.len == 54);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -529,6 +529,10 @@ const table_modules = [_]struct {
         "resolveObjectURL", "File" }, .dependencies = &.{ "node:internal/primordials",
         "node:internal/buffer-binding", "node:util/types", "node:util", "node:internal/errors",
         "node:internal/buffer", "node:internal/globals/web-streams" } },
+    .{ .path = "node:diagnostics_channel", .exports = &.{ "default", "channel",
+        "hasSubscribers", "subscribe", "tracingChannel", "unsubscribe", "boundedChannel",
+        "Channel", "BoundedChannel" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/globals/process" } },
     .{ .path = "node:console", .exports = &.{ "default", "log", "info", "debug", "warn", "error",
         "dir", "time", "timeEnd", "timeLog", "trace", "assert", "clear", "count", "countReset",
         "group", "groupEnd", "table", "dirxml", "groupCollapsed", "Console", "profile",
