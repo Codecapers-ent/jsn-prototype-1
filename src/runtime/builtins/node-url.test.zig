@@ -241,6 +241,17 @@ fn mod_text(rt: *Runtime, bytes: []const u8) Value {
 }
 
 //
+// Returns the file path text the running system gives: the Windows form on
+// Windows, the POSIX form elsewhere.
+//
+fn file_path_text(rt: *Runtime, windows: []const u8, posix: []const u8) []const u8 {
+    if (rt.platform.os == .windows) {
+        return windows;
+    }
+    return posix;
+}
+
+//
 // Checks that `value` is a string with the Latin-1 text `expected`.
 //
 fn mod_expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
@@ -670,14 +681,14 @@ test "domain, file URL and format functions through node:url" {
         undefined_value,
         &.{mod_text(rt, "file:///tmp/a%20b.txt")},
     ));
-    try mod_expect_outcome_text(rt, back, "/tmp/a b.txt");
+    try mod_expect_outcome_text(rt, back, file_path_text(rt, "\\tmp\\a b.txt", "/tmp/a b.txt"));
     const back_url = test_runtime.outcome_of(rt, function.call(
         rt,
         file_to_path,
         undefined_value,
         &.{file_url},
     ));
-    try mod_expect_outcome_text(rt, back_url, "/tmp/a b.txt");
+    try mod_expect_outcome_text(rt, back_url, file_path_text(rt, "\\tmp\\a b.txt", "/tmp/a b.txt"));
     const to_buffer = try mod_prop(rt, url_module, "fileURLToPathBuffer");
     const buffer = try function.call(
         rt,
@@ -690,7 +701,11 @@ test "domain, file URL and format functions through node:url" {
     const is_buffer = try mod_prop(rt, buffer_class, "isBuffer");
     const checked = try function.call(rt, is_buffer, buffer_class, &.{buffer});
     try testing.expectEqual(value_module.true_value, checked);
-    try mod_expect_outcome_text(rt, mod_call(rt, buffer, "toString", &.{}), "/tmp/a.txt");
+    try mod_expect_outcome_text(
+        rt,
+        mod_call(rt, buffer, "toString", &.{}),
+        file_path_text(rt, "\\tmp\\a.txt", "/tmp/a.txt"),
+    );
     const format = try mod_prop(rt, url_module, "format");
     const url_class = modules.export_of("node:url", "URL");
     const made = try function.construct(

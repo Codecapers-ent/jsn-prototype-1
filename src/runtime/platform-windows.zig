@@ -2123,8 +2123,32 @@ pub fn parent_process_id(imports: [*]const u64) u32 {
 }
 
 //
+// Returns the errno value node reports for a Windows error code, as libuv's
+// uv_translate_sys_error maps it, for the calls whose platform result is an
+// errno on every system, such as changing directory and killing a process.
+//
+pub fn errno_of_windows_error(code: i32) i32 {
+    assert(code > 0);
+    const value: i32 = switch (code) {
+        2, 3, 18 => 2,
+        5 => 1,
+        6 => 9,
+        32, 33 => 16,
+        80, 183 => 17,
+        87 => 22,
+        112 => 28,
+        145 => 39,
+        206 => 38,
+        267 => 20,
+        else => code,
+    };
+    assert(value > 0);
+    return value;
+}
+
+//
 // Changes the current directory to `path` with SetCurrentDirectoryW. Returns null when
-// Windows changed it, or the Windows error code that stopped it.
+// Windows changed it, or the errno value for the Windows error that stopped it.
 //
 pub fn change_directory(imports: [*]const u64, path: []const u8) ?i32 {
     assert(path.len > 0);
@@ -2139,7 +2163,7 @@ pub fn change_directory(imports: [*]const u64, path: []const u8) ?i32 {
     if (function(path_text.text) != 0) {
         return null;
     }
-    return last_error(imports);
+    return errno_of_windows_error(last_error(imports));
 }
 
 //
@@ -2162,23 +2186,36 @@ pub fn file_mode_mask(mask: u32) u32 {
 }
 
 //
+// Returns the errno value node reports for a Windows error from opening or
+// ending a process: ERROR_INVALID_PARAMETER, 87, is how Windows reports a
+// pid that names no process, which node gives as ESRCH.
+//
+pub fn kill_errno_of_windows_error(code: i32) i32 {
+    assert(code > 0);
+    if (code == 87) {
+        return 3;
+    }
+    return errno_of_windows_error(code);
+}
+
+//
 // Sends signal `signal` to process `pid`. Signal zero only checks the process: it
-// returns null when the process is still running, or the Windows error code that stopped
-// the check, 87 when there is no such process or it has ended. SIGKILL, 9, and SIGTERM,
-// 15, end the process with TerminateProcess and exit code 1. Any other signal returns
-// 22, because Windows has no way to deliver it. A pid that names no process, zero and
-// negative pids included, returns 87.
+// returns null when the process is still running, or the errno value for the Windows
+// error that stopped the check, ESRCH when there is no such process or it has ended.
+// SIGKILL, 9, and SIGTERM, 15, end the process with TerminateProcess and exit code 1.
+// Any other signal returns EINVAL, because Windows has no way to deliver it. A pid
+// that names no process, zero and negative pids included, returns ESRCH.
 //
 pub fn kill_process(imports: [*]const u64, pid: i64, signal: u32) ?i32 {
     if (pid <= 0 or pid > std.math.maxInt(u32)) {
-        return 87;
+        return 3;
     }
     if (signal == 0) {
         const process = process_handle(
             imports,
             pid,
             process_query_limited_information,
-        ) orelse return last_error(imports);
+        ) orelse return kill_errno_of_windows_error(last_error(imports));
         defer close_process_handle(imports, process);
         var exit_code: u32 = 0;
         const function = imported(
@@ -2187,10 +2224,10 @@ pub fn kill_process(imports: [*]const u64, pid: i64, signal: u32) ?i32 {
             windows_index.GetExitCodeProcess,
         );
         if (function(process.handle, &exit_code) == 0) {
-            return last_error(imports);
+            return kill_errno_of_windows_error(last_error(imports));
         }
         if (exit_code != still_active) {
-            return 87;
+            return 3;
         }
         return null;
     }
@@ -2198,7 +2235,7 @@ pub fn kill_process(imports: [*]const u64, pid: i64, signal: u32) ?i32 {
         return 22;
     }
     const process = process_handle(imports, pid, process_terminate) orelse {
-        return last_error(imports);
+        return kill_errno_of_windows_error(last_error(imports));
     };
     defer close_process_handle(imports, process);
     const function = imported(
@@ -2207,7 +2244,7 @@ pub fn kill_process(imports: [*]const u64, pid: i64, signal: u32) ?i32 {
         windows_index.TerminateProcess,
     );
     if (function(process.handle, 1) == 0) {
-        return last_error(imports);
+        return kill_errno_of_windows_error(last_error(imports));
     }
     return null;
 }
