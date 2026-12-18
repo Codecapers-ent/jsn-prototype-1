@@ -34,4 +34,4 @@ const taker = new PerformanceObserver(() => console.log("never"));
 taker.observe({ type: "measure" });
 performance.measure("n", { start: 1, end: 2 });
 console.log(taker.takeRecords().map((e) => e.name), taker.takeRecords());
-setTimeout(() => { obs.disconnect(); single.disconnect(); taker.disconnect(); performance.mark("after"); console.log(obs); }, 5);
+setImmediate(() => { obs.disconnect(); single.disconnect(); taker.disconnect(); performance.mark("after"); console.log(obs); });
