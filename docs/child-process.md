@@ -1,0 +1,40 @@
+# Child processes
+
+`node:child_process` runs other programs: `spawn`, `exec`, `execFile` and `fork` start a child and give a `ChildProcess`, an `EventEmitter` with `stdin`, `stdout` and `stderr` streams, `pid`, `exitCode`, `signalCode`, `killed`, `spawnfile` and `spawnargs`, and the `spawn`, `exit`, `close` and `error` events. `spawnSync`, `execSync` and `execFileSync` run a child to its end before returning. The implementation is `src/runtime/builtins/node-child-process.zig`, a translation of node's `lib/child_process.js` and `lib/internal/child_process.js` from v26.15.0: argument normalization, option validation, the shell transformation, `exec`'s output gathering with `maxBuffer`, `timeout` and `killSignal`, and the error forms all follow node's code.
+
+```mermaid
+flowchart LR
+  program[Program] --> module[node-child-process.zig]
+  module --> platform[platform.zig child_spawn / child_wait]
+  platform --> linux[Linux fork and execve]
+  platform --> macos[macOS fork and execve]
+  platform --> windows[Windows CreateProcessW]
+  module --> poll[Poll step on the immediate queue]
+  poll --> streams[Child stdio streams]
+  poll --> events[exit and close events]
+```
+
+## How a child runs
+
+The platform layer starts the child: pipes for the stdio entries that ask for them, the parent's own descriptors for `inherit`, `/dev/null` for `ignore`, a given descriptor duplicated for a number or a stream with an `fd`, and an extra pipe for an `ipc` entry. A file without a slash is looked up in the `PATH` of the environment the child gets. A start that fails, such as a missing command or working directory, is reported back through an error pipe on POSIX, so `spawn` emits `error` with the system error and then `close` with the negative errno, and `spawnSync` gives the error in its result, as node does. `detached` puts the child in its own session and process group on POSIX, and `kill` then signals the group. `uid` and `gid` are set in the child before it runs the file. The shell option runs `/bin/sh -c` on POSIX and `cmd.exe /d /s /c` on Windows, with the command and arguments joined as node joins them.
+
+The event loop has no descriptor readiness, so a poll step on the immediate queue reads the output pipes without blocking, writes queued stdin and IPC bytes, checks the timeout and waits for the exit without blocking, sleeping a millisecond between steps while a referenced child runs. Output goes to the child's streams as `Buffer` chunks and, for `exec` and `execFile`, into the gathered buffers the callback receives. `exit` fires when the child ends and its pipes are drained, `close` after it, as node's order gives for a child whose streams end with it. `unref` stops the poll steps from keeping the program alive.
+
+The synchronous forms run the same spawn and then loop in place: write the `input`, read the pipes, wait, and end the child with the kill signal on `timeout` or output past `maxBuffer`, giving `ETIMEDOUT` or `ENOBUFS` in the result error, as node does.
+
+## IPC and fork
+
+`fork` runs `options.execPath` or `process.execPath` with the module path and arguments, `silent` choosing pipes or inherited streams, and an `ipc` stdio entry unless the program arranged stdio itself. `child.send` writes the message as JSON text and a newline on the channel pipe, `message` events give each JSON line the child sends, and `disconnect` closes the channel. A generated executable has no Node.js entry point and no `process.send`, so a forked jsn program runs its own compiled program again and cannot answer on the channel; forking a Node.js module only works when `execPath` names node itself. `_forkChild` gives `undefined` for the same reason. The `advanced` serialization form is not implemented; messages are JSON either way.
+
+## Differences from node
+
+- Pipe reading polls instead of waiting on descriptor readiness, so data and exit events can arrive a turn later than node's, and a referenced child keeps a millisecond timer running. Event order within a child matches node's: `spawn`, data, `exit`, `close`.
+- The child's stdio streams are `node:stream` `Readable` and `Writable` streams, where node's are sockets. Their stream behaviour matches; socket-only properties such as `remoteAddress` are absent.
+- `process.execPath` is the generated executable, so spawning it with `-e` runs the compiled program again rather than evaluating the text, which jsn bans. Spawning it with a marker in the environment is how a program runs itself as its own child.
+- Windows signal delivery follows the platform layer: `SIGTERM` and `SIGKILL` end the child, other signals cannot be delivered there.
+- The stdio arrangement holds at most 64 entries, where node sets no limit; a longer stdio array is refused with node's invalid stdio error.
+- The `signal` option is watched on the poll step rather than through its abort event, so an abort ends the child and gives the `AbortError` a step later than node's.
+
+## Examples
+
+The programs in `examples/node/child-process/` cover each part: `spawn.js` (spawn, streams, exit and close), `exec.js` (exec, execFile and a failing command), `sync.js` (spawnSync, execSync, execFileSync and a missing command), `stdin.js` (writing to a child's stdin, asynchronous and synchronous input), `fork.js` (fork with an IPC channel), `options.js` (env, cwd and ignored stdio), `kill.js` (kill with a signal and the timeout option), `errors.js` (a missing command's error event and bad arguments), `abort.js` (an `AbortSignal` ending exec and spawn) and `promisify.js` (`util.promisify` over exec and execFile). `scripts/test-node-child-process.sh` runs them against node.

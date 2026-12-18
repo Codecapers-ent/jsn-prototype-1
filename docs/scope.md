@@ -56,7 +56,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `console` with every method, formatted as node's `util.inspect` formats them, and node's behaviour when a write to standard output fails, as [node-modules.md](node-modules.md#nodeconsole) explains. `console.trace` writes no call stack, and `colorMode: true` on a `Console` instance gives text without colours.
 - ✅ `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions, on an event loop with node's order.
 - ✅ `global`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`, `MessageEvent`, `CloseEvent`, `AbortController`, `AbortSignal` and `DOMException`, as [node-modules.md](node-modules.md#globals) explains. `MessageEvent` has no legacy `initMessageEvent`, and its `ports` are kept as given until jsn has `MessagePort`.
-- ✅ `performance`, `Performance`, `PerformanceEntry`, `PerformanceMark`, `PerformanceMeasure`, `PerformanceObserver` and `PerformanceObserverEntryList`, also exported by `node:perf_hooks`: `now`, `timeOrigin`, `mark`, `measure`, the entry lists, `clearMarks`, `clearMeasures` and `clearResourceTimings`, `nodeTiming`, `eventLoopUtilization`, `toJSON`, observers of marks and measures, buffered or not, `timerify` and `createHistogram`, with its histograms' statistics, percentiles, moving averages, `record`, `recordDelta`, `recordCorrected`, `add`, `subtract` and `reset`. The rest of `node:perf_hooks` is not done yet, as [What comes next for Node.js](#what-comes-next-for-nodejs) lists.
+- ✅ `performance`, `Performance`, `PerformanceEntry`, `PerformanceMark`, `PerformanceMeasure`, `PerformanceObserver` and `PerformanceObserverEntryList`, also exported by `node:perf_hooks`: `now`, `timeOrigin`, `mark`, `measure`, the entry lists, `clearMarks`, `clearMeasures` and `clearResourceTimings`, `nodeTiming`, `eventLoopUtilization`, `toJSON`, observers, buffered or not, `timerify`, resource timing, `monitorEventLoopDelay` and the histograms, as [perf-hooks.md](perf-hooks.md) explains.
 - ✅ `TextEncoder` and `TextDecoder`, for UTF-8, UTF-16LE and windows-1252, which node also names latin1 and ascii. `TextDecoder` throws `ERR_ENCODING_NOT_SUPPORTED` for the other encodings node's full ICU reads, such as Shift_JIS.
 - ✅ `Buffer`, the `Buffer` of `node:buffer`.
 - ✅ `process`, with `argv`, `argv0`, `execPath`, `env`, `stdin`, signals, `kill`, `chdir`, `umask`, `cpuUsage`, `resourceUsage` and the user and group ids, but the standard streams are not `node:stream` streams, a flowing `stdin` blocks waiting for input, removing the last signal listener does not restore the system's default action, and `config`, `report`, `constrainedMemory`, `availableMemory` and `allowedNodeEnvironmentFlags` give less than node's, as [node-modules.md](node-modules.md#the-process-global) explains. `argv` holds the executable's path and then the program's arguments, with no script file between them, so the first argument is `argv[1]`.
@@ -77,21 +77,30 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
   - `kMaxLength` and `constants.MAX_LENGTH` are 4294967296, the largest `ArrayBuffer` jsn makes, where node's are 2⁵³ - 1, so `Buffer.alloc` names that limit in its errors.
   - `Buffer.allocUnsafe` gives zeros, because jsn always clears new memory.
 - ✅ `node:fs` and `node:fs/promises`, with the synchronous, callback and promise operations, `Stats`, `Dirent`, `Dir`, the file streams, `Utf8Stream`, `FileHandle`, `constants`, `glob` and watching by polling, as [file-system.md](file-system.md) explains. `fs.exists` is left out, as node deprecates it (DEP0013).
-- ✅ `node:events`, with `EventEmitter` and its helpers, which also take an `EventTarget`, and its `MaxListenersExceededWarning`, but `EventEmitterAsyncResource`, which waits for `node:async_hooks`. An `EventTarget` does not yet warn when it passes its own listener limit.
+- ✅ `node:async_hooks`, with `AsyncLocalStorage`, `AsyncResource`, `createHook`, `executionAsyncId`, `triggerAsyncId`, `executionAsyncResource` and `asyncWrapProviders`, as [async-hooks.md](async-hooks.md) explains. A hook callback that throws is dropped where node ends the program, and resources other modules make do not get hook notifications yet.
+- ✅ `node:events`, with `EventEmitter`, `EventEmitterAsyncResource` and its helpers, which also take an `EventTarget`, and its `MaxListenersExceededWarning`. An `EventTarget` does not yet warn when it passes its own listener limit.
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
+- ✅ `node:net`, with `Server`, `Socket`, `createServer`, `connect`, the `isIP` family, `BlockList`, `SocketAddress`, `BoundSocket` and the `autoSelectFamily` defaults, over TCP and unix sockets, as [networking.md](networking.md) explains.
+- ✅ `node:http`, with `createServer`, `Server`, `IncomingMessage`, `ServerResponse`, `ClientRequest`, `request`, `get`, `Agent`, `globalAgent`, `METHODS`, `STATUS_CODES` and the header checks, over `node:net`, as [http.md](http.md) explains. Proxying from the environment, the WebSocket client, the diagnostics channels and the performance hooks are not there yet, header and request timeouts run as socket idle timeouts, and the parser does not pause a socket for backpressure.
+- ✅ `node:https`, with `Agent`, `globalAgent`, `Server`, `createServer`, `get` and `request`, as [http.md](http.md) explains. TLS is not in jsn yet, so listening and connecting throw `ERR_NOT_IMPLEMENTED`, the server extends `http.Server` where node's extends `tls.Server`, and certificate material is stored without being checked.
 - ✅ `node:os`, with the identity functions, the processor, memory and network readings, `userInfo`, the constants tables and process priority, as [node-modules.md](node-modules.md#nodejs) explains.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:process`, the `process` global as a module.
 - ✅ `node:querystring`.
 - ✅ `node:stream`, `node:stream/promises` and `node:stream/consumers`, with `Stream`, `Readable`, `Writable`, `Duplex`, `Transform` and `PassThrough`, `pipeline`, `finished`, `compose`, `duplexPair`, `addAbortSignal`, the iterator helpers and the state checks, as [streams.md](streams.md) explains. The `fromWeb` and `toWeb` functions convert between node streams and web streams, and `node:stream/web` exports the web classes. The process standard streams are not `node:stream` streams yet.
+- ✅ `node:sqlite`, with `DatabaseSync`, `StatementSync`, `Session`, `constants` and `backup`, as [sqlite.md](sqlite.md) explains. Native extensions and virtual table modules are refused with `ERR_NOT_IMPLEMENTED`.
 - ✅ `node:string_decoder`.
+- ✅ `node:test`, with `test`, `describe`, the hooks, `mock` and its timers, `snapshot`, the context assertions, `run` and the spec, tap, dot and junit reporters, as [test.md](test.md) explains. A compiled program holds no registration file or line, `run()` cannot run test files, and the reporter and snapshot switches are environment variables.
 - ✅ `node:timers` and `node:timers/promises`.
+- ✅ `node:tty`, with `isatty`, `ReadStream` and `WriteStream`, `setRawMode`, `columns` and `rows`, `getWindowSize`, the cursor methods, `getColorDepth` and `hasColors`, as [tty.md](tty.md) explains. The streams sit over `node:stream`'s `Duplex` where node's sit over `net.Socket`, and the process standard streams are not tty streams yet.
+- ✅ `node:dns` and `node:dns/promises`, with `lookup`, `lookupService`, `resolve` and the typed queries, `reverse`, `getServers`, `setServers`, the `Resolver` class and the result order functions, as [dns.md](dns.md) explains. Queries run one at a time on the immediate queue, a truncated answer is not retried over TCP, and on Windows the default resolver starts with no servers until `setServers` names some.
+- ✅ `node:child_process`, with `spawn`, `exec`, `execFile`, `fork` and their synchronous forms and the `ChildProcess` class, as [child-process.md](child-process.md) explains. A forked jsn program has no `process.send`, and spawning `process.execPath` with `-e` runs the compiled program again.
 - ✅ `node:zlib`, with the deflate, gzip, brotli and zstd functions in their synchronous, callback and stream forms, `constants`, `codes`, `crc32`, `crc32c` and the ZIP archive classes, as [zlib.md](zlib.md) explains. Brotli and zstd compression give stored blocks, so their output does not shrink.
 - ✅ `node:url`, with `domainToASCII`, `domainToUnicode`, `pathToFileURL`, `fileURLToPath`, `fileURLToPathBuffer`, `format` and `urlToHttpOptions`, as [url.md](url.md) explains.
 - ✅ `node:util` and `node:util/types`, but these parts:
   - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and passed to custom inspect methods, but do not change the text. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
   - `util.styleText` gives the text without colours when it writes to a stream, because jsn's standard streams are never a colour terminal, and `util.inspect.colors` is there but never used.
-  - `getCallSites`, `setTraceSigInt`, `_errnoException` and `_exceptionWithHostPort` are not there, because they need call-site tracking, a SIGINT watchdog or node's internal error classes.
+  - `getCallSites` validates its arguments as node validates them and gives an empty array, because jsn keeps no source positions for its frames, and `setTraceSigInt` records the flag and writes no trace when SIGINT arrives, because there is no call stack to print. `_errnoException` and `_exceptionWithHostPort` make node's system error objects.
   - `getSystemErrorName`, `getSystemErrorMap` and `getSystemErrorMessage` read libuv's error table from node v26.15.0, with each code as libuv gives it on Linux, macOS or Windows.
 
 ## Left out because Node.js deprecates them
@@ -142,14 +151,12 @@ Each compatibility check counts only what jsn means to give. A check that node v
 
 ## What comes next for Node.js
 
-The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 18 December 2026 jsn passed 985 of its 1677 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
+The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 19 December 2026 jsn passed 1367 of its 1682 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
-1. What is left of `node:events` (2: `EventEmitterAsyncResource`) and `node:util` (2: `getCallSites` and `setTraceSigInt`).
-2. `node:readline` (19), `node:tty` (13) and the rest of `node:perf_hooks`: `timerify`'s `histogram` option, `monitorEventLoopDelay`, `createSlidingWindowHistogram`, `importHistogram`, the histograms' `export`, `snapshot`, `diff` and statistical tests, and resource timing.
-3. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
-4. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
-5. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.
-6. The rest: `node:test`, `node:sqlite`, `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
+1. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
+2. Networking: `node:tls` (which completes `node:https`), `node:http2` and UDP sockets, and the HTTP proxy, WebSocket client and diagnostics pieces [http.md](http.md) lists.
+3. Processes and threads: `node:worker_threads`, `node:cluster`.
+4. The rest: `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
 
 `node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as the next section says.
 
