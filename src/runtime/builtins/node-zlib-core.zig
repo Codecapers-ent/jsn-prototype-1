@@ -19,6 +19,7 @@ const assert = std.debug.assert;
 //
 pub const Error = error{
     InvalidData,
+    TrailingJunk,
     OutputTooLarge,
     DictionaryMismatch,
 };
@@ -265,6 +266,7 @@ pub fn write_compressed_blocks(
     assert(options.dictionary.len == 0);
     const buffer = try allocator.alloc(u8, std.compress.flate.max_window_len);
     defer allocator.free(buffer);
+    @memset(buffer, 0);
     var sink = std.Io.Writer.Allocating.fromArrayList(allocator, out);
     defer out.* = sink.toArrayList();
     sink.ensureUnusedCapacity(64) catch return error.OutOfMemory;
@@ -793,20 +795,38 @@ pub fn inflate(
     dictionary: []const u8,
     max_output: ?usize,
 ) (Error || std.mem.Allocator.Error)![]u8 {
+    return inflate_trailing(allocator, input, wrapper, dictionary, max_output, false);
+}
+
+//
+// Inflates as inflate does, refusing trailing bytes after the stream
+// with TrailingJunk when `reject_garbage` is set, as node's
+// rejectGarbageAfterEnd does. Without it trailing bytes after a zlib
+// or raw stream are ignored, and after gzip members they are refused
+// as invalid data unless they are zero padding.
+//
+pub fn inflate_trailing(
+    allocator: std.mem.Allocator,
+    input: []const u8,
+    wrapper: Wrapper,
+    dictionary: []const u8,
+    max_output: ?usize,
+    reject_garbage: bool,
+) (Error || std.mem.Allocator.Error)![]u8 {
     assert(input.len <= 0x7fff_ffff);
     if (wrapper == .raw) {
         var made = try inflate_raw(allocator, input, dictionary, max_output);
         errdefer made.bytes.deinit(allocator);
-        if (made.consumed != input.len) {
-            return error.InvalidData;
+        if (made.consumed != input.len and reject_garbage) {
+            return error.TrailingJunk;
         }
         return made.bytes.toOwnedSlice(allocator);
     }
     if (wrapper == .zlib) {
-        return inflate_zlib(allocator, input, dictionary, max_output);
+        return inflate_zlib(allocator, input, dictionary, max_output, reject_garbage);
     }
     assert(wrapper == .gzip);
-    return inflate_gzip(allocator, input, max_output);
+    return inflate_gzip(allocator, input, max_output, reject_garbage);
 }
 
 //
@@ -818,6 +838,7 @@ pub fn inflate_zlib(
     input: []const u8,
     dictionary: []const u8,
     max_output: ?usize,
+    reject_garbage: bool,
 ) (Error || std.mem.Allocator.Error)![]u8 {
     assert(input.len <= 0x7fff_ffff);
     if (input.len < 2) {
@@ -851,8 +872,11 @@ pub fn inflate_zlib(
     var made = try inflate_raw(allocator, input[start..], dictionary, max_output);
     errdefer made.bytes.deinit(allocator);
     const footer = start + made.consumed;
-    if (footer + 4 != input.len) {
+    if (footer + 4 > input.len) {
         return error.InvalidData;
+    }
+    if (footer + 4 != input.len and reject_garbage) {
+        return error.TrailingJunk;
     }
     const wanted = std.mem.readInt(u32, input[footer..][0..4], .big);
     if (adler32(made.bytes.items, 1) != wanted) {
@@ -870,6 +894,7 @@ pub fn inflate_gzip(
     allocator: std.mem.Allocator,
     input: []const u8,
     max_output: ?usize,
+    reject_garbage: bool,
 ) (Error || std.mem.Allocator.Error)![]u8 {
     assert(input.len <= 0x7fff_ffff);
     var out: std.ArrayList(u8) = .empty;
@@ -881,9 +906,17 @@ pub fn inflate_gzip(
             if (members > 0 and all_zero(rest)) {
                 break;
             }
+            if (members > 0 and reject_garbage) {
+                return error.TrailingJunk;
+            }
             return error.InvalidData;
         }
-        const header = try gzip_header_length(rest);
+        const header = gzip_header_length(rest) catch |failure| {
+            if (members > 0 and reject_garbage) {
+                return error.TrailingJunk;
+            }
+            return failure;
+        };
         var remaining: ?usize = null;
         if (max_output) |limit| {
             if (out.items.len > limit) {
@@ -1002,11 +1035,25 @@ pub fn unzip(
     dictionary: []const u8,
     max_output: ?usize,
 ) (Error || std.mem.Allocator.Error)![]u8 {
+    return unzip_trailing(allocator, input, dictionary, max_output, false);
+}
+
+//
+// Inflates as unzip does, refusing trailing bytes when
+// `reject_garbage` is set.
+//
+pub fn unzip_trailing(
+    allocator: std.mem.Allocator,
+    input: []const u8,
+    dictionary: []const u8,
+    max_output: ?usize,
+    reject_garbage: bool,
+) (Error || std.mem.Allocator.Error)![]u8 {
     assert(input.len <= 0x7fff_ffff);
     if (input.len >= 2 and input[0] == 0x1f and input[1] == 0x8b) {
-        return inflate_gzip(allocator, input, max_output);
+        return inflate_gzip(allocator, input, max_output, reject_garbage);
     }
-    return inflate_zlib(allocator, input, dictionary, max_output);
+    return inflate_zlib(allocator, input, dictionary, max_output, reject_garbage);
 }
 
 //

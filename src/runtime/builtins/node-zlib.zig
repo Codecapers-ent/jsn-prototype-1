@@ -263,6 +263,14 @@ pub fn operation_error(
     if (failure == error.DictionaryMismatch) {
         return make_zlib_error(rt, "Z_NEED_DICT", "Missing dictionary", 2);
     }
+    if (failure == error.TrailingJunk) {
+        return make_zlib_error(
+            rt,
+            "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+            "Trailing junk found after the end of the compressed stream",
+            0,
+        );
+    }
     if (failure == error.UnexpectedEnd) {
         return make_zlib_error(rt, "Z_BUF_ERROR", "unexpected end of file", -5);
     }
@@ -364,7 +372,9 @@ pub fn validate_params(
     var index: u32 = 0;
     while (index < count) : (index += 1) {
         const key = try node_shared.array_at(rt, keys, index);
-        const value = try object.get_property(rt, params, key);
+        var key_text = text_bytes(rt, key);
+        defer key_text.deinit(runtime_state.system_allocator(rt));
+        const value = try property(rt, params, key_text.items);
         if (!value_module.is_number(value)) {
             return throw_invalid_arg_type(
                 rt,
@@ -763,6 +773,7 @@ pub fn run_operation(
         deflate_options,
         dictionary.items,
         max_output,
+        field_bool(rt, holder, "rejectGarbageAfterEnd"),
     ) catch |failure| {
         if (failure == error.OutOfMemory) {
             out_of_memory(rt);
@@ -791,6 +802,7 @@ pub fn run_operation_bytes(
     deflate_options: core.DeflateOptions,
     dictionary: []const u8,
     max_output: usize,
+    reject_garbage: bool,
 ) ![]u8 {
     assert(kind.len > 0);
     if (std.mem.eql(u8, kind, "deflate")) {
@@ -803,16 +815,16 @@ pub fn run_operation_bytes(
         return core.deflate(allocator, data, .raw, deflate_options);
     }
     if (std.mem.eql(u8, kind, "inflate")) {
-        return core.inflate(allocator, data, .zlib, dictionary, max_output);
+        return core.inflate_trailing(allocator, data, .zlib, dictionary, max_output, reject_garbage);
     }
     if (std.mem.eql(u8, kind, "gunzip")) {
-        return core.inflate(allocator, data, .gzip, dictionary, max_output);
+        return core.inflate_trailing(allocator, data, .gzip, dictionary, max_output, reject_garbage);
     }
     if (std.mem.eql(u8, kind, "inflateRaw")) {
-        return core.inflate(allocator, data, .raw, dictionary, max_output);
+        return core.inflate_trailing(allocator, data, .raw, dictionary, max_output, reject_garbage);
     }
     if (std.mem.eql(u8, kind, "unzip")) {
-        return core.unzip(allocator, data, dictionary, max_output);
+        return core.unzip_trailing(allocator, data, dictionary, max_output, reject_garbage);
     }
     if (std.mem.eql(u8, kind, "brotliCompress")) {
         return brotli.compress_stored(allocator, data);
@@ -3554,7 +3566,7 @@ pub fn stream_gather_value(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // Whether a value is a Uint8Array, Buffer included.
 //
 pub fn is_uint8_array(rt: *Runtime, value: Value) bool {
-    assert(rt != undefined);
+    assert(value != value_module.empty_value);
     if (!value_module.is_object(value)) {
         return false;
     }
