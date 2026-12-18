@@ -3864,6 +3864,12 @@ pub fn make_stream(rt: *Runtime, state: Value, fd: u64) Thrown!Value {
     try node_shared.set_property(rt, stream, "write", write);
     const end = make_stream_function(rt, stream_end, "end", 3, state, held);
     try node_shared.set_property(rt, stream, "end", end);
+    node_shared.define_data(rt, held, "corked", value_module.from_number(0), attribute.default_data);
+    node_shared.define_data(rt, held, "corkedWrites", node_shared.make_array(rt), attribute.default_data);
+    const cork = make_stream_function(rt, stream_cork, "cork", 0, state, held);
+    try node_shared.set_property(rt, stream, "cork", cork);
+    const uncork = make_stream_function(rt, stream_uncork, "uncork", 0, state, held);
+    try node_shared.set_property(rt, stream, "uncork", uncork);
     assert(value_module.is_object(stream));
     return stream;
 }
@@ -4035,6 +4041,61 @@ pub fn stream_noop(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     return undefined_value;
 }
 
+
+//
+// cork(): holds this stream's writes until uncork brings the count back to
+// zero, as node's writable cork does.
+//
+pub fn stream_cork(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const held = stream_state_of(call);
+    const corked = try node_shared.property(rt, held, "corked");
+    const next = value_module.to_number_unchecked(corked) + 1;
+    try node_shared.set_property(rt, held, "corked", value_module.from_number(next));
+    assert(next > 0);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// uncork(): lowers the cork count and, at zero, writes the held chunks in
+// order with their callbacks on the next tick.
+//
+pub fn stream_uncork(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const held = stream_state_of(call);
+    const corked = try node_shared.property(rt, held, "corked");
+    const count = value_module.to_number_unchecked(corked);
+    if (count > 0) {
+        try node_shared.set_property(rt, held, "corked", value_module.from_number(count - 1));
+    }
+    if (count > 1) {
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    const queue = try node_shared.property(rt, held, "corkedWrites");
+    try node_shared.set_property(rt, held, "corkedWrites", node_shared.make_array(rt));
+    const fd = try node_shared.property(rt, held, "fd");
+    const length = try node_shared.array_length(rt, queue);
+    var index: u64 = 0;
+    while (index < length) : (index += 1) {
+        const entry = try node_shared.array_at(rt, queue, index);
+        const chunk = try node_shared.property(rt, entry, "chunk");
+        const callback = try node_shared.property(rt, entry, "callback");
+        const written = try write_chunk(rt, fd, chunk);
+        if (written) {
+            if (node_shared.is_function_value(rt, callback)) {
+                const process = try node_shared.state_get(rt, state, "process");
+                const next_tick = try node_shared.property(rt, process, "nextTick");
+                _ = try function.call(rt, next_tick, process, &.{ callback, value_module.null_value });
+            }
+        } else {
+            try record_write_failure(rt, state, held, callback);
+        }
+    }
+    assert(length <= 0x7fff_ffff);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
 //
 // write(chunk, encoding, callback): writes `chunk`, a string in an encoding or a Buffer
 // or other view, to the stream, and calls `callback` on the next tick with null, or with
@@ -4062,6 +4123,15 @@ pub fn stream_write(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             _ = try node_shared.array_push(rt, kinds, node_shared.text_value(rt, kind));
         }
         return node_shared.throw_node_error(rt, constructor, &.{ name, kinds, chunk });
+    }
+    const corked = try node_shared.property(rt, held, "corked");
+    if (value_module.to_number_unchecked(corked) > 0) {
+        const entry = object.create_plain_object(rt);
+        node_shared.define_data(rt, entry, "chunk", chunk, attribute.default_data);
+        node_shared.define_data(rt, entry, "callback", callback, attribute.default_data);
+        const queue = try node_shared.property(rt, held, "corkedWrites");
+        _ = try node_shared.array_push(rt, queue, entry);
+        return node_shared.finish_construct(made, value_module.true_value);
     }
     const fd = try node_shared.property(rt, held, "fd");
     const written = try write_chunk(rt, fd, chunk);

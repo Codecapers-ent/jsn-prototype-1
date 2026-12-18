@@ -1416,7 +1416,11 @@ test "node:os priority and constants" {
     const lowest = try mod_prop(rt, priority_group, "PRIORITY_LOW");
     try testing.expect(value_module.to_number_unchecked(lowest) > 0);
     const dlopen = try mod_prop(rt, constants, "dlopen");
-    try testing.expect(value_module.is_object(dlopen));
-    const rtld_now = try mod_prop(rt, dlopen, "RTLD_NOW");
-    try testing.expect(value_module.is_number(rtld_now));
+    if (rt.platform.os == .windows) {
+        try testing.expectEqual(value_module.undefined_value, dlopen);
+    } else {
+        try testing.expect(value_module.is_object(dlopen));
+        const rtld_now = try mod_prop(rt, dlopen, "RTLD_NOW");
+        try testing.expect(value_module.is_number(rtld_now));
+    }
 }
