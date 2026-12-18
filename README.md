@@ -130,6 +130,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 | Command | What it tests |
 | --- | --- |
 | `zig build test` | Every unit test, of the compiler and of the runtime. |
+| `zig build test-file -Dtest-files=src/runtime/builtins/node-stream.test.zig,src/runtime/builtins/node-web-streams.test.zig` | The unit tests of the test files named, comma separated, built into one test binary with what they import. `-Dtest-file=<path>` names one file. Add `-Dtest-filter=<text>` to run only the tests whose names hold the text. |
 | `scripts/test-coverage.sh tmp/coverage` | Runs the unit tests and one compile under kcov and fails unless every line of `src/` ran. |
 | `scripts/test-smoke.sh zig-out/bin/jsn` | Every smoke test: runs each example under node v26 and compiled with jsn, and compares the two. Run `zig build` first. |
 | `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test, with each one's log and an overview of the results written to `tmp/examples`. Run `zig build` first. |
@@ -149,25 +150,15 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 .
 ├── .github/workflows/          Holds the Test Compiler workflow.
 ├── build.zig                   Builds the runtime images, the compiler and the unit tests.
-├── build.zig.zon               Names the package and the Zig version it needs.
-├── CLAUDE.md                   Holds the rules every change to jsn must follow.
-├── compat/                     Holds the compatibility checks, measuring how much of JavaScript, Node.js and TypeScript jsn gives.
-│   ├── esm/                    Holds one folder per ES module check.
-│   ├── node/                   Holds one folder per Node.js module, each with its behaviour checks.
-│   └── typescript/             Holds one folder per TypeScript Handbook chapter, each with its checks.
 ├── docs/                       Holds the docs.
 │   ├── language.md             Defines the language jsn compiles and its grammar in EBNF.
-│   ├── scope.md                Says what jsn sets out to do and what it leaves out on purpose.
 │   ├── how-it-works.md         Explains how the compiler turns modules into an executable.
 │   ├── runtime.md              Explains the runtime linked into every executable.
 │   ├── testing.md              Explains the unit, smoke, performance and Test262 tests.
 │   ├── performance.md          Lists the performance targets the performance tests hold the compiler to.
-│   ├── audits/                 Holds audits of jsn and its differences from Node.js.
 │   └── workflows/              Describes each GitHub Actions workflow.
 ├── examples/                   Holds the example programs, each checked against node by a smoke test.
-├── mise.toml                   Locks the Zig version the build needs.
-├── scripts/                    Holds the test and compatibility scripts, their shared steps and the data generators.
-├── TODO.md                     Lists the work planned for later.
+├── scripts/                    Holds the test scripts, their shared steps and the Test262 checks.
 └── src/
     ├── main.zig                Is the entry point: reads the arguments and writes the executable.
     ├── measure.zig             Runs a command and writes its wall time and peak memory, for the tests.

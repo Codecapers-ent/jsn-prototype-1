@@ -48,3 +48,13 @@ A stricter mode is planned that fixes the known security and usability problems 
 - [docs/design-flaws.md](docs/design-flaws.md) lists JavaScript's design flaws and weird behaviours, such as `==` coercion, `typeof null` and automatic semicolon insertion.
 
 Keep both up to date: when work on jsn turns up a new security concern, design flaw or weird behaviour, add it to the right doc as you find it, with what it is, why it is a problem, where jsn implements it if it does and what the stricter mode could do about it.
+
+## Test one file, or a handful, while working on it
+
+When an agent focuses on one file or a handful of files, it runs only those files' unit tests, built into one test binary, instead of the full unit suite:
+
+```sh
+zig build test-file -Dtest-files=src/runtime/builtins/node-stream.test.zig,src/runtime/builtins/node-web-streams.test.zig
+```
+
+`-Dtest-file=<path>` names one file, and `-Dtest-filter=<text>` runs only the tests whose names hold the text, for one failing test. Measured on the development machine, 18 December 2026, with `-j1`: the first build of `node-stream.test.zig` took about 62 seconds, an edit to that file and a rerun of the two-file binary above took about 7 seconds once the modules it imports were compiled, and `src/lib/framed-reader.test.zig` took about 14 seconds. The full unit suite, `zig build test`, is for verifying a batch before it is reported ready to push, not for iteration: run the focused files while fixing, then the full suite once for the batch.
