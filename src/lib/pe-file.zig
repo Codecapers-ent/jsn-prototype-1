@@ -115,6 +115,10 @@ pub const address_tables_offset: u32 = lookup_tables_offset + tables_size;
 // hint, the name and its zero byte, padded to an even size.
 //
 const hint_name_offsets = offsets: {
+    // One turn of the loop below for each of the imports, which number
+    // past the default branch limit now that node:net's socket functions
+    // are in the table.
+    @setEvalBranchQuota(10000);
     var offsets: [os_imports.windows_imports.len]u32 = undefined;
     var offset: u32 = address_tables_offset + tables_size;
     for (os_imports.windows_imports, 0..) |function, index| {

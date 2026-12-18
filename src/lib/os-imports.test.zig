@@ -36,17 +36,34 @@ test "group_libraries splits the imports into runs of one library" {
 }
 
 //
-// Checks the imports the process operations need are in the tables, in the runs of their
-// libraries: the macOS process functions sit before the file functions the table ends
-// with, and the Windows kernel32 functions added for the command line and environment
-// sit in the second kernel32 run. The file functions added after the iphlpapi.dll entry
-// form a third kernel32 run, so the libraries are seven runs.
+// Checks the imports the process operations and the DNS exchange need are in the
+// tables, in the runs of their libraries: the macOS process functions sit before the
+// file functions, the socket functions dns_exchange needs end the macOS table, and the
+// Windows kernel32 functions added for the command line and environment sit in the
+// second kernel32 run. The file functions added after the iphlpapi.dll entry form a
+// third kernel32 run, the ws2_32.dll socket functions a run after it and the
+// child process kernel32 functions a fourth kernel32 run after that, so the
+// libraries are ten runs, the last the ws2_32.dll
+// socket functions node:net needs, and each table ends with if_nametoindex.
 //
-test "process imports are in the tables" {
-    try testing.expectEqual(@as(usize, 7), os_imports.windows_libraries.len);
+test "process, dns, child process and net imports are in the tables" {
+    try testing.expectEqual(@as(usize, 10), os_imports.windows_libraries.len);
     const macos = os_imports.macos_imports;
     try testing.expectEqualStrings("statfs$INODE64", macos[78].name);
-    try testing.expectEqualStrings("statfs", macos[macos.len - 1].name);
+    try testing.expectEqualStrings("statfs", macos[84].name);
+    try testing.expectEqualStrings("ioctl", macos[85].name);
+    try testing.expectEqualStrings("tcgetattr", macos[86].name);
+    try testing.expectEqualStrings("tcsetattr", macos[87].name);
+    try testing.expectEqualStrings("socket", macos[88].name);
+    try testing.expectEqualStrings("sendto", macos[89].name);
+    try testing.expectEqualStrings("recvfrom", macos[90].name);
+    try testing.expectEqualStrings("poll", macos[91].name);
+    try testing.expectEqualStrings("fork", macos[92].name);
+    try testing.expectEqualStrings("execve", macos[93].name);
+    try testing.expectEqualStrings("sigprocmask", macos[101].name);
+    try testing.expectEqualStrings("bind", macos[102].name);
+    try testing.expectEqualStrings("getaddrinfo", macos[113].name);
+    try testing.expectEqualStrings("if_nametoindex", macos[macos.len - 1].name);
     try testing.expectEqualStrings("stat", macos[79].name);
     try testing.expectEqualStrings("sigaction", macos[47].name);
     try testing.expectEqualStrings("_NSGetEnviron", macos[45].name);
@@ -62,6 +79,35 @@ test "process imports are in the tables" {
     try testing.expectEqualStrings("kernel32.dll", windows[46].library);
     try testing.expectEqualStrings(
         "SetFileInformationByHandle",
-        windows[windows.len - 1].name,
+        windows[67].name,
     );
+    try testing.expectEqualStrings(
+        "GetConsoleScreenBufferInfo",
+        windows[68].name,
+    );
+    try testing.expectEqualStrings("SetConsoleMode", windows[69].name);
+    try testing.expectEqualStrings("WSAStartup", windows[70].name);
+    try testing.expectEqualStrings("ws2_32.dll", windows[70].library);
+    try testing.expectEqualStrings("socket", windows[71].name);
+    try testing.expectEqualStrings("sendto", windows[72].name);
+    try testing.expectEqualStrings("recvfrom", windows[73].name);
+    try testing.expectEqualStrings("closesocket", windows[74].name);
+    try testing.expectEqualStrings("select", windows[75].name);
+    try testing.expectEqualStrings("WSAGetLastError", windows[76].name);
+    try testing.expectEqualStrings("ws2_32.dll", windows[76].library);
+    try testing.expectEqualStrings("CreateProcessW", windows[77].name);
+    try testing.expectEqualStrings("CreatePipe", windows[78].name);
+    try testing.expectEqualStrings("SetNamedPipeHandleState", windows[82].name);
+    try testing.expectEqualStrings("WSASocketW", windows[83].name);
+    try testing.expectEqualStrings("ws2_32.dll", windows[83].library);
+    try testing.expectEqualStrings("GetAddrInfoW", windows[98].name);
+    try testing.expectEqualStrings("if_nametoindex", windows[windows.len - 1].name);
+    try testing.expectEqualStrings("ws2_32.dll", windows[windows.len - 1].library);
+    try testing.expectEqualStrings("ws2_32.dll", os_imports.windows_libraries[9].name);
+    try testing.expectEqual(@as(u32, 83), os_imports.windows_libraries[9].first);
+    try testing.expectEqual(@as(u32, 18), os_imports.windows_libraries[9].count);
+    try testing.expectEqualStrings("ws2_32.dll", os_imports.windows_libraries[7].name);
+    try testing.expectEqualStrings("kernel32.dll", os_imports.windows_libraries[8].name);
+    try testing.expectEqual(@as(u32, 70), os_imports.windows_libraries[7].first);
+    try testing.expectEqual(@as(u32, 7), os_imports.windows_libraries[7].count);
 }

@@ -366,7 +366,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(57),
+    program: Program(63),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -379,7 +379,7 @@ pub const NativeModules = struct {
     //
     pub fn init(self: *NativeModules, rt: *Runtime) !void {
         const allocator = testing.allocator;
-        comptime std.debug.assert(table_modules.len == 57);
+        comptime std.debug.assert(table_modules.len == 63);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -529,6 +529,10 @@ const table_modules = [_]struct {
         "resolveObjectURL", "File" }, .dependencies = &.{ "node:internal/primordials",
         "node:internal/buffer-binding", "node:util/types", "node:util", "node:internal/errors",
         "node:internal/buffer", "node:internal/globals/web-streams" } },
+    .{ .path = "node:child_process", .exports = &.{ "default", "_forkChild", "ChildProcess",
+        "exec", "execFile", "execFileSync", "execSync", "fork", "spawn", "spawnSync" },
+        .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:events",
+        "node:internal/globals/process", "node:url" } },
     .{ .path = "node:diagnostics_channel", .exports = &.{ "default", "channel",
         "hasSubscribers", "subscribe", "tracingChannel", "unsubscribe", "boundedChannel",
         "Channel", "BoundedChannel" }, .dependencies = &.{ "node:internal/errors",
@@ -552,11 +556,15 @@ const table_modules = [_]struct {
         "Verify", "X509Certificate", "secureHeapUsed", "constants", "webcrypto", "subtle",
         "getRandomValues" }, .dependencies = &.{ "node:internal/globals/crypto", "node:buffer",
         "node:stream", "node:internal/globals/process" } },
-    .{ .path = "node:events", .exports = &.{ "default", "EventEmitter", "errorMonitor",
-        "captureRejectionSymbol", "getEventListeners", "listenerCount", "getMaxListeners",
-        "setMaxListeners", "once", "on", "addAbortListener", "init", "usingDomains",
-        "captureRejections", "defaultMaxListeners" }, .dependencies = &.{ "node:internal/errors",
-        "node:internal/globals/event-target" } },
+    .{ .path = "node:async_hooks", .exports = &.{ "default", "AsyncLocalStorage", "createHook",
+        "executionAsyncId", "triggerAsyncId", "executionAsyncResource", "asyncWrapProviders",
+        "AsyncResource" }, .dependencies = &.{"node:internal/errors"} },
+    .{ .path = "node:events", .exports = &.{ "default", "EventEmitter",
+        "EventEmitterAsyncResource", "errorMonitor", "captureRejectionSymbol",
+        "getEventListeners", "listenerCount", "getMaxListeners", "setMaxListeners", "once",
+        "on", "addAbortListener", "init", "usingDomains", "captureRejections",
+        "defaultMaxListeners" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/globals/event-target", "node:async_hooks" } },
     .{ .path = "node:internal/assert/myers_diff", .exports = &.{ "myersDiff", "printMyersDiff",
         "printSimpleMyersDiff" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/util/colors" } },
@@ -615,10 +623,11 @@ const table_modules = [_]struct {
         }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
     .{ .path = "node:internal/globals/performance", .exports = &.{ "Performance",
         "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver",
-        "PerformanceObserverEntryList", "eventLoopUtilization", "timerify", "performance" },
-        .dependencies = &.{ "node:internal/errors", "node:internal/globals/dom-exception",
-        "node:internal/globals/event-target", "node:internal/globals/clone",
-        "node:internal/globals/process" } },
+        "PerformanceObserverEntryList", "PerformanceResourceTiming", "monitorEventLoopDelay",
+        "eventLoopUtilization", "timerify", "createHistogram", "createSlidingWindowHistogram",
+        "importHistogram", "performance", "constants" }, .dependencies = &.{
+        "node:internal/errors", "node:internal/globals/event-target",
+        "node:internal/globals/dom-exception", "node:internal/globals/clone" } },
     .{ .path = "node:internal/globals/process", .exports = &.{ "default" }, .dependencies = &.{
         "node:events", "node:internal/errors", "node:internal/warnings" } },
     .{ .path = "node:internal/globals/url", .exports = &.{ "URL", "URLPattern", "URLSearchParams" },
@@ -696,6 +705,23 @@ const table_modules = [_]struct {
         } },
     .{ .path = "node:module", .exports = &.{ "default", "Module", "builtinModules", "createRequire",
         "isBuiltin" }, .dependencies = &.{ "node:internal/commonjs" } },
+    .{ .path = "node:net", .exports = &.{ "default", "_createServerHandle", "_normalizeArgs",
+        "_TransferredBoundSocket", "BlockList", "SocketAddress", "BoundSocket", "connect",
+        "createConnection", "createServer", "isIP", "isIPv4", "isIPv6", "Server", "Socket",
+        "Stream", "getDefaultAutoSelectFamily", "setDefaultAutoSelectFamily",
+        "getDefaultAutoSelectFamilyAttemptTimeout", "setDefaultAutoSelectFamilyAttemptTimeout" },
+        .dependencies = &.{ "node:internal/errors", "node:events", "node:buffer", "node:stream",
+        "node:internal/globals/process" } },
+    .{ .path = "node:http", .exports = &.{ "default", "_connectionListener", "METHODS",
+        "STATUS_CODES", "Agent", "ClientRequest", "IncomingMessage", "OutgoingMessage",
+        "Server", "ServerResponse", "createServer", "isValidHeaderName", "isValidHeaderValue",
+        "validateHeaderName", "validateHeaderValue", "get", "request", "setMaxIdleHTTPParsers",
+        "setGlobalProxyFromEnv", "websocketMask", "websocketUnmask", "maxHeaderSize",
+        "globalAgent", "WebSocket", "CloseEvent", "MessageEvent" }, .dependencies = &.{
+        "node:internal/errors", "node:buffer", "node:stream", "node:events",
+        "node:internal/globals/process", "node:net", "node:url" } },
+    .{ .path = "node:https", .exports = &.{ "default", "Agent", "globalAgent", "Server",
+        "createServer", "get", "request" }, .dependencies = &.{ "node:http" } },
     .{ .path = "node:os", .exports = &.{ "default", "arch", "availableParallelism", "cpus",
         "endianness", "freemem", "getPriority", "homedir", "hostname", "loadavg",
         "networkInterfaces", "platform", "release", "setPriority", "tmpdir", "totalmem", "type",
@@ -712,9 +738,10 @@ const table_modules = [_]struct {
         "matchesGlob", "sep", "delimiter", "posix", "win32" }, .dependencies = &.{ "node:path" } },
     .{ .path = "node:perf_hooks", .exports = &.{ "default", "Performance", "PerformanceEntry",
         "PerformanceMark", "PerformanceMeasure", "PerformanceObserver",
-        "PerformanceObserverEntryList", "eventLoopUtilization", "timerify", "createHistogram",
-        "performance" }, .dependencies = &.{ "node:internal/globals/performance",
-        "node:internal/histogram" } },
+        "PerformanceObserverEntryList", "PerformanceResourceTiming", "monitorEventLoopDelay",
+        "eventLoopUtilization", "timerify", "createHistogram", "createSlidingWindowHistogram",
+        "importHistogram", "performance", "constants" }, .dependencies = &.{
+        "node:internal/globals/performance" } },
     .{ .path = "node:process", .exports = &.{ "default", "abort", "allowedNodeEnvironmentFlags",
         "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
         "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "exit",
@@ -749,6 +776,12 @@ const table_modules = [_]struct {
         .dependencies = &.{ "node:internal/globals/web-streams" } },
     .{ .path = "node:string_decoder", .exports = &.{ "default", "StringDecoder" }, .dependencies =
         &.{ "node:buffer", "node:internal/buffer-binding", "node:internal/errors" } },
+    .{ .path = "node:test", .exports = &.{ "default", "expectFailure", "skip",
+        "todo", "only", "after", "afterEach", "before", "beforeEach", "describe",
+        "getTestContext", "it", "run", "suite", "test", "mock", "snapshot",
+        "assert" }, .dependencies = &.{ "node:internal/errors",
+        "node:assert/strict", "node:internal/globals/process", "node:util",
+        "node:fs", "node:stream", "node:async_hooks", "node:os" } },
     .{ .path = "node:timers", .exports = &.{ "default", "setTimeout", "clearTimeout", "setInterval",
         "clearInterval", "setImmediate", "clearImmediate", "promises" }, .dependencies = &.{
         "node:timers/promises" } },
@@ -759,7 +792,8 @@ const table_modules = [_]struct {
         "deprecate", "debuglog", "debug", "convertProcessSignalToExitCode", "getSystemErrorMap", "getSystemErrorName", "getSystemErrorMessage", "parseEnv", "isDeepStrictEqual", "isPartialDeepStrictEqual",
         "markPromiseAsHandled", "aborted", "transferableAbortSignal", "transferableAbortController",
         "types", "debounce", "throttle", "MIMEType", "MIMEParams", "parseArgs", "diff",
-        "TextEncoder", "TextDecoder", "default" }, .dependencies = &.{ "node:internal/errors",
+        "TextEncoder", "TextDecoder", "getCallSites", "setTraceSigInt", "_errnoException",
+        "_exceptionWithHostPort", "default" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/warnings", "node:util/types", "node:internal/util/comparisons",
         "node:internal/util/debounce", "node:internal/util/throttle", "node:internal/mime",
         "node:internal/util/parse_args/parse_args", "node:internal/util/diff", "node:timers" } },

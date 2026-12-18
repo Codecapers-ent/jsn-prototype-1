@@ -1,0 +1,786 @@
+//
+// Tests node-dns.zig: the export tables in node's order, the query kinds,
+// the response code mapping, server parsing and listing, the module
+// objects' key order and function names and lengths, the Resolver class
+// form, and the validation errors, against a full runtime. The wire
+// format itself is node-dns-core.test.zig's to test, and asking a
+// nameserver is the smoke examples' and the platform layer's.
+//
+
+const std = @import("std");
+const array = @import("../array.zig");
+const define = @import("define.zig");
+const event_loop = @import("../event-loop.zig");
+const function_module = @import("../function.zig");
+const node_dns = @import("node-dns.zig");
+const node_errors = @import("node-errors.zig");
+const node_shared = @import("node-shared.zig");
+const object = @import("../object.zig");
+const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const test_runtime = @import("../test-runtime.zig");
+const value_module = @import("../value.zig");
+
+const testing = std.testing;
+const Runtime = runtime_state.Runtime;
+const Value = value_module.Value;
+const undefined_value = value_module.undefined_value;
+
+//
+// A process.nextTick for the test state: queues its callback on the
+// immediate queue, as the real process queues it on the tick queue.
+//
+fn next_tick_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const callback = define.argument(call, 0);
+    const args = node_shared.make_array(rt);
+    _ = event_loop.queue_immediate(rt, callback, args);
+    return undefined_value;
+}
+
+//
+// Makes a dns state for the tests: the error constructors from
+// node-errors, a plain object standing in for Buffer and process, and
+// the shared fields finish_state fills.
+//
+fn make_state(rt: *Runtime) !Value {
+    const state = node_shared.make_state(rt);
+    const errors_state = try node_errors.create_errors(rt);
+    const names = [_][]const u8{
+        "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE", "ERR_MISSING_ARGS",
+        "ERR_OUT_OF_RANGE", "describeReceived",
+    };
+    for (names) |name| {
+        const held = try node_shared.state_get(rt, errors_state, name);
+        node_shared.state_set(rt, state, name, held);
+    }
+    node_shared.state_set(rt, state, "Buffer", object.create_plain_object(rt));
+    const process = object.create_plain_object(rt);
+    const next_tick = node_shared.make_plain_function(rt, next_tick_body, "nextTick", 1, state);
+    node_dns.set_field(rt, process, "nextTick", next_tick);
+    node_shared.state_set(rt, state, "process", process);
+    try node_dns.finish_state(rt, state);
+    return state;
+}
+
+//
+// Returns property `name` of `target`, failing the test when reading it
+// throws.
+//
+fn property(rt: *Runtime, target: Value, name: []const u8) !Value {
+    return node_shared.property(rt, target, name);
+}
+
+//
+// Checks that `value` is a string with the Latin-1 text `expected`.
+//
+fn expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
+    try testing.expect(value_module.is_string(value));
+    try testing.expect(string.equals_latin1(rt, value, expected));
+}
+
+//
+// Checks an object's own enumerable string keys are `expected`, in
+// order, as Object.keys gives them.
+//
+fn expect_keys(rt: *Runtime, target: Value, expected: []const []const u8) !void {
+    const object_global = try node_shared.read_global(rt, "Object");
+    const keys = try node_shared.call_method(rt, object_global, "keys", &.{target});
+    try testing.expectEqual(@as(u64, expected.len), array.length_of(keys));
+    for (expected, 0..) |name, index| {
+        const key = try object.get_property(rt, keys, object.index_key(@intCast(index)));
+        try expect_text(rt, key, name);
+    }
+}
+
+test "the export tables hold node's names in node's order" {
+    //
+    // The dns names end with promises, the promises names leave the
+    // constants and promises out, and the error code names pair with
+    // their values.
+    //
+    try testing.expectEqual(@as(usize, 50), node_dns.export_names.len);
+    try testing.expectEqualStrings("lookup", node_dns.export_names[0]);
+    try testing.expectEqualStrings("promises", node_dns.export_names[49]);
+    try testing.expectEqual(@as(usize, 46), node_dns.promises_export_names.len);
+    try testing.expectEqualStrings("reverse", node_dns.promises_export_names[45]);
+    try testing.expectEqual(
+        node_dns.error_code_names.len,
+        node_dns.error_code_values.len,
+    );
+    try testing.expectEqualStrings("ENODATA", node_dns.error_code_values[0]);
+    try testing.expectEqualStrings("ECANCELLED", node_dns.error_code_values[23]);
+    try testing.expectEqual(@as(u32, 32), node_dns.ai_addrconfig);
+    try testing.expectEqual(@as(u32, 16), node_dns.ai_all);
+    try testing.expectEqual(@as(u32, 8), node_dns.ai_v4mapped);
+}
+
+test "the query kinds follow createResolverClass order" {
+    //
+    // Each kind pairs a method name with its binding name and record
+    // type, in the order node assigns them on Resolver.prototype.
+    //
+    const methods = [_][]const u8{
+        "resolveAny", "resolve4", "resolve6", "resolveCaa", "resolveCname",
+        "resolveMx", "resolveNs", "resolveTlsa", "resolveTxt", "resolveSrv",
+        "resolvePtr", "resolveNaptr", "resolveSoa", "reverse",
+    };
+    try testing.expectEqual(methods.len, node_dns.query_kinds.len);
+    for (methods, node_dns.query_kinds) |method, kind| {
+        try testing.expectEqualStrings(method, kind.method);
+        try testing.expect(kind.binding.len > 0);
+        try testing.expect(kind.record_type > 0);
+    }
+    try testing.expectEqualStrings("queryA", node_dns.query_kinds[1].binding);
+    try testing.expectEqualStrings("getHostByAddr", node_dns.query_kinds[13].binding);
+}
+
+test "response codes map to node's error codes" {
+    //
+    // The five codes c-ares names, and EBADRESP for the rest.
+    //
+    try testing.expectEqualStrings("EFORMERR", node_dns.code_of_rcode(1));
+    try testing.expectEqualStrings("ESERVFAIL", node_dns.code_of_rcode(2));
+    try testing.expectEqualStrings("ENOTFOUND", node_dns.code_of_rcode(3));
+    try testing.expectEqualStrings("ENOTIMP", node_dns.code_of_rcode(4));
+    try testing.expectEqualStrings("EREFUSED", node_dns.code_of_rcode(5));
+    try testing.expectEqualStrings("EBADRESP", node_dns.code_of_rcode(6));
+    try testing.expectEqualStrings("EBADRESP", node_dns.code_of_rcode(15));
+}
+
+test "servers parse, list and validate as node's do" {
+    //
+    // A plain address, an address with a port and a bracketed IPv6
+    // address with a port list as node lists them, port 53 stays bare,
+    // and a bad address and a bad port throw node's errors.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const record = try node_dns.make_resolver_record(rt, state, -1, 4, 0);
+    const servers = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, servers, node_shared.text_value(rt, "127.0.0.1"));
+    _ = try node_shared.array_push(rt, servers, node_shared.text_value(rt, "10.0.0.1:5353"));
+    _ = try node_shared.array_push(rt, servers, node_shared.text_value(rt, "[::1]:5353"));
+    _ = try node_shared.array_push(rt, servers, node_shared.text_value(rt, "::1"));
+    try node_dns.set_servers(rt, state, record, servers);
+    const listed = try node_dns.servers_list(rt, record);
+    try testing.expectEqual(@as(u64, 4), try node_shared.array_length(rt, listed));
+    try expect_text(rt, try node_shared.array_at(rt, listed, 0), "127.0.0.1");
+    try expect_text(rt, try node_shared.array_at(rt, listed, 1), "10.0.0.1:5353");
+    try expect_text(rt, try node_shared.array_at(rt, listed, 2), "[::1]:5353");
+    try expect_text(rt, try node_shared.array_at(rt, listed, 3), "::1");
+    const bad = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, bad, node_shared.text_value(rt, "not-an-address"));
+    try testing.expectError(
+        error.Thrown,
+        node_dns.set_servers(rt, state, record, bad),
+    );
+    const kept = try node_dns.servers_list(rt, record);
+    try testing.expectEqual(@as(u64, 4), try node_shared.array_length(rt, kept));
+    const bad_port = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, bad_port, node_shared.text_value(rt, "127.0.0.1:70000"));
+    try testing.expectError(
+        error.Thrown,
+        node_dns.set_servers(rt, state, record, bad_port),
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_dns.set_servers(rt, state, record, node_shared.text_value(rt, "127.0.0.1")),
+    );
+}
+
+test "the module objects hold node's keys, names and lengths" {
+    //
+    // Both module objects in node's key order, the bound functions with
+    // node's bound names, and the constants and error codes in place.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const made = try node_dns.build_module(rt, state, false);
+    try expect_keys(rt, made, node_dns.export_names[0..49]);
+    const lookup = try property(rt, made, "lookup");
+    try expect_text(rt, try property(rt, lookup, "name"), "lookup");
+    try testing.expectEqual(
+        @as(f64, 3),
+        value_module.to_number_unchecked(try property(rt, lookup, "length")),
+    );
+    const resolve4 = try property(rt, made, "resolve4");
+    try expect_text(rt, try property(rt, resolve4, "name"), "bound queryA");
+    try testing.expectEqual(
+        @as(f64, 2),
+        value_module.to_number_unchecked(try property(rt, resolve4, "length")),
+    );
+    const set_servers = try property(rt, made, "setServers");
+    try expect_text(rt, try property(rt, set_servers, "name"), "defaultResolverSetServers");
+    try testing.expectEqual(
+        @as(f64, 32),
+        value_module.to_number_unchecked(try property(rt, made, "ADDRCONFIG")),
+    );
+    try expect_text(rt, try property(rt, made, "NOTFOUND"), "ENOTFOUND");
+    const promises = try node_dns.build_module(rt, state, true);
+    try expect_keys(rt, promises, &node_dns.promises_export_names);
+    const promises_lookup = try property(rt, promises, "lookup");
+    try testing.expectEqual(
+        @as(f64, 2),
+        value_module.to_number_unchecked(try property(rt, promises_lookup, "length")),
+    );
+    try testing.expectEqual(
+        undefined_value,
+        try property(rt, promises, "ADDRCONFIG"),
+    );
+}
+
+test "the Resolver class has node's form" {
+    //
+    // Resolver extends ResolverBase, its prototype methods are node's in
+    // node's order and enumerable, and the base methods are not.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const resolver = try node_dns.make_resolver_class(rt, state, false);
+    try expect_text(rt, try property(rt, resolver, "name"), "Resolver");
+    const base = try object.get_prototype_of(rt, resolver);
+    try expect_text(rt, try property(rt, base, "name"), "ResolverBase");
+    const prototype = try property(rt, resolver, "prototype");
+    const base_prototype = try object.get_prototype_of(rt, prototype);
+    try testing.expectEqual(try property(rt, base, "prototype"), base_prototype);
+    const method_names = [_][]const u8{
+        "resolveAny", "resolve4", "resolve6", "resolveCaa", "resolveCname",
+        "resolveMx", "resolveNs", "resolveTlsa", "resolveTxt", "resolveSrv",
+        "resolvePtr", "resolveNaptr", "resolveSoa", "reverse", "resolve",
+    };
+    try expect_keys(rt, prototype, &method_names);
+    const cancel = try property(rt, base_prototype, "cancel");
+    try testing.expect(object.is_callable(cancel));
+    var descriptor: object.PropertyDescriptor = .{};
+    const key = define.key_of(rt, "cancel");
+    try testing.expect(try object.get_own_property(rt, base_prototype, key, &descriptor));
+    try testing.expect(descriptor.fields & object.descriptor_field.enumerable == 0);
+}
+
+test "resolver options validate in node's order" {
+    //
+    // The defaults, a set of given values, and the errors for a bad
+    // tries and a fractional timeout.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const defaults = try node_dns.validate_resolver_options(rt, state, undefined_value);
+    try testing.expectEqual(@as(f64, -1), node_dns.field_number(rt, defaults, "timeout"));
+    try testing.expectEqual(@as(f64, 4), node_dns.field_number(rt, defaults, "tries"));
+    try testing.expectEqual(@as(f64, 0), node_dns.field_number(rt, defaults, "maxTimeout"));
+    const options = object.create_plain_object(rt);
+    node_dns.set_field_number(rt, options, "timeout", 100);
+    node_dns.set_field_number(rt, options, "tries", 2);
+    node_dns.set_field_number(rt, options, "maxTimeout", 500);
+    const given = try node_dns.validate_resolver_options(rt, state, options);
+    try testing.expectEqual(@as(f64, 100), node_dns.field_number(rt, given, "timeout"));
+    try testing.expectEqual(@as(f64, 2), node_dns.field_number(rt, given, "tries"));
+    const bad = object.create_plain_object(rt);
+    node_dns.set_field_number(rt, bad, "tries", 0);
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_resolver_options(rt, state, bad),
+    );
+    const fractional = object.create_plain_object(rt);
+    node_dns.set_field_number(rt, fractional, "timeout", 1.5);
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_resolver_options(rt, state, fractional),
+    );
+}
+
+test "the validation helpers throw node's errors" {
+    //
+    // String, function, boolean, number, one-of, hints, port and int32
+    // validation each accept a good value and throw on a bad one.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const text = node_shared.text_value(rt, "localhost");
+    try node_dns.validate_string(rt, state, text, "name");
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_string(rt, state, value_module.from_number(5), "name"),
+    );
+    try node_dns.validate_string_without_null_bytes(rt, state, text, "name");
+    const with_null = node_shared.text_value(rt, "a\x00b");
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_string_without_null_bytes(rt, state, with_null, "name"),
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_function(rt, state, text, "callback"),
+    );
+    try node_dns.validate_boolean(rt, state, value_module.true_value, "all");
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_boolean(rt, state, text, "all"),
+    );
+    try node_dns.validate_number(rt, state, value_module.from_number(3), "hints");
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_number(rt, state, text, "hints"),
+    );
+    try node_dns.validate_one_of_numbers(
+        rt,
+        state,
+        value_module.from_number(4),
+        "family",
+        &.{ 0, 4, 6 },
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_one_of_numbers(
+            rt,
+            state,
+            value_module.from_number(5),
+            "family",
+            &.{ 0, 4, 6 },
+        ),
+    );
+    try node_dns.validate_one_of_strings(
+        rt,
+        state,
+        node_shared.text_value(rt, "verbatim"),
+        "order",
+        &.{ "verbatim", "ipv4first" },
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_one_of_strings(
+            rt,
+            state,
+            node_shared.text_value(rt, "sideways"),
+            "order",
+            &.{ "verbatim", "ipv4first" },
+        ),
+    );
+    try node_dns.validate_hints(rt, state, node_dns.ai_all | node_dns.ai_v4mapped);
+    try testing.expectError(error.Thrown, node_dns.validate_hints(rt, state, 999));
+    try testing.expectEqual(
+        @as(f64, 80),
+        try node_dns.validate_port(rt, state, value_module.from_number(80)),
+    );
+    try testing.expectEqual(
+        @as(f64, 443),
+        try node_dns.validate_port(rt, state, node_shared.text_value(rt, "443")),
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_port(rt, state, value_module.from_number(70000)),
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_port(rt, state, node_shared.text_value(rt, "x")),
+    );
+    try testing.expectEqual(
+        @as(f64, 4),
+        try node_dns.validate_int32(
+            rt,
+            state,
+            value_module.from_number(4),
+            "options.tries",
+            1,
+            2147483647,
+        ),
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_dns.validate_int32(
+            rt,
+            state,
+            value_module.from_number(0),
+            "options.tries",
+            1,
+            2147483647,
+        ),
+    );
+}
+
+test "a dns exception carries node's properties in node's order" {
+    //
+    // Message, code, syscall, hostname and errno undefined, with the
+    // own keys errno, code, syscall, hostname.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const made = try node_dns.make_dns_exception(rt, "ENOTFOUND", "queryA", "x.invalid");
+    try expect_text(rt, try property(rt, made, "message"), "queryA ENOTFOUND x.invalid");
+    try expect_text(rt, try property(rt, made, "code"), "ENOTFOUND");
+    try expect_text(rt, try property(rt, made, "syscall"), "queryA");
+    try expect_text(rt, try property(rt, made, "hostname"), "x.invalid");
+    try testing.expectEqual(undefined_value, try property(rt, made, "errno"));
+    try expect_keys(rt, made, &.{ "errno", "code", "syscall", "hostname" });
+}
+
+test "lookup options parse as node's do" {
+    //
+    // A number family, an object with every option, the IPv4 string
+    // family, verbatim giving the order, and the errors for a bad
+    // family, hints and options type.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    var order_buffer: [16]u8 = undefined;
+    const by_number = try node_dns.parse_lookup_options(
+        rt,
+        state,
+        value_module.from_number(6),
+        &order_buffer,
+    );
+    try testing.expectEqual(@as(u32, 6), by_number.family);
+    try testing.expect(!by_number.all);
+    const options = object.create_plain_object(rt);
+    node_dns.set_field_number(rt, options, "family", 4);
+    node_dns.set_field_number(rt, options, "hints", node_dns.ai_all);
+    node_dns.set_field(rt, options, "all", value_module.true_value);
+    node_dns.set_field(rt, options, "order", node_shared.text_value(rt, "ipv6first"));
+    const parsed = try node_dns.parse_lookup_options(rt, state, options, &order_buffer);
+    try testing.expectEqual(@as(u32, 4), parsed.family);
+    try testing.expectEqual(node_dns.ai_all, parsed.hints);
+    try testing.expect(parsed.all);
+    try testing.expectEqualStrings("ipv6first", parsed.order);
+    const string_family = object.create_plain_object(rt);
+    node_dns.set_field(rt, string_family, "family", node_shared.text_value(rt, "IPv6"));
+    const by_string = try node_dns.parse_lookup_options(
+        rt,
+        state,
+        string_family,
+        &order_buffer,
+    );
+    try testing.expectEqual(@as(u32, 6), by_string.family);
+    const verbatim = object.create_plain_object(rt);
+    node_dns.set_field(rt, verbatim, "verbatim", value_module.false_value);
+    const by_verbatim = try node_dns.parse_lookup_options(rt, state, verbatim, &order_buffer);
+    try testing.expectEqualStrings("ipv4first", by_verbatim.order);
+    try testing.expectError(
+        error.Thrown,
+        node_dns.parse_lookup_options(
+            rt,
+            state,
+            value_module.from_number(5),
+            &order_buffer,
+        ),
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_dns.parse_lookup_options(
+            rt,
+            state,
+            node_shared.text_value(rt, "x"),
+            &order_buffer,
+        ),
+    );
+}
+
+test "lookup results sort by family when the order asks" {
+    //
+    // Verbatim leaves the order, ipv4first and ipv6first move their
+    // family first keeping the order within each family.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const results = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, results, node_dns.make_address_record(rt, "::1", 6));
+    _ = try node_shared.array_push(rt, results, node_dns.make_address_record(rt, "127.0.0.1", 4));
+    _ = try node_shared.array_push(rt, results, node_dns.make_address_record(rt, "::2", 6));
+    try node_dns.sort_addresses(rt, results, "verbatim");
+    const first = try node_shared.array_at(rt, results, 0);
+    try expect_text(rt, try property(rt, first, "address"), "::1");
+    try node_dns.sort_addresses(rt, results, "ipv4first");
+    const moved = try node_shared.array_at(rt, results, 0);
+    try expect_text(rt, try property(rt, moved, "address"), "127.0.0.1");
+    try node_dns.sort_addresses(rt, results, "ipv6first");
+    const back = try node_shared.array_at(rt, results, 0);
+    try expect_text(rt, try property(rt, back, "address"), "::1");
+    const third = try node_shared.array_at(rt, results, 2);
+    try expect_text(rt, try property(rt, third, "address"), "127.0.0.1");
+}
+
+
+//
+// A callback that records its three arguments and a call count on the
+// record in its state, so a test can read what a dns callback received.
+//
+fn record_callback_body(
+    rt: *Runtime,
+    call: *const define.NativeCall,
+) runtime_state.Thrown!Value {
+    const record = node_shared.state_of(call);
+    node_dns.set_field(rt, record, "first", define.argument(call, 0));
+    node_dns.set_field(rt, record, "second", define.argument(call, 1));
+    node_dns.set_field(rt, record, "third", define.argument(call, 2));
+    const count = node_dns.field_number(rt, record, "count");
+    node_dns.set_field_number(rt, record, "count", count + 1);
+    return undefined_value;
+}
+
+//
+// Makes a recording callback and the record it writes to.
+//
+fn make_recorder(rt: *Runtime) struct { callback: Value, record: Value } {
+    const record = object.create_plain_object(rt);
+    node_dns.set_field_number(rt, record, "count", 0);
+    const callback = node_shared.make_plain_function(
+        rt,
+        record_callback_body,
+        "record",
+        3,
+        record,
+    );
+    return .{
+        .callback = callback,
+        .record = record,
+    };
+}
+
+//
+// Runs the immediate queue and the microtasks, as one turn of the loop
+// does after a dns call queues its work.
+//
+fn drain_queue(rt: *Runtime) !void {
+    try testing.expectEqual(
+        event_loop.Outcome.completed,
+        event_loop.run_immediates(rt),
+    );
+    try testing.expectEqual(
+        event_loop.Outcome.completed,
+        event_loop.drain_microtasks(rt),
+    );
+}
+
+test "lookup and lookupService call back with numeric and localhost answers" {
+    //
+    // The callback forms over the module object: a numeric address, the
+    // all form, localhost by family and a service name, each settling
+    // on the immediate queue with a null error.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const made = try node_dns.build_module(rt, state, false);
+    const lookup = try property(rt, made, "lookup");
+    const one = make_recorder(rt);
+    _ = try node_dns.call_value(rt, lookup, made, &.{
+        node_shared.text_value(rt, "127.0.0.1"),
+        one.callback,
+    });
+    try testing.expectEqual(@as(f64, 0), node_dns.field_number(rt, one.record, "count"));
+    try drain_queue(rt);
+    try testing.expectEqual(@as(f64, 1), node_dns.field_number(rt, one.record, "count"));
+    try testing.expectEqual(
+        value_module.null_value,
+        node_dns.field(rt, one.record, "first"),
+    );
+    try expect_text(rt, node_dns.field(rt, one.record, "second"), "127.0.0.1");
+    try testing.expectEqual(@as(f64, 4), value_module.to_number_unchecked(
+        node_dns.field(rt, one.record, "third"),
+    ));
+    const all = make_recorder(rt);
+    const options = object.create_plain_object(rt);
+    node_dns.set_field(rt, options, "all", value_module.true_value);
+    _ = try node_dns.call_value(rt, lookup, made, &.{
+        node_shared.text_value(rt, "::1"),
+        options,
+        all.callback,
+    });
+    try drain_queue(rt);
+    const addresses = node_dns.field(rt, all.record, "second");
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, addresses));
+    const entry = try node_shared.array_at(rt, addresses, 0);
+    try expect_text(rt, try property(rt, entry, "address"), "::1");
+    try testing.expectEqual(@as(f64, 6), value_module.to_number_unchecked(
+        try property(rt, entry, "family"),
+    ));
+    const service = make_recorder(rt);
+    const lookup_service = try property(rt, made, "lookupService");
+    _ = try node_dns.call_value(rt, lookup_service, made, &.{
+        node_shared.text_value(rt, "127.0.0.1"),
+        value_module.from_number(80),
+        service.callback,
+    });
+    try drain_queue(rt);
+    try testing.expectEqual(
+        value_module.null_value,
+        node_dns.field(rt, service.record, "first"),
+    );
+    try expect_text(rt, node_dns.field(rt, service.record, "third"), "http");
+}
+
+test "the promises forms settle with node's objects" {
+    //
+    // lookup and lookupService from the promises module, read through
+    // then callbacks the microtask queue runs.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const made = try node_dns.build_module(rt, state, true);
+    const lookup = try property(rt, made, "lookup");
+    const promise = try node_dns.call_value(rt, lookup, made, &.{
+        node_shared.text_value(rt, "127.0.0.1"),
+    });
+    const seen = make_recorder(rt);
+    _ = try node_shared.call_method(rt, promise, "then", &.{seen.callback});
+    try drain_queue(rt);
+    try testing.expectEqual(@as(f64, 1), node_dns.field_number(rt, seen.record, "count"));
+    const result = node_dns.field(rt, seen.record, "first");
+    try expect_text(rt, try property(rt, result, "address"), "127.0.0.1");
+    try testing.expectEqual(@as(f64, 4), value_module.to_number_unchecked(
+        try property(rt, result, "family"),
+    ));
+    const lookup_service = try property(rt, made, "lookupService");
+    const service_promise = try node_dns.call_value(rt, lookup_service, made, &.{
+        node_shared.text_value(rt, "127.0.0.1"),
+        value_module.from_number(443),
+    });
+    const service_seen = make_recorder(rt);
+    _ = try node_shared.call_method(rt, service_promise, "then", &.{service_seen.callback});
+    try drain_queue(rt);
+    const service_result = node_dns.field(rt, service_seen.record, "first");
+    try expect_text(rt, try property(rt, service_result, "service"), "https");
+}
+
+test "a Resolver instance answers its methods and cancel settles a query" {
+    //
+    // Construction through the class, setServers and getServers on the
+    // instance, setLocalAddress, and a queued query cancelled before
+    // the queue runs settling with node's cancelled error.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const made = try node_dns.build_module(rt, state, false);
+    const resolver_class = try property(rt, made, "Resolver");
+    const instance = try function_module.construct(rt, resolver_class, &.{}, resolver_class);
+    const servers = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, servers, node_shared.text_value(rt, "127.0.0.1"));
+    _ = try node_shared.call_method(rt, instance, "setServers", &.{servers});
+    const listed = try node_shared.call_method(rt, instance, "getServers", &.{});
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, listed));
+    try expect_text(rt, try node_shared.array_at(rt, listed, 0), "127.0.0.1");
+    _ = try node_shared.call_method(rt, instance, "setLocalAddress", &.{
+        node_shared.text_value(rt, "127.0.0.1"),
+        node_shared.text_value(rt, "::1"),
+    });
+    const seen = make_recorder(rt);
+    _ = try node_shared.call_method(rt, instance, "resolve4", &.{
+        node_shared.text_value(rt, "localhost"),
+        seen.callback,
+    });
+    _ = try node_shared.call_method(rt, instance, "cancel", &.{});
+    try drain_queue(rt);
+    try testing.expectEqual(@as(f64, 1), node_dns.field_number(rt, seen.record, "count"));
+    const failure = node_dns.field(rt, seen.record, "first");
+    try expect_text(rt, try property(rt, failure, "code"), "ECANCELLED");
+    try expect_text(rt, try property(rt, failure, "syscall"), "queryA");
+    try expect_text(rt, try property(rt, failure, "hostname"), "localhost");
+}
+
+test "the exports throw node's validation errors" {
+    //
+    // Each export's first checks through the module objects, and the
+    // result order and default servers functions in place.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const made = try node_dns.build_module(rt, state, false);
+    const recorder = make_recorder(rt);
+    const bad_calls = [_]struct { name: []const u8, arguments: []const Value }{
+        .{
+            .name = "lookup",
+            .arguments = &.{node_shared.text_value(rt, "localhost")},
+        },
+        .{
+            .name = "lookupService",
+            .arguments = &.{
+                node_shared.text_value(rt, "bad"),
+                value_module.from_number(80),
+                recorder.callback,
+            },
+        },
+        .{
+            .name = "resolve",
+            .arguments = &.{
+                node_shared.text_value(rt, "localhost"),
+                node_shared.text_value(rt, "BOGUS"),
+                recorder.callback,
+            },
+        },
+        .{
+            .name = "resolve4",
+            .arguments = &.{ value_module.from_number(5), recorder.callback },
+        },
+        .{
+            .name = "reverse",
+            .arguments = &.{ node_shared.text_value(rt, "bad"), recorder.callback },
+        },
+        .{
+            .name = "setServers",
+            .arguments = &.{node_shared.text_value(rt, "127.0.0.1")},
+        },
+        .{
+            .name = "setDefaultResultOrder",
+            .arguments = &.{node_shared.text_value(rt, "sideways")},
+        },
+    };
+    for (bad_calls) |bad| {
+        const target = try property(rt, made, bad.name);
+        try testing.expectError(
+            error.Thrown,
+            node_dns.call_value(rt, target, made, bad.arguments),
+        );
+    }
+    const get_order = try property(rt, made, "getDefaultResultOrder");
+    const order = try node_dns.call_value(rt, get_order, made, &.{});
+    try expect_text(rt, order, "verbatim");
+    const set_order = try property(rt, made, "setDefaultResultOrder");
+    _ = try node_dns.call_value(rt, set_order, made, &.{
+        node_shared.text_value(rt, "ipv4first"),
+    });
+    const changed = try node_dns.call_value(rt, get_order, made, &.{});
+    try expect_text(rt, changed, "ipv4first");
+    _ = try node_dns.call_value(rt, set_order, made, &.{
+        node_shared.text_value(rt, "verbatim"),
+    });
+    const set_servers = try property(rt, made, "setServers");
+    const servers = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, servers, node_shared.text_value(rt, "127.0.0.1"));
+    _ = try node_dns.call_value(rt, set_servers, made, &.{servers});
+    const get_servers = try property(rt, made, "getServers");
+    const listed = try node_dns.call_value(rt, get_servers, made, &.{});
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, listed));
+    try expect_text(rt, try node_shared.array_at(rt, listed, 0), "127.0.0.1");
+}

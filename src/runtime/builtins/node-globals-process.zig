@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const array = @import("../array.zig");
+const async_context = @import("../async-context.zig");
 const builtin = @import("builtin");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
@@ -1071,13 +1072,35 @@ pub fn process_next_tick(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return node_shared.finish_construct(made, undefined_value);
     }
     const tick = object.create_plain_object(rt);
+    const async_id = async_context.allocate_id(rt, "TickObject", tick);
     node_shared.define_data(rt, tick, "callback", argument(call, 0), attribute.default_data);
-    const arguments = node_shared.make_array(rt);
-    var index: u64 = 1;
-    while (index < call.arguments.len) : (index += 1) {
-        _ = try node_shared.array_push(rt, arguments, call.arguments[@intCast(index)]);
+    var arguments = undefined_value;
+    if (call.arguments.len > 1) {
+        arguments = node_shared.make_array(rt);
+        var index: u64 = 1;
+        while (index < call.arguments.len) : (index += 1) {
+            _ = try node_shared.array_push(rt, arguments, call.arguments[@intCast(index)]);
+        }
     }
     node_shared.define_data(rt, tick, "args", arguments, attribute.default_data);
+    async_context.define_symbol_data(
+        rt,
+        tick,
+        async_context.id_symbol(rt),
+        value_module.from_number(@floatFromInt(async_id)),
+    );
+    async_context.define_symbol_data(
+        rt,
+        tick,
+        async_context.trigger_symbol(rt),
+        value_module.from_number(@floatFromInt(rt.async_execution_id)),
+    );
+    async_context.define_symbol_data(
+        rt,
+        tick,
+        async_context.context_frame_symbol(rt),
+        rt.async_context,
+    );
     const queue = try node_shared.state_get(rt, state, "tickQueue");
     _ = try node_shared.array_push(rt, queue, tick);
     return node_shared.finish_construct(made, undefined_value);
@@ -1098,9 +1121,58 @@ pub fn run_ticks(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const tick = try node_shared.array_remove_at(rt, queue, 0);
         const callback = try node_shared.property(rt, tick, "callback");
         const arguments = try node_shared.property(rt, tick, "args");
-        try apply_callback(rt, callback, arguments);
+        const context = async_context.symbol_data(
+            rt,
+            tick,
+            async_context.context_frame_symbol(rt),
+        );
+        const async_id_value = async_context.symbol_data(rt, tick, async_context.id_symbol(rt));
+        const trigger_value = async_context.symbol_data(
+            rt,
+            tick,
+            async_context.trigger_symbol(rt),
+        );
+        var async_id: i64 = 0;
+        if (value_module.is_number(async_id_value)) {
+            async_id = @intFromFloat(value_module.to_number_unchecked(async_id_value));
+        }
+        var trigger_id: i64 = 0;
+        if (value_module.is_number(trigger_value)) {
+            trigger_id = @intFromFloat(value_module.to_number_unchecked(trigger_value));
+        }
+        const previous = async_context.enter(rt, .{
+            .context = context,
+            .id = async_id,
+            .trigger_id = trigger_id,
+            .resource = tick,
+        });
+        if (async_id != 0) {
+            async_context.notify_before(rt, async_id);
+        }
+        const applied = apply_tick_callback(rt, callback, arguments);
+        if (async_id != 0) {
+            async_context.notify_after(rt, async_id);
+        }
+        async_context.restore(rt, previous);
+        if (async_id != 0) {
+            async_context.queue_destroy(rt, async_id);
+        }
+        try applied;
     }
     return node_shared.finish_construct(made, value_module.true_value);
+}
+
+//
+// Calls a tick callback with its arguments: none when `arguments` is
+// undefined, as node's TickObject holds, else the array it holds.
+//
+pub fn apply_tick_callback(rt: *Runtime, callback: Value, arguments: Value) Thrown!void {
+    assert(value_module.is_object(callback));
+    if (arguments == undefined_value) {
+        _ = try function.call(rt, callback, undefined_value, &.{});
+        return;
+    }
+    return apply_callback(rt, callback, arguments);
 }
 
 //

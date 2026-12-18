@@ -1,9 +1,11 @@
 //
-// Implements node:events in Zig: EventEmitter and its helpers, as node gives them,
-// replacing the JavaScript module that held them. The helpers that take an EventTarget
-// read its listeners through node:internal/globals/event-target, and the errors and
-// validators come from node:internal/errors, the module's two dependencies in that
-// order. Each function the module makes holds the shared state, with the symbols, the
+// Implements node:events in Zig: EventEmitter, EventEmitterAsyncResource and its
+// helpers, as node gives them, replacing the JavaScript module that held them. The
+// helpers that take an EventTarget read its listeners through
+// node:internal/globals/event-target, the errors and validators come from
+// node:internal/errors, and EventEmitterAsyncResource's resource class comes from
+// node:async_hooks, the module's three dependencies in that order. Each
+// function the module makes holds the shared state, with the symbols, the
 // dependency values and the two module-level settings, in its first slot, where
 // JavaScript code cannot reach it. node-modules.zig evaluates the module by calling
 // evaluate_events here. docs/node-modules.md explains how native modules work.
@@ -16,6 +18,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const iteration = @import("../iteration.zig");
+const node_async_hooks = @import("node-async-hooks.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const operators = @import("../operators.zig");
@@ -40,8 +43,8 @@ const undefined_value = value_module.undefined_value;
 // named one, the two symbols, the helper functions, init, usingDomains and
 // captureRejections as false, and defaultMaxListeners with the module's current
 // setting, which later changes write through to the same export cell. The
-// dependencies are node:internal/errors and node:internal/globals/event-target, in
-// that order.
+// dependencies are node:internal/errors, node:internal/globals/event-target and
+// node:async_hooks, in that order.
 //
 pub fn evaluate_events(rt: *Runtime, index: u64) Thrown!void {
     const node_modules = @import("node-modules.zig");
@@ -50,7 +53,8 @@ pub fn evaluate_events(rt: *Runtime, index: u64) Thrown!void {
         "AbortError",        "ERR_INVALID_ARG_TYPE", "ERR_UNHANDLED_ERROR",
         "genericNodeError",  "inspect",              "validateAbortSignal",
         "validateBoolean",   "validateFunction",     "validateInteger",
-        "validateNumber",    "validateObject",
+        "validateNumber",    "validateObject",       "validateString",
+        "ERR_INVALID_THIS",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 0, name);
@@ -58,11 +62,15 @@ pub fn evaluate_events(rt: *Runtime, index: u64) Thrown!void {
     }
     const target_listeners = try node_modules.dependency_export(rt, index, 1, "targetListeners");
     node_shared.state_set(rt, state, "targetListeners", target_listeners);
+    const async_resource = try node_modules.dependency_export(rt, index, 2, "AsyncResource");
+    node_shared.state_set(rt, state, "AsyncResource", async_resource);
     node_shared.state_set(rt, state, "moduleIndex", value_module.from_number(@floatFromInt(index)));
     const emitter = try create_events(rt, state);
     assert(value_module.is_object(emitter));
     try node_modules.set_export(rt, index, "default", emitter);
     try node_modules.set_export(rt, index, "EventEmitter", emitter);
+    const async_emitter = try node_shared.state_get(rt, state, "EventEmitterAsyncResource");
+    try node_modules.set_export(rt, index, "EventEmitterAsyncResource", async_emitter);
     const symbol_names = [_][]const u8{ "errorMonitor", "captureRejectionSymbol" };
     for (symbol_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
@@ -120,6 +128,8 @@ pub fn make_module_state(rt: *Runtime) Thrown!Value {
         assert(value_module.is_symbol(made));
         node_shared.state_set(rt, state, name, made);
     }
+    node_shared.state_set(rt, state, "asyncEmitterStates", try node_shared.make_weak_map(rt));
+    node_shared.state_set(rt, state, "referencingStates", try node_shared.make_weak_map(rt));
     node_shared.state_set(rt, state, "defaultMaxListeners", value_module.from_number(10));
     node_shared.state_set(rt, state, "captureRejectionsDefault", value_module.false_value);
     node_shared.state_set(rt, state, "moduleIndex", undefined_value);
@@ -136,6 +146,7 @@ pub fn create_events(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
     const emitter = try create_event_emitter(rt, state);
     node_shared.state_set(rt, state, "EventEmitter", emitter);
+    try create_async_emitter(rt, state, emitter);
     try create_helpers(rt, state);
     try assign_statics(rt, state, emitter);
     assert(value_module.is_object(emitter));
@@ -312,6 +323,14 @@ pub fn assign_statics(rt: *Runtime, state: Value, emitter: Value) Thrown!void {
         rejection,
         attribute.default_data,
     );
+    const async_emitter = try node_shared.state_get(rt, state, "EventEmitterAsyncResource");
+    node_shared.define_data(
+        rt,
+        emitter,
+        "EventEmitterAsyncResource",
+        async_emitter,
+        attribute.default_data,
+    );
     const monitor = try node_shared.state_get(rt, state, "errorMonitor");
     node_shared.define_data(rt, emitter, "errorMonitor", monitor, attribute.default_data);
     const names = [_][]const u8{
@@ -323,6 +342,315 @@ pub fn assign_statics(rt: *Runtime, state: Value, emitter: Value) Thrown!void {
         assert(value_module.is_object(value));
         node_shared.define_data(rt, emitter, name, value, attribute.default_data);
     }
+}
+
+//
+// Makes the EventEmitterAsyncResource class and the
+// EventEmitterReferencingAsyncResource class its instances hold, keeping both
+// in the shared state. The resource class is node:async_hooks' AsyncResource
+// from the dependency; the unit tests, which make the state without the
+// dependency, get one made here with the state's validators.
+//
+pub fn create_async_emitter(rt: *Runtime, state: Value, emitter: Value) Thrown!void {
+    assert(value_module.is_object(state));
+    assert(value_module.is_object(emitter));
+    var resource_class = try node_shared.state_get(rt, state, "AsyncResource");
+    if (resource_class == undefined_value) {
+        resource_class = try make_test_resource_class(rt, state);
+        node_shared.state_set(rt, state, "AsyncResource", resource_class);
+    }
+    const referencing = try create_referencing_class(rt, state, resource_class);
+    node_shared.state_set(rt, state, "EventEmitterReferencingAsyncResource", referencing);
+    const emitter_prototype = try node_shared.property(rt, emitter, "prototype");
+    const prototype = object.create_object(rt, emitter_prototype);
+    const class = node_shared.create_class(
+        rt,
+        async_emitter_constructor,
+        "EventEmitterAsyncResource",
+        0,
+        prototype,
+        emitter,
+        state,
+    );
+    _ = node_shared.define_method_on(rt, prototype, "emit", async_emitter_emit, 1, state, false);
+    _ = node_shared.define_method_on(
+        rt,
+        prototype,
+        "emitDestroy",
+        async_emitter_emit_destroy,
+        0,
+        state,
+        false,
+    );
+    node_shared.define_accessor_on(
+        rt,
+        prototype,
+        "asyncId",
+        async_emitter_async_id,
+        null,
+        state,
+        false,
+    );
+    node_shared.define_accessor_on(
+        rt,
+        prototype,
+        "triggerAsyncId",
+        async_emitter_trigger_id,
+        null,
+        state,
+        false,
+    );
+    node_shared.define_accessor_on(
+        rt,
+        prototype,
+        "asyncResource",
+        async_emitter_resource,
+        null,
+        state,
+        false,
+    );
+    node_shared.state_set(rt, state, "EventEmitterAsyncResource", class);
+    assert(value_module.is_object(class));
+}
+
+//
+// Makes an AsyncResource class for the unit tests, with the validators the
+// events state holds substituting for node:internal/errors' exports.
+//
+pub fn make_test_resource_class(rt: *Runtime, state: Value) Thrown!Value {
+    const hooks_state = try node_async_hooks.make_empty_module_state(rt);
+    const names = [_][]const u8{
+        "validateFunction", "validateObject", "validateString",
+        "ERR_INVALID_THIS", "ERR_INVALID_ARG_TYPE",
+    };
+    for (names) |name| {
+        const value = try node_shared.state_get(rt, state, name);
+        node_shared.state_set(rt, hooks_state, name, value);
+    }
+    const class = node_async_hooks.create_resource_class(rt, hooks_state);
+    node_shared.state_set(rt, hooks_state, "AsyncResource", class);
+    assert(value_module.is_object(class));
+    return class;
+}
+
+//
+// Makes the EventEmitterReferencingAsyncResource class, which extends
+// AsyncResource and holds the emitter it was made for.
+//
+pub fn create_referencing_class(rt: *Runtime, state: Value, resource_class: Value) Thrown!Value {
+    assert(value_module.is_object(resource_class));
+    const resource_prototype = try node_shared.property(rt, resource_class, "prototype");
+    const prototype = object.create_object(rt, resource_prototype);
+    const class = node_shared.create_class(
+        rt,
+        referencing_constructor,
+        "EventEmitterReferencingAsyncResource",
+        3,
+        prototype,
+        resource_class,
+        state,
+    );
+    node_shared.define_accessor_on(
+        rt,
+        prototype,
+        "eventEmitter",
+        referencing_event_emitter,
+        null,
+        state,
+        false,
+    );
+    assert(value_module.is_object(class));
+    return class;
+}
+
+//
+// Returns the state object the WeakMap named `map_name` holds for `this`, or
+// throws the private member TypeError for `member`, as node's private field
+// read does.
+//
+pub fn private_state(
+    rt: *Runtime,
+    state: Value,
+    map_name: []const u8,
+    this: Value,
+    member: []const u8,
+) Thrown!Value {
+    assert(map_name.len > 0);
+    assert(member.len > 0);
+    if (value_module.is_object(this)) {
+        const map = try node_shared.state_get(rt, state, map_name);
+        const held = try node_shared.call_weak_map(rt, map, "get", &.{this});
+        if (held != undefined_value) {
+            assert(value_module.is_object(held));
+            return held;
+        }
+    }
+    return node_async_hooks.throw_private_member(rt, this, member);
+}
+
+//
+// The EventEmitterReferencingAsyncResource constructor: an AsyncResource of
+// the given type and options, holding the emitter it references.
+//
+pub fn referencing_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(
+        rt,
+        call,
+        "EventEmitterReferencingAsyncResource",
+    );
+    const state = node_shared.state_of(call);
+    const resource_class = try node_shared.state_get(rt, state, "AsyncResource");
+    const instance = try function.construct(
+        rt,
+        resource_class,
+        &.{ argument(call, 1), argument(call, 2) },
+        call.new_target,
+    );
+    const held = node_shared.make_state(rt);
+    node_shared.state_set(rt, held, "eventEmitter", argument(call, 0));
+    const map = try node_shared.state_get(rt, state, "referencingStates");
+    _ = try node_shared.call_weak_map(rt, map, "set", &.{ instance, held });
+    return instance;
+}
+
+//
+// The eventEmitter getter of EventEmitterReferencingAsyncResource.prototype.
+//
+pub fn referencing_event_emitter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const held = try private_state(rt, state, "referencingStates", call.this, "#eventEmitter");
+    return node_shared.state_get(rt, held, "eventEmitter");
+}
+
+//
+// The EventEmitterAsyncResource constructor: options.name must be a string,
+// the emitter is set up as an EventEmitter with the options, and a referencing
+// resource of that name is made with the options' triggerAsyncId and
+// requireManualDestroy, as node's constructor does.
+//
+pub fn async_emitter_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(rt, call, "EventEmitterAsyncResource");
+    const state = node_shared.state_of(call);
+    const options = argument(call, 0);
+    const name = try optional_named(rt, options, "name");
+    try call_validator(
+        rt,
+        state,
+        "validateString",
+        &.{ name, node_shared.text_value(rt, "options.name") },
+    );
+    const prototype = try node_shared.prototype_from_new_target(
+        rt,
+        call,
+        try node_shared.property(rt, call.callee, "prototype"),
+    );
+    const instance = object.create_object(rt, prototype);
+    const emitter = try node_shared.state_get(rt, state, "EventEmitter");
+    const init = try get_named(rt, emitter, "init");
+    _ = try node_shared.call_method(rt, init, "call", &.{ instance, options });
+    const given_name = try get_named(rt, options, "name");
+    const trigger = try get_named(rt, options, "triggerAsyncId");
+    const manual = try get_named(rt, options, "requireManualDestroy");
+    const resource_options = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        resource_options,
+        "triggerAsyncId",
+        trigger,
+        attribute.default_data,
+    );
+    node_shared.define_data(
+        rt,
+        resource_options,
+        "requireManualDestroy",
+        manual,
+        attribute.default_data,
+    );
+    const referencing = try node_shared.state_get(
+        rt,
+        state,
+        "EventEmitterReferencingAsyncResource",
+    );
+    const resource = try function.construct(
+        rt,
+        referencing,
+        &.{ instance, given_name, resource_options },
+        referencing,
+    );
+    const held = node_shared.make_state(rt);
+    node_shared.state_set(rt, held, "asyncResource", resource);
+    const map = try node_shared.state_get(rt, state, "asyncEmitterStates");
+    _ = try node_shared.call_weak_map(rt, map, "set", &.{ instance, held });
+    return instance;
+}
+
+//
+// Returns the async resource of an EventEmitterAsyncResource instance.
+//
+pub fn async_emitter_held_resource(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const held = try private_state(rt, state, "asyncEmitterStates", call.this, "#asyncResource");
+    return node_shared.state_get(rt, held, "asyncResource");
+}
+
+//
+// EventEmitterAsyncResource.prototype.emit: emits in the resource's scope, so
+// listeners run with the resource's async id and the context it captured.
+//
+pub fn async_emitter_emit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const resource = try async_emitter_held_resource(rt, call);
+    const emitter = try node_shared.state_get(rt, state, "EventEmitter");
+    const prototype = try get_named(rt, emitter, "prototype");
+    const emit = try get_named(rt, prototype, "emit");
+    const run_in_scope = try get_named(rt, resource, "runInAsyncScope");
+    var arguments: std.ArrayList(Value) = .empty;
+    defer arguments.deinit(runtime_state.system_allocator(rt));
+    arguments.append(runtime_state.system_allocator(rt), emit) catch {
+        return error.Thrown;
+    };
+    arguments.append(runtime_state.system_allocator(rt), call.this) catch {
+        return error.Thrown;
+    };
+    for (call.arguments) |value| {
+        arguments.append(runtime_state.system_allocator(rt), value) catch {
+            return error.Thrown;
+        };
+    }
+    return function.call(rt, run_in_scope, resource, arguments.items);
+}
+
+//
+// EventEmitterAsyncResource.prototype.emitDestroy: destroys the resource and
+// gives undefined, as node's does.
+//
+pub fn async_emitter_emit_destroy(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const resource = try async_emitter_held_resource(rt, call);
+    _ = try node_shared.call_method(rt, resource, "emitDestroy", &.{});
+    return undefined_value;
+}
+
+//
+// The asyncId getter of EventEmitterAsyncResource.prototype.
+//
+pub fn async_emitter_async_id(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const resource = try async_emitter_held_resource(rt, call);
+    return node_shared.call_method(rt, resource, "asyncId", &.{});
+}
+
+//
+// The triggerAsyncId getter of EventEmitterAsyncResource.prototype.
+//
+pub fn async_emitter_trigger_id(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const resource = try async_emitter_held_resource(rt, call);
+    return node_shared.call_method(rt, resource, "triggerAsyncId", &.{});
+}
+
+//
+// The asyncResource getter of EventEmitterAsyncResource.prototype.
+//
+pub fn async_emitter_resource(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return async_emitter_held_resource(rt, call);
 }
 
 //

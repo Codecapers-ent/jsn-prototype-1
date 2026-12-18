@@ -2,7 +2,7 @@
 // Tests node-events.zig: the EventEmitter constructor and prototype, emitting,
 // adding, wrapping and removing listeners, captured rejections, the helper
 // functions, the once promise, the on async iterator and addAbortListener, against
-// a full runtime with stand-ins for node:internal/errors' exports and for
+// a full runtime with substitutes for node:internal/errors' exports and for
 // node:internal/globals/event-target's targetListeners. Promise settlement and
 // queued microtasks are read after running the job queue, so no test waits on a
 // timer.
@@ -125,7 +125,7 @@ fn set_throw(rt: *Runtime, recorder: Value, value: Value) void {
 }
 
 //
-// An AbortError standing in for node:internal/errors': an object holding the
+// An AbortError substituting for node:internal/errors': an object holding the
 // message argument, the cause from the options and the name AbortError.
 //
 fn abort_error_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
@@ -140,7 +140,7 @@ fn abort_error_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.
 }
 
 //
-// An error constructor standing in for ERR_INVALID_ARG_TYPE and
+// An error constructor substituting for ERR_INVALID_ARG_TYPE and
 // ERR_UNHANDLED_ERROR: an object holding its arguments and a name from its held
 // state, with the first argument as its message when that is a string.
 //
@@ -161,7 +161,7 @@ fn node_error_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.T
 }
 
 //
-// Makes a stand-in error constructor with the given error name.
+// Makes a substitute error constructor with the given error name.
 //
 fn make_node_error(rt: *Runtime, name: []const u8) Value {
     const held = node_shared.make_state(rt);
@@ -170,7 +170,7 @@ fn make_node_error(rt: *Runtime, name: []const u8) Value {
 }
 
 //
-// inspect standing in for node:internal/errors': a string of the value it was
+// inspect substituting for node:internal/errors': a string of the value it was
 // given, prefixed so a test can tell it ran.
 //
 fn inspect_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
@@ -182,7 +182,7 @@ fn inspect_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thro
 }
 
 //
-// validateBoolean standing in for node:internal/errors': throws for a value that
+// validateBoolean substituting for node:internal/errors': throws for a value that
 // is not a boolean.
 //
 fn validate_boolean(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
@@ -193,7 +193,7 @@ fn validate_boolean(rt: *Runtime, call: *const define.NativeCall) runtime_state.
 }
 
 //
-// validateFunction standing in for node:internal/errors': throws for a value that
+// validateFunction substituting for node:internal/errors': throws for a value that
 // is not a function.
 //
 fn validate_function(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
@@ -204,7 +204,7 @@ fn validate_function(rt: *Runtime, call: *const define.NativeCall) runtime_state
 }
 
 //
-// validateNumber standing in for node:internal/errors': throws for a value that is
+// validateNumber substituting for node:internal/errors': throws for a value that is
 // not a number of at least the minimum argument.
 //
 fn validate_number(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
@@ -220,7 +220,7 @@ fn validate_number(rt: *Runtime, call: *const define.NativeCall) runtime_state.T
 }
 
 //
-// validateInteger standing in for node:internal/errors': throws for a value that
+// validateInteger substituting for node:internal/errors': throws for a value that
 // is not an integer of at least the minimum argument.
 //
 fn validate_integer(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
@@ -237,7 +237,7 @@ fn validate_integer(rt: *Runtime, call: *const define.NativeCall) runtime_state.
 }
 
 //
-// validateObject standing in for node:internal/errors': throws for a value whose
+// validateObject substituting for node:internal/errors': throws for a value whose
 // type is not object, null included.
 //
 fn validate_object(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
@@ -248,7 +248,7 @@ fn validate_object(rt: *Runtime, call: *const define.NativeCall) runtime_state.T
 }
 
 //
-// validateAbortSignal standing in for node:internal/errors': accepts undefined
+// validateAbortSignal substituting for node:internal/errors': accepts undefined
 // and an object holding an aborted property, and throws for anything else.
 //
 fn validate_abort_signal(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
@@ -267,7 +267,7 @@ fn validate_abort_signal(rt: *Runtime, call: *const define.NativeCall) runtime_s
 }
 
 //
-// targetListeners standing in for node:internal/globals/event-target's: returns
+// targetListeners substituting for node:internal/globals/event-target's: returns
 // the targetListenersResult property of the target when it holds one, and null
 // otherwise, as the real one does for a value that is no EventTarget.
 //
@@ -313,8 +313,18 @@ fn emit_warning_body(rt: *Runtime, call: *const define.NativeCall) runtime_state
 }
 
 //
+//
+// validateString substituting for node:internal/errors': throws for a value
+// that is not a string.
+//
+fn validate_string(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    if (!value_module.is_string(define.argument(call, 0))) {
+        return errors.throw_type_error(rt, "must be of type string");
+    }
+    return undefined_value;
+}
 // Makes the module state and the EventEmitter the way evaluate_events does, with
-// the stand-ins above for the dependencies, and returns the state.
+// the substitutes above for the dependencies, and returns the state.
 //
 fn make_events(rt: *Runtime) !Value {
     const state = try node_events.make_module_state(rt);
@@ -330,6 +340,8 @@ fn make_events(rt: *Runtime) !Value {
     node_shared.state_set(rt, state, "ERR_INVALID_ARG_TYPE", invalid);
     const unhandled = make_node_error(rt, "ERR_UNHANDLED_ERROR");
     node_shared.state_set(rt, state, "ERR_UNHANDLED_ERROR", unhandled);
+    const invalid_this = make_node_error(rt, "ERR_INVALID_THIS");
+    node_shared.state_set(rt, state, "ERR_INVALID_THIS", invalid_this);
     const inspect = node_shared.make_plain_function(rt, inspect_body, "inspect", 1, state);
     node_shared.state_set(rt, state, "inspect", inspect);
     const generic = node_shared.make_plain_function(
@@ -358,6 +370,7 @@ fn make_events(rt: *Runtime) !Value {
         .{ .name = "validateInteger", .body = validate_integer },
         .{ .name = "validateNumber", .body = validate_number },
         .{ .name = "validateObject", .body = validate_object },
+        .{ .name = "validateString", .body = validate_string },
     };
     inline for (validators) |validator| {
         const made = node_shared.make_plain_function(rt, validator.body, validator.name, 2, state);
@@ -707,7 +720,8 @@ test "the constructor, prototype and helpers have node's names, lengths and desc
         "defaultMaxListeners",   "kMaxEventTargetListeners",
         "kMaxEventTargetListenersWarned", "init",
         "EventEmitter",          "usingDomains",
-        "captureRejectionSymbol", "errorMonitor",
+        "captureRejectionSymbol", "EventEmitterAsyncResource",
+        "errorMonitor",
         "once",                  "on",
         "getEventListeners",     "listenerCount",
         "getMaxListeners",       "setMaxListeners",
@@ -1893,4 +1907,169 @@ test "array_of defines its elements past a read-only index on Array.prototype" {
     try testing.expectEqual(number(2), try node_shared.array_at(rt, made, 1));
     const empty = try node_events.array_of(rt, &.{});
     try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, empty));
+}
+
+
+test "EventEmitterAsyncResource holds a referencing resource and emits in its scope" {
+    //
+    // The class extends EventEmitter, its resource extends AsyncResource and
+    // points back at the emitter, emit runs listeners in the resource scope
+    // with the emitter as this, and emitDestroy gives undefined.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_events(rt);
+    const emitter = try emitter_class(rt, state);
+    const class = try node_shared.state_get(rt, state, "EventEmitterAsyncResource");
+    try expect_name_length(rt, class, "EventEmitterAsyncResource", 0);
+    try testing.expectEqual(class, try property(rt, emitter, "EventEmitterAsyncResource"));
+    try testing.expectEqual(emitter, try object.get_prototype_of(rt, class));
+    const prototype = try property(rt, class, "prototype");
+    try testing.expectEqual(
+        try property(rt, emitter, "prototype"),
+        try object.get_prototype_of(rt, prototype),
+    );
+    try expect_name_length(rt, try property(rt, prototype, "emit"), "emit", 1);
+    try expect_name_length(rt, try property(rt, prototype, "emitDestroy"), "emitDestroy", 0);
+    const options = object.create_plain_object(rt);
+    node_shared.define_data(rt, options, "name", text(rt, "mine"), 7);
+    node_shared.define_data(rt, options, "triggerAsyncId", number(7), 7);
+    const instance = try function.construct(rt, class, &.{options}, class);
+    try testing.expectEqual(number(7), try property(rt, instance, "triggerAsyncId"));
+    const async_id = try property(rt, instance, "asyncId");
+    try testing.expect(value_module.to_number_unchecked(async_id) > 1);
+    const resource = try property(rt, instance, "asyncResource");
+    try testing.expectEqual(async_id, try call_method(rt, resource, "asyncId", &.{}));
+    try testing.expectEqual(instance, try property(rt, resource, "eventEmitter"));
+    const referencing = try node_shared.state_get(
+        rt,
+        state,
+        "EventEmitterReferencingAsyncResource",
+    );
+    try expect_name_length(rt, referencing, "EventEmitterReferencingAsyncResource", 3);
+    try testing.expectEqual(
+        try property(rt, referencing, "prototype"),
+        try object.get_prototype_of(rt, resource),
+    );
+    const resource_class = try node_shared.state_get(rt, state, "AsyncResource");
+    try testing.expectEqual(resource_class, try object.get_prototype_of(rt, referencing));
+    const listener = make_recorder(rt, "listener");
+    _ = try call_method(rt, instance, "on", &.{ text(rt, "go"), listener });
+    const emitted = try call_method(rt, instance, "emit", &.{ text(rt, "go"), number(3) });
+    try testing.expectEqual(value_module.true_value, emitted);
+    try testing.expectEqual(@as(u64, 1), try call_count(rt, listener));
+    try testing.expectEqual(instance, try call_element(rt, listener, 0, 0));
+    try testing.expectEqual(number(3), try call_element(rt, listener, 0, 1));
+    const missing = try call_method(rt, instance, "emit", &.{text(rt, "none")});
+    try testing.expectEqual(value_module.false_value, missing);
+    try testing.expectEqual(
+        undefined_value,
+        try call_method(rt, instance, "emitDestroy", &.{}),
+    );
+}
+
+test "EventEmitterAsyncResource validation and private member errors" {
+    //
+    // options.name must be a string, the class cannot be called without new,
+    // and the getters and emit refuse a receiver the class did not make.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_events(rt);
+    const class = try node_shared.state_get(rt, state, "EventEmitterAsyncResource");
+    const bad_options = [_]Value{
+        undefined_value, value_module.null_value, number(5), object.create_plain_object(rt),
+    };
+    for (bad_options) |bad| {
+        if (function.construct(rt, class, &.{bad}, class)) |_| {
+            return error.TestExpectedThrow;
+        } else |_| {
+            rt.pending_exception = undefined_value;
+            rt.pending_is_return = 0;
+        }
+    }
+    if (function.call(rt, class, undefined_value, &.{})) |_| {
+        return error.TestExpectedThrow;
+    } else |_| {
+        const thrown = rt.pending_exception;
+        rt.pending_exception = undefined_value;
+        rt.pending_is_return = 0;
+        const message = try property(rt, thrown, "message");
+        try testing.expect(string.equals_latin1(
+            rt,
+            message,
+            "Class constructor EventEmitterAsyncResource cannot be invoked without 'new'",
+        ));
+    }
+    const prototype = try property(rt, class, "prototype");
+    const object_global = try node_shared.read_global(rt, "Object");
+    for ([_][]const u8{ "asyncId", "triggerAsyncId", "asyncResource" }) |name| {
+        const descriptor = try call_method(
+            rt,
+            object_global,
+            "getOwnPropertyDescriptor",
+            &.{ prototype, text(rt, name) },
+        );
+        const getter = try property(rt, descriptor, "get");
+        try testing.expectEqual(undefined_value, try property(rt, descriptor, "set"));
+        if (function.call(rt, getter, object.create_plain_object(rt), &.{})) |_| {
+            return error.TestExpectedThrow;
+        } else |_| {
+            const thrown = rt.pending_exception;
+            rt.pending_exception = undefined_value;
+            rt.pending_is_return = 0;
+            const message = try property(rt, thrown, "message");
+            try testing.expect(string.equals_latin1(
+                rt,
+                message,
+                "Cannot read private member #asyncResource from an object whose class " ++
+                    "did not declare it",
+            ));
+        }
+    }
+    const emit = try property(rt, prototype, "emit");
+    if (function.call(rt, emit, object.create_plain_object(rt), &.{text(rt, "go")})) |_| {
+        return error.TestExpectedThrow;
+    } else |_| {
+        rt.pending_exception = undefined_value;
+        rt.pending_is_return = 0;
+    }
+    const referencing = try node_shared.state_get(
+        rt,
+        state,
+        "EventEmitterReferencingAsyncResource",
+    );
+    const referencing_prototype = try property(rt, referencing, "prototype");
+    const descriptor = try call_method(
+        rt,
+        object_global,
+        "getOwnPropertyDescriptor",
+        &.{ referencing_prototype, text(rt, "eventEmitter") },
+    );
+    const getter = try property(rt, descriptor, "get");
+    if (function.call(rt, getter, object.create_plain_object(rt), &.{})) |_| {
+        return error.TestExpectedThrow;
+    } else |_| {
+        const thrown = rt.pending_exception;
+        rt.pending_exception = undefined_value;
+        rt.pending_is_return = 0;
+        const message = try property(rt, thrown, "message");
+        try testing.expect(string.equals_latin1(
+            rt,
+            message,
+            "Cannot read private member #eventEmitter from an object whose class " ++
+                "did not declare it",
+        ));
+    }
+    const direct = try function.construct(
+        rt,
+        referencing,
+        &.{ object.create_plain_object(rt), text(rt, "direct") },
+        referencing,
+    );
+    try testing.expect(value_module.is_object(direct));
 }
