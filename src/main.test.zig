@@ -200,6 +200,31 @@ test "run writes the executable" {
 }
 
 //
+// Checks the x86_64 runtime library file holds Zig's stack probe routine, the code a
+// function with a frame of a page or more calls to touch each page of its frame in
+// order as it reserves it. Windows commits a stack one guard page at a time, so a
+// runtime frame reserved in one subtraction and first touched near its bottom, as the
+// 64 KiB copy buffers of node:fs and node:zlib are, would jump over the guard page
+// and fault instead of growing the stack. build.zig builds the x86_64 image with
+// stack checking, which is what puts the routine in it; the bytes are the routine's
+// instructions, from compiler_rt's stack_probe.zig.
+//
+test "the x86_64 runtime library probes large stack frames" {
+    const image_bytes = try std.Io.Dir.cwd().readFileAlloc(
+        std.testing.io,
+        build_options.runtime_library_x86_64_path,
+        std.testing.allocator,
+        .unlimited,
+    );
+    defer std.testing.allocator.free(image_bytes);
+    const probe_routine = "\x51\x48\x89\xc1\x48\x81\xf9\x00\x10\x00\x00\x72\x1c" ++
+        "\x48\x81\xec\x00\x10\x00\x00\x83\x4c\x24\x10\x00" ++
+        "\x48\x81\xe9\x00\x10\x00\x00\x48\x81\xf9\x00\x10\x00\x00\x77\xe4" ++
+        "\x48\x29\xcc\x83\x4c\x24\x10\x00\x48\x01\xc4\x59\xc3";
+    try expect(std.mem.indexOf(u8, image_bytes, probe_routine) != null);
+}
+
+//
 // Checks run with --timings writes the executable, then prints the time of every stage and the
 // total on standard error.
 //

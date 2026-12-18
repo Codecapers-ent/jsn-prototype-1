@@ -55,6 +55,7 @@ Cross-building the whole install step for aarch64 macOS from Linux fails at the 
 | Entry | `jsn_runtime_start` | the function the startup stub calls |
 | Threads | `single_threaded` | no thread-local storage |
 | Stack protector, red zone, unwind tables | off | no TLS canary to read; the runtime switches stacks; nothing unwinds |
+| Stack checking | on for x86-64, off for aarch64 | a large runtime frame touches each of its pages in order, so the guard page of a Windows stack grows it instead of being jumped over; Zig refuses stack checking on aarch64, which has no Windows target |
 | Symbols | stripped (no DWARF, no `.symtab`), but `rdynamic` | every exported function stays in `.dynsym` by name |
 
 ### What is in it

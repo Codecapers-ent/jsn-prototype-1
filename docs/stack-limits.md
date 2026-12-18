@@ -86,7 +86,7 @@ Some runtime code recurses through objects by itself, without calling a JavaScri
 
 ## What the backends do about the stack
 
-The backends don't check the depth. What they do is make sure an overflow they didn't expect faults cleanly instead of jumping over the guard page. A frame of a page or more is reserved a page at a time, touching each page in order, because Windows commits its stack one guard page at a time and every system needs the fault to land on the guard page. [code-generation.md](code-generation.md#frames-and-stack-probes) explains the probes.
+The backends don't check the depth. What they do is make sure an overflow they didn't expect faults cleanly instead of jumping over the guard page. A frame of a page or more is reserved a page at a time, touching each page in order, because Windows commits its stack one guard page at a time and every system needs the fault to land on the guard page. [code-generation.md](code-generation.md#frames-and-stack-probes) explains the probes. The runtime's own large frames probe the same way on x86-64, where `build.zig` builds the runtime image with stack checking: a frame such as the 64 KiB copy buffer of `node:fs` or `node:zlib`, reserved in one subtraction and first touched near its bottom, would jump over the Windows guard page and fault on a stack that still had room to grow. Zig refuses stack checking on aarch64, which has no Windows target, so the aarch64 runtime image has no probes.
 
 ## What isn't covered
 

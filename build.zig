@@ -20,6 +20,22 @@
 const std = @import("std");
 
 //
+// Returns whether a module for `cpu_arch` is built with stack checking, which makes a
+// function whose frame is a page or more touch each page of the frame in order as it
+// reserves it. Windows commits the main thread's stack one guard page at a time, so a
+// frame that is reserved in one subtraction and first touched near its bottom jumps
+// over the guard page and faults instead of growing the stack; the runtime has such
+// frames, among them the 64 KiB copy buffers of node:fs and node:zlib and the wide
+// path buffers of the Windows platform layer. Zig gives stack checking on x86_64
+// alone, refuses it on aarch64, which has no Windows target here, and refuses it for
+// a Windows host module, whose own toolchain probes the stack, so only the
+// freestanding runtime image asks for it.
+//
+pub fn stack_check_of(cpu_arch: std.Target.Cpu.Arch) bool {
+    return cpu_arch == .x86_64;
+}
+
+//
 // Registers the install steps for the compiler and measure and the test step for their unit tests.
 //
 pub fn build(b: *std.Build) void {
@@ -122,8 +138,11 @@ pub const RuntimeImages = struct {
 // operating system and find the functions by name. The images are always optimized, whatever
 // -Doptimize says, because every compiled program runs them. The options keep the code free of
 // anything an operating system would have to supply: no thread-local storage (single-threaded),
-// no stack protector (it reads a canary from thread-local storage), no red zone (the runtime
-// switches stacks), x18 left alone on aarch64 (macOS owns it) and the baseline x86_64 processor.
+// no stack protector (it reads a canary from thread-local storage), stack checking on
+// x86_64, so a large frame touches each of its pages in order and the guard page of a
+// Windows stack grows it instead of being jumped over (see stack_check_of), no red zone
+// (the runtime switches stacks), x18 left alone on aarch64 (macOS owns it) and the
+// baseline x86_64 processor.
 // The image's entry address is jsn_runtime_start, the function the executable's startup code
 // calls.
 //
@@ -163,6 +182,7 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
             .optimize = .ReleaseFast,
             .single_threaded = true,
             .stack_protector = false,
+            .stack_check = stack_check_of(cpu_arch),
             .red_zone = false,
             .strip = true,
             .pic = true,
