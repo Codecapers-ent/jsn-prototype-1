@@ -458,7 +458,7 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
         "stripVTControlCharacters",           "styleText",
         "inherits",         "callbackify",    "promisify",
         "deprecate",        "debuglog",       "debug",
-        "convertProcessSignalToExitCode",
+        "convertProcessSignalToExitCode",     "parseEnv",
         "isDeepStrictEqual",                  "isPartialDeepStrictEqual",
         "markPromiseAsHandled",               "aborted",
         "transferableAbortSignal",            "transferableAbortController",
@@ -813,6 +813,8 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
         state,
     );
     set_state_value(rt, state, "convertProcessSignalToExitCode", convert);
+    const parse_env = node_shared.make_plain_function(rt, parse_env_body, "parseEnv", 1, state);
+    set_state_value(rt, state, "parseEnv", parse_env);
     try create_promisify(rt, state);
     try create_codes_warned(rt, state);
     const deprecate = node_shared.make_plain_function(rt, deprecate_body, "deprecate", 3, state);
@@ -2711,6 +2713,196 @@ pub fn convert_process_signal_to_exit_code_body(rt: *Runtime, call: *const Nativ
 }
 
 //
+// parseEnv(content): validates content with validateString and gives the keys and values
+// node's Dotenv::ParseContent finds in it, from src/node_dotenv.cc in v26.15.0, as a
+// null-prototype object with the keys in the byte order of node's std::map. The content
+// is read as UTF-8 with lone surrogates replaced, as node's Utf8Value reads it.
+//
+pub fn parse_env_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const content = argument(call, 0);
+    const content_name = node_shared.text_value(rt, "content");
+    _ = try call_module_value(rt, state, "validateString", &.{ content, content_name });
+    assert(value_module.is_string(content));
+    const gpa = runtime_state.system_allocator(rt);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bytes: std.ArrayList(u8) = .empty;
+    string.append_utf8(rt, &bytes, arena, content, true) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    var store: DotenvStore = .{ .arena = arena };
+    parse_dotenv_content(&store, bytes.items) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    std.mem.sort(DotenvEntry, store.entries.items, {}, dotenv_entry_less);
+    const result = object.create_object(rt, value_module.null_value);
+    for (store.entries.items) |entry| {
+        const key = try conversions.to_property_key(rt, string.string_from_wtf8(rt, entry.key));
+        const value = string.string_from_wtf8(rt, entry.value);
+        try assign_value(rt, result, key, value);
+    }
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// One key and value of node's Dotenv store.
+//
+pub const DotenvEntry = struct {
+    key: []const u8,
+    value: []const u8,
+};
+
+//
+// node's Dotenv store, a std::map from key to value: insert_or_assign replaces the value
+// of a key already there and adds any other key.
+//
+pub const DotenvStore = struct {
+    arena: std.mem.Allocator,
+    entries: std.ArrayList(DotenvEntry) = .empty,
+
+    pub fn insert_or_assign(self: *DotenvStore, key: []const u8, value: []const u8) !void {
+        for (self.entries.items) |*entry| {
+            if (std.mem.eql(u8, entry.key, key)) {
+                entry.value = value;
+                return;
+            }
+        }
+        try self.entries.append(self.arena, .{ .key = key, .value = value });
+    }
+};
+
+//
+// Orders two store entries by their keys' bytes, as std::map<std::string> orders them.
+//
+pub fn dotenv_entry_less(context: void, left: DotenvEntry, right: DotenvEntry) bool {
+    _ = context;
+    return std.mem.order(u8, left.key, right.key) == .lt;
+}
+
+//
+// trim_spaces: `input` without the spaces, tabs and newlines at its start and end.
+//
+pub fn dotenv_trim_spaces(input: []const u8) []const u8 {
+    return std.mem.trim(u8, input, " \t\n");
+}
+
+//
+// Dotenv::ParseContent: fills `store` from `input`, line by line, with node's handling of
+// comments, export prefixes, quotes, double-quoted \n escapes and lines with no equals
+// sign.
+//
+pub fn parse_dotenv_content(store: *DotenvStore, input: []const u8) !void {
+    var lines: std.ArrayList(u8) = .empty;
+    for (input) |byte| {
+        if (byte != '\r') {
+            try lines.append(store.arena, byte);
+        }
+    }
+    var content: []const u8 = dotenv_trim_spaces(lines.items);
+    while (content.len > 0) {
+        if (content[0] == '\n' or content[0] == '#') {
+            if (std.mem.indexOfScalar(u8, content, '\n')) |newline| {
+                content = content[newline + 1 ..];
+            } else {
+                content = content[content.len..];
+            }
+            continue;
+        }
+        const equal_or_newline = std.mem.indexOfAny(u8, content, "=\n");
+        if (equal_or_newline == null or content[equal_or_newline.?] == '\n') {
+            if (equal_or_newline) |found| {
+                content = content[found + 1 ..];
+                content = dotenv_trim_spaces(content);
+                continue;
+            }
+            break;
+        }
+        const equal = equal_or_newline.?;
+        var key = content[0..equal];
+        content = content[equal + 1 ..];
+        key = dotenv_trim_spaces(key);
+        if (content.len == 0 or content[0] == '\n') {
+            try store.insert_or_assign(key, "");
+            continue;
+        }
+        content = dotenv_trim_spaces(content);
+        if (key.len == 0) {
+            continue;
+        }
+        if (std.mem.startsWith(u8, key, "export ")) {
+            key = key[7..];
+            key = dotenv_trim_spaces(key);
+        }
+        if (content.len == 0) {
+            try store.insert_or_assign(key, "");
+            break;
+        }
+        if (content[0] == '"') {
+            if (std.mem.indexOfScalarPos(u8, content, 1, content[0])) |closing_quote| {
+                const quoted = content[1..closing_quote];
+                var expanded: std.ArrayList(u8) = .empty;
+                var index: usize = 0;
+                while (index < quoted.len) {
+                    if (index + 1 < quoted.len and quoted[index] == '\\' and quoted[index + 1] == 'n') {
+                        try expanded.append(store.arena, '\n');
+                        index += 2;
+                    } else {
+                        try expanded.append(store.arena, quoted[index]);
+                        index += 1;
+                    }
+                }
+                try store.insert_or_assign(key, expanded.items);
+                if (std.mem.indexOfScalarPos(u8, content, closing_quote + 1, '\n')) |newline| {
+                    content = content[newline + 1 ..];
+                } else {
+                    content = content[content.len..];
+                }
+                continue;
+            }
+        }
+        if (content[0] == '\'' or content[0] == '"' or content[0] == '`') {
+            const closing = std.mem.indexOfScalarPos(u8, content, 1, content[0]);
+            if (closing) |closing_quote| {
+                try store.insert_or_assign(key, content[1..closing_quote]);
+                if (std.mem.indexOfScalarPos(u8, content, closing_quote + 1, '\n')) |newline| {
+                    content = content[newline + 1 ..];
+                } else {
+                    content = content[content.len..];
+                }
+                continue;
+            }
+            if (std.mem.indexOfScalar(u8, content, '\n')) |newline| {
+                try store.insert_or_assign(key, content[0..newline]);
+                content = content[newline + 1 ..];
+            } else {
+                try store.insert_or_assign(key, content);
+                break;
+            }
+        } else {
+            if (std.mem.indexOfScalar(u8, content, '\n')) |newline| {
+                var value = content[0..newline];
+                if (std.mem.indexOfScalar(u8, value, '#')) |hash| {
+                    value = value[0..hash];
+                }
+                try store.insert_or_assign(key, dotenv_trim_spaces(value));
+                content = content[newline + 1 ..];
+            } else {
+                var value = content;
+                if (std.mem.indexOfScalar(u8, value, '#')) |hash| {
+                    value = content[0..hash];
+                }
+                try store.insert_or_assign(key, dotenv_trim_spaces(value));
+                content = content[content.len..];
+            }
+        }
+        content = dotenv_trim_spaces(content);
+    }
+}
+
+//
 // isDeepStrictEqual(a, b, skipPrototype): gives what node:internal/util/comparisons'
 // isDeepStrictEqual gives for the three arguments, called with undefined as `this`.
 //
@@ -2911,9 +3103,10 @@ pub fn make_default_object(rt: *Runtime, state: Value) Thrown!Value {
         "markPromiseAsHandled",                "promisify",
         "stripVTControlCharacters",            "transferableAbortSignal",
         "transferableAbortController",         "aborted",
-        "types",             "parseArgs",      "TextDecoder",
-        "TextEncoder",       "MIMEType",       "MIMEParams",
-        "diff",              "debounce",       "throttle",
+        "types",             "parseEnv",       "parseArgs",
+        "TextDecoder",       "TextEncoder",    "MIMEType",
+        "MIMEParams",        "diff",           "debounce",
+        "throttle",
     };
     for (names) |name| {
         const value = try module_value(rt, state, name);
