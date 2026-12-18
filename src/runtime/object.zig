@@ -24,6 +24,7 @@ const property_table = @import("property-table.zig");
 const proxy = @import("proxy.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
+const symbol = @import("symbol.zig");
 const typed_array_object = @import("typed-array-object.zig");
 const value_array = @import("value-array.zig");
 const value_module = @import("value.zig");
@@ -884,7 +885,8 @@ pub fn own_property_keys(rt: *Runtime, object: Value) Thrown!KeyList {
 
 //
 // Appends the keys of an object's property table to a list: its index keys in ascending order,
-// unless the caller lists them itself, then its strings and symbols in insertion order.
+// unless the caller lists them itself, then its strings and symbols in insertion order. The
+// private names of private elements are left out.
 //
 pub fn append_table_keys(rt: *Runtime, object: Value, list: *KeyList, include_indexes: bool) void {
     const table = object_layout.object_of(object).properties;
@@ -905,7 +907,9 @@ pub fn append_table_keys(rt: *Runtime, object: Value, list: *KeyList, include_in
     position = 0;
     while (position < used) : (position += 1) {
         const key = property_table.entries_of(table)[position].key;
-        if (value_module.is_symbol(key)) {
+        // A private element is an entry under a private name, which no own-keys list shows:
+        // `#x` is reachable only through the class that declares it.
+        if (value_module.is_symbol(key) and !symbol.is_private(key)) {
             append_key(rt, list, key);
         }
     }

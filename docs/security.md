@@ -75,3 +75,13 @@ Code that runs from a string at run time (`eval`, the `Function` constructors) i
 **Where it is.** `ts-parse-decorators.zig` builds a private element's `access` functions into the class, and `src/runtime/builtins/node-typescript-decorators.zig` hands them to the decorators. The helpers module is internal, and the TypeScript parser refuses a `node:internal/` specifier a program's own code names, in `parse_module_specifier` in `ts-parse-modules.zig`, so a program cannot reach the helpers' state or call them on another class; [typescript-decorators.md](typescript-decorators.md) explains it.
 
 **What a stricter mode could do.** Refuse decorators on private elements, or give their context no `access`, and refuse a decorator that replaces a class.
+
+## Private elements are stored as symbol-keyed properties
+
+**What it is.** jsn stores a private field, method or accessor, `#x`, as an entry of the object's property table whose key is a private name: a symbol whose hash word has `symbol.private_bit` set. The language keeps such an element out of reach of all code outside the class that declares it.
+
+**Why it is a risk.** Every list of an object's own keys walks the same property table, so a list that forgot the bit would hand out the private name, and the name could then read and change the element with an ordinary property access, as `object[key]`. Until December 2026 that is what happened: `Reflect.ownKeys`, `Object.getOwnPropertySymbols` and `Object.getOwnPropertyDescriptors` listed the private names of an object's private elements, and of a class's static ones, so any code could read and change `#balance` on any instance. The TypeScript conformance tests found it once they compared each test's top-level values.
+
+**Where it is.** `append_table_keys` in `src/runtime/object.zig` builds every own-keys list from the property table and leaves out a key that `symbol.is_private` marks, which "own_property_keys leaves out the private names of private elements" in `object.test.zig` checks, and `examples/language/classes/private-members-hidden-from-keys.js` compares with node. Any new code that walks a property table must skip private names too.
+
+**What a stricter mode could do.** Keep private elements in storage of their own, apart from the property table, so no walk of the table can reach them.

@@ -478,7 +478,7 @@ pub fn parse_export_declaration(
             return parser_module.add_node(gpa, parser, location, .empty_statement);
         }
         if (try parse_ambient.is_ambient_declaration_start(gpa, parser)) {
-            try parse_ambient.parse_ambient_declaration(gpa, parser);
+            _ = try parse_ambient.parse_ambient_declaration(gpa, parser);
             return parser_module.add_node(gpa, parser, location, .empty_statement);
         }
     }

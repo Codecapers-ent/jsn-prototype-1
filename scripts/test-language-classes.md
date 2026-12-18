@@ -2,7 +2,7 @@
 
 A smoke test of classes. It runs each `.js` file in `examples/language/classes` and its subfolders with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. A file that another example imports is checked as an entry too, since node runs it as one.
 
-The examples cover constructors, methods, fields, getters and setters, static members, inheritance with `super`, private fields and methods, static blocks, `new.target`, class expressions, mixins and classes that extend built-ins.
+The examples cover constructors, methods, fields, getters and setters, static members, inheritance with `super`, private fields and methods and how no list of own keys shows them, static blocks, `new.target`, class expressions, mixins and classes that extend built-ins.
 
 ```sh
 zig build

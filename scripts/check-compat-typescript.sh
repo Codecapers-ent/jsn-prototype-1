@@ -23,6 +23,12 @@
 # node cannot run to the end, such as a conformance test that only declares types for values
 # that do not exist, is listed as one node fails too and left out of the count.
 #
+# Most conformance tests print nothing, so a check of their output alone would pass whenever jsn
+# compiled the test and ran it to exit code 0. Each conformance test therefore has code appended,
+# to the TypeScript and to the JavaScript alike, that prints a description of the value of each
+# variable, function and class it declares at the top level once it has run, and the check
+# compares that output too. The checklist says how many tests it observes this way.
+#
 # A failed check never fails the script: it ends with code 0 once the checklist is written, and
 # with code 1 only when the check cannot run. compat-lib.sh holds the steps it shares with
 # check-compat-esm.sh, check-compat-node.sh and check-compat-stdlib.sh.
@@ -161,14 +167,155 @@ const chapters = [
   ["variable-declaration", "Variable Declaration"],
 ];
 
+// The code appended to each conformance test, in TypeScript and JavaScript alike, that prints
+// what the test's top-level bindings hold once it has run. Most conformance tests print nothing,
+// so without it a check would pass whenever jsn compiled the test and ran it to exit code 0, and
+// a binding with a wrong value would go unnoticed. The bindings are the variables, functions and
+// classes the compiler's JavaScript declares at the top level, so a name only TypeScript's types
+// know is never read. Each value is described from its own properties, read through their
+// descriptors so no getter runs, two levels deep: a primitive as itself, a function by its name,
+// length, own properties and prototype, an array or object by its own properties, and an
+// instance by its class's name and own properties. A Map or Set adds its entries. The `stack`
+// property of an error is left out, as each engine writes its own. A standard built-in, such as
+// Object or Math.max's Math, and its prototype are written by their global name alone, because
+// the order and set of a built-in's own properties differ between engines.
+const observer = `
+;{
+  const { Object: __compatObject, Reflect: __compatReflect, JSON: __compatJSON,
+    String: __compatString, Array: __compatArray, Map: __compatMap, Set: __compatSet } =
+    globalThis;
+  const __compatBuiltIns = new __compatMap();
+  for (const name of ["globalThis", "Object", "Function", "Array", "Number", "Boolean", "String",
+    "Symbol", "BigInt", "Date", "RegExp", "Error", "TypeError", "RangeError", "SyntaxError",
+    "ReferenceError", "EvalError", "URIError", "AggregateError", "Map", "Set", "WeakMap",
+    "WeakSet", "WeakRef", "FinalizationRegistry", "Promise", "Proxy", "Reflect", "JSON", "Math",
+    "Intl", "Atomics", "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array",
+    "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array",
+    "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "Iterator", "console"]) {
+    const value = globalThis[name];
+    if ((typeof value !== "object" && typeof value !== "function") || value === null) continue;
+    if (!__compatBuiltIns.has(value)) __compatBuiltIns.set(value, "global " + name);
+    const prototype = __compatReflect.getOwnPropertyDescriptor(value, "prototype");
+    if (prototype && typeof prototype.value === "object" && prototype.value !== null &&
+      !__compatBuiltIns.has(prototype.value)) {
+      __compatBuiltIns.set(prototype.value, "global " + name + ".prototype");
+    }
+  }
+  const __compatDescribe = (value, depth, seen) => {
+    switch (typeof value) {
+      case "undefined": return "undefined";
+      case "boolean": return __compatString(value);
+      case "number": return __compatObject.is(value, -0) ? "-0" : __compatString(value);
+      case "bigint": return __compatString(value) + "n";
+      case "string": return __compatJSON.stringify(value);
+      case "symbol": return "Symbol(" + __compatJSON.stringify(value.description) + ")";
+    }
+    if (value === null) return "null";
+    if (__compatBuiltIns.has(value)) return __compatBuiltIns.get(value);
+    if (seen.includes(value)) return "[circular]";
+    if (depth > 2) return typeof value === "function" ? "[function]" : "[object]";
+    seen = seen.concat([value]);
+    let text = "object";
+    if (typeof value === "function") {
+      text = "function " + __compatJSON.stringify(value.name) + "/" + value.length;
+    } else if (__compatArray.isArray(value)) {
+      text = "array";
+    } else {
+      const prototype = __compatObject.getPrototypeOf(value);
+      if (prototype === null) {
+        text = "object with no prototype";
+      } else if (prototype !== __compatObject.prototype) {
+        const owner = __compatReflect.getOwnPropertyDescriptor(prototype, "constructor");
+        const name = owner && typeof owner.value === "function" ? owner.value.name : "";
+        text = "instance of " + __compatJSON.stringify(name);
+      }
+    }
+    const parts = [];
+    for (const key of __compatReflect.ownKeys(value)) {
+      if (key === "stack") continue;
+      if (typeof value === "function" && ["length", "name", "prototype", "arguments",
+        "caller"].includes(key)) continue;
+      const descriptor = __compatReflect.getOwnPropertyDescriptor(value, key);
+      const label = typeof key === "symbol" ? "[" + __compatDescribe(key, 0, []) + "]" : __compatJSON.stringify(key);
+      if ("value" in descriptor) {
+        parts.push(label + ": " + __compatDescribe(descriptor.value, depth + 1, seen));
+      } else {
+        parts.push(label + ": accessor");
+      }
+      if (parts.length >= 40) {
+        parts.push("...");
+        break;
+      }
+    }
+    if (value instanceof __compatMap || value instanceof __compatSet) {
+      for (const entry of value) {
+        parts.push("entry " + __compatDescribe(entry, depth + 1, seen));
+      }
+    }
+    if (typeof value === "function") {
+      const prototype = __compatReflect.getOwnPropertyDescriptor(value, "prototype");
+      if (prototype && typeof prototype.value === "object" && prototype.value !== null) {
+        parts.push("prototype: " + __compatDescribe(prototype.value, depth + 1, seen));
+      }
+    }
+    return text + " {" + parts.join(", ") + "}";
+  };
+`;
+
+// The names of the variables, functions and classes a JavaScript program declares at its top
+// level, each once, in the order they are declared.
+function topLevelNames(javaScript) {
+  const file = ts.createSourceFile("program.js", javaScript, ts.ScriptTarget.ES2022, true,
+    ts.ScriptKind.JS);
+  const names = [];
+  const add = name => {
+    if (name && ts.isIdentifier(name) && !names.includes(name.text)) names.push(name.text);
+  };
+  const addBinding = name => {
+    if (ts.isIdentifier(name)) {
+      add(name);
+      return;
+    }
+    for (const element of name.elements) {
+      if (!ts.isOmittedExpression(element)) addBinding(element.name);
+    }
+  };
+  for (const statement of file.statements) {
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        addBinding(declaration.name);
+      }
+    } else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) {
+      add(statement.name);
+    }
+  }
+  return names;
+}
+
+// The code to append to a conformance test whose TypeScript is `source` and whose compiled
+// JavaScript is `javaScript`: the observer and one line per top-level binding, or nothing when it
+// declares none. Only a binding whose name stands in the TypeScript as a word is read, so a
+// helper the compiler adds, such as __esDecorate, or a name it makes up, such as default_1, is
+// left out, as jsn need not make them.
+function observation(source, javaScript) {
+  const inSource = name =>
+    new RegExp("(^|[^\\w$])" + name.replace(/\$/g, "\\$") + "($|[^\\w$])").test(source);
+  const names = topLevelNames(javaScript).filter(inSource);
+  if (names.length === 0) return "";
+  const lines = names.map(name =>
+    `  globalThis["console"].log("[observed] ${name} = " + __compatDescribe(${name}, 0, []));`);
+  return "\n" + observer + lines.join("\n") + "\n}\n";
+}
+
 const jobs = [];
 const clean = text => text.replace(/[\t\r\n]+/g, " ").trim();
 let count = 0;
+let observedCount = 0;
 
 // Writes a copy of a TypeScript file and the JavaScript the compiler makes from it to the
 // programs directory, and adds the job. A check's compiler options are the `// @name: value`
 // lines TypeScript's own tests use, of which only those that change the JavaScript count.
-function addCheck(category, name, file, source) {
+function addCheck(category, name, file, source, observe = false) {
   count++;
   const number = String(count).padStart(5, "0");
   const extension = extname(file);
@@ -193,8 +340,10 @@ function addCheck(category, name, file, source) {
     if (compilerOptions[option] === undefined) delete compilerOptions[option];
   }
   const result = ts.transpileModule(source, { compilerOptions, fileName: basename(file) });
-  writeFileSync(entry, source);
-  writeFileSync(output, result.outputText);
+  const observed = observe ? observation(source, result.outputText) : "";
+  if (observed !== "") observedCount++;
+  writeFileSync(entry, source + observed);
+  writeFileSync(output, result.outputText + observed);
   jobs.push(["transpiled", category, clean(name), entry, output].join("\t"));
 }
 
@@ -262,16 +411,17 @@ for (const path of files) {
   const folders = relative(conformanceDirectory, dirname(path)).split("/");
   const area = folders[0] || name;
   const place = folders.slice(1).concat(name).join(" › ");
-  addCheck("Conformance: " + area, place, path, source);
+  addCheck("Conformance: " + area, place, path, source, true);
 }
 writeFileSync(jobsFile, jobs.join("\n") + "\n");
 writeFileSync(join(programsDirectory, "left-out.txt"),
-  leftOut + "\t" + javaScript + "\t" + legacy + "\n");
+  leftOut + "\t" + javaScript + "\t" + legacy + "\t" + observedCount + "\n");
 console.log("Listed " + handbookCount + " Handbook checks and " + (count - handbookCount) +
   " conformance tests, and left out " + leftOut + " conformance tests, " + javaScript +
   " that are plain JavaScript and " + legacy + " that turn on a legacy feature.");
 EOF
-IFS=$'\t' read -r left_out plain_javascript legacy_tests < "$programs_directory/left-out.txt"
+IFS=$'\t' read -r left_out plain_javascript legacy_tests observed_tests < \
+  "$programs_directory/left-out.txt"
 
 compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
 handbook_url="https://www.typescriptlang.org/docs/handbook/"
@@ -287,5 +437,8 @@ description+=" own syntax: $plain_javascript conformance tests that are plain Ja
 description+=" measure nothing of TypeScript, are left out, and so are $left_out that expect a"
 description+=" compile error or test JavaScript files, helpers or output files, and $legacy_tests that"
 description+=" turn on TypeScript's legacy experimental decorators, which jsn leaves out, as"
-description+=" [scope.md]($(compat_repository_url docs/scope.md)) lists."
+description+=" [scope.md]($(compat_repository_url docs/scope.md)) lists. Most conformance tests"
+description+=" print nothing, so $observed_tests of them also print the value of each variable,"
+description+=" function and class they declare at the top level once they have run, and the check"
+description+=" compares those values too."
 compat_write_checklist "TypeScript compatibility" "$description" "$results_file"

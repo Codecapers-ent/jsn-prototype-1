@@ -7,6 +7,7 @@ const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
 const property_table = @import("property-table.zig");
 const runtime_state = @import("runtime-state.zig");
+const symbol = @import("symbol.zig");
 const test_runtime = @import("test-runtime.zig");
 const value_array = @import("value-array.zig");
 const value_module = @import("value.zig");
@@ -26,6 +27,21 @@ test "key_from_bytes makes index keys and is_property_key rejects other values" 
     try testing.expect(object.is_property_key(object.key_from_bytes(rt, "x")));
     try testing.expect(!object.is_property_key(value_module.from_boolean(true)));
     try testing.expect(!object.is_property_key(undefined_value));
+}
+
+test "own_property_keys leaves out the private names of private elements" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const target = object.create_plain_object(rt);
+    const private_name = symbol.create_private_name(rt, test_runtime.text(rt, "#x"));
+    const public_symbol = symbol.create_symbol(rt, test_runtime.text(rt, "y"));
+    object.define_property_with_attributes(rt, target, private_name, test_runtime.number(1), 0);
+    object.define_property_with_attributes(rt, target, public_symbol, test_runtime.number(2), 0);
+    const keys = object.keys_of(try object.own_property_keys(rt, target));
+    try testing.expectEqual(1, keys.len);
+    try testing.expectEqual(public_symbol, keys[0]);
 }
 
 test "set_prototype_of to the same prototype succeeds even when not extensible" {

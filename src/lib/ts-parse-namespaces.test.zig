@@ -574,11 +574,19 @@ test "parse_namespace_element counts what runs code and collects exported names"
     var buffer: [4096]u8 = undefined;
     try expectEqualStrings(
         "[empty_statement] 0 |",
-        try parse_elements_source(
-            gpa,
-            "interface I {} export type T = 1; export declare const d: number;",
-            &buffer,
-        ),
+        try parse_elements_source(gpa, "interface I {} export type T = 1;", &buffer),
+    );
+    try expectEqualStrings(
+        "[] 1 |",
+        try parse_elements_source(gpa, "export declare const d: number;", &buffer),
+    );
+    try expectEqualStrings(
+        "[] 1 |",
+        try parse_elements_source(gpa, "declare function f(): void;", &buffer),
+    );
+    try expectEqualStrings(
+        "[] 0 |",
+        try parse_elements_source(gpa, "declare namespace I { type T = 1; }", &buffer),
     );
     try expectEqualStrings(
         "[] 1 a b |",

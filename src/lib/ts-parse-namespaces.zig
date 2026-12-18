@@ -282,7 +282,8 @@ pub fn __parse_namespace_body_statements(
 //
 // Parses one element of the body of the namespace `namespace`, pushes the statements TypeScript
 // emits for it onto the scratch stack and returns how many of them run code, 0 for one that is
-// only types. Each name an exported variable declares is added to `exported`, and the name of
+// only types. An ambient declaration of a value emits nothing but returns 1, because TypeScript
+// counts it as instantiating the namespace, which then still gets its object. Each name an exported variable declares is added to `exported`, and the name of
 // each other exported declaration that runs code to `members`.
 //
 pub fn parse_namespace_element(
@@ -303,6 +304,11 @@ pub fn parse_namespace_element(
         return 1;
     }
     if (!parser_module.is_keyword(parser, .@"export")) {
+        const is_ambient = parser.current.kind == .identifier and
+            try parse_ambient.is_ambient_declaration_start(gpa, parser);
+        if (is_ambient) {
+            return @intFromBool(try parse_ambient.parse_ambient_declaration(gpa, parser));
+        }
         const statement = try parse_statements.parse_statement_list_item(gpa, parser);
         try parser_module.push_list_item(gpa, parser, statement);
         return __runs_code(parser, statement);
@@ -333,10 +339,14 @@ pub fn parse_namespace_element(
         try __add_declared_name(gpa, parser, statement, members);
         return 1;
     }
-    const is_erased = parser.current.kind == .identifier and
-        (try parse_type_declarations.is_type_declaration_start(gpa, parser) or
-            try parse_ambient.is_ambient_declaration_start(gpa, parser));
-    if (is_erased) {
+    const is_ambient = parser.current.kind == .identifier and
+        try parse_ambient.is_ambient_declaration_start(gpa, parser);
+    if (is_ambient) {
+        return @intFromBool(try parse_ambient.parse_ambient_declaration(gpa, parser));
+    }
+    const is_type = parser.current.kind == .identifier and
+        try parse_type_declarations.is_type_declaration_start(gpa, parser);
+    if (is_type) {
         _ = try parse_statements.parse_statement_list_item(gpa, parser);
         return 0;
     }
