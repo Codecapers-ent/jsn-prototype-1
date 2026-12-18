@@ -8,9 +8,9 @@
 // go through the same lookups the JavaScript made, so getters, proxies and replaced
 // prototype methods behave as they did, and replacing Array.prototype.push and its kin
 // after this module evaluates changes none of the parsing, as the primordials kept the
-// JavaScript module's parsing unchanged. Without an `args` option it parses no
-// arguments, where node parses process.argv, as the JavaScript copy did, because jsn
-// gave it no process arguments to parse. node-modules.zig evaluates the module by
+// JavaScript module's parsing unchanged. Without an `args` option it parses the
+// program's arguments, process.argv from index 1, since a compiled program's argv holds
+// no script. node-modules.zig evaluates the module by
 // calling evaluate_parse_args here. docs/node-modules.md explains how built-in modules
 // work.
 //
@@ -613,16 +613,17 @@ pub fn make_terminator_token(rt: *Runtime, index: f64) Value {
 }
 
 //
-// Returns the arguments parseArgs parses when no `args` option is given: an empty array,
-// where node gives process.argv without node and the script, as the JavaScript copy
-// gave, because jsn gave it no process arguments to parse. A fresh array each call, as
-// the JavaScript function's array literal was.
+// getMainArgs(): the arguments parseArgs parses when no `args` option is given,
+// ArrayPrototypeSlice of the global process.argv from index 1. node slices from 2, to
+// leave out node and the script, or from 1 when --eval or --print gave the program; a
+// compiled program's argv holds its executable and no script, and jsn has no --eval, so
+// the program's arguments start at 1.
 //
-pub fn get_main_args(rt: *Runtime) Value {
-    const made = node_shared.make_array(rt);
-    assert(value_module.is_object(made));
-    assert(array_module.length_of(made) == 0);
-    return made;
+pub fn get_main_args(rt: *Runtime, state: Value) Thrown!Value {
+    assert(value_module.is_object(state));
+    const process = try node_shared.read_global(rt, "process");
+    const argv = try conversions.get_value_property(rt, process, define.key_of(rt, "argv"));
+    return call_module_value(rt, state, "ArrayPrototypeSlice", &.{ argv, number_value(1) });
 }
 
 //
@@ -1407,10 +1408,10 @@ pub fn parse_args(rt: *Runtime, state: Value, given_config: Value) Thrown!Value 
     const given_args = try object_get_own_named(rt, state, config, "args");
     var args = given_args;
     if (args == null_value) {
-        args = get_main_args(rt);
+        args = try get_main_args(rt, state);
     }
     if (args == undefined_value) {
-        args = get_main_args(rt);
+        args = try get_main_args(rt, state);
     }
     const given_strict = try object_get_own_named(rt, state, config, "strict");
     var strict = given_strict;
