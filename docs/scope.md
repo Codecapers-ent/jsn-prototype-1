@@ -72,7 +72,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:crypto`, with random values, hashes, HMACs, key derivation, AES and ChaCha20-Poly1305 ciphers, secret keys and `constants`, as [crypto.md](crypto.md) explains. Asymmetric operations throw `ERR_NOT_IMPLEMENTED` for now, and the deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` are left out (DEP0093, DEP0115, DEP0116).
 - ✅ `node:console`, with the `Console` class and the inspector methods, as [node-modules.md](node-modules.md#nodeconsole) explains.
 - ✅ `node:buffer`, node's own code, but these parts:
-  - `transcode` is undefined, as in a node built without ICU. `Blob`, `File` and `resolveObjectURL` are there, the same classes as the globals.
+  - `transcode` converts between ASCII, Latin-1, UTF-8 and UTF-16LE as node's ICU build does, with `?` for a character the target cannot hold. `Blob`, `File` and `resolveObjectURL` are there, the same classes as the globals.
   - `kMaxLength` and `constants.MAX_LENGTH` are 4294967296, the largest `ArrayBuffer` jsn makes, where node's are 2⁵³ - 1, so `Buffer.alloc` names that limit in its errors.
   - `Buffer.allocUnsafe` gives zeros, because jsn always clears new memory.
 - ✅ `node:fs` and `node:fs/promises`, with the synchronous, callback and promise operations, `Stats`, `Dirent`, `Dir`, the file streams, `Utf8Stream`, `FileHandle`, `constants`, `glob` and watching by polling, as [file-system.md](file-system.md) explains. `fs.exists` is left out, as node deprecates it (DEP0013).
@@ -143,7 +143,7 @@ Each compatibility check counts only what jsn means to give. A check that node v
 
 The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 18 December 2026 jsn passed 985 of its 1677 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
-1. What is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (2: `getCallSites` and `setTraceSigInt`) and `node:buffer` (`transcode`).
+1. What is left of `node:events` (2: `EventEmitterAsyncResource`) and `node:util` (2: `getCallSites` and `setTraceSigInt`).
 2. `node:readline` (19), `node:tty` (13) and `node:perf_hooks` (35).
 3. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
 4. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.

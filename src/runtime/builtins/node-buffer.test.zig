@@ -270,3 +270,54 @@ test "isUtf8, isAscii and isLatin1 check bytes and strings" {
     try test_runtime.expect_value(call_native(rt, node_buffer.is_latin1, &.{string.string_from_utf16(rt, &.{ 'a', 0xFF })}), value_module.true_value);
     try test_runtime.expect_thrown(rt, call_native(rt, node_buffer.is_latin1, &.{number(1)}), "TypeError");
 }
+
+//
+// Transcodes `source` and checks the bytes, or the ICU error code when `expected` is null.
+//
+fn expect_transcoded(
+    source: []const u8,
+    from: ?node_buffer.Encoding,
+    to: ?node_buffer.Encoding,
+    expected: ?[]const u8,
+    status: ?i32,
+) !void {
+    const gpa = testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    const failure = try node_buffer.transcode(gpa, source, from, to, &out);
+    try testing.expectEqual(status, failure);
+    if (expected) |bytes| {
+        try testing.expectEqualSlices(u8, bytes, out.items);
+    }
+}
+
+test "transcode gives what node's ICU binding gives for each pair of encodings" {
+    // ASCII reads a high byte as U+FFFD except when widening to UTF-16, where it is kept.
+    const ascii = [_]u8{ 0x41, 0x80, 0xff, 0x7f };
+    try expect_transcoded(&ascii, .ascii, .ascii, "A??\x7f", null);
+    try expect_transcoded(&ascii, .ascii, .utf8, "A\xef\xbf\xbd\xef\xbf\xbd\x7f", null);
+    try expect_transcoded(&ascii, .ascii, .ucs2, "A\x00\x80\x00\xff\x00\x7f\x00", null);
+    const latin1 = [_]u8{ 0x41, 0xe9, 0xff, 0x80 };
+    try expect_transcoded(&latin1, .latin1, .ascii, "A???", null);
+    try expect_transcoded(&latin1, .latin1, .utf8, "A\xc3\xa9\xc3\xbf\xc2\x80", null);
+    // UTF-8 with an emoji: one "?" for the whole character in Latin-1.
+    const text = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80";
+    try expect_transcoded(text, .utf8, .latin1, "a\xe9??", null);
+    try expect_transcoded(text, .utf8, .ucs2, "a\x00\xe9\x00\xac\x20\x3d\xd8\x00\xde", null);
+    // Invalid UTF-8 is replaced for ICU's routes and refused on the way to UTF-16.
+    try expect_transcoded("\xed\xa0\x80", .utf8, .utf8, "\xef\xbf\xbd" ** 3, null);
+    try expect_transcoded("A\xc3", .utf8, .ascii, "A?", null);
+    try expect_transcoded("A\xc3", .utf8, .ucs2, null, 10);
+    // A lone surrogate: "?" in ASCII, U+FFFD in UTF-16, refused for UTF-8.
+    const lone = [_]u8{ 0x41, 0x00, 0x00, 0xd8, 0x42, 0x00 };
+    try expect_transcoded(&lone, .ucs2, .latin1, "A?B", null);
+    try expect_transcoded(&lone, .ucs2, .ucs2, "A\x00\xfd\xffB\x00", null);
+    try expect_transcoded(&lone, .ucs2, .utf8, null, 10);
+    // A trailing odd byte is dropped, except UTF-16 to UTF-16 makes it U+FFFD.
+    try expect_transcoded("A\x00B", .ucs2, .ascii, "A", null);
+    try expect_transcoded("A\x00B", .ucs2, .ucs2, "A\x00\xfd\xff", null);
+    try expect_transcoded("A", .ucs2, .utf8, null, 10);
+    try expect_transcoded("A", .ucs2, .latin1, "", null);
+    try expect_transcoded("ab", .hex, .utf8, null, 1);
+    try expect_transcoded("ab", .utf8, null, null, 1);
+}

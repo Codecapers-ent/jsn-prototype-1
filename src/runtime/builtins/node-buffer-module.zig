@@ -5,8 +5,8 @@
 // internalBinding('buffer') comes from node:internal/buffer-binding, a dependency
 // here. Node's deprecated Buffer() and new Buffer() (DEP0005) throw, buf.slice()
 // (DEP0158) is left out, so Uint8Array's copying slice is the one found, and SlowBuffer
-// (DEP0030) was removed by node itself. transcode is undefined, as in a node built
-// without ICU, and Blob, File and resolveObjectURL are not here yet.
+// (DEP0030) was removed by node itself. transcode gives what node's ICU binding gives,
+// from node-buffer.zig, and Blob, File and resolveObjectURL are not here yet.
 // INSPECT_MAX_BYTES can only be read and set as a property of the default export, as
 // node's module.exports. node-modules.zig evaluates the module by calling
 // evaluate_buffer_module here. docs/node-modules.md explains how built-in modules
@@ -18,6 +18,7 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const node_buffer = @import("node-buffer.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
@@ -1170,6 +1171,13 @@ pub fn create_functions(rt: *Runtime, state: Value) Thrown!void {
             .closure = false,
         },
         .{
+            .state_name = "transcode",
+            .function_name = "transcode",
+            .body = transcode_body,
+            .length = 3,
+            .closure = false,
+        },
+        .{
             .state_name = "isUtf8",
             .function_name = "isUtf8",
             .body = is_utf8_body,
@@ -1470,12 +1478,10 @@ pub fn assign_prototype_method(
 // enumerable, writable and configurable as an object literal makes it, then defines
 // constants, enumerable and neither writable nor configurable, and the
 // INSPECT_MAX_BYTES accessor, enumerable and configurable, as
-// Object.defineProperties defined them. transcode is undefined, as in a node built
-// without ICU.
+// Object.defineProperties defined them.
 //
 pub fn create_default_object(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
-    set_state_value(rt, state, "transcode", undefined_value);
     const made = object.create_plain_object(rt);
     const names = [_][]const u8{
         "Buffer", "transcode", "isUtf8", "isAscii", "isLatin1",
@@ -4027,6 +4033,130 @@ pub fn is_latin1_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const result = try call_state(rt, state, "bindingIsLatin1", undefined_value, &.{input});
     assert(result != value_module.empty_value);
     return node_shared.finish_construct(made, result);
+}
+
+//
+// transcode(source, fromEncoding, toEncoding): source's bytes re-encoded from one of node's
+// encodings to another, as a new buffer, following lib/buffer.js. A source that is not a
+// Uint8Array throws ERR_INVALID_ARG_TYPE, an empty one gives an empty buffer, and each
+// encoding is normalized when normalizeEncoding knows it. Node's ICU binding does the work
+// there; node_buffer.transcode gives its results here, read with ParseEncoding's names, and
+// a failure throws genericNodeError("Unable to transcode Buffer [<ICU name>]") with the ICU
+// name as code and its number as errno, as node's icuErrName names it.
+//
+pub fn transcode_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const source = argument(call, 0);
+    if (!try is_uint8_array_value(rt, state, source)) {
+        const expected = [_][]const u8{ "Buffer", "Uint8Array" };
+        const name = node_shared.text_value(rt, "source");
+        return throw_invalid_arg_type(rt, state, name, &expected, source);
+    }
+    const length = try property_value(rt, source, "length");
+    if (value_module.is_number(length) and value_module.to_number_unchecked(length) == 0) {
+        const empty = try construct_state(rt, state, "FastBuffer", &.{});
+        return node_shared.finish_construct(made, empty);
+    }
+    const from = try normalized_or_given(rt, state, argument(call, 1));
+    const to = try normalized_or_given(rt, state, argument(call, 2));
+    const gpa = runtime_state.system_allocator(rt);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    const bytes = try node_buffer.bytes_argument(rt, source);
+    const from_encoding = parse_transcode_encoding(rt, from);
+    const to_encoding = parse_transcode_encoding(rt, to);
+    const failure = node_buffer.transcode(gpa, bytes, from_encoding, to_encoding, &out) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    if (failure) |status| {
+        const code = node_shared.text_value(rt, icu_error_name(status));
+        const message = try join_text(rt, &.{
+            node_shared.text_value(rt, "Unable to transcode Buffer ["),
+            code,
+            node_shared.text_value(rt, "]"),
+        });
+        const properties = object.create_plain_object(rt);
+        try assign_named(rt, properties, "code", code);
+        try assign_named(rt, properties, "errno", number_value(@floatFromInt(status)));
+        const arguments = [_]Value{ message, properties };
+        const error_value = try call_state(rt, state, "genericNodeError", undefined_value, &arguments);
+        return runtime_state.throw_value(rt, error_value);
+    }
+    const size = number_value(@floatFromInt(out.items.len));
+    const result = try construct_state(rt, state, "FastBuffer", &.{size});
+    const target = try node_buffer.bytes_argument(rt, result);
+    assert(target.len == out.items.len);
+    @memcpy(target, out.items);
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// Returns normalizeEncoding(encoding) || encoding, as transcode reads each encoding.
+//
+pub fn normalized_or_given(rt: *Runtime, state: Value, encoding: Value) Thrown!Value {
+    const normalized = try call_state(rt, state, "normalizeEncoding", undefined_value, &.{encoding});
+    if (conversions.to_boolean(normalized)) {
+        return normalized;
+    }
+    return encoding;
+}
+
+//
+// The encoding node's ParseEncoding finds in `value` for transcode, or null for one it
+// reads as BUFFER: anything that is not a string, and a string that names no encoding or
+// names one transcode does not take, which node_buffer.transcode refuses alike.
+//
+pub fn parse_transcode_encoding(rt: *Runtime, value: Value) ?node_buffer.Encoding {
+    if (!value_module.is_string(value)) {
+        return null;
+    }
+    const names = [_]struct { name: []const u8, encoding: node_buffer.Encoding }{
+        .{ .name = "utf8", .encoding = .utf8 },
+        .{ .name = "utf-8", .encoding = .utf8 },
+        .{ .name = "ucs2", .encoding = .ucs2 },
+        .{ .name = "ucs-2", .encoding = .ucs2 },
+        .{ .name = "utf16le", .encoding = .ucs2 },
+        .{ .name = "utf-16le", .encoding = .ucs2 },
+        .{ .name = "latin1", .encoding = .latin1 },
+        .{ .name = "binary", .encoding = .latin1 },
+        .{ .name = "ascii", .encoding = .ascii },
+    };
+    for (names) |entry| {
+        if (equals_text_ignoring_case(rt, value, entry.name)) {
+            return entry.encoding;
+        }
+    }
+    return null;
+}
+
+//
+// The name ICU's u_errorName gives the two statuses node_buffer.transcode returns.
+//
+pub fn icu_error_name(status: i32) []const u8 {
+    return switch (status) {
+        1 => "U_ILLEGAL_ARGUMENT_ERROR",
+        10 => "U_INVALID_CHAR_FOUND",
+        else => unreachable,
+    };
+}
+
+//
+// Whether the string `value` equals the lowercase ASCII `name` with ASCII letters in either
+// case, as node's ParseEncoding compares encoding names.
+//
+pub fn equals_text_ignoring_case(rt: *Runtime, value: Value, name: []const u8) bool {
+    if (string.length_of(value) != name.len) {
+        return false;
+    }
+    const units = string.units_of(rt, value);
+    for (name, 0..) |byte, index| {
+        const unit = string.unit_at(units, index);
+        if (unit > 0x7F or std.ascii.toLower(@intCast(unit)) != byte) {
+            return false;
+        }
+    }
+    return true;
 }
 
 //
