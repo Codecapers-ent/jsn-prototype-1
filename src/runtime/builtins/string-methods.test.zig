@@ -311,3 +311,27 @@ test "String.prototype.replace with a function and literal dollars, includes of 
     const parts = try test_runtime.call_value(rt, P ++ "split", t(rt, ""), &.{t(rt, ",")});
     try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, parts, define.key_of(rt, "length"))), 1);
 }
+
+test "String.prototype RegExp methods never look up a symbol method on a primitive argument" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const t = test_runtime.text;
+    const call = test_runtime.call;
+    const object = @import("../object.zig");
+    const runtime_state = @import("../runtime-state.zig");
+    const P = "String.prototype.";
+    // Array.of on String.prototype's symbols would turn each result into an array.
+    const of = test_runtime.lookup(rt, "Array.of");
+    const prototype = runtime_state.intrinsic(rt, .string_prototype);
+    for ([_]runtime_state.WellKnownSymbol{ .replace, .split, .match, .match_all, .search }) |which| {
+        try object.set_property(rt, prototype, runtime_state.well_known_symbol(rt, which), of);
+    }
+    try test_runtime.expect_text(rt, call(rt, P ++ "replace", t(rt, "a1b1"), &.{ t(rt, "1"), t(rt, "X") }), "aXb1");
+    try test_runtime.expect_text(rt, call(rt, P ++ "replaceAll", t(rt, "a1b1"), &.{ t(rt, "1"), t(rt, "X") }), "aXbX");
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", try test_runtime.call_value(rt, P ++ "split", t(rt, "a,b"), &.{t(rt, ",")}), &.{t(rt, "|")}), "a|b");
+    try test_runtime.expect_number(call(rt, P ++ "search", t(rt, "ab"), &.{t(rt, "b")}), 1);
+    try test_runtime.expect_text(rt, call(rt, "Array.prototype.join", try test_runtime.call_value(rt, P ++ "match", t(rt, "ab"), &.{t(rt, "b")}), &.{}), "b");
+    _ = try test_runtime.call_value(rt, P ++ "matchAll", t(rt, "ab"), &.{t(rt, "b")});
+}

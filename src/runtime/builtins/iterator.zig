@@ -17,6 +17,7 @@ const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
+const typed_array_object = @import("../typed-array-object.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -204,13 +205,21 @@ pub fn array_iterator_next(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (iterated == undefined_value) {
         return generator.create_iter_result(rt, undefined_value, true);
     }
+    // The index is read before the length, as a length getter may call next itself.
+    const index = layout.index;
     var length: f64 = 0;
-    if (object_layout.class_of(iterated) == .array) {
+    const class = object_layout.class_of(iterated);
+    if (class == .array) {
         length = @floatFromInt(array.length_of(iterated));
+    } else if (class == .typed_array) {
+        const typed_array = typed_array_object.typed_array_of(iterated);
+        if (typed_array_object.is_out_of_bounds(typed_array)) {
+            return errors.throw_type_error(rt, "Cannot iterate a typed array whose buffer is detached or too small");
+        }
+        length = @floatFromInt(typed_array_object.length_of(typed_array));
     } else {
         length = try conversions.length_of_array_like(rt, iterated);
     }
-    const index = layout.index;
     if (@as(f64, @floatFromInt(index)) >= length) {
         layout.iterated = undefined_value;
         return generator.create_iter_result(rt, undefined_value, true);

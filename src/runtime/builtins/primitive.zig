@@ -418,9 +418,12 @@ pub fn bigint_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// ToBigInt of a primitive: booleans, BigInts and integer strings convert; the rest throw.
+// ToBigInt: an object is first made a primitive with the number hint, which may call into
+// JavaScript; then booleans, BigInts and integer strings convert and the rest throw.
 //
-pub fn to_bigint(rt: *Runtime, value: Value) Thrown!Value {
+pub fn to_bigint(rt: *Runtime, input: Value) Thrown!Value {
+    const value = try conversions.to_primitive(rt, input, .number);
+    std.debug.assert(!value_module.is_object(value));
     if (value_module.is_bigint(value)) {
         return value;
     }

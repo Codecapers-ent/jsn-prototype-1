@@ -314,3 +314,20 @@ test "Generator and AsyncGenerator methods reject an incompatible receiver" {
         try test_runtime.expect_text(rt, call(rt, "Object.prototype.toString", promise, &.{}), "[object Promise]");
     }
 }
+
+test "Array iterators throw once their typed array's buffer is detached" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const object = @import("../object.zig");
+    const bytes = test_runtime.construct(rt, "Uint8Array", &.{number(2)}).value;
+    const iterator = try test_runtime.call_value(rt, "Array.prototype.keys", bytes, &.{});
+    const next = try get(rt, iterator, "next");
+    const function = @import("../function.zig");
+    const result = try function.call(rt, next, iterator, &.{});
+    try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, result, object.key_from_bytes(rt, "value"))), 0);
+    const buffer = try object.get_property(rt, bytes, object.key_from_bytes(rt, "buffer"));
+    _ = try test_runtime.call_value(rt, "ArrayBuffer.prototype.transfer", buffer, &.{});
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, function.call(rt, next, iterator, &.{})), "TypeError");
+}

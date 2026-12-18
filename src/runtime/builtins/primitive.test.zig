@@ -154,3 +154,24 @@ test "BigInt converts integral numbers and primitives and prints in radixes" {
     try test_runtime.expect_value(call(rt, "BigInt.prototype.valueOf", boxed, &.{}), from_text);
     try test_runtime.expect_thrown(rt, call(rt, "BigInt.prototype.valueOf", number(1), &.{}), "TypeError");
 }
+
+test "to_bigint turns an object into a primitive first" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const five = try test_runtime.call_value(rt, "BigInt", undefined_value, &.{number(5)});
+    const wrapper = try test_runtime.call_value(rt, "Object", undefined_value, &.{five});
+    try testing.expect(value_module.is_object(wrapper));
+    const converted = try primitive.to_bigint(rt, wrapper);
+    try testing.expect(value_module.is_bigint(converted));
+    try test_runtime.expect_text(rt, call(rt, "BigInt.prototype.toString", converted, &.{}), "5");
+    // A BigInt64Array takes the wrapper as its BigInt.
+    const big = test_runtime.construct(rt, "BigInt64Array", &.{number(1)}).value;
+    const object = @import("../object.zig");
+    const fill = try object.get_property(rt, big, object.key_from_bytes(rt, "fill"));
+    _ = try @import("../function.zig").call(rt, fill, big, &.{wrapper});
+    const first = try object.get_property(rt, big, object.index_key(0));
+    try test_runtime.expect_text(rt, call(rt, "BigInt.prototype.toString", first, &.{}), "5");
+    try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, primitive.to_bigint(rt, test_runtime.lookup(rt, "Math"))), "SyntaxError");
+}
