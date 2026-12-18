@@ -32,4 +32,4 @@ for (const bad of [[1], [() => {}, 1], [() => {}, { histogram: 1 }], [() => {}, 
   try { timerify(...bad); console.log("ok"); } catch (e) { console.log(e.code, e.message); }
 }
 try { new (Object.getPrototypeOf(performance).timerify(add))(); } catch (e) { console.log(e.message); }
-setTimeout(() => console.log(seen), 5);
+setImmediate(() => console.log(seen));
