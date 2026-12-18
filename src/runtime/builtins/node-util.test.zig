@@ -18,6 +18,7 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
 const node_shared = @import("node-shared.zig");
+const node_uv_errors = @import("node-uv-errors.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const promise = @import("../promise.zig");
@@ -322,6 +323,12 @@ fn fake_validator(rt: *Runtime, call_value: *const define.NativeCall) runtime_st
     if (string.equals_latin1(rt, name, "validateString")) {
         if (!value_module.is_string(value)) {
             return throw_fake_error(rt, "ERR_INVALID_ARG_TYPE", "must be a string");
+        }
+        return undefined_value;
+    }
+    if (string.equals_latin1(rt, name, "validateNumber")) {
+        if (!value_module.is_number(value)) {
+            return throw_fake_error(rt, "ERR_INVALID_ARG_TYPE", "must be a number");
         }
         return undefined_value;
     }
@@ -667,6 +674,7 @@ fn make_module_state(rt: *Runtime, recorded: Value) Value {
     const state = node_shared.make_state(rt);
     const error_names = [_][]const u8{
         "ERR_FALSY_VALUE_REJECTION", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE",
+        "ERR_OUT_OF_RANGE",
     };
     for (error_names) |name| {
         const held = node_shared.make_state(rt);
@@ -678,7 +686,8 @@ fn make_module_state(rt: *Runtime, recorded: Value) Value {
     node_shared.state_set(rt, state, "kValidateObjectAllowArray", number(2));
     const validator_names = [_][]const u8{
         "validateAbortSignal", "validateBoolean", "validateFunction",
-        "validateObject",      "validateOneOf",   "validateString",
+        "validateNumber",      "validateObject",  "validateOneOf",
+        "validateString",
     };
     for (validator_names) |name| {
         const held = node_shared.make_state(rt);
@@ -1015,7 +1024,9 @@ test "the default object holds node's keys in order with the module's values" {
         "callbackify",       "convertProcessSignalToExitCode",
         "debug",             "debuglog",
         "deprecate",         "format",         "styleText",
-        "formatWithOptions", "inherits",       "inspect",
+        "formatWithOptions", "getSystemErrorMap",
+        "getSystemErrorName",                  "getSystemErrorMessage",
+        "inherits",          "inspect",
         "isDeepStrictEqual", "isPartialDeepStrictEqual",
         "markPromiseAsHandled",                "promisify",
         "stripVTControlCharacters",            "transferableAbortSignal",
@@ -1029,7 +1040,8 @@ test "the default object holds node's keys in order with the module's values" {
     const names = [_][]const u8{
         "callbackify", "convertProcessSignalToExitCode", "debug", "debuglog", "deprecate",
         "format", "styleText",
-        "formatWithOptions", "inherits", "inspect", "isDeepStrictEqual",
+        "formatWithOptions", "getSystemErrorMap", "getSystemErrorName",
+        "getSystemErrorMessage", "inherits", "inspect", "isDeepStrictEqual",
         "isPartialDeepStrictEqual", "markPromiseAsHandled", "promisify",
         "stripVTControlCharacters", "transferableAbortSignal",
         "transferableAbortController", "aborted", "types", "parseEnv", "parseArgs",
@@ -1056,7 +1068,7 @@ test "the default object holds node's keys in order with the module's values" {
         );
     }
     const absent_names = [_][]const u8{
-        "isArray", "_extend", "toUSVString", "getSystemErrorName",
+        "isArray", "_extend", "toUSVString",
     };
     for (absent_names) |name| {
         try testing.expect(!try object.has_property(rt, util, define.key_of(rt, name)));
@@ -2880,4 +2892,77 @@ test "constructing the plain functions gives the objects new gives" {
         function.construct(rt, aborted, &.{}, aborted),
     );
     try test_runtime.expect_thrown(rt, outcome, "TypeError");
+}
+
+test "getSystemErrorName, getSystemErrorMessage and getSystemErrorMap read libuv's errors" {
+    //
+    // The name and message functions validate err as a number and throw
+    // ERR_OUT_OF_RANGE for one that is not a negative safe integer, then give the libuv
+    // name and message for the system's code, or "Unknown system error <err>". The map
+    // function gives a new Map from every code to its [name, message] each time.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const fixture = try make_fixture(rt);
+    const get_name = try util_function(rt, fixture, "getSystemErrorName");
+    try expect_function(rt, get_name, "getSystemErrorName", 1, true, true);
+    const get_message = try util_function(rt, fixture, "getSystemErrorMessage");
+    try expect_function(rt, get_message, "getSystemErrorMessage", 1, true, true);
+    const get_map = try util_function(rt, fixture, "getSystemErrorMap");
+    try expect_function(rt, get_map, "getSystemErrorMap", 0, true, true);
+    var no_entry_code: i32 = 0;
+    for (node_uv_errors.uv_errors) |entry| {
+        if (std.mem.eql(u8, entry.name, "ENOENT")) {
+            no_entry_code = node_uv_errors.code_on(entry, rt.platform.os);
+        }
+    }
+    const no_entry = number(@floatFromInt(no_entry_code));
+    try expect_text(rt, try call(rt, get_name, &.{no_entry}), "ENOENT");
+    try expect_text(rt, try call(rt, get_message, &.{no_entry}), "no such file or directory");
+    try expect_text(rt, try call(rt, get_name, &.{number(-4095)}), "EOF");
+    try expect_text(rt, try call(rt, get_message, &.{number(-4095)}), "end of file");
+    try expect_text(rt, try call(rt, get_name, &.{number(-1234)}), "Unknown system error -1234");
+    try expect_text(
+        rt,
+        try call(rt, get_message, &.{number(-1234)}),
+        "Unknown system error -1234",
+    );
+    const bad_values = [_]Value{
+        number(0), number(1.5), number(-1.5), number(-9007199254740992),
+    };
+    for (bad_values) |bad| {
+        const outcome = function.call(rt, get_name, undefined_value, &.{bad});
+        try testing.expect(test_runtime.outcome_of(rt, outcome) == .thrown);
+        const message_outcome = function.call(rt, get_message, undefined_value, &.{bad});
+        try testing.expect(test_runtime.outcome_of(rt, message_outcome) == .thrown);
+    }
+    const recorded = try recorded_of(rt, fixture);
+    const constructions = try node_shared.state_get(rt, recorded, "errorConstructions");
+    const last = try property(rt, constructions, "7");
+    try expect_text(rt, try node_shared.state_get(rt, last, "name"), "ERR_OUT_OF_RANGE");
+    const string_outcome = function.call(rt, get_name, undefined_value, &.{text(rt, "x")});
+    try testing.expect(test_runtime.outcome_of(rt, string_outcome) == .thrown);
+    const map = try call(rt, get_map, &.{});
+    try testing.expect(map != try call(rt, get_map, &.{}));
+    try testing.expectEqual(number(85), try property(rt, map, "size"));
+    const pair = try node_shared.call_map(rt, map, "get", &.{no_entry});
+    try expect_text(rt, try property(rt, pair, "0"), "ENOENT");
+    try expect_text(rt, try property(rt, pair, "1"), "no such file or directory");
+}
+
+test "the table has node's 85 errors with negative codes on every system" {
+    try std.testing.expectEqual(@as(usize, 85), node_uv_errors.uv_errors.len);
+    try std.testing.expectEqualStrings("E2BIG", node_uv_errors.uv_errors[0].name);
+    try std.testing.expectEqual(@as(i32, -2), node_uv_errors.find_by_code(-2, .linux).?.linux);
+    const windows_entry = node_uv_errors.find_by_code(-4058, .windows).?;
+    try std.testing.expectEqualStrings("ENOENT", windows_entry.name);
+    try std.testing.expectEqualStrings("EOF", node_uv_errors.find_by_code(-4095, .macos).?.name);
+    try std.testing.expect(node_uv_errors.find_by_code(-1234, .linux) == null);
+    var buffer: [64]u8 = undefined;
+    const unknown = node_uv_errors.message_for(-1234, .linux, &buffer);
+    try std.testing.expectEqualStrings("Unknown system error -1234", unknown);
+    const known = node_uv_errors.message_for(-2, .macos, &buffer);
+    try std.testing.expectEqualStrings("no such file or directory", known);
 }
