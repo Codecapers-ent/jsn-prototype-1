@@ -284,6 +284,35 @@ fn target_listeners_body(rt: *Runtime, call: *const define.NativeCall) runtime_s
 }
 
 //
+// genericNodeError standing in for node:internal/errors': an object holding the message
+// and the given properties.
+//
+fn generic_node_error_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const made = object.create_plain_object(rt);
+    node_shared.define_data(rt, made, "message", define.argument(call, 0), 7);
+    const properties = define.argument(call, 1);
+    const names = [_][]const u8{ "name", "emitter", "type", "count" };
+    for (names) |name| {
+        const value = try property(rt, properties, name);
+        node_shared.define_data(rt, made, name, value, 7);
+    }
+    return made;
+}
+
+//
+// process.emitWarning standing in for the global's: keeps the warning in the module state
+// under lastWarning and counts the calls under warningCount.
+//
+fn emit_warning_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    node_shared.state_set(rt, state, "lastWarning", define.argument(call, 0));
+    const count = try node_shared.state_get(rt, state, "warningCount");
+    const next = value_module.to_number_unchecked(count) + 1;
+    node_shared.state_set(rt, state, "warningCount", number(next));
+    return undefined_value;
+}
+
+//
 // Makes the module state and the EventEmitter the way evaluate_events does, with
 // the stand-ins above for the dependencies, and returns the state.
 //
@@ -303,6 +332,25 @@ fn make_events(rt: *Runtime) !Value {
     node_shared.state_set(rt, state, "ERR_UNHANDLED_ERROR", unhandled);
     const inspect = node_shared.make_plain_function(rt, inspect_body, "inspect", 1, state);
     node_shared.state_set(rt, state, "inspect", inspect);
+    const generic = node_shared.make_plain_function(
+        rt,
+        generic_node_error_body,
+        "genericNodeError",
+        2,
+        state,
+    );
+    node_shared.state_set(rt, state, "genericNodeError", generic);
+    const process = object.create_plain_object(rt);
+    const emit_warning = node_shared.make_plain_function(
+        rt,
+        emit_warning_body,
+        "emitWarning",
+        1,
+        state,
+    );
+    node_shared.define_data(rt, process, "emitWarning", emit_warning, 7);
+    node_shared.define_global(rt, "process", process, false);
+    node_shared.state_set(rt, state, "warningCount", number(0));
     const validators = [_]struct { name: []const u8, body: define.NativeBody }{
         .{ .name = "validateAbortSignal", .body = validate_abort_signal },
         .{ .name = "validateBoolean", .body = validate_boolean },
@@ -952,12 +1000,12 @@ test "the marked mode keeps a removed entry and skips the removeListener event" 
     try testing.expectEqual(value_module.false_value, try object.get_property(rt, emitter, marked));
 }
 
-test "maximum listeners are set, read and marked warned" {
+test "maximum listeners are set, read and warned about" {
     //
     // An emitter reads the default of ten, setMaxListeners changes its own and
     // validates, the constructor accessor changes the default for new emitters and
-    // rejects a bad value, and passing the maximum marks the listener array warned
-    // without emitting a warning.
+    // rejects a bad value, and passing the maximum emits one MaxListenersExceededWarning
+    // through process.emitWarning and marks the listener array warned.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -986,6 +1034,17 @@ test "maximum listeners are set, read and marked warned" {
     const events = try property(rt, emitter, "_events");
     const list = try property(rt, events, "go");
     try testing.expectEqual(value_module.true_value, try property(rt, list, "warned"));
+    try testing.expectEqual(number(1), try node_shared.state_get(rt, state, "warningCount"));
+    const warning = try node_shared.state_get(rt, state, "lastWarning");
+    try testing.expect(string.equals_latin1(rt, try property(rt, warning, "name"), "MaxListenersExceededWarning"));
+    try testing.expectEqual(emitter, try property(rt, warning, "emitter"));
+    try testing.expect(string.equals_latin1(rt, try property(rt, warning, "type"), "go"));
+    try testing.expectEqual(number(3), try property(rt, warning, "count"));
+    const message = "Possible EventEmitter memory leak detected. 3 go listeners added to " ++
+        "inspected-value. MaxListeners is 2. Use emitter.setMaxListeners() to increase limit";
+    try testing.expect(string.equals_latin1(rt, try property(rt, warning, "message"), message));
+    _ = try call_method(rt, emitter, "on", &.{ text(rt, "go"), make_recorder(rt, "fourth") });
+    try testing.expectEqual(number(1), try node_shared.state_get(rt, state, "warningCount"));
     try node_events.set_named(rt, class, "defaultMaxListeners", number(4));
     try testing.expectEqual(number(4), try property(rt, class, "defaultMaxListeners"));
     const fresh = try new_emitter(rt, state);

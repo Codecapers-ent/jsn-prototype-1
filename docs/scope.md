@@ -76,7 +76,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
   - `kMaxLength` and `constants.MAX_LENGTH` are 4294967296, the largest `ArrayBuffer` jsn makes, where node's are 2⁵³ - 1, so `Buffer.alloc` names that limit in its errors.
   - `Buffer.allocUnsafe` gives zeros, because jsn always clears new memory.
 - ✅ `node:fs` and `node:fs/promises`, with the synchronous, callback and promise operations, `Stats`, `Dirent`, `Dir`, the file streams, `Utf8Stream`, `FileHandle`, `constants`, `glob` and watching by polling, as [file-system.md](file-system.md) explains. `fs.exists` is left out, as node deprecates it (DEP0013).
-- ✅ `node:events`, with `EventEmitter` and its helpers, which also take an `EventTarget`, but `EventEmitterAsyncResource`, which waits for `node:async_hooks`, and the `MaxListenersExceededWarning`, which waits for `process.emitWarning`.
+- ✅ `node:events`, with `EventEmitter` and its helpers, which also take an `EventTarget`, and its `MaxListenersExceededWarning`, but `EventEmitterAsyncResource`, which waits for `node:async_hooks`. An `EventTarget` does not yet warn when it passes its own listener limit.
 - ✅ `node:module`, with `createRequire`, `isBuiltin`, `builtinModules` and `Module`.
 - ✅ `node:os`, with the identity functions, the processor, memory and network readings, `userInfo`, the constants tables and process priority, as [node-modules.md](node-modules.md#nodejs) explains.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
