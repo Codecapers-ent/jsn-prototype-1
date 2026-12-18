@@ -742,7 +742,7 @@ const table_modules = [_]struct {
         "setInterval", "scheduler" }, .dependencies = &.{ "node:internal/errors" } },
     .{ .path = "node:util", .exports = &.{ "inspect", "format", "formatWithOptions",
         "stripVTControlCharacters", "styleText", "inherits", "callbackify", "promisify",
-        "deprecate", "debuglog", "debug", "isDeepStrictEqual", "isPartialDeepStrictEqual",
+        "deprecate", "debuglog", "debug", "convertProcessSignalToExitCode", "isDeepStrictEqual", "isPartialDeepStrictEqual",
         "markPromiseAsHandled", "aborted", "transferableAbortSignal", "transferableAbortController",
         "types", "debounce", "throttle", "MIMEType", "MIMEParams", "parseArgs", "diff",
         "TextEncoder", "TextDecoder", "default" }, .dependencies = &.{ "node:internal/errors",

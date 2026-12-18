@@ -1,5 +1,5 @@
-// The smaller helpers of node:util: inherits, debounce, throttle, aborted, debuglog and the
-// text encoders it shares with the globals.
+// The smaller helpers of node:util: inherits, debounce, throttle, aborted, debuglog,
+// convertProcessSignalToExitCode and the text encoders it shares with the globals.
 import util from "node:util";
 
 function Animal() {}
@@ -36,3 +36,10 @@ const log = util.debuglog("example");
 log("never shown unless NODE_DEBUG names it");
 console.log(typeof log, log.enabled);
 console.log(util.TextEncoder === TextEncoder, util.TextDecoder === TextDecoder, util.styleText("red", "plain", { validateStream: false }) === "\u001b[31mplain\u001b[39m");
+
+console.log(util.convertProcessSignalToExitCode("SIGINT"), util.convertProcessSignalToExitCode("SIGTERM"));
+try {
+  util.convertProcessSignalToExitCode("SIGNOTASIGNAL");
+} catch (error) {
+  console.log(error.code, error.message);
+}
