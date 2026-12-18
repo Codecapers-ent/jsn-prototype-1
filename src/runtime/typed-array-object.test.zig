@@ -187,3 +187,23 @@ test "define_own_property refuses each non-element attribute and set defers for 
     try testing.expectEqual(@as(?bool, true), try typed_array_module.set(rt, value, object.index_key(5), value_module.from_number(1), receiver));
     try testing.expectEqual(@as(?bool, null), try typed_array_module.set(rt, value, object.key_from_bytes(rt, "name"), value_module.from_number(1), receiver));
 }
+
+test "is_fixed_length and prevent_extensions refuse a view whose length can change" {
+    var platform: platform_module.Platform = undefined;
+    const rt = value_array_test.create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const fixed_buffer = try buffer_module.create_buffer(rt, value_module.null_value, 8, 8, 0);
+    const fixed = typed_array_module.create_typed_array(rt, value_module.null_value, .uint8, fixed_buffer, 0, 8, false);
+    try testing.expect(typed_array_module.is_fixed_length(typed_array_module.typed_array_of(fixed)));
+    try testing.expect(try object.prevent_extensions(rt, fixed));
+    const resizable = try buffer_module.create_buffer(rt, value_module.null_value, 8, 16, buffer_flag.resizable);
+    const set_length = typed_array_module.create_typed_array(rt, value_module.null_value, .uint8, resizable, 0, 0, false);
+    try testing.expect(!typed_array_module.is_fixed_length(typed_array_module.typed_array_of(set_length)));
+    try testing.expect(!try object.prevent_extensions(rt, set_length));
+    try testing.expect(try object.is_extensible(rt, set_length));
+    const tracking = typed_array_module.create_typed_array(rt, value_module.null_value, .uint8, resizable, 0, 0, true);
+    try testing.expect(!typed_array_module.is_fixed_length(typed_array_module.typed_array_of(tracking)));
+    const growable = try buffer_module.create_buffer(rt, value_module.null_value, 8, 16, buffer_flag.resizable | buffer_flag.shared);
+    const shared_view = typed_array_module.create_typed_array(rt, value_module.null_value, .uint8, growable, 0, 4, false);
+    try testing.expect(typed_array_module.is_fixed_length(typed_array_module.typed_array_of(shared_view)));
+}

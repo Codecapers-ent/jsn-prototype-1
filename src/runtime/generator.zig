@@ -240,7 +240,16 @@ pub fn yield_delegate(rt: *Runtime, iterable: Value) Thrown!Value {
         if (is_async) {
             var value = try object.get_named(rt, inner, .value);
             if (record.is_async == iteration.record_sync_as_async) {
-                value = try async_function.await_value(rt, value);
+                //
+                // AsyncFromSyncIteratorContinuation closes the sync iterator when the value it
+                // gave for next() or throw() cannot be awaited or is a rejected promise.
+                //
+                value = async_function.await_value(rt, value) catch {
+                    if (received_kind != transfer_kind.@"return") {
+                        iteration.close_on_throw(rt, record_value);
+                    }
+                    return error.Thrown;
+                };
             }
             received = try __async_generator_yield_raw(rt, owner, value, &received_kind);
         } else {

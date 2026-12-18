@@ -129,3 +129,21 @@ test "format_precision and format_exponential correct a low exponent estimate" {
     try expect_exponential("1e+23", 1e23, 1);
     try expect_precision("1.000e+23", 9.9999e22, 4);
 }
+
+test "format_precision keeps the lower exponent for a number just below a power of ten" {
+    // 1e-21 is stored as 9.99999999999999907537e-22, so 16 digits show it below the power.
+    try expect_precision("9.999999999999999e-22", 1e-21, 16);
+    try expect_precision("9.99999999999999907537e-22", 1e-21, 21);
+    try expect_precision("1.000000e-21", 1e-21, 7);
+    try expect_precision("1e-21", 1e-21, 1);
+    try expect_exponential("9.999999999999999e-22", 1e-21, 16);
+    try expect_precision("1.0e+2", 99.99, 2);
+}
+
+test "prefer_lower_exponent keeps digits that are not a power of ten" {
+    const digits = try testing.allocator.dupe(u8, "12");
+    const kept = try number_methods.prefer_lower_exponent(testing.allocator, 12, 2, .{ .digits = digits, .exponent = 1 });
+    defer testing.allocator.free(kept.digits);
+    try testing.expectEqualStrings("12", kept.digits);
+    try testing.expectEqual(@as(i32, 1), kept.exponent);
+}

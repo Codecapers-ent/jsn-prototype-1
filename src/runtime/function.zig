@@ -401,14 +401,37 @@ pub fn construct_function(rt: *Runtime, callee: Value, arguments: []const Value,
 
 //
 // GetPrototypeFromConstructor: new.target's `prototype` when it is an object, else the
-// intrinsic default.
+// intrinsic default of the constructor's realm.
 //
 pub fn prototype_from_constructor(rt: *Runtime, constructor: Value, default: runtime_state.Intrinsic) Thrown!Value {
     const prototype = try object.get_named(rt, constructor, .prototype);
     if (value_module.is_object(prototype)) {
         return prototype;
     }
+    try check_function_realm(rt, constructor);
     return runtime_state.intrinsic(rt, default);
+}
+
+//
+// GetFunctionRealm: jsn has one realm, so the only effect is its TypeError for a revoked proxy
+// found by following proxies and bound functions to their targets.
+//
+pub fn check_function_realm(rt: *Runtime, constructor: Value) Thrown!void {
+    var current = constructor;
+    while (true) {
+        if (object_layout.is_class(current, .proxy)) {
+            const target = proxy.target_of(current);
+            if (target == value_module.null_value) {
+                return errors.throw_type_error(rt, "Cannot get the realm of a proxy that has been revoked");
+            }
+            current = target;
+        } else if (object_layout.is_class(current, .bound_function)) {
+            current = object_layout.layout_of(object_layout.BoundFunctionObject, current).target;
+        } else {
+            break;
+        }
+    }
+    assert(!object_layout.is_class(current, .proxy));
 }
 
 //

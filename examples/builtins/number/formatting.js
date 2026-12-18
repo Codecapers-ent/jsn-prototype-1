@@ -48,3 +48,6 @@ try {
   console.log(error.constructor.name)
 }
 console.log(NaN.toFixed(2), Infinity.toPrecision(3), (-Infinity).toExponential(1))
+
+// 1e-21 is stored a little below the power of ten, which enough digits show.
+console.log((1e-21).toPrecision(7), (1e-21).toPrecision(16), (1e-21).toExponential(20))

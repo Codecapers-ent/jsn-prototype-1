@@ -42,6 +42,25 @@ test "iteration steps arrays and iterators and closes them" {
     try test_runtime.expect_thrown(rt, test_runtime.outcome_of(rt, iteration.get_iterator(rt, undefined_value, false)), "TypeError");
 }
 
+test "step_skipping_value advances arrays and iterators without reading values" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const array = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(1), number(2) });
+    const record = try iteration.get_iterator(rt, array, false);
+    try testing.expect(!try iteration.step_skipping_value(rt, record));
+    try testing.expectEqual(number(2), try iteration.step(rt, record));
+    try testing.expect(try iteration.step_skipping_value(rt, record));
+    try testing.expect(try iteration.step_skipping_value(rt, record));
+    const values = try test_runtime.call_value(rt, "Array.prototype.values", array, &.{});
+    const generic = try iteration.get_iterator(rt, values, false);
+    try testing.expect(!try iteration.step_skipping_value(rt, generic));
+    try testing.expect(!try iteration.step_skipping_value(rt, generic));
+    try testing.expect(try iteration.step_skipping_value(rt, generic));
+    try testing.expect(try iteration.step_skipping_value(rt, generic));
+}
+
 test "for-await closes a sync iterator whose value cannot be awaited" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
