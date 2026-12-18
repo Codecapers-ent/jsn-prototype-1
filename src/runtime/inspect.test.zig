@@ -485,6 +485,27 @@ test "inspect_with_options reads depth, null depth and the caller's other option
     try testing.expectEqual(number(80), try object.get_property(rt, default_options, define.key_of(rt, "breakLength")));
 }
 
+test "a depth below zero shows even the value itself in its short form" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const value = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    try object.set_property(rt, value, define.key_of(rt, "a"), number(1));
+    const options = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    try object.set_property(rt, options, define.key_of(rt, "depth"), number(-1));
+    const gpa = runtime_state.system_allocator(rt);
+    var text: inspect.Text = .empty;
+    defer text.deinit(gpa);
+    try inspect.inspect_with_options(rt, &text, value, options);
+    try testing.expectEqualStrings("[Object]", text.items);
+
+    try object.set_property(rt, options, define.key_of(rt, "depth"), number(0));
+    text.clearRetainingCapacity();
+    try inspect.inspect_with_options(rt, &text, value, options);
+    try testing.expectEqualStrings("{ a: 1 }", text.items);
+}
+
 test "depth_limit_of turns a depth option into a limit" {
     try testing.expectEqual(inspect.default_depth, inspect.depth_limit_of(undefined_value));
     try testing.expectEqual(@as(u64, 0), inspect.depth_limit_of(number(-1)));

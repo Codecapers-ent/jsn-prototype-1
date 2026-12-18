@@ -129,7 +129,7 @@ sequenceDiagram
     Emitter-->>Program: true, or false with no listener
 ```
 
-An `"error"` event with no listener throws: the error itself when it is an `Error`, or node's `ERR_UNHANDLED_ERROR` with the value in its message and as its `context`. A listener of `errorMonitor` sees an `"error"` event before its listeners do. Node warns with a `MaxListenersExceededWarning` when an emitter has more listeners for an event than its limit, which jsn does not yet, because it has no `process.emitWarning`, as [scope.md](scope.md) says.
+An `"error"` event with no listener throws: the error itself when it is an `Error`, or node's `ERR_UNHANDLED_ERROR` with the value in its message and as its `context`. A listener of `errorMonitor` sees an `"error"` event before its listeners do. When an emitter passes its limit of listeners for an event, it warns once for that event through `process.emitWarning` with a `MaxListenersExceededWarning` that carries the `emitter`, the event's `type` and the `count`, in node's words, with the emitter shown as `util.inspect` shows it at depth -1, such as `[EventEmitter]`. A limit of 0 or `Infinity` never warns.
 
 ## node:buffer
 

@@ -86,6 +86,12 @@ pub const Context = struct {
     depth_is_null: bool = false,
 
     //
+    // A depth option below zero (node's events and errors give -1), which shows even the value
+    // itself in its short form, as [EventEmitter], and which a custom inspect method sees.
+    //
+    depth_below_zero: ?f64 = null,
+
+    //
     // Whether an object's util.inspect.custom method formats it (node's customInspect option).
     //
     custom_inspect: bool = true,
@@ -229,6 +235,9 @@ pub fn inspect_with_options(rt: *Runtime, text: *Text, value: Value, options: Va
         const depth = try object.get_property(rt, options, define.key_of(rt, "depth"));
         context.depth_is_null = depth == value_module.null_value;
         context.depth = if (context.depth_is_null) std.math.maxInt(u64) else depth_limit_of(depth);
+        if (value_module.is_number(depth) and value_module.to_number_unchecked(depth) < 0) {
+            context.depth_below_zero = value_module.to_number_unchecked(depth);
+        }
         const custom = try object.get_property(rt, options, define.key_of(rt, "customInspect"));
         context.custom_inspect = custom == value_module.undefined_value or conversions.to_boolean(custom);
     }
@@ -354,7 +363,7 @@ pub fn format_custom(rt: *Runtime, context: *Context, text: *Text, value: Value,
     }
     var depth = value_module.null_value;
     if (!context.depth_is_null) {
-        const limit: f64 = if (context.depth == std.math.maxInt(u64)) std.math.inf(f64) else @floatFromInt(context.depth);
+        const limit: f64 = context.depth_below_zero orelse if (context.depth == std.math.maxInt(u64)) std.math.inf(f64) else @floatFromInt(context.depth);
         depth = value_module.from_number(limit - @as(f64, @floatFromInt(recurse_times)));
     }
     const options = try custom_options(rt, context, value != target or !__inherits_object_prototype(rt, target));
@@ -433,7 +442,7 @@ pub fn custom_options(rt: *Runtime, context: *const Context, cross_context: bool
         if (has_given) {
             value = try object.get_property(rt, given, key);
         } else if (std.mem.eql(u8, option.name, "depth")) {
-            value = value_module.from_number(if (context.depth == std.math.maxInt(u64)) std.math.inf(f64) else @floatFromInt(context.depth));
+            value = value_module.from_number(context.depth_below_zero orelse if (context.depth == std.math.maxInt(u64)) std.math.inf(f64) else @floatFromInt(context.depth));
         }
         try __add_option(rt, options, key, value, cross_context);
     }
@@ -774,7 +783,7 @@ pub fn format_raw(rt: *Runtime, context: *Context, text: *Text, value: Value, re
     if (try __format_raw_frame(rt, context, text, value, &frame, constructor, tag, key_count)) {
         return;
     }
-    if (recurse_times > context.depth) {
+    if (recurse_times > context.depth or context.depth_below_zero != null) {
         append_bytes(rt, text, "[");
         if (constructor) |name| {
             append_string_units(rt, text, name);

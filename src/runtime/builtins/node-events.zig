@@ -22,6 +22,7 @@ const operators = @import("../operators.zig");
 const promise = @import("../promise.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
 const symbol = @import("../symbol.zig");
 const value_module = @import("../value.zig");
 
@@ -47,9 +48,9 @@ pub fn evaluate_events(rt: *Runtime, index: u64) Thrown!void {
     const state = try make_module_state(rt);
     const error_names = [_][]const u8{
         "AbortError",        "ERR_INVALID_ARG_TYPE", "ERR_UNHANDLED_ERROR",
-        "inspect",           "validateAbortSignal",  "validateBoolean",
-        "validateFunction",  "validateInteger",      "validateNumber",
-        "validateObject",
+        "genericNodeError",  "inspect",              "validateAbortSignal",
+        "validateBoolean",   "validateFunction",     "validateInteger",
+        "validateNumber",    "validateObject",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 0, name);
@@ -1269,9 +1270,8 @@ pub fn throw_unhandled_error(rt: *Runtime, state: Value, rest: []const Value) Th
 
 //
 // Adds `listener` for `type` on `target`, at the front when `prepend` is set,
-// emitting "newListener" first when the target listens for it and marking the
-// listener array warned when it passes the maximum, as node does without emitting
-// the warning. Returns the target.
+// emitting "newListener" first when the target listens for it and warning once when
+// the listener array passes the maximum, as node does. Returns the target.
 //
 pub fn add_listener_internal(
     rt: *Runtime,
@@ -1337,11 +1337,63 @@ pub fn add_listener_internal(
         if (over) {
             const warned = try get_named(rt, list, "warned");
             if (!conversions.to_boolean(warned)) {
-                try set_named(rt, list, "warned", value_module.true_value);
+                try warn_max_listeners_exceeded(rt, state, target, event_type, list, most);
             }
         }
     }
     return target;
+}
+
+//
+// Marks `existing` warned and emits node's MaxListenersExceededWarning for `type` on
+// `target` through process.emitWarning: a genericNodeError named
+// MaxListenersExceededWarning, with the emitter, the type and the listener count, whose
+// message shows the target by inspect at depth -1, as node's warnMaxListenersExceeded
+// does.
+//
+pub fn warn_max_listeners_exceeded(
+    rt: *Runtime,
+    state: Value,
+    target: Value,
+    event_type: Value,
+    existing: Value,
+    most: Value,
+) Thrown!void {
+    assert(value_module.is_object(state));
+    try set_named(rt, existing, "warned", value_module.true_value);
+    const count = try get_named(rt, existing, "length");
+    const options = object.create_plain_object(rt);
+    const depth = value_module.from_number(-1);
+    node_shared.define_data(rt, options, "depth", depth, attribute.default_data);
+    const inspect = try node_shared.state_get(rt, state, "inspect");
+    const shown = try function.call(rt, inspect, undefined_value, &.{ target, options });
+    const string_function = try node_shared.read_global(rt, "String");
+    const type_text = try function.call(rt, string_function, undefined_value, &.{event_type});
+    const pieces = [_]Value{
+        node_shared.text_value(rt, "Possible EventEmitter memory leak detected. "),
+        try conversions.to_string(rt, count),
+        node_shared.text_value(rt, " "),
+        type_text,
+        node_shared.text_value(rt, " listeners added to "),
+        try conversions.to_string(rt, shown),
+        node_shared.text_value(rt, ". MaxListeners is "),
+        try conversions.to_string(rt, most),
+        node_shared.text_value(rt, ". Use emitter.setMaxListeners() to increase limit"),
+    };
+    var message = pieces[0];
+    for (pieces[1..]) |piece| {
+        message = try string.concat(rt, message, piece);
+    }
+    const properties = object.create_plain_object(rt);
+    const warning_name = node_shared.text_value(rt, "MaxListenersExceededWarning");
+    node_shared.define_data(rt, properties, "name", warning_name, attribute.default_data);
+    node_shared.define_data(rt, properties, "emitter", target, attribute.default_data);
+    node_shared.define_data(rt, properties, "type", event_type, attribute.default_data);
+    node_shared.define_data(rt, properties, "count", count, attribute.default_data);
+    const generic = try node_shared.state_get(rt, state, "genericNodeError");
+    const warning = try function.call(rt, generic, undefined_value, &.{ message, properties });
+    const process = try node_shared.read_global(rt, "process");
+    _ = try node_shared.call_method(rt, process, "emitWarning", &.{warning});
 }
 
 //
