@@ -1544,11 +1544,20 @@ test "the synchronous options change the stream and validate their ranges" {
         undefined_value,
         &.{ text(rt, input), brotli_options },
     );
+    const brotli_decompress_options = make_options(rt, &.{
+        .{ .name = "params", .value = make_options(rt, &.{
+            .{ .name = "0", .value = number(1) },
+            .{ .name = "1", .value = number(5) },
+        }) },
+        .{ .name = "flush", .value = number(1) },
+        .{ .name = "finishFlush", .value = number(2) },
+        .{ .name = "chunkSize", .value = number(64) },
+    });
     const brotli_plain = try call_value(
         rt,
         brotli_decompress,
         undefined_value,
-        &.{ brotli_packed, brotli_options },
+        &.{ brotli_packed, brotli_decompress_options },
     );
     try expect_buffer_text(rt, brotli_plain, input);
     const brotli_null_params = make_options(rt, &.{
@@ -1585,11 +1594,18 @@ test "the synchronous options change the stream and validate their ranges" {
         undefined_value,
         &.{ text(rt, input), zstd_options },
     );
+    const zstd_decompress_options = make_options(rt, &.{
+        .{ .name = "params", .value = make_options(rt, &.{
+            .{ .name = "100", .value = number(19) },
+        }) },
+        .{ .name = "flush", .value = number(1) },
+        .{ .name = "finishFlush", .value = number(2) },
+    });
     const zstd_plain = try call_value(
         rt,
         zstd_decompress,
         undefined_value,
-        &.{ zstd_packed, zstd_options },
+        &.{ zstd_packed, zstd_decompress_options },
     );
     try expect_buffer_text(rt, zstd_plain, input);
     const pledged_zero = make_options(rt, &.{
@@ -3268,7 +3284,10 @@ test "ZipEntry creates entries and gives their content in each form" {
     try expect_property_number(rt, entry, "mode", 0o644);
     try expect_property_text(rt, entry, "comment", "a greeting");
     try expect_property_number(rt, entry, "crc32", 3858335872);
-    try expect_property_number(rt, entry, "compressedSize", 10);
+    const compressed_size = value_module.to_number_unchecked(
+        try property(rt, entry, "compressedSize"),
+    );
+    try testing.expect(compressed_size > 0 and compressed_size < 17);
     try expect_property_number(rt, entry, "flags", 2048);
     try testing.expectEqual(true_value, try property(rt, entry, "compressed"));
     try testing.expectEqual(true_value, try property(rt, entry, "isFile"));
@@ -3284,11 +3303,12 @@ test "ZipEntry creates entries and gives their content in each form" {
         try method(rt, entry, "contentSync", &.{}),
         "hello hello hello",
     );
-    try expect_buffer_bytes(
-        rt,
-        buffer_class,
-        try method(rt, entry, "rawContentSync", &.{}),
-        &.{ 203, 72, 205, 201, 201, 87, 200, 64, 144, 0 },
+    // Compressed bytes can differ from node's encoder (docs/zlib.md), so
+    // the raw content is checked by length against compressedSize, and by
+    // contentSync above, not byte for byte.
+    try testing.expectEqual(
+        @as(u64, @intFromFloat(compressed_size)),
+        try byte_length(rt, try method(rt, entry, "rawContentSync", &.{})),
     );
     const content_promise = try method(rt, entry, "content", &.{});
     try expect_buffer_text(
@@ -3298,7 +3318,10 @@ test "ZipEntry creates entries and gives their content in each form" {
     );
     const raw_promise = try method(rt, entry, "rawContent", &.{});
     const raw_value = try expect_fulfilled(rt, raw_promise);
-    try testing.expectEqual(@as(u64, 10), try byte_length(rt, raw_value));
+    try testing.expectEqual(
+        @as(u64, @intFromFloat(compressed_size)),
+        try byte_length(rt, raw_value),
+    );
     const content_iterator = try method(rt, entry, "contentIterator", &.{});
     const content_values = try async_iterator_values(rt, content_iterator);
     try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, content_values));
@@ -3311,7 +3334,7 @@ test "ZipEntry creates entries and gives their content in each form" {
     const raw_values = try async_iterator_values(rt, raw_iterator);
     try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, raw_values));
     try testing.expectEqual(
-        @as(u64, 10),
+        @as(u64, @intFromFloat(compressed_size)),
         try byte_length(rt, try node_shared.array_at(rt, raw_values, 0)),
     );
     const serialized = try call_symbol_method(rt, entry, .iterator, &.{});
@@ -3329,7 +3352,10 @@ test "ZipEntry creates entries and gives their content in each form" {
         &.{ 'P', 'K', 3, 4 },
     );
     const serialized_raw = try node_shared.array_at(rt, serialized_values, 1);
-    try testing.expectEqual(@as(u64, 10), try byte_length(rt, serialized_raw));
+    try testing.expectEqual(
+        @as(u64, @intFromFloat(compressed_size)),
+        try byte_length(rt, serialized_raw),
+    );
     const async_serialized = try call_symbol_method(rt, entry, .async_iterator, &.{});
     const async_values = try async_iterator_values(rt, async_serialized);
     try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, async_values));
@@ -3865,7 +3891,12 @@ test "ZipBuffer reads, changes and rewrites an archive" {
     const raw_under_limit = try method(rt, entry, "rawContentSync", &.{
         make_options(rt, &.{.{ .name = "maxSize", .value = number(100) }}),
     });
-    try testing.expectEqual(@as(u64, 10), try byte_length(rt, raw_under_limit));
+    try testing.expectEqual(
+        @as(u64, @intFromFloat(value_module.to_number_unchecked(
+            try property(rt, entry, "compressedSize"),
+        ))),
+        try byte_length(rt, raw_under_limit),
+    );
     _ = try call_value(rt, set_max, undefined_value, &.{number(268435456)});
     try expect_number(
         try call_value(rt, get_max, undefined_value, &.{}),
@@ -4090,17 +4121,13 @@ test "ZipFile opens an archive file and zipFiles archives named files" {
     const zlib = modules.export_of("node:zlib", "default");
     const buffer_class = modules.export_of("node:buffer", "Buffer");
     const fs = modules.export_of("node:fs", "default");
-    const process = modules.export_of("node:process", "default");
-    const pid = value_module.to_number_unchecked(try property(rt, process, "pid"));
-    var directory_buffer: [128]u8 = undefined;
+    var temporary = testing.tmpDir(.{});
+    defer temporary.cleanup();
+    var directory_buffer: [256]u8 = undefined;
     const directory = try std.fmt.bufPrint(
         &directory_buffer,
-        "/tmp/jsn-zlib-test-{d}",
-        .{@as(u64, @intFromFloat(pid))},
-    );
-    _ = test_runtime.outcome_of(
-        rt,
-        method(rt, fs, "mkdirSync", &.{text(rt, directory)}),
+        ".zig-cache/tmp/{s}",
+        .{temporary.sub_path},
     );
     var source_buffer: [192]u8 = undefined;
     const source_path = try std.fmt.bufPrint(
