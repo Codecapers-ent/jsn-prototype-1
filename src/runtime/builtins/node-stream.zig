@@ -316,12 +316,13 @@ pub fn make_coded_error(
     message: []const u8,
 ) Thrown!Value {
     assert(kind.len > 0);
-    assert(code.len > 0);
     const constructor = try node_shared.read_global(rt, kind);
     const text = node_shared.text_value(rt, message);
     const made = try function.construct(rt, constructor, &.{text}, constructor);
     assert(value_module.is_object(made));
-    try set_property(rt, made, "code", node_shared.text_value(rt, code));
+    if (code.len > 0) {
+        try set_property(rt, made, "code", node_shared.text_value(rt, code));
+    }
     return made;
 }
 
@@ -7156,15 +7157,10 @@ pub fn pipeline_maybe_callback(rt: *Runtime, task: Value) Thrown!void {
 //
 pub fn pipeline_static(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
-    if (call.arguments.len < 2) {
-        return throw_coded_error(
-            rt,
-            "TypeError",
-            "ERR_MISSING_ARGS",
-            "The \"streams\" argument must be specified",
-        );
+    var callback = undefined_value;
+    if (call.arguments.len > 0) {
+        callback = call.arguments[call.arguments.len - 1];
     }
-    const callback = call.arguments[call.arguments.len - 1];
     if (!is_function(callback)) {
         const expected = try text_array(rt, &.{"function"});
         return throw_invalid_arg_type(
@@ -8007,7 +8003,6 @@ pub fn consume_executor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     if (iterator == undefined_value) {
         const made = try make_coded_error(rt, "TypeError", "", "stream is not async iterable");
-        try delete_own(rt, made, "code");
         const reject = field(rt, task, "reject");
         _ = try call_value(rt, reject, undefined_value, &.{made});
         return undefined_value;

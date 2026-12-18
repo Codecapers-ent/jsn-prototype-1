@@ -633,7 +633,7 @@ pub fn readable_error(rt: *Runtime, record: Value, reason: Value) Thrown!void {
             promise.reject_promise(rt, reject, reason);
         }
         const closed = field(rt, reader_record, "closedPromise");
-        promise.reject_promise(rt, closed, reason);
+        reject_if_pending(rt, closed, reason);
     }
     assert(field_is_text(rt, record, "state", "errored"));
 }
@@ -663,7 +663,7 @@ pub fn readable_close(rt: *Runtime, record: Value) Thrown!void {
             promise.fulfill_promise(rt, resolve, result);
         }
         const closed = field(rt, reader_record, "closedPromise");
-        promise.fulfill_promise(rt, closed, undefined_value);
+        fulfill_if_pending(rt, closed, undefined_value);
     }
     assert(field_is_text(rt, record, "state", "closed"));
 }
@@ -1097,6 +1097,28 @@ pub fn writable_desired_size(rt: *Runtime, record: Value) f64 {
     return mark - queued;
 }
 
+
+//
+// Rejects `promise_value` with `reason` when it is still pending, as settling
+// an already settled promise does nothing in JavaScript.
+//
+pub fn reject_if_pending(rt: *Runtime, promise_value: Value, reason: Value) void {
+    assert(value_module.is_object(promise_value));
+    if (promise.is_pending(promise_value)) {
+        promise.reject_promise(rt, promise_value, reason);
+    }
+}
+
+//
+// Fulfills `promise_value` with `value` when it is still pending.
+//
+pub fn fulfill_if_pending(rt: *Runtime, promise_value: Value, value: Value) void {
+    assert(value_module.is_object(promise_value));
+    if (promise.is_pending(promise_value)) {
+        promise.fulfill_promise(rt, promise_value, value);
+    }
+}
+
 //
 // Errors a writable stream with `reason`: rejects its waiting writes, its
 // writer's ready and closed promises, and calls its controller's signal to abort
@@ -1120,10 +1142,12 @@ pub fn writable_error(rt: *Runtime, record: Value, reason: Value) Thrown!void {
     set_field_number(rt, record, "queueTotalSize", 0);
     const writer_record = field(rt, record, "writerRecord");
     if (writer_record != undefined_value) {
-        const ready = field(rt, writer_record, "readyPromise");
-        promise.reject_promise(rt, ready, reason);
+        const ready = promise.create_intrinsic_promise(rt);
+        set_field(rt, writer_record, "readyPromise", ready);
+        try mark_handled(rt, ready);
+        reject_if_pending(rt, ready, reason);
         const closed = field(rt, writer_record, "closedPromise");
-        promise.reject_promise(rt, closed, reason);
+        reject_if_pending(rt, closed, reason);
     }
     const abort_controller = field(rt, record, "abortController");
     if (abort_controller != undefined_value) {
@@ -1290,7 +1314,7 @@ pub fn writable_update_ready(rt: *Runtime, record: Value) Thrown!void {
     if (desired > 0 and pending) {
         set_field_bool(rt, writer_record, "readyPending", false);
         const ready = field(rt, writer_record, "readyPromise");
-        promise.fulfill_promise(rt, ready, undefined_value);
+        fulfill_if_pending(rt, ready, undefined_value);
     }
     if (desired <= 0 and !pending) {
         set_field_bool(rt, writer_record, "readyPending", true);
@@ -1332,11 +1356,11 @@ pub fn writable_close_fulfilled(rt: *Runtime, call: *const NativeCall) Thrown!Va
     const writer_record = field(rt, record, "writerRecord");
     if (writer_record != undefined_value) {
         const closed = field(rt, writer_record, "closedPromise");
-        promise.fulfill_promise(rt, closed, undefined_value);
+        fulfill_if_pending(rt, closed, undefined_value);
     }
     const close_promise = field(rt, record, "closePromise");
     if (close_promise != undefined_value) {
-        promise.fulfill_promise(rt, close_promise, undefined_value);
+        fulfill_if_pending(rt, close_promise, undefined_value);
     }
     return undefined_value;
 }
@@ -1363,11 +1387,11 @@ pub fn writable_close_rejected(rt: *Runtime, record: Value, reason: Value) Throw
     const writer_record = field(rt, record, "writerRecord");
     if (writer_record != undefined_value) {
         const closed = field(rt, writer_record, "closedPromise");
-        promise.reject_promise(rt, closed, reason);
+        reject_if_pending(rt, closed, reason);
     }
     const close_promise = field(rt, record, "closePromise");
     if (close_promise != undefined_value) {
-        promise.reject_promise(rt, close_promise, reason);
+        reject_if_pending(rt, close_promise, reason);
     }
 }
 
@@ -1605,11 +1629,7 @@ pub fn readable_start(rt: *Runtime, record: Value, start_algorithm: Value) Throw
     assert(value_module.is_object(record));
     assert(is_function(start_algorithm));
     const controller = field(rt, record, "controller");
-    const given = call_value(rt, start_algorithm, undefined_value, &.{controller}) catch {
-        const thrown = promise.take_exception(rt);
-        try readable_error(rt, record, thrown);
-        return;
-    };
+    const given = try call_value(rt, start_algorithm, undefined_value, &.{controller});
     const task = make_record(rt);
     set_field(rt, task, "record", record);
     try attach_handlers(rt, given, readable_start_fulfilled, readable_start_rejected, task);
@@ -1669,10 +1689,10 @@ pub fn make_reader(
     set_field(rt, reader_record, "closedPromise", closed);
     try mark_handled(rt, closed);
     if (field_is_text(rt, record, "state", "closed")) {
-        promise.fulfill_promise(rt, closed, undefined_value);
+        fulfill_if_pending(rt, closed, undefined_value);
     }
     if (field_is_text(rt, record, "state", "errored")) {
-        promise.reject_promise(rt, closed, field(rt, record, "storedError"));
+        reject_if_pending(rt, closed, field(rt, record, "storedError"));
     }
     try set_instance_record(rt, state, "readers", instance, reader_record);
     set_field(rt, record, "reader", instance);
@@ -1706,14 +1726,14 @@ pub fn reader_release(rt: *Runtime, reader_record: Value) Thrown!Value {
     }
     set_field(rt, record, "byobRequest", null_value);
     const closed_error = try make_type_error(rt, "Invalid state: Reader released");
-    if (field_is_text(rt, record, "state", "readable")) {
-        const closed = field(rt, reader_record, "closedPromise");
-        promise.reject_promise(rt, closed, closed_error);
+    const held_closed = field(rt, reader_record, "closedPromise");
+    if (field_is_text(rt, record, "state", "readable") and promise.is_pending(held_closed)) {
+        reject_if_pending(rt, held_closed, closed_error);
     } else {
         const closed = promise.create_intrinsic_promise(rt);
         set_field(rt, reader_record, "closedPromise", closed);
         try mark_handled(rt, closed);
-        promise.reject_promise(rt, closed, closed_error);
+        reject_if_pending(rt, closed, closed_error);
     }
     set_field(rt, record, "reader", undefined_value);
     set_field(rt, record, "readerRecord", undefined_value);
@@ -1767,11 +1787,7 @@ pub fn writable_start(rt: *Runtime, record: Value, start_algorithm: Value) Throw
     assert(value_module.is_object(record));
     assert(is_function(start_algorithm));
     const controller = field(rt, record, "controller");
-    const given = call_value(rt, start_algorithm, undefined_value, &.{controller}) catch {
-        const thrown = promise.take_exception(rt);
-        try writable_error(rt, record, thrown);
-        return;
-    };
+    const given = try call_value(rt, start_algorithm, undefined_value, &.{controller});
     const task = make_record(rt);
     set_field(rt, task, "record", record);
     try attach_handlers(rt, given, writable_start_fulfilled, writable_start_rejected, task);
@@ -1822,14 +1838,14 @@ pub fn make_writer(rt: *Runtime, state: Value, stream: Value, record: Value) Thr
     set_field(rt, writer_record, "closedPromise", closed);
     try mark_handled(rt, closed);
     if (field_is_text(rt, record, "state", "closed")) {
-        promise.fulfill_promise(rt, ready, undefined_value);
-        promise.fulfill_promise(rt, closed, undefined_value);
+        fulfill_if_pending(rt, ready, undefined_value);
+        fulfill_if_pending(rt, closed, undefined_value);
     } else if (field_is_text(rt, record, "state", "errored")) {
         const reason = field(rt, record, "storedError");
-        promise.reject_promise(rt, ready, reason);
-        promise.reject_promise(rt, closed, reason);
+        reject_if_pending(rt, ready, reason);
+        reject_if_pending(rt, closed, reason);
     } else if (writable_desired_size(rt, record) > 0) {
-        promise.fulfill_promise(rt, ready, undefined_value);
+        fulfill_if_pending(rt, ready, undefined_value);
     } else {
         set_field_bool(rt, writer_record, "readyPending", true);
     }
@@ -1850,11 +1866,20 @@ pub fn writer_release(rt: *Runtime, writer_record: Value) Thrown!Value {
     if (record == undefined_value) {
         return undefined_value;
     }
-    const made = try make_type_error(rt, "Writer was released");
-    const ready = field(rt, writer_record, "readyPromise");
-    promise.reject_promise(rt, ready, made);
-    const closed = field(rt, writer_record, "closedPromise");
-    promise.reject_promise(rt, closed, made);
+    const made = try make_type_error(rt, "Invalid state: Writer has been released");
+    const ready = promise.create_intrinsic_promise(rt);
+    set_field(rt, writer_record, "readyPromise", ready);
+    try mark_handled(rt, ready);
+    reject_if_pending(rt, ready, made);
+    const held_closed = field(rt, writer_record, "closedPromise");
+    if (field_is_text(rt, record, "state", "writable") and promise.is_pending(held_closed)) {
+        reject_if_pending(rt, held_closed, made);
+    } else {
+        const closed = promise.create_intrinsic_promise(rt);
+        set_field(rt, writer_record, "closedPromise", closed);
+        try mark_handled(rt, closed);
+        reject_if_pending(rt, closed, made);
+    }
     set_field(rt, record, "writer", undefined_value);
     set_field(rt, record, "writerRecord", undefined_value);
     set_field(rt, writer_record, "streamRecord", undefined_value);
@@ -3465,7 +3490,7 @@ pub fn writer_abort(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     };
     const record = field(rt, writer_record, "streamRecord");
     if (record == undefined_value) {
-        const made = try make_type_error(rt, "Writer was released");
+        const made = try make_type_error(rt, "Invalid state: Writer is not bound to a WritableStream");
         return promise_reject(rt, made);
     }
     assert(value_module.is_object(record));
@@ -3489,7 +3514,7 @@ pub fn writer_close(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     };
     const record = field(rt, writer_record, "streamRecord");
     if (record == undefined_value) {
-        const made = try make_type_error(rt, "Writer was released");
+        const made = try make_type_error(rt, "Invalid state: Writer is not bound to a WritableStream");
         return promise_reject(rt, made);
     }
     assert(value_module.is_object(record));
@@ -3523,7 +3548,7 @@ pub fn writer_write(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     };
     const record = field(rt, writer_record, "streamRecord");
     if (record == undefined_value) {
-        const made = try make_type_error(rt, "Writer was released");
+        const made = try make_type_error(rt, "Invalid state: Writer is not bound to a WritableStream");
         return promise_reject(rt, made);
     }
     assert(value_module.is_object(record));
@@ -3608,6 +3633,8 @@ pub fn make_transform_sides(
     const abort = make_closure(rt, transform_abort, "", 1, task);
     set_field(rt, writable_record, "abortAlgorithm", abort);
     set_field_bool(rt, writable_record, "started", true);
+    set_field(rt, readable_record, "transformTask", task);
+    set_field(rt, writable_record, "transformTask", task);
     set_field(rt, task, "readable", readable);
     set_field(rt, task, "readableRecord", readable_record);
     set_field(rt, task, "writable", writable);
@@ -3802,6 +3829,19 @@ pub fn transform_abort(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
+// The default transform algorithm: enqueues the chunk on the readable side
+// unchanged, as a transformer with no transform method does.
+//
+pub fn transform_identity(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const task = held_of(call);
+    assert(value_module.is_object(task));
+    const readable_record = field(rt, task, "readableRecord");
+    assert(value_module.is_object(readable_record));
+    try readable_enqueue(rt, readable_record, argument(call, 0));
+    return undefined_value;
+}
+
+//
 // The TransformStream constructor: reads the transformer and the two strategies,
 // wires the readable and writable sides and runs the transformer's start.
 //
@@ -3811,8 +3851,17 @@ pub fn transform_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value
     const transformer = try dictionary_argument(rt, argument(call, 0), "transformer");
     const task = make_record(rt);
     set_field(rt, task, "state", state);
-    const transform = try extract_algorithm(rt, transformer, "transform", call_extracted);
-    set_field(rt, task, "transformAlgorithm", transform);
+    const transform_method = try dictionary_function(rt, transformer, "transform");
+    if (transform_method == undefined_value) {
+        const identity = make_closure(rt, transform_identity, "", 2, task);
+        set_field(rt, task, "transformAlgorithm", identity);
+    } else {
+        const extract_task = make_record(rt);
+        set_field(rt, extract_task, "dict", transformer);
+        set_field(rt, extract_task, "method", transform_method);
+        const transform = make_closure(rt, call_extracted, "", 1, extract_task);
+        set_field(rt, task, "transformAlgorithm", transform);
+    }
     const flush = try extract_algorithm(rt, transformer, "flush", call_extracted);
     set_field(rt, task, "flushAlgorithm", flush);
     try make_transform_sides(rt, state, task, argument(call, 2), argument(call, 1));
@@ -3824,11 +3873,7 @@ pub fn transform_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value
     set_field(rt, task, "stream", instance);
     const start = try extract_algorithm(rt, transformer, "start", call_extracted);
     const controller = field(rt, task, "controller");
-    const given = call_value(rt, start, undefined_value, &.{controller}) catch {
-        const thrown = promise.take_exception(rt);
-        try transform_error(rt, task, thrown);
-        return instance;
-    };
+    const given = try call_value(rt, start, undefined_value, &.{controller});
     try attach_handlers(rt, given, transform_start_done, transform_start_failed, task);
     assert(value_module.is_object(instance));
     return instance;

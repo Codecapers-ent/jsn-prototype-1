@@ -91,6 +91,14 @@ pub fn promise_of(value: Value) *PromiseObject {
 }
 
 //
+// Returns whether `promise_value` is still pending.
+//
+pub fn is_pending(promise_value: Value) bool {
+    assert(is_promise(promise_value));
+    return promise_of(promise_value).state == promise_state.pending;
+}
+
+//
 // FulfillPromise.
 //
 pub fn fulfill_promise(rt: *Runtime, promise_value: Value, value: Value) void {
