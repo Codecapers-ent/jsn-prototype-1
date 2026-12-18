@@ -597,6 +597,33 @@ fn install_globals(rt: *Runtime, recorded: Value) void {
     const decoder = node_shared.make_plain_function(rt, marker_body, "TextDecoder", 0, recorded);
     node_shared.define_global(rt, "TextDecoder", decoder, false);
     node_shared.state_set(rt, recorded, "TextDecoder", decoder);
+    const process = object.create_plain_object(rt);
+    const next_tick = node_shared.make_plain_function(rt, fake_next_tick, "nextTick", 1, recorded);
+    node_shared.define_data(rt, process, "nextTick", next_tick, 7);
+    node_shared.define_global(rt, "process", process, false);
+}
+
+//
+// A stand-in for process.nextTick(callback, ...arguments): queues the call as a microtask,
+// so run_jobs runs the ticks a test's callbackified calls queue.
+//
+fn fake_next_tick(rt: *Runtime, native_call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const held = node_shared.make_state(rt);
+    node_shared.state_set(rt, held, "callback", native_call.arguments[0]);
+    node_shared.state_set(rt, held, "arguments", array_module.create_array_from(rt, native_call.arguments[1..]));
+    const queued = node_shared.make_plain_function(rt, fake_tick_body, "", 0, held);
+    const queue = try node_shared.read_global(rt, "queueMicrotask");
+    return function.call(rt, queue, undefined_value, &.{queued});
+}
+
+//
+// The microtask fake_next_tick queues: calls the callback with the arguments.
+//
+fn fake_tick_body(rt: *Runtime, native_call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const held = node_shared.state_of(native_call);
+    const callback = try node_shared.state_get(rt, held, "callback");
+    const arguments = try node_shared.state_get(rt, held, "arguments");
+    return function.call(rt, callback, undefined_value, array_module.dense_elements_of(arguments));
 }
 
 //
@@ -1743,11 +1770,11 @@ test "callbackify copies descriptors with a longer length and name" {
     try test_runtime.expect_thrown(rt, bare_outcome, "TypeError");
 }
 
-test "a callbackified function calls back on a microtask with the result" {
+test "a callbackified function calls back on process.nextTick with the result" {
     //
     // Original is called with the remaining arguments and the call's `this`, the
-    // callback is bound to that `this` and is not called until the microtasks run, and
-    // then it is called with null and the result. A rejection calls it with the reason,
+    // callback is bound to that `this` and is not called until the ticks run, and then it
+    // is called with null and the result. A rejection calls it with the reason,
     // and a falsy rejection with an ERR_FALSY_VALUE_REJECTION holding the reason.
     //
     var host: test_runtime.TestRuntime = undefined;
@@ -2451,8 +2478,8 @@ test "the module reads the globals it names where the JavaScript read them" {
     //
     // Symbol.for and Object.seal replaced before the module is made give inspect.custom
     // and the default options, TextEncoder is read from globalThis when the module is
-    // made, and Object.defineProperty, queueMicrotask and Promise replaced after it is
-    // made change debuglog, a callbackified call and a promisified call.
+    // made, and Object.defineProperty, process and Promise replaced after it is made change
+    // debuglog, a callbackified call and a promisified call.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -2512,14 +2539,12 @@ test "the module reads the globals it names where the JavaScript read them" {
     try testing.expectEqual(@as(u64, 1), try work_count(rt, define_work));
     try testing.expect(!try object.has_property(rt, logger, define.key_of(rt, "enabled")));
     const global_object = runtime_state.intrinsic(rt, .global_object);
-    const original_queue = try property(rt, global_object, "queueMicrotask");
-    const queue_work = make_work(rt, "queueMicrotask", 1, undefined_value);
-    try object.set_property(
-        rt,
-        global_object,
-        define.key_of(rt, "queueMicrotask"),
-        try work_function(rt, queue_work),
-    );
+    const process_key = define.key_of(rt, "process");
+    const original_process = try property(rt, global_object, "process");
+    const tick_work = make_work(rt, "nextTick", 3, undefined_value);
+    const fake_process = object.create_plain_object(rt);
+    try object.set_property(rt, fake_process, define.key_of(rt, "nextTick"), try work_function(rt, tick_work));
+    try object.set_property(rt, global_object, process_key, fake_process);
     const callbackify = try property(rt, util, "callbackify");
     const fulfilled = promise.create_intrinsic_promise(rt);
     promise.resolve_promise(rt, fulfilled, number(1));
@@ -2528,14 +2553,14 @@ test "the module reads the globals it names where the JavaScript read them" {
     const callback_work = make_work(rt, "callback", 2, undefined_value);
     _ = try call(rt, callbackified, &.{try work_function(rt, callback_work)});
     try run_jobs(rt);
-    try object.set_property(rt, global_object, define.key_of(rt, "queueMicrotask"), original_queue);
-    try testing.expectEqual(@as(u64, 1), try work_count(rt, queue_work));
+    try object.set_property(rt, global_object, process_key, original_process);
+    try testing.expectEqual(@as(u64, 1), try work_count(rt, tick_work));
     try testing.expectEqual(@as(u64, 0), try work_count(rt, callback_work));
-    const queue_record = try work_call(rt, queue_work, 0);
-    const queue_arguments = try node_shared.state_get(rt, queue_record, "arguments");
-    const queued = array_module.dense_elements_of(queue_arguments)[0];
-    try expect_function(rt, queued, "", 0, false, false);
-    _ = try call(rt, queued, &.{});
+    const tick_record = try work_call(rt, tick_work, 0);
+    const tick_arguments = array_module.dense_elements_of(try node_shared.state_get(rt, tick_record, "arguments"));
+    try testing.expectEqual(value_module.null_value, tick_arguments[1]);
+    try testing.expectEqual(number(1), tick_arguments[2]);
+    _ = try call(rt, tick_arguments[0], &.{ tick_arguments[1], tick_arguments[2] });
     try testing.expectEqual(@as(u64, 1), try work_count(rt, callback_work));
     const original_promise = try property(rt, global_object, "Promise");
     const promise_marker = object.create_plain_object(rt);
