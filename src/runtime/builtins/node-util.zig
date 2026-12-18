@@ -11,7 +11,7 @@
 // symbols and the module-level values, in its first slot, where JavaScript code cannot
 // reach it. Node's deprecated isArray, the other is* functions, _extend, toUSVString
 // (DEP0044 to DEP0060, DEP0175) and util.types.isNativeError (DEP0197) are left out, as
-// they were. jsn cannot read the environment yet, so util.debuglog never logs and
+// they were. util.debuglog reads NODE_DEBUG from the initial environment, and
 // util.styleText gives text without colors unless its validateStream option is false, as
 // the JavaScript module gave. node-modules.zig evaluates the module by calling
 // evaluate_util here. docs/node-modules.md explains how native modules work.
@@ -30,6 +30,7 @@ const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const operators = @import("../operators.zig");
+const platform_module = @import("../platform.zig");
 const promise = @import("../promise.zig");
 const property_table = @import("../property-table.zig");
 const regexp_builtins = @import("regexp.zig");
@@ -799,6 +800,13 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
     try create_codes_warned(rt, state);
     const deprecate = node_shared.make_plain_function(rt, deprecate_body, "deprecate", 3, state);
     set_state_value(rt, state, "deprecate", deprecate);
+    try initialize_debug_env_from_platform(rt, state);
+    const string_prototype = runtime_state.intrinsic(rt, .string_prototype);
+    const upper_key = define.key_of(rt, "toUpperCase");
+    const to_upper_case = try conversions.get_value_property(rt, string_prototype, upper_key);
+    set_state_value(rt, state, "stringToUpperCase", to_upper_case);
+    const noop = make_closure_function(rt, debug_noop_body, "noop", 0, state);
+    set_state_value(rt, state, "debugNoop", noop);
     const debuglog = node_shared.make_plain_function(rt, debuglog_body, "debuglog", 2, state);
     set_state_value(rt, state, "debuglog", debuglog);
     set_state_value(rt, state, "debug", debuglog);
@@ -2370,20 +2378,212 @@ pub fn emit_deprecation_warning(rt: *Runtime, held: Value) Thrown!void {
 }
 
 //
-// debuglog(set, cb): gives a logger function that gives undefined, with an enabled accessor
-// defined through the global Object.defineProperty, enumerable and configurable, whose
-// getter gives false. Node's debuglog logs when the NODE_DEBUG environment variable
-// names its section; jsn cannot read the environment yet, so its logger is never
-// enabled, as the JavaScript module gave. The arguments take no part and are not
-// validated, as they were not there.
+// initializeDebugEnv(debugEnv): sets up the module-level state debuglog reads, from
+// `debug_env`, the initial value of the NODE_DEBUG environment variable. node calls it
+// while it starts, before user code runs; jsn calls it when the module is evaluated,
+// with the value the platform gives for the process's initial environment, so a
+// program that sets process.env.NODE_DEBUG does not change it, as in node. debugImpls is
+// an object with no prototype. When debugEnv is set and not empty, the characters
+// |\{}()[]^$+?. are escaped, each * becomes .* and each comma $|^, and testEnabled tests
+// a section against the RegExp ^...$ with the i flag, made with the RegExp constructor
+// and tested with RegExp.prototype.exec as jsn's runtime first defined them, as node's
+// primordials are; otherwise no section is enabled. A value that does not fit in
+// debug_env_limit bytes is treated as not set.
+//
+pub const debug_env_limit = 4096;
+
+pub fn initialize_debug_env(rt: *Runtime, state: Value, debug_env: ?[]const u8) Thrown!void {
+    assert(value_module.is_object(state));
+    const impls = object.create_object(rt, value_module.null_value);
+    set_state_value(rt, state, "debugImpls", impls);
+    set_state_value(rt, state, "debugEnvRegex", undefined_value);
+    const env = debug_env orelse return;
+    if (env.len == 0) {
+        return;
+    }
+    assert(env.len <= debug_env_limit);
+    var buffer: [debug_env_limit * 2 + 2]u8 = undefined;
+    var length: usize = 0;
+    buffer[length] = '^';
+    length += 1;
+    for (env) |byte| {
+        switch (byte) {
+            '|', '\\', '{', '}', '(', ')', '[', ']', '^', '$', '+', '?', '.' => {
+                buffer[length] = '\\';
+                buffer[length + 1] = byte;
+                length += 2;
+            },
+            '*' => {
+                buffer[length] = '.';
+                buffer[length + 1] = '*';
+                length += 2;
+            },
+            ',' => {
+                buffer[length] = '$';
+                buffer[length + 1] = '|';
+                buffer[length + 2] = '^';
+                length += 3;
+            },
+            else => {
+                buffer[length] = byte;
+                length += 1;
+            },
+        }
+    }
+    buffer[length] = '$';
+    length += 1;
+    const pattern = node_shared.text_value(rt, buffer[0..length]);
+    const flags = node_shared.text_value(rt, "i");
+    const constructor = runtime_state.intrinsic(rt, .regexp_constructor);
+    const regex = try function.construct(rt, constructor, &.{ pattern, flags }, constructor);
+    assert(value_module.is_object(regex));
+    set_state_value(rt, state, "debugEnvRegex", regex);
+}
+
+//
+// Reads the initial value of NODE_DEBUG from the platform and calls initialize_debug_env
+// with it.
+//
+pub fn initialize_debug_env_from_platform(rt: *Runtime, state: Value) Thrown!void {
+    var buffer: [debug_env_limit]u8 = undefined;
+    const name = "NODE_DEBUG";
+    const env = platform_module.environment_variable(&rt.platform, name, &buffer);
+    try initialize_debug_env(rt, state, env);
+}
+
+//
+// testEnabled(str): whether NODE_DEBUG names section `set`: RegExp.prototype.exec of the
+// regex initialize_debug_env made gives something other than null, and false when
+// NODE_DEBUG was not set.
+//
+pub fn test_enabled(rt: *Runtime, state: Value, set: Value) Thrown!bool {
+    assert(value_module.is_object(state));
+    const regex = try module_value(rt, state, "debugEnvRegex");
+    if (regex == undefined_value) {
+        return false;
+    }
+    const exec = runtime_state.intrinsic(rt, .regexp_prototype_exec);
+    const matched = try function.call(rt, exec, regex, &.{set});
+    return matched != value_module.null_value;
+}
+
+//
+// emitWarningIfNeeded(set): warns through process.emitWarning, read where the
+// JavaScript read it, that NODE_DEBUG set to http or http2 can expose sensitive data.
+//
+pub fn emit_warning_if_needed(rt: *Runtime, set: Value) Thrown!void {
+    const sections = [_][]const u8{ "HTTP", "HTTP2" };
+    const lower_names = [_][]const u8{ "http", "http2" };
+    for (sections, lower_names) |section, lower| {
+        if (!conversions.same_value(rt, node_shared.text_value(rt, section), set)) {
+            continue;
+        }
+        var buffer: [200]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "Setting the NODE_DEBUG environment variable " ++
+            "to '{s}' can expose sensitive data (such as passwords, tokens and " ++
+            "authentication headers) in the resulting log.", .{lower}) catch unreachable;
+        const process = try node_shared.read_global(rt, "process");
+        const message = node_shared.text_value(rt, text);
+        _ = try node_shared.call_method(rt, process, "emitWarning", &.{message});
+        return;
+    }
+}
+
+//
+// debuglogImpl(enabled, set): the function debugImpls holds for section `set`, made the
+// first time: when the section is enabled, a function named debug that reads
+// process.pid now and warns for HTTP and HTTP2, and otherwise the module's noop.
+//
+pub fn debuglog_impl(rt: *Runtime, state: Value, enabled: bool, set: Value) Thrown!Value {
+    assert(value_module.is_object(state));
+    const impls = try module_value(rt, state, "debugImpls");
+    const key = try conversions.to_property_key(rt, set);
+    const existing = try conversions.get_value_property(rt, impls, key);
+    if (existing == undefined_value) {
+        var made: Value = undefined;
+        if (enabled) {
+            const process = try node_shared.read_global(rt, "process");
+            const pid = try conversions.get_value_property(rt, process, define.key_of(rt, "pid"));
+            try emit_warning_if_needed(rt, set);
+            const held = node_shared.make_state(rt);
+            set_state_value(rt, held, "moduleState", state);
+            set_state_value(rt, held, "set", set);
+            set_state_value(rt, held, "pid", pid);
+            made = node_shared.make_plain_function(rt, debug_impl_body, "debug", 0, held);
+        } else {
+            made = try module_value(rt, state, "debugNoop");
+        }
+        try assign_value(rt, impls, key, made);
+    }
+    return conversions.get_value_property(rt, impls, key);
+}
+
+//
+// The function debuglogImpl makes for an enabled section: writes "<set> <pid>: <message>"
+// and a newline to process.stderr, with the arguments formatted by formatWithOptions and
+// the pid by inspect, both with colors set to what internal/util/colors' shouldColorize
+// gives for process.stderr, which is false in jsn. Gives undefined.
+//
+pub fn debug_impl_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const held = node_shared.state_of(call);
+    const state = try held_value(rt, held, "moduleState");
+    const set = try held_value(rt, held, "set");
+    const pid = try held_value(rt, held, "pid");
+    const options = object.create_plain_object(rt);
+    const colors = value_module.false_value;
+    node_shared.define_data(rt, options, "colors", colors, attribute.default_data);
+    const gpa = runtime_state.system_allocator(rt);
+    const arguments = gpa.alloc(Value, call.arguments.len + 1) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    defer gpa.free(arguments);
+    arguments[0] = options;
+    @memcpy(arguments[1..], call.arguments);
+    const message = try call_module_value(rt, state, "formatWithOptions", arguments);
+    const pid_options = object.create_plain_object(rt);
+    node_shared.define_data(rt, pid_options, "colors", colors, attribute.default_data);
+    const colored_pid = try call_module_value(rt, state, "inspect", &.{ pid, pid_options });
+    const template = node_shared.text_value(rt, "%s %s: %s\n");
+    const format_arguments = [_]Value{ template, set, colored_pid, message };
+    const line = try call_module_value(rt, state, "format", &format_arguments);
+    const process = try node_shared.read_global(rt, "process");
+    const stderr = try conversions.get_value_property(rt, process, define.key_of(rt, "stderr"));
+    _ = try node_shared.call_method(rt, stderr, "write", &.{line});
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// The module's noop, the arrow function debugImpls holds for a section that is not
+// enabled: gives undefined.
+//
+pub fn debug_noop_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    assert(value_module.is_object(call.callee));
+    _ = rt;
+    return undefined_value;
+}
+
+//
+// debuglog(set, cb): gives a logger function, with an enabled accessor defined through the
+// global Object.defineProperty, enumerable and configurable. The logger's state holds
+// set, cb, enabled, which is undefined until init runs, and debug, the function the
+// first call of the logger replaces with debuglogImpl's. The arguments are not validated,
+// as node does not validate them.
 //
 pub fn debuglog_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
     assert(object.is_callable(call.callee));
     const state = node_shared.state_of(call);
-    const logger = node_shared.make_plain_function(rt, logger_body, "logger", 0, state);
+    const held = node_shared.make_state(rt);
+    set_state_value(rt, held, "moduleState", state);
+    set_state_value(rt, held, "set", argument(call, 0));
+    set_state_value(rt, held, "cb", argument(call, 1));
+    set_state_value(rt, held, "enabled", undefined_value);
+    set_state_value(rt, held, "debug", undefined_value);
+    set_state_value(rt, held, "tested", value_module.false_value);
+    const logger = make_closure_function(rt, logger_body, "logger", 0, held);
     const define_property = try global_method(rt, "Object", "defineProperty");
-    const getter = make_closure_function(rt, logger_enabled_getter, "get", 0, state);
+    const getter = make_closure_function(rt, logger_enabled_getter, "get", 0, held);
     const descriptor = object.create_plain_object(rt);
     node_shared.define_data(rt, descriptor, "get", getter, attribute.default_data);
     const configurable = value_module.true_value;
@@ -2397,23 +2597,78 @@ pub fn debuglog_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// One call of a debuglog logger: gives undefined, since the logger is
-// never enabled.
+// init(): upper-cases set with String.prototype.toUpperCase as jsn's runtime first defined
+// it, which throws for undefined and null, and sets enabled to testEnabled(set).
 //
-pub fn logger_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    assert(value_module.is_object(call.callee));
-    return node_shared.finish_construct(made, undefined_value);
+pub fn debuglog_init(rt: *Runtime, held: Value) Thrown!void {
+    const state = try held_value(rt, held, "moduleState");
+    const to_upper_case = try module_value(rt, state, "stringToUpperCase");
+    const set = try function.call(rt, to_upper_case, try held_value(rt, held, "set"), &.{});
+    set_state_value(rt, held, "set", set);
+    const enabled = try test_enabled(rt, state, set);
+    set_state_value(rt, held, "enabled", value_module.from_boolean(enabled));
 }
 
 //
-// The getter of a debuglog logger's enabled property: false, since jsn cannot read the
-// environment that would enable the logger.
+// One call of a debuglog logger: gives undefined when enabled is false. Otherwise the
+// first call runs init, replaces debug with debuglogImpl's function and, when cb is a
+// function, defines an enabled accessor on that function, enumerable and configurable,
+// whose getter gives enabled, and calls cb with it; every call then gives what debug
+// gives for the arguments.
+//
+pub fn logger_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    assert(value_module.is_object(call.callee));
+    const held = node_shared.state_of(call);
+    if (try held_value(rt, held, "enabled") == value_module.false_value) {
+        return undefined_value;
+    }
+    var debug = try held_value(rt, held, "debug");
+    if (debug == undefined_value) {
+        try debuglog_init(rt, held);
+        const state = try held_value(rt, held, "moduleState");
+        const enabled = try held_value(rt, held, "enabled") == value_module.true_value;
+        debug = try debuglog_impl(rt, state, enabled, try held_value(rt, held, "set"));
+        set_state_value(rt, held, "debug", debug);
+        const cb = try held_value(rt, held, "cb");
+        if (object.is_callable(cb)) {
+            const define_property = try global_method(rt, "Object", "defineProperty");
+            const getter = make_closure_function(rt, debug_enabled_getter, "get", 0, held);
+            const descriptor = object.create_plain_object(rt);
+            node_shared.define_data(rt, descriptor, "get", getter, attribute.default_data);
+            const yes = value_module.true_value;
+            node_shared.define_data(rt, descriptor, "configurable", yes, attribute.default_data);
+            node_shared.define_data(rt, descriptor, "enumerable", yes, attribute.default_data);
+            const enabled_name = node_shared.text_value(rt, "enabled");
+            const define_arguments = [_]Value{ debug, enabled_name, descriptor };
+            _ = try call_global_method(rt, define_property, &define_arguments);
+            _ = try function.call(rt, cb, undefined_value, &.{debug});
+        }
+    }
+    return function.call(rt, debug, undefined_value, call.arguments);
+}
+
+//
+// The getter of a debuglog logger's enabled property: runs init the first time and gives
+// enabled.
 //
 pub fn logger_enabled_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(call.callee));
-    _ = rt;
-    return value_module.false_value;
+    const held = node_shared.state_of(call);
+    if (try held_value(rt, held, "tested") == value_module.false_value) {
+        try debuglog_init(rt, held);
+        set_state_value(rt, held, "tested", value_module.true_value);
+    }
+    return held_value(rt, held, "enabled");
+}
+
+//
+// The getter of the enabled property a logger's first call defines on debuglogImpl's
+// function when cb is a function: gives enabled.
+//
+pub fn debug_enabled_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    assert(value_module.is_object(call.callee));
+    const held = node_shared.state_of(call);
+    return held_value(rt, held, "enabled");
 }
 
 //
