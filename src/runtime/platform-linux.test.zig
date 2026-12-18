@@ -553,3 +553,613 @@ test "__directory_record reads a getdents64 record" {
     @memset(bytes[19..24], 'x');
     try testing.expect(platform_linux.__directory_record(&bytes) == null);
 }
+
+//
+// Checks apply_terminal_mode clears the flags node's tty modes clear, mode
+// 2 clearing output post-processing where mode 3 keeps it, and the size
+// and mode workings refuse a descriptor that is no terminal while mode
+// zero with no saved settings does no work.
+//
+test "terminal mode changes a termios and refuses no terminal" {
+    //
+    // A termios holding every flag bit gives the cleared input, local and
+    // control words, with VMIN one and VTIME zero.
+    //
+    var settings: [64]u8 = std.mem.zeroes([64]u8);
+    for (0..4) |index| {
+        platform_linux.set_termios_word(&settings, @intCast(index * 4), 0xffffffff);
+    }
+    platform_linux.apply_terminal_mode(&settings, 3);
+    try testing.expectEqual(
+        @as(u32, 0xfffffa14),
+        platform_linux.termios_word(&settings, 0),
+    );
+    try testing.expectEqual(
+        @as(u32, 0xffffffff),
+        platform_linux.termios_word(&settings, 4),
+    );
+    try testing.expectEqual(
+        @as(u32, 0xfffffeff),
+        platform_linux.termios_word(&settings, 8),
+    );
+    try testing.expectEqual(
+        @as(u32, 0xffff7fb4),
+        platform_linux.termios_word(&settings, 12),
+    );
+    try testing.expectEqual(@as(u8, 0), settings[17 + 5]);
+    try testing.expectEqual(@as(u8, 1), settings[17 + 6]);
+    platform_linux.apply_terminal_mode(&settings, 2);
+    try testing.expectEqual(
+        @as(u32, 0xfffffffe),
+        platform_linux.termios_word(&settings, 4),
+    );
+    if (builtin.os.tag == .linux) {
+        var columns: u32 = 0;
+        var rows: u32 = 0;
+        try testing.expect(platform_linux.terminal_size(99, &columns, &rows) < 0);
+        var saved: [72]u8 = std.mem.zeroes([72]u8);
+        var saved_valid = false;
+        try testing.expectEqual(
+            @as(i32, 0),
+            platform_linux.terminal_set_mode(99, 0, &saved, &saved_valid),
+        );
+        try testing.expect(platform_linux.terminal_set_mode(99, 3, &saved, &saved_valid) < 0);
+        try testing.expect(!saved_valid);
+    }
+}
+
+//
+// The state the dns_exchange test's loopback server thread fills: the socket it reads
+// the query from, the query it received and whether a call of its failed.
+//
+const DnsTestServer = struct {
+    descriptor: i32,
+    query: [64]u8,
+    query_length: u32,
+    failed: bool,
+};
+
+//
+// Reads one datagram on the test server's socket, records it and sends the fixed
+// response datagram back to the sender, for the dns_exchange test.
+//
+fn dns_test_server(server: *DnsTestServer) void {
+    const linux = std.os.linux;
+    var source: linux.sockaddr.in = undefined;
+    var source_length: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+    const received = linux.recvfrom(
+        server.descriptor,
+        &server.query,
+        server.query.len,
+        0,
+        @ptrCast(&source),
+        &source_length,
+    );
+    if (linux.errno(received) != .SUCCESS) {
+        server.failed = true;
+        return;
+    }
+    server.query_length = @intCast(received);
+    const response = "response-bytes";
+    const sent = linux.sendto(
+        server.descriptor,
+        response,
+        response.len,
+        0,
+        @ptrCast(&source),
+        source_length,
+    );
+    if (linux.errno(sent) != .SUCCESS or sent != response.len) {
+        server.failed = true;
+    }
+}
+
+//
+// Checks dns_exchange on Linux sends one UDP datagram to a loopback server in this
+// process and returns the response datagram it sends back, and returns -1 when the
+// same server sends no response within the timeout. The test skips itself where a
+// probe datagram is refused with EPERM or EACCES, as some sandboxes refuse every UDP
+// send. __dns_error_number reports EPERM as -13 and every other errno as its negative,
+// so -1 means only the timeout.
+//
+test "dns_exchange exchanges one datagram with a loopback server" {
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    const linux = std.os.linux;
+    const opened = linux.socket(linux.AF.INET, linux.SOCK.DGRAM, 0);
+    try testing.expectEqual(linux.E.SUCCESS, linux.errno(opened));
+    const descriptor: i32 = @intCast(opened);
+    defer _ = linux.close(descriptor);
+    const bind_address: linux.sockaddr.in = .{
+        .family = linux.AF.INET,
+        .port = 0,
+        .addr = @bitCast([4]u8{ 127, 0, 0, 1 }),
+    };
+    const bound = linux.bind(
+        descriptor,
+        @ptrCast(&bind_address),
+        @sizeOf(linux.sockaddr.in),
+    );
+    try testing.expectEqual(linux.E.SUCCESS, linux.errno(bound));
+    var bound_address: linux.sockaddr.in = undefined;
+    var bound_length: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+    const named = linux.getsockname(
+        descriptor,
+        @ptrCast(&bound_address),
+        &bound_length,
+    );
+    try testing.expectEqual(linux.E.SUCCESS, linux.errno(named));
+    const port = std.mem.bigToNative(u16, bound_address.port);
+    try testing.expect(port != 0);
+
+    // Some sandboxes refuse every UDP send with EPERM. Probe with one datagram to the
+    // server, drain it, and skip the test where the probe is refused, because the
+    // exchange cannot run there at all.
+    const probe_opened = linux.socket(linux.AF.INET, linux.SOCK.DGRAM, 0);
+    try testing.expectEqual(linux.E.SUCCESS, linux.errno(probe_opened));
+    const probe_descriptor: i32 = @intCast(probe_opened);
+    const probe_sent = linux.sendto(
+        probe_descriptor,
+        "probe",
+        5,
+        0,
+        @ptrCast(&bound_address),
+        @sizeOf(linux.sockaddr.in),
+    );
+    _ = linux.close(probe_descriptor);
+    if (linux.errno(probe_sent) == .PERM or linux.errno(probe_sent) == .ACCES) {
+        return error.SkipZigTest;
+    }
+    try testing.expectEqual(linux.E.SUCCESS, linux.errno(probe_sent));
+    var probe_buffer: [16]u8 = undefined;
+    const probe_received = linux.recvfrom(
+        descriptor,
+        &probe_buffer,
+        probe_buffer.len,
+        0,
+        null,
+        null,
+    );
+    try testing.expectEqual(linux.E.SUCCESS, linux.errno(probe_received));
+    try testing.expectEqualStrings("probe", probe_buffer[0..probe_received]);
+
+    var server: DnsTestServer = .{
+        .descriptor = descriptor,
+        .query = undefined,
+        .query_length = 0,
+        .failed = false,
+    };
+    const thread = try std.Thread.spawn(.{}, dns_test_server, .{&server});
+    var record: platform.Platform = undefined;
+    platform.init_platform(&record, .linux, @ptrFromInt(@alignOf(u64)));
+    var response: [64]u8 = undefined;
+    const count = platform.dns_exchange(
+        &record,
+        "127.0.0.1",
+        port,
+        "query-bytes",
+        &response,
+        5000,
+    );
+    if (count < 0) {
+        _ = linux.shutdown(descriptor, linux.SHUT.RDWR);
+    }
+    thread.join();
+    try testing.expect(!server.failed);
+    try testing.expectEqualStrings(
+        "query-bytes",
+        server.query[0..server.query_length],
+    );
+    try testing.expectEqual(@as(i64, 14), count);
+    try testing.expectEqualStrings("response-bytes", response[0..@intCast(count)]);
+
+    const timed_out = platform.dns_exchange(
+        &record,
+        "127.0.0.1",
+        port,
+        "query-bytes",
+        &response,
+        50,
+    );
+    try testing.expectEqual(@as(i64, -1), timed_out);
+}
+
+//
+// Checks __dns_error_number maps EPERM to -13 and leaves other errno values as their
+// negative.
+//
+test "__dns_error_number maps EPERM to the access denied error" {
+    try testing.expectEqual(@as(i64, -13), platform_linux.__dns_error_number(1));
+    try testing.expectEqual(@as(i64, -22), platform_linux.__dns_error_number(22));
+    try testing.expectEqual(@as(i64, -111), platform_linux.__dns_error_number(111));
+}
+
+//
+// Checks the child process system call numbers are the kernel's numbers for the
+// processor this code is compiled for, and that waiting for a process that is not a
+// child and setting a descriptor that is not open to nonblocking report their errno.
+//
+test "child process system call numbers and errors" {
+    const numbers = platform_linux.numbers;
+    if (builtin.cpu.arch == .x86_64) {
+        try testing.expectEqual(@as(u64, 56), numbers.clone);
+        try testing.expectEqual(@as(u64, 59), numbers.execve);
+        try testing.expectEqual(@as(u64, 293), numbers.pipe2);
+        try testing.expectEqual(@as(u64, 33), numbers.dup2_or_dup3);
+        try testing.expectEqual(@as(u64, 72), numbers.fcntl);
+        try testing.expectEqual(@as(u64, 112), numbers.setsid);
+        try testing.expectEqual(@as(u64, 61), numbers.wait4);
+        try testing.expectEqual(@as(u64, 53), numbers.socketpair);
+        try testing.expectEqual(@as(u64, 14), numbers.rt_sigprocmask);
+    } else {
+        try testing.expectEqual(@as(u64, 220), numbers.clone);
+        try testing.expectEqual(@as(u64, 221), numbers.execve);
+        try testing.expectEqual(@as(u64, 59), numbers.pipe2);
+        try testing.expectEqual(@as(u64, 24), numbers.dup2_or_dup3);
+        try testing.expectEqual(@as(u64, 25), numbers.fcntl);
+        try testing.expectEqual(@as(u64, 157), numbers.setsid);
+        try testing.expectEqual(@as(u64, 260), numbers.wait4);
+        try testing.expectEqual(@as(u64, 199), numbers.socketpair);
+        try testing.expectEqual(@as(u64, 135), numbers.rt_sigprocmask);
+    }
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    var exit: platform.ChildExit = .{
+        .exited = false,
+        .code = 0,
+        .signal = 0,
+    };
+    try testing.expectEqual(@as(i32, 10), platform_linux.child_wait(-1, true, &exit));
+    try testing.expectEqual(
+        @as(i32, 9),
+        platform_linux.child_set_nonblocking(-1, true),
+    );
+}
+
+
+//
+// Checks the socket address conversion: IPv4, IPv6 with its flow label and scope id, a
+// Unix domain path and a Linux abstract path write the kernel layout and read back as
+// the same endpoint, an endpoint the interface refuses is EINVAL, a path past 107 bytes
+// is ENAMETOOLONG, and an address of a family the interface does not report is
+// EAFNOSUPPORT.
+//
+test "__socket_address and __socket_endpoint_from round-trip" {
+    var buffer: [platform_linux.socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    var endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    endpoint.family = 4;
+    endpoint.port = 8080;
+    @memcpy(endpoint.bytes[0..4], &[_]u8{ 192, 0, 2, 1 });
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_address(&endpoint, &buffer, &length),
+    );
+    try testing.expectEqual(@as(u32, 16), length);
+    try testing.expectEqual(@as(u8, 2), buffer[0]);
+    try testing.expectEqual(@as(u8, 0x1f), buffer[2]);
+    try testing.expectEqual(@as(u8, 0x90), buffer[3]);
+    var read_back: platform.SocketEndpoint = undefined;
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_endpoint_from(&buffer, length, &read_back),
+    );
+    try testing.expectEqual(@as(u32, 8080), read_back.port);
+    try testing.expectEqualSlices(u8, &.{ 192, 0, 2, 1 }, read_back.bytes[0..4]);
+
+    endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    endpoint.family = 6;
+    endpoint.port = 443;
+    endpoint.flowlabel = 0xabcde;
+    endpoint.scope_id = 7;
+    endpoint.bytes[0] = 0xfe;
+    endpoint.bytes[1] = 0x80;
+    endpoint.bytes[15] = 1;
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_address(&endpoint, &buffer, &length),
+    );
+    try testing.expectEqual(@as(u32, 28), length);
+    try testing.expectEqual(@as(u8, 10), buffer[0]);
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_endpoint_from(&buffer, length, &read_back),
+    );
+    try testing.expectEqual(@as(u32, 0xabcde), read_back.flowlabel);
+    try testing.expectEqual(@as(u32, 7), read_back.scope_id);
+
+    endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    @memcpy(endpoint.path[0..9], "/tmp/a.so");
+    endpoint.path_length = 9;
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_address(&endpoint, &buffer, &length),
+    );
+    try testing.expectEqual(@as(u32, 12), length);
+    try testing.expectEqual(@as(u8, 0), buffer[11]);
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_endpoint_from(&buffer, length, &read_back),
+    );
+    try testing.expectEqualStrings("/tmp/a.so", read_back.path[0..read_back.path_length]);
+
+    endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    endpoint.path[1] = 'a';
+    endpoint.path_length = 2;
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_address(&endpoint, &buffer, &length),
+    );
+    try testing.expectEqual(@as(u32, 4), length);
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_endpoint_from(&buffer, length, &read_back),
+    );
+    try testing.expectEqual(@as(u32, 2), read_back.path_length);
+    try testing.expectEqual(@as(u8, 0), read_back.path[0]);
+
+    endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    endpoint.family = 5;
+    try testing.expectEqual(
+        platform_linux.error_invalid_argument,
+        platform_linux.__socket_address(&endpoint, &buffer, &length),
+    );
+    endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    @memset(&endpoint.path, 'a');
+    endpoint.path_length = 108;
+    try testing.expectEqual(
+        platform_linux.error_name_too_long,
+        platform_linux.__socket_address(&endpoint, &buffer, &length),
+    );
+    @memset(&buffer, 0);
+    buffer[0] = 99;
+    try testing.expectEqual(
+        platform_linux.error_family_not_supported,
+        platform_linux.__socket_endpoint_from(&buffer, 16, &read_back),
+    );
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_endpoint_from(&buffer, 0, &read_back),
+    );
+    try testing.expectEqual(@as(u32, 0), read_back.family);
+}
+
+//
+// Checks __socket_hosts_lookup reads /etc/hosts text: the address of a line is given for
+// each name on it, ignoring case and comments, both families are collected, the family
+// hint keeps one, and a name on no line adds no endpoint.
+//
+test "__socket_hosts_lookup reads hosts text" {
+    const text = "# a comment\n" ++
+        "127.0.0.1 localhost loopback\n" ++
+        "::1 localhost ip6-localhost\n" ++
+        "192.0.2.5 Example.COM # trailing comment\n" ++
+        "not-an-address broken.example\n";
+    var out: [4]platform.SocketEndpoint = undefined;
+    var count = platform_linux.__socket_hosts_lookup(text, "LOCALHOST", 80, 0, &out, 0);
+    try testing.expectEqual(@as(u32, 2), count);
+    try testing.expectEqual(@as(u32, 4), out[0].family);
+    try testing.expectEqual(@as(u32, 6), out[1].family);
+    try testing.expectEqual(@as(u32, 80), out[0].port);
+    count = platform_linux.__socket_hosts_lookup(text, "localhost", 80, 6, &out, 0);
+    try testing.expectEqual(@as(u32, 1), count);
+    try testing.expectEqual(@as(u32, 6), out[0].family);
+    count = platform_linux.__socket_hosts_lookup(text, "example.com", 443, 0, &out, 0);
+    try testing.expectEqual(@as(u32, 1), count);
+    try testing.expectEqualSlices(u8, &.{ 192, 0, 2, 5 }, out[0].bytes[0..4]);
+    count = platform_linux.__socket_hosts_lookup(text, "missing.example", 80, 0, &out, 0);
+    try testing.expectEqual(@as(u32, 0), count);
+}
+
+//
+// Checks __socket_resolv_parse reads /etc/resolv.conf text: the name servers in order,
+// the search domains, the ndots, timeout and attempts options cut to their ranges, the
+// domain line standing in for a search line, and the loopback server and defaults of an
+// empty file.
+//
+test "__socket_resolv_parse reads resolv.conf text" {
+    const text = "# a comment\n" ++
+        "nameserver 192.0.2.53\n" ++
+        "nameserver 2001:db8::53\n" ++
+        "search example.com example.org\n" ++
+        "options ndots:2 timeout:3 attempts:4 rotate\n";
+    var config: platform_linux.ResolvConfig = undefined;
+    platform_linux.__socket_resolv_parse(text, &config);
+    try testing.expectEqual(@as(u32, 2), config.server_count);
+    try testing.expectEqual(@as(u32, 4), config.servers[0].family);
+    try testing.expectEqual(@as(u32, 53), config.servers[0].port);
+    try testing.expectEqual(@as(u32, 6), config.servers[1].family);
+    try testing.expectEqual(@as(u32, 2), config.search_count);
+    try testing.expectEqualStrings(
+        "example.com",
+        config.search_domains[0][0..config.search_lengths[0]],
+    );
+    try testing.expectEqual(@as(u32, 2), config.ndots);
+    try testing.expectEqual(@as(u32, 3), config.timeout_seconds);
+    try testing.expectEqual(@as(u32, 4), config.attempts);
+
+    platform_linux.__socket_resolv_parse(
+        "domain example.net\noptions ndots:99 timeout:0 attempts:99\n",
+        &config,
+    );
+    try testing.expectEqual(@as(u32, 1), config.server_count);
+    try testing.expectEqualSlices(u8, &.{ 127, 0, 0, 1 }, config.servers[0].bytes[0..4]);
+    try testing.expectEqual(@as(u32, 1), config.search_count);
+    try testing.expectEqualStrings(
+        "example.net",
+        config.search_domains[0][0..config.search_lengths[0]],
+    );
+    try testing.expectEqual(@as(u32, 15), config.ndots);
+    try testing.expectEqual(@as(u32, 1), config.timeout_seconds);
+    try testing.expectEqual(@as(u32, 5), config.attempts);
+
+    platform_linux.__socket_resolv_parse("", &config);
+    try testing.expectEqual(@as(u32, 1), config.ndots);
+    try testing.expectEqual(@as(u32, 5), config.timeout_seconds);
+    try testing.expectEqual(@as(u32, 2), config.attempts);
+    try testing.expectEqual(@as(u32, 0), config.search_count);
+}
+
+//
+// Checks the DNS packet reading: a query packet holds the id, the recursion bit, the
+// question and the OPT record; an answer with a compressed name gives its address
+// endpoint; a CNAME answer gives the name it points at; the not-known, server failure
+// and cut-short answers give their codes; and an answer to another query is refused.
+//
+test "DNS query and answer packets read" {
+    var packet_buffer: [512]u8 = undefined;
+    const packet_length = platform_linux.__socket_dns_query_packet(
+        "example.com",
+        platform_linux.dns_type_address,
+        0x1234,
+        &packet_buffer,
+    );
+    try testing.expect(packet_length > 12);
+    try testing.expectEqual(
+        @as(u16, 0x1234),
+        std.mem.readInt(u16, packet_buffer[0..2], .big),
+    );
+    try testing.expectEqual(@as(u8, 7), packet_buffer[12]);
+    try testing.expectEqualStrings("example", packet_buffer[13..20]);
+
+    var answer: [512]u8 = std.mem.zeroes([512]u8);
+    @memcpy(answer[0..packet_length], packet_buffer[0..packet_length]);
+    std.mem.writeInt(u16, answer[2..4], 0x8180, .big);
+    std.mem.writeInt(u16, answer[6..8], 1, .big);
+    std.mem.writeInt(u16, answer[10..12], 0, .big);
+    const question_end = platform_linux.__socket_dns_skip_name(
+        answer[0..packet_length],
+        12,
+    ).? + 4;
+    var offset = question_end;
+    answer[offset] = 0xc0;
+    answer[offset + 1] = 12;
+    offset += 2;
+    std.mem.writeInt(u16, answer[offset..][0..2], 1, .big);
+    std.mem.writeInt(u16, answer[offset + 2 ..][0..2], 1, .big);
+    std.mem.writeInt(u32, answer[offset + 4 ..][0..4], 300, .big);
+    std.mem.writeInt(u16, answer[offset + 8 ..][0..2], 4, .big);
+    offset += 10;
+    @memcpy(answer[offset .. offset + 4], &[_]u8{ 192, 0, 2, 9 });
+    offset += 4;
+    var out: [4]platform.SocketEndpoint = undefined;
+    var out_count: u32 = 0;
+    var canonical_buffer: [512]u8 = undefined;
+    var canonical_length: u32 = 0;
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_linux.__socket_dns_parse_answer(
+            answer[0..offset],
+            0x1234,
+            "example.com",
+            platform_linux.dns_type_address,
+            80,
+            &out,
+            &out_count,
+            &canonical_buffer,
+            &canonical_length,
+        ),
+    );
+    try testing.expectEqual(@as(u32, 1), out_count);
+    try testing.expectEqualSlices(u8, &.{ 192, 0, 2, 9 }, out[0].bytes[0..4]);
+    try testing.expectEqual(@as(u32, 80), out[0].port);
+
+    out_count = 0;
+    try testing.expectEqual(
+        @as(i32, -4),
+        platform_linux.__socket_dns_parse_answer(
+            answer[0..offset],
+            0x9999,
+            "example.com",
+            platform_linux.dns_type_address,
+            80,
+            &out,
+            &out_count,
+            &canonical_buffer,
+            &canonical_length,
+        ),
+    );
+    std.mem.writeInt(u16, answer[2..4], 0x8183, .big);
+    try testing.expectEqual(
+        @as(i32, -2),
+        platform_linux.__socket_dns_parse_answer(
+            answer[0..offset],
+            0x1234,
+            "example.com",
+            platform_linux.dns_type_address,
+            80,
+            &out,
+            &out_count,
+            &canonical_buffer,
+            &canonical_length,
+        ),
+    );
+    std.mem.writeInt(u16, answer[2..4], 0x8182, .big);
+    try testing.expectEqual(
+        @as(i32, -3),
+        platform_linux.__socket_dns_parse_answer(
+            answer[0..offset],
+            0x1234,
+            "example.com",
+            platform_linux.dns_type_address,
+            80,
+            &out,
+            &out_count,
+            &canonical_buffer,
+            &canonical_length,
+        ),
+    );
+    std.mem.writeInt(u16, answer[2..4], 0x8380, .big);
+    try testing.expectEqual(
+        @as(i32, 1),
+        platform_linux.__socket_dns_parse_answer(
+            answer[0..offset],
+            0x1234,
+            "example.com",
+            platform_linux.dns_type_address,
+            80,
+            &out,
+            &out_count,
+            &canonical_buffer,
+            &canonical_length,
+        ),
+    );
+
+    var name_buffer: [512]u8 = undefined;
+    const question_name = platform_linux.__socket_dns_name(
+        answer[0..offset],
+        12,
+        &name_buffer,
+    ).?;
+    try testing.expectEqualStrings("example.com", question_name);
+    try testing.expect(platform_linux.__socket_dns_name(answer[0..20], 12, &name_buffer) == null);
+}
+
+//
+// Checks __socket_numeric_attempt tells a mistyped numeric address from a host name,
+// and __socket_config_token reads the tokens of a configuration line past spaces and
+// stops at a comment.
+//
+test "numeric attempts and configuration tokens" {
+    try testing.expect(platform_linux.__socket_numeric_attempt("999.1.1.1"));
+    try testing.expect(platform_linux.__socket_numeric_attempt("1.2.3.4.5"));
+    try testing.expect(!platform_linux.__socket_numeric_attempt("example.com"));
+    try testing.expect(!platform_linux.__socket_numeric_attempt("123abc.example"));
+    try testing.expect(!platform_linux.__socket_numeric_attempt("localhost"));
+    var next: u32 = 0;
+    const line = "  nameserver   192.0.2.53 # comment";
+    try testing.expectEqualStrings(
+        "nameserver",
+        platform_linux.__socket_config_token(line, 0, &next),
+    );
+    try testing.expectEqualStrings(
+        "192.0.2.53",
+        platform_linux.__socket_config_token(line, next, &next),
+    );
+    try testing.expectEqualStrings(
+        "",
+        platform_linux.__socket_config_token(line, next, &next),
+    );
+}

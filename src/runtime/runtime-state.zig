@@ -283,6 +283,32 @@ pub const Job = struct {
     first: Value,
     second: Value,
     third: Value,
+
+    //
+    // The async context the job runs in, captured where the job was queued, or
+    // undefined for the empty context.
+    //
+    async_context: Value = value_module.undefined_value,
+
+    //
+    // The async id the job runs as, or 0 when node's executionAsyncId is 0 there.
+    //
+    async_id: i64 = 0,
+
+    //
+    // The async id that triggered the job's resource.
+    //
+    async_trigger_id: i64 = 0,
+
+    //
+    // The resource the job runs as, or undefined.
+    //
+    async_resource: Value = value_module.undefined_value,
+
+    //
+    // The async id whose destroy hooks run after the job, for a microtask, or 0.
+    //
+    async_destroy_id: i64 = 0,
 };
 
 //
@@ -351,6 +377,17 @@ pub const Timer = struct {
     referenced: u64,
 
     //
+    // The async context the timer callback runs in, captured where it was started.
+    //
+    async_context: Value = value_module.undefined_value,
+
+    //
+    // The timer's async id and the id that triggered it.
+    //
+    async_id: i64 = 0,
+    async_trigger_id: i64 = 0,
+
+    //
     // The index in Runtime.timer_lists of the list the timer waits in, or no_index.
     //
     list: u32,
@@ -417,6 +454,17 @@ pub const Immediate = struct {
     // The extra arguments to pass, as an array, or undefined.
     //
     arguments: Value,
+
+    //
+    // The async context the immediate callback runs in, captured where it was queued.
+    //
+    async_context: Value = value_module.undefined_value,
+
+    //
+    // The immediate's async id and the id that triggered it.
+    //
+    async_id: i64 = 0,
+    async_trigger_id: i64 = 0,
 };
 
 //
@@ -675,6 +723,99 @@ pub const Runtime = struct {
     // default so the Runtime literal in realm.zig need not name it.
     //
     signal_listeners: u32 = 0,
+
+    //
+    // Whether util.setTraceSigInt last asked for a trace when SIGINT arrives. jsn
+    // keeps no call stack to print, so the flag is recorded and no trace is
+    // written yet. It has a default so the Runtime literal in realm.zig need not
+    // name it.
+    //
+    trace_sig_int: bool = false,
+
+    //
+    // The socket poll hook, set by node:net once it has loaded and undefined before:
+    // the event loop calls it once a turn with the longest it may wait, in
+    // milliseconds, or -1 to wait until a socket is ready. It polls the open
+    // sockets and servers, runs what became ready and returns whether it ran
+    // anything. It has a default so the Runtime literal in realm.zig need not
+    // name it.
+    //
+    io_hook: Value = value_module.undefined_value,
+
+    //
+    // How many open sockets and listening servers keep the event loop alive, which
+    // node:net keeps up to date as sockets and servers open, close, ref and unref.
+    // It has a default so the Runtime literal in realm.zig need not name it.
+    //
+    io_referenced: u32 = 0,
+
+    //
+    // The async context running now: a Map from AsyncLocalStorage instances to their
+    // stores, or undefined for the empty context. async-context.zig captures and
+    // restores it around timers, immediates, ticks, microtasks and promise reactions.
+    //
+    async_context: Value = value_module.undefined_value,
+
+    //
+    // The async id running now (1 for the main script), the id that triggered it, and
+    // the resource it runs as, or undefined for the main script's resource object,
+    // which node:async_hooks makes on first use.
+    //
+    async_execution_id: i64 = 1,
+    async_trigger_id: i64 = 0,
+    async_execution_resource: Value = value_module.undefined_value,
+
+    //
+    // The next async id a resource gets.
+    //
+    async_next_id: u64 = 2,
+
+    //
+    // The async hooks createHook made, as an array of hook records, or undefined
+    // before node:async_hooks loads.
+    //
+    async_hooks: Value = value_module.undefined_value,
+
+    //
+    // How many async hooks are enabled now.
+    //
+    async_hooks_enabled: u64 = 0,
+
+    //
+    // Whether AsyncLocalStorage.enterWith has run, which turns on node's
+    // async context tracking: from then on a microtask runs with its
+    // resource's async id and gets before, after and destroy hooks, where
+    // before that it runs with execution id 0 and no hooks, as node's does.
+    //
+    async_context_active: bool = false,
+
+    //
+    // The async ids whose destroy hooks are queued, as an array of numbers, or
+    // undefined before the first one is queued. The event loop drains it after
+    // the tick and microtask queues, as node calls destroy hooks.
+    //
+    async_destroy_queue: Value = value_module.undefined_value,
+
+    //
+    // The trigger id the next promise made gets instead of the execution id,
+    // for a derived promise, which its source promise triggers, or 0 for none.
+    //
+    async_promise_trigger: i64 = 0,
+
+    //
+    // The AsyncResource class of node:async_hooks once that module loads, or
+    // undefined before it. queueMicrotask makes its resource with it, as node
+    // makes a Microtask AsyncResource.
+    //
+    async_resource_class: Value = value_module.undefined_value,
+
+    //
+    // The symbols node's internal async_hooks puts on resources and tick
+    // objects, made on first use by async-context.zig, or undefined before.
+    //
+    async_id_symbol: Value = value_module.undefined_value,
+    async_trigger_symbol: Value = value_module.undefined_value,
+    async_context_frame_symbol: Value = value_module.undefined_value,
 };
 
 //

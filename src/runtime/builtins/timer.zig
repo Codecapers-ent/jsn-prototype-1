@@ -6,10 +6,13 @@
 
 const std = @import("std");
 const array = @import("../array.zig");
+const async_context = @import("../async-context.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const event_loop = @import("../event-loop.zig");
+const function = @import("../function.zig");
+const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const promise = @import("../promise.zig");
@@ -134,13 +137,73 @@ pub fn clear_immediate(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn queue_microtask(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const callback = argument(call, 0);
     try require_callback(rt, callback);
+    const resource = try make_microtask_resource(rt);
+    var execution_id: i64 = 0;
+    var trigger_id: i64 = 0;
+    var execution_resource = undefined_value;
+    var destroy_id: i64 = 0;
+    if (async_context.hooks_enabled(rt) or rt.async_context_active) {
+        execution_id = resource.async_id;
+        trigger_id = rt.async_execution_id;
+        execution_resource = resource.value;
+        destroy_id = resource.async_id;
+    }
     promise.enqueue_job(rt, .{
         .kind = runtime_state.job_kind.callback,
         .first = callback,
         .second = undefined_value,
         .third = undefined_value,
+        .async_context = rt.async_context,
+        .async_id = execution_id,
+        .async_trigger_id = trigger_id,
+        .async_resource = execution_resource,
+        .async_destroy_id = destroy_id,
     });
     return undefined_value;
+}
+
+//
+// A microtask's resource and its async id.
+//
+pub const MicrotaskResource = struct {
+    //
+    // The resource object executionAsyncResource gives in the microtask.
+    //
+    value: Value,
+
+    //
+    // Its async id.
+    //
+    async_id: i64,
+};
+
+//
+// Makes a microtask's resource: an AsyncResource of type Microtask once
+// node:async_hooks has loaded, as node makes, and a plain object with the
+// next async id before that, which no program can tell apart until it loads
+// the module and reads executionAsyncResource in a microtask.
+//
+pub fn make_microtask_resource(rt: *Runtime) Thrown!MicrotaskResource {
+    if (rt.async_resource_class != undefined_value) {
+        const class = rt.async_resource_class;
+        const type_value = node_shared.text_value(rt, "Microtask");
+        const made = try function.construct(rt, class, &.{type_value}, class);
+        const prototype = try node_shared.property(rt, class, "prototype");
+        const async_id_fn = try node_shared.property(rt, prototype, "asyncId");
+        const id_value = try function.call(rt, async_id_fn, made, &.{});
+        assert(value_module.is_number(id_value));
+        const async_id: i64 = @intFromFloat(value_module.to_number_unchecked(id_value));
+        return .{
+            .value = made,
+            .async_id = async_id,
+        };
+    }
+    const made = object.create_plain_object(rt);
+    const async_id = async_context.allocate_id(rt, "Microtask", made);
+    return .{
+        .value = made,
+        .async_id = async_id,
+    };
 }
 
 //

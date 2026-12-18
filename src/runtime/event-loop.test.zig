@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const array = @import("array.zig");
+const async_context = @import("async-context.zig");
 const event_loop = @import("event-loop.zig");
 const function = @import("function.zig");
 const function_info = @import("function-info.zig");
@@ -118,6 +119,12 @@ test "timers run in order of expiry, lists of one duration share a list" {
     try test_runtime.expect_number(.{ .value = last_argument }, 4);
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_timers(rt, start + 100));
     try testing.expectEqualStrings("baabbb", order[0..order_length]);
+    // The fired timers' destroy hooks keep the loop alive until drained.
+    try testing.expect(event_loop.is_alive(rt));
+    try testing.expectEqual(
+        event_loop.Outcome.completed,
+        event_loop.drain_destroy_hooks(rt),
+    );
     try testing.expect(!event_loop.is_alive(rt));
     try testing.expectEqual(@as(usize, 0), rt.timer_queue.items.len);
     // Freed slots are reused.
@@ -215,6 +222,10 @@ test "an interval repeats until its callback clears it" {
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_timers(rt, start + 20));
     try testing.expectEqualStrings("aca", order[0..order_length]);
     event_loop.clear_timer(rt, interval);
+    try testing.expectEqual(
+        event_loop.Outcome.completed,
+        event_loop.drain_destroy_hooks(rt),
+    );
     try testing.expect(!event_loop.is_alive(rt));
 }
 
@@ -373,12 +384,22 @@ test "signals keep the loop alive and reach the signal hook" {
     try test_runtime.expect_number(.{ .value = last_argument }, 15);
 }
 
-test "sleep_idle adds the time slept to the loop's idle time" {
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    try testing.expectEqual(@as(u64, 0), rt.milestones.loop_idle_nanoseconds);
-    event_loop.sleep_idle(rt, 2 * std.time.ns_per_ms);
-    try testing.expect(rt.milestones.loop_idle_nanoseconds >= 2 * std.time.ns_per_ms);
+test "queued destroy hooks keep the loop alive until drained" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    try testing.expect(!event_loop.is_alive(rt));
+    async_context.queue_destroy(rt, 42);
+    try testing.expect(event_loop.is_alive(rt));
+    try testing.expectEqual(
+        event_loop.Outcome.completed,
+        event_loop.drain_destroy_hooks(rt),
+    );
+    try testing.expect(!async_context.destroy_queued(rt));
+    try testing.expect(!event_loop.is_alive(rt));
+    try testing.expectEqual(
+        event_loop.Outcome.completed,
+        event_loop.drain_destroy_hooks(rt),
+    );
 }

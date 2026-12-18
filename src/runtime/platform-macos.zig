@@ -968,6 +968,23 @@ pub const GetrusageFunction = *const fn (i32, *Rusage) callconv(.c) i32;
 pub const IsattyFunction = *const fn (i32) callconv(.c) i32;
 
 //
+// The signature of ioctl, a variadic function whose one argument here is a
+// pointer.
+//
+pub const IoctlFunction = *const fn (i32, u64, ...) callconv(.c) i32;
+
+//
+// The signature of tcgetattr and tcsetattr, whose second argument points at
+// a struct termios and whose tcsetattr action is TCSANOW, zero.
+//
+pub const TcgetattrFunction = *const fn (i32, [*]u8) callconv(.c) i32;
+
+//
+// The signature of tcsetattr.
+//
+pub const TcsetattrFunction = *const fn (i32, i32, [*]const u8) callconv(.c) i32;
+
+//
 // The signature of setenv.
 //
 pub const SetenvFunction = *const fn ([*:0]const u8, [*:0]const u8, i32) callconv(.c) i32;
@@ -1312,6 +1329,129 @@ pub fn stream_is_tty(imports: [*]const u64, descriptor: u32) bool {
     assert(descriptor < (1 << 31));
     const function = imported(IsattyFunction, imports, macos_index.isatty);
     return function(@intCast(descriptor)) == 1;
+}
+
+//
+// The TIOCGWINSZ ioctl request, which reads a terminal's window size.
+//
+pub const tiocgwinsz: u64 = 0x40087468;
+
+//
+// Reads the window size of terminal descriptor `descriptor` into `columns`
+// and `rows` with TIOCGWINSZ, whose struct holds rows first. Returns zero,
+// or the negative of the error number, ENOTTY where the descriptor is no
+// terminal.
+//
+pub fn terminal_size(
+    imports: [*]const u64,
+    descriptor: u32,
+    columns: *u32,
+    rows: *u32,
+) i32 {
+    assert(descriptor < (1 << 31));
+    var size: [4]u16 = std.mem.zeroes([4]u16);
+    const function = imported(IoctlFunction, imports, macos_index.ioctl);
+    const result = function(@intCast(descriptor), tiocgwinsz, &size);
+    if (result != 0) {
+        return -read_errno(imports);
+    }
+    rows.* = size[0];
+    columns.* = size[1];
+    assert(columns.* <= 65535);
+    assert(rows.* <= 65535);
+    return 0;
+}
+
+//
+// Reads one flag word of a Darwin termios in `settings` at byte `offset`,
+// where each flag word is eight bytes.
+//
+pub fn termios_word(settings: []const u8, offset: u32) u64 {
+    assert(settings.len >= 72);
+    assert(offset + 8 <= settings.len);
+    return std.mem.readInt(u64, settings[offset..][0..8], .little);
+}
+
+//
+// Writes one flag word of a Darwin termios in `settings` at byte `offset`.
+//
+pub fn set_termios_word(settings: []u8, offset: u32, value: u64) void {
+    assert(settings.len >= 72);
+    assert(offset + 8 <= settings.len);
+    std.mem.writeInt(u64, settings[offset..][0..8], value, .little);
+    assert(termios_word(settings, offset) == value);
+}
+
+//
+// Changes a Darwin termios in `settings` to the mode node's tty handle
+// gives for mode 2, called io, and mode 3, called raw, with Darwin's flag
+// values: input flags for break, parity, stripping, line endings and flow
+// control are cleared, the local flags for echo, canonical input, signals
+// and extensions are cleared, the character size is eight bits with no
+// parity, and a read waits for one byte. Mode 2 also clears output
+// post-processing, where mode 3 keeps it, as libuv's tty modes give.
+//
+pub fn apply_terminal_mode(settings: []u8, mode: u32) void {
+    assert(settings.len >= 72);
+    assert(mode >= 1);
+    assert(mode <= 3);
+    const input_clear: u64 = 0x0001 | 0x0002 | 0x0008 | 0x0020 | 0x0040 |
+        0x0080 | 0x0100 | 0x0200;
+    set_termios_word(settings, 0, termios_word(settings, 0) & ~input_clear);
+    if (mode != 3) {
+        set_termios_word(settings, 8, termios_word(settings, 8) & ~@as(u64, 0x0001));
+    }
+    const control = termios_word(settings, 16);
+    set_termios_word(settings, 16, (control & ~@as(u64, 0x0300 | 0x1000)) | 0x0300);
+    const local_clear: u64 = 0x0008 | 0x0010 | 0x0080 | 0x0100 | 0x0400;
+    set_termios_word(settings, 24, termios_word(settings, 24) & ~local_clear);
+    settings[32 + 17] = 0;
+    settings[32 + 16] = 1;
+    assert(settings[32 + 16] == 1);
+}
+
+//
+// Puts terminal descriptor `descriptor` in mode `mode` with tcgetattr and
+// tcsetattr: zero restores the settings in `saved` where `saved_valid`
+// holds, and does no work where it does not, and modes 2 and 3 save the
+// current settings first where none are saved and write the changed
+// settings. Returns zero, or the negative of the error number, ENOTTY
+// where the descriptor is no terminal.
+//
+pub fn terminal_set_mode(
+    imports: [*]const u64,
+    descriptor: u32,
+    mode: u32,
+    saved: []u8,
+    saved_valid: *bool,
+) i32 {
+    assert(descriptor < (1 << 31));
+    assert(saved.len >= 72);
+    assert(mode <= 3);
+    if (mode == 0 and !saved_valid.*) {
+        return 0;
+    }
+    const set = imported(TcsetattrFunction, imports, macos_index.tcsetattr);
+    if (mode == 0) {
+        if (set(@intCast(descriptor), 0, saved.ptr) != 0) {
+            return -read_errno(imports);
+        }
+        return 0;
+    }
+    var settings: [72]u8 = std.mem.zeroes([72]u8);
+    const get = imported(TcgetattrFunction, imports, macos_index.tcgetattr);
+    if (get(@intCast(descriptor), &settings) != 0) {
+        return -read_errno(imports);
+    }
+    if (!saved_valid.*) {
+        @memcpy(saved[0..72], &settings);
+        saved_valid.* = true;
+    }
+    apply_terminal_mode(&settings, mode);
+    if (set(@intCast(descriptor), 0, &settings) != 0) {
+        return -read_errno(imports);
+    }
+    return 0;
 }
 
 //
@@ -2755,6 +2895,2060 @@ pub fn file_statfs(imports: [*]const u64, path: []const u8, out: *platform.StatF
     assert(out.bsize > 0);
     return 0;
 }
+
+//
+// The socket family numbers of macOS, AF_INET and AF_INET6, and the datagram socket
+// type, SOCK_DGRAM, for dns_exchange. AF_INET6 is 30 on macOS where Linux has 10 and
+// Windows has 23.
+//
+pub const address_family_ipv4: i32 = 2;
+pub const address_family_ipv6: i32 = 30;
+pub const socket_datagram: i32 = 2;
+
+//
+// The poll event bit for a descriptor with data to read, POLLIN, and the returned bits
+// for an error and a closed descriptor, POLLERR and POLLHUP, for dns_exchange.
+//
+pub const poll_input: i16 = 0x0001;
+pub const poll_error: i16 = 0x0008;
+pub const poll_hung_up: i16 = 0x0010;
+
+//
+// The errno values dns_exchange compares a failed call against and the one it maps
+// EPERM to, beyond the file error numbers above: EPERM, EACCES, EAGAIN, EMSGSIZE and
+// ECONNREFUSED, in the numbers of macOS.
+//
+pub const error_not_permitted: i32 = 1;
+pub const error_access_denied: i32 = 13;
+pub const error_would_block: i32 = 35;
+pub const error_message_too_long: i32 = 40;
+pub const error_connection_refused: i32 = 61;
+
+//
+// A struct pollfd, as poll reads and fills it.
+//
+pub const PollDescriptor = extern struct {
+    descriptor: i32,
+    events: i16,
+    returned_events: i16,
+};
+
+comptime {
+    assert(@sizeOf(PollDescriptor) == 8);
+}
+
+//
+// The signature of socket.
+//
+pub const SocketFunction = *const fn (i32, i32, i32) callconv(.c) i32;
+
+//
+// The signature of sendto.
+//
+pub const SendtoFunction = *const fn (
+    i32,
+    [*]const u8,
+    u64,
+    i32,
+    [*]const u8,
+    u32,
+) callconv(.c) i64;
+
+//
+// The signature of recvfrom.
+//
+pub const RecvfromFunction = *const fn (
+    i32,
+    [*]u8,
+    u64,
+    i32,
+    [*]u8,
+    *u32,
+) callconv(.c) i64;
+
+//
+// The signature of poll.
+//
+pub const PollFunction = *const fn ([*]PollDescriptor, u32, i32) callconv(.c) i32;
+
+//
+// Returns the macOS socket family number of a parsed DNS server address.
+//
+pub fn __dns_family_value(server: *const platform.DnsServerAddress) i32 {
+    if (server.family == .ipv6) {
+        return address_family_ipv6;
+    }
+    assert(server.family == .ipv4);
+    assert(server.scope_id == 0);
+    return address_family_ipv4;
+}
+
+//
+// Returns the negative error number dns_exchange reports for an errno, as
+// platform.dns_exchange describes: the negative of the errno, with EPERM reported as
+// the negative of EACCES so -1 means only the timeout.
+//
+pub fn __dns_error_number(errno_value: i32) i64 {
+    assert(errno_value > 0);
+    if (errno_value == error_not_permitted) {
+        return -error_access_denied;
+    }
+    assert(errno_value != error_not_permitted);
+    return -@as(i64, errno_value);
+}
+
+//
+// Sends one UDP datagram to a DNS server and waits for one response datagram from it,
+// as platform.dns_exchange describes, with the socket, sendto, poll, recvfrom and close
+// functions of the imports table. The socket address carries its length in its first
+// byte, as macOS lays out struct sockaddr_in and struct sockaddr_in6. A response from
+// another address or port, an interrupted wait and a connection refused report from an
+// unreachable port all leave the wait running until the deadline, which the monotonic
+// clock measures.
+//
+pub fn dns_exchange(
+    imports: [*]const u64,
+    server: *const platform.DnsServerAddress,
+    port: u16,
+    query: []const u8,
+    response: []u8,
+    timeout_milliseconds: u32,
+) i64 {
+    assert(query.len > 0);
+    assert(response.len > 0);
+    const family_value = __dns_family_value(server);
+    var address: [28]u8 = undefined;
+    const address_length = platform.build_dns_sockaddr(
+        server,
+        port,
+        @intCast(family_value),
+        true,
+        &address,
+    );
+    const deadline = platform.dns_deadline_nanoseconds(
+        clock_nanoseconds(imports, clock_monotonic),
+        timeout_milliseconds,
+    );
+    const socket_function = imported(SocketFunction, imports, macos_index.socket);
+    const descriptor = socket_function(family_value, socket_datagram, 0);
+    if (descriptor < 0) {
+        return __dns_error_number(read_errno(imports));
+    }
+    assert(descriptor >= 0);
+    const close_function = imported(DescriptorFunction, imports, macos_index.close);
+    defer _ = close_function(descriptor);
+    const send_function = imported(SendtoFunction, imports, macos_index.sendto);
+    var send_attempts: u32 = 0;
+    while (send_attempts < 1000000) {
+        send_attempts += 1;
+        const sent = send_function(
+            descriptor,
+            query.ptr,
+            query.len,
+            0,
+            &address,
+            address_length,
+        );
+        if (sent >= 0) {
+            if (sent != @as(i64, @intCast(query.len))) {
+                return -error_message_too_long;
+            }
+            break;
+        }
+        if (read_errno(imports) != error_interrupted) {
+            return __dns_error_number(read_errno(imports));
+        }
+        if (send_attempts == 1000000) {
+            return -error_interrupted;
+        }
+    }
+    var response_length = response.len;
+    if (response_length > 65535) {
+        response_length = 65535;
+    }
+    const poll_function = imported(PollFunction, imports, macos_index.poll);
+    const receive_function = imported(RecvfromFunction, imports, macos_index.recvfrom);
+    var waited = false;
+    var attempts: u32 = 0;
+    while (attempts < 1000000) {
+        attempts += 1;
+        const remaining = platform.dns_remaining_nanoseconds(
+            deadline,
+            clock_nanoseconds(imports, clock_monotonic),
+        );
+        if (waited and remaining == 0) {
+            return -1;
+        }
+        waited = true;
+        var wait_milliseconds = std.math.divCeil(u64, remaining, std.time.ns_per_ms) catch {
+            unreachable;
+        };
+        if (wait_milliseconds > std.math.maxInt(i32)) {
+            wait_milliseconds = std.math.maxInt(i32);
+        }
+        var poll_descriptor: PollDescriptor = .{
+            .descriptor = descriptor,
+            .events = poll_input,
+            .returned_events = 0,
+        };
+        const ready = poll_function(
+            @ptrCast(&poll_descriptor),
+            1,
+            @intCast(wait_milliseconds),
+        );
+        if (ready < 0) {
+            if (read_errno(imports) == error_interrupted) {
+                continue;
+            }
+            return __dns_error_number(read_errno(imports));
+        }
+        if (ready == 0) {
+            return -1;
+        }
+        assert(ready == 1);
+        if (poll_descriptor.returned_events & (poll_input | poll_error | poll_hung_up) == 0) {
+            return -error_bad_descriptor;
+        }
+        var source: [28]u8 = undefined;
+        var source_length: u32 = source.len;
+        const received = receive_function(
+            descriptor,
+            response.ptr,
+            response_length,
+            0,
+            &source,
+            &source_length,
+        );
+        if (received < 0) {
+            const errno_value = read_errno(imports);
+            if (errno_value == error_interrupted or errno_value == error_would_block) {
+                continue;
+            }
+            if (errno_value == error_connection_refused) {
+                continue;
+            }
+            return __dns_error_number(errno_value);
+        }
+        assert(received <= @as(i64, @intCast(response_length)));
+        if (source_length > source.len) {
+            source_length = source.len;
+        }
+        const matches = platform.dns_source_matches(
+            server,
+            port,
+            @intCast(family_value),
+            true,
+            source[0..source_length],
+        );
+        if (matches) {
+            return received;
+        }
+    }
+    assert(attempts == 1000000);
+    return -1;
+}
+
+//
+// The errno values the child process functions below return or compare against without
+// calling libSystem: E2BIG, ENOEXEC, ECHILD, EAGAIN, EACCES, ENOTDIR and ELOOP, which
+// is 62 on macOS where Linux has 40. libSystem reports the same numbers for the calls
+// it refuses, so a caller sees one set of numbers.
+//
+pub const error_too_big: i32 = 7;
+pub const error_exec_format: i32 = 8;
+pub const error_no_child: i32 = 10;
+pub const error_permission_denied: i32 = 13;
+pub const error_not_directory: i32 = 20;
+pub const error_loop: i32 = 62;
+
+//
+// The fcntl commands the child process functions use: F_GETFD, F_SETFD, F_GETFL,
+// F_SETFL and F_DUPFD_CLOEXEC, which duplicates a descriptor to the lowest free
+// descriptor at or past a minimum with the close-on-exec flag set. The flag values are
+// FD_CLOEXEC and O_NONBLOCK, in the values of macOS fcntl.h.
+//
+pub const fcntl_get_descriptor_flags: i32 = 1;
+pub const fcntl_set_descriptor_flags: i32 = 2;
+pub const fcntl_get_status_flags: i32 = 3;
+pub const fcntl_set_status_flags: i32 = 4;
+pub const fcntl_duplicate_close_on_exec: i32 = 67;
+pub const descriptor_close_on_exec: i32 = 1;
+pub const open_nonblocking: i32 = 0x0004;
+
+//
+// The values the child process calls take: WNOHANG for waitpid, AF_UNIX and
+// SOCK_STREAM for socketpair and SIG_SETMASK for sigprocmask, which is 3 on macOS
+// where Linux has 2.
+//
+pub const wait_no_hang: i32 = 1;
+pub const socket_unix: i32 = 1;
+pub const socket_stream: i32 = 1;
+pub const signal_set_mask: i32 = 3;
+
+//
+// The signature of fork and setsid.
+//
+pub const ForkFunction = *const fn () callconv(.c) i32;
+
+//
+// The signature of execve.
+//
+pub const ExecveFunction = *const fn (
+    [*:0]const u8,
+    [*]const ?[*:0]const u8,
+    [*]const ?[*:0]const u8,
+) callconv(.c) i32;
+
+//
+// The signature of pipe.
+//
+pub const PipeFunction = *const fn (*[2]i32) callconv(.c) i32;
+
+//
+// The signature of dup2.
+//
+pub const Dup2Function = *const fn (i32, i32) callconv(.c) i32;
+
+//
+// The signature of fcntl. It is a variadic function in C, taking a third argument for
+// the commands that set a value, and the variadic form matters on arm64, where a
+// variadic argument goes on the stack and a fixed argument in a register.
+//
+pub const FcntlFunction = *const fn (i32, i32, ...) callconv(.c) i32;
+
+//
+// The signature of waitpid.
+//
+pub const WaitpidFunction = *const fn (i32, *i32, i32) callconv(.c) i32;
+
+//
+// The signature of socketpair.
+//
+pub const SocketpairFunction = *const fn (i32, i32, i32, *[2]i32) callconv(.c) i32;
+
+//
+// The signature of sigprocmask, whose signal set is a 32-bit mask on macOS.
+//
+pub const SigprocmaskFunction = *const fn (i32, ?*const u32, ?*u32) callconv(.c) i32;
+
+//
+// The descriptors child_spawn set up before forking: the descriptor to duplicate onto
+// each stdio index in the child, whether child_spawn made that descriptor and so the
+// parent closes it after the fork, the parent end of each pipe and the two ends of the
+// error pipe the child reports a failed start through. A descriptor of -1 is an index
+// with no pipe or no source.
+//
+pub const ChildSetup = struct {
+    //
+    // The descriptor to duplicate onto each stdio index in the child.
+    //
+    sources: [64]i64,
+
+    //
+    // Whether child_spawn made the source at each index, as a pipe end or the null
+    // device, rather than naming a descriptor this process already had.
+    //
+    source_owned: [64]bool,
+
+    //
+    // The parent end of the pipe at each stdio index, or -1 where there is no pipe.
+    //
+    parent_ends: [64]i64,
+
+    //
+    // The read end of the error pipe, which the parent reads.
+    //
+    error_read: i64,
+
+    //
+    // The write end of the error pipe, which the child writes a failed start's errno
+    // to and which exec closes, so the parent reads the end of the pipe when the
+    // program starts.
+    //
+    error_write: i64,
+};
+
+//
+// Closes descriptor `descriptor` when it is one, and leaves -1 alone, for the
+// cleanup paths of child_spawn where an index may have no descriptor yet.
+//
+pub fn __child_close(imports: [*]const u64, descriptor: i64) void {
+    assert(descriptor >= -1);
+    assert(descriptor < (1 << 31));
+    if (descriptor >= 0) {
+        const function = imported(DescriptorFunction, imports, macos_index.close);
+        _ = function(@intCast(descriptor));
+    }
+}
+
+//
+// Closes every descriptor of `setup` the parent owns after a fork or a failed setup:
+// the parent pipe ends and the sources child_spawn made. The error pipe ends are
+// closed by the caller, which reads one of them first on the fork path.
+//
+pub fn __child_close_parent_setup(imports: [*]const u64, setup: *const ChildSetup) void {
+    assert(setup.error_read >= -1);
+    assert(setup.error_write >= -1);
+    for (setup.parent_ends) |descriptor| {
+        __child_close(imports, descriptor);
+    }
+    for (setup.sources, setup.source_owned) |descriptor, owned| {
+        if (owned) {
+            __child_close(imports, descriptor);
+        }
+    }
+}
+
+//
+// Writes the errno `errno_value` to the error pipe at `descriptor` and ends the child
+// with _exit and exit code 127, which the parent never reports because it reads the
+// errno first. The write is made again for the rest after a short write or an
+// interruption, up to a fixed number of attempts, because the parent is waiting on
+// these four bytes. _exit is used rather than exit so no cleanup registered in the
+// parent runs in the child.
+//
+pub fn __child_fail(imports: [*]const u64, descriptor: i32, errno_value: i32) noreturn {
+    assert(descriptor >= 0);
+    assert(errno_value > 0);
+    var bytes: [4]u8 = undefined;
+    std.mem.writeInt(i32, &bytes, errno_value, .little);
+    const write_function = imported(WriteFunction, imports, macos_index.write);
+    var written: u32 = 0;
+    var attempts: u32 = 0;
+    while (written < 4 and attempts < 1000) {
+        const result = write_function(descriptor, bytes[written..].ptr, 4 - written);
+        if (result < 0) {
+            if (read_errno(imports) != error_interrupted) {
+                break;
+            }
+        } else {
+            assert(result <= 4 - written);
+            written += @intCast(result);
+        }
+        attempts += 1;
+    }
+    const exit_function = imported(ExitFunction, imports, macos_index._exit);
+    exit_function(127);
+}
+
+//
+// Waits for the child `pid` to end and reaps it, for the child_spawn path where the
+// child reported a failed start and is ending. An interruption is waited through,
+// because the child must not be left for the caller to reap after a failed spawn.
+//
+pub fn __child_reap(imports: [*]const u64, pid: i64) void {
+    assert(pid > 0);
+    assert(pid < (1 << 31));
+    const function = imported(WaitpidFunction, imports, macos_index.waitpid);
+    var status: i32 = 0;
+    var attempts: u32 = 0;
+    while (attempts < 1000) {
+        const result = function(@intCast(pid), &status, 0);
+        if (result >= 0) {
+            return;
+        }
+        if (read_errno(imports) != error_interrupted) {
+            return;
+        }
+        attempts += 1;
+    }
+    assert(attempts == 1000);
+}
+
+//
+// Duplicates descriptor `descriptor` to a free descriptor at or past sixteen with
+// F_DUPFD_CLOEXEC and returns it, reporting a failure through the error pipe at
+// `error_write`. The staged descriptor cannot be one the setup already holds, because
+// the system gives out a free one, and it is past every stdio index, so duplicating
+// the staged descriptors onto their indexes cannot overwrite a source that is still
+// needed or the error pipe.
+//
+pub fn __child_stage(imports: [*]const u64, error_write: i32, descriptor: i32) i32 {
+    assert(error_write >= 0);
+    assert(descriptor >= 0);
+    const function = imported(FcntlFunction, imports, macos_index.fcntl);
+    const result = function(descriptor, fcntl_duplicate_close_on_exec, @as(i32, 16));
+    if (result < 0) {
+        __child_fail(imports, error_write, read_errno(imports));
+    }
+    assert(result >= 16);
+    return result;
+}
+
+//
+// Closes descriptor `descriptor` in the child unless it is one of the stdio indexes
+// the child now holds, below `stdio_count`, or the staged error pipe at `keep`, which
+// exec closes. A descriptor of -1 is left alone.
+//
+pub fn __child_close_unless_target(
+    imports: [*]const u64,
+    descriptor: i64,
+    stdio_count: u64,
+    keep: i32,
+) void {
+    assert(descriptor >= -1);
+    assert(stdio_count <= platform.child_stdio_max);
+    if (descriptor < 0) {
+        return;
+    }
+    if (descriptor < stdio_count) {
+        return;
+    }
+    if (descriptor == keep) {
+        return;
+    }
+    __child_close(imports, descriptor);
+}
+
+//
+// Runs in the child between the fork and the exec: starts a new session when the
+// request is detached, unblocks every signal, changes directory, sets the group and
+// user ids, duplicates each source onto its stdio index, closes the descriptors the
+// setup made and tries each candidate path with execve until one starts. Every failure
+// is reported through the error pipe with __child_fail, so child_spawn returns the
+// errno and no child is left running a program that did not start. A candidate the
+// system refuses with ENOEXEC is run through /bin/sh with the candidate as the script
+// name, as execvp runs it. The lookup keeps trying past a candidate that is missing,
+// not a directory, not executable or a loop of links, and reports EACCES when a
+// candidate was there but not executable and the rest were missing, as execvp does.
+//
+pub fn __child_exec(
+    imports: [*]const u64,
+    request: *const platform.ChildRequest,
+    packed_request: *platform.ChildPacked,
+    setup: *const ChildSetup,
+) noreturn {
+    assert(setup.error_write >= 0);
+    assert(request.stdio.len <= platform.child_stdio_max);
+    const error_write: i32 = @intCast(setup.error_write);
+    if (request.detached) {
+        const setsid = imported(ForkFunction, imports, macos_index.setsid);
+        _ = setsid();
+    }
+    const empty_mask: u32 = 0;
+    const sigprocmask = imported(SigprocmaskFunction, imports, macos_index.sigprocmask);
+    _ = sigprocmask(signal_set_mask, &empty_mask, null);
+    if (packed_request.cwd) |cwd| {
+        const chdir = imported(ChdirFunction, imports, macos_index.chdir);
+        if (chdir(cwd) != 0) {
+            __child_fail(imports, error_write, read_errno(imports));
+        }
+    }
+    if (request.gid) |gid| {
+        const setgid = imported(SetidFunction, imports, macos_index.setgid);
+        if (setgid(gid) != 0) {
+            __child_fail(imports, error_write, read_errno(imports));
+        }
+    }
+    if (request.uid) |uid| {
+        const setuid = imported(SetidFunction, imports, macos_index.setuid);
+        if (setuid(uid) != 0) {
+            __child_fail(imports, error_write, read_errno(imports));
+        }
+    }
+    const staged_error = __child_stage(imports, error_write, error_write);
+    var staged: [64]i64 = [_]i64{-1} ** 64;
+    var index: u32 = 0;
+    while (index < request.stdio.len) {
+        const source = setup.sources[index];
+        assert(source >= 0);
+        staged[index] = __child_stage(imports, error_write, @intCast(source));
+        index += 1;
+    }
+    const dup2 = imported(Dup2Function, imports, macos_index.dup2);
+    index = 0;
+    while (index < request.stdio.len) {
+        if (dup2(@intCast(staged[index]), @intCast(index)) < 0) {
+            __child_fail(imports, staged_error, read_errno(imports));
+        }
+        index += 1;
+    }
+    for (staged) |descriptor| {
+        __child_close(imports, descriptor);
+    }
+    for (setup.parent_ends) |descriptor| {
+        __child_close_unless_target(imports, descriptor, request.stdio.len, staged_error);
+    }
+    for (setup.sources) |descriptor| {
+        __child_close_unless_target(imports, descriptor, request.stdio.len, staged_error);
+    }
+    __child_close_unless_target(imports, setup.error_read, request.stdio.len, staged_error);
+    __child_close_unless_target(imports, setup.error_write, request.stdio.len, staged_error);
+    const execve = imported(ExecveFunction, imports, macos_index.execve);
+    const candidate_count = platform.__child_candidate_count(
+        request.file,
+        packed_request.path_value,
+    );
+    var last_errno: i32 = error_no_entry;
+    var saw_permission_denied = false;
+    var candidate_index: u32 = 0;
+    while (candidate_index < candidate_count) {
+        const candidate = platform.__child_candidate(
+            request.file,
+            packed_request.path_value,
+            candidate_index,
+            packed_request.candidate[0..packed_request.candidate_capacity],
+        ) orelse break;
+        _ = execve(
+            @ptrCast(candidate.ptr),
+            packed_request.arguments,
+            packed_request.environment,
+        );
+        const errno_value = read_errno(imports);
+        if (errno_value == error_exec_format) {
+            packed_request.shell_arguments[1] = @ptrCast(candidate.ptr);
+            _ = execve(
+                packed_request.shell_arguments[0].?,
+                @ptrCast(packed_request.shell_arguments),
+                packed_request.environment,
+            );
+            __child_fail(imports, staged_error, read_errno(imports));
+        }
+        last_errno = errno_value;
+        if (errno_value == error_permission_denied) {
+            saw_permission_denied = true;
+        }
+        if (errno_value != error_no_entry and errno_value != error_not_directory and
+            errno_value != error_permission_denied and errno_value != error_loop and
+            errno_value != error_name_too_long)
+        {
+            break;
+        }
+        candidate_index += 1;
+    }
+    if (saw_permission_denied) {
+        if (last_errno == error_no_entry or last_errno == error_not_directory) {
+            last_errno = error_permission_denied;
+        }
+    }
+    assert(last_errno > 0);
+    __child_fail(imports, staged_error, last_errno);
+}
+
+//
+// Sets the close-on-exec flag on descriptor `descriptor` with fcntl and returns zero
+// or the errno that stopped it, for the pipe and socket pair ends pipe and socketpair
+// make without the flag on macOS, where there is no pipe2.
+//
+pub fn __child_set_close_on_exec(imports: [*]const u64, descriptor: i32) i32 {
+    assert(descriptor >= 0);
+    const function = imported(FcntlFunction, imports, macos_index.fcntl);
+    const result = function(
+        descriptor,
+        fcntl_set_descriptor_flags,
+        descriptor_close_on_exec,
+    );
+    if (result < 0) {
+        return read_errno(imports);
+    }
+    assert(result == 0);
+    return 0;
+}
+
+//
+// Makes a pipe with both ends close-on-exec and writes its read and write ends to
+// `pair`, or makes a socket pair instead when `socket` is set, whose ends can each be
+// read and written. Returns zero, or the errno that stopped it with both ends closed.
+//
+pub fn __child_make_pair(imports: [*]const u64, socket: bool, pair: *[2]i32) i32 {
+    assert(pair[0] == -1);
+    assert(pair[1] == -1);
+    var result: i32 = 0;
+    if (socket) {
+        const function = imported(SocketpairFunction, imports, macos_index.socketpair);
+        result = function(socket_unix, socket_stream, 0, pair);
+    } else {
+        const function = imported(PipeFunction, imports, macos_index.pipe);
+        result = function(pair);
+    }
+    if (result != 0) {
+        return read_errno(imports);
+    }
+    assert(pair[0] >= 0);
+    assert(pair[1] >= 0);
+    const first = __child_set_close_on_exec(imports, pair[0]);
+    const second = __child_set_close_on_exec(imports, pair[1]);
+    if (first != 0 or second != 0) {
+        __child_close(imports, pair[0]);
+        __child_close(imports, pair[1]);
+        pair[0] = -1;
+        pair[1] = -1;
+        if (first != 0) {
+            return first;
+        }
+        return second;
+    }
+    return 0;
+}
+
+//
+// Sets up stdio index `index` of `setup` for the entry `entry`: makes the pipe or
+// socket pair and records its parent end and the child's source, opens the null device
+// for ignore and records the descriptor itself for inherit and descriptor. Returns
+// zero, or the errno that stopped it, with the descriptors made so far left in `setup`
+// for the caller to close.
+//
+pub fn __child_setup_stdio(
+    imports: [*]const u64,
+    index: u32,
+    entry: platform.ChildStdio,
+    setup: *ChildSetup,
+) i32 {
+    assert(index < platform.child_stdio_max);
+    assert(setup.sources[index] == -1);
+    switch (entry.kind) {
+        .pipe => {
+            var pair: [2]i32 = .{ -1, -1 };
+            const made = __child_make_pair(imports, index >= 3, &pair);
+            if (made != 0) {
+                return made;
+            }
+            assert(pair[0] >= 0);
+            assert(pair[1] >= 0);
+            if (index == 0) {
+                setup.sources[index] = pair[0];
+                setup.parent_ends[index] = pair[1];
+            } else {
+                setup.sources[index] = pair[1];
+                setup.parent_ends[index] = pair[0];
+            }
+            setup.source_owned[index] = true;
+            return 0;
+        },
+        .inherit => {
+            setup.sources[index] = index;
+            return 0;
+        },
+        .ignore => {
+            var flags: i32 = open_close_on_exec;
+            if (index != 0) {
+                flags |= open_write_only;
+            }
+            const function = imported(OpenFunction, imports, macos_index.open);
+            const descriptor = function("/dev/null", flags, @as(i32, 0));
+            if (descriptor < 0) {
+                return read_errno(imports);
+            }
+            assert(descriptor >= 0);
+            setup.sources[index] = descriptor;
+            setup.source_owned[index] = true;
+            return 0;
+        },
+        .descriptor => {
+            assert(entry.descriptor >= 0);
+            setup.sources[index] = entry.descriptor;
+            return 0;
+        },
+    }
+}
+
+//
+// Starts the child `request` describes, as platform.child_spawn describes, with fork
+// and execve in the child. The inherited environment is the live table _NSGetEnviron
+// gives, so changes setenv made are the ones the child gets. The parent reads the
+// error pipe until the child execs, which closes it, or writes the errno that stopped
+// the start, so a failed start is reported here with the child reaped and the pipes
+// closed.
+//
+pub fn child_spawn(
+    imports: [*]const u64,
+    request: *const platform.ChildRequest,
+    out: *platform.ChildSpawned,
+) i32 {
+    assert(request.file.len < (1 << 32));
+    assert(request.stdio.len < (1 << 32));
+    if (!platform.__child_request_valid(request)) {
+        return error_invalid_argument;
+    }
+    var entries: []const []const u8 = undefined;
+    var entries_memory: ?[*]u8 = null;
+    var entries_length: u64 = 0;
+    if (request.environment) |given| {
+        entries = given;
+    } else {
+        const table = environment_table(imports);
+        const count = platform.count_string_table(table);
+        if (count == 0) {
+            entries = &.{};
+        } else {
+            entries_length = std.mem.alignForward(u64, @as(u64, count) * 16, 64 * 1024);
+            const memory = map(imports, entries_length) orelse return error_no_memory;
+            entries_memory = memory;
+            const slices: [*][]const u8 = @ptrCast(@alignCast(memory));
+            const texts: [*]const ?[*:0]const u8 = @ptrFromInt(table);
+            var index: u32 = 0;
+            while (index < count) {
+                const text = texts[index].?;
+                slices[index] = text[0..c_string_length(text)];
+                index += 1;
+            }
+            entries = slices[0..count];
+        }
+    }
+    defer {
+        if (entries_memory) |memory| {
+            unmap(imports, memory, entries_length);
+        }
+    }
+    const packed_length = platform.__child_packed_length(request, entries);
+    if (packed_length > 8 * 1024 * 1024) {
+        return error_too_big;
+    }
+    const mapped_length = std.mem.alignForward(u64, packed_length, 64 * 1024);
+    const memory = map(imports, mapped_length) orelse return error_no_memory;
+    defer unmap(imports, memory, mapped_length);
+    var packed_request: platform.ChildPacked = undefined;
+    platform.__child_pack(memory[0..mapped_length], request, entries, &packed_request);
+    var setup: ChildSetup = .{
+        .sources = [_]i64{-1} ** 64,
+        .source_owned = [_]bool{false} ** 64,
+        .parent_ends = [_]i64{-1} ** 64,
+        .error_read = -1,
+        .error_write = -1,
+    };
+    var index: u32 = 0;
+    while (index < request.stdio.len) {
+        const made = __child_setup_stdio(imports, index, request.stdio[index], &setup);
+        if (made != 0) {
+            __child_close_parent_setup(imports, &setup);
+            return made;
+        }
+        index += 1;
+    }
+    var error_pipe: [2]i32 = .{ -1, -1 };
+    const pipe_made = __child_make_pair(imports, false, &error_pipe);
+    if (pipe_made != 0) {
+        __child_close_parent_setup(imports, &setup);
+        return pipe_made;
+    }
+    setup.error_read = error_pipe[0];
+    setup.error_write = error_pipe[1];
+    assert(setup.error_read >= 0);
+    assert(setup.error_write >= 0);
+    const fork = imported(ForkFunction, imports, macos_index.fork);
+    const fork_result = fork();
+    if (fork_result < 0) {
+        const errno_value = read_errno(imports);
+        __child_close(imports, setup.error_read);
+        __child_close(imports, setup.error_write);
+        __child_close_parent_setup(imports, &setup);
+        return errno_value;
+    }
+    if (fork_result == 0) {
+        __child_exec(imports, request, &packed_request, &setup);
+    }
+    const pid: i64 = fork_result;
+    assert(pid > 0);
+    for (setup.sources, setup.source_owned) |descriptor, owned| {
+        if (owned) {
+            __child_close(imports, descriptor);
+        }
+    }
+    __child_close(imports, setup.error_write);
+    const read_function = imported(ReadFunction, imports, macos_index.read);
+    var report: [4]u8 = std.mem.zeroes([4]u8);
+    var report_length: u32 = 0;
+    var read_errno_value: i32 = 0;
+    while (report_length < 4) {
+        const result = read_function(
+            @intCast(setup.error_read),
+            report[report_length..].ptr,
+            4 - report_length,
+        );
+        if (result < 0) {
+            if (read_errno(imports) == error_interrupted) {
+                continue;
+            }
+            read_errno_value = read_errno(imports);
+            break;
+        }
+        if (result == 0) {
+            break;
+        }
+        assert(result <= 4 - report_length);
+        report_length += @intCast(result);
+    }
+    __child_close(imports, setup.error_read);
+    if (read_errno_value != 0 or report_length != 0) {
+        __child_reap(imports, pid);
+        for (setup.parent_ends) |descriptor| {
+            __child_close(imports, descriptor);
+        }
+        if (read_errno_value != 0) {
+            return read_errno_value;
+        }
+        if (report_length != 4) {
+            return 5;
+        }
+        const errno_value = std.mem.readInt(i32, &report, .little);
+        assert(errno_value > 0);
+        return errno_value;
+    }
+    out.pid = pid;
+    out.descriptors = setup.parent_ends;
+    assert(out.pid > 0);
+    return 0;
+}
+
+//
+// Waits for the child `pid` with waitpid, as platform.child_wait describes. A blocking
+// wait is made again when a signal interrupts it, up to a fixed number of attempts,
+// because the caller asked to wait for the end and not for the signal.
+//
+pub fn child_wait(
+    imports: [*]const u64,
+    pid: i64,
+    blocking: bool,
+    out: *platform.ChildExit,
+) i32 {
+    assert(pid != std.math.minInt(i64));
+    assert(out.signal < (1 << 31));
+    if (pid <= 0 or pid >= (1 << 31)) {
+        return error_no_child;
+    }
+    var options: i32 = 0;
+    if (!blocking) {
+        options = wait_no_hang;
+    }
+    const function = imported(WaitpidFunction, imports, macos_index.waitpid);
+    var status: i32 = 0;
+    var attempts: u32 = 0;
+    while (attempts < 1000) {
+        const result = function(@intCast(pid), &status, options);
+        if (result < 0) {
+            if (read_errno(imports) == error_interrupted) {
+                attempts += 1;
+                continue;
+            }
+            return read_errno(imports);
+        }
+        if (result == 0) {
+            assert(!blocking);
+            return 1;
+        }
+        assert(result == pid);
+        platform.__child_exit_from_status(status, out);
+        return 0;
+    }
+    assert(attempts == 1000);
+    return error_interrupted;
+}
+
+//
+// Sets descriptor `descriptor` to nonblocking or blocking reads and writes with
+// fcntl, as platform.child_set_nonblocking describes: the status flags are read, the
+// O_NONBLOCK bit is set or cleared and the flags are written back, so no other flag
+// the descriptor has is changed.
+//
+pub fn child_set_nonblocking(imports: [*]const u64, descriptor: i64, nonblocking: bool) i32 {
+    assert(descriptor != std.math.minInt(i64));
+    const file_descriptor = __file_descriptor(descriptor) orelse return error_bad_descriptor;
+    const function = imported(FcntlFunction, imports, macos_index.fcntl);
+    const flags = function(file_descriptor, fcntl_get_status_flags);
+    if (flags < 0) {
+        return read_errno(imports);
+    }
+    var updated = flags;
+    if (nonblocking) {
+        updated |= open_nonblocking;
+    } else {
+        updated &= ~open_nonblocking;
+    }
+    if (function(file_descriptor, fcntl_set_status_flags, updated) < 0) {
+        return read_errno(imports);
+    }
+    assert((updated & open_nonblocking != 0) == nonblocking);
+    return 0;
+}
+
+
+//
+// The errno values the socket functions below return without calling libSystem, and the
+// ones they compare a failed call against: EAGAIN, EINPROGRESS, EAFNOSUPPORT and
+// EOPNOTSUPP, in the values of macOS. The other values are the file section's: ENOENT,
+// EINTR, EBADF, ENOMEM, EINVAL, ENFILE and ENAMETOOLONG. libSystem reports the same
+// numbers for the calls it refuses, so a caller sees one set of numbers, negated as
+// platform.socket_open describes.
+//
+pub const error_again: i32 = 35;
+pub const error_in_progress: i32 = 36;
+pub const error_family_not_supported: i32 = 47;
+pub const error_operation_not_supported: i32 = 102;
+
+//
+// The address families socket_open passes to libSystem: AF_UNIX, AF_INET and AF_INET6,
+// which macOS numbers 30 where Linux and Windows number it 10 and 23.
+//
+pub const address_family_unix: i32 = 1;
+
+//
+// The socket type socket_open asks for, SOCK_STREAM, and the fcntl commands and bits
+// that make a socket nonblocking and close-on-exec after socket and accept return it,
+// because macOS socket and accept take no such flags in the type: F_GETFL, F_SETFL,
+// F_GETFD, F_SETFD, O_NONBLOCK and FD_CLOEXEC.
+//
+pub const socket_type_stream: i32 = 1;
+pub const fcntl_get_flags: i32 = 3;
+pub const fcntl_set_flags: i32 = 4;
+
+//
+// The option levels setsockopt and getsockopt take: SOL_SOCKET, IPPROTO_IP, IPPROTO_TCP
+// and IPPROTO_IPV6.
+//
+pub const option_level_socket: i32 = 0xffff;
+pub const option_level_ip: i32 = 0;
+pub const option_level_tcp: i32 = 6;
+pub const option_level_ipv6: i32 = 41;
+
+//
+// The socket options: SO_REUSEADDR, SO_ERROR, SO_KEEPALIVE and SO_NOSIGPIPE, which keeps
+// a write to a closed socket from raising SIGPIPE, at the socket level, IP_TOS at the IP
+// level, TCP_NODELAY and TCP_KEEPALIVE, the idle time before the first keepalive probe,
+// at the TCP level, and IPV6_V6ONLY and IPV6_TCLASS at the IPv6 level.
+//
+pub const option_reuse_address: i32 = 0x0004;
+pub const option_error: i32 = 0x1007;
+pub const option_keep_alive: i32 = 0x0008;
+pub const option_no_signal_pipe: i32 = 0x1022;
+pub const option_ip_type_of_service: i32 = 3;
+pub const option_tcp_no_delay: i32 = 1;
+pub const option_tcp_keep_alive: i32 = 0x10;
+pub const option_ipv6_only: i32 = 27;
+pub const option_ipv6_traffic_class: i32 = 36;
+
+//
+// The shutdown sides: SHUT_RD, SHUT_WR and SHUT_RDWR.
+//
+pub const shutdown_read: i32 = 0;
+pub const shutdown_write: i32 = 1;
+pub const shutdown_both: i32 = 2;
+
+//
+// The size of the buffer a socket address is written into: a sockaddr_storage, which
+// holds the longest address, a Unix domain path of 104 bytes with its length and family
+// bytes, with room to spare.
+//
+pub const socket_address_length: u32 = 128;
+
+comptime {
+    assert(socket_address_length > 2 + 104);
+}
+
+//
+// The struct addrinfo getaddrinfo fills, as macOS lays it out: the flags, family, socket
+// type and protocol, the address length, and the canonical name, address and next entry
+// pointers. The address is read as bytes, as the getifaddrs addresses are.
+//
+pub const Addrinfo = extern struct {
+    //
+    // The AI_ flag bits.
+    //
+    flags: i32,
+
+    //
+    // The address family, AF_INET or AF_INET6 in the values of macOS.
+    //
+    family: i32,
+
+    //
+    // The socket type, SOCK_STREAM for the hints socket_resolve gives.
+    //
+    socket_type: i32,
+
+    //
+    // The protocol, IPPROTO_TCP for the hints socket_resolve gives.
+    //
+    protocol: i32,
+
+    //
+    // How many bytes the address uses.
+    //
+    address_length: u32,
+
+    //
+    // Padding before the first pointer.
+    //
+    padding: u32,
+
+    //
+    // The canonical name, which socket_resolve does not ask for.
+    //
+    canonical_name: ?[*:0]const u8,
+
+    //
+    // The socket address bytes.
+    //
+    address: ?[*]const u8,
+
+    //
+    // The next entry, or null at the end of the list.
+    //
+    next: ?*Addrinfo,
+};
+
+comptime {
+    assert(@sizeOf(Addrinfo) == 48);
+    assert(@offsetOf(Addrinfo, "address") == 32);
+}
+
+//
+// The signature of socket.
+//
+
+//
+// The signature of bind and connect, which take a socket address and its length.
+//
+pub const AddressFunction = *const fn (i32, [*]const u8, u32) callconv(.c) i32;
+
+//
+// The signature of listen and shutdown, which take a descriptor and a number.
+//
+pub const DescriptorNumberFunction = *const fn (i32, i32) callconv(.c) i32;
+
+//
+// The signature of accept, getsockname and getpeername, which fill a socket address and
+// its length.
+//
+pub const AcceptFunction = *const fn (i32, [*]u8, *u32) callconv(.c) i32;
+
+//
+// The signature of setsockopt, which takes the option value by address and its length.
+//
+pub const SetsockoptFunction = *const fn (i32, i32, i32, *const anyopaque, u32) callconv(.c) i32;
+
+//
+// The signature of getsockopt, which fills the option value and its length.
+//
+pub const GetsockoptFunction = *const fn (i32, i32, i32, *anyopaque, *u32) callconv(.c) i32;
+
+//
+// The signature of recv and send, which move bytes with flag bits this interface leaves
+// at zero, SO_NOSIGPIPE doing the work MSG_NOSIGNAL does on Linux.
+//
+pub const TransferFunction = *const fn (i32, [*]u8, u64, i32) callconv(.c) i64;
+
+//
+// The signature of poll.
+//
+
+//
+// The signature of fcntl. It is a variadic function in C, taking the flag bits only for
+// the commands that set them, and the variadic form matters on arm64, where a variadic
+// argument goes on the stack and a fixed argument in a register.
+//
+
+//
+// The signature of getaddrinfo, called with no service text, because the port is the
+// caller's number and is written into the endpoints here.
+//
+pub const GetaddrinfoFunction = *const fn (
+    [*:0]const u8,
+    ?[*:0]const u8,
+    *const Addrinfo,
+    *?*Addrinfo,
+) callconv(.c) i32;
+
+//
+// The signature of freeaddrinfo.
+//
+pub const FreeaddrinfoFunction = *const fn (*Addrinfo) callconv(.c) void;
+
+//
+// The signature of if_nametoindex, which returns the interface index of a name, or zero
+// when no interface has that name.
+//
+pub const IfNametoindexFunction = *const fn ([*:0]const u8) callconv(.c) u32;
+
+//
+// Writes `endpoint` as a macOS socket address into `buffer`, which must hold
+// socket_address_length bytes, and its length in bytes to `out_length`. The first byte
+// is the length and the second the family, as macOS lays a sockaddr out. Returns zero,
+// or the errno that refuses the endpoint, in the positive form the file functions
+// return: EINVAL for an endpoint __socket_endpoint_valid refuses and ENAMETOOLONG for a
+// Unix domain path in the file system past 103 bytes, which leaves no room for its zero
+// byte in the 104-byte path field. An abstract path, whose first byte is zero, is
+// EINVAL, because macOS has no form of the Linux abstract address. The whole buffer
+// is zeroed first, so no byte of an earlier address is passed on.
+//
+pub fn __socket_address(
+    endpoint: *const platform.SocketEndpoint,
+    buffer: []u8,
+    out_length: *u32,
+) i32 {
+    assert(buffer.len == socket_address_length);
+    out_length.* = 0;
+    if (!platform.__socket_endpoint_valid(endpoint, false)) {
+        return error_invalid_argument;
+    }
+    @memset(buffer, 0);
+    if (endpoint.family == 4) {
+        buffer[0] = 16;
+        buffer[1] = @intCast(address_family_ipv4);
+        buffer[2] = @intCast(endpoint.port >> 8);
+        buffer[3] = @intCast(endpoint.port & 0xff);
+        @memcpy(buffer[4..8], endpoint.bytes[0..4]);
+        out_length.* = 16;
+        return 0;
+    }
+    if (endpoint.family == 6) {
+        buffer[0] = 28;
+        buffer[1] = @intCast(address_family_ipv6);
+        buffer[2] = @intCast(endpoint.port >> 8);
+        buffer[3] = @intCast(endpoint.port & 0xff);
+        std.mem.writeInt(u32, buffer[4..8], endpoint.flowlabel, .big);
+        @memcpy(buffer[8..24], &endpoint.bytes);
+        std.mem.writeInt(u32, buffer[24..28], endpoint.scope_id, .little);
+        out_length.* = 28;
+        return 0;
+    }
+    assert(endpoint.family == 0);
+    const path = endpoint.path[0..endpoint.path_length];
+    if (path[0] != 0 and path.len > 103) {
+        return error_name_too_long;
+    }
+    if (path[0] == 0) {
+        return error_invalid_argument;
+    }
+    buffer[1] = @intCast(address_family_unix);
+    @memcpy(buffer[2 .. 2 + path.len], path);
+    var length: u32 = 2 + endpoint.path_length;
+    if (path[0] != 0) {
+        buffer[length] = 0;
+        length += 1;
+    }
+    buffer[0] = @intCast(length);
+    assert(length <= socket_address_length);
+    out_length.* = length;
+    return 0;
+}
+
+//
+// Fills `out` from a macOS socket address of `length` bytes in `buffer`, the form accept,
+// getsockname, getpeername and getaddrinfo write. Returns zero, or the errno that
+// refuses the address: EINVAL for an address too short for its family and EAFNOSUPPORT
+// for a family this interface does not report. An address of no bytes and a Unix domain
+// address with no path both give family 0 with no path, the endpoint of a socket with no
+// name. The zero byte after a Unix domain path in the file system is not part of the
+// path and is left out of it.
+//
+pub fn __socket_endpoint_from(buffer: []const u8, length: u32, out: *platform.SocketEndpoint) i32 {
+    assert(length <= buffer.len);
+    out.* = std.mem.zeroes(platform.SocketEndpoint);
+    if (length == 0) {
+        return 0;
+    }
+    if (length < 2) {
+        return error_invalid_argument;
+    }
+    const family = buffer[1];
+    if (family == address_family_ipv4) {
+        if (length < 16) {
+            return error_invalid_argument;
+        }
+        out.family = 4;
+        out.port = (@as(u32, buffer[2]) << 8) | buffer[3];
+        @memcpy(out.bytes[0..4], buffer[4..8]);
+        return 0;
+    }
+    if (family == address_family_ipv6) {
+        if (length < 28) {
+            return error_invalid_argument;
+        }
+        out.family = 6;
+        out.port = (@as(u32, buffer[2]) << 8) | buffer[3];
+        out.flowlabel = std.mem.readInt(u32, buffer[4..8], .big) & 0x000f_ffff;
+        @memcpy(&out.bytes, buffer[8..24]);
+        out.scope_id = std.mem.readInt(u32, buffer[24..28], .little);
+        return 0;
+    }
+    if (family == address_family_unix) {
+        var path = buffer[2..length];
+        if (path.len > 0 and path[0] != 0 and path[path.len - 1] == 0) {
+            path = path[0 .. path.len - 1];
+        }
+        if (path.len > 108) {
+            return error_name_too_long;
+        }
+        out.family = 0;
+        @memcpy(out.path[0..path.len], path);
+        out.path_length = @intCast(path.len);
+        assert(out.path_length <= 108);
+        return 0;
+    }
+    return error_family_not_supported;
+}
+
+//
+// Returns zero for a libSystem result that worked, or the negative errno of one that
+// failed, in the form the socket functions return.
+//
+pub fn __socket_result(imports: [*]const u64, result: i32) i32 {
+    if (result == 0) {
+        return 0;
+    }
+    assert(result == -1);
+    return -read_errno(imports);
+}
+
+//
+// Sets the integer socket option `option` at `level` on descriptor `descriptor` to
+// `value` with setsockopt, and returns zero or the negative errno that stopped it.
+//
+pub fn __socket_set_option(
+    imports: [*]const u64,
+    descriptor: i32,
+    level: i32,
+    option: i32,
+    value: i32,
+) i32 {
+    assert(descriptor >= 0);
+    const function = imported(SetsockoptFunction, imports, macos_index.setsockopt);
+    return __socket_result(imports, function(descriptor, level, option, &value, 4));
+}
+
+//
+// Reads the integer socket option `option` at `level` on descriptor `descriptor` with
+// getsockopt into `out`, and returns zero or the negative errno that stopped it.
+//
+pub fn __socket_get_option(
+    imports: [*]const u64,
+    descriptor: i32,
+    level: i32,
+    option: i32,
+    out: *i32,
+) i32 {
+    assert(descriptor >= 0);
+    out.* = 0;
+    var length: u32 = 4;
+    const function = imported(GetsockoptFunction, imports, macos_index.getsockopt);
+    const result = function(descriptor, level, option, out, &length);
+    if (result != 0) {
+        return __socket_result(imports, result);
+    }
+    assert(length == 4);
+    return 0;
+}
+
+//
+// Makes descriptor `descriptor` nonblocking and close-on-exec with fcntl and sets
+// SO_NOSIGPIPE on it, and returns zero or the negative errno that stopped it. socket and
+// accept leave a socket blocking and inherited, so every socket this interface hands out
+// passes through here first.
+//
+pub fn __socket_make_nonblocking(imports: [*]const u64, descriptor: i32) i32 {
+    assert(descriptor >= 0);
+    const function = imported(FcntlFunction, imports, macos_index.fcntl);
+    const flags = function(descriptor, fcntl_get_flags);
+    if (flags < 0) {
+        return -read_errno(imports);
+    }
+    if (function(descriptor, fcntl_set_flags, flags | open_nonblocking) < 0) {
+        return -read_errno(imports);
+    }
+    const descriptor_flags = function(descriptor, fcntl_get_descriptor_flags);
+    if (descriptor_flags < 0) {
+        return -read_errno(imports);
+    }
+    const set_flags = descriptor_flags | descriptor_close_on_exec;
+    if (function(descriptor, fcntl_set_descriptor_flags, set_flags) < 0) {
+        return -read_errno(imports);
+    }
+    const option_result = __socket_set_option(
+        imports,
+        descriptor,
+        option_level_socket,
+        option_no_signal_pipe,
+        1,
+    );
+    assert(option_result <= 0);
+    return option_result;
+}
+
+//
+// Returns the family of the socket `handle` names, 0, 4 or 6, read from its local
+// endpoint, or the negative errno that stopped the read. The type of service functions
+// need it to choose between IP_TOS and IPV6_TCLASS.
+//
+pub fn __socket_family(imports: [*]const u64, handle: i64) i32 {
+    var endpoint: platform.SocketEndpoint = undefined;
+    const result = socket_local_endpoint(imports, handle, &endpoint);
+    if (result != 0) {
+        return result;
+    }
+    assert(endpoint.family <= 6);
+    return @intCast(endpoint.family);
+}
+
+//
+// Opens a nonblocking stream socket of `family` with socket and fcntl, as
+// platform.socket_open describes. A socket that cannot be made nonblocking is closed
+// and the error is returned, so no blocking socket reaches the caller.
+//
+pub fn socket_open(imports: [*]const u64, family: u32) i64 {
+    var kernel_family: i32 = 0;
+    if (family == 4) {
+        kernel_family = address_family_ipv4;
+    } else {
+        if (family == 6) {
+            kernel_family = address_family_ipv6;
+        } else {
+            if (family == 0) {
+                kernel_family = address_family_unix;
+            } else {
+                return -error_family_not_supported;
+            }
+        }
+    }
+    const function = imported(SocketFunction, imports, macos_index.socket);
+    const descriptor = function(kernel_family, socket_type_stream, 0);
+    if (descriptor < 0) {
+        return -read_errno(imports);
+    }
+    const setup_result = __socket_make_nonblocking(imports, descriptor);
+    if (setup_result != 0) {
+        const close_function = imported(DescriptorFunction, imports, macos_index.close);
+        _ = close_function(descriptor);
+        return setup_result;
+    }
+    assert(descriptor >= 0);
+    return descriptor;
+}
+
+//
+// Binds `handle` to `endpoint` with bind, setting the reuse and IPv6-only options
+// first, as platform.socket_bind describes.
+//
+pub fn socket_bind(
+    imports: [*]const u64,
+    handle: i64,
+    endpoint: *const platform.SocketEndpoint,
+    reuse_address: bool,
+    ipv6_only: bool,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var buffer: [socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    const address_error = __socket_address(endpoint, &buffer, &length);
+    if (address_error != 0) {
+        return -address_error;
+    }
+    if (reuse_address) {
+        const option_result = __socket_set_option(
+            imports,
+            descriptor,
+            option_level_socket,
+            option_reuse_address,
+            1,
+        );
+        if (option_result != 0) {
+            return option_result;
+        }
+    }
+    if (ipv6_only and endpoint.family == 6) {
+        const option_result = __socket_set_option(
+            imports,
+            descriptor,
+            option_level_ipv6,
+            option_ipv6_only,
+            1,
+        );
+        if (option_result != 0) {
+            return option_result;
+        }
+    }
+    const function = imported(AddressFunction, imports, macos_index.bind);
+    return __socket_result(imports, function(descriptor, &buffer, length));
+}
+
+//
+// Listens on `handle` with listen, as platform.socket_listen describes.
+//
+pub fn socket_listen(imports: [*]const u64, handle: i64, backlog: u32) i32 {
+    assert(backlog < (1 << 31));
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    const function = imported(DescriptorNumberFunction, imports, macos_index.listen);
+    return __socket_result(imports, function(descriptor, @intCast(backlog)));
+}
+
+//
+// Accepts one connection on `handle` with accept and makes the new socket nonblocking
+// and close-on-exec, as platform.socket_accept describes, making the call again when a
+// signal interrupted it. A peer address this interface cannot report, or a socket that
+// cannot be made nonblocking, closes the new socket and is the error returned.
+//
+pub fn socket_accept(imports: [*]const u64, handle: i64, out: *platform.SocketEndpoint) i64 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    out.* = std.mem.zeroes(platform.SocketEndpoint);
+    const function = imported(AcceptFunction, imports, macos_index.accept);
+    var buffer: [socket_address_length]u8 = std.mem.zeroes([socket_address_length]u8);
+    var accepted: i32 = -1;
+    var length: u32 = socket_address_length;
+    var attempts: u32 = 0;
+    while (attempts < 1000) {
+        length = socket_address_length;
+        accepted = function(descriptor, &buffer, &length);
+        if (accepted >= 0) {
+            break;
+        }
+        if (read_errno(imports) != error_interrupted) {
+            return -read_errno(imports);
+        }
+        attempts += 1;
+    }
+    if (accepted < 0) {
+        return -error_interrupted;
+    }
+    const close_function = imported(DescriptorFunction, imports, macos_index.close);
+    if (length > socket_address_length) {
+        _ = close_function(accepted);
+        return -error_name_too_long;
+    }
+    const endpoint_error = __socket_endpoint_from(&buffer, length, out);
+    if (endpoint_error != 0) {
+        _ = close_function(accepted);
+        out.* = std.mem.zeroes(platform.SocketEndpoint);
+        return -endpoint_error;
+    }
+    const setup_result = __socket_make_nonblocking(imports, accepted);
+    if (setup_result != 0) {
+        _ = close_function(accepted);
+        out.* = std.mem.zeroes(platform.SocketEndpoint);
+        return setup_result;
+    }
+    assert(accepted >= 0);
+    return accepted;
+}
+
+//
+// Starts connecting `handle` to `endpoint` with connect, as platform.socket_connect
+// describes. The call is made once and not again after a signal, because a connection a
+// signal interrupted is still being made and a second connect would report EALREADY
+// instead of the EINPROGRESS the caller waits on.
+//
+pub fn socket_connect(
+    imports: [*]const u64,
+    handle: i64,
+    endpoint: *const platform.SocketEndpoint,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var buffer: [socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    const address_error = __socket_address(endpoint, &buffer, &length);
+    if (address_error != 0) {
+        return -address_error;
+    }
+    const function = imported(AddressFunction, imports, macos_index.connect);
+    return __socket_result(imports, function(descriptor, &buffer, length));
+}
+
+//
+// Returns the SO_ERROR value of `handle`, negated when it names a failure, as
+// platform.socket_connect_error describes.
+//
+pub fn socket_connect_error(imports: [*]const u64, handle: i64) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var value: i32 = 0;
+    const result = __socket_get_option(
+        imports,
+        descriptor,
+        option_level_socket,
+        option_error,
+        &value,
+    );
+    if (result != 0) {
+        return result;
+    }
+    assert(value >= 0);
+    return -value;
+}
+
+//
+// Moves bytes on `handle` with recv or send, chosen by `writing`, for socket_read and
+// socket_write, making the call again when a signal interrupted it, as the file
+// functions make theirs again. The socket is nonblocking, so the retry returns EAGAIN
+// at once when no data has arrived or no room has freed.
+//
+pub fn __socket_transfer(
+    imports: [*]const u64,
+    handle: i64,
+    buffer: []u8,
+    writing: bool,
+) i64 {
+    assert(buffer.len > 0);
+    assert(buffer.len < (1 << 32));
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var wanted: u64 = buffer.len;
+    if (wanted > file_transfer_length_max) {
+        wanted = file_transfer_length_max;
+    }
+    var index: u32 = macos_index.recv;
+    if (writing) {
+        index = macos_index.send;
+    }
+    const function = imported(TransferFunction, imports, index);
+    var attempts: u32 = 0;
+    while (attempts < 1000) {
+        const result = function(descriptor, buffer.ptr, wanted, 0);
+        if (result >= 0) {
+            assert(@as(u64, @intCast(result)) <= wanted);
+            return result;
+        }
+        if (read_errno(imports) != error_interrupted) {
+            return -read_errno(imports);
+        }
+        attempts += 1;
+    }
+    assert(attempts == 1000);
+    return -error_interrupted;
+}
+
+//
+// Reads from `handle` with recv, as platform.socket_read describes.
+//
+pub fn socket_read(imports: [*]const u64, handle: i64, buffer: []u8) i64 {
+    return __socket_transfer(imports, handle, buffer, false);
+}
+
+//
+// Writes to `handle` with send, as platform.socket_write describes. SO_NOSIGPIPE was set
+// when the socket was opened or accepted, so a closed socket reports EPIPE instead of
+// raising SIGPIPE.
+//
+pub fn socket_write(imports: [*]const u64, handle: i64, bytes: []const u8) i64 {
+    const writable: []u8 = @constCast(bytes);
+    return __socket_transfer(imports, handle, writable, true);
+}
+
+//
+// Shuts down the sides of `handle` the flags name, with shutdown, as
+// platform.socket_shutdown describes.
+//
+pub fn socket_shutdown(
+    imports: [*]const u64,
+    handle: i64,
+    read_side: bool,
+    write_side: bool,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var how: i32 = shutdown_both;
+    if (read_side and !write_side) {
+        how = shutdown_read;
+    } else {
+        if (write_side and !read_side) {
+            how = shutdown_write;
+        } else {
+            if (!read_side and !write_side) {
+                return -error_invalid_argument;
+            }
+        }
+    }
+    const function = imported(DescriptorNumberFunction, imports, macos_index.shutdown);
+    return __socket_result(imports, function(descriptor, how));
+}
+
+//
+// Closes `handle` with close, once, as platform.socket_close describes, giving back any
+// directory reading state the descriptor held, as file_close does. A directory whose
+// reading started is closed with closedir there; a socket never has reading state, so
+// the state is cleared and close is called.
+//
+pub fn socket_close(imports: [*]const u64, handle: i64) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    __directory_slot_clear(handle);
+    const function = imported(DescriptorFunction, imports, macos_index.close);
+    return __socket_result(imports, function(descriptor));
+}
+
+//
+// Fills `out` with the local or remote endpoint of `handle`, with getsockname or
+// getpeername chosen by `remote`, for socket_local_endpoint and socket_remote_endpoint.
+//
+pub fn __socket_endpoint_of(
+    imports: [*]const u64,
+    handle: i64,
+    remote: bool,
+    out: *platform.SocketEndpoint,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    out.* = std.mem.zeroes(platform.SocketEndpoint);
+    var buffer: [socket_address_length]u8 = std.mem.zeroes([socket_address_length]u8);
+    var length: u32 = socket_address_length;
+    var index: u32 = macos_index.getsockname;
+    if (remote) {
+        index = macos_index.getpeername;
+    }
+    const function = imported(AcceptFunction, imports, index);
+    const result = function(descriptor, &buffer, &length);
+    if (result != 0) {
+        return __socket_result(imports, result);
+    }
+    if (length > socket_address_length) {
+        return -error_name_too_long;
+    }
+    const endpoint_error = __socket_endpoint_from(&buffer, length, out);
+    if (endpoint_error != 0) {
+        out.* = std.mem.zeroes(platform.SocketEndpoint);
+        return -endpoint_error;
+    }
+    return 0;
+}
+
+//
+// Fills `out` with the local endpoint of `handle`, as platform.socket_local_endpoint
+// describes.
+//
+pub fn socket_local_endpoint(
+    imports: [*]const u64,
+    handle: i64,
+    out: *platform.SocketEndpoint,
+) i32 {
+    return __socket_endpoint_of(imports, handle, false, out);
+}
+
+//
+// Fills `out` with the remote endpoint of `handle`, as platform.socket_remote_endpoint
+// describes.
+//
+pub fn socket_remote_endpoint(
+    imports: [*]const u64,
+    handle: i64,
+    out: *platform.SocketEndpoint,
+) i32 {
+    return __socket_endpoint_of(imports, handle, true, out);
+}
+
+//
+// Sets TCP_NODELAY on `handle`, as platform.socket_set_no_delay describes.
+//
+pub fn socket_set_no_delay(imports: [*]const u64, handle: i64, enabled: bool) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var value: i32 = 0;
+    if (enabled) {
+        value = 1;
+    }
+    return __socket_set_option(imports, descriptor, option_level_tcp, option_tcp_no_delay, value);
+}
+
+//
+// Sets SO_KEEPALIVE on `handle` and, when `delay_seconds` is above zero, TCP_KEEPALIVE
+// to it, as platform.socket_set_keep_alive describes. A delay past the largest value the
+// option holds is cut to that value.
+//
+pub fn socket_set_keep_alive(
+    imports: [*]const u64,
+    handle: i64,
+    enabled: bool,
+    delay_seconds: u32,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var value: i32 = 0;
+    if (enabled) {
+        value = 1;
+    }
+    const result = __socket_set_option(
+        imports,
+        descriptor,
+        option_level_socket,
+        option_keep_alive,
+        value,
+    );
+    if (result != 0) {
+        return result;
+    }
+    if (delay_seconds == 0) {
+        return 0;
+    }
+    var delay: u32 = delay_seconds;
+    if (delay > std.math.maxInt(i32)) {
+        delay = std.math.maxInt(i32);
+    }
+    assert(delay > 0);
+    return __socket_set_option(
+        imports,
+        descriptor,
+        option_level_tcp,
+        option_tcp_keep_alive,
+        @intCast(delay),
+    );
+}
+
+//
+// Sets the type of service byte of `handle`, as platform.socket_set_type_of_service
+// describes, choosing IP_TOS or IPV6_TCLASS by the socket's family.
+//
+pub fn socket_set_type_of_service(imports: [*]const u64, handle: i64, value: u32) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    if (value > 255) {
+        return -error_invalid_argument;
+    }
+    const family = __socket_family(imports, handle);
+    if (family < 0) {
+        return family;
+    }
+    if (family == 0) {
+        return -error_operation_not_supported;
+    }
+    var level: i32 = option_level_ip;
+    var option: i32 = option_ip_type_of_service;
+    if (family == 6) {
+        level = option_level_ipv6;
+        option = option_ipv6_traffic_class;
+    }
+    return __socket_set_option(imports, descriptor, level, option, @intCast(value));
+}
+
+//
+// Returns the type of service byte of `handle`, as platform.socket_type_of_service
+// describes. An unset traffic class reads as a negative value and is reported as zero
+// here.
+//
+pub fn socket_type_of_service(imports: [*]const u64, handle: i64) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    const family = __socket_family(imports, handle);
+    if (family < 0) {
+        return family;
+    }
+    if (family == 0) {
+        return -error_operation_not_supported;
+    }
+    var level: i32 = option_level_ip;
+    var option: i32 = option_ip_type_of_service;
+    if (family == 6) {
+        level = option_level_ipv6;
+        option = option_ipv6_traffic_class;
+    }
+    var value: i32 = 0;
+    const result = __socket_get_option(imports, descriptor, level, option, &value);
+    if (result != 0) {
+        return result;
+    }
+    if (value < 0) {
+        return 0;
+    }
+    assert(value <= 255);
+    return value;
+}
+
+//
+// Waits on the sockets in `polls` with poll, as platform.socket_poll describes. The
+// pollfd array is on the stack for up to 256 sockets and in mapped memory past that, so
+// a wait on many sockets allocates no memory from a heap the runtime does not have here.
+// A handle outside the descriptor range is left out of the array with a descriptor of
+// -1, which poll ignores, and gets the error bit when the wait finishes.
+//
+pub fn socket_poll(
+    imports: [*]const u64,
+    polls: []platform.SocketPoll,
+    timeout_milliseconds: i32,
+) i32 {
+    assert(polls.len < (1 << 32));
+    if (timeout_milliseconds < -1) {
+        return -error_invalid_argument;
+    }
+    for (polls) |*entry| {
+        entry.ready = 0;
+        if (entry.wanted & ~platform.socket_poll_bits_all != 0) {
+            return -error_invalid_argument;
+        }
+    }
+    var stack_records: [256]PollDescriptor = undefined;
+    var records: []PollDescriptor = stack_records[0..0];
+    var mapped: ?[*]u8 = null;
+    var mapped_length: u64 = 0;
+    if (polls.len <= stack_records.len) {
+        records = stack_records[0..polls.len];
+    } else {
+        mapped_length = std.mem.alignForward(u64, polls.len * @sizeOf(PollDescriptor), 64 * 1024);
+        mapped = map(imports, mapped_length) orelse return -error_no_memory;
+        const pointer: [*]PollDescriptor = @ptrCast(@alignCast(mapped.?));
+        records = pointer[0..polls.len];
+    }
+    defer {
+        if (mapped) |memory| {
+            unmap(imports, memory, mapped_length);
+        }
+    }
+    for (polls, 0..) |entry, index| {
+        var descriptor: i32 = -1;
+        if (__file_descriptor(entry.handle)) |valid| {
+            descriptor = valid;
+        }
+        records[index] = .{
+            .descriptor = descriptor,
+            .events = platform.__socket_poll_events(entry.wanted),
+            .returned_events = 0,
+        };
+    }
+    const function = imported(PollFunction, imports, macos_index.poll);
+    var records_pointer: [*]PollDescriptor = stack_records[0..].ptr;
+    if (records.len > 0) {
+        records_pointer = records.ptr;
+    }
+    const wait_result = function(records_pointer, @intCast(records.len), timeout_milliseconds);
+    if (wait_result < 0) {
+        return -read_errno(imports);
+    }
+    assert(wait_result <= records.len);
+    for (polls, 0..) |*entry, index| {
+        if (records[index].descriptor < 0) {
+            entry.ready = platform.socket_poll_error;
+        } else {
+            entry.ready = platform.__socket_poll_ready(records[index].returned_events);
+        }
+    }
+    return 0;
+}
+
+//
+// Translates an EAI error code of macOS getaddrinfo into the negative EAI code
+// platform.socket_resolve returns on every operating system: EAI_ADDRFAMILY and
+// EAI_NODATA are the no-address error, EAI_AGAIN the temporary failure, EAI_FAIL,
+// EAI_BADFLAGS, EAI_BADHINTS and EAI_PROTOCOL the failure retrying will not fix,
+// EAI_FAMILY the family error, EAI_MEMORY and EAI_OVERFLOW the out-of-memory error,
+// EAI_NONAME the name-not-known error, EAI_SERVICE the service error, EAI_SOCKTYPE the
+// socket type error and EAI_SYSTEM the system error. A code outside those is the failure
+// retrying will not fix.
+//
+pub fn __socket_resolve_error(code: i32) i32 {
+    assert(code != 0);
+    switch (code) {
+        1, 7 => {
+            return -5;
+        },
+        2 => {
+            return -3;
+        },
+        5 => {
+            return -6;
+        },
+        6, 14 => {
+            return -10;
+        },
+        8 => {
+            return -2;
+        },
+        9 => {
+            return -8;
+        },
+        10 => {
+            return -7;
+        },
+        11 => {
+            return -11;
+        },
+        else => {
+            return -4;
+        },
+    }
+}
+
+//
+// Looks `host` up with getaddrinfo, as platform.socket_resolve describes. A numeric host
+// is answered here, with if_nametoindex turning a zone name into a scope id, so the
+// numeric forms and errors match the other operating systems; a name goes to
+// getaddrinfo with hints asking for a TCP stream socket of the family the hint names,
+// and the list it returns is read into `out` in its order, each endpoint given
+// `service_port`, and freed with freeaddrinfo. At most 1024 entries are read, which
+// bounds the work a list can cause; `out` fills long before that.
+//
+pub fn socket_resolve(
+    imports: [*]const u64,
+    host: []const u8,
+    service_port: u32,
+    family_hint: u32,
+    out: []platform.SocketEndpoint,
+    out_count: *u32,
+) i32 {
+    out_count.* = 0;
+    const argument_error = platform.__socket_resolve_arguments(
+        host,
+        service_port,
+        family_hint,
+        out.len,
+    );
+    if (argument_error != 0) {
+        return argument_error;
+    }
+    if (std.mem.indexOfScalar(u8, host, 0) != null) {
+        return -22;
+    }
+    if (platform.__socket_parse_numeric(host, service_port)) |numeric| {
+        if (family_hint != 0 and numeric.endpoint.family != family_hint) {
+            return -2;
+        }
+        var endpoint = numeric.endpoint;
+        if (numeric.scope_name.len > 0) {
+            var name_buffer: [256]u8 = undefined;
+            const name_text = __c_string_in(numeric.scope_name, &name_buffer) orelse return -2;
+            const function = imported(IfNametoindexFunction, imports, macos_index.if_nametoindex);
+            endpoint.scope_id = function(name_text);
+            if (endpoint.scope_id == 0) {
+                return -2;
+            }
+        }
+        out[0] = endpoint;
+        out_count.* = 1;
+        return 0;
+    }
+    var host_buffer: [1024]u8 = undefined;
+    const host_text = __c_string_in(host, &host_buffer) orelse return -2;
+    var hints = std.mem.zeroes(Addrinfo);
+    if (family_hint == 4) {
+        hints.family = address_family_ipv4;
+    } else {
+        if (family_hint == 6) {
+            hints.family = address_family_ipv6;
+        }
+    }
+    hints.socket_type = socket_type_stream;
+    hints.protocol = option_level_tcp;
+    var list: ?*Addrinfo = null;
+    const function = imported(GetaddrinfoFunction, imports, macos_index.getaddrinfo);
+    const result = function(host_text, null, &hints, &list);
+    if (result != 0) {
+        return __socket_resolve_error(result);
+    }
+    const entries = list orelse return -5;
+    defer {
+        const free_function = imported(FreeaddrinfoFunction, imports, macos_index.freeaddrinfo);
+        free_function(entries);
+    }
+    var entry: ?*Addrinfo = entries;
+    var read_count: u32 = 0;
+    while (entry != null and read_count < 1024) {
+        const current = entry.?;
+        entry = current.next;
+        read_count += 1;
+        const address = current.address orelse continue;
+        if (current.address_length > socket_address_length) {
+            continue;
+        }
+        var endpoint: platform.SocketEndpoint = undefined;
+        const endpoint_error = __socket_endpoint_from(
+            address[0..current.address_length],
+            current.address_length,
+            &endpoint,
+        );
+        if (endpoint_error != 0) {
+            continue;
+        }
+        if (endpoint.family != 4 and endpoint.family != 6) {
+            continue;
+        }
+        if (family_hint != 0 and endpoint.family != family_hint) {
+            continue;
+        }
+        endpoint.port = service_port;
+        out_count.* = platform.__socket_endpoint_add(out, out_count.*, &endpoint);
+    }
+    if (out_count.* == 0) {
+        return -5;
+    }
+    assert(out_count.* <= out.len);
+    return 0;
+}
+
+
 
 test {
     _ = @import("platform-macos.test.zig");

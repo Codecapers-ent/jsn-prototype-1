@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const async_context = @import("async-context.zig");
 const async_function = @import("async-function.zig");
 const errors = @import("errors.zig");
 const function = @import("function.zig");
@@ -65,7 +66,15 @@ pub fn create_promise(rt: *Runtime, prototype: Value) Value {
     made.reactions = 0;
     made.reaction_count = 0;
     made.is_handled = 0;
-    return object_layout.value_of_object(&made.object);
+    const value = object_layout.value_of_object(&made.object);
+    var trigger_id = rt.async_execution_id;
+    if (rt.async_promise_trigger != 0) {
+        trigger_id = rt.async_promise_trigger;
+        rt.async_promise_trigger = 0;
+    }
+    made.async_trigger_id = trigger_id;
+    made.async_id = async_context.allocate_id_triggered_by(rt, "PROMISE", trigger_id, value);
+    return value;
 }
 
 //
@@ -126,6 +135,7 @@ pub fn settle_promise(rt: *Runtime, promise_value: Value, state: u64, result: Va
     assert(state != promise_state.pending);
     promise.state = state;
     promise.result = result;
+    async_context.notify_promise_resolve(rt, promise.async_id);
     const reactions = promise.reactions;
     const count = promise.reaction_count;
     promise.reactions = 0;
@@ -140,7 +150,7 @@ pub fn settle_promise(rt: *Runtime, promise_value: Value, state: u64, result: Va
             else => reaction_type.reject,
         };
         if (layout.reaction_type == wanted) {
-            enqueue_job(rt, .{ .kind = runtime_state.job_kind.promise_reaction, .first = reaction, .second = result, .third = undefined_value });
+            enqueue_job(rt, reaction_job(reaction, result));
         }
     }
 }
@@ -165,7 +175,16 @@ pub fn resolve_promise(rt: *Runtime, promise_value: Value, resolution: Value) vo
     if (!object.is_callable(then)) {
         return fulfill_promise(rt, promise_value, resolution);
     }
-    enqueue_job(rt, .{ .kind = runtime_state.job_kind.promise_resolve_thenable, .first = promise_value, .second = resolution, .third = then });
+    enqueue_job(rt, .{
+        .kind = runtime_state.job_kind.promise_resolve_thenable,
+        .first = promise_value,
+        .second = resolution,
+        .third = then,
+        .async_context = rt.async_context,
+        .async_id = promise_of(promise_value).async_id,
+        .async_trigger_id = promise_of(promise_value).async_trigger_id,
+        .async_resource = promise_value,
+    });
 }
 
 //
@@ -332,13 +351,22 @@ pub fn perform_then(rt: *Runtime, promise_value: Value, on_fulfilled: Value, on_
     if (object.is_callable(on_rejected)) {
         handlers[1] = on_rejected;
     }
+    var effective_capability = capability;
+    if (awaiting != undefined_value and capability == null) {
+        // An await makes a derived promise in node, triggered by the awaited
+        // promise; the resumed coroutine runs as that promise, and it settles
+        // once the coroutine suspends or completes again.
+        rt.async_promise_trigger = promise.async_id;
+        const derived = create_intrinsic_promise(rt);
+        effective_capability = .{ .promise = derived };
+    }
     var reactions: [2]Value = undefined;
     for (0..2) |position| {
         const made = object.allocate_object(rt, PromiseReactionObject, .promise_reaction, value_module.null_value);
         made.capability_promise = undefined_value;
         made.capability_resolve = undefined_value;
         made.capability_reject = undefined_value;
-        if (capability) |given| {
+        if (effective_capability) |given| {
             made.capability_promise = given.promise;
             made.capability_resolve = given.resolve;
             made.capability_reject = given.reject;
@@ -346,6 +374,16 @@ pub fn perform_then(rt: *Runtime, promise_value: Value, on_fulfilled: Value, on_
         made.reaction_type = position;
         made.handler = handlers[position];
         made.awaiting = awaiting;
+        made.async_context = rt.async_context;
+        made.async_trigger_id = 0;
+        if (async_context.has_hook(rt, "init")) {
+            made.async_trigger_id = promise.async_id;
+        }
+        if (effective_capability) |given| {
+            made.async_id = promise_of(given.promise).async_id;
+        } else {
+            made.async_id = 0;
+        }
         reactions[position] = object_layout.value_of_object(&made.object);
     }
     switch (promise.state) {
@@ -362,13 +400,13 @@ pub fn perform_then(rt: *Runtime, promise_value: Value, on_fulfilled: Value, on_
             promise.reaction_count = needed;
         },
         promise_state.fulfilled => {
-            enqueue_job(rt, .{ .kind = runtime_state.job_kind.promise_reaction, .first = reactions[0], .second = promise.result, .third = undefined_value });
+            enqueue_job(rt, reaction_job(reactions[0], promise.result));
         },
         else => {
             if (promise.is_handled == 0) {
                 untrack_rejection(rt, promise_value);
             }
-            enqueue_job(rt, .{ .kind = runtime_state.job_kind.promise_reaction, .first = reactions[1], .second = promise.result, .third = undefined_value });
+            enqueue_job(rt, reaction_job(reactions[1], promise.result));
         },
     }
     promise.is_handled = 1;
@@ -386,6 +424,26 @@ pub fn untrack_rejection(rt: *Runtime, promise_value: Value) void {
             return;
         }
     }
+}
+
+//
+// Makes the job that runs a promise reaction, carrying the context captured where
+// the reaction was registered. The execution id is the derived promise's, which
+// node reports only while a hook is enabled; without one it reports 0 in a reaction,
+// so run_job decides from the hooks then enabled.
+//
+pub fn reaction_job(reaction: Value, result: Value) runtime_state.Job {
+    const layout = object_layout.layout_of(PromiseReactionObject, reaction);
+    return .{
+        .kind = runtime_state.job_kind.promise_reaction,
+        .first = reaction,
+        .second = result,
+        .third = undefined_value,
+        .async_context = layout.async_context,
+        .async_id = layout.async_id,
+        .async_trigger_id = layout.async_trigger_id,
+        .async_resource = layout.capability_promise,
+    };
 }
 
 //
@@ -418,6 +476,40 @@ pub fn run_jobs(rt: *Runtime) ?Value {
 // Runs one job.
 //
 pub fn run_job(rt: *Runtime, job: runtime_state.Job) Thrown!void {
+    var execution_id = job.async_id;
+    var trigger_id = job.async_trigger_id;
+    var resource = job.async_resource;
+    if (job.kind != runtime_state.job_kind.callback) {
+        if (!async_context.hooks_enabled(rt)) {
+            execution_id = 0;
+            trigger_id = 0;
+            resource = undefined_value;
+        }
+    }
+    const previous = async_context.enter(rt, .{
+        .context = job.async_context,
+        .id = execution_id,
+        .trigger_id = trigger_id,
+        .resource = resource,
+    });
+    if (execution_id != 0) {
+        async_context.notify_before(rt, execution_id);
+    }
+    const result = run_job_inner(rt, job);
+    if (execution_id != 0) {
+        async_context.notify_after(rt, execution_id);
+    }
+    async_context.restore(rt, previous);
+    if (job.async_destroy_id != 0) {
+        async_context.queue_destroy(rt, job.async_destroy_id);
+    }
+    return result;
+}
+
+//
+// Runs one job in the frame run_job entered.
+//
+pub fn run_job_inner(rt: *Runtime, job: runtime_state.Job) Thrown!void {
     switch (job.kind) {
         runtime_state.job_kind.promise_reaction => {
             return run_reaction_job(rt, job.first, job.second);
@@ -439,7 +531,13 @@ pub fn run_reaction_job(rt: *Runtime, reaction: Value, argument: Value) Thrown!v
     const layout = object_layout.layout_of(PromiseReactionObject, reaction);
     if (layout.awaiting != undefined_value) {
         const thrown = layout.reaction_type == reaction_type.reject;
+        const derived = layout.capability_promise;
         async_function.resume_after_await(rt, layout.awaiting, argument, thrown);
+        if (derived != undefined_value and is_promise(derived)) {
+            if (promise_of(derived).state == promise_state.pending) {
+                settle_promise(rt, derived, promise_state.fulfilled, undefined_value);
+            }
+        }
         return;
     }
     var handler_result = argument;

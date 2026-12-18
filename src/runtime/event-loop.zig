@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const array = @import("array.zig");
+const async_context = @import("async-context.zig");
 const console = @import("builtins/console.zig");
 const node_process = @import("builtins/node-process.zig");
 const function = @import("function.zig");
@@ -112,8 +113,10 @@ pub fn __drain(rt: *Runtime, ticks_first: bool) Outcome {
         const delivered = deliver_pending_signals(rt) catch {
             return .{ .uncaught = promise.take_exception(rt) };
         };
-        if (!ran and !had_jobs and !delivered and !rt.standard_output_failed) {
-            break;
+        if (!ran and !had_jobs and !delivered) {
+            if (!rt.standard_output_failed) {
+                break;
+            }
         }
     }
     if (rt.unhandled_rejections.items.len > 0) {
@@ -185,6 +188,8 @@ pub fn start_timer(rt: *Runtime, callback: Value, delay: f64, arguments: Value, 
     }
     const prototype = runtime_state.intrinsic(rt, .timeout_prototype);
     const made = object.allocate_object(rt, TimerObject, .timeout, prototype);
+    const handle = object_layout.value_of_object(&made.object);
+    const async_id = async_context.allocate_id(rt, "Timeout", handle);
     const id = rt.next_timer_id;
     rt.next_timer_id += 1;
     made.id = value_module.from_number(@floatFromInt(id));
@@ -198,6 +203,9 @@ pub fn start_timer(rt: *Runtime, callback: Value, delay: f64, arguments: Value, 
         .duration_milliseconds = delay,
         .repeat = @intFromBool(repeat),
         .referenced = 1,
+        .async_context = rt.async_context,
+        .async_id = async_id,
+        .async_trigger_id = rt.async_execution_id,
         .list = no_index,
         .previous = no_index,
         .next = no_index,
@@ -434,7 +442,9 @@ pub fn clear_timer(rt: *Runtime, handle: Value) void {
             remove_list(rt, list_index);
         }
     }
+    const async_id = rt.timer_slots.items[slot].async_id;
     release_timer(rt, slot);
+    async_context.queue_destroy(rt, async_id);
 }
 
 //
@@ -524,8 +534,20 @@ pub fn run_timer_list(rt: *Runtime, list_index: u32, now: f64) Outcome {
         unlink_timer(rt, slot);
         const callback = timer.callback;
         const this = timer.object;
+        const arguments = timer.arguments;
+        const async_id = timer.async_id;
         const start = rt.loop_milliseconds;
-        call_callback(rt, callback, this, timer.arguments) catch {
+        const previous = async_context.enter(rt, .{
+            .context = timer.async_context,
+            .id = async_id,
+            .trigger_id = timer.async_trigger_id,
+            .resource = this,
+        });
+        async_context.notify_before(rt, async_id);
+        const call_result = call_callback(rt, callback, this, arguments);
+        async_context.notify_after(rt, async_id);
+        async_context.restore(rt, previous);
+        call_result catch {
             return .{ .uncaught = promise.take_exception(rt) };
         };
         const after = &rt.timer_slots.items[slot];
@@ -534,6 +556,7 @@ pub fn run_timer_list(rt: *Runtime, list_index: u32, now: f64) Outcome {
                 insert_timer(rt, slot, start);
             } else {
                 release_timer(rt, slot);
+                async_context.queue_destroy(rt, async_id);
             }
         }
         const outcome = drain_microtasks(rt);
@@ -558,10 +581,14 @@ pub fn queue_immediate(rt: *Runtime, callback: Value, arguments: Value) Value {
     made.id = value_module.from_number(@floatFromInt(rt.immediates.items.len));
     made.slot = rt.immediates.items.len;
     const handle = object_layout.value_of_object(&made.object);
+    const async_id = async_context.allocate_id(rt, "Immediate", handle);
     rt.immediates.append(runtime_state.system_allocator(rt), .{
         .object = handle,
         .callback = callback,
         .arguments = arguments,
+        .async_context = rt.async_context,
+        .async_id = async_id,
+        .async_trigger_id = rt.async_execution_id,
     }) catch {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
@@ -580,8 +607,9 @@ pub fn clear_immediate(rt: *Runtime, handle: Value) void {
         return;
     }
     const immediate = &rt.immediates.items[slot];
-    if (immediate.object == handle) {
+    if (immediate.object == handle and immediate.callback != empty_value) {
         immediate.callback = empty_value;
+        async_context.queue_destroy(rt, immediate.async_id);
     }
 }
 
@@ -610,7 +638,23 @@ pub fn run_immediates(rt: *Runtime) Outcome {
             continue;
         }
         rt.immediates.items[rt.immediate_head - 1].callback = empty_value;
-        call_callback(rt, immediate.callback, immediate.object, immediate.arguments) catch {
+        const previous = async_context.enter(rt, .{
+            .context = immediate.async_context,
+            .id = immediate.async_id,
+            .trigger_id = immediate.async_trigger_id,
+            .resource = immediate.object,
+        });
+        async_context.notify_before(rt, immediate.async_id);
+        const call_result = call_callback(
+            rt,
+            immediate.callback,
+            immediate.object,
+            immediate.arguments,
+        );
+        async_context.notify_after(rt, immediate.async_id);
+        async_context.restore(rt, previous);
+        async_context.queue_destroy(rt, immediate.async_id);
+        call_result catch {
             return .{ .uncaught = promise.take_exception(rt) };
         };
         const outcome = drain_microtasks(rt);
@@ -649,33 +693,59 @@ pub fn wait_for_timers(rt: *Runtime) void {
         }
     }
     if (due > now) {
-        sleep_idle(rt, due - now);
+        platform_module.sleep_nanoseconds(&rt.platform, due - now);
     }
 }
 
 //
-// Sleeps for `nanoseconds` and adds the time slept to the loop's idle time, which
-// performance.nodeTiming.idleTime and performance.eventLoopUtilization read.
-//
-pub fn sleep_idle(rt: *Runtime, nanoseconds: u64) void {
-    const before = platform_module.monotonic_nanoseconds(&rt.platform);
-    platform_module.sleep_nanoseconds(&rt.platform, nanoseconds);
-    const after = platform_module.monotonic_nanoseconds(&rt.platform);
-    rt.milestones.loop_idle_nanoseconds += after -| before;
-}
-
-//
-// Returns whether the loop has more to do: a referenced timer, a queued immediate or a
-// signal listener.
+// Returns whether the loop has more to do: a referenced timer, a queued immediate, a
+// signal listener or a referenced socket or server.
 //
 pub fn is_alive(rt: *const Runtime) bool {
+    if (async_context.destroy_queued(rt)) {
+        return true;
+    }
     if (rt.referenced_timer_count > 0) {
         return true;
     }
     if (rt.signal_listeners > 0) {
         return true;
     }
+    if (rt.io_referenced > 0) {
+        return true;
+    }
     return has_pending_immediates(rt);
+}
+
+//
+// Calls the socket poll hook with the longest it may wait for a socket to become
+// ready, in milliseconds: zero when an immediate waits or a timer is due, the time
+// until the earliest timer otherwise, capped while signal listeners exist as
+// wait_for_timers caps its wait, and -1 when no timer waits. Returns whether the
+// hook ran anything, and false when no hook is set.
+//
+pub fn poll_io(rt: *Runtime) Outcome {
+    if (rt.io_hook == undefined_value) {
+        return .completed;
+    }
+    var wait_milliseconds: f64 = -1;
+    if (has_pending_immediates(rt)) {
+        wait_milliseconds = 0;
+    } else if (rt.timer_queue.items.len > 0) {
+        const expiry = rt.timer_lists.items[rt.timer_queue.items[0]].expiry_milliseconds;
+        wait_milliseconds = @max(0, @ceil(expiry - rt.loop_milliseconds));
+    }
+    if (rt.signal_listeners > 0) {
+        const cap: f64 = @floatFromInt(signal_wait_cap_nanoseconds / std.time.ns_per_ms);
+        if (wait_milliseconds < 0 or wait_milliseconds > cap) {
+            wait_milliseconds = cap;
+        }
+    }
+    const argument = value_module.from_number(wait_milliseconds);
+    _ = function.call(rt, rt.io_hook, undefined_value, &.{argument}) catch {
+        return .{ .uncaught = promise.take_exception(rt) };
+    };
+    return drain_microtasks(rt);
 }
 
 //
@@ -687,22 +757,41 @@ pub fn run_event_loop(rt: *Runtime) Outcome {
     if (outcome != .completed) {
         return outcome;
     }
-    if (rt.milestones.loop_start == 0) {
-        // The entry module and its microtasks ran: the loop starts, nodeTiming's loopStart.
-        rt.milestones.loop_start = platform_module.monotonic_nanoseconds(&rt.platform);
-    }
     outcome = run_timers(rt, update_loop_time(rt));
     while (outcome == .completed and is_alive(rt)) {
-        if (!has_pending_immediates(rt) and rt.timer_queue.items.len > 0) {
+        outcome = drain_destroy_hooks(rt);
+        if (outcome != .completed) {
+            break;
+        }
+        if (!is_alive(rt)) {
+            break;
+        }
+        if (rt.io_hook != undefined_value and rt.io_referenced > 0) {
+            // Sockets wait: the poll hook waits for one to become ready, for no
+            // longer than the next timer or immediate allows, and runs what became
+            // ready, as node's poll phase does.
+            _ = update_loop_time(rt);
+            outcome = poll_io(rt);
+            if (outcome != .completed) {
+                break;
+            }
+        } else if (!has_pending_immediates(rt) and rt.timer_queue.items.len > 0) {
             wait_for_timers(rt);
         } else {
             if (!has_pending_immediates(rt) and rt.signal_listeners > 0) {
                 // No timer is due and only signal listeners keep the loop alive: wait
                 // for a signal, capped as wait_for_timers caps its wait.
-                sleep_idle(rt, signal_wait_cap_nanoseconds);
+                platform_module.sleep_nanoseconds(
+                    &rt.platform,
+                    signal_wait_cap_nanoseconds,
+                );
             }
         }
         outcome = run_immediates(rt);
+        if (outcome != .completed) {
+            break;
+        }
+        outcome = drain_destroy_hooks(rt);
         if (outcome != .completed) {
             break;
         }
@@ -714,7 +803,28 @@ pub fn run_event_loop(rt: *Runtime) Outcome {
         // arrived while it waited.
         outcome = drain_microtasks(rt);
     }
+    if (outcome == .completed and async_context.destroy_queued(rt)) {
+        outcome = drain_destroy_hooks(rt);
+    }
     return outcome;
+}
+
+//
+// Calls the queued destroy hooks, then drains the ticks and microtasks they
+// queue, again and again while either leaves destroy hooks queued. Node
+// calls destroy hooks once a turn of the loop, after the timers and after
+// the immediates, not in the microtask checkpoint after each callback, so
+// run_event_loop calls this at those points and drain_microtasks does not.
+//
+pub fn drain_destroy_hooks(rt: *Runtime) Outcome {
+    while (async_context.destroy_queued(rt)) {
+        _ = async_context.drain_destroy(rt);
+        const outcome = drain_microtasks(rt);
+        if (outcome != .completed) {
+            return outcome;
+        }
+    }
+    return .completed;
 }
 
 test {

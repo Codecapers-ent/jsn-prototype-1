@@ -71,6 +71,27 @@ pub const SystemCallNumbers = struct {
     fdatasync: u64,
     getdents64: u64,
     statfs: u64,
+    sendto: u64,
+    recvfrom: u64,
+    ppoll: u64,
+    clone: u64,
+    execve: u64,
+    pipe2: u64,
+    dup2_or_dup3: u64,
+    fcntl: u64,
+    setsid: u64,
+    wait4: u64,
+    socketpair: u64,
+    rt_sigprocmask: u64,
+    bind: u64,
+    listen: u64,
+    accept4: u64,
+    connect: u64,
+    setsockopt: u64,
+    getsockopt: u64,
+    shutdown: u64,
+    getsockname: u64,
+    getpeername: u64,
 };
 
 //
@@ -133,6 +154,27 @@ pub const x86_64_numbers: SystemCallNumbers = .{
     .fdatasync = 75,
     .getdents64 = 217,
     .statfs = 137,
+    .sendto = 44,
+    .recvfrom = 45,
+    .ppoll = 271,
+    .clone = 56,
+    .execve = 59,
+    .pipe2 = 293,
+    .dup2_or_dup3 = 33,
+    .fcntl = 72,
+    .setsid = 112,
+    .wait4 = 61,
+    .socketpair = 53,
+    .rt_sigprocmask = 14,
+    .bind = 49,
+    .listen = 50,
+    .accept4 = 288,
+    .connect = 42,
+    .setsockopt = 54,
+    .getsockopt = 55,
+    .shutdown = 48,
+    .getsockname = 51,
+    .getpeername = 52,
 };
 
 //
@@ -195,6 +237,27 @@ pub const aarch64_numbers: SystemCallNumbers = .{
     .fdatasync = 83,
     .getdents64 = 61,
     .statfs = 43,
+    .sendto = 206,
+    .recvfrom = 207,
+    .ppoll = 73,
+    .clone = 220,
+    .execve = 221,
+    .pipe2 = 59,
+    .dup2_or_dup3 = 24,
+    .fcntl = 25,
+    .setsid = 157,
+    .wait4 = 260,
+    .socketpair = 199,
+    .rt_sigprocmask = 135,
+    .bind = 200,
+    .listen = 201,
+    .accept4 = 242,
+    .connect = 203,
+    .setsockopt = 208,
+    .getsockopt = 209,
+    .shutdown = 210,
+    .getsockname = 204,
+    .getpeername = 205,
 };
 
 //
@@ -2256,6 +2319,140 @@ pub fn stream_is_tty(descriptor: u32) bool {
 }
 
 //
+// The TCSETS ioctl request, which writes a terminal's settings.
+//
+pub const tcsets: u64 = 0x5402;
+
+//
+// The TIOCGWINSZ ioctl request, which reads a terminal's window size.
+//
+pub const tiocgwinsz: u64 = 0x5413;
+
+//
+// Runs ioctl `request` on descriptor `descriptor` with `argument` and returns
+// zero, or the negative of the error number the kernel gives.
+//
+pub fn ioctl_errno(descriptor: u32, request: u64, argument: *anyopaque) i32 {
+    assert(descriptor < (1 << 31));
+    assert(request > 0);
+    const result = system_call(
+        numbers.ioctl,
+        descriptor,
+        request,
+        @intFromPtr(argument),
+        0,
+        0,
+        0,
+    );
+    if (is_error(result)) {
+        return -error_number(result);
+    }
+    return 0;
+}
+
+//
+// Reads the window size of terminal descriptor `descriptor` into `columns`
+// and `rows` with TIOCGWINSZ, whose struct holds rows first. Returns zero,
+// or the negative of the error number, ENOTTY where the descriptor is no
+// terminal.
+//
+pub fn terminal_size(descriptor: u32, columns: *u32, rows: *u32) i32 {
+    assert(descriptor < (1 << 31));
+    var size: [4]u16 = std.mem.zeroes([4]u16);
+    const failed = ioctl_errno(descriptor, tiocgwinsz, &size);
+    if (failed != 0) {
+        return failed;
+    }
+    rows.* = size[0];
+    columns.* = size[1];
+    assert(columns.* <= 65535);
+    assert(rows.* <= 65535);
+    return 0;
+}
+
+//
+// Reads one flag word of a kernel termios in `settings` at byte `offset`.
+//
+pub fn termios_word(settings: []const u8, offset: u32) u32 {
+    assert(settings.len >= 64);
+    assert(offset + 4 <= settings.len);
+    return std.mem.readInt(u32, settings[offset..][0..4], .little);
+}
+
+//
+// Writes one flag word of a kernel termios in `settings` at byte `offset`.
+//
+pub fn set_termios_word(settings: []u8, offset: u32, value: u32) void {
+    assert(settings.len >= 64);
+    assert(offset + 4 <= settings.len);
+    std.mem.writeInt(u32, settings[offset..][0..4], value, .little);
+    assert(termios_word(settings, offset) == value);
+}
+
+//
+// Changes a kernel termios in `settings` to the mode node's tty handle
+// gives for mode 2, called io, and mode 3, called raw: input flags for
+// break, parity, stripping, line endings and flow control are cleared, the
+// local flags for echo, canonical input, signals and extensions are
+// cleared, the character size is eight bits with no parity, and a read
+// waits for one byte. Mode 2 also clears output post-processing, where
+// mode 3 keeps it, as libuv's tty modes give.
+//
+pub fn apply_terminal_mode(settings: []u8, mode: u32) void {
+    assert(settings.len >= 64);
+    assert(mode >= 1);
+    assert(mode <= 3);
+    const input_clear: u32 = 0x0001 | 0x0002 | 0x0008 | 0x0020 | 0x0040 |
+        0x0080 | 0x0100 | 0x0400;
+    set_termios_word(settings, 0, termios_word(settings, 0) & ~input_clear);
+    if (mode != 3) {
+        set_termios_word(settings, 4, termios_word(settings, 4) & ~@as(u32, 0x0001));
+    }
+    const control = termios_word(settings, 8);
+    set_termios_word(settings, 8, (control & ~@as(u32, 0x0030 | 0x0100)) | 0x0030);
+    const local_clear: u32 = 0x0001 | 0x0002 | 0x0008 | 0x0040 | 0x8000;
+    set_termios_word(settings, 12, termios_word(settings, 12) & ~local_clear);
+    settings[17 + 5] = 0;
+    settings[17 + 6] = 1;
+    assert(settings[17 + 6] == 1);
+}
+
+//
+// Puts terminal descriptor `descriptor` in mode `mode`: zero restores the
+// settings in `saved` where `saved_valid` holds, and does no work where it
+// does not, and modes 2 and 3 save the current settings first where none
+// are saved and write the changed settings. Returns zero, or the negative
+// of the error number, ENOTTY where the descriptor is no terminal.
+//
+pub fn terminal_set_mode(
+    descriptor: u32,
+    mode: u32,
+    saved: []u8,
+    saved_valid: *bool,
+) i32 {
+    assert(descriptor < (1 << 31));
+    assert(saved.len >= 64);
+    assert(mode <= 3);
+    if (mode == 0) {
+        if (!saved_valid.*) {
+            return 0;
+        }
+        return ioctl_errno(descriptor, tcsets, saved.ptr);
+    }
+    var settings: [64]u8 = std.mem.zeroes([64]u8);
+    const read_failed = ioctl_errno(descriptor, tcgets, &settings);
+    if (read_failed != 0) {
+        return read_failed;
+    }
+    if (!saved_valid.*) {
+        @memcpy(saved[0..64], &settings);
+        saved_valid.* = true;
+    }
+    apply_terminal_mode(&settings, mode);
+    return ioctl_errno(descriptor, tcsets, &settings);
+}
+
+//
 // The handler rt_sigaction installs: it records the signal for the event loop and does
 // no other work, because it runs between any two instructions of the program.
 //
@@ -3847,6 +4044,2917 @@ pub fn file_statfs(path: []const u8, out: *platform.StatFs) i32 {
     assert(out.bsize > 0);
     return 0;
 }
+
+//
+// The socket family numbers of Linux, AF_INET and AF_INET6, and the datagram socket
+// type, SOCK_DGRAM, for dns_exchange.
+//
+pub const address_family_ipv4: u64 = 2;
+pub const address_family_ipv6: u64 = 10;
+pub const socket_datagram: u64 = 2;
+
+//
+// The poll event bit for a descriptor with data to read, POLLIN, and the returned bits
+// for an error and a closed descriptor, POLLERR and POLLHUP, for dns_exchange.
+//
+pub const poll_input: i16 = 0x0001;
+pub const poll_error: i16 = 0x0008;
+pub const poll_hung_up: i16 = 0x0010;
+
+//
+// The errno values dns_exchange compares a failed call against and the one it maps
+// EPERM to: EPERM, EACCES, EAGAIN, EMSGSIZE and ECONNREFUSED, in the numbers of Linux,
+// with EINTR from the file error numbers above.
+//
+pub const error_not_permitted: i32 = 1;
+pub const error_access_denied: i32 = 13;
+pub const error_would_block: i32 = 11;
+pub const error_message_too_long: i32 = 90;
+pub const error_connection_refused: i32 = 111;
+
+//
+// A struct pollfd, as ppoll reads and fills it.
+//
+pub const PollDescriptor = extern struct {
+    descriptor: i32,
+    events: i16,
+    returned_events: i16,
+};
+
+comptime {
+    assert(@sizeOf(PollDescriptor) == 8);
+}
+
+//
+// Returns the Linux socket family number of a parsed DNS server address.
+//
+pub fn __dns_family_value(server: *const platform.DnsServerAddress) u64 {
+    if (server.family == .ipv6) {
+        return address_family_ipv6;
+    }
+    assert(server.family == .ipv4);
+    assert(server.scope_id == 0);
+    return address_family_ipv4;
+}
+
+//
+// Closes the socket dns_exchange opened, on every return path.
+//
+pub fn __dns_close(descriptor: u64) void {
+    assert(descriptor < (1 << 31));
+    const result = system_call(numbers.close, descriptor, 0, 0, 0, 0, 0);
+    assert(!is_error(result) or error_number(result) == error_interrupted);
+}
+
+//
+// Returns the negative error number dns_exchange reports for an errno, as
+// platform.dns_exchange describes: the negative of the errno, with EPERM reported as
+// the negative of EACCES so -1 means only the timeout.
+//
+pub fn __dns_error_number(errno_value: i32) i64 {
+    assert(errno_value > 0);
+    if (errno_value == error_not_permitted) {
+        return -error_access_denied;
+    }
+    assert(errno_value != error_not_permitted);
+    return -@as(i64, errno_value);
+}
+
+//
+// Sends one UDP datagram to a DNS server and waits for one response datagram from it,
+// as platform.dns_exchange describes, with the socket, sendto, ppoll and recvfrom
+// system calls. ppoll is the wait on both processors, because aarch64 has no poll
+// system call. A response from another address or port, an interrupted wait and a
+// connection refused report from an unreachable port all leave the wait running until
+// the deadline, which the monotonic clock measures.
+//
+pub fn dns_exchange(
+    server: *const platform.DnsServerAddress,
+    port: u16,
+    query: []const u8,
+    response: []u8,
+    timeout_milliseconds: u32,
+) i64 {
+    assert(query.len > 0);
+    assert(response.len > 0);
+    const family_value = __dns_family_value(server);
+    var address: [28]u8 = undefined;
+    const address_length = platform.build_dns_sockaddr(
+        server,
+        port,
+        @intCast(family_value),
+        false,
+        &address,
+    );
+    const deadline = platform.dns_deadline_nanoseconds(
+        clock_nanoseconds(clock_monotonic),
+        timeout_milliseconds,
+    );
+    const opened = system_call(numbers.socket, family_value, socket_datagram, 0, 0, 0, 0);
+    if (is_error(opened)) {
+        return __dns_error_number(error_number(opened));
+    }
+    assert(opened < (1 << 31));
+    defer __dns_close(opened);
+    var send_attempts: u32 = 0;
+    while (send_attempts < 1000000) {
+        send_attempts += 1;
+        const sent = system_call(
+            numbers.sendto,
+            opened,
+            @intFromPtr(query.ptr),
+            query.len,
+            0,
+            @intFromPtr(&address),
+            address_length,
+        );
+        if (!is_error(sent)) {
+            if (sent != query.len) {
+                return -error_message_too_long;
+            }
+            break;
+        }
+        if (error_number(sent) != error_interrupted) {
+            return __dns_error_number(error_number(sent));
+        }
+        if (send_attempts == 1000000) {
+            return -error_interrupted;
+        }
+    }
+    var response_length = response.len;
+    if (response_length > 65535) {
+        response_length = 65535;
+    }
+    var waited = false;
+    var attempts: u32 = 0;
+    while (attempts < 1000000) {
+        attempts += 1;
+        const remaining = platform.dns_remaining_nanoseconds(
+            deadline,
+            clock_nanoseconds(clock_monotonic),
+        );
+        if (waited and remaining == 0) {
+            return -1;
+        }
+        waited = true;
+        var descriptor: PollDescriptor = .{
+            .descriptor = @intCast(opened),
+            .events = poll_input,
+            .returned_events = 0,
+        };
+        const wait: Timespec = .{
+            .seconds = @intCast(remaining / std.time.ns_per_s),
+            .nanoseconds = @intCast(remaining % std.time.ns_per_s),
+        };
+        const ready = system_call(
+            numbers.ppoll,
+            @intFromPtr(&descriptor),
+            1,
+            @intFromPtr(&wait),
+            0,
+            0,
+            0,
+        );
+        if (is_error(ready)) {
+            if (error_number(ready) == error_interrupted) {
+                continue;
+            }
+            return __dns_error_number(error_number(ready));
+        }
+        if (ready == 0) {
+            return -1;
+        }
+        assert(ready == 1);
+        if (descriptor.returned_events & (poll_input | poll_error | poll_hung_up) == 0) {
+            return -error_bad_descriptor;
+        }
+        var source: [28]u8 = undefined;
+        var source_length: u32 = source.len;
+        const received = system_call(
+            numbers.recvfrom,
+            opened,
+            @intFromPtr(response.ptr),
+            response_length,
+            0,
+            @intFromPtr(&source),
+            @intFromPtr(&source_length),
+        );
+        if (is_error(received)) {
+            const errno_value = error_number(received);
+            if (errno_value == error_interrupted or errno_value == error_would_block) {
+                continue;
+            }
+            if (errno_value == error_connection_refused) {
+                continue;
+            }
+            return __dns_error_number(errno_value);
+        }
+        assert(received <= response_length);
+        if (source_length > source.len) {
+            source_length = source.len;
+        }
+        const matches = platform.dns_source_matches(
+            server,
+            port,
+            @intCast(family_value),
+            false,
+            source[0..source_length],
+        );
+        if (matches) {
+            return @intCast(received);
+        }
+    }
+    assert(attempts == 1000000);
+    return -1;
+}
+
+//
+// The errno values the child process functions below return or compare against without
+// a system call reporting them: E2BIG, ENOEXEC, ECHILD, EAGAIN, EACCES, ENOTDIR and
+// ELOOP, in the kernel's numbers. The kernel reports the same numbers for the calls it
+// refuses, so a caller sees one set of numbers.
+//
+pub const error_too_big: i32 = 7;
+pub const error_exec_format: i32 = 8;
+pub const error_no_child: i32 = 10;
+pub const error_permission_denied: i32 = 13;
+pub const error_not_directory: i32 = 20;
+pub const error_loop: i32 = 40;
+
+//
+// The fcntl commands the child process functions use: F_GETFD, F_SETFD, F_GETFL,
+// F_SETFL and F_DUPFD_CLOEXEC, which duplicates a descriptor to the lowest free
+// descriptor at or past a minimum with the close-on-exec flag set. The flag values are
+// FD_CLOEXEC and O_NONBLOCK.
+//
+pub const fcntl_get_descriptor_flags: u64 = 1;
+pub const fcntl_set_descriptor_flags: u64 = 2;
+pub const fcntl_get_status_flags: u64 = 3;
+pub const fcntl_set_status_flags: u64 = 4;
+pub const fcntl_duplicate_close_on_exec: u64 = 1030;
+pub const descriptor_close_on_exec: u64 = 1;
+pub const open_nonblocking: u64 = 0o4000;
+
+//
+// The values the child process calls take: SIGCHLD, the signal clone reports the
+// child's end with when it is given no other clone flags, which makes clone act as
+// fork; WNOHANG for wait4; AF_UNIX and SOCK_STREAM for socketpair, whose type also
+// carries SOCK_CLOEXEC in the open_close_on_exec bits; and SIG_SETMASK for
+// rt_sigprocmask.
+//
+pub const signal_child: u64 = 17;
+pub const wait_no_hang: u64 = 1;
+pub const socket_unix: u64 = 1;
+pub const socket_stream: u64 = 1;
+pub const signal_set_mask: u64 = 2;
+
+//
+// The descriptors child_spawn set up before forking: the descriptor to duplicate onto
+// each stdio index in the child, whether child_spawn made that descriptor and so the
+// parent closes it after the fork, the parent end of each pipe and the two ends of the
+// error pipe the child reports a failed start through. A descriptor of -1 is an index
+// with no pipe or no source.
+//
+pub const ChildSetup = struct {
+    //
+    // The descriptor to duplicate onto each stdio index in the child.
+    //
+    sources: [64]i64,
+
+    //
+    // Whether child_spawn made the source at each index, as a pipe end or the null
+    // device, rather than naming a descriptor this process already had.
+    //
+    source_owned: [64]bool,
+
+    //
+    // The parent end of the pipe at each stdio index, or -1 where there is no pipe.
+    //
+    parent_ends: [64]i64,
+
+    //
+    // The read end of the error pipe, which the parent reads.
+    //
+    error_read: i64,
+
+    //
+    // The write end of the error pipe, which the child writes a failed start's errno
+    // to and which exec closes, so the parent reads the end of the pipe when the
+    // program starts.
+    //
+    error_write: i64,
+};
+
+//
+// Duplicates descriptor `old` onto descriptor `new` with dup2 on x86_64 and dup3 with
+// no flags on aarch64, which has no dup2, and returns the kernel's result.
+//
+pub fn __child_dup2(old: u32, new: u32) u64 {
+    assert(old < (1 << 31));
+    assert(new < (1 << 31));
+    return system_call(numbers.dup2_or_dup3, old, new, 0, 0, 0, 0);
+}
+
+//
+// Closes descriptor `descriptor` when it is one, and leaves -1 alone, for the
+// cleanup paths of child_spawn where an index may have no descriptor yet.
+//
+pub fn __child_close(descriptor: i64) void {
+    assert(descriptor >= -1);
+    assert(descriptor < (1 << 31));
+    if (descriptor >= 0) {
+        _ = system_call(numbers.close, @intCast(descriptor), 0, 0, 0, 0, 0);
+    }
+}
+
+//
+// Closes every descriptor of `setup` the parent owns after a fork or a failed setup:
+// the parent pipe ends and the sources child_spawn made. The error pipe ends are
+// closed by the caller, which reads one of them first on the fork path.
+//
+pub fn __child_close_parent_setup(setup: *const ChildSetup) void {
+    assert(setup.error_read >= -1);
+    assert(setup.error_write >= -1);
+    for (setup.parent_ends) |descriptor| {
+        __child_close(descriptor);
+    }
+    for (setup.sources, setup.source_owned) |descriptor, owned| {
+        if (owned) {
+            __child_close(descriptor);
+        }
+    }
+}
+
+//
+// Writes the errno `errno_value` to the error pipe at `descriptor` and ends the child
+// with exit code 127, which the parent never reports because it reads the errno first.
+// The write is made again for the rest after a short write or an interruption, up to a
+// fixed number of attempts, because the parent is waiting on these four bytes.
+//
+pub fn __child_fail(descriptor: u32, errno_value: i32) noreturn {
+    assert(descriptor < (1 << 31));
+    assert(errno_value > 0);
+    var bytes: [4]u8 = undefined;
+    std.mem.writeInt(i32, &bytes, errno_value, .little);
+    var written: u32 = 0;
+    var attempts: u32 = 0;
+    while (written < 4 and attempts < 1000) {
+        const result = system_call(
+            numbers.write,
+            descriptor,
+            @intFromPtr(&bytes) + written,
+            4 - written,
+            0,
+            0,
+            0,
+        );
+        if (is_error(result)) {
+            if (error_number(result) != error_interrupted) {
+                break;
+            }
+        } else {
+            assert(result <= 4 - written);
+            written += @intCast(result);
+        }
+        attempts += 1;
+    }
+    exit(127);
+}
+
+//
+// Waits for the child `pid` to end and reaps it, for the child_spawn path where the
+// child reported a failed start and is ending. An interruption is waited through,
+// because the child must not be left for the caller to reap after a failed spawn.
+//
+pub fn __child_reap(pid: i64) void {
+    assert(pid > 0);
+    assert(pid < (1 << 31));
+    var status: i32 = 0;
+    var attempts: u32 = 0;
+    while (attempts < 1000) {
+        const result = system_call(
+            numbers.wait4,
+            @intCast(pid),
+            @intFromPtr(&status),
+            0,
+            0,
+            0,
+            0,
+        );
+        if (!is_error(result)) {
+            return;
+        }
+        if (error_number(result) != error_interrupted) {
+            return;
+        }
+        attempts += 1;
+    }
+    assert(attempts == 1000);
+}
+
+//
+// Runs in the child between the fork and the exec: starts a new session when the
+// request is detached, unblocks every signal, changes directory, sets the group and
+// user ids, duplicates each source onto its stdio index, closes the descriptors the
+// setup made and tries each candidate path with execve until one starts. Every failure
+// is reported through the error pipe with __child_fail, so child_spawn returns the
+// errno and no child is left running a program that did not start. A candidate the
+// kernel refuses with ENOEXEC is run through /bin/sh with the candidate as the script
+// name, as execvp runs it. The lookup keeps trying past a candidate that is missing,
+// not a directory, not executable or a loop of links, and reports EACCES when a
+// candidate was there but not executable and the rest were missing, as execvp does.
+//
+pub fn __child_exec(
+    request: *const platform.ChildRequest,
+    packed_request: *platform.ChildPacked,
+    setup: *const ChildSetup,
+) noreturn {
+    assert(setup.error_write >= 0);
+    assert(request.stdio.len <= platform.child_stdio_max);
+    const error_write: u32 = @intCast(setup.error_write);
+    if (request.detached) {
+        _ = system_call(numbers.setsid, 0, 0, 0, 0, 0, 0);
+    }
+    const empty_mask: u64 = 0;
+    _ = system_call(
+        numbers.rt_sigprocmask,
+        signal_set_mask,
+        @intFromPtr(&empty_mask),
+        0,
+        8,
+        0,
+        0,
+    );
+    if (packed_request.cwd) |cwd| {
+        const result = system_call(numbers.chdir, @intFromPtr(cwd), 0, 0, 0, 0, 0);
+        if (is_error(result)) {
+            __child_fail(error_write, error_number(result));
+        }
+    }
+    if (request.gid) |gid| {
+        const result = system_call(numbers.setgid, gid, 0, 0, 0, 0, 0);
+        if (is_error(result)) {
+            __child_fail(error_write, error_number(result));
+        }
+    }
+    if (request.uid) |uid| {
+        const result = system_call(numbers.setuid, uid, 0, 0, 0, 0, 0);
+        if (is_error(result)) {
+            __child_fail(error_write, error_number(result));
+        }
+    }
+    const staged_error = __child_stage(error_write, error_write);
+    var staged: [64]i64 = [_]i64{-1} ** 64;
+    var index: u32 = 0;
+    while (index < request.stdio.len) {
+        const source = setup.sources[index];
+        assert(source >= 0);
+        staged[index] = __child_stage(error_write, @intCast(source));
+        index += 1;
+    }
+    index = 0;
+    while (index < request.stdio.len) {
+        const result = __child_dup2(@intCast(staged[index]), index);
+        if (is_error(result)) {
+            __child_fail(staged_error, error_number(result));
+        }
+        index += 1;
+    }
+    for (staged) |descriptor| {
+        __child_close(descriptor);
+    }
+    for (setup.parent_ends) |descriptor| {
+        __child_close_unless_target(descriptor, request.stdio.len, staged_error);
+    }
+    for (setup.sources) |descriptor| {
+        __child_close_unless_target(descriptor, request.stdio.len, staged_error);
+    }
+    __child_close_unless_target(setup.error_read, request.stdio.len, staged_error);
+    __child_close_unless_target(setup.error_write, request.stdio.len, staged_error);
+    const candidate_count = platform.__child_candidate_count(
+        request.file,
+        packed_request.path_value,
+    );
+    var last_errno: i32 = error_no_entry;
+    var saw_permission_denied = false;
+    var candidate_index: u32 = 0;
+    while (candidate_index < candidate_count) {
+        const candidate = platform.__child_candidate(
+            request.file,
+            packed_request.path_value,
+            candidate_index,
+            packed_request.candidate[0..packed_request.candidate_capacity],
+        ) orelse break;
+        const result = system_call(
+            numbers.execve,
+            @intFromPtr(candidate.ptr),
+            @intFromPtr(packed_request.arguments),
+            @intFromPtr(packed_request.environment),
+            0,
+            0,
+            0,
+        );
+        assert(is_error(result));
+        const errno_value = error_number(result);
+        if (errno_value == error_exec_format) {
+            packed_request.shell_arguments[1] = @ptrCast(candidate.ptr);
+            const shell_result = system_call(
+                numbers.execve,
+                @intFromPtr(packed_request.shell_arguments[0].?),
+                @intFromPtr(packed_request.shell_arguments),
+                @intFromPtr(packed_request.environment),
+                0,
+                0,
+                0,
+            );
+            assert(is_error(shell_result));
+            __child_fail(staged_error, error_number(shell_result));
+        }
+        last_errno = errno_value;
+        if (errno_value == error_permission_denied) {
+            saw_permission_denied = true;
+        }
+        if (errno_value != error_no_entry and errno_value != error_not_directory and
+            errno_value != error_permission_denied and errno_value != error_loop and
+            errno_value != error_name_too_long)
+        {
+            break;
+        }
+        candidate_index += 1;
+    }
+    if (saw_permission_denied) {
+        if (last_errno == error_no_entry or last_errno == error_not_directory) {
+            last_errno = error_permission_denied;
+        }
+    }
+    assert(last_errno > 0);
+    __child_fail(staged_error, last_errno);
+}
+
+//
+// Duplicates descriptor `descriptor` to a free descriptor at or past sixteen with
+// F_DUPFD_CLOEXEC and returns it, reporting a failure through the error pipe at
+// `error_write`. The staged descriptor cannot be one the setup already holds, because
+// the kernel gives out a free one, and it is past every stdio index, so duplicating
+// the staged descriptors onto their indexes cannot overwrite a source that is still
+// needed or the error pipe.
+//
+pub fn __child_stage(error_write: u32, descriptor: u32) u32 {
+    assert(error_write < (1 << 31));
+    assert(descriptor < (1 << 31));
+    const result = system_call(
+        numbers.fcntl,
+        descriptor,
+        fcntl_duplicate_close_on_exec,
+        16,
+        0,
+        0,
+        0,
+    );
+    if (is_error(result)) {
+        __child_fail(error_write, error_number(result));
+    }
+    assert(result >= 16);
+    assert(result < (1 << 31));
+    return @intCast(result);
+}
+
+//
+// Closes descriptor `descriptor` in the child unless it is one of the stdio indexes
+// the child now holds, below `stdio_count`, or the staged error pipe at `keep`, which
+// exec closes. A descriptor of -1 is left alone.
+//
+pub fn __child_close_unless_target(descriptor: i64, stdio_count: u64, keep: u32) void {
+    assert(descriptor >= -1);
+    assert(stdio_count <= platform.child_stdio_max);
+    if (descriptor < 0) {
+        return;
+    }
+    if (descriptor < stdio_count) {
+        return;
+    }
+    if (descriptor == keep) {
+        return;
+    }
+    __child_close(descriptor);
+}
+
+//
+// Copies the inherited environment, the overlay over the starting table at
+// `environment`, into mapped memory and returns its entries with the memory to give
+// back, or returns the errno that stopped it with no entries written. The
+// entries are copied because the packed form child_spawn builds copies them again, and
+// the overlay has no table of its own to point into. The text area holds four
+// mebibytes of entries, past the size of an environment a program starts with in
+// practice; an environment past it is E2BIG.
+//
+pub fn __child_inherited_environment(
+    environment: u64,
+    out_entries: *[]const []const u8,
+    out_memory: *?[*]u8,
+    out_length: *u64,
+) ?i32 {
+    assert(out_memory.* == null);
+    assert(out_length.* == 0);
+    const count = environment_count(environment);
+    const text_capacity: u64 = 4 * 1024 * 1024;
+    const length = std.mem.alignForward(u64, @as(u64, count) * 16 + text_capacity, 64 * 1024);
+    const memory = map(length) orelse return error_no_memory;
+    const entries: [*][]const u8 = @ptrCast(@alignCast(memory));
+    var text_offset: u64 = @as(u64, count) * 16;
+    var index: u32 = 0;
+    while (index < count) {
+        const remaining = memory[text_offset..length];
+        const entry = environment_at(environment, index, remaining) orelse {
+            unmap(memory, length);
+            return error_too_big;
+        };
+        entries[index] = entry;
+        text_offset += entry.len;
+        index += 1;
+    }
+    out_entries.* = entries[0..count];
+    out_memory.* = memory;
+    out_length.* = length;
+    assert(out_entries.len == count);
+    return null;
+}
+
+//
+// Starts the child `request` describes, as platform.child_spawn describes, with clone
+// given only SIGCHLD, which makes it act as fork, and execve in the child. The
+// inherited environment is read over the starting table at `environment`. The parent
+// reads the error pipe until the child execs, which closes it, or writes the errno
+// that stopped the start, so a failed start is reported here with the child reaped and
+// the pipes closed.
+//
+pub fn child_spawn(
+    environment: u64,
+    request: *const platform.ChildRequest,
+    out: *platform.ChildSpawned,
+) i32 {
+    assert(request.file.len < (1 << 32));
+    assert(request.stdio.len < (1 << 32));
+    if (!platform.__child_request_valid(request)) {
+        return error_invalid_argument;
+    }
+    var entries: []const []const u8 = undefined;
+    var inherited_memory: ?[*]u8 = null;
+    var inherited_length: u64 = 0;
+    if (request.environment) |given| {
+        entries = given;
+    } else {
+        const failed = __child_inherited_environment(
+            environment,
+            &entries,
+            &inherited_memory,
+            &inherited_length,
+        );
+        if (failed) |errno_value| {
+            return errno_value;
+        }
+    }
+    defer {
+        if (inherited_memory) |memory| {
+            unmap(memory, inherited_length);
+        }
+    }
+    const packed_length = platform.__child_packed_length(request, entries);
+    if (packed_length > 8 * 1024 * 1024) {
+        return error_too_big;
+    }
+    const mapped_length = std.mem.alignForward(u64, packed_length, 64 * 1024);
+    const memory = map(mapped_length) orelse return error_no_memory;
+    defer unmap(memory, mapped_length);
+    var packed_request: platform.ChildPacked = undefined;
+    platform.__child_pack(memory[0..mapped_length], request, entries, &packed_request);
+    var setup: ChildSetup = .{
+        .sources = [_]i64{-1} ** 64,
+        .source_owned = [_]bool{false} ** 64,
+        .parent_ends = [_]i64{-1} ** 64,
+        .error_read = -1,
+        .error_write = -1,
+    };
+    var index: u32 = 0;
+    while (index < request.stdio.len) {
+        const entry = request.stdio[index];
+        const made = __child_setup_stdio(index, entry, &setup);
+        if (made != 0) {
+            __child_close_parent_setup(&setup);
+            return made;
+        }
+        index += 1;
+    }
+    var error_pipe: [2]i32 = .{ -1, -1 };
+    const pipe_result = __file_call(
+        numbers.pipe2,
+        @intFromPtr(&error_pipe),
+        open_close_on_exec,
+        0,
+        0,
+        0,
+        0,
+    );
+    if (is_error(pipe_result)) {
+        __child_close_parent_setup(&setup);
+        return error_number(pipe_result);
+    }
+    setup.error_read = error_pipe[0];
+    setup.error_write = error_pipe[1];
+    assert(setup.error_read >= 0);
+    assert(setup.error_write >= 0);
+    const fork_result = system_call(numbers.clone, signal_child, 0, 0, 0, 0, 0);
+    if (is_error(fork_result)) {
+        __child_close(setup.error_read);
+        __child_close(setup.error_write);
+        __child_close_parent_setup(&setup);
+        return error_number(fork_result);
+    }
+    if (fork_result == 0) {
+        __child_exec(request, &packed_request, &setup);
+    }
+    const pid: i64 = @intCast(fork_result);
+    assert(pid > 0);
+    for (setup.sources, setup.source_owned) |descriptor, owned| {
+        if (owned) {
+            __child_close(descriptor);
+        }
+    }
+    __child_close(setup.error_write);
+    var report: [4]u8 = std.mem.zeroes([4]u8);
+    var report_length: u32 = 0;
+    var read_errno_value: i32 = 0;
+    while (report_length < 4) {
+        const result = system_call(
+            numbers.read,
+            @intCast(setup.error_read),
+            @intFromPtr(&report) + report_length,
+            4 - report_length,
+            0,
+            0,
+            0,
+        );
+        if (is_error(result)) {
+            if (error_number(result) == error_interrupted) {
+                continue;
+            }
+            read_errno_value = error_number(result);
+            break;
+        }
+        if (result == 0) {
+            break;
+        }
+        assert(result <= 4 - report_length);
+        report_length += @intCast(result);
+    }
+    __child_close(setup.error_read);
+    if (read_errno_value != 0 or report_length != 0) {
+        __child_reap(pid);
+        for (setup.parent_ends) |descriptor| {
+            __child_close(descriptor);
+        }
+        if (read_errno_value != 0) {
+            return read_errno_value;
+        }
+        if (report_length != 4) {
+            return 5;
+        }
+        const errno_value = std.mem.readInt(i32, &report, .little);
+        assert(errno_value > 0);
+        return errno_value;
+    }
+    out.pid = pid;
+    out.descriptors = setup.parent_ends;
+    assert(out.pid > 0);
+    return 0;
+}
+
+//
+// Sets up stdio index `index` of `setup` for the entry `entry`: makes the pipe or
+// socket pair and records its parent end and the child's source, opens the null device
+// for ignore and records the descriptor itself for inherit and descriptor. Returns
+// zero, or the errno that stopped it, with the descriptors made so far left in `setup`
+// for the caller to close.
+//
+pub fn __child_setup_stdio(index: u32, entry: platform.ChildStdio, setup: *ChildSetup) i32 {
+    assert(index < platform.child_stdio_max);
+    assert(setup.sources[index] == -1);
+    switch (entry.kind) {
+        .pipe => {
+            var pair: [2]i32 = .{ -1, -1 };
+            var result: u64 = 0;
+            if (index >= 3) {
+                result = __file_call(
+                    numbers.socketpair,
+                    socket_unix,
+                    socket_stream | open_close_on_exec,
+                    0,
+                    @intFromPtr(&pair),
+                    0,
+                    0,
+                );
+            } else {
+                result = __file_call(
+                    numbers.pipe2,
+                    @intFromPtr(&pair),
+                    open_close_on_exec,
+                    0,
+                    0,
+                    0,
+                    0,
+                );
+            }
+            if (is_error(result)) {
+                return error_number(result);
+            }
+            assert(pair[0] >= 0);
+            assert(pair[1] >= 0);
+            if (index == 0) {
+                setup.sources[index] = pair[0];
+                setup.parent_ends[index] = pair[1];
+            } else {
+                setup.sources[index] = pair[1];
+                setup.parent_ends[index] = pair[0];
+            }
+            setup.source_owned[index] = true;
+            return 0;
+        },
+        .inherit => {
+            setup.sources[index] = index;
+            return 0;
+        },
+        .ignore => {
+            var flags: u64 = open_close_on_exec;
+            if (index != 0) {
+                flags |= open_write_only;
+            }
+            const path: [*:0]const u8 = "/dev/null";
+            const result = __file_call(
+                numbers.openat,
+                at_current_directory,
+                @intFromPtr(path),
+                flags,
+                0,
+                0,
+                0,
+            );
+            if (is_error(result)) {
+                return error_number(result);
+            }
+            assert(result < (1 << 31));
+            setup.sources[index] = @intCast(result);
+            setup.source_owned[index] = true;
+            return 0;
+        },
+        .descriptor => {
+            assert(entry.descriptor >= 0);
+            setup.sources[index] = entry.descriptor;
+            return 0;
+        },
+    }
+}
+
+//
+// Waits for the child `pid` with wait4, as platform.child_wait describes. A blocking
+// wait is made again when a signal interrupts it, up to a fixed number of attempts,
+// because the caller asked to wait for the end and not for the signal.
+//
+pub fn child_wait(pid: i64, blocking: bool, out: *platform.ChildExit) i32 {
+    assert(pid != std.math.minInt(i64));
+    assert(out.signal < (1 << 31));
+    if (pid <= 0 or pid >= (1 << 31)) {
+        return error_no_child;
+    }
+    var options: u64 = 0;
+    if (!blocking) {
+        options = wait_no_hang;
+    }
+    var status: i32 = 0;
+    var attempts: u32 = 0;
+    while (attempts < 1000) {
+        const result = system_call(
+            numbers.wait4,
+            @intCast(pid),
+            @intFromPtr(&status),
+            options,
+            0,
+            0,
+            0,
+        );
+        if (is_error(result)) {
+            if (error_number(result) == error_interrupted) {
+                attempts += 1;
+                continue;
+            }
+            return error_number(result);
+        }
+        if (result == 0) {
+            assert(!blocking);
+            return 1;
+        }
+        assert(result == pid);
+        platform.__child_exit_from_status(status, out);
+        return 0;
+    }
+    assert(attempts == 1000);
+    return error_interrupted;
+}
+
+//
+// Sets descriptor `descriptor` to nonblocking or blocking reads and writes with
+// fcntl, as platform.child_set_nonblocking describes: the status flags are read, the
+// O_NONBLOCK bit is set or cleared and the flags are written back, so no other flag
+// the descriptor has is changed.
+//
+pub fn child_set_nonblocking(descriptor: i64, nonblocking: bool) i32 {
+    assert(descriptor != std.math.minInt(i64));
+    const file_descriptor = __file_descriptor(descriptor) orelse return error_bad_descriptor;
+    const read_result = __file_call(
+        numbers.fcntl,
+        file_descriptor,
+        fcntl_get_status_flags,
+        0,
+        0,
+        0,
+        0,
+    );
+    if (is_error(read_result)) {
+        return error_number(read_result);
+    }
+    var flags = read_result;
+    if (nonblocking) {
+        flags |= open_nonblocking;
+    } else {
+        flags &= ~open_nonblocking;
+    }
+    const write_result = __file_call(
+        numbers.fcntl,
+        file_descriptor,
+        fcntl_set_status_flags,
+        flags,
+        0,
+        0,
+        0,
+    );
+    if (is_error(write_result)) {
+        return error_number(write_result);
+    }
+    assert(!is_error(write_result));
+    return 0;
+}
+
+
+//
+// The errno values the socket functions below return without making a system call, and
+// the ones they compare a failed call against: EAGAIN, EINPROGRESS, EAFNOSUPPORT and
+// EOPNOTSUPP. The other values are the file section's: ENOENT, EINTR, EBADF, ENOMEM,
+// EINVAL and ENAMETOOLONG. The kernel reports the same numbers for the calls it refuses,
+// so a caller sees one set of numbers, negated as platform.socket_open describes.
+//
+pub const error_again: i32 = 11;
+pub const error_in_progress: i32 = 115;
+pub const error_family_not_supported: i32 = 97;
+pub const error_operation_not_supported: i32 = 95;
+
+//
+// The address families socket_open passes to the kernel: AF_UNIX, AF_INET and AF_INET6.
+//
+pub const address_family_unix: u64 = 1;
+
+//
+// The socket type bits: SOCK_STREAM, SOCK_DGRAM for the name server queries of
+// socket_resolve, SOCK_NONBLOCK so no socket call waits, and SOCK_CLOEXEC so a child
+// process never inherits a socket.
+//
+pub const socket_type_stream: u64 = 1;
+pub const socket_type_datagram: u64 = 2;
+pub const socket_type_nonblocking: u64 = 0o4000;
+pub const socket_type_close_on_exec: u64 = 0o2000000;
+
+//
+// The send flag that keeps a write to a closed socket from raising SIGPIPE, MSG_NOSIGNAL.
+//
+pub const message_no_signal: u64 = 0x4000;
+
+//
+// The option levels setsockopt and getsockopt take: SOL_SOCKET, IPPROTO_IP, IPPROTO_TCP
+// and IPPROTO_IPV6.
+//
+pub const option_level_socket: u64 = 1;
+pub const option_level_ip: u64 = 0;
+pub const option_level_tcp: u64 = 6;
+pub const option_level_ipv6: u64 = 41;
+
+//
+// The socket options: SO_REUSEADDR, SO_ERROR and SO_KEEPALIVE at the socket level,
+// IP_TOS at the IP level, TCP_NODELAY and TCP_KEEPIDLE at the TCP level, and IPV6_V6ONLY
+// and IPV6_TCLASS at the IPv6 level.
+//
+pub const option_reuse_address: u64 = 2;
+pub const option_error: u64 = 4;
+pub const option_keep_alive: u64 = 9;
+pub const option_ip_type_of_service: u64 = 1;
+pub const option_tcp_no_delay: u64 = 1;
+pub const option_tcp_keep_idle: u64 = 4;
+pub const option_ipv6_only: u64 = 26;
+pub const option_ipv6_traffic_class: u64 = 67;
+
+//
+// The shutdown sides: SHUT_RD, SHUT_WR and SHUT_RDWR.
+//
+pub const shutdown_read: u64 = 0;
+pub const shutdown_write: u64 = 1;
+pub const shutdown_both: u64 = 2;
+
+//
+// The ioctl request that reads an interface index by name, SIOCGIFINDEX, for the zone of
+// a numeric IPv6 host in socket_resolve.
+//
+pub const siocgifindex: u64 = 0x8933;
+
+//
+// The size of the buffer a socket address is written into: a sockaddr_storage, which
+// holds the longest address, a Unix domain path of 108 bytes and its family and zero
+// byte, with room to spare.
+//
+pub const socket_address_length: u32 = 128;
+
+//
+// One pollfd ppoll takes: the descriptor, the events wanted and the events found, in
+// the kernel's layout.
+//
+pub const PollRecord = extern struct {
+    //
+    // The descriptor, or -1 for an entry ppoll ignores.
+    //
+    descriptor: i32,
+
+    //
+    // The events wanted, the POLLIN and POLLOUT bits.
+    //
+    events: i16,
+
+    //
+    // The events found, filled by ppoll.
+    //
+    revents: i16,
+};
+
+comptime {
+    assert(@sizeOf(PollRecord) == 8);
+    assert(socket_address_length > 2 + 108);
+}
+
+//
+// Writes `endpoint` as a kernel socket address into `buffer`, which must hold
+// socket_address_length bytes, and its length in bytes to `out_length`. Returns zero, or
+// the errno that refuses the endpoint, in the positive form the file functions return:
+// EINVAL for an endpoint __socket_endpoint_valid refuses and ENAMETOOLONG for a Unix
+// domain path in the file system past 107 bytes, which leaves no room for its zero byte.
+// The whole buffer is zeroed first, so no byte of an earlier address is passed on.
+//
+pub fn __socket_address(
+    endpoint: *const platform.SocketEndpoint,
+    buffer: []u8,
+    out_length: *u32,
+) i32 {
+    assert(buffer.len == socket_address_length);
+    out_length.* = 0;
+    if (!platform.__socket_endpoint_valid(endpoint, false)) {
+        return error_invalid_argument;
+    }
+    @memset(buffer, 0);
+    if (endpoint.family == 4) {
+        std.mem.writeInt(u16, buffer[0..2], @intCast(address_family_ipv4), .little);
+        buffer[2] = @intCast(endpoint.port >> 8);
+        buffer[3] = @intCast(endpoint.port & 0xff);
+        @memcpy(buffer[4..8], endpoint.bytes[0..4]);
+        out_length.* = 16;
+        return 0;
+    }
+    if (endpoint.family == 6) {
+        std.mem.writeInt(u16, buffer[0..2], @intCast(address_family_ipv6), .little);
+        buffer[2] = @intCast(endpoint.port >> 8);
+        buffer[3] = @intCast(endpoint.port & 0xff);
+        std.mem.writeInt(u32, buffer[4..8], endpoint.flowlabel, .big);
+        @memcpy(buffer[8..24], &endpoint.bytes);
+        std.mem.writeInt(u32, buffer[24..28], endpoint.scope_id, .little);
+        out_length.* = 28;
+        return 0;
+    }
+    assert(endpoint.family == 0);
+    const path = endpoint.path[0..endpoint.path_length];
+    if (path[0] != 0 and path.len > 107) {
+        return error_name_too_long;
+    }
+    std.mem.writeInt(u16, buffer[0..2], @intCast(address_family_unix), .little);
+    @memcpy(buffer[2 .. 2 + path.len], path);
+    var length: u32 = 2 + endpoint.path_length;
+    if (path[0] != 0) {
+        buffer[length] = 0;
+        length += 1;
+    }
+    assert(length <= socket_address_length);
+    out_length.* = length;
+    return 0;
+}
+
+//
+// Fills `out` from a kernel socket address of `length` bytes in `buffer`, the form
+// accept, getsockname and getpeername write. Returns zero, or the errno that refuses
+// the address: EINVAL for an address too short for its family and EAFNOSUPPORT for a
+// family this interface does not report. An address of no bytes and a Unix domain
+// address with no path both give family 0 with no path, the endpoint of a socket with
+// no name. The zero byte after a Unix domain path in the file system is not part of the
+// path and is left out of it.
+//
+pub fn __socket_endpoint_from(buffer: []const u8, length: u32, out: *platform.SocketEndpoint) i32 {
+    assert(length <= buffer.len);
+    out.* = std.mem.zeroes(platform.SocketEndpoint);
+    if (length == 0) {
+        return 0;
+    }
+    if (length < 2) {
+        return error_invalid_argument;
+    }
+    const family = std.mem.readInt(u16, buffer[0..2], .little);
+    if (family == address_family_ipv4) {
+        if (length < 16) {
+            return error_invalid_argument;
+        }
+        out.family = 4;
+        out.port = (@as(u32, buffer[2]) << 8) | buffer[3];
+        @memcpy(out.bytes[0..4], buffer[4..8]);
+        return 0;
+    }
+    if (family == address_family_ipv6) {
+        if (length < 28) {
+            return error_invalid_argument;
+        }
+        out.family = 6;
+        out.port = (@as(u32, buffer[2]) << 8) | buffer[3];
+        out.flowlabel = std.mem.readInt(u32, buffer[4..8], .big) & 0x000f_ffff;
+        @memcpy(&out.bytes, buffer[8..24]);
+        out.scope_id = std.mem.readInt(u32, buffer[24..28], .little);
+        return 0;
+    }
+    if (family == address_family_unix) {
+        var path = buffer[2..length];
+        if (path.len > 0 and path[0] != 0 and path[path.len - 1] == 0) {
+            path = path[0 .. path.len - 1];
+        }
+        if (path.len > 108) {
+            return error_name_too_long;
+        }
+        out.family = 0;
+        @memcpy(out.path[0..path.len], path);
+        out.path_length = @intCast(path.len);
+        assert(out.path_length <= 108);
+        return 0;
+    }
+    return error_family_not_supported;
+}
+
+//
+// Returns zero for a system call result that worked, or the negative errno of one that
+// failed, in the form the socket functions return.
+//
+pub fn __socket_result(result: u64) i32 {
+    if (is_error(result)) {
+        const errno_value = error_number(result);
+        assert(errno_value > 0);
+        return -errno_value;
+    }
+    assert(result < (1 << 63));
+    return 0;
+}
+
+//
+// Sets the integer socket option `option` at `level` on descriptor `descriptor` to
+// `value` with setsockopt, and returns zero or the negative errno that stopped it.
+//
+pub fn __socket_set_option(descriptor: u32, level: u64, option: u64, value: i32) i32 {
+    assert(descriptor < (1 << 31));
+    const result = __file_call(
+        numbers.setsockopt,
+        descriptor,
+        level,
+        option,
+        @intFromPtr(&value),
+        4,
+        0,
+    );
+    return __socket_result(result);
+}
+
+//
+// Reads the integer socket option `option` at `level` on descriptor `descriptor` with
+// getsockopt into `out`, and returns zero or the negative errno that stopped it.
+//
+pub fn __socket_get_option(descriptor: u32, level: u64, option: u64, out: *i32) i32 {
+    assert(descriptor < (1 << 31));
+    out.* = 0;
+    var length: u32 = 4;
+    const result = __file_call(
+        numbers.getsockopt,
+        descriptor,
+        level,
+        option,
+        @intFromPtr(out),
+        @intFromPtr(&length),
+        0,
+    );
+    if (is_error(result)) {
+        return -error_number(result);
+    }
+    assert(length == 4);
+    return 0;
+}
+
+//
+// Returns the family of the socket `handle` names, 0, 4 or 6, read from its local
+// endpoint, or the negative errno that stopped the read. The type of service functions
+// need it to choose between IP_TOS and IPV6_TCLASS.
+//
+pub fn __socket_family(handle: i64) i32 {
+    var endpoint: platform.SocketEndpoint = undefined;
+    const result = socket_local_endpoint(handle, &endpoint);
+    if (result != 0) {
+        return result;
+    }
+    assert(endpoint.family <= 6);
+    return @intCast(endpoint.family);
+}
+
+//
+// Opens a nonblocking stream socket of `family` with socket, as platform.socket_open
+// describes, with SOCK_NONBLOCK and SOCK_CLOEXEC in the type so the socket is
+// nonblocking from the first call on it.
+//
+pub fn socket_open(family: u32) i64 {
+    var kernel_family: u64 = 0;
+    if (family == 4) {
+        kernel_family = address_family_ipv4;
+    } else {
+        if (family == 6) {
+            kernel_family = address_family_ipv6;
+        } else {
+            if (family == 0) {
+                kernel_family = address_family_unix;
+            } else {
+                return -error_family_not_supported;
+            }
+        }
+    }
+    const socket_type = socket_type_stream | socket_type_nonblocking | socket_type_close_on_exec;
+    const result = __file_call(numbers.socket, kernel_family, socket_type, 0, 0, 0, 0);
+    if (is_error(result)) {
+        return -error_number(result);
+    }
+    assert(result < (1 << 31));
+    return @intCast(result);
+}
+
+//
+// Binds `handle` to `endpoint` with bind, setting the reuse and IPv6-only options
+// first, as platform.socket_bind describes.
+//
+pub fn socket_bind(
+    handle: i64,
+    endpoint: *const platform.SocketEndpoint,
+    reuse_address: bool,
+    ipv6_only: bool,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var buffer: [socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    const address_error = __socket_address(endpoint, &buffer, &length);
+    if (address_error != 0) {
+        return -address_error;
+    }
+    if (reuse_address) {
+        const option_result = __socket_set_option(
+            descriptor,
+            option_level_socket,
+            option_reuse_address,
+            1,
+        );
+        if (option_result != 0) {
+            return option_result;
+        }
+    }
+    if (ipv6_only and endpoint.family == 6) {
+        const option_result = __socket_set_option(
+            descriptor,
+            option_level_ipv6,
+            option_ipv6_only,
+            1,
+        );
+        if (option_result != 0) {
+            return option_result;
+        }
+    }
+    const result = __file_call(
+        numbers.bind,
+        descriptor,
+        @intFromPtr(&buffer),
+        length,
+        0,
+        0,
+        0,
+    );
+    return __socket_result(result);
+}
+
+//
+// Listens on `handle` with listen, as platform.socket_listen describes.
+//
+pub fn socket_listen(handle: i64, backlog: u32) i32 {
+    assert(backlog < (1 << 31));
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    const result = __file_call(numbers.listen, descriptor, backlog, 0, 0, 0, 0);
+    return __socket_result(result);
+}
+
+//
+// Accepts one connection on `handle` with accept4, which makes the new socket
+// nonblocking and close-on-exec in the same call, as platform.socket_accept describes.
+// A peer address this interface cannot report closes the new socket and is the error
+// returned, so no accepted socket is lost track of.
+//
+pub fn socket_accept(handle: i64, out: *platform.SocketEndpoint) i64 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    out.* = std.mem.zeroes(platform.SocketEndpoint);
+    var buffer: [socket_address_length]u8 = std.mem.zeroes([socket_address_length]u8);
+    var length: u32 = socket_address_length;
+    const flags = socket_type_nonblocking | socket_type_close_on_exec;
+    const result = __file_call(
+        numbers.accept4,
+        descriptor,
+        @intFromPtr(&buffer),
+        @intFromPtr(&length),
+        flags,
+        0,
+        0,
+    );
+    if (is_error(result)) {
+        return -error_number(result);
+    }
+    assert(result < (1 << 31));
+    assert(length <= socket_address_length);
+    const endpoint_error = __socket_endpoint_from(&buffer, length, out);
+    if (endpoint_error != 0) {
+        _ = system_call(numbers.close, result, 0, 0, 0, 0, 0);
+        out.* = std.mem.zeroes(platform.SocketEndpoint);
+        return -endpoint_error;
+    }
+    return @intCast(result);
+}
+
+//
+// Starts connecting `handle` to `endpoint` with connect, as platform.socket_connect
+// describes. The call is made once and not again after a signal, because a connection a
+// signal interrupted is still being made and a second connect would report EALREADY
+// instead of the EINPROGRESS the caller waits on.
+//
+pub fn socket_connect(handle: i64, endpoint: *const platform.SocketEndpoint) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var buffer: [socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    const address_error = __socket_address(endpoint, &buffer, &length);
+    if (address_error != 0) {
+        return -address_error;
+    }
+    const result = system_call(
+        numbers.connect,
+        descriptor,
+        @intFromPtr(&buffer),
+        length,
+        0,
+        0,
+        0,
+    );
+    return __socket_result(result);
+}
+
+//
+// Returns the SO_ERROR value of `handle`, negated when it names a failure, as
+// platform.socket_connect_error describes.
+//
+pub fn socket_connect_error(handle: i64) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var value: i32 = 0;
+    const result = __socket_get_option(descriptor, option_level_socket, option_error, &value);
+    if (result != 0) {
+        return result;
+    }
+    assert(value >= 0);
+    return -value;
+}
+
+//
+// Reads from `handle` with recvfrom and no address, as platform.socket_read describes.
+// A signal that interrupts the read is retried, as the file functions retry theirs,
+// because the socket is nonblocking and the retry returns EAGAIN at once when no data
+// has arrived.
+//
+pub fn socket_read(handle: i64, buffer: []u8) i64 {
+    assert(buffer.len > 0);
+    assert(buffer.len < (1 << 32));
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var wanted: u64 = buffer.len;
+    if (wanted > file_transfer_length_max) {
+        wanted = file_transfer_length_max;
+    }
+    const result = __file_call(
+        numbers.recvfrom,
+        descriptor,
+        @intFromPtr(buffer.ptr),
+        wanted,
+        0,
+        0,
+        0,
+    );
+    if (is_error(result)) {
+        return -error_number(result);
+    }
+    assert(result <= wanted);
+    return @intCast(result);
+}
+
+//
+// Writes to `handle` with sendto and no address, with MSG_NOSIGNAL so a closed socket
+// reports EPIPE instead of raising SIGPIPE, as platform.socket_write describes.
+//
+pub fn socket_write(handle: i64, bytes: []const u8) i64 {
+    assert(bytes.len > 0);
+    assert(bytes.len < (1 << 32));
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var wanted: u64 = bytes.len;
+    if (wanted > file_transfer_length_max) {
+        wanted = file_transfer_length_max;
+    }
+    const result = __file_call(
+        numbers.sendto,
+        descriptor,
+        @intFromPtr(bytes.ptr),
+        wanted,
+        message_no_signal,
+        0,
+        0,
+    );
+    if (is_error(result)) {
+        return -error_number(result);
+    }
+    assert(result <= wanted);
+    return @intCast(result);
+}
+
+//
+// Shuts down the sides of `handle` the flags name, with shutdown, as
+// platform.socket_shutdown describes.
+//
+pub fn socket_shutdown(handle: i64, read_side: bool, write_side: bool) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var how: u64 = shutdown_both;
+    if (read_side and !write_side) {
+        how = shutdown_read;
+    } else {
+        if (write_side and !read_side) {
+            how = shutdown_write;
+        } else {
+            if (!read_side and !write_side) {
+                return -error_invalid_argument;
+            }
+        }
+    }
+    const result = __file_call(numbers.shutdown, descriptor, how, 0, 0, 0, 0);
+    return __socket_result(result);
+}
+
+//
+// Closes `handle` with close, once, as platform.socket_close describes, giving back any
+// directory reading state the descriptor held, as file_close does.
+//
+pub fn socket_close(handle: i64) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    __directory_slot_release(handle);
+    const result = system_call(numbers.close, descriptor, 0, 0, 0, 0, 0);
+    return __socket_result(result);
+}
+
+//
+// Fills `out` with the local or remote endpoint of `handle`, with getsockname or
+// getpeername chosen by `remote`, for socket_local_endpoint and socket_remote_endpoint.
+//
+pub fn __socket_endpoint_of(handle: i64, remote: bool, out: *platform.SocketEndpoint) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    out.* = std.mem.zeroes(platform.SocketEndpoint);
+    var buffer: [socket_address_length]u8 = std.mem.zeroes([socket_address_length]u8);
+    var length: u32 = socket_address_length;
+    var number: u64 = numbers.getsockname;
+    if (remote) {
+        number = numbers.getpeername;
+    }
+    const result = __file_call(
+        number,
+        descriptor,
+        @intFromPtr(&buffer),
+        @intFromPtr(&length),
+        0,
+        0,
+        0,
+    );
+    if (is_error(result)) {
+        return -error_number(result);
+    }
+    assert(length <= socket_address_length);
+    const endpoint_error = __socket_endpoint_from(&buffer, length, out);
+    if (endpoint_error != 0) {
+        out.* = std.mem.zeroes(platform.SocketEndpoint);
+        return -endpoint_error;
+    }
+    return 0;
+}
+
+//
+// Fills `out` with the local endpoint of `handle`, as platform.socket_local_endpoint
+// describes.
+//
+pub fn socket_local_endpoint(handle: i64, out: *platform.SocketEndpoint) i32 {
+    return __socket_endpoint_of(handle, false, out);
+}
+
+//
+// Fills `out` with the remote endpoint of `handle`, as platform.socket_remote_endpoint
+// describes.
+//
+pub fn socket_remote_endpoint(handle: i64, out: *platform.SocketEndpoint) i32 {
+    return __socket_endpoint_of(handle, true, out);
+}
+
+//
+// Sets TCP_NODELAY on `handle`, as platform.socket_set_no_delay describes.
+//
+pub fn socket_set_no_delay(handle: i64, enabled: bool) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var value: i32 = 0;
+    if (enabled) {
+        value = 1;
+    }
+    return __socket_set_option(descriptor, option_level_tcp, option_tcp_no_delay, value);
+}
+
+//
+// Sets SO_KEEPALIVE on `handle` and, when `delay_seconds` is above zero, TCP_KEEPIDLE to
+// it, as platform.socket_set_keep_alive describes. A delay past the largest value the
+// option holds is cut to that value.
+//
+pub fn socket_set_keep_alive(handle: i64, enabled: bool, delay_seconds: u32) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var value: i32 = 0;
+    if (enabled) {
+        value = 1;
+    }
+    const result = __socket_set_option(descriptor, option_level_socket, option_keep_alive, value);
+    if (result != 0) {
+        return result;
+    }
+    if (delay_seconds == 0) {
+        return 0;
+    }
+    var delay: u32 = delay_seconds;
+    if (delay > std.math.maxInt(i32)) {
+        delay = std.math.maxInt(i32);
+    }
+    assert(delay > 0);
+    return __socket_set_option(
+        descriptor,
+        option_level_tcp,
+        option_tcp_keep_idle,
+        @intCast(delay),
+    );
+}
+
+//
+// Sets the type of service byte of `handle`, as platform.socket_set_type_of_service
+// describes, choosing IP_TOS or IPV6_TCLASS by the socket's family.
+//
+pub fn socket_set_type_of_service(handle: i64, value: u32) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    if (value > 255) {
+        return -error_invalid_argument;
+    }
+    const family = __socket_family(handle);
+    if (family < 0) {
+        return family;
+    }
+    if (family == 0) {
+        return -error_operation_not_supported;
+    }
+    var level: u64 = option_level_ip;
+    var option: u64 = option_ip_type_of_service;
+    if (family == 6) {
+        level = option_level_ipv6;
+        option = option_ipv6_traffic_class;
+    }
+    return __socket_set_option(descriptor, level, option, @intCast(value));
+}
+
+//
+// Returns the type of service byte of `handle`, as platform.socket_type_of_service
+// describes. The unset traffic class of an IPv6 socket reads as -1 from the kernel and
+// is reported as zero here.
+//
+pub fn socket_type_of_service(handle: i64) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    const family = __socket_family(handle);
+    if (family < 0) {
+        return family;
+    }
+    if (family == 0) {
+        return -error_operation_not_supported;
+    }
+    var level: u64 = option_level_ip;
+    var option: u64 = option_ip_type_of_service;
+    if (family == 6) {
+        level = option_level_ipv6;
+        option = option_ipv6_traffic_class;
+    }
+    var value: i32 = 0;
+    const result = __socket_get_option(descriptor, level, option, &value);
+    if (result != 0) {
+        return result;
+    }
+    if (value < 0) {
+        return 0;
+    }
+    assert(value <= 255);
+    return value;
+}
+
+//
+// Waits on the sockets in `polls` with ppoll, as platform.socket_poll describes. The
+// pollfd array is on the stack for up to 256 sockets and in mapped memory past that, so
+// a wait on many sockets allocates no memory from a heap the runtime does not have here.
+// A handle outside the descriptor range is left out of the array with a descriptor of
+// -1, which ppoll ignores, and gets the error bit when the wait finishes.
+//
+pub fn socket_poll(polls: []platform.SocketPoll, timeout_milliseconds: i32) i32 {
+    assert(polls.len < (1 << 32));
+    if (timeout_milliseconds < -1) {
+        return -error_invalid_argument;
+    }
+    for (polls) |*entry| {
+        entry.ready = 0;
+        if (entry.wanted & ~platform.socket_poll_bits_all != 0) {
+            return -error_invalid_argument;
+        }
+    }
+    var stack_records: [256]PollRecord = undefined;
+    var records: []PollRecord = stack_records[0..0];
+    var mapped: ?[*]u8 = null;
+    var mapped_length: u64 = 0;
+    if (polls.len <= stack_records.len) {
+        records = stack_records[0..polls.len];
+    } else {
+        mapped_length = std.mem.alignForward(u64, polls.len * @sizeOf(PollRecord), 64 * 1024);
+        mapped = map_scratch(mapped_length) orelse return -error_no_memory;
+        const pointer: [*]PollRecord = @ptrCast(@alignCast(mapped.?));
+        records = pointer[0..polls.len];
+    }
+    defer {
+        if (mapped) |memory| {
+            unmap(memory, mapped_length);
+        }
+    }
+    for (polls, 0..) |entry, index| {
+        var descriptor: i32 = -1;
+        if (__file_descriptor(entry.handle)) |valid| {
+            descriptor = @intCast(valid);
+        }
+        records[index] = .{
+            .descriptor = descriptor,
+            .events = platform.__socket_poll_events(entry.wanted),
+            .revents = 0,
+        };
+    }
+    var timeout: Timespec = .{
+        .seconds = 0,
+        .nanoseconds = 0,
+    };
+    var timeout_pointer: u64 = 0;
+    if (timeout_milliseconds >= 0) {
+        timeout.seconds = @divTrunc(timeout_milliseconds, 1000);
+        timeout.nanoseconds = @as(i64, @mod(timeout_milliseconds, 1000)) * std.time.ns_per_ms;
+        timeout_pointer = @intFromPtr(&timeout);
+    }
+    var records_pointer: u64 = 0;
+    if (records.len > 0) {
+        records_pointer = @intFromPtr(records.ptr);
+    }
+    const result = system_call(
+        numbers.ppoll,
+        records_pointer,
+        records.len,
+        timeout_pointer,
+        0,
+        8,
+        0,
+    );
+    if (is_error(result)) {
+        return -error_number(result);
+    }
+    assert(result <= records.len);
+    for (polls, 0..) |*entry, index| {
+        if (records[index].descriptor < 0) {
+            entry.ready = platform.socket_poll_error;
+        } else {
+            entry.ready = platform.__socket_poll_ready(records[index].revents);
+        }
+    }
+    return 0;
+}
+
+
+//
+// The name server settings socket_resolve reads from /etc/resolv.conf: up to three name
+// servers, as endpoints with port 53, up to six search domains, and the ndots, timeout
+// and attempts options with the defaults the C library uses when the file does not set
+// them, 1, 5 seconds and 2. Linux has no C library for this runtime to call getaddrinfo
+// in, so the lookup is made here from the same files the C library reads.
+//
+pub const ResolvConfig = struct {
+    //
+    // The name server endpoints, server_count of them.
+    //
+    servers: [3]platform.SocketEndpoint,
+
+    //
+    // How many name servers the file named, up to three.
+    //
+    server_count: u32,
+
+    //
+    // The search domain texts, search_count of them, each search_lengths bytes.
+    //
+    search_domains: [6][254]u8,
+
+    //
+    // How many bytes each search domain uses.
+    //
+    search_lengths: [6]u32,
+
+    //
+    // How many search domains the file named, up to six.
+    //
+    search_count: u32,
+
+    //
+    // How many dots a name needs before it is tried as written before the search
+    // domains, from 0 to 15.
+    //
+    ndots: u32,
+
+    //
+    // How long one name server query waits, in seconds, from 1 to 30.
+    //
+    timeout_seconds: u32,
+
+    //
+    // How many times the name servers are asked, from 1 to 5.
+    //
+    attempts: u32,
+};
+
+//
+// The DNS record types socket_resolve asks for: A and AAAA, and CNAME, which it follows
+// to the address records of the name a CNAME points at. The class is IN, 1, and the OPT
+// type, 41, is the extension record that lets an answer past 512 bytes arrive over UDP.
+//
+pub const dns_type_address: u32 = 1;
+pub const dns_type_canonical_name: u32 = 5;
+pub const dns_type_address_six: u32 = 28;
+pub const dns_type_option: u32 = 41;
+pub const dns_class_internet: u32 = 1;
+
+//
+// Returns the next token of a configuration line at or after `start`, the text between
+// spaces and tabs, and writes where the token after it starts to `out_next`. Returns an
+// empty slice when the line holds no more tokens. The '#' and ';' comment marks of
+// /etc/hosts and /etc/resolv.conf end the line, so a token starting with one is no
+// token.
+//
+pub fn __socket_config_token(line: []const u8, start: u32, out_next: *u32) []const u8 {
+    assert(start <= line.len);
+    var index: u32 = start;
+    while (index < line.len and (line[index] == ' ' or line[index] == '\t' or
+        line[index] == '\r'))
+    {
+        index += 1;
+    }
+    if (index >= line.len or line[index] == '#' or line[index] == ';') {
+        out_next.* = @intCast(line.len);
+        return "";
+    }
+    const token_start = index;
+    while (index < line.len and line[index] != ' ' and line[index] != '\t' and
+        line[index] != '\r' and line[index] != '#' and line[index] != ';')
+    {
+        index += 1;
+    }
+    out_next.* = index;
+    assert(index > token_start);
+    return line[token_start..index];
+}
+
+//
+// Looks `host` up in the text of /etc/hosts and adds every endpoint it names there to
+// `out`, with `port`, keeping the family `family_hint` allows, and returns the new
+// count. A line is an address followed by the names it answers to; a name matches
+// ignoring case, as host names compare. An address with a zone naming an interface is
+// skipped, because /etc/hosts holds no such address and turning the name into a scope
+// id is left to the numeric host path of socket_resolve.
+//
+pub fn __socket_hosts_lookup(
+    text: []const u8,
+    host: []const u8,
+    port: u32,
+    family_hint: u32,
+    out: []platform.SocketEndpoint,
+    count: u32,
+) u32 {
+    assert(port <= 65535);
+    var found = count;
+    var line_start: u32 = 0;
+    while (line_start < text.len) {
+        var line_end: u32 = line_start;
+        while (line_end < text.len and text[line_end] != '\n') {
+            line_end += 1;
+        }
+        const line = text[line_start..line_end];
+        line_start = line_end + 1;
+        var next: u32 = 0;
+        const address_text = __socket_config_token(line, 0, &next);
+        if (address_text.len == 0) {
+            continue;
+        }
+        const numeric = platform.__socket_parse_numeric(address_text, port) orelse continue;
+        if (numeric.scope_name.len > 0) {
+            continue;
+        }
+        if (family_hint != 0 and numeric.endpoint.family != family_hint) {
+            continue;
+        }
+        var name_next: u32 = next;
+        while (true) {
+            var after: u32 = 0;
+            const name = __socket_config_token(line, name_next, &after);
+            if (name.len == 0) {
+                break;
+            }
+            name_next = after;
+            if (platform.__socket_name_equal(name, host)) {
+                found = platform.__socket_endpoint_add(out, found, &numeric.endpoint);
+                break;
+            }
+        }
+    }
+    assert(found >= count);
+    assert(found <= out.len);
+    return found;
+}
+
+//
+// Reads one option value of /etc/resolv.conf, the decimal number after the colon of an
+// option such as "ndots:2", cut to the range from `low` to `high` the C library allows
+// it. Returns null when the text after the colon is not a number.
+//
+pub fn __socket_resolv_option(text: []const u8, low: u32, high: u32) ?u32 {
+    assert(low <= high);
+    if (text.len == 0) {
+        return null;
+    }
+    var value: u64 = 0;
+    for (text) |byte| {
+        if (byte < '0' or byte > '9') {
+            return null;
+        }
+        value = value * 10 + (byte - '0');
+        if (value > high) {
+            value = high;
+        }
+    }
+    if (value < low) {
+        value = low;
+    }
+    assert(value >= low);
+    assert(value <= high);
+    return @intCast(value);
+}
+
+//
+// Fills `config` from the text of /etc/resolv.conf, starting from the defaults
+// ResolvConfig documents: the nameserver lines, in order, the search line, or the
+// domain line when there is no search line, and the ndots, timeout and attempts
+// options. A nameserver that is not a numeric address, a search domain that is not a
+// host name and an option this lookup does not use are passed over, as the C library
+// passes over what it cannot use. When the file names no server, the server is the
+// loopback address, which is where the C library asks then.
+//
+pub fn __socket_resolv_parse(text: []const u8, config: *ResolvConfig) void {
+    config.* = std.mem.zeroes(ResolvConfig);
+    config.ndots = 1;
+    config.timeout_seconds = 5;
+    config.attempts = 2;
+    var domain: [254]u8 = undefined;
+    var domain_length: u32 = 0;
+    var line_start: u32 = 0;
+    while (line_start < text.len) {
+        var line_end: u32 = line_start;
+        while (line_end < text.len and text[line_end] != '\n') {
+            line_end += 1;
+        }
+        const line = text[line_start..line_end];
+        line_start = line_end + 1;
+        var next: u32 = 0;
+        const keyword = __socket_config_token(line, 0, &next);
+        if (std.mem.eql(u8, keyword, "nameserver")) {
+            var after: u32 = 0;
+            const address_text = __socket_config_token(line, next, &after);
+            if (platform.__socket_parse_numeric(address_text, 53)) |numeric| {
+                if (numeric.scope_name.len == 0 and config.server_count < 3) {
+                    config.servers[config.server_count] = numeric.endpoint;
+                    config.server_count += 1;
+                }
+            }
+        } else {
+            if (std.mem.eql(u8, keyword, "search")) {
+                config.search_count = 0;
+                var search_next: u32 = next;
+                while (config.search_count < 6) {
+                    var after: u32 = 0;
+                    const domain_text = __socket_config_token(line, search_next, &after);
+                    if (domain_text.len == 0) {
+                        break;
+                    }
+                    search_next = after;
+                    if (domain_text.len <= 253 and platform.__socket_name_valid(domain_text)) {
+                        const slot = config.search_count;
+                        @memcpy(config.search_domains[slot][0..domain_text.len], domain_text);
+                        config.search_lengths[slot] = @intCast(domain_text.len);
+                        config.search_count += 1;
+                    }
+                }
+            } else {
+                if (std.mem.eql(u8, keyword, "domain")) {
+                    var after: u32 = 0;
+                    const domain_text = __socket_config_token(line, next, &after);
+                    if (domain_text.len <= 253 and platform.__socket_name_valid(domain_text)) {
+                        @memcpy(domain[0..domain_text.len], domain_text);
+                        domain_length = @intCast(domain_text.len);
+                    }
+                } else {
+                    if (std.mem.eql(u8, keyword, "options")) {
+                        var option_next: u32 = next;
+                        while (true) {
+                            var after: u32 = 0;
+                            const option = __socket_config_token(line, option_next, &after);
+                            if (option.len == 0) {
+                                break;
+                            }
+                            option_next = after;
+                            if (std.mem.startsWith(u8, option, "ndots:")) {
+                                if (__socket_resolv_option(option[6..], 0, 15)) |value| {
+                                    config.ndots = value;
+                                }
+                            } else {
+                                if (std.mem.startsWith(u8, option, "timeout:")) {
+                                    if (__socket_resolv_option(option[8..], 1, 30)) |value| {
+                                        config.timeout_seconds = value;
+                                    }
+                                } else {
+                                    if (std.mem.startsWith(u8, option, "attempts:")) {
+                                        if (__socket_resolv_option(option[9..], 1, 5)) |value| {
+                                            config.attempts = value;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (config.search_count == 0 and domain_length > 0) {
+        @memcpy(config.search_domains[0][0..domain_length], domain[0..domain_length]);
+        config.search_lengths[0] = domain_length;
+        config.search_count = 1;
+    }
+    if (config.server_count == 0) {
+        var server = std.mem.zeroes(platform.SocketEndpoint);
+        server.family = 4;
+        server.port = 53;
+        server.bytes[0] = 127;
+        server.bytes[3] = 1;
+        config.servers[0] = server;
+        config.server_count = 1;
+    }
+    assert(config.server_count >= 1);
+    assert(config.server_count <= 3);
+}
+
+//
+// Writes the DNS query for `name` and record type `record_type` into `buffer` with the
+// query id `id`, and returns its length in bytes, or zero when the name does not fit.
+// The query asks for recursion and carries an OPT record offering a 4096-byte answer, so
+// an answer with many addresses arrives over UDP instead of being cut short. The name is
+// written as length-prefixed labels with a zero byte at the end, as DNS names are.
+//
+pub fn __socket_dns_query_packet(
+    name: []const u8,
+    record_type: u32,
+    id: u16,
+    buffer: []u8,
+) u32 {
+    assert(name.len <= 253);
+    assert(buffer.len >= 512);
+    @memset(buffer[0..12], 0);
+    std.mem.writeInt(u16, buffer[0..2], id, .big);
+    std.mem.writeInt(u16, buffer[2..4], 0x0100, .big);
+    std.mem.writeInt(u16, buffer[4..6], 1, .big);
+    std.mem.writeInt(u16, buffer[10..12], 1, .big);
+    var written: u32 = 12;
+    var label_start: u32 = 0;
+    var index: u32 = 0;
+    var bare_name = name;
+    if (bare_name.len > 0 and bare_name[bare_name.len - 1] == '.') {
+        bare_name = bare_name[0 .. bare_name.len - 1];
+    }
+    while (index <= bare_name.len) {
+        if (index == bare_name.len or bare_name[index] == '.') {
+            const label = bare_name[label_start..index];
+            if (label.len == 0 or label.len > 63) {
+                return 0;
+            }
+            if (written + 1 + label.len + 1 + 4 + 11 > buffer.len) {
+                return 0;
+            }
+            buffer[written] = @intCast(label.len);
+            written += 1;
+            @memcpy(buffer[written .. written + label.len], label);
+            written += @intCast(label.len);
+            label_start = index + 1;
+        }
+        index += 1;
+    }
+    buffer[written] = 0;
+    written += 1;
+    std.mem.writeInt(u16, buffer[written..][0..2], @intCast(record_type), .big);
+    std.mem.writeInt(u16, buffer[written + 2 ..][0..2], @intCast(dns_class_internet), .big);
+    written += 4;
+    buffer[written] = 0;
+    std.mem.writeInt(u16, buffer[written + 1 ..][0..2], @intCast(dns_type_option), .big);
+    std.mem.writeInt(u16, buffer[written + 3 ..][0..2], 4096, .big);
+    @memset(buffer[written + 5 .. written + 11], 0);
+    written += 11;
+    assert(written <= buffer.len);
+    return written;
+}
+
+//
+// Returns the offset just past the DNS name at `offset` in `packet`, following no
+// compression pointer, because a pointer is the whole name at the place it stands and
+// the record continues after the pointer's two bytes. Returns null for a name that runs
+// past the packet, a label past 63 bytes or a pointer that is cut short.
+//
+pub fn __socket_dns_skip_name(packet: []const u8, offset: u32) ?u32 {
+    assert(offset <= packet.len);
+    var index: u32 = offset;
+    while (true) {
+        if (index >= packet.len) {
+            return null;
+        }
+        const length = packet[index];
+        if (length == 0) {
+            return index + 1;
+        }
+        if (length & 0xc0 == 0xc0) {
+            if (index + 2 > packet.len) {
+                return null;
+            }
+            return index + 2;
+        }
+        if (length & 0xc0 != 0) {
+            return null;
+        }
+        index += 1 + length;
+        if (index > packet.len) {
+            return null;
+        }
+    }
+}
+
+//
+// Writes the DNS name at `offset` in `packet` into `buffer` as dotted text without a
+// trailing dot, following compression pointers, and returns it, or null for a name that
+// runs past the packet, a pointer loop, a label past 63 bytes or a name that does not
+// fit the buffer. At most sixteen pointers are followed, which bounds the work a
+// crafted packet can cause; a real answer uses one or two.
+//
+pub fn __socket_dns_name(packet: []const u8, offset: u32, buffer: []u8) ?[]u8 {
+    assert(offset <= packet.len);
+    assert(buffer.len > 253);
+    var written: u32 = 0;
+    var index: u32 = offset;
+    var pointers: u32 = 0;
+    while (true) {
+        if (index >= packet.len) {
+            return null;
+        }
+        const length = packet[index];
+        if (length == 0) {
+            break;
+        }
+        if (length & 0xc0 == 0xc0) {
+            if (index + 2 > packet.len) {
+                return null;
+            }
+            pointers += 1;
+            if (pointers > 16) {
+                return null;
+            }
+            index = (@as(u32, length & 0x3f) << 8) | packet[index + 1];
+            continue;
+        }
+        if (length & 0xc0 != 0) {
+            return null;
+        }
+        if (index + 1 + length > packet.len) {
+            return null;
+        }
+        if (written > 0) {
+            if (written + 1 > buffer.len) {
+                return null;
+            }
+            buffer[written] = '.';
+            written += 1;
+        }
+        if (written + length > buffer.len) {
+            return null;
+        }
+        @memcpy(buffer[written .. written + length], packet[index + 1 .. index + 1 + length]);
+        written += length;
+        index += 1 + length;
+    }
+    assert(written <= buffer.len);
+    return buffer[0..written];
+}
+
+//
+// Reads a DNS answer in `packet` to the query with id `id` for `name` and record type
+// `record_type`, adding the address endpoints it holds to `out` with `port` and
+// returning the new count in `out_count`. Returns zero when the answer holds an address,
+// -2 when the server answers that the name is not known, -5 when the name is known with
+// no address of the type asked for, -3 for a server failure worth retrying, -4 for an
+// answer that does not match the query or cannot be read, and 1 when the answer was cut
+// short and the query is to be made again over TCP. When the answer holds a CNAME and no
+// address, the name it points at is written to `canonical_buffer` with its length in
+// `canonical_length`, for the caller to ask about that name instead.
+//
+pub fn __socket_dns_parse_answer(
+    packet: []const u8,
+    id: u16,
+    name: []const u8,
+    record_type: u32,
+    port: u32,
+    out: []platform.SocketEndpoint,
+    out_count: *u32,
+    canonical_buffer: []u8,
+    canonical_length: *u32,
+) i32 {
+    assert(port <= 65535);
+    assert(out_count.* <= out.len);
+    canonical_length.* = 0;
+    if (packet.len < 12) {
+        return -4;
+    }
+    if (std.mem.readInt(u16, packet[0..2], .big) != id) {
+        return -4;
+    }
+    const flags = std.mem.readInt(u16, packet[2..4], .big);
+    if (flags & 0x8000 == 0) {
+        return -4;
+    }
+    const response_code = flags & 0x000f;
+    if (response_code == 3) {
+        return -2;
+    }
+    if (response_code == 2 or response_code == 5) {
+        return -3;
+    }
+    if (response_code != 0) {
+        return -4;
+    }
+    if (flags & 0x0200 != 0) {
+        return 1;
+    }
+    const question_count = std.mem.readInt(u16, packet[4..6], .big);
+    const answer_count = std.mem.readInt(u16, packet[6..8], .big);
+    if (question_count != 1) {
+        return -4;
+    }
+    var name_buffer: [512]u8 = undefined;
+    const question_name = __socket_dns_name(packet, 12, &name_buffer) orelse return -4;
+    if (!platform.__socket_name_equal(question_name, name)) {
+        return -4;
+    }
+    var offset = __socket_dns_skip_name(packet, 12) orelse return -4;
+    if (offset + 4 > packet.len) {
+        return -4;
+    }
+    if (std.mem.readInt(u16, packet[offset..][0..2], .big) != record_type) {
+        return -4;
+    }
+    offset += 4;
+    const starting_count = out_count.*;
+    var answer_index: u32 = 0;
+    while (answer_index < answer_count) {
+        answer_index += 1;
+        offset = __socket_dns_skip_name(packet, offset) orelse return -4;
+        if (offset + 10 > packet.len) {
+            return -4;
+        }
+        const answer_type = std.mem.readInt(u16, packet[offset..][0..2], .big);
+        const answer_class = std.mem.readInt(u16, packet[offset + 2 ..][0..2], .big);
+        const data_length = std.mem.readInt(u16, packet[offset + 8 ..][0..2], .big);
+        offset += 10;
+        if (offset + data_length > packet.len) {
+            return -4;
+        }
+        const data = packet[offset .. offset + data_length];
+        if (answer_class == dns_class_internet and answer_type == record_type) {
+            var endpoint = std.mem.zeroes(platform.SocketEndpoint);
+            endpoint.port = port;
+            if (record_type == dns_type_address and data_length == 4) {
+                endpoint.family = 4;
+                @memcpy(endpoint.bytes[0..4], data);
+                out_count.* = platform.__socket_endpoint_add(out, out_count.*, &endpoint);
+            } else {
+                if (record_type == dns_type_address_six and data_length == 16) {
+                    endpoint.family = 6;
+                    @memcpy(&endpoint.bytes, data);
+                    out_count.* = platform.__socket_endpoint_add(out, out_count.*, &endpoint);
+                }
+            }
+        } else {
+            if (answer_class == dns_class_internet and
+                answer_type == dns_type_canonical_name)
+            {
+                if (__socket_dns_name(packet, offset, canonical_buffer)) |canonical| {
+                    canonical_length.* = @intCast(canonical.len);
+                }
+            }
+        }
+        offset += data_length;
+    }
+    if (out_count.* > starting_count) {
+        return 0;
+    }
+    if (canonical_length.* > 0) {
+        return -5;
+    }
+    return -5;
+}
+
+
+//
+// Sends the DNS query in `packet` to the name server `server` over TCP and reads the
+// answer into `answer`, returning its length, or zero when the connection or the answer
+// fails. The two-byte length before the packet and the answer is the framing DNS over
+// TCP uses. The wait for each step is bounded by `timeout_milliseconds`, so a server
+// that accepts and then sends no answer does not hold the lookup past its time.
+//
+pub fn __socket_dns_tcp_exchange(
+    server: *const platform.SocketEndpoint,
+    packet: []const u8,
+    answer: []u8,
+    timeout_milliseconds: i32,
+) u32 {
+    assert(packet.len <= 65535);
+    assert(answer.len >= 512);
+    const handle = socket_open(server.family);
+    if (handle < 0) {
+        return 0;
+    }
+    defer _ = socket_close(handle);
+    const connect_result = socket_connect(handle, server);
+    if (connect_result == -error_in_progress) {
+        var polls: [1]platform.SocketPoll = .{.{
+            .handle = handle,
+            .wanted = platform.socket_poll_write,
+            .ready = 0,
+        }};
+        if (socket_poll(&polls, timeout_milliseconds) != 0) {
+            return 0;
+        }
+        if (polls[0].ready == 0) {
+            return 0;
+        }
+        if (socket_connect_error(handle) != 0) {
+            return 0;
+        }
+    } else {
+        if (connect_result != 0) {
+            return 0;
+        }
+    }
+    var framed: [2]u8 = undefined;
+    std.mem.writeInt(u16, &framed, @intCast(packet.len), .big);
+    if (!__socket_dns_tcp_write(handle, &framed, timeout_milliseconds)) {
+        return 0;
+    }
+    if (!__socket_dns_tcp_write(handle, packet, timeout_milliseconds)) {
+        return 0;
+    }
+    var length_bytes: [2]u8 = undefined;
+    if (!__socket_dns_tcp_read(handle, &length_bytes, timeout_milliseconds)) {
+        return 0;
+    }
+    const answer_length = std.mem.readInt(u16, &length_bytes, .big);
+    if (answer_length > answer.len) {
+        return 0;
+    }
+    if (!__socket_dns_tcp_read(handle, answer[0..answer_length], timeout_milliseconds)) {
+        return 0;
+    }
+    assert(answer_length <= answer.len);
+    return answer_length;
+}
+
+//
+// Writes every byte of `bytes` to the DNS-over-TCP socket `handle`, waiting for it to
+// become writable when it can take no more, and returns whether every byte was written
+// within `timeout_milliseconds` of waiting in all.
+//
+pub fn __socket_dns_tcp_write(handle: i64, bytes: []const u8, timeout_milliseconds: i32) bool {
+    assert(bytes.len > 0);
+    var written: u32 = 0;
+    var waits: u32 = 0;
+    while (written < bytes.len) {
+        const result = socket_write(handle, bytes[written..]);
+        if (result > 0) {
+            written += @intCast(result);
+            continue;
+        }
+        if (result != -error_again) {
+            return false;
+        }
+        waits += 1;
+        if (waits > 100) {
+            return false;
+        }
+        var polls: [1]platform.SocketPoll = .{.{
+            .handle = handle,
+            .wanted = platform.socket_poll_write,
+            .ready = 0,
+        }};
+        if (socket_poll(&polls, timeout_milliseconds) != 0) {
+            return false;
+        }
+        if (polls[0].ready == 0) {
+            return false;
+        }
+    }
+    assert(written == bytes.len);
+    return true;
+}
+
+//
+// Reads exactly buffer.len bytes from the DNS-over-TCP socket `handle` into `buffer`,
+// waiting for it to become readable when no data has arrived, and returns whether every
+// byte was read. The end of the stream before the buffer fills is a failure.
+//
+pub fn __socket_dns_tcp_read(handle: i64, buffer: []u8, timeout_milliseconds: i32) bool {
+    assert(buffer.len > 0);
+    var read_count: u32 = 0;
+    var waits: u32 = 0;
+    while (read_count < buffer.len) {
+        const result = socket_read(handle, buffer[read_count..]);
+        if (result > 0) {
+            read_count += @intCast(result);
+            continue;
+        }
+        if (result != -error_again) {
+            return false;
+        }
+        waits += 1;
+        if (waits > 100) {
+            return false;
+        }
+        var polls: [1]platform.SocketPoll = .{.{
+            .handle = handle,
+            .wanted = platform.socket_poll_read,
+            .ready = 0,
+        }};
+        if (socket_poll(&polls, timeout_milliseconds) != 0) {
+            return false;
+        }
+        if (polls[0].ready == 0) {
+            return false;
+        }
+    }
+    assert(read_count == buffer.len);
+    return true;
+}
+
+//
+// Asks one name server `server` for the `record_type` records of `name` over UDP, and
+// over TCP when the answer is cut short, adding the endpoints to `out` with `port`.
+// Returns what __socket_dns_parse_answer returns, with 1 turned into the result of the
+// TCP exchange, and -3 when the server does not answer within `timeout_seconds` or the
+// exchange fails. The query id is drawn from the kernel's random source, and an answer
+// that does not match the query is passed over while the wait lasts, so a stray packet
+// does not end the lookup.
+//
+pub fn __socket_dns_ask_server(
+    server: *const platform.SocketEndpoint,
+    name: []const u8,
+    record_type: u32,
+    port: u32,
+    timeout_seconds: u32,
+    out: []platform.SocketEndpoint,
+    out_count: *u32,
+    canonical_buffer: []u8,
+    canonical_length: *u32,
+) i32 {
+    assert(timeout_seconds >= 1);
+    assert(timeout_seconds <= 30);
+    var id_bytes: [2]u8 = undefined;
+    fill_random(&id_bytes);
+    const id = std.mem.readInt(u16, &id_bytes, .little);
+    var packet_buffer: [512]u8 = undefined;
+    const packet_length = __socket_dns_query_packet(name, record_type, id, &packet_buffer);
+    if (packet_length == 0) {
+        return -4;
+    }
+    const packet = packet_buffer[0..packet_length];
+    var kernel_family: u64 = address_family_ipv4;
+    if (server.family == 6) {
+        kernel_family = address_family_ipv6;
+    }
+    const socket_type = socket_type_datagram | socket_type_nonblocking |
+        socket_type_close_on_exec;
+    const opened = __file_call(numbers.socket, kernel_family, socket_type, 0, 0, 0, 0);
+    if (is_error(opened)) {
+        return -3;
+    }
+    const descriptor: u32 = @intCast(opened);
+    defer _ = system_call(numbers.close, descriptor, 0, 0, 0, 0, 0);
+    var address_buffer: [socket_address_length]u8 = undefined;
+    var address_length: u32 = 0;
+    if (__socket_address(server, &address_buffer, &address_length) != 0) {
+        return -3;
+    }
+    const connected = system_call(
+        numbers.connect,
+        descriptor,
+        @intFromPtr(&address_buffer),
+        address_length,
+        0,
+        0,
+        0,
+    );
+    if (is_error(connected)) {
+        return -3;
+    }
+    const sent = __file_call(
+        numbers.sendto,
+        descriptor,
+        @intFromPtr(packet.ptr),
+        packet.len,
+        message_no_signal,
+        0,
+        0,
+    );
+    if (is_error(sent) or sent != packet.len) {
+        return -3;
+    }
+    const deadline = clock_nanoseconds(clock_monotonic) +
+        @as(u64, timeout_seconds) * std.time.ns_per_s;
+    var answer_buffer: [4096]u8 = undefined;
+    var stray_packets: u32 = 0;
+    while (stray_packets < 100) {
+        const now = clock_nanoseconds(clock_monotonic);
+        if (now >= deadline) {
+            return -3;
+        }
+        const remaining_ms: i32 = @intCast((deadline - now) / std.time.ns_per_ms + 1);
+        var polls: [1]platform.SocketPoll = .{.{
+            .handle = descriptor,
+            .wanted = platform.socket_poll_read,
+            .ready = 0,
+        }};
+        if (socket_poll(&polls, remaining_ms) != 0) {
+            return -3;
+        }
+        if (polls[0].ready == 0) {
+            return -3;
+        }
+        const received = __file_call(
+            numbers.recvfrom,
+            descriptor,
+            @intFromPtr(&answer_buffer),
+            answer_buffer.len,
+            0,
+            0,
+            0,
+        );
+        if (is_error(received)) {
+            return -3;
+        }
+        const answer = answer_buffer[0..@intCast(received)];
+        const parsed = __socket_dns_parse_answer(
+            answer,
+            id,
+            name,
+            record_type,
+            port,
+            out,
+            out_count,
+            canonical_buffer,
+            canonical_length,
+        );
+        if (parsed == 1) {
+            var tcp_answer: [8192]u8 = undefined;
+            const tcp_length = __socket_dns_tcp_exchange(
+                server,
+                packet,
+                &tcp_answer,
+                @intCast(timeout_seconds * 1000),
+            );
+            if (tcp_length == 0) {
+                return -3;
+            }
+            const tcp_parsed = __socket_dns_parse_answer(
+                tcp_answer[0..tcp_length],
+                id,
+                name,
+                record_type,
+                port,
+                out,
+                out_count,
+                canonical_buffer,
+                canonical_length,
+            );
+            if (tcp_parsed == 1) {
+                return -3;
+            }
+            return tcp_parsed;
+        }
+        if (parsed == -4) {
+            stray_packets += 1;
+            continue;
+        }
+        return parsed;
+    }
+    assert(stray_packets == 100);
+    return -3;
+}
+
+//
+// Asks the name servers of `config` for the `record_type` records of `name`, each server
+// in turn for `attempts` rounds, following a CNAME to the name it points at up to eight
+// times, and adds the endpoints to `out` with `port`. Returns zero when an address was
+// found, and otherwise the error of the last answer that named one: -2, -5 or -3 as
+// platform.socket_resolve documents them, with a temporary failure reported over a
+// not-known answer when both were seen, because retrying can still succeed then.
+//
+pub fn __socket_dns_ask(
+    config: *const ResolvConfig,
+    name: []const u8,
+    record_type: u32,
+    port: u32,
+    depth: u32,
+    out: []platform.SocketEndpoint,
+    out_count: *u32,
+) i32 {
+    assert(depth <= 8);
+    assert(config.server_count >= 1);
+    var last_error: i32 = -3;
+    var attempt: u32 = 0;
+    while (attempt < config.attempts) {
+        attempt += 1;
+        var server_index: u32 = 0;
+        while (server_index < config.server_count) {
+            const server = &config.servers[server_index];
+            server_index += 1;
+            var canonical_buffer: [512]u8 = undefined;
+            var canonical_length: u32 = 0;
+            const result = __socket_dns_ask_server(
+                server,
+                name,
+                record_type,
+                port,
+                config.timeout_seconds,
+                out,
+                out_count,
+                &canonical_buffer,
+                &canonical_length,
+            );
+            if (result == 0) {
+                return 0;
+            }
+            if (canonical_length > 0 and depth < 8) {
+                const canonical = canonical_buffer[0..canonical_length];
+                if (platform.__socket_name_valid(canonical)) {
+                    const followed = __socket_dns_ask(
+                        config,
+                        canonical,
+                        record_type,
+                        port,
+                        depth + 1,
+                        out,
+                        out_count,
+                    );
+                    if (followed == 0) {
+                        return 0;
+                    }
+                    last_error = followed;
+                    continue;
+                }
+            }
+            if (result == -2 or result == -5) {
+                if (last_error != -3 or attempt == config.attempts) {
+                    last_error = result;
+                }
+                if (result == -2) {
+                    return -2;
+                }
+                continue;
+            }
+            last_error = -3;
+        }
+    }
+    assert(last_error < 0);
+    return last_error;
+}
+
+//
+// Returns the scope id of the interface named `name`, read with SIOCGIFINDEX, or zero
+// when no interface has that name. Interface names are at most fifteen bytes and a
+// longer name names no interface.
+//
+pub fn __socket_interface_index(name: []const u8) u32 {
+    assert(name.len > 0);
+    if (name.len >= 16) {
+        return 0;
+    }
+    const descriptor = open_interface_socket() orelse return 0;
+    defer _ = system_call(numbers.close, descriptor, 0, 0, 0, 0, 0);
+    var request: Ifreq = std.mem.zeroes(Ifreq);
+    @memcpy(request.name[0..name.len], name);
+    if (!ioctl_request(descriptor, siocgifindex, &request)) {
+        return 0;
+    }
+    const bytes: *const [40]u8 = @ptrCast(&request);
+    const index = std.mem.readInt(i32, bytes[16..20], .little);
+    if (index <= 0) {
+        return 0;
+    }
+    assert(index > 0);
+    return @intCast(index);
+}
+
+//
+// Returns whether `host` is written as a numeric IPv4 address that failed to read as
+// one, such as "999.1.1.1" or "1.2.3.4.5": every dot-separated part reads as an
+// inet_aton number and there is more than one part, or the one part is hexadecimal. Such
+// a host is a mistyped address, not a name to send to a name server.
+//
+pub fn __socket_numeric_attempt(host: []const u8) bool {
+    assert(host.len > 0);
+    var part_count: u32 = 0;
+    var start: u32 = 0;
+    var index: u32 = 0;
+    while (index <= host.len) {
+        if (index == host.len or host[index] == '.') {
+            if (platform.__socket_aton_part(host[start..index]) == null) {
+                return false;
+            }
+            part_count += 1;
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if (part_count > 1) {
+        return true;
+    }
+    assert(part_count == 1);
+    return host.len > 2 and host[0] == '0' and (host[1] == 'x' or host[1] == 'X');
+}
+
+//
+// Looks `host` up as platform.socket_resolve describes: a numeric host at once, then
+// /etc/hosts, then the loopback addresses for "localhost", then the name servers of
+// /etc/resolv.conf with its search domains. The two files are read into mapped memory,
+// one mebibyte each, which holds every hosts file a machine ordinarily keeps; a longer
+// file is read to that length.
+//
+pub fn socket_resolve(
+    host: []const u8,
+    service_port: u32,
+    family_hint: u32,
+    out: []platform.SocketEndpoint,
+    out_count: *u32,
+) i32 {
+    out_count.* = 0;
+    const argument_error = platform.__socket_resolve_arguments(
+        host,
+        service_port,
+        family_hint,
+        out.len,
+    );
+    if (argument_error != 0) {
+        return argument_error;
+    }
+    if (std.mem.indexOfScalar(u8, host, 0) != null) {
+        return -22;
+    }
+    if (platform.__socket_parse_numeric(host, service_port)) |numeric| {
+        if (family_hint != 0 and numeric.endpoint.family != family_hint) {
+            return -2;
+        }
+        var endpoint = numeric.endpoint;
+        if (numeric.scope_name.len > 0) {
+            endpoint.scope_id = __socket_interface_index(numeric.scope_name);
+            if (endpoint.scope_id == 0) {
+                return -2;
+            }
+        }
+        out[0] = endpoint;
+        out_count.* = 1;
+        return 0;
+    }
+    if (std.mem.indexOfScalar(u8, host, ':') != null) {
+        return -2;
+    }
+    if (std.mem.indexOfScalar(u8, host, '%') != null) {
+        return -2;
+    }
+    if (__socket_numeric_attempt(host)) {
+        return -2;
+    }
+    if (!platform.__socket_name_valid(host)) {
+        return -2;
+    }
+    const scratch_length: u64 = 1024 * 1024;
+    const scratch = map_scratch(scratch_length) orelse return -10;
+    defer unmap(scratch, scratch_length);
+    const hosts_text = read_file("/etc/hosts", scratch[0..scratch_length]);
+    if (hosts_text) |text| {
+        out_count.* = __socket_hosts_lookup(
+            text,
+            host,
+            service_port,
+            family_hint,
+            out,
+            0,
+        );
+        if (out_count.* > 0) {
+            return 0;
+        }
+    }
+    if (platform.__socket_name_equal(host, "localhost")) {
+        if (family_hint != 6) {
+            var endpoint = std.mem.zeroes(platform.SocketEndpoint);
+            endpoint.family = 4;
+            endpoint.port = service_port;
+            endpoint.bytes[0] = 127;
+            endpoint.bytes[3] = 1;
+            out_count.* = platform.__socket_endpoint_add(out, out_count.*, &endpoint);
+        }
+        if (family_hint != 4) {
+            var endpoint = std.mem.zeroes(platform.SocketEndpoint);
+            endpoint.family = 6;
+            endpoint.port = service_port;
+            endpoint.bytes[15] = 1;
+            out_count.* = platform.__socket_endpoint_add(out, out_count.*, &endpoint);
+        }
+        assert(out_count.* > 0);
+        return 0;
+    }
+    var config: ResolvConfig = undefined;
+    const resolv_text = read_file("/etc/resolv.conf", scratch[0..scratch_length]);
+    if (resolv_text) |text| {
+        __socket_resolv_parse(text, &config);
+    } else {
+        __socket_resolv_parse("", &config);
+    }
+    var candidate_names: [7][254]u8 = undefined;
+    var candidate_lengths: [7]u32 = .{ 0, 0, 0, 0, 0, 0, 0 };
+    var candidate_count: u32 = 0;
+    var bare_host = host;
+    var absolute = false;
+    if (bare_host[bare_host.len - 1] == '.') {
+        bare_host = bare_host[0 .. bare_host.len - 1];
+        absolute = true;
+    }
+    var dot_count: u32 = 0;
+    for (bare_host) |byte| {
+        if (byte == '.') {
+            dot_count += 1;
+        }
+    }
+    var host_first = absolute or dot_count >= config.ndots;
+    if (config.search_count == 0) {
+        host_first = true;
+    }
+    var order_index: u32 = 0;
+    while (order_index < 2) {
+        order_index += 1;
+        const write_host = (order_index == 1) == host_first;
+        if (write_host) {
+            @memcpy(candidate_names[candidate_count][0..bare_host.len], bare_host);
+            candidate_lengths[candidate_count] = @intCast(bare_host.len);
+            candidate_count += 1;
+        } else {
+            if (!absolute) {
+                var search_index: u32 = 0;
+                while (search_index < config.search_count) {
+                    const domain_length = config.search_lengths[search_index];
+                    const domain = config.search_domains[search_index][0..domain_length];
+                    search_index += 1;
+                    if (bare_host.len + 1 + domain.len > 253) {
+                        continue;
+                    }
+                    const slot = candidate_count;
+                    @memcpy(candidate_names[slot][0..bare_host.len], bare_host);
+                    candidate_names[slot][bare_host.len] = '.';
+                    @memcpy(
+                        candidate_names[slot][bare_host.len + 1 .. bare_host.len + 1 + domain.len],
+                        domain,
+                    );
+                    candidate_lengths[slot] = @intCast(bare_host.len + 1 + domain.len);
+                    candidate_count += 1;
+                }
+            }
+        }
+    }
+    assert(candidate_count >= 1);
+    assert(candidate_count <= 7);
+    var last_error: i32 = -2;
+    var candidate_index: u32 = 0;
+    while (candidate_index < candidate_count) {
+        const candidate = candidate_names[candidate_index][0..candidate_lengths[candidate_index]];
+        candidate_index += 1;
+        const starting_count = out_count.*;
+        var candidate_error: i32 = -5;
+        if (family_hint != 6) {
+            const result = __socket_dns_ask(
+                &config,
+                candidate,
+                dns_type_address,
+                service_port,
+                0,
+                out,
+                out_count,
+            );
+            if (result != 0) {
+                candidate_error = result;
+            }
+        }
+        if (family_hint != 4) {
+            const result = __socket_dns_ask(
+                &config,
+                candidate,
+                dns_type_address_six,
+                service_port,
+                0,
+                out,
+                out_count,
+            );
+            if (result != 0 and candidate_error == -5) {
+                candidate_error = result;
+            }
+        }
+        if (out_count.* > starting_count) {
+            return 0;
+        }
+        if (candidate_error == -3) {
+            last_error = -3;
+        } else {
+            if (last_error != -3) {
+                last_error = candidate_error;
+            }
+        }
+    }
+    assert(last_error < 0);
+    return last_error;
+}
+
+
 
 test {
     _ = @import("platform-linux.test.zig");
