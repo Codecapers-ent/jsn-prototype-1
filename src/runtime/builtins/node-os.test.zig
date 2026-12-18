@@ -337,7 +337,7 @@ fn constant_count(table: []const node_os.OsConstant, os: platform_module.Os) u32
 test "the constants tables give each system's values" {
     //
     // Linux defines 79 error names, 33 signals and 5 dlopen names; macOS 79, 31 and
-    // 4; Windows 134 error names with the socket names, 10 signals and no dlopen
+    // 4; Windows 134 error names with the socket names, 11 signals and no dlopen
     // names. Values that differ, such as EADDRINUSE, SIGUSR1 and RTLD_GLOBAL, hold
     // each system's value, and a name a system does not define gives null there.
     //
@@ -346,7 +346,7 @@ test "the constants tables give each system's values" {
     try testing.expectEqual(@as(u32, 134), constant_count(&node_os.errno_constants, .windows));
     try testing.expectEqual(@as(u32, 33), constant_count(&node_os.signal_constants, .linux));
     try testing.expectEqual(@as(u32, 31), constant_count(&node_os.signal_constants, .macos));
-    try testing.expectEqual(@as(u32, 10), constant_count(&node_os.signal_constants, .windows));
+    try testing.expectEqual(@as(u32, 11), constant_count(&node_os.signal_constants, .windows));
     try testing.expectEqual(@as(u32, 5), constant_count(&node_os.dlopen_constants, .linux));
     try testing.expectEqual(@as(u32, 4), constant_count(&node_os.dlopen_constants, .macos));
     try testing.expectEqual(@as(u32, 0), constant_count(&node_os.dlopen_constants, .windows));
