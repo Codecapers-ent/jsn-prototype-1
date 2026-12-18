@@ -27,9 +27,11 @@ try {
 console.log(crypto.pbkdf2Sync("password", "salt", 1000, 32, "sha256").toString("hex"))
 console.log(crypto.scryptSync("password", "salt", 32).toString("hex"))
 console.log(Buffer.from(crypto.hkdfSync("sha256", "ikm", "salt", "info", 32)).toString("hex"))
+// node runs both on its thread pool, so either can finish first; the second starts in the
+// first's callback to keep the order the same on every run.
 crypto.randomBytes(8, (error, bytes) => {
   console.log(error, bytes.length)
-})
-crypto.pbkdf2("password", "salt", 1000, 16, "sha256", (error, derived) => {
-  console.log(error, derived.toString("hex"))
+  crypto.pbkdf2("password", "salt", 1000, 16, "sha256", (error, derived) => {
+    console.log(error, derived.toString("hex"))
+  })
 })
