@@ -372,3 +372,13 @@ test "signals keep the loop alive and reach the signal hook" {
     try testing.expectEqual(@as(u32, 2), calls);
     try test_runtime.expect_number(.{ .value = last_argument }, 15);
 }
+
+test "sleep_idle adds the time slept to the loop's idle time" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    try testing.expectEqual(@as(u64, 0), rt.milestones.loop_idle_nanoseconds);
+    event_loop.sleep_idle(rt, 2 * std.time.ns_per_ms);
+    try testing.expect(rt.milestones.loop_idle_nanoseconds >= 2 * std.time.ns_per_ms);
+}

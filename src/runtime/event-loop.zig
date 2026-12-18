@@ -649,8 +649,19 @@ pub fn wait_for_timers(rt: *Runtime) void {
         }
     }
     if (due > now) {
-        platform_module.sleep_nanoseconds(&rt.platform, due - now);
+        sleep_idle(rt, due - now);
     }
+}
+
+//
+// Sleeps for `nanoseconds` and adds the time slept to the loop's idle time, which
+// performance.nodeTiming.idleTime and performance.eventLoopUtilization read.
+//
+pub fn sleep_idle(rt: *Runtime, nanoseconds: u64) void {
+    const before = platform_module.monotonic_nanoseconds(&rt.platform);
+    platform_module.sleep_nanoseconds(&rt.platform, nanoseconds);
+    const after = platform_module.monotonic_nanoseconds(&rt.platform);
+    rt.milestones.loop_idle_nanoseconds += after -| before;
 }
 
 //
@@ -676,6 +687,10 @@ pub fn run_event_loop(rt: *Runtime) Outcome {
     if (outcome != .completed) {
         return outcome;
     }
+    if (rt.milestones.loop_start == 0) {
+        // The entry module and its microtasks ran: the loop starts, nodeTiming's loopStart.
+        rt.milestones.loop_start = platform_module.monotonic_nanoseconds(&rt.platform);
+    }
     outcome = run_timers(rt, update_loop_time(rt));
     while (outcome == .completed and is_alive(rt)) {
         if (!has_pending_immediates(rt) and rt.timer_queue.items.len > 0) {
@@ -684,10 +699,7 @@ pub fn run_event_loop(rt: *Runtime) Outcome {
             if (!has_pending_immediates(rt) and rt.signal_listeners > 0) {
                 // No timer is due and only signal listeners keep the loop alive: wait
                 // for a signal, capped as wait_for_timers caps its wait.
-                platform_module.sleep_nanoseconds(
-                    &rt.platform,
-                    signal_wait_cap_nanoseconds,
-                );
+                sleep_idle(rt, signal_wait_cap_nanoseconds);
             }
         }
         outcome = run_immediates(rt);

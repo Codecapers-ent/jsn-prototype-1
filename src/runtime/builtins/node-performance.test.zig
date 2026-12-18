@@ -293,3 +293,81 @@ test "now counts from the time origin and timeOrigin is on the wall clock" {
     try testing.expect(origin > 1e12);
     try testing.expectEqual(@floor(origin * 1000), origin * 1000);
 }
+
+test "nodeTiming reports the runtime's milestones and -1 for one not reached" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    const timing = try node_shared.state_get(rt, state, "nodeTiming");
+    try testing.expect(string.equals_latin1(rt, try field(rt, timing, "name"), "node"));
+    try testing.expect(string.equals_latin1(rt, try field(rt, timing, "entryType"), "node"));
+    try testing.expectEqual(number(0), try field(rt, timing, "startTime"));
+    try testing.expectEqual(number(0), try field(rt, timing, "nodeStart"));
+    try testing.expectEqual(number(-1), try field(rt, timing, "loopStart"));
+    try testing.expectEqual(number(-1), try field(rt, timing, "loopExit"));
+    rt.milestones.loop_start = rt.loop_start_nanoseconds + 3_000_000;
+    rt.milestones.loop_exit = rt.loop_start_nanoseconds + 9_500_000;
+    rt.milestones.loop_idle_nanoseconds = 2_250_000;
+    try testing.expectEqual(number(3), try field(rt, timing, "loopStart"));
+    try testing.expectEqual(number(9.5), try field(rt, timing, "loopExit"));
+    try testing.expectEqual(number(2.25), try field(rt, timing, "idleTime"));
+    const json = try node_shared.call_method(rt, timing, "toJSON", &.{});
+    try testing.expectEqual(number(9.5), try field(rt, json, "loopExit"));
+    const entry_class = try node_shared.state_get(rt, state, "PerformanceEntry");
+    const entry_prototype = try field(rt, entry_class, "prototype");
+    const timing_prototype = try object.get_prototype_of(rt, timing);
+    try testing.expectEqual(entry_prototype, try object.get_prototype_of(rt, timing_prototype));
+
+    const measure = try value_of(call_performance(rt, state, "measure", &.{ text(rt, "loop"), text(rt, "loopStart"), text(rt, "loopExit") }));
+    try testing.expectEqual(number(3), try field(rt, measure, "startTime"));
+    try testing.expectEqual(number(6.5), try field(rt, measure, "duration"));
+}
+
+test "eventLoopUtilization gives zeros before the loop starts and differences of results" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    const zero = try value_of(call_performance(rt, state, "eventLoopUtilization", &.{}));
+    try testing.expectEqual(number(0), try field(rt, zero, "idle"));
+    try testing.expectEqual(number(0), try field(rt, zero, "utilization"));
+
+    rt.milestones.loop_start = rt.loop_start_nanoseconds;
+    rt.milestones.loop_idle_nanoseconds = 4_000_000;
+    const first = object.create_plain_object(rt);
+    try node_shared.set_property(rt, first, "idle", number(10));
+    try node_shared.set_property(rt, first, "active", number(30));
+    const second = object.create_plain_object(rt);
+    try node_shared.set_property(rt, second, "idle", number(5));
+    try node_shared.set_property(rt, second, "active", number(10));
+    const difference = try value_of(call_performance(rt, state, "eventLoopUtilization", &.{ first, second }));
+    try testing.expectEqual(number(5), try field(rt, difference, "idle"));
+    try testing.expectEqual(number(20), try field(rt, difference, "active"));
+    try testing.expectEqual(number(0.8), try field(rt, difference, "utilization"));
+
+    const now = try value_of(call_performance(rt, state, "eventLoopUtilization", &.{}));
+    try testing.expectEqual(number(4), try field(rt, now, "idle"));
+    const since = try value_of(call_performance(rt, state, "eventLoopUtilization", &.{now}));
+    try testing.expectEqual(number(0), try field(rt, since, "idle"));
+    try testing.expect(value_module.to_number_unchecked(try field(rt, since, "active")) >= 0);
+}
+
+test "toJSON gives nodeTiming, timeOrigin and eventLoopUtilization and checks its receiver" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    const json = try value_of(call_performance(rt, state, "toJSON", &.{}));
+    const timing = try node_shared.state_get(rt, state, "nodeTiming");
+    try testing.expectEqual(timing, try field(rt, json, "nodeTiming"));
+    try testing.expect(value_module.is_number(try field(rt, json, "timeOrigin")));
+    const utilization = try field(rt, json, "eventLoopUtilization");
+    try testing.expectEqual(number(0), try field(rt, utilization, "active"));
+    const performance = try node_shared.state_get(rt, state, "performance");
+    const to_json = try field(rt, performance, "toJSON");
+    try expect_code(rt, test_runtime.outcome_of(rt, function.call(rt, to_json, object.create_plain_object(rt), &.{})), "ERR_INVALID_THIS");
+}
