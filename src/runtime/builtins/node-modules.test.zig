@@ -366,7 +366,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(56),
+    program: Program(57),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -379,7 +379,7 @@ pub const NativeModules = struct {
     //
     pub fn init(self: *NativeModules, rt: *Runtime) !void {
         const allocator = testing.allocator;
-        comptime std.debug.assert(table_modules.len == 56);
+        comptime std.debug.assert(table_modules.len == 57);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -632,6 +632,8 @@ const table_modules = [_]struct {
         "DecompressionStream", "createObjectURL", "revokeObjectURL", "resolveObjectURL" },
         .dependencies = &.{ "node:internal/errors", "node:internal/globals/encoding",
         "node:internal/globals/abort" } },
+    .{ .path = "node:internal/histogram", .exports = &.{ "Histogram", "RecordableHistogram",
+        "createHistogram", "isHistogram" }, .dependencies = &.{ "node:internal/errors" } },
     .{ .path = "node:internal/mime", .exports = &.{ "MIMEParams", "MIMEType" }, .dependencies = &.{
         "node:internal/errors" } },
     .{ .path = "node:internal/primordials", .exports = &.{ "default" }, .dependencies = &.{  } },
@@ -710,8 +712,9 @@ const table_modules = [_]struct {
         "matchesGlob", "sep", "delimiter", "posix", "win32" }, .dependencies = &.{ "node:path" } },
     .{ .path = "node:perf_hooks", .exports = &.{ "default", "Performance", "PerformanceEntry",
         "PerformanceMark", "PerformanceMeasure", "PerformanceObserver",
-        "PerformanceObserverEntryList", "eventLoopUtilization", "timerify", "performance" }, .dependencies =
-        &.{ "node:internal/globals/performance" } },
+        "PerformanceObserverEntryList", "eventLoopUtilization", "timerify", "createHistogram",
+        "performance" }, .dependencies = &.{ "node:internal/globals/performance",
+        "node:internal/histogram" } },
     .{ .path = "node:process", .exports = &.{ "default", "abort", "allowedNodeEnvironmentFlags",
         "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
         "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "exit",
