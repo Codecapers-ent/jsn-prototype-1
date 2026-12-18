@@ -515,11 +515,12 @@ pub fn to_well_formed(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Calls `value[symbol](this_value, extra)` when value is not nullish and has that method;
-// returns null when it has none.
+// Calls `value[symbol](this_value, extra)` when value is an object with that method; returns
+// null otherwise. A primitive is never asked, so a method on Number.prototype or
+// String.prototype is not looked up.
 //
 pub fn delegate(rt: *Runtime, value: Value, which: runtime_state.WellKnownSymbol, arguments: []const Value) Thrown!?Value {
-    if (value_module.is_nullish(value)) {
+    if (!value_module.is_object(value)) {
         return null;
     }
     const method = try conversions.get_method(rt, value, runtime_state.well_known_symbol(rt, which));
@@ -569,7 +570,7 @@ pub fn match_all(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         _ = try this_string(rt, call, "matchAll");
     }
     const regexp = argument(call, 0);
-    if (!value_module.is_nullish(regexp) and try is_regexp(rt, regexp)) {
+    if (value_module.is_object(regexp) and try is_regexp(rt, regexp)) {
         const flags = try object.get_property(rt, regexp, define.key_of(rt, "flags"));
         if (value_module.is_nullish(flags)) {
             return errors.throw_type_error(rt, "String.prototype.matchAll called with a non-global RegExp argument");
@@ -705,7 +706,7 @@ pub fn replace_all(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         _ = try this_string(rt, call, "replaceAll");
     }
     const search_value = argument(call, 0);
-    if (!value_module.is_nullish(search_value) and try is_regexp(rt, search_value)) {
+    if (value_module.is_object(search_value) and try is_regexp(rt, search_value)) {
         const flags = try object.get_property(rt, search_value, define.key_of(rt, "flags"));
         if (value_module.is_nullish(flags)) {
             return errors.throw_type_error(rt, "replaceAll must be called with a global RegExp");
