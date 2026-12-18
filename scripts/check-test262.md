@@ -18,6 +18,7 @@ scripts/check-test262.sh zig-out/bin/jsn tmp/test262-runtime built-ins/Array lan
 | --- | --- | --- |
 | `TEST262_DIRECTORY` | `/tmp/test262` | The clone of Test262. |
 | `TEST262_TIMEOUT` | `10` | The seconds each compile and each run of a test may take. A test that takes longer fails. |
+| `TEST262_KEEP_MODULES` | `0` | `1` keeps the module written for each test in `<result-directory>/modules`, named as in `jobs.tsv`, so a failing test can be run again or run with node. |
 
 For each test it writes one module: a `print` function and a `$262` object, the harness files `assert.js` and `sta.js`, `doneprintHandle.js` for an `async` test, the files the test's `includes:` lists, then the test. `$262` has `global` and `detachArrayBuffer`, which detaches the buffer by calling `ArrayBuffer.prototype.transfer` on it. It compiles the module with `<compiler> <module> <program>`, runs the program and classifies the result:
 
@@ -38,7 +39,7 @@ The harness file `fnGlobalObject.js` finds the global object with `Function("ret
 
 Two known differences from a Test262 host remain. Every test runs as a module, so top-level `this` is `undefined`, where a script test expects the global object: about 95 failing tests, such as `built-ins/Infinity/prop-desc.js`, read a property of top-level `this`. And `wellKnownIntrinsicObjects.js` looks each intrinsic up with `new Function`, so every lookup gives undefined; it is included by 75 tests.
 
-Each test becomes its own program, so it runs the tests in parallel with `xargs -P`, as many at once as there are CPUs. It caches each result in `<result-directory>/cache` under a hash of the module, the files beside a module test and the compiler binary, so a second run with the same compiler takes seconds, and a new compiler reruns everything.
+Each test becomes its own program, so it runs the tests in parallel with `xargs -P`, as many at once as there are CPUs. It caches each result in `<result-directory>/cache` under a hash of the module, the files beside a module test, the compiler binary and the runtime library files in the `lib` folder beside the compiler's folder, so a second run with the same build takes seconds, and a new compiler or runtime reruns everything. Before December 2026 the runtime library files were not in the hash, so a change to the runtime alone gave the old results.
 
 It prints the passed, failed and skipped counts of each folder under `language` and `built-ins`, such as `built-ins/Array`, with the total and the run time. It writes these files to the result directory:
 

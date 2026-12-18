@@ -646,6 +646,22 @@ pub fn advance_string_index(input: []const u16, index: usize, unicode: bool) usi
 }
 
 //
+// In the u and v modes a lastIndex between the two halves of a surrogate pair reads the pair as
+// one character, so matching starts at the pair's high surrogate.
+//
+pub fn pair_start(units: []const u16, index: usize) usize {
+    if (index == 0 or index >= units.len) {
+        return index;
+    }
+    const low = units[index] >= 0xDC00 and units[index] <= 0xDFFF;
+    const high = units[index - 1] >= 0xD800 and units[index - 1] <= 0xDBFF;
+    if (low and high) {
+        return index - 1;
+    }
+    return index;
+}
+
+//
 // RegExpBuiltinExec (22.2.7.2): the match array, or null.
 //
 pub fn builtin_exec(rt: *Runtime, regexp: Value, input: Value) Thrown!Value {
@@ -666,6 +682,9 @@ pub fn builtin_exec(rt: *Runtime, regexp: Value, input: Value) Thrown!Value {
         last_index = @intFromFloat(@min(length_value, @as(f64, @floatFromInt(units.len + 1))));
     }
     const unicode = flags.unicode or flags.unicode_sets;
+    if (unicode) {
+        last_index = pair_start(units, last_index);
+    }
     while (true) {
         if (last_index > units.len) {
             if (global_or_sticky) {
@@ -722,25 +741,39 @@ pub fn build_match(rt: *Runtime, program: *const engine.Program, input: Value, c
             index_groups = object.create_object(rt, null_value);
         }
         for (0..program.capture_count) |index| {
-            var pair = undefined_value;
-            if (captures[index * 2] >= 0) {
-                const bounds = [_]Value{
-                    value_module.from_number(@floatFromInt(captures[index * 2])),
-                    value_module.from_number(@floatFromInt(captures[index * 2 + 1])),
-                };
-                pair = array.create_array_from(rt, &bounds);
+            array.append(rt, indices, index_pair(rt, captures, index));
+        }
+        // The groups of indices follow source order, one property for a duplicate name, as the
+        // groups of the match do.
+        for (program.names.items, 0..) |entry, position| {
+            if (!engine.is_first_name(program, position)) {
+                continue;
             }
-            array.append(rt, indices, pair);
-            for (program.names.items) |entry| {
-                if (entry.index == index and engine.matched_group_index(program, entry.name, captures) == index) {
-                    try object.create_data_property_or_throw(rt, index_groups, name_key(rt, entry.name), pair);
-                }
-            }
+            const index = engine.matched_group_index(program, entry.name, captures);
+            try object.create_data_property_or_throw(rt, index_groups, name_key(rt, entry.name), index_pair(rt, captures, index));
         }
         try object.create_data_property_or_throw(rt, indices, define.key_of(rt, "groups"), index_groups);
         try object.create_data_property_or_throw(rt, result, define.key_of(rt, "indices"), indices);
     }
     return result;
+}
+
+//
+// Returns the [start, end] array of capture `index` for the d flag's indices, or undefined
+// when the capture took no part in the match.
+//
+pub fn index_pair(rt: *Runtime, captures: []const i64, index: usize) Value {
+    assert(index * 2 + 1 < captures.len);
+    if (captures[index * 2] < 0) {
+        return undefined_value;
+    }
+    const bounds = [_]Value{
+        value_module.from_number(@floatFromInt(captures[index * 2])),
+        value_module.from_number(@floatFromInt(captures[index * 2 + 1])),
+    };
+    const pair = array.create_array_from(rt, &bounds);
+    assert(value_module.is_object(pair));
+    return pair;
 }
 
 pub fn capture_value(rt: *Runtime, input: Value, captures: []const i64, index: usize) Value {

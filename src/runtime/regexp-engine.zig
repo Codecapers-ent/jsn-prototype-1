@@ -86,7 +86,10 @@ pub const Node = union(enum) {
     alternation: Span,
     repeat: struct { child: u32, min: u32, max: u32, greedy: bool, captures: Span },
     backref: u32,
-    named_backref: Span,
+    // A \k<name> reference: the index of its name in Program.owned_names. compile turns it
+    // into a backref when one group has the name; a name that groups in different
+    // alternatives share stays, and matches the group of that name that took part.
+    named_backref: u32,
     look: struct { child: u32, behind: bool, negate: bool },
     modifiers: struct { child: u32, add: Modifiers, remove: Modifiers },
 };
@@ -120,15 +123,24 @@ pub const Program = struct {
     children: std.ArrayList(u32) = .empty,
     ranges: std.ArrayList(Range) = .empty,
     names: std.ArrayList(GroupName) = .empty,
+    // The decoded group names and \k<name> references, which GroupName.name and named_backref
+    // point into.
+    owned_names: std.ArrayList([]u16) = .empty,
     root: u32 = 0,
     capture_count: u32 = 1,
     flags: Flags = .{},
+    // The allocator compile was given, which repeat_deep uses for its backtracking stack.
+    gpa: ?Allocator = null,
 
     pub fn deinit(program: *Program, gpa: Allocator) void {
         program.nodes.deinit(gpa);
         program.children.deinit(gpa);
         program.ranges.deinit(gpa);
         program.names.deinit(gpa);
+        for (program.owned_names.items) |name| {
+            gpa.free(name);
+        }
+        program.owned_names.deinit(gpa);
     }
 };
 
@@ -195,7 +207,7 @@ pub const Parser = struct {
 // Compiles a pattern. On error.Syntax, message_out holds the reason.
 //
 pub fn compile(gpa: Allocator, pattern: []const u16, flags: Flags, message_out: *[]const u8) Error!Program {
-    var program: Program = .{ .flags = flags };
+    var program: Program = .{ .flags = flags, .gpa = gpa };
     errdefer program.deinit(gpa);
     var parser: Parser = .{ .gpa = gpa, .pattern = pattern, .program = &program };
     count_groups(&parser);
@@ -209,12 +221,14 @@ pub fn compile(gpa: Allocator, pattern: []const u16, flags: Flags, message_out: 
     }
     for (program.nodes.items) |*node| {
         if (node.* == .named_backref) {
-            const name = pattern[node.named_backref.first..][0..node.named_backref.count];
+            const name = program.owned_names.items[node.named_backref];
             const index = group_index(&program, name) orelse {
                 message_out.* = "Invalid named capture referenced";
                 return error.Syntax;
             };
-            node.* = .{ .backref = index };
+            if (name_count(&program, name) == 1) {
+                node.* = .{ .backref = index };
+            }
         }
     }
     return program;
@@ -256,6 +270,22 @@ pub fn is_first_name(program: *const Program, position: usize) bool {
         }
     }
     return true;
+}
+
+//
+// Returns how many groups have the name `name`: more than one when groups in different
+// alternatives share it.
+//
+pub fn name_count(program: *const Program, name: []const u16) usize {
+    assert(name.len > 0);
+    var count: usize = 0;
+    for (program.names.items) |entry| {
+        if (std.mem.eql(u16, entry.name, name)) {
+            count += 1;
+        }
+    }
+    assert(count <= program.names.items.len);
+    return count;
 }
 
 //
@@ -539,20 +569,8 @@ pub fn parse_group(parser: *Parser) Error!u32 {
         if (parser.eat(':')) {
             capture = false;
         } else if (parser.eat('<')) {
-            const start = parser.position;
-            while (parser.peek()) |unit| {
-                if (unit == '>') {
-                    break;
-                }
-                if (!is_name_unit(unit, parser.position == start)) {
-                    return parser.fail("Invalid capture group name");
-                }
-                parser.position += 1;
-            }
-            if (parser.position == start or !parser.eat('>')) {
-                return parser.fail("Invalid capture group name");
-            }
-            name = parser.pattern[start .. parser.position - 1];
+            const owned = try parse_group_name(parser) orelse return parser.fail("Invalid capture group name");
+            name = parser.program.owned_names.items[owned];
             if (visible_group_index(parser.program, name.?) != null) {
                 return parser.fail("Duplicate capture group name");
             }
@@ -632,14 +650,107 @@ pub fn parse_modifier_group(parser: *Parser) Error!u32 {
     return parser.add(.{ .modifiers = .{ .child = child, .add = add, .remove = remove } });
 }
 
-pub fn is_name_unit(unit: u16, first: bool) bool {
-    if (unit == '$' or unit == '_' or (unit >= 'a' and unit <= 'z') or (unit >= 'A' and unit <= 'Z')) {
+//
+// Reads a group name after its `<` through its `>` (22.2.1 RegExpIdentifierName): identifier
+// characters, `\u` escapes (`\u{...}` and surrogate pair escapes in every mode) and surrogate
+// pairs. Stores the decoded name, as UTF-16, in Program.owned_names and returns its index; null
+// when the name is empty or not an identifier.
+//
+pub fn parse_group_name(parser: *Parser) Error!?u32 {
+    var name: std.ArrayList(u16) = .empty;
+    errdefer name.deinit(parser.gpa);
+    while (true) {
+        const unit = parser.peek() orelse break;
+        if (unit == '>') {
+            break;
+        }
+        parser.position += 1;
+        var value: u21 = unit;
+        if (unit == '\\') {
+            if (!parser.eat('u')) {
+                name.deinit(parser.gpa);
+                return null;
+            }
+            value = try parse_unicode_escape_in(parser, true) orelse {
+                name.deinit(parser.gpa);
+                return null;
+            };
+        } else if (unit >= 0xD800 and unit <= 0xDBFF) {
+            if (parser.peek()) |low| {
+                if (low >= 0xDC00 and low <= 0xDFFF) {
+                    parser.position += 1;
+                    value = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (low - 0xDC00);
+                }
+            }
+        }
+        if (!is_name_char(value, name.items.len == 0)) {
+            name.deinit(parser.gpa);
+            return null;
+        }
+        var buffer: [2]u16 = undefined;
+        try name.appendSlice(parser.gpa, encode_utf16(value, &buffer));
+    }
+    if (name.items.len == 0 or !parser.eat('>')) {
+        name.deinit(parser.gpa);
+        return null;
+    }
+    const owned = try name.toOwnedSlice(parser.gpa);
+    errdefer parser.gpa.free(owned);
+    try parser.program.owned_names.append(parser.gpa, owned);
+    assert(parser.program.owned_names.items.len > 0);
+    return @intCast(parser.program.owned_names.items.len - 1);
+}
+
+//
+// Whether a code point may start (first) or continue a group name: ID_Start, `$` or `_`, and
+// after the first ID_Continue, ZWNJ or ZWJ.
+//
+pub fn is_name_char(value: u21, first: bool) bool {
+    if (value == '$' or value == '_') {
         return true;
     }
-    if (unit >= 0x80) {
+    if (!first and (value == 0x200C or value == 0x200D)) {
         return true;
     }
-    return !first and unit >= '0' and unit <= '9';
+    const property: []const u16 = if (first) std.unicode.utf8ToUtf16LeStringLiteral("ID_Start") else std.unicode.utf8ToUtf16LeStringLiteral("ID_Continue");
+    const ranges = property_ranges(property, null).?;
+    assert(ranges.len > 0);
+    return ranges_contain(ranges, value);
+}
+
+//
+// Whether a sorted list of property ranges holds a code point.
+//
+pub fn ranges_contain(ranges: []const unicode_properties.Range, value: u21) bool {
+    assert(value <= 0x10FFFF);
+    var low: usize = 0;
+    var high: usize = ranges.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (ranges[middle].high < value) {
+            low = middle + 1;
+        } else if (ranges[middle].low > value) {
+            high = middle;
+        } else {
+            return true;
+        }
+    }
+    return false;
+}
+
+//
+// A code point as one or two UTF-16 code units, written into buffer.
+//
+pub fn encode_utf16(value: u21, buffer: *[2]u16) []const u16 {
+    assert(value <= 0x10FFFF);
+    if (value < 0x10000) {
+        buffer[0] = @intCast(value);
+        return buffer[0..1];
+    }
+    const offset = value - 0x10000;
+    buffer[0] = @intCast(0xD800 + (offset >> 10));
+    buffer[1] = @intCast(0xDC00 + (offset & 0x3FF));
+    return buffer[0..2];
 }
 
 pub fn parse_atom_escape(parser: *Parser) Error!u32 {
@@ -661,18 +772,8 @@ pub fn parse_atom_escape(parser: *Parser) Error!u32 {
         if (!parser.eat('<')) {
             return parser.fail("Invalid named reference");
         }
-        const start = parser.position;
-        while (parser.peek()) |name_unit| {
-            if (name_unit == '>') {
-                break;
-            }
-            parser.position += 1;
-        }
-        if (!parser.eat('>') or parser.position - 1 == start) {
-            return parser.fail("Invalid named reference");
-        }
-        const span: Span = .{ .first = @intCast(start), .count = @intCast(parser.position - 1 - start) };
-        return parser.add(.{ .named_backref = span });
+        const owned = try parse_group_name(parser) orelse return parser.fail("Invalid named reference");
+        return parser.add(.{ .named_backref = owned });
     }
     if (try parse_string_property_node(parser)) |node| {
         return node;
@@ -871,7 +972,15 @@ pub fn hex_value(unit: u16) ?u21 {
 // `\u` escapes or `\u{...}` in unicode mode. Null (position unchanged) when it is neither.
 //
 pub fn parse_unicode_escape(parser: *Parser) Error!?u21 {
-    if (parser.unicode_mode() and parser.peek() == '{') {
+    return parse_unicode_escape_in(parser, parser.unicode_mode());
+}
+
+//
+// parse_unicode_escape with the unicode mode given: group names read `\u{...}` and surrogate pair
+// escapes in every mode.
+//
+pub fn parse_unicode_escape_in(parser: *Parser, unicode: bool) Error!?u21 {
+    if (unicode and parser.peek() == '{') {
         const saved = parser.position;
         parser.position += 1;
         var value: u32 = 0;
@@ -892,7 +1001,7 @@ pub fn parse_unicode_escape(parser: *Parser) Error!?u21 {
         return @intCast(value);
     }
     const high = read_hex(parser, 4) orelse return null;
-    if (parser.unicode_mode() and high >= 0xD800 and high <= 0xDBFF and parser.peek() == '\\' and parser.peek_at(1) == 'u') {
+    if (unicode and high >= 0xD800 and high <= 0xDBFF and parser.peek() == '\\' and parser.peek_at(1) == 'u') {
         const saved = parser.position;
         parser.position += 2;
         if (read_hex(parser, 4)) |low| {
@@ -971,6 +1080,9 @@ pub const Continuation = struct {
         repeat: struct { node: u32, count: u32, start: usize, backward: bool },
         // Leaves a modifier group: the flags outside it.
         restore: Flags,
+        // Records where a repeat's child can end and fails, so the child tries its next
+        // choice: repeat_deep lists every end of one iteration this way.
+        collect: *EndList,
     },
     next: ?*const Continuation = null,
 };
@@ -1062,6 +1174,12 @@ pub fn run_continuation(matcher: *Matcher, continuation: *const Continuation, po
             }
             return repeat_step(matcher, state.node, state.count, position, state.backward, continuation.next.?);
         },
+        .collect => |list| {
+            list.ends.append(list.gpa, position) catch {
+                matcher.budget = 0;
+            };
+            return false;
+        },
         .restore => |outer| {
             const inner = matcher.flags;
             matcher.flags = outer;
@@ -1086,6 +1204,9 @@ pub fn repeat_step(
     if (count >= repeat.max) {
         return run_continuation(matcher, continuation, position);
     }
+    if (count >= deep_repeat_count and repeat.captures.count == 0 and matcher.program.gpa != null) {
+        return repeat_deep(matcher, node, count, position, backward, continuation);
+    }
     if (count >= repeat.min and !repeat.greedy) {
         if (run_continuation(matcher, continuation, position)) {
             return true;
@@ -1109,6 +1230,131 @@ pub fn repeat_step(
         return run_continuation(matcher, continuation, position);
     }
     return false;
+}
+
+//
+// The iteration after which repeat_step stops recursing once per iteration of a repeat with
+// no capture groups inside it and hands the rest to repeat_deep.
+//
+pub const deep_repeat_count: u32 = 128;
+
+//
+// The ends of repeat iterations that repeat_deep has listed and not yet tried, filled by the
+// collect continuation.
+//
+pub const EndList = struct {
+    gpa: Allocator,
+    ends: std.ArrayList(usize) = .empty,
+};
+
+//
+// One iteration of repeat_deep's backtracking: where it starts, its count, its listed ends
+// (ends[first..][0..len]), the next end to try and whether the continuation was tried here.
+//
+const DeepFrame = struct {
+    position: usize,
+    count: u32,
+    first: usize,
+    len: usize,
+    next: usize = 0,
+    tried_rest: bool = false,
+};
+
+//
+// Matches the iterations of a repeat from `count` on with a stack on the heap in place of the
+// native stack, so a repeat such as /^\p{RGI_Emoji}+$/v over thousands of emoji does not run
+// out of native stack. It needs a repeat with no capture groups inside: then an iteration
+// changes nothing but the position, so listing every end of the child (in the order the
+// child prefers them) and trying them one by one matches what repeat_step's recursion would.
+//
+pub fn repeat_deep(
+    matcher: *Matcher,
+    node: u32,
+    count: u32,
+    position: usize,
+    backward: bool,
+    continuation: *const Continuation,
+) bool {
+    const repeat = matcher.program.nodes.items[node].repeat;
+    assert(repeat.captures.count == 0);
+    const gpa = matcher.program.gpa.?;
+    var list: EndList = .{ .gpa = gpa };
+    defer list.ends.deinit(gpa);
+    var frames: std.ArrayList(DeepFrame) = .empty;
+    defer frames.deinit(gpa);
+    __repeat_deep_push(matcher, &list, &frames, node, count, position, backward) catch {
+        return false;
+    };
+    while (frames.items.len > 0) {
+        if (matcher.budget == 0) {
+            return false;
+        }
+        const top = &frames.items[frames.items.len - 1];
+        if (!repeat.greedy and !top.tried_rest and top.count >= repeat.min) {
+            top.tried_rest = true;
+            if (run_continuation(matcher, continuation, top.position)) {
+                return true;
+            }
+            continue;
+        }
+        if (top.next < top.len) {
+            const end = list.ends.items[top.first + top.next];
+            top.next += 1;
+            const next_count = top.count + 1;
+            __repeat_deep_push(matcher, &list, &frames, node, next_count, end, backward) catch {
+                return false;
+            };
+            continue;
+        }
+        if (repeat.greedy and !top.tried_rest and top.count >= repeat.min) {
+            top.tried_rest = true;
+            if (run_continuation(matcher, continuation, top.position)) {
+                return true;
+            }
+        }
+        list.ends.shrinkRetainingCapacity(top.first);
+        frames.items.len -= 1;
+    }
+    return false;
+}
+
+//
+// Pushes repeat_deep's frame for the iteration with `count` at `position`, listing the ends
+// its child can reach in preference order. An end at `position` is left out once count is
+// past the minimum, as the repeat continuation refuses an empty iteration.
+//
+fn __repeat_deep_push(
+    matcher: *Matcher,
+    list: *EndList,
+    frames: *std.ArrayList(DeepFrame),
+    node: u32,
+    count: u32,
+    position: usize,
+    backward: bool,
+) error{OutOfMemory}!void {
+    const repeat = matcher.program.nodes.items[node].repeat;
+    assert(count <= repeat.max);
+    const first = list.ends.items.len;
+    if (count < repeat.max) {
+        const collect: Continuation = .{ .kind = .{ .collect = list } };
+        _ = match_node(matcher, repeat.child, position, backward, &collect);
+        var kept = first;
+        for (list.ends.items[first..]) |end| {
+            if (end == position and count + 1 > repeat.min) {
+                continue;
+            }
+            list.ends.items[kept] = end;
+            kept += 1;
+        }
+        list.ends.shrinkRetainingCapacity(kept);
+    }
+    try frames.append(list.gpa, .{
+        .position = position,
+        .count = count,
+        .first = first,
+        .len = list.ends.items.len - first,
+    });
+    assert(frames.items.len > 0);
 }
 
 //
@@ -1259,6 +1505,37 @@ pub fn save_captures(matcher: *const Matcher) SavedCaptures {
     return saved;
 }
 
+//
+// Matches the text capture `index` holds at `position`, as a backreference does: an empty
+// match when the capture took no part, else the same text, case-folded under the i flag.
+//
+fn match_backref(matcher: *Matcher, index: u32, position: usize, backward: bool, continuation: *const Continuation) bool {
+    assert(index < matcher.program.capture_count);
+    assert(position <= matcher.input.len);
+    const start = matcher.captures[index * 2];
+    const end = matcher.captures[index * 2 + 1];
+    if (start < 0 or end < 0) {
+        return run_continuation(matcher, continuation, position);
+    }
+    const length: usize = @intCast(end - start);
+    const captured = matcher.input[@intCast(start)..@intCast(end)];
+    var from = position;
+    if (backward) {
+        if (position < length) {
+            return false;
+        }
+        from = position - length;
+    } else if (position + length > matcher.input.len) {
+        return false;
+    }
+    for (captured, matcher.input[from..][0..length]) |left, right| {
+        if (canonicalize(matcher, left) != canonicalize(matcher, right)) {
+            return false;
+        }
+    }
+    return run_continuation(matcher, continuation, advance(position, length, backward));
+}
+
 pub fn match_node(matcher: *Matcher, node: u32, position: usize, backward: bool, continuation: *const Continuation) bool {
     if (matcher.budget == 0) {
         return false;
@@ -1320,30 +1597,13 @@ pub fn match_node(matcher: *Matcher, node: u32, position: usize, backward: bool,
             return repeat_step(matcher, node, 0, position, backward, continuation);
         },
         .backref => |index| {
-            const start = matcher.captures[index * 2];
-            const end = matcher.captures[index * 2 + 1];
-            if (start < 0 or end < 0) {
-                return run_continuation(matcher, continuation, position);
-            }
-            const length: usize = @intCast(end - start);
-            const captured = matcher.input[@intCast(start)..@intCast(end)];
-            var from = position;
-            if (backward) {
-                if (position < length) {
-                    return false;
-                }
-                from = position - length;
-            } else if (position + length > matcher.input.len) {
-                return false;
-            }
-            for (captured, matcher.input[from..][0..length]) |left, right| {
-                if (canonicalize(matcher, left) != canonicalize(matcher, right)) {
-                    return false;
-                }
-            }
-            return run_continuation(matcher, continuation, advance(position, length, backward));
+            return match_backref(matcher, index, position, backward, continuation);
         },
-        .named_backref => unreachable,
+        .named_backref => |owned| {
+            const name = matcher.program.owned_names.items[owned];
+            const index = matched_group_index(matcher.program, name, matcher.captures);
+            return match_backref(matcher, index, position, backward, continuation);
+        },
         .look => |look| {
             const saved = save_captures(matcher);
             const done: Continuation = .{ .kind = .done };

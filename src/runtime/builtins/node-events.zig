@@ -10,6 +10,7 @@
 //
 
 const std = @import("std");
+const array = @import("../array.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
@@ -637,10 +638,8 @@ pub fn text_array(rt: *Runtime, names: []const []const u8) Thrown!Value {
 // them, each element writable, enumerable and configurable.
 //
 pub fn array_of(rt: *Runtime, values: []const Value) Thrown!Value {
-    const made = node_shared.make_array(rt);
-    for (values) |value| {
-        _ = try node_shared.array_push(rt, made, value);
-    }
+    // A rest parameter defines its elements, so a setter on Array.prototype is never run.
+    const made = array.create_array_from(rt, values);
     assert(value_module.is_object(made));
     assert(try node_shared.array_length(rt, made) == values.len);
     return made;

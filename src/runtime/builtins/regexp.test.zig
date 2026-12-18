@@ -7,6 +7,7 @@ const define = @import("define.zig");
 const object = @import("../object.zig");
 const function = @import("../function.zig");
 const regexp = @import("regexp.zig");
+const array_module = @import("../array.zig");
 const test_runtime = @import("../test-runtime.zig");
 const value_module = @import("../value.zig");
 
@@ -213,4 +214,31 @@ test "RegExpExec with a user exec, Symbol.replace substitutions and Symbol.split
     try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, try test_runtime.call_value(rt, S ++ "split", t(rt, ""), &.{try test_runtime.call_value(rt, "RegExp", undef, &.{t(rt, "(?:)")})}), define.key_of(rt, "length"))), 0);
     const x_i = try test_runtime.call_value(rt, "RegExp", undef, &.{ t(rt, "x"), t(rt, "i") });
     try test_runtime.expect_text(rt, join(rt, try test_runtime.call_value(rt, S ++ "split", t(rt, "aXbX"), &.{x_i})), "a|b|");
+}
+
+test "pair_start moves an index inside a surrogate pair to the pair's start" {
+    const units = [_]u16{ 0xD83D, 0xDE00, 'a', 0xDE01 };
+    try std.testing.expectEqual(@as(usize, 0), regexp.pair_start(&units, 1));
+    try std.testing.expectEqual(@as(usize, 0), regexp.pair_start(&units, 0));
+    try std.testing.expectEqual(@as(usize, 2), regexp.pair_start(&units, 2));
+    // A lone low surrogate after a letter is no pair.
+    try std.testing.expectEqual(@as(usize, 3), regexp.pair_start(&units, 3));
+    try std.testing.expectEqual(@as(usize, 4), regexp.pair_start(&units, 4));
+}
+
+test "index_pair gives [start, end] for a capture that took part and undefined otherwise" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const captures = [_]i64{ 2, 7, -1, -1, 3, 5 };
+    const whole = regexp.index_pair(rt, &captures, 0);
+    try std.testing.expect(value_module.is_object(whole));
+    try std.testing.expectEqual(@as(u64, 2), array_module.length_of(whole));
+    const elements = array_module.dense_elements_of(whole);
+    try std.testing.expectEqual(@as(f64, 2), value_module.to_number_unchecked(elements[0]));
+    try std.testing.expectEqual(@as(f64, 7), value_module.to_number_unchecked(elements[1]));
+    try std.testing.expectEqual(value_module.undefined_value, regexp.index_pair(rt, &captures, 1));
+    const last = array_module.dense_elements_of(regexp.index_pair(rt, &captures, 2));
+    try std.testing.expectEqual(@as(f64, 5), value_module.to_number_unchecked(last[1]));
 }
