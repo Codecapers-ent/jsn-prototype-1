@@ -615,7 +615,7 @@ const table_modules = [_]struct {
         }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
     .{ .path = "node:internal/globals/performance", .exports = &.{ "Performance",
         "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver",
-        "PerformanceObserverEntryList", "eventLoopUtilization", "performance" },
+        "PerformanceObserverEntryList", "eventLoopUtilization", "timerify", "performance" },
         .dependencies = &.{ "node:internal/errors", "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/globals/clone",
         "node:internal/globals/process" } },
@@ -710,7 +710,7 @@ const table_modules = [_]struct {
         "matchesGlob", "sep", "delimiter", "posix", "win32" }, .dependencies = &.{ "node:path" } },
     .{ .path = "node:perf_hooks", .exports = &.{ "default", "Performance", "PerformanceEntry",
         "PerformanceMark", "PerformanceMeasure", "PerformanceObserver",
-        "PerformanceObserverEntryList", "eventLoopUtilization", "performance" }, .dependencies =
+        "PerformanceObserverEntryList", "eventLoopUtilization", "timerify", "performance" }, .dependencies =
         &.{ "node:internal/globals/performance" } },
     .{ .path = "node:process", .exports = &.{ "default", "abort", "allowedNodeEnvironmentFlags",
         "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",

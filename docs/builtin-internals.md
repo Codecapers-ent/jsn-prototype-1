@@ -122,7 +122,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-buffer-binding.zig` | `node:internal/buffer-binding`: the slices, writes, compare, copy, fill, search and swap helpers of `node:buffer`. |
 | `node-internal-buffer.zig` | `node:internal/buffer`: `FastBuffer` and the number reads and writes on `Buffer.prototype`. |
 | `node-buffer-module.zig` | `node:buffer`: `Buffer`, `constants`, `transcode`, `isUtf8`, `isAscii` and `isLatin1`. |
-| `node-performance.zig` | `node:internal/globals/performance` and `node:perf_hooks`: `performance`, `now`, `timeOrigin`, marks, measures, the entry classes, `nodeTiming`, `eventLoopUtilization` and `PerformanceObserver`. |
+| `node-performance.zig` | `node:internal/globals/performance` and `node:perf_hooks`: `performance`, `now`, `timeOrigin`, marks, measures, the entry classes, `nodeTiming`, `eventLoopUtilization`, `PerformanceObserver` and `timerify`. |
 | `node-path.zig` | `node:path`: the POSIX and Windows path functions, `path.posix` and `path.win32`. |
 | `node-crypto.zig` | `node:internal/globals/crypto` and `node:crypto`: the Web Crypto classes and the module surface, as [crypto.md](crypto.md) explains. |
 | `node-crypto-core.zig` | The algorithm core: hashes, HMAC, key derivation, AES, the cipher modes and ChaCha20-Poly1305 as pure functions over byte slices. |
