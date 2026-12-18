@@ -47,12 +47,15 @@ pub const file_alignment: u64 = 0x200;
 pub const headers_size: u32 = 0x200;
 
 //
-// The stack the loader reserves for the main thread: 8 MiB, the main thread stack of Linux and
-// macOS, so a program recurses as deep on Windows as on them. Only one page is committed at
-// first, and the guard page below the committed part grows the stack as it is touched, so a
-// stack that grows past the reserve raises STATUS_STACK_OVERFLOW.
+// The stack the loader reserves for the main thread: 16 MiB. The stack budget in
+// stack-limit.zig stays 7 MiB, so a program recurses as deep on Windows as on Linux and
+// macOS, and the reserve past the budget covers the loader frames above the runtime's entry
+// and the runtime's larger Windows frames, such as its wide path buffers, while it builds
+// and throws an error. Only one page is committed at first, and the guard page below the
+// committed part grows the stack as it is touched, so the larger reserve costs address
+// space and no memory, and a stack that grows past it raises STATUS_STACK_OVERFLOW.
 //
-pub const stack_reserve: u64 = 8 * 1024 * 1024;
+pub const stack_reserve: u64 = 16 * 1024 * 1024;
 
 //
 // The file offset of the PE signature, right after the 64-byte DOS header.

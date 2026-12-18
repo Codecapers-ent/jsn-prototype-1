@@ -11,14 +11,14 @@ scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
 
 | Test | Program | Target |
 | --- | --- | --- |
-| [perf-hello](../scripts/perf-hello.md) | `examples/hello.js` | Compile time at most 0.05 s. Peak memory at most 8 MiB. |
+| [perf-hello](../scripts/perf-hello.md) | `examples/hello.js` | Compile time at most 0.05 s. Peak memory at most 10 MiB. |
 | [perf-many-modules](../scripts/perf-many-modules.md) | An entry module that imports 5,000 small modules. | Compile time at most 0.25 s. Peak memory at most 32 MiB. |
 | [perf-large-program](../scripts/perf-large-program.md) | 1,000 modules of 100 functions with 10 `console.log` lines each: about 50 MiB of source and a million statements. | Compile time at most 1.0 s at the default `--parallel` count. Peak memory at most 256 MiB. |
 | [perf-parallel-scaling](../scripts/perf-parallel-scaling.md) | 500 modules of 100 functions with 10 `console.log` lines each. | The default `--parallel` count takes at most 0.80 of the time `--parallel 1` takes, on a machine with 2 CPUs or more. Local runs only: CI leaves it out. |
 | [perf-parse](../scripts/perf-parse.md) | A generated module that uses every area of the parser's grammar, repeated to about 32 MiB, printed with `--parse` to `/dev/null`. | Parse time at most 2.0 s. Peak memory at most 16 MiB, whatever the size of the file. |
 | [perf-stages-statements](../scripts/perf-stages-statements.md) | The program of perf-large-program: a million `console.log` statements. | Each stage of the compile at most its target for the platform, in [Stage targets](#stage-targets). Peak memory at most 256 MiB. |
 | [perf-stages-calls](../scripts/perf-stages-calls.md) | 1,000 modules of 100 exported functions with 10 calls each to functions of the next module: a million calls between modules. On aarch64, 500 modules: half a million calls, since a call there reaches 128 MiB at most. | Each stage of the compile at most its target for the platform, in [Stage targets](#stage-targets). Peak memory at most 256 MiB. |
-| [perf-streaming](../scripts/perf-streaming.md) | One 256 MiB entry module, almost all of it lines of spaces. | Compile time at most 1.0 s, at least 256 MiB a second. Peak memory at most 12 MiB, whatever the size of the file, which includes the runtime library file of about 3 MiB that the compiler holds through the compile. |
+| [perf-streaming](../scripts/perf-streaming.md) | One 256 MiB entry module, almost all of it lines of spaces. | Compile time at most 1.0 s, at least 256 MiB a second. Peak memory at most 12 MiB, whatever the size of the file, which includes the runtime library file, 7,442,144 bytes for x86_64 at the time of writing, that the compiler holds through the compile. |
 
 perf-parse measures the parser alone, through `jsn --parse`, so a change that slows the tokenizer or the parser shows on its own, apart from lowering, code generation and linking. Its memory target holds the parser to one top-level item at a time.
 

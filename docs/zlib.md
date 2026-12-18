@@ -48,5 +48,5 @@ The algorithms are in three files that import only the standard library, so thei
 - The brotli and zstd `params` options are read and validated, and the encoder does not act on them.
 - Error messages for corrupt data are node's codes with a fixed message per operation, where node names the exact failure, such as a bad check value or an invalid distance.
 - A `finishFlush` other than the finishing value is validated and the output is still the finished stream, where node gives the unterminated stream that flush value produces.
-- Trailing bytes after a finished stream are read as node's decompressors read them for gzip, and ignored for the other formats even with `rejectGarbageAfterEnd`, which is validated but not acted on.
+- Trailing bytes after a finished deflate-family stream follow node: ignored after zlib and raw streams, refused after gzip members unless zero padding, and refused with `ERR_TRAILING_JUNK_AFTER_STREAM_END` when `rejectGarbageAfterEnd` is set. For brotli and zstd the option is validated and trailing bytes are ignored either way.
 - A streaming ZIP entry gathers its source when it is created, so its content is ready when an archive is written in a later turn; writing it in the same turn as creating it throws the synchronous serialisation error, as node's does.

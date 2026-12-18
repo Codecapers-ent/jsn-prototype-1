@@ -38,9 +38,9 @@ flowchart TB
 `jsn_runtime_start` passes its own frame address to `create_runtime`, which stores it as `rt.stack_base`, the highest stack address the program uses. The limit on the main stack is `stack_base` less a budget of 7 MiB on every operating system:
 
 - Linux and macOS give the main thread an 8 MiB stack by default.
-- Windows executables reserve 8 MiB for the main thread, because `pe-file.zig` sets that as the stack reserve, so a program recurses as deep on Windows as elsewhere.
+- Windows executables reserve 16 MiB for the main thread, because `pe-file.zig` sets that as the stack reserve. The budget stays 7 MiB, so a program recurses as deep on Windows as elsewhere, and the reserve past the budget covers the loader frames above `jsn_runtime_start` and the runtime's larger Windows frames, such as its wide path buffers, while it builds and throws an error. Only the pages a program touches are committed, so the larger reserve costs address space and no memory.
 
-The 1 MiB left over covers the frames above `jsn_runtime_start` and everything the runtime does to build and throw the error. If a machine gives the main thread less than about 8 MiB, for instance with a smaller `ulimit -s` on Linux, the stack runs out before the limit and the process ends the way any native program does when it runs out of stack.
+The 1 MiB left over on Linux and macOS, and the larger reserve past the budget on Windows, cover the frames above `jsn_runtime_start` and everything the runtime does to build and throw the error. If a machine gives the main thread less than about 8 MiB, for instance with a smaller `ulimit -s` on Linux, the stack runs out before the limit and the process ends the way any native program does when it runs out of stack.
 
 If `stack_base` is smaller than the budget, the limit is 0 and the check never fires. That happens only in tests.
 

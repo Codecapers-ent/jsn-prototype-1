@@ -57,6 +57,7 @@ Cross-building the whole install step for aarch64 macOS from Linux fails at the 
 | Stack protector, red zone, unwind tables | off | no TLS canary to read; the runtime switches stacks; nothing unwinds |
 | Stack checking | on for x86-64, off for aarch64 | a large runtime frame touches each of its pages in order, so the guard page of a Windows stack grows it instead of being jumped over; Zig refuses stack checking on aarch64, which has no Windows target |
 | Symbols | stripped (no DWARF, no `.symtab`), but `rdynamic` | every exported function stays in `.dynsym` by name |
+| Sections | one section per function and data item, unreferred sections dropped | code and data the image never reaches take no room in the file |
 
 ### What is in it
 
@@ -176,7 +177,7 @@ Executables have no debug info, no symbols for compiled functions or runtime fun
 | Dynamic loader | none | none | `/usr/lib/dyld` | same | the Windows loader |
 | Relocated at load time | no | no | yes: the runtime adds the slide to every slot in the relocation table | same | no: no base relocations |
 | Code signing | none | none | ad-hoc, linker-signed, SHA-256 per 4 KiB page, identifier `jsn-executable` | same, and required to run | none, checksum 0 |
-| Main stack | the kernel's, 8 MiB by default (`ulimit -s`) | same | dyld's default, 8 MiB (`LC_MAIN` stack size 0) | same | 8 MiB reserved, 4 KiB committed, grown by the guard page |
+| Main stack | the kernel's, 8 MiB by default (`ulimit -s`) | same | dyld's default, 8 MiB (`LC_MAIN` stack size 0) | same | 16 MiB reserved, 4 KiB committed, grown by the guard page |
 | Local time zone | UTC | UTC | the machine's, through `localtime_r` | same | the machine's, through `SystemTimeToTzSpecificLocalTime` |
 | Hello size | 6.69 MB | 6.23 MB | 6.85 MB | 6.41 MB | 6.70 MB |
 
@@ -196,7 +197,7 @@ LLVM 18's `llvm-objdump --bind` refuses the bind opcodes with `bad segIndex (too
 
 ### Windows
 
-The executable is a PE32+ console program whose headers fit in the first 512 bytes, with the first section at 4 KiB: the DOS header, PE signature, COFF header with `EXECUTABLE_IMAGE`, `LARGE_ADDRESS_AWARE` and `RELOCS_STRIPPED`, the optional header and three section headers. Each section's file offset equals its address less the base, so the file is laid out on 4 KiB boundaries too. The optional header sets `NX_COMPAT` and `TERMINAL_SERVER_AWARE`, an 8 MiB stack reserve with a 4 KiB commit and a 1 MiB heap reserve, and a timestamp and checksum of 0. Only the import directory and the import address table data directories are filled: no base relocations, exception table, debug directory, TLS directory or certificate table.
+The executable is a PE32+ console program whose headers fit in the first 512 bytes, with the first section at 4 KiB: the DOS header, PE signature, COFF header with `EXECUTABLE_IMAGE`, `LARGE_ADDRESS_AWARE` and `RELOCS_STRIPPED`, the optional header and three section headers. Each section's file offset equals its address less the base, so the file is laid out on 4 KiB boundaries too. The optional header sets `NX_COMPAT` and `TERMINAL_SERVER_AWARE`, a 16 MiB stack reserve with a 4 KiB commit and a 1 MiB heap reserve, and a timestamp and checksum of 0. Only the import directory and the import address table data directories are filled: no base relocations, exception table, debug directory, TLS directory or certificate table.
 
 The import data has seven import directory entries in table order, `kernel32.dll` three times (14, 25 and 22 functions) and the others once, each name looked up with hint 0. The startup stub copies the seven address tables into one contiguous table the runtime indexes. There are no CRT imports: the runtime calls Win32 and `ntdll` functions directly.
 
