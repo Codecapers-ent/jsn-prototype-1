@@ -1,0 +1,103 @@
+# Networking
+
+`node:net` gives TCP and unix sockets: the `Server` and `Socket` classes,
+`createServer`, `connect` and `createConnection`, the `isIP` family,
+`BlockList`, `SocketAddress`, `BoundSocket` and the `autoSelectFamily` defaults. The
+implementation is a faithful port of Node.js v26.15.0's `lib/net.js` to Zig,
+function by function, keeping its argument checks, conversions, defaults,
+error classes, codes and messages, and its events and callbacks in the same
+order. Where Node's JavaScript calls into C++ (`internalBinding('tcp_wrap')`
+and the pipe wrap), the platform layer does that work natively.
+
+## Where the code is
+
+| File | What it holds |
+| --- | --- |
+| `src/runtime/builtins/node-net.zig` | The module: `Server`, `Socket`, `BlockList`, `SocketAddress`, `BoundSocket`, the connect and listen paths, and the poll hook the event loop calls. |
+| `src/runtime/builtins/node-net-core.zig` | IP address parsing and formatting and the `BlockList` rule logic, as pure functions over byte arrays. |
+| `src/runtime/platform.zig` | The socket functions every operating system gives: open, bind, listen, accept, connect, read, write, shutdown, close, the endpoint and option calls, poll and name resolution. |
+| `src/runtime/platform-linux.zig` | The Linux socket calls, as raw system calls. |
+| `src/runtime/platform-macos.zig` | The macOS socket calls, through libSystem. |
+| `src/runtime/platform-windows.zig` | The Windows socket calls, through Winsock. |
+| `src/runtime/event-loop.zig` | The loop's poll phase: each turn it calls the hook `node:net` set, with the longest it may wait. |
+| `src/runtime/runtime-state.zig` | The hook and the count of referenced sockets and servers that keep the loop alive. |
+
+## How a socket runs
+
+A `Socket` is a `node:stream` `Duplex` whose read, write, final and destroy
+steps are the socket's. Its working state is a record in a WeakMap, as the
+other native modules keep theirs. A `Server` is an `EventEmitter` with a
+listening handle and a connection count.
+
+```mermaid
+flowchart TD
+    A[connect or listen called] --> B[queued for the next turn]
+    B --> C[poll hook starts it]
+    C --> D[socket_poll waits]
+    D --> E{what is ready}
+    E -->|server readable| F[accept, emit connection]
+    E -->|connect writable| G[check error, emit connect]
+    E -->|socket readable| H[read, push into the stream]
+    E -->|socket writable| I[send the pending write]
+    F --> J[immediates and timers run]
+    G --> J
+    H --> J
+    I --> J
+    J --> D
+```
+
+Connects and listens start on the turn after they are asked for, so
+`connect`, `listening` and `error` never fire in the asking turn, as in
+Node. A host name is resolved with the system resolver when the connect
+starts, `lookup` is emitted for each address tried, and each address is tried in turn: a failed
+attempt, or one that waits past the `autoSelectFamily` attempt timeout,
+moves to the next address when `autoSelectFamily` is on, as Node's happy
+eyeballs connect does. Reads push into the stream until it asks to stop,
+which is the backpressure the stream classes give. One write is pending at
+a time, because the stream serialises writes; the rest wait in the stream's
+buffer. The idle timer from `setTimeout` is unref'd and restarts on reads
+and writes.
+
+Referenced sockets and listening servers keep the event loop alive;
+`unref` takes a socket or server out of that count and `ref` puts it back.
+The poll hook waits no longer than the next timer or immediate allows, and
+no longer than the earliest connect attempt deadline.
+
+## Differences from Node
+
+These are the places where jsn's internals force a difference. Each is
+recorded here rather than hidden.
+
+- Name resolution runs in the poll turn that starts the connect, not on a
+  thread pool. A slow resolver holds the loop for that turn. The `lookup`
+  option, when given, is called with the resolved address; a custom lookup
+  function does not replace the system resolver.
+- `resetAndDestroy` shuts both sides down and destroys the socket; it does
+  not send a TCP reset the way Node's `resetAndDestroy` does.
+- `BoundSocket` binds in its constructor and a server adopts it with
+  `listen(boundSocket)`, after which its methods throw
+  `ERR_SOCKET_HANDLE_ADOPTED`, as node's do. Cluster and worker transfer
+  of a bound socket is not there. `_createServerHandle` gives a handle
+  object with `bind`, `listen`, `close` and `getsockname` over a real
+  socket; node's handle also carries the read and write machinery a
+  server drives it with, which jsn's server does not use.
+- A socket's own properties follow Node's order for the names a program
+  reads. The stream state objects sit where the stream constructor put
+  them, so the full own-key order of a socket can differ from Node's in the
+  internal names.
+- `server.maxConnections` is read when a connection arrives; Node also
+  drops connections past the limit without an event, and so does jsn.
+- Internal state a program can only see by inspecting a server or a
+  handle, such as the `_events` close wrapper Node registers on listen,
+  the `_listeningId` count and the handle's owner symbol, is not
+  reproduced; the names and values a program reads in normal use match.
+
+## Errors
+
+System errors carry `errno`, `code`, `syscall` and, for connect and listen,
+`address` and `port` or `path`, with Node's message form, such as
+`connect ECONNREFUSED 127.0.0.1:1`. A failed name lookup gives
+`getaddrinfo ENOTFOUND` with `hostname`. Argument errors are Node's:
+`ERR_SOCKET_BAD_PORT`, `ERR_INVALID_ADDRESS`, `ERR_SERVER_NOT_RUNNING`,
+`ERR_MISSING_ARGS` and the `ERR_INVALID_ARG_TYPE` and
+`ERR_INVALID_ARG_VALUE` forms from `node:internal/errors`.

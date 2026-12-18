@@ -97,12 +97,20 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-globals-process.zig` | `node:internal/globals/process`: the `process` global, its tick queue, streams and exit events. |
 | `node-assert.zig` | `node:assert` and `node:assert/strict`: the `assert` and `strict` functions, every method, `AssertionError` and the `Assert` class. |
 | `node-process-module.zig` | `node:process`: the `process` global as a module, with its named exports and EventEmitter wrappers. |
+| `node-async-hooks.zig` | `node:async_hooks`: `AsyncLocalStorage`, `AsyncResource`, `createHook` and the execution id functions, over the context machinery in `async-context.zig`, as [async-hooks.md](async-hooks.md) explains. |
 | `node-diagnostics-channel.zig` | `node:diagnostics_channel`: channels, bound stores, `BoundedChannel` and tracing, as [diagnostics-channel.md](diagnostics-channel.md) explains. |
+| `node-perf-hooks.zig` | `node:perf_hooks` and the performance globals: entries, marks and measures, observers, resource timing, timerify, event loop utilization and the histograms, as [perf-hooks.md](perf-hooks.md) explains. |
+| `node-readline.zig` | `node:readline` and `node:readline/promises`: the interface classes, line splitting, terminal editing, history, completion, keypress decoding and the cursor functions, as [readline.md](readline.md) explains. |
+| `node-tty.zig` | `node:tty`: `isatty`, `ReadStream` and `WriteStream`, the tty handle, colour depth and the cursor sequences, as [tty.md](tty.md) explains. |
 | `node-string-decoder.zig` | `node:string_decoder`: `StringDecoder` over split chunks in every encoding. |
 | `node-timers-promises.zig` | `node:timers/promises`: promise timers, the interval async iterator and the scheduler. |
 | `node-events.zig` | `node:events`: `EventEmitter`, `once`, `on`, `addAbortListener` and the listener helpers. |
 | `node-querystring.zig` | `node:querystring`: `parse`, `stringify`, `escape`, `unescape` and `unescapeBuffer`. |
 | `node-fs.zig` | `node:fs` and `node:fs/promises`: the file operations in their three forms, `Stats`, `Dirent`, `Dir`, `FileHandle`, the file streams, `Utf8Stream`, `constants`, `glob` and watching. |
+| `node-net.zig` | `node:net`: `Server`, `Socket`, `BlockList`, `SocketAddress`, the connect and listen paths and the poll hook, as [networking.md](networking.md) explains. |
+| `node-net-core.zig` | IP address parsing and formatting and the `BlockList` rule logic, as pure functions over byte arrays. |
+| `node-http.zig` | `node:http` and `node:https`: the server, client, agent and message classes over `node:net` sockets, as [http.md](http.md) explains. |
+| `node-http-core.zig` | The HTTP/1.1 message parser and serializer: head parsing, body framing, chunked coding and header validation, as pure functions over byte buffers. |
 | `node-os.zig` | `node:os`: the identity functions, the processor, memory and network readings, `userInfo`, the constants tables and process priority. |
 | `node-util-types.zig` | `node:internal/util/types`: the checks of what kind of built-in object a value is. |
 | `node-debounce.zig` | `node:internal/util/debounce`: `util.debounce`. |
@@ -122,11 +130,14 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-buffer-binding.zig` | `node:internal/buffer-binding`: the slices, writes, compare, copy, fill, search and swap helpers of `node:buffer`. |
 | `node-internal-buffer.zig` | `node:internal/buffer`: `FastBuffer` and the number reads and writes on `Buffer.prototype`. |
 | `node-buffer-module.zig` | `node:buffer`: `Buffer`, `constants`, `transcode`, `isUtf8`, `isAscii` and `isLatin1`. |
-| `node-performance.zig` | `node:internal/globals/performance` and `node:perf_hooks`: `performance`, `now`, `timeOrigin`, marks, measures, the entry classes, `nodeTiming`, `eventLoopUtilization`, `PerformanceObserver` and `timerify`. |
-| `node-histogram.zig` | `node:internal/histogram`: `createHistogram`, `Histogram` and `RecordableHistogram`, counting with `hdr-histogram.zig`, a port of the HdrHistogram_c library node uses. |
 | `node-path.zig` | `node:path`: the POSIX and Windows path functions, `path.posix` and `path.win32`. |
 | `node-crypto.zig` | `node:internal/globals/crypto` and `node:crypto`: the Web Crypto classes and the module surface, as [crypto.md](crypto.md) explains. |
 | `node-crypto-core.zig` | The algorithm core: hashes, HMAC, key derivation, AES, the cipher modes and ChaCha20-Poly1305 as pure functions over byte slices. |
+| `node-dns.zig` | `node:dns` and `node:dns/promises`: lookup, the typed queries, the `Resolver` class and the module surface, as [dns.md](dns.md) explains. |
+| `node-dns-core.zig` | The DNS wire format: building a query, reading a response and decoding each record type, the hosts and resolver configuration readers, as pure functions over byte slices. |
+| `node-sqlite.zig` | `node:sqlite`: the `DatabaseSync`, `StatementSync` and `Session` classes, `constants`, `backup`, file persistence and sessions, as [sqlite.md](sqlite.md) explains. |
+| `node-test.zig` | `node:test`: registration, hooks, contexts, mock, snapshot, `run` and the reporters, as [test.md](test.md) explains. |
+| `node-sqlite-core.zig` | The SQLite engine: SQL parsing and execution and the database file format as pure functions over the standard library. |
 | `node-zlib.zig` | `node:zlib`: the compression functions and stream classes, `constants`, `codes`, `crc32`, `crc32c` and the ZIP archive classes, as [zlib.md](zlib.md) explains. |
 | `node-zlib-core.zig` | The deflate, gzip and zstd core: checksums, the deflate encoder, the inflate decoder and the frame wrappers as pure functions over byte slices. |
 | `node-brotli-core.zig` | The brotli core: a full decoder and an encoder writing uncompressed meta-blocks. |
