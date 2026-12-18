@@ -453,7 +453,7 @@ pub fn internalize(rt: *Runtime, holder: Value, name: Value, reviver: Value) Thr
     defer object.leave_native(rt);
     const current = try object.get_property(rt, holder, name);
     if (value_module.is_object(current)) {
-        if (object.is_array(current)) {
+        if (try object.is_array_or_throw(rt, current)) {
             const length = try conversions.length_of_array_like(rt, current);
             var index: f64 = 0;
             while (index < length) : (index += 1) {
@@ -462,10 +462,10 @@ pub fn internalize(rt: *Runtime, holder: Value, name: Value, reviver: Value) Thr
             }
         } else {
             const keys = try object.own_property_keys(rt, current);
-            var position: usize = 0;
-            while (position < keys.count) : (position += 1) {
-                const key = object.keys_of(keys)[position];
-                if (!value_module.is_symbol(key) and try is_enumerable_own(rt, current, key)) {
+            const listed = try enumerable_string_keys(rt, current, object.keys_of(keys));
+            defer runtime_state.system_allocator(rt).free(listed);
+            for (object.keys_of(keys), listed) |key, enumerable| {
+                if (enumerable) {
                     try internalize_element(rt, current, key, reviver);
                 }
             }
@@ -486,6 +486,24 @@ pub fn internalize_element(rt: *Runtime, target: Value, key: Value, reviver: Val
     } else {
         _ = try object.create_data_property(rt, target, key, revived);
     }
+}
+
+//
+// EnumerableOwnProperties(target, key) on keys read from it: marks each string key that is an
+// own enumerable property now, before any reviver, getter or replacer runs, so one that is
+// deleted later is still visited. The caller frees the marks.
+//
+pub fn enumerable_string_keys(rt: *Runtime, target: Value, keys: []const Value) Thrown![]bool {
+    std.debug.assert(value_module.is_object(target));
+    const marks = runtime_state.system_allocator(rt).alloc(bool, keys.len) catch {
+        out_of_memory(rt);
+    };
+    errdefer runtime_state.system_allocator(rt).free(marks);
+    for (keys, marks) |key, *mark| {
+        mark.* = !value_module.is_symbol(key) and try is_enumerable_own(rt, target, key);
+    }
+    std.debug.assert(marks.len == keys.len);
+    return marks;
 }
 
 //
@@ -559,7 +577,7 @@ pub fn stringify(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const replacer = argument(call, 1);
     if (object.is_callable(replacer)) {
         serializer.replacer = replacer;
-    } else if (object.is_array(replacer)) {
+    } else if (try object.is_array_or_throw(rt, replacer)) {
         serializer.property_list = try property_list_of(rt, replacer);
     }
     try read_gap(&serializer, argument(call, 2));
@@ -738,7 +756,7 @@ pub fn serialize_property(serializer: *Serializer, key: Value, holder: Value) Th
         defer object.leave_native(rt);
         try push_stack(serializer, value);
         defer _ = serializer.stack.pop();
-        if (object.is_array(value)) {
+        if (try object.is_array_or_throw(serializer.rt, value)) {
             try serialize_array(serializer, value);
         } else {
             try serialize_object(serializer, value);
@@ -831,19 +849,20 @@ pub fn serialize_object(serializer: *Serializer, value: Value) Thrown!void {
     defer serializer.indent.shrinkRetainingCapacity(stepback);
     var keys: []const Value = &.{};
     var key_list: object.KeyList = .{ .cell = 0, .count = 0 };
+    var listed: []bool = &.{};
+    defer gpa.free(listed);
     if (serializer.property_list != undefined_value) {
         keys = array.dense_elements_of(serializer.property_list);
     } else {
         key_list = try object.own_property_keys(rt, value);
         keys = object.keys_of(key_list);
+        listed = try enumerable_string_keys(rt, value, keys);
     }
     write_ascii(serializer, "{");
     var members: usize = 0;
-    for (keys) |key| {
-        if (serializer.property_list == undefined_value) {
-            if (value_module.is_symbol(key) or !try is_enumerable_own(rt, value, key)) {
-                continue;
-            }
+    for (keys, 0..) |key, position| {
+        if (serializer.property_list == undefined_value and !listed[position]) {
+            continue;
         }
         const mark = serializer.output.items.len;
         if (members > 0) {

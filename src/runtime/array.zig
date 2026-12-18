@@ -295,13 +295,8 @@ pub fn move_elements_to_table(rt: *Runtime, array: Value) void {
 //
 pub fn set_length(rt: *Runtime, array: Value, descriptor: *const PropertyDescriptor) Thrown!bool {
     const layout = object_layout.layout_of(ArrayObject, array);
-    var current: PropertyDescriptor = .{};
-    _ = get_own_element(rt, array, runtime_state.name_value(rt, .length), &current);
-    var check = descriptor.*;
-    check.fields &= ~descriptor_field.has_value;
-    if (!object.is_compatible_descriptor(rt, false, &check, &current)) {
-        return false;
-    }
+    // The value is coerced first, so a bad length throws a RangeError before the descriptor is
+    // checked, and valueOf may change the array before the check reads it.
     var new_length = layout.length;
     if (descriptor.fields & descriptor_field.has_value != 0) {
         const as_uint32 = try conversions.to_uint32(rt, descriptor.value);
@@ -310,6 +305,13 @@ pub fn set_length(rt: *Runtime, array: Value, descriptor: *const PropertyDescrip
             return errors.throw_range_error(rt, "Invalid array length");
         }
         new_length = as_uint32;
+    }
+    var current: PropertyDescriptor = .{};
+    _ = get_own_element(rt, array, runtime_state.name_value(rt, .length), &current);
+    var check = descriptor.*;
+    check.fields &= ~descriptor_field.has_value;
+    if (!object.is_compatible_descriptor(rt, false, &check, &current)) {
+        return false;
     }
     const read_only = layout.object.header.flags & object_flag.length_read_only != 0;
     if (new_length != layout.length and read_only) {

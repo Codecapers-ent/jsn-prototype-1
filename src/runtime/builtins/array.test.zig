@@ -4,6 +4,7 @@
 //
 
 const std = @import("std");
+const function = @import("../function.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const promise = @import("../promise.zig");
@@ -271,6 +272,96 @@ test "Array sorting, copying and flattening edge cases" {
     // toSpliced with one argument, and with a start, a count and an item.
     try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Array.prototype.toSpliced", array, &.{number(1)}), &.{}), "3");
     try test_runtime.expect_text(rt, call(rt, join, try test_runtime.call_value(rt, "Array.prototype.toSpliced", array, &.{ number(1), number(1), number(9) }), &.{}), "3,9,2");
+}
+
+//
+// A constructor that ignores its arguments and makes an ordinary object that can't take new
+// properties.
+//
+fn make_sealed_target(rt: *runtime_state.Runtime, callee: value_module.Value, this: value_module.Value, argument_count: u64, arguments: [*]const value_module.Value, new_target: value_module.Value) callconv(.c) value_module.Value {
+    _ = .{ callee, this, argument_count, arguments, new_target };
+    const made = object.create_plain_object(rt);
+    _ = object.prevent_extensions(rt, made) catch unreachable;
+    return made;
+}
+
+test "Array methods throw when the species result can't take an element" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const sealed = function.create_native_function(rt, &make_sealed_target, function.native_name(rt, "Sealed"), 0, .{ .constructor = true });
+    const species_holder = object.create_plain_object(rt);
+    try object.set_property(rt, species_holder, runtime_state.well_known_symbol(rt, .species), sealed);
+    const pair = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ number(1), number(2) });
+    try object.set_property(rt, pair, object.key_from_bytes(rt, "constructor"), species_holder);
+
+    // map, filter, slice, splice, concat, flat and flatMap all define on the species result.
+    const identity = test_runtime.lookup(rt, "Number");
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.map", pair, &.{identity}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.filter", pair, &.{identity}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.slice", pair, &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.concat", pair, &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.flat", pair, &.{}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.flatMap", pair, &.{identity}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.splice", pair, &.{ number(0), number(1) }), "TypeError");
+
+    // Array.of and Array.from on that constructor throw too.
+    try test_runtime.expect_thrown(rt, call(rt, "Array.of", sealed, &.{number(1)}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Array.from", sealed, &.{pair}), "TypeError");
+
+    // flat and flatMap use the species constructor and keep counting across nested arrays.
+    try object.set_property(rt, species_holder, runtime_state.well_known_symbol(rt, .species), test_runtime.lookup(rt, "Object"));
+    const nested = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{ pair, number(3) });
+    const flat = try test_runtime.call_value(rt, "Array.prototype.flat", nested, &.{});
+    try test_runtime.expect_value(call(rt, "Array.isArray", undefined_value, &.{flat}), true_value);
+    try test_runtime.expect_number(call(rt, "Array.prototype.at", flat, &.{number(2)}), 3);
+    const species_flat = try test_runtime.call_value(rt, "Array.prototype.flat", pair, &.{});
+    try test_runtime.expect_value(call(rt, "Array.isArray", undefined_value, &.{species_flat}), false_value);
+    try testing.expectEqual(number(2), try object.get_property(rt, species_flat, object.index_key(1)));
+}
+
+test "Array push, sort, length and isArray follow the specification's order" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+
+    // A read-only index 0 on Array.prototype makes push onto an empty array throw, as the
+    // assignment must go through the prototype.
+    const array_prototype = runtime_state.intrinsic(rt, .array_prototype);
+    const read_only = object.data_descriptor(number(7), 0);
+    try object.define_property_or_throw(rt, array_prototype, object.index_key(0), &read_only);
+    const empty = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{});
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.push", empty, &.{number(1)}), "TypeError");
+    try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, empty, object.key_from_bytes(rt, "length"))), 0);
+    // push with no items still sets the length, which a frozen array refuses.
+    _ = try test_runtime.call_value(rt, "Object.freeze", undefined_value, &.{empty});
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.push", empty, &.{}), "TypeError");
+    // Past index 0 the fast path appends as before.
+    const filled = try test_runtime.call_value(rt, "Array.of", undefined_value, &.{number(1)});
+    try test_runtime.expect_number(call(rt, "Array.prototype.push", filled, &.{ number(2), number(3) }), 3);
+
+    // sort on a length of 1 returns the object without reading its element.
+    const like = object.create_plain_object(rt);
+    try object.set_property(rt, like, object.key_from_bytes(rt, "length"), number(1));
+    try test_runtime.expect_value(call(rt, "Array.prototype.sort", like, &.{}), like);
+
+    // A bad length throws a RangeError before the descriptor is checked.
+    const descriptor = object.create_plain_object(rt);
+    try object.set_property(rt, descriptor, object.key_from_bytes(rt, "value"), number(-1));
+    try object.set_property(rt, descriptor, object.key_from_bytes(rt, "configurable"), true_value);
+    try test_runtime.expect_thrown(rt, call(rt, "Object.defineProperty", undefined_value, &.{ filled, test_runtime.text(rt, "length"), descriptor }), "RangeError");
+
+    // Array.isArray and concat throw on a revoked proxy.
+    const pair = try test_runtime.call_value(rt, "Proxy.revocable", undefined_value, &.{ filled, object.create_plain_object(rt) });
+    const proxy = try object.get_property(rt, pair, object.key_from_bytes(rt, "proxy"));
+    try test_runtime.expect_value(call(rt, "Array.isArray", undefined_value, &.{proxy}), true_value);
+    const revoke = try object.get_property(rt, pair, object.key_from_bytes(rt, "revoke"));
+    _ = try function.call(rt, revoke, undefined_value, &.{});
+    try test_runtime.expect_thrown(rt, call(rt, "Array.isArray", undefined_value, &.{proxy}), "TypeError");
+    try test_runtime.expect_thrown(rt, call(rt, "Array.prototype.concat", filled, &.{proxy}), "TypeError");
+    try testing.expect(!object.is_array(proxy));
 }
 
 //

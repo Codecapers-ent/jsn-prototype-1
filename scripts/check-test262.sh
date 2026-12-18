@@ -250,7 +250,16 @@ for (const directory of directories) {
       skipped.push(path + "\tneeds the host hook $262." + hook.replace("(", ""));
       continue;
     }
-    const module = shim + parts.join("\n") + "\n" + source;
+    //
+    // A script test's top-level `this` is the global object, where a module's is undefined, so
+    // the harness and the test run inside a function called with globalThis as `this`. A module
+    // test runs as it is.
+    //
+    let module = shim + parts.join("\n") + "\n" + source;
+    if (!flags.includes("module")) {
+      module = shim + "(function () {\n" + parts.join("\n") + "\n" + source +
+        "\n}).call(globalThis);\n";
+    }
     const name = createHash("sha1").update(path).digest("hex");
     writeFileSync(join(modulesDirectory, name + ".js"), module);
     let expectation = async ? "async" : "pass";

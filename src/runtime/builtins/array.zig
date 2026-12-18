@@ -215,7 +215,7 @@ pub fn array_create(rt: *Runtime, length: f64) Thrown!Value {
 // constructor[Symbol.species], or a plain array.
 //
 pub fn array_species_create(rt: *Runtime, original: Value, length: f64) Thrown!Value {
-    if (!object.is_array(original)) {
+    if (!try object.is_array_or_throw(rt, original)) {
         return array_create(rt, length);
     }
     var constructor = try object.get_named(rt, original, .constructor);
@@ -262,8 +262,7 @@ pub fn array_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // Array.isArray(value).
 //
 pub fn is_array(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = rt;
-    return value_module.from_boolean(object.is_array(argument(call, 0)));
+    return value_module.from_boolean(try object.is_array_or_throw(rt, argument(call, 0)));
 }
 
 //
@@ -286,7 +285,7 @@ pub fn adopt_into_constructor(rt: *Runtime, constructor: Value, plain: Value, pa
     const made = try function.construct(rt, constructor, if (pass_length) &arguments else &.{}, constructor);
     var index: f64 = 0;
     while (index < length) : (index += 1) {
-        _ = try object.create_data_property(rt, made, key_at(rt, index), try get_at(rt, plain, index));
+        try object.create_data_property_or_throw(rt, made, key_at(rt, index), try get_at(rt, plain, index));
     }
     try set_length(rt, made, length);
     return made;
@@ -338,7 +337,7 @@ pub fn array_from(rt: *Runtime, call: *const NativeCall) Thrown!Value {
                 };
             }
             if (use_constructor) {
-                _ = object.create_data_property(rt, result, key_at(rt, index), next) catch |thrown| {
+                object.create_data_property_or_throw(rt, result, key_at(rt, index), next) catch |thrown| {
                     iteration.close_on_throw(rt, record);
                     return thrown;
                 };
@@ -364,7 +363,7 @@ pub fn array_from(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             const arguments = [_]Value{ element, value_module.from_number(index) };
             element = try function.call(rt, map_function, this_argument, &arguments);
         }
-        _ = try object.create_data_property(rt, result, key_at(rt, index), element);
+        try object.create_data_property_or_throw(rt, result, key_at(rt, index), element);
     }
     try set_length(rt, result, length);
     return result;
@@ -439,29 +438,28 @@ pub fn push(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (receiver.length + count > safe_length_max) {
         return errors.throw_type_error(rt, "Pushing elements past 2^53-1 length");
     }
-    if (object_layout.class_of(receiver.target) == .array and array.is_dense(receiver.target)) {
-        const before = array.length_of(receiver.target);
-        if (try object.is_extensible(rt, receiver.target) and !is_length_read_only(receiver.target)) {
-            for (call.arguments) |item| {
-                array.append(rt, receiver.target, item);
+    var length = receiver.length;
+    var pushed: usize = 0;
+    if (object_layout.class_of(receiver.target) == .array and call.arguments.len > 0) {
+        // set_element_fast appends only when the array is dense and extensible, its length
+        // writable and no prototype has the index, as a setter there must run. With no items
+        // the length is still set below, which throws on a frozen array.
+        while (pushed < call.arguments.len) : (pushed += 1) {
+            if (!array.set_element_fast(rt, receiver.target, key_at(rt, length), call.arguments[pushed])) {
+                break;
             }
-            return value_module.from_number(@floatFromInt(before + call.arguments.len));
+            length += 1;
+        }
+        if (pushed == call.arguments.len) {
+            return value_module.from_number(length);
         }
     }
-    var length = receiver.length;
-    for (call.arguments) |item| {
+    for (call.arguments[pushed..]) |item| {
         try set_at(rt, receiver.target, length, item);
         length += 1;
     }
     try set_length(rt, receiver.target, length);
     return value_module.from_number(length);
-}
-
-//
-// Returns whether an array's length is read-only (a frozen array).
-//
-pub fn is_length_read_only(target: Value) bool {
-    return object_layout.object_of(target).header.flags & object_layout.object_flag.length_read_only != 0;
 }
 
 //
@@ -560,7 +558,7 @@ pub fn slice(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     var written: f64 = 0;
     while (index < end) : (index += 1) {
         if (try has_at(rt, receiver.target, index)) {
-            _ = try object.create_data_property(rt, result, key_at(rt, written), try get_at(rt, receiver.target, index));
+            try object.create_data_property_or_throw(rt, result, key_at(rt, written), try get_at(rt, receiver.target, index));
         }
         written += 1;
     }
@@ -595,7 +593,7 @@ pub fn splice(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     while (offset < delete_count) : (offset += 1) {
         if (try has_at(rt, receiver.target, start + offset)) {
             const element = try get_at(rt, receiver.target, start + offset);
-            _ = try object.create_data_property(rt, removed, key_at(rt, offset), element);
+            try object.create_data_property_or_throw(rt, removed, key_at(rt, offset), element);
         }
     }
     try set_length(rt, removed, delete_count);
@@ -629,7 +627,7 @@ pub fn is_concat_spreadable(rt: *Runtime, value: Value) Thrown!bool {
     if (spreadable != undefined_value) {
         return conversions.to_boolean(spreadable);
     }
-    return object.is_array(value);
+    return object.is_array_or_throw(rt, value);
 }
 
 //
@@ -653,12 +651,12 @@ pub fn concat(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             var index: f64 = 0;
             while (index < length) : (index += 1) {
                 if (try has_at(rt, item, index)) {
-                    _ = try object.create_data_property(rt, result, key_at(rt, written), try get_at(rt, item, index));
+                    try object.create_data_property_or_throw(rt, result, key_at(rt, written), try get_at(rt, item, index));
                 }
                 written += 1;
             }
         } else {
-            _ = try object.create_data_property(rt, result, key_at(rt, written), item);
+            try object.create_data_property_or_throw(rt, result, key_at(rt, written), item);
             written += 1;
         }
     }
@@ -934,11 +932,11 @@ pub fn each_element(rt: *Runtime, call: *const NativeCall, each: Each) Thrown!Va
         switch (each) {
             .for_each => {},
             .map => {
-                _ = try object.create_data_property(rt, result, key_at(rt, index), returned);
+                try object.create_data_property_or_throw(rt, result, key_at(rt, index), returned);
             },
             .filter => {
                 if (conversions.to_boolean(returned)) {
-                    _ = try object.create_data_property(rt, result, key_at(rt, written), element);
+                    try object.create_data_property_or_throw(rt, result, key_at(rt, written), element);
                     written += 1;
                 }
             },
@@ -1058,32 +1056,50 @@ pub fn flat(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (argument(call, 0) != undefined_value) {
         depth = @max(try conversions.to_integer_or_infinity(rt, argument(call, 0)), 0);
     }
-    const result = array.create_array(rt, 0);
-    try flatten_into(rt, result, receiver.target, receiver.length, depth);
+    const result = try array_species_create(rt, receiver.target, 0);
+    _ = try flatten_into(rt, result, receiver.target, receiver.length, 0, depth);
     return result;
 }
 
 //
-// FlattenIntoArray: appends the present elements of a source, descending into arrays while
-// depth is left.
+// FlattenIntoArray: defines the present elements of a source on the result from index start,
+// descending into arrays while depth is left. Returns the index after the last one written.
 //
-pub fn flatten_into(rt: *Runtime, result: Value, source: Value, length: f64, depth: f64) Thrown!void {
+pub fn flatten_into(rt: *Runtime, result: Value, source: Value, length: f64, start: f64, depth: f64) Thrown!f64 {
+    std.debug.assert(start >= 0);
+    std.debug.assert(depth >= 0);
+    var written = start;
     var index: f64 = 0;
     while (index < length) : (index += 1) {
         if (!try has_at(rt, source, index)) {
             continue;
         }
         const element = try get_at(rt, source, index);
-        if (depth > 0 and object.is_array(element)) {
+        if (depth > 0 and try object.is_array_or_throw(rt, element)) {
             try object.enter_native(rt);
             defer object.leave_native(rt);
 
             const inner_length = try conversions.length_of_array_like(rt, element);
-            try flatten_into(rt, result, element, inner_length, depth - 1);
+            written = try flatten_into(rt, result, element, inner_length, written, depth - 1);
             continue;
         }
-        array.append(rt, result, element);
+        written = try flatten_write(rt, result, written, element);
     }
+    return written;
+}
+
+//
+// Defines one flattened element at index written and returns the next index, throwing when the
+// index passes the largest safe length.
+//
+fn flatten_write(rt: *Runtime, result: Value, written: f64, element: Value) Thrown!f64 {
+    std.debug.assert(written >= 0);
+    std.debug.assert(written == @trunc(written));
+    if (written >= safe_length_max) {
+        return errors.throw_type_error(rt, "Array length exceeds the largest safe integer");
+    }
+    try object.create_data_property_or_throw(rt, result, key_at(rt, written), element);
+    return written + 1;
 }
 
 //
@@ -1096,6 +1112,9 @@ pub fn sort(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return errors.throw_type_error(rt, "The comparison function must be either a function or undefined");
     }
     const receiver = try receiver_of(rt, call);
+    if (receiver.length <= 1) {
+        return receiver.target;
+    }
     const items = array.create_array(rt, 0);
     var undefined_count: f64 = 0;
     var index: f64 = 0;
@@ -1211,7 +1230,8 @@ pub fn flat_map(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const receiver = try receiver_of(rt, call);
     const callback = argument(call, 0);
     try require_callable(rt, callback);
-    const result = array.create_array(rt, 0);
+    const result = try array_species_create(rt, receiver.target, 0);
+    var written: f64 = 0;
     var index: f64 = 0;
     while (index < receiver.length) : (index += 1) {
         if (!try has_at(rt, receiver.target, index)) {
@@ -1220,11 +1240,11 @@ pub fn flat_map(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const element = try get_at(rt, receiver.target, index);
         const arguments = [_]Value{ element, value_module.from_number(index), receiver.target };
         const mapped = try function.call(rt, callback, argument(call, 1), &arguments);
-        if (object.is_array(mapped)) {
+        if (try object.is_array_or_throw(rt, mapped)) {
             const inner_length = try conversions.length_of_array_like(rt, mapped);
-            try flatten_into(rt, result, mapped, inner_length, 0);
+            written = try flatten_into(rt, result, mapped, inner_length, written, 0);
         } else {
-            array.append(rt, result, mapped);
+            written = try flatten_write(rt, result, written, mapped);
         }
     }
     return result;
