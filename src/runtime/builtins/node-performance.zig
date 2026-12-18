@@ -1202,3 +1202,7 @@ pub fn event_loop_utilization(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     const active_delta = active - try utilization_field(rt, util1, "active");
     return utilization_object(rt, idle_delta, active_delta, active_delta / (idle_delta + active_delta));
 }
+
+test {
+    _ = @import("node-performance.test.zig");
+}
