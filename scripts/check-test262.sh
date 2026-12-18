@@ -21,8 +21,9 @@
 #   Function, AsyncFunction, GeneratorFunction or AsyncGeneratorFunction is skipped too.
 #
 # Each test is compiled to its own program, so the tests run in parallel, one for each CPU. A
-# result is cached under a hash of the module's source, the files beside a module test and the
-# compiler, so a second run only runs the tests whose module or compiler changed. It prints the
+# result is cached under a hash of the module's source, the files beside a module test, the
+# compiler and the runtime library files beside it, so a second run only runs the tests whose
+# module, compiler or runtime changed. It prints the
 # passed, failed and skipped counts of each directory under language and built-ins and writes
 # results.tsv, failures.txt (grouped by directory) and skipped.txt.
 #
@@ -366,7 +367,10 @@ check_one_test() {
   fi
   rm -rf "$work"
 }
-compiler_hash=$(sha1sum "$compiler" | cut -d ' ' -f 1)
+# The compiled programs link the runtime library files beside the compiler, in ../lib, so a
+# rebuilt runtime must rerun the tests even when the compiler binary is the same.
+compiler_hash=$( (sha1sum "$compiler"; find "$(dirname "$compiler")/../lib" -type f -print0 2>/dev/null |
+  sort -z | xargs -0 -r sha1sum) | sha1sum | cut -d ' ' -f 1)
 export -f check_one_test
 export compiler compiler_hash modules_directory cache_directory work_directory test_timeout
 
@@ -377,7 +381,11 @@ start_seconds=$(date +%s)
 tr '\n' '\0' < "$jobs_file" |
   xargs -0 -n 1 -P "$parallel_count" bash -c 'check_one_test "$1"' _ > "$results_file"
 elapsed_seconds=$(( $(date +%s) - start_seconds ))
-rm -rf "$modules_directory" "$work_directory"
+rm -rf "$work_directory"
+# TEST262_KEEP_MODULES=1 keeps the modules, so a failing test can be run again, or run with node.
+if [ "${TEST262_KEEP_MODULES:-0}" != "1" ]; then
+  rm -rf "$modules_directory"
+fi
 
 #
 # The counts of each directory under language and built-ins, such as built-ins/Array, then the

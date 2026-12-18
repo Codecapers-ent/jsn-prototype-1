@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const engine = @import("regexp-engine.zig");
+const unicode_properties = @import("unicode-properties.zig");
 
 const testing = std.testing;
 
@@ -317,4 +318,110 @@ test "single-character repeats give back a surrogate pair as one character" {
     // past the start.
     try match_from(units(".*x"), &input, .{ .unicode = true }, 1, &.{ 1, 3 });
     try match_from(units(".*$"), &input, .{ .unicode = true }, 1, &.{ 1, 3 });
+}
+
+fn first_match_flags(comptime pattern: []const u8, comptime input: []const u8, flags: engine.Flags, expected: []const i64) !void {
+    try match_from(units(pattern), units(input), flags, 0, expected);
+}
+
+test "group names decode \\u escapes in every mode and reject characters names may not hold" {
+    // \u0061 is a, \u{62} is b, and \uD835\uDC9C is the surrogate pair of U+1D49C.
+    try first_match("(?<\\u0061>x)\\k<a>", "xx", &.{ 0, 2, 0, 1 });
+    try first_match_flags("(?<\\u{62}c>x)\\k<bc>", "xx", .{ .unicode = true }, &.{ 0, 2, 0, 1 });
+    try first_match("(?<\\uD835\\uDC9C>x)\\k<\\u{1D49C}>", "xx", &.{ 0, 2, 0, 1 });
+    try first_match("(?<$_\\u200C>x)", "x", &.{ 0, 1, 0, 1 });
+    try rejects("(?<1a>x)", .{});
+    try rejects("(?<a-b>x)", .{});
+    try rejects("(?<\\u0031>x)", .{});
+    try rejects("(?<a>x)\\k<b>", .{});
+}
+
+test "is_name_char allows ID_Start first, ID_Continue after, and $, _, ZWNJ and ZWJ" {
+    try testing.expect(engine.is_name_char('a', true));
+    try testing.expect(engine.is_name_char('$', true));
+    try testing.expect(engine.is_name_char('_', true));
+    try testing.expect(!engine.is_name_char('1', true));
+    try testing.expect(engine.is_name_char('1', false));
+    try testing.expect(!engine.is_name_char(0x200C, true));
+    try testing.expect(engine.is_name_char(0x200D, false));
+    try testing.expect(engine.is_name_char(0x1D49C, true));
+    try testing.expect(!engine.is_name_char('-', false));
+}
+
+test "ranges_contain finds a code point in sorted ranges by binary search" {
+    const ranges = [_]unicode_properties.Range{
+        .{ .low = 10, .high = 20 },
+        .{ .low = 30, .high = 30 },
+        .{ .low = 0x10000, .high = 0x10FFFF },
+    };
+    try testing.expect(engine.ranges_contain(&ranges, 10));
+    try testing.expect(engine.ranges_contain(&ranges, 20));
+    try testing.expect(engine.ranges_contain(&ranges, 30));
+    try testing.expect(engine.ranges_contain(&ranges, 0x10FFFF));
+    try testing.expect(!engine.ranges_contain(&ranges, 9));
+    try testing.expect(!engine.ranges_contain(&ranges, 25));
+    try testing.expect(!engine.ranges_contain(&ranges, 0xFFFF));
+    try testing.expect(!engine.ranges_contain(&.{}, 5));
+}
+
+test "encode_utf16 gives one unit below U+10000 and a surrogate pair above" {
+    var buffer: [2]u16 = undefined;
+    try testing.expectEqualSlices(u16, &.{'a'}, engine.encode_utf16('a', &buffer));
+    try testing.expectEqualSlices(u16, &.{0xFFFF}, engine.encode_utf16(0xFFFF, &buffer));
+    try testing.expectEqualSlices(u16, &.{ 0xD800, 0xDC00 }, engine.encode_utf16(0x10000, &buffer));
+    try testing.expectEqualSlices(u16, &.{ 0xD835, 0xDC9C }, engine.encode_utf16(0x1D49C, &buffer));
+    try testing.expectEqualSlices(u16, &.{ 0xDBFF, 0xDFFF }, engine.encode_utf16(0x10FFFF, &buffer));
+}
+
+test "name_count counts the groups that share a name" {
+    var message: []const u8 = "";
+    var program = try engine.compile(testing.allocator, units("(?<x>a)|(?<x>b)|(?<y>c)"), .{}, &message);
+    defer program.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 2), engine.name_count(&program, units("x")));
+    try testing.expectEqual(@as(usize, 1), engine.name_count(&program, units("y")));
+    try testing.expectEqual(@as(usize, 0), engine.name_count(&program, units("z")));
+}
+
+test "a backreference to a duplicate name matches the group of that name that took part" {
+    try first_match("(?:(?<x>a)|(?<x>b))\\k<x>", "bb", &.{ 0, 2, -1, -1, 0, 1 });
+    try first_match("(?:(?<x>a)|(?<x>b))\\k<x>", "ab aa", &.{ 3, 5, 3, 4, -1, -1 });
+    try first_match("(?:(?:(?<x>a)|(?<x>b))\\k<x>){2}", "aabb", &.{ 0, 4, -1, -1, 2, 3 });
+    // No group of the name took part, so the reference matches the empty string.
+    try first_match("(?:(?<x>a)|(?<x>b)|c)\\k<x>d", "cd", &.{ 0, 2, -1, -1, -1, -1 });
+}
+
+test "repeats without groups past deep_repeat_count backtrack on the heap like the recursion" {
+    const length = 200_000;
+    const input = try testing.allocator.alloc(u16, length + 1);
+    defer testing.allocator.free(input);
+    @memset(input[0..length], 'a');
+    input[length] = 'c';
+    // Each iteration may end after "a" or "aa": greedy takes "aa", lazy takes "a".
+    try match_from(units("^(?:aa|a)*c"), input, .{}, 0, &.{ 0, length + 1 });
+    try match_from(units("^(?:a|aa)*?c"), input, .{}, 0, &.{ 0, length + 1 });
+    // "ab" never matches, so the repeat gives back every iteration before failing.
+    try testing.expectError(error.NoMatch, first_match("^(?:aa|a)*b", "aaaa", &.{}));
+    // A greedy repeat gives back one iteration so the rest can match.
+    var odd: [301]u16 = undefined;
+    @memset(&odd, 'a');
+    try match_from(units("^(?:aa)*a$"), &odd, .{}, 0, &.{ 0, 301 });
+    try match_from(units("^(?:aa)*?a$"), &odd, .{}, 0, &.{ 0, 301 });
+    // Bounds still hold past the deep count.
+    var pairs: [600]u16 = undefined;
+    for (0..300) |index| {
+        pairs[index * 2] = 'a';
+        pairs[index * 2 + 1] = 'b';
+    }
+    try match_from(units("(?:ab){200,250}"), &pairs, .{}, 0, &.{ 0, 500 });
+    try match_from(units("(?:ab){200,250}?"), &pairs, .{}, 0, &.{ 0, 400 });
+    // An empty iteration past the minimum is refused, so (?:a?)* ends.
+    try match_from(units("^(?:a?)*$"), input[0..length], .{}, 0, &.{ 0, length });
+}
+
+test "repeat_deep lists every end of an iteration in the order the child prefers" {
+    // Repeated in the backward direction inside a lookbehind, too.
+    var input: [401]u16 = undefined;
+    @memset(input[0..400], 'a');
+    input[400] = 'b';
+    try match_from(units("(?<=^(?:a|aa)*)b"), &input, .{}, 400, &.{ 400, 401 });
 }

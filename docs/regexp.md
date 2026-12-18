@@ -56,6 +56,8 @@ The engine's program is not cached. `builtin_exec` compiles the pattern again ea
 - `children`: the lists of child node numbers that sequences and alternations point into.
 - `ranges`: the inclusive code point ranges that classes point into.
 - `names`: each group name with its capture index.
+- `owned_names`: the decoded names of groups and `\k<name>` references, as UTF-16, which `names` and `named_backref` point into.
+- `gpa`: the allocator `compile` was given, which `repeat_deep` uses for its backtracking stack.
 - `capture_count`: the number of capture groups plus one for the whole match.
 
 | Node | Matches |
@@ -71,10 +73,13 @@ The engine's program is not cached. `builtin_exec` compiles the pattern again ea
 | `alternation` | the first child that leads to a whole match |
 | `repeat` | a quantifier: child, minimum, maximum (`infinity` for none), greedy or lazy, and the capture groups inside it |
 | `backref` | the text a group captured |
+| `named_backref` | the text the group of a shared name that took part captured |
 | `look` | a lookahead or lookbehind, positive or negative |
 | `modifiers` | `(?ims-ims:...)`: its child with flags turned on or off |
 
-The parser is recursive descent: `parse_disjunction`, `parse_alternative`, `parse_term`, `parse_atom` and the escape and class parsers below them. Before parsing, `count_groups` counts the capture groups, so `\1` can tell a backreference from an octal escape. A named backreference is parsed as `named_backref` and replaced with `backref` once every name is known. When two groups share a name in different alternatives, the backreference uses the first one.
+The parser is recursive descent: `parse_disjunction`, `parse_alternative`, `parse_term`, `parse_atom` and the escape and class parsers below them. Before parsing, `count_groups` counts the capture groups, so `\1` can tell a backreference from an octal escape. A named backreference is parsed as `named_backref` and replaced with `backref` once every name is known, when one group has the name. When groups in different alternatives share the name, it stays a `named_backref`, and the matcher looks up the group of that name that took part with `matched_group_index`; when none did, the reference matches the empty string, as any backreference to a group that didn't take part does.
+
+`parse_group_name` reads a group name, in a group or a `\k<name>`, one code point at a time. It decodes `\uXXXX`, `\u{...}` and a `\uXXXX\uXXXX` surrogate pair in every mode, as the grammar's `RegExpIdentifierName` allows, and joins a literal surrogate pair into one code point. `is_name_char` checks each code point against `ID_Start` (first) or `ID_Continue` (after), plus `$`, `_`, ZWNJ and ZWJ, with `ranges_contain`, a binary search over the property's ranges. The decoded name goes into `owned_names` as UTF-16 (`encode_utf16`), so `/(?<\u0061>x)/` names its group `a`, and `\k<a>` finds it.
 
 Classes are lists of ranges, sorted and merged by `normalize_ranges`. The `v` mode adds set operations (`--` and `&&`, by `combine_ranges`), nested classes and strings (`\q{...}` and string properties such as `\p{RGI_Emoji}`). A class with strings becomes an alternation: each string as a sequence of `char` nodes, longest first so the longest string wins, then the class of single characters, then `empty` if the class holds the empty string.
 
@@ -103,9 +108,10 @@ A continuation is a small record on the stack: a kind (`done`, `sequence`, `clos
 - **Alternations** try each child in order with the same continuation.
 - **Repeats of one character**, whose child is a `char`, `any` or `class` node (such as `\p{L}+` or `.*`), go through `repeat_single`, which uses loops instead of recursion: a greedy repeat takes as many characters as it may, then calls the continuation and gives one character back each time it fails; a lazy one takes the minimum and one more each time. `__repeat_single_step_back` gives back a surrogate pair as one character, and never steps back past where the repeat started. Before December 2026 these went through `repeat_step` too, which cost a level of native stack per character and crashed the process on inputs of about 100,000 characters.
 - **Other repeats** go through `repeat_step`. A greedy repeat tries one more iteration first and stops only if that fails; a lazy one tries to stop first. The capture groups inside the repeat are cleared at the start of each iteration and restored if it fails. An iteration that matched nothing and is past the minimum fails, so `(a*)*` can't loop forever.
+- **Deep repeats with no groups inside.** After `deep_repeat_count` (128) iterations of a repeat with no capture groups inside it, `repeat_step` hands the rest to `repeat_deep`, which keeps its backtracking on the heap. With no groups inside, an iteration changes nothing but the position, so `__repeat_deep_push` lists every position the child can end at, by matching it with a `collect` continuation that records each end and fails, which makes the child try its next choice. The ends come in the order the child prefers them, and an empty end is left out once the count is past the minimum. `repeat_deep` then tries them depth first, from a stack of `DeepFrame` records: a greedy repeat tries each end before the continuation, a lazy one the continuation first. That is the order of `repeat_step`'s recursion, so the result is the same, but the native stack no longer grows with each iteration, and `/^\p{RGI_Emoji}+$/v` matches thousands of emoji. The first 128 iterations still recurse, so short repeats pay nothing for the lists. Running out of memory for the stack fails the attempt, as the step budget does.
 - **Lookarounds** match their child with a `done` continuation of their own, then go on at the same position. A negative lookaround, or a failure after a positive one, restores the captures it saved.
 - **Modifier groups** change the matcher's flags, and a `restore` continuation changes them back when the group's child has matched.
-- **Backreferences** compare the captured text code unit by code unit, after `Canonicalize`. A group that didn't take part matches the empty string.
+- **Backreferences** compare the captured text code unit by code unit, after `Canonicalize`, in `match_backref`. A group that didn't take part matches the empty string.
 
 `read_char` reads one character forward or backward. In the `u` and `v` modes it reads a surrogate pair as one code point, and otherwise one code unit.
 
@@ -117,18 +123,18 @@ With `i`, characters are compared after `Canonicalize` from `unicode-case.zig`: 
 
 - **Steps.** Each `match_at` call has a budget of 50,000,000 calls of `match_node`. When it runs out, the attempt fails as if nothing matched at that position, and `exec` goes on to the next position. So a pattern that backtracks catastrophically gives a wrong "no match" after a while instead of running forever. Node gives no such limit.
 - **Saved captures.** A repeat saves and restores the captures of at most 32 groups inside it, and a lookaround at most the first 64 groups. Later groups keep whatever value they had.
-- **Native stack.** A repeat of one character takes no stack per character (see the matcher above). Every other node recurses once for each match it makes, and nothing in the matcher checks the stack, so the stack checks in [stack-limits.md](stack-limits.md) don't cover it. A repeat of a group, such as `/(?:ab)*/` over a very long input, can still run out of native stack and end the process.
+- **Native stack.** A repeat of one character takes no stack per character, and a repeat with no capture groups inside takes none after its first 128 iterations (see the matcher above). Every other node recurses once for each match it makes, and nothing in the matcher checks the stack, so the stack checks in [stack-limits.md](stack-limits.md) don't cover it. A repeat with a capture group inside, such as `/(ab)*/` over a very long input, can still run out of native stack and end the process.
 - **Quadratic lookbehind.** `exec` tries each start position in turn, and a lookbehind with an unbounded repeat, such as `(?<=^x*)`, scans back to the start each time, so it takes time proportional to the square of the input's length. Node finds such a match at once.
 
 ## The RegExp built-in
 
 `builtin_exec` is RegExpBuiltinExec (22.2.7.2):
 
-1. Reads `lastIndex` with `ToLength`. Only a `g` or `y` RegExp starts there; others start at 0.
+1. Reads `lastIndex` with `ToLength`. Only a `g` or `y` RegExp starts there; others start at 0. In the Unicode modes (`u` or `v`), `pair_start` moves a `lastIndex` that falls between the two halves of a surrogate pair back to the pair's first half, because the input is read as code points there and no match can start inside one.
 2. Compiles the pattern and copies the input to code units.
 3. Calls `match_at` at each position from the start. Without `y`, a failure moves on by one code unit, or past a surrogate pair in the Unicode modes. With `y`, a failure ends the search.
 4. On a match of a `g` or `y` RegExp, sets `lastIndex` to its end; on no match, sets it to 0.
-5. `build_match` makes the array: each capture as a string or `undefined`, `index`, `input`, `groups` (an object with no prototype, one property per name, where duplicate names take the group that took part), and with `d` the `indices` array with its own `groups`.
+5. `build_match` makes the array: each capture as a string or `undefined`, `index`, `input`, `groups` (an object with no prototype, one property per name, where duplicate names take the group that took part), and with `d` the `indices` array with its own `groups`, made from `index_pair` for each capture. The `groups` of `indices` follow the source order of the names, as the match's `groups` do, with one property for a shared name.
 
 `regexp_exec` calls a user-defined `exec` when the object has one, as the specification asks, and `builtin_exec` otherwise. The `Symbol` methods are written over it, following the specification's steps, with `get_substitution` for the `$` patterns of `replace`. `split` makes a new RegExp through `Symbol.species` with `y` added, as the specification asks. `matchAll` makes its copy through `Symbol.species` too, with the receiver and its `flags`; when the constructor is the built-in `RegExp` and the receiver is a real RegExp, it copies the source directly. When the constructor is the built-in `RegExp` and `exec` is the built-in one, so nothing a program wrote could see the difference, `split_plain` splits without making the second RegExp.
 

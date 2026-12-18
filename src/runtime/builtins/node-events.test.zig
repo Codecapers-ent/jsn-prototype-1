@@ -1816,3 +1816,22 @@ test "captured rejection from a throwing then emits error" {
     try testing.expectEqual(@as(u64, 1), try call_count(rt, handled));
     try node_events.set_named(rt, class, "captureRejections", value_module.false_value);
 }
+
+test "array_of defines its elements past a read-only index on Array.prototype" {
+    //
+    // A rest parameter defines its elements, so a read-only or accessor index on
+    // Array.prototype neither blocks them nor runs. A Set would leave the element out.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const array_prototype = test_runtime.lookup(rt, "Array.prototype");
+    node_shared.define_data(rt, array_prototype, "0", number(9), 0);
+    const made = try node_events.array_of(rt, &.{ number(1), number(2) });
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, made));
+    try testing.expectEqual(number(1), try node_shared.array_at(rt, made, 0));
+    try testing.expectEqual(number(2), try node_shared.array_at(rt, made, 1));
+    const empty = try node_events.array_of(rt, &.{});
+    try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, empty));
+}
