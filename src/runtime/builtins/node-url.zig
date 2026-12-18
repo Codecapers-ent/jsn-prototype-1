@@ -1950,14 +1950,31 @@ pub fn file_url_argument(
 }
 
 //
-// Returns the file path a file URL names, owned by the caller, refusing a host
-// this platform cannot name and encoded separators, with node's errors.
+// Returns whether the options argument of fileURLToPath, fileURLToPathBuffer
+// and pathToFileURL asks for Windows path rules: the truthiness of its windows
+// property where it holds one, and the running system where it does not, as
+// node reads the option.
 //
-pub fn path_of_file_url(rt: *Runtime, url: *const parser.Url) Thrown![]u8 {
+pub fn windows_option_of(rt: *Runtime, call: *const NativeCall) Thrown!bool {
+    var windows = rt.platform.os == .windows;
+    if (value_module.is_object(argument(call, 1))) {
+        const option = try node_shared.property(rt, argument(call, 1), "windows");
+        if (option != undefined_value) {
+            windows = conversions.to_boolean(option);
+        }
+    }
+    return windows;
+}
+
+//
+// Returns the file path a file URL names, owned by the caller, refusing a host
+// the path rules cannot name, encoded separators and, under Windows path rules,
+// a path with no drive letter and no host, with node's errors.
+//
+pub fn path_of_file_url(rt: *Runtime, url: *const parser.Url, windows: bool) Thrown![]u8 {
     assert(std.mem.eql(u8, url.scheme, "file"));
     const allocator = allocator_of(rt);
     const host = url.host orelse "";
-    const windows = rt.platform.os == .windows;
     if (host.len > 0 and !windows) {
         var message: errors.MessageText = .empty;
         errors.append_text(rt, &message, "File URL host must be \"localhost\" or empty on ");
@@ -1974,23 +1991,23 @@ pub fn path_of_file_url(rt: *Runtime, url: *const parser.Url) Thrown![]u8 {
     }
     const pathname = parser.pathname_of(allocator, url) catch out_of_memory(rt);
     defer allocator.free(pathname);
-    if (std.mem.indexOf(u8, pathname, "%2f") != null or
-        std.mem.indexOf(u8, pathname, "%2F") != null)
-    {
+    const encoded_slash = std.mem.indexOf(u8, pathname, "%2f") != null or
+        std.mem.indexOf(u8, pathname, "%2F") != null;
+    const encoded_backslash = std.mem.indexOf(u8, pathname, "%5c") != null or
+        std.mem.indexOf(u8, pathname, "%5C") != null;
+    if (windows and (encoded_slash or encoded_backslash)) {
+        return throw_coded(
+            rt,
+            "ERR_INVALID_FILE_URL_PATH",
+            "File URL path must not include encoded \\ or / characters",
+            null,
+        );
+    }
+    if (!windows and encoded_slash) {
         return throw_coded(
             rt,
             "ERR_INVALID_FILE_URL_PATH",
             "File URL path must not include encoded / characters",
-            null,
-        );
-    }
-    if (windows and (std.mem.indexOf(u8, pathname, "%5c") != null or
-        std.mem.indexOf(u8, pathname, "%5C") != null))
-    {
-        return throw_coded(
-            rt,
-            "ERR_INVALID_FILE_URL_PATH",
-            "File URL path must not include encoded \\ characters",
             null,
         );
     }
@@ -2005,6 +2022,15 @@ pub fn path_of_file_url(rt: *Runtime, url: *const parser.Url) Thrown![]u8 {
         );
     }
     if (windows) {
+        if (host.len == 0 and !is_windows_drive_path(decoded)) {
+            allocator.free(decoded);
+            return throw_coded(
+                rt,
+                "ERR_INVALID_FILE_URL_PATH",
+                "File URL path must be absolute",
+                null,
+            );
+        }
         const result = windows_path_of_file_url(rt, host, decoded);
         allocator.free(decoded);
         return result;
@@ -2026,6 +2052,24 @@ pub fn platform_name(rt: *Runtime) []const u8 {
 }
 
 //
+// Returns whether a decoded file URL pathname holds a Windows drive letter, in
+// the form /C:/path, /C|/path or /C:, which is the absolute form a file URL
+// with no host must hold under Windows path rules.
+//
+pub fn is_windows_drive_path(pathname: []const u8) bool {
+    if (pathname.len < 3) {
+        return false;
+    }
+    if (pathname[0] != '/') {
+        return false;
+    }
+    if (!parser.is_ascii_alpha(pathname[1])) {
+        return false;
+    }
+    return pathname[2] == ':' or pathname[2] == '|';
+}
+
+//
 // Returns the Windows path of a file URL from its host and decoded pathname: a
 // drive path, or a UNC path for a host. Owned by the caller.
 //
@@ -2038,11 +2082,17 @@ pub fn windows_path_of_file_url(rt: *Runtime, host: []const u8, pathname: []cons
         out.appendSlice(allocator, host) catch out_of_memory(rt);
     }
     var rest = pathname;
-    if (host.len == 0 and rest.len >= 3 and rest[0] == '/' and rest[2] == ':') {
+    if (host.len == 0 and is_windows_drive_path(rest)) {
         rest = rest[1..];
     }
-    for (rest) |byte| {
-        const held = if (byte == '/') '\\' else byte;
+    for (rest, 0..) |byte, index| {
+        var held = byte;
+        if (byte == '/') {
+            held = '\\';
+        }
+        if (host.len == 0 and index == 1 and byte == '|') {
+            held = ':';
+        }
         out.append(allocator, held) catch out_of_memory(rt);
     }
     const result = out.toOwnedSlice(allocator) catch out_of_memory(rt);
@@ -2051,14 +2101,15 @@ pub fn windows_path_of_file_url(rt: *Runtime, host: []const u8, pathname: []cons
 }
 
 //
-// fileURLToPath(url): the file path the file URL names.
+// fileURLToPath(url, options): the file path the file URL names, under the
+// path rules the options argument asks for.
 //
 pub fn file_url_to_path_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
     const allocator = allocator_of(rt);
     var url = try file_url_argument(rt, state, argument(call, 0), "path");
     defer url.deinit(allocator);
-    const path = try path_of_file_url(rt, &url);
+    const path = try path_of_file_url(rt, &url, try windows_option_of(rt, call));
     defer allocator.free(path);
     const result = value_of_utf8(rt, path);
     assert(value_module.is_string(result));
@@ -2066,14 +2117,15 @@ pub fn file_url_to_path_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
 }
 
 //
-// fileURLToPathBuffer(url): the file path the file URL names, as a Buffer.
+// fileURLToPathBuffer(url, options): the file path the file URL names, as a
+// Buffer, under the path rules the options argument asks for.
 //
 pub fn file_url_to_path_buffer_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
     const allocator = allocator_of(rt);
     var url = try file_url_argument(rt, state, argument(call, 0), "path");
     defer url.deinit(allocator);
-    const path = try path_of_file_url(rt, &url);
+    const path = try path_of_file_url(rt, &url, try windows_option_of(rt, call));
     defer allocator.free(path);
     const buffer = try node_shared.state_get(rt, state, "Buffer");
     const from = try node_shared.property(rt, buffer, "from");
@@ -2111,13 +2163,7 @@ pub fn path_to_file_url_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
             null,
         );
     }
-    var windows = rt.platform.os == .windows;
-    if (value_module.is_object(argument(call, 1))) {
-        const option = node_shared.property(rt, argument(call, 1), "windows") catch undefined_value;
-        if (option != undefined_value) {
-            windows = conversions.to_boolean(option);
-        }
-    }
+    const windows = try windows_option_of(rt, call);
     const resolved = resolve_file_path(rt, path, windows);
     defer allocator.free(resolved);
     var url = file_url_of_path(rt, resolved, windows);

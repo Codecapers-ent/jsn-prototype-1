@@ -684,6 +684,13 @@ test "processor and address objects hold node's properties" {
     const bad = make_address("eth0", "10.0.0.1", "255.0.255.0", .ipv4, false, 0);
     const bad_object = node_os.make_network_address_object(rt, &bad);
     try testing.expectEqual(value_module.null_value, try property(rt, bad_object, "cidr"));
+    // An interface named for a member of Object.prototype groups under its
+    // own name, as node's networkInterfaces object holds it.
+    const named = make_address("toString", "10.0.0.2", "255.0.0.0", .ipv4, false, 0);
+    try node_os.add_network_address(rt, result, &named);
+    try expect_keys(rt, result, &.{ "lo", "eth0", "toString" });
+    const named_group = try property(rt, result, "toString");
+    try testing.expectEqual(@as(u64, 1), array.length_of(named_group));
 }
 
 //
@@ -860,11 +867,22 @@ test "system errors carry node's code, message and info" {
     try testing.expectEqual(@as(i32, -999), unnamed.errno_value);
     try testing.expectEqualStrings("UNKNOWN", unnamed.name);
 
+    // The code 3 is the ESRCH errno on Linux and macOS, and the Windows
+    // error ERROR_PATH_NOT_FOUND on Windows, which libuv names ENOENT, so the
+    // error object carries the name of the system the test runs on.
     const made = try node_os.make_system_error(rt, "uv_os_getpriority", 3);
     try expect_text(rt, try property(rt, made, "name"), "SystemError");
     try expect_text(rt, try property(rt, made, "code"), "ERR_SYSTEM_ERROR");
-    const expected_message =
+    var expected_message: []const u8 =
         "A system error occurred: uv_os_getpriority returned ESRCH (no such process)";
+    var expected_code: []const u8 = "ESRCH";
+    var expected_errno: f64 = -3;
+    if (rt.platform.os == .windows) {
+        expected_message = "A system error occurred: uv_os_getpriority returned " ++
+            "ENOENT (no such file or directory)";
+        expected_code = "ENOENT";
+        expected_errno = -4058;
+    }
     try expect_text(rt, try property(rt, made, "message"), expected_message);
     try expect_keys(rt, made, &.{ "code", "info", "errno", "syscall" });
     try expect_data_bits(try descriptor_of(rt, made, "code"), true, true, true);
@@ -874,7 +892,8 @@ test "system errors carry node's code, message and info" {
     const info = try property(rt, made, "info");
     try testing.expectEqual(value_module.null_value, try object.get_prototype_of(rt, info));
     try expect_keys(rt, info, &.{ "errno", "code", "message", "syscall" });
-    try expect_text(rt, try property(rt, info, "code"), "ESRCH");
+    try expect_text(rt, try property(rt, info, "code"), expected_code);
+    try expect_number(try property(rt, info, "errno"), expected_errno);
     try expect_text(rt, try property(rt, info, "syscall"), "uv_os_getpriority");
     const errno_descriptor = try descriptor_of(rt, made, "errno");
     try testing.expect(object.is_accessor_descriptor(&errno_descriptor));
@@ -1416,10 +1435,16 @@ test "node:os priority and constants" {
     const lowest = try mod_prop(rt, priority_group, "PRIORITY_LOW");
     try testing.expect(value_module.to_number_unchecked(lowest) > 0);
     const dlopen = try mod_prop(rt, constants, "dlopen");
+    try testing.expect(value_module.is_object(dlopen));
     if (rt.platform.os == .windows) {
-        try testing.expectEqual(value_module.undefined_value, dlopen);
+        // Windows defines no dlopen constants, so node gives the group as an
+        // empty object there.
+        try expect_keys(rt, dlopen, &.{});
+        try testing.expectEqual(
+            value_module.undefined_value,
+            try mod_prop(rt, dlopen, "RTLD_NOW"),
+        );
     } else {
-        try testing.expect(value_module.is_object(dlopen));
         const rtld_now = try mod_prop(rt, dlopen, "RTLD_NOW");
         try testing.expect(value_module.is_number(rtld_now));
     }
