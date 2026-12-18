@@ -244,7 +244,7 @@ pub const errno_constants = [_]OsConstant{
 pub const signal_constants = [_]OsConstant{
     .{ .name = "SIGHUP", .linux = 1, .macos = 1, .windows = 1 },
     .{ .name = "SIGINT", .linux = 2, .macos = 2, .windows = 2 },
-    .{ .name = "SIGQUIT", .linux = 3, .macos = 3, .windows = null },
+    .{ .name = "SIGQUIT", .linux = 3, .macos = 3, .windows = 3 },
     .{ .name = "SIGILL", .linux = 4, .macos = 4, .windows = 4 },
     .{ .name = "SIGTRAP", .linux = 5, .macos = 5, .windows = null },
     .{ .name = "SIGABRT", .linux = 6, .macos = 6, .windows = 22 },
