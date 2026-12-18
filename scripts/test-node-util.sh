@@ -5,7 +5,8 @@
 # give exactly node's standard output, standard error, order of lines with both streams in one file,
 # and exit codes, also when every write to standard output fails. The examples cover node:util and
 # node:util/types: format, inspect with its depth option and a custom inspect method, util.types,
-# promisify, callbackify, deep equality, MIMEType, parseArgs, diff and the smaller helpers.
+# promisify, callbackify, debuglog, deep equality, MIMEType, parseArgs, diff and the smaller
+# helpers.
 #
 
 set -euo pipefail
@@ -18,4 +19,10 @@ if [ "$#" -ne 1 ]; then
 fi
 
 source "$(dirname "$0")/smoke-test-lib.sh"
+
+#
+# examples/node/util/debuglog.js checks util.debuglog for sections NODE_DEBUG names and
+# sections it does not. No section of node's own matches these names.
+#
+export NODE_DEBUG=jsnexample,jsnwild*
 run_example_folder_smoke_tests "$1" examples/node/util

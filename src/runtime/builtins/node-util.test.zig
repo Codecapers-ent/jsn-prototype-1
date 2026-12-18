@@ -2248,32 +2248,96 @@ test "a deprecation warning that throws still marks the code as warned" {
     });
 }
 
-test "debuglog gives a logger that is never enabled" {
+test "debuglog gives a logger that is not enabled when NODE_DEBUG is not set" {
     //
-    // debug is debuglog itself. Each call gives a logger function of length 0 that does
-    // undefined, with enabled an enumerable, configurable accessor whose getter gives
-    // false and which has no setter. The arguments are not validated.
+    // debug is debuglog itself. Each call gives a logger arrow function of length 0 that
+    // gives undefined, with enabled an enumerable, configurable accessor whose getter
+    // gives false and which has no setter. The arguments are not validated until the
+    // section is upper-cased.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
     const fixture = try make_fixture(rt);
+    const state = try node_shared.state_get(rt, fixture, "moduleState");
+    try node_util.initialize_debug_env(rt, state, null);
     const debuglog = try util_function(rt, fixture, "debuglog");
     const debug = try util_function(rt, fixture, "debug");
     try testing.expectEqual(debuglog, debug);
     const logger = try call(rt, debuglog, &.{ text(rt, "section"), number(1) });
-    try expect_function(rt, logger, "logger", 0, true, true);
+    try expect_function(rt, logger, "logger", 0, false, false);
     try testing.expectEqual(undefined_value, try call(rt, logger, &.{text(rt, "never shown")}));
     const descriptor = try descriptor_of(rt, logger, "enabled");
     try expect_accessor_descriptor(rt, descriptor, "get", "", true, true);
     try testing.expectEqual(value_module.false_value, try property(rt, logger, "enabled"));
     const second = try call(rt, debug, &.{});
     try testing.expect(second != logger);
-    const made = try function.construct(rt, logger, &.{}, logger);
-    try testing.expect(value_module.is_object(made));
-    const logger_prototype = try property(rt, logger, "prototype");
-    try testing.expectEqual(logger_prototype, try object.get_prototype_of(rt, made));
+    const outcome = test_runtime.outcome_of(rt, object.get_property(rt, second, define.key_of(rt, "enabled")));
+    try test_runtime.expect_thrown(rt, outcome, "TypeError");
+    const constructed = test_runtime.outcome_of(rt, function.construct(rt, logger, &.{}, logger));
+    try test_runtime.expect_thrown(rt, constructed, "TypeError");
+}
+
+test "debuglog writes to process.stderr for a section NODE_DEBUG names" {
+    //
+    // With NODE_DEBUG set to other,se*on,http, the section is upper-cased and tested
+    // against ^other$|^se.*on$|^http$ without regard to case. The first call of an enabled
+    // logger calls cb once with node's debug function, whose enabled getter gives true,
+    // and every call writes "<SECTION> <pid>: <message>" and a newline to process.stderr.
+    // Loggers for one section share one debug function. A section NODE_DEBUG does not name
+    // writes nothing, and http warns through process.emitWarning before its first write.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const fixture = try make_fixture(rt);
+    const state = try node_shared.state_get(rt, fixture, "moduleState");
+    try node_util.initialize_debug_env(rt, state, "other,se*on,http");
+    const process = try node_shared.read_global(rt, "process");
+    node_shared.define_data(rt, process, "pid", number(42), 7);
+    const write = make_work(rt, "write", 1, value_module.true_value);
+    const stderr = object.create_plain_object(rt);
+    node_shared.define_data(rt, stderr, "write", try work_function(rt, write), 7);
+    node_shared.define_data(rt, process, "stderr", stderr, 7);
+    const warn = make_work(rt, "emitWarning", 1, undefined_value);
+    node_shared.define_data(rt, process, "emitWarning", try work_function(rt, warn), 7);
+    const debuglog = try util_function(rt, fixture, "debuglog");
+    const cb = make_work(rt, "cb", 1, undefined_value);
+    const logger = try call(rt, debuglog, &.{ text(rt, "section"), try work_function(rt, cb) });
+    try testing.expectEqual(value_module.true_value, try property(rt, logger, "enabled"));
+    const first = try call(rt, logger, &.{ text(rt, "a %d"), number(1) });
+    try testing.expectEqual(undefined_value, first);
+    try testing.expectEqual(@as(u64, 1), try work_count(rt, cb));
+    const given = array_module.dense_elements_of(
+        try node_shared.state_get(rt, try work_call(rt, cb, 0), "arguments"),
+    )[0];
+    try expect_function(rt, given, "debug", 0, true, true);
+    try testing.expectEqual(value_module.true_value, try property(rt, given, "enabled"));
+    _ = try call(rt, logger, &.{text(rt, "b")});
+    try testing.expectEqual(@as(u64, 1), try work_count(rt, cb));
+    const again = try call(rt, debuglog, &.{text(rt, "Section")});
+    _ = try call(rt, again, &.{text(rt, "c")});
+    const quiet = try call(rt, debuglog, &.{text(rt, "nope")});
+    try testing.expectEqual(undefined_value, try call(rt, quiet, &.{text(rt, "d")}));
+    try testing.expectEqual(value_module.false_value, try property(rt, quiet, "enabled"));
+    try testing.expectEqual(@as(u64, 0), try work_count(rt, warn));
+    const http = try call(rt, debuglog, &.{text(rt, "http")});
+    _ = try call(rt, http, &.{text(rt, "e")});
+    try testing.expectEqual(@as(u64, 1), try work_count(rt, warn));
+    try expect_text_list(rt, try node_shared.state_get(rt, try work_call(rt, warn, 0), "arguments"), &.{
+        "Setting the NODE_DEBUG environment variable to 'http' can expose sensitive data " ++
+            "(such as passwords, tokens and authentication headers) in the resulting log.",
+    });
+    const lines = [_][]const u8{
+        "SECTION 42: a 1\n", "SECTION 42: b\n", "SECTION 42: c\n", "HTTP 42: e\n",
+    };
+    try testing.expectEqual(@as(u64, lines.len), try work_count(rt, write));
+    for (lines, 0..) |line, index| {
+        const record = try work_call(rt, write, index);
+        try expect_text_list(rt, try node_shared.state_get(rt, record, "arguments"), &.{line});
+    }
 }
 
 test "the equality wrappers and markPromiseAsHandled reach their dependencies" {
@@ -2741,7 +2805,7 @@ test "constructing the plain functions gives the objects new gives" {
     try testing.expect(object.is_callable(deprecated));
     const debuglog = try util_function(rt, fixture, "debuglog");
     const logger = try function.construct(rt, debuglog, &.{text(rt, "section")}, debuglog);
-    try expect_function(rt, logger, "logger", 0, true, true);
+    try expect_function(rt, logger, "logger", 0, false, false);
     const aborted = try util_function(rt, fixture, "aborted");
     const outcome = test_runtime.outcome_of(
         rt,
