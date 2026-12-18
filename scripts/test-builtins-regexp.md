@@ -2,7 +2,7 @@
 
 A smoke test of the built-in objects. It runs each `.js` file in `examples/builtins/regexp` and its subfolders with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. A file that another example imports is checked as an entry too, since node runs it as one.
 
-The examples cover RegExp exec and test, the flags, named groups, lookbehind, the u and v flags, sticky matching, lastIndex, RegExp.escape and modifiers.
+The examples cover RegExp exec and test, the flags, named groups, lookbehind, the u and v flags, sticky matching, lastIndex, RegExp.escape, modifiers and repeats over inputs of a million characters.
 
 ```sh
 zig build

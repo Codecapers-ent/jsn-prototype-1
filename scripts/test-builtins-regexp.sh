@@ -5,7 +5,7 @@
 # executable must give exactly node's standard output, standard error, order of lines with both
 # streams in one file, and exit codes, also when every write to standard output fails. The examples
 # cover RegExp exec and test, the flags, named groups, lookbehind, the u and v flags, sticky
-# matching, lastIndex, RegExp.escape and modifiers.
+# matching, lastIndex, RegExp.escape, modifiers and repeats over inputs of a million characters.
 #
 
 set -euo pipefail

@@ -267,3 +267,54 @@ test "modifiers, v-flag set operations and string properties" {
     try rejects("\\p{Script=Nope}", .{ .unicode = true });
     try rejects("\\p{L", .{ .unicode = true });
 }
+
+fn match_from(pattern: []const u16, input: []const u16, flags: engine.Flags, position: usize, expected: []const i64) !void {
+    var message: []const u8 = "";
+    var program = try engine.compile(testing.allocator, pattern, flags, &message);
+    defer program.deinit(testing.allocator);
+    const captures = try testing.allocator.alloc(i64, program.capture_count * 2);
+    defer testing.allocator.free(captures);
+    try testing.expect(engine.match_at(&program, input, position, captures));
+    try testing.expectEqualSlices(i64, expected, captures);
+}
+
+test "is_single picks the nodes that match one character" {
+    try testing.expect(engine.is_single(.{ .char = 'a' }));
+    try testing.expect(engine.is_single(.any));
+    try testing.expect(engine.is_single(.{ .class = .{ .ranges = .{ .first = 0, .count = 0 }, .negate = true } }));
+    try testing.expect(!engine.is_single(.empty));
+    try testing.expect(!engine.is_single(.{ .backref = 1 }));
+}
+
+test "single-character repeats give back characters, take more lazily and respect bounds" {
+    try first_match("a+ab", "aaaab", &.{ 0, 5 });
+    try first_match("a{2,3}", "aaaa", &.{ 0, 3 });
+    try first_match("a{2,3}?", "aaaa", &.{ 0, 2 });
+    try first_match("\\d+?5", "12345", &.{ 0, 5 });
+    try first_match("x.*y", "x1y2y3", &.{ 0, 5 });
+    try first_match("(?<=a{2})b", "aab", &.{ 2, 3 });
+    try first_match("(?<=^.*?)c", "abc", &.{ 2, 3 });
+    try testing.expectError(error.NoMatch, first_match("a{3}", "aa", &.{}));
+    try testing.expectError(error.NoMatch, first_match("[a-c]+d", "abc", &.{}));
+}
+
+test "single-character repeats match very long input without running out of stack" {
+    const length = 1_000_000;
+    const input = try testing.allocator.alloc(u16, length);
+    defer testing.allocator.free(input);
+    @memset(input, 'a');
+    try match_from(units("^\\p{L}+$"), input, .{ .unicode = true }, 0, &.{ 0, length });
+    try match_from(units("^.*?$"), input, .{}, 0, &.{ 0, length });
+    try match_from(units("(?<=^a*)$"), input, .{}, length, &.{ length, length });
+}
+
+test "single-character repeats give back a surrogate pair as one character" {
+    // "\u{1F600}x" in the unicode mode: . takes the pair and gives it back whole.
+    const input = [_]u16{ 0xD83D, 0xDE00, 'x' };
+    try match_from(units("^.+x"), &input, .{ .unicode = true }, 0, &.{ 0, 3 });
+    try match_from(units("^(.*)x"), &input, .{ .unicode = true }, 0, &.{ 0, 3, 0, 2 });
+    // Starting inside the pair, the lone low surrogate is one character and never goes back
+    // past the start.
+    try match_from(units(".*x"), &input, .{ .unicode = true }, 1, &.{ 1, 3 });
+    try match_from(units(".*$"), &input, .{ .unicode = true }, 1, &.{ 1, 3 });
+}
