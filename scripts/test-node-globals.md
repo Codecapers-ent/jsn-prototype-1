@@ -2,7 +2,7 @@
 
 A smoke test of the Node.js globals jsn writes in JavaScript. It runs each `.js` file in `examples/node/globals` and its subfolders with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails.
 
-The examples cover the globals jsn writes in JavaScript, as [node-modules.md](../docs/node-modules.md#globals-written-in-javascript) explains: `EventTarget`, `Event` and `CustomEvent` with listener order, `once`, `handleEvent` objects, passive listeners and a removing signal; `AbortController` and `AbortSignal` with `onabort`, `AbortSignal.abort`, `any` and `timeout`; `DOMException` and its codes; `TextEncoder`, `TextDecoder` in its encodings, streamed and fatal, `atob` and `btoa`; `structuredClone` with cycles, buffers, errors, a transfer and the `DataCloneError`; and the errors node gives for wrong arguments.
+The examples cover the globals jsn writes in JavaScript, as [node-modules.md](../docs/node-modules.md#globals-written-in-javascript) explains: `EventTarget`, `Event` and `CustomEvent` with listener order, `once`, `handleEvent` objects, passive listeners and a removing signal; `AbortController` and `AbortSignal` with `onabort`, `AbortSignal.abort`, `any` and `timeout`; `DOMException` and its codes; `TextEncoder`, `TextDecoder` in its encodings, streamed and fatal, `atob` and `btoa`; `structuredClone` with cycles, buffers, errors, a transfer and the `DataCloneError`; `performance` with marks, measures, the entry lists and their errors; and the errors node gives for wrong arguments.
 
 ```sh
 zig build

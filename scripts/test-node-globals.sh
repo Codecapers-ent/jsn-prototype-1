@@ -5,7 +5,8 @@
 # must give exactly node's standard output, standard error, order of lines with both streams in
 # one file, and exit codes, also when every write to standard output fails. The examples cover
 # the globals jsn writes in JavaScript: EventTarget, Event and CustomEvent, AbortController and
-# AbortSignal, DOMException, TextEncoder, TextDecoder, atob, btoa and structuredClone.
+# AbortSignal, DOMException, TextEncoder, TextDecoder, atob, btoa, structuredClone and
+# performance.
 #
 
 set -euo pipefail

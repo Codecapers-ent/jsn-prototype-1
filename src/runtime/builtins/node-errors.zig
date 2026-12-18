@@ -86,6 +86,8 @@ pub const export_names = [_][]const u8{
     "ERR_INVALID_RETURN_VALUE",
     "ERR_CONSTRUCT_CALL_REQUIRED",
     "ERR_AMBIGUOUS_ARGUMENT",
+    "ERR_PERFORMANCE_INVALID_TIMESTAMP",
+    "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
     "inspect",
 };
 
@@ -117,6 +119,8 @@ pub const Format = enum(u8) {
     invalid_return_value,
     construct_call_required,
     ambiguous_argument,
+    performance_invalid_timestamp,
+    performance_measure_invalid_options,
 };
 
 //
@@ -127,7 +131,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 44);
+    assert(export_names.len == 46);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -404,6 +408,22 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
         .ambiguous_argument,
     );
     node_shared.state_set(rt, state, "ERR_AMBIGUOUS_ARGUMENT", ambiguous);
+    const invalid_timestamp = try make_node_error(
+        rt,
+        state,
+        "TypeError",
+        "ERR_PERFORMANCE_INVALID_TIMESTAMP",
+        .performance_invalid_timestamp,
+    );
+    node_shared.state_set(rt, state, "ERR_PERFORMANCE_INVALID_TIMESTAMP", invalid_timestamp);
+    const invalid_measure = try make_node_error(
+        rt,
+        state,
+        "TypeError",
+        "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
+        .performance_measure_invalid_options,
+    );
+    node_shared.state_set(rt, state, "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS", invalid_measure);
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
     assert(!object.is_constructor(inspect_fn));
@@ -556,7 +576,7 @@ pub fn format_of(rt: *Runtime, class_state: Value) Thrown!Format {
     assert(value_module.is_number(held));
     const number = value_module.to_number_unchecked(held);
     assert(number >= 0);
-    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.ambiguous_argument))));
+    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.performance_measure_invalid_options))));
     return @enumFromInt(@as(u8, @intFromFloat(number)));
 }
 
@@ -1234,6 +1254,15 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
         },
         .ambiguous_argument => {
             return first;
+        },
+        .performance_invalid_timestamp => {
+            return join_pieces(rt, &.{
+                try to_text(rt, first),
+                text(rt, " is not a valid timestamp"),
+            });
+        },
+        .performance_measure_invalid_options => {
+            return try to_text(rt, first);
         },
     }
 }
