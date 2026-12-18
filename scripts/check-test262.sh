@@ -12,7 +12,8 @@
 #   program, or for resolution the compiler, fails with the named error.
 # - A test with `negative: phase: parse` is the parser check's job (check-test262-parser.sh), so it
 #   is skipped. So is a test whose flags hold `noStrict` or `raw`, which runs only as a script, a
-#   test whose features come after ECMAScript 2025, and a test that needs a `$262` host hook the
+#   test whose features come after ECMAScript 2025 and that jsn does not ship (a later feature that
+#   node v26 ships, such as Temporal, runs), and a test that needs a `$262` host hook the
 #   module cannot provide (agent, createRealm, evalScript, IsHTMLDDA, gc). jsn does not support
 #   eval, so the tests under built-ins/eval and language/eval-code are skipped, and so is any other
 #   test whose source calls eval directly (a compile error in jsn). The Function constructors,
@@ -91,16 +92,17 @@ import { createHash } from "node:crypto";
 const [test262Directory, jobsFile, skippedFile, modulesDirectory, ...directories] =
   process.argv.slice(2);
 
-// The features of Test262 that come after ECMAScript 2025, and those that need a second realm
-// or a host hook a compiled module cannot provide.
+// The features of Test262 that come after ECMAScript 2025 and that jsn does not ship, and those
+// that need a second realm or a host hook a compiled module cannot provide. A later feature
+// that node v26 ships, and so the standard library check counts, such as Temporal, `using` and
+// DisposableStack, Map.prototype.getOrInsert, Error.isError, Uint8Array.fromBase64,
+// RegExp.escape, Array.fromAsync, Iterator.concat, JSON.rawJSON, Atomics.pause and
+// Intl.Locale's info methods, is run, so the run measures what the counted members do.
 const skippedFeatures = new Set(["decorators", "source-phase-imports",
-  "source-phase-imports-module-source", "import-defer", "export-defer",
-  "explicit-resource-management", "Temporal", "ShadowRealm", "json-parse-with-source",
-  "upsert", "Math.sumPrecise", "Error.isError", "uint8array-base64", "RegExp.escape",
-  "Array.fromAsync", "iterator-sequencing", "joint-iteration", "canonical-tz",
-  "immutable-arraybuffer", "nonextensible-applies-to-private", "await-dictionary",
-  "Atomics.pause", "Intl.Locale-info", "legacy-regexp", "cross-realm", "IsHTMLDDA",
-  "host-gc-required"]);
+  "source-phase-imports-module-source", "import-defer", "export-defer", "ShadowRealm",
+  "Math.sumPrecise", "joint-iteration", "canonical-tz", "immutable-arraybuffer",
+  "nonextensible-applies-to-private", "await-dictionary", "legacy-regexp", "cross-realm",
+  "IsHTMLDDA", "host-gc-required"]);
 
 // jsn does not support eval: the tests of eval itself are skipped by directory, and any other
 // test that calls eval directly, `eval(` not after `.` or a name character, is skipped because
@@ -157,12 +159,21 @@ function frontmatterList(frontmatter, key) {
 
 // fnGlobalObject.js finds the global object with `Function("return this;")()`, which throws in
 // jsn (no Function constructor); globalThis is the same object, so the harness uses it instead.
+// resizableArrayBufferUtils.js builds its typed array subclasses from a string with `new Function`;
+// without them its list of constructors holds undefined, so the same classes are written out here.
 const harness = new Map();
 function harnessFile(name) {
   if (!harness.has(name)) {
     let text = readFileSync(join(test262Directory, "harness", name), "utf8");
     if (name === "fnGlobalObject.js") {
       text = text.replace('Function("return this;")()', "globalThis");
+    }
+    if (name === "resizableArrayBufferUtils.js") {
+      text = text.replace(
+        "new Function('return class My' + type + ' extends ' + type + ' {}')()",
+        "({ Uint8Array: class MyUint8Array extends Uint8Array {}, " +
+          "Float32Array: class MyFloat32Array extends Float32Array {}, " +
+          "BigInt64Array: class MyBigInt64Array extends BigInt64Array {} })[type]");
     }
     harness.set(name, text);
   }
@@ -216,7 +227,8 @@ for (const directory of directories) {
     }
     const later = features.filter(feature => skippedFeatures.has(feature));
     if (later.length > 0) {
-      skipped.push(path + "\tfeature past ECMAScript 2025 or a host hook: " + later.join(", "));
+      skipped.push(path + "\tfeature past ECMAScript 2025 that jsn does not ship, or a host hook: " +
+        later.join(", "));
       continue;
     }
     const async = flags.includes("async");

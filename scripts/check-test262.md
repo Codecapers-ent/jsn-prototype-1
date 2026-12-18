@@ -1,6 +1,6 @@
 # check-test262.sh
 
-Runs the run-time tests of [Test262](https://github.com/tc39/test262), the `test/language` and `test/built-ins` folders, through jsn and writes the results to a directory. It is for local runs, to measure how much of ECMAScript 2025 the compiled programs get right. The parser has its own check, [check-test262-parser.sh](check-test262-parser.md).
+Runs the run-time tests of [Test262](https://github.com/tc39/test262), the `test/language` and `test/built-ins` folders, through jsn and writes the results to a directory. It is for local runs, to measure how much of ECMAScript 2025, and of the later features that node v26 ships, the compiled programs get right. The parser has its own check, [check-test262-parser.sh](check-test262-parser.md).
 
 ```sh
 git clone --depth 1 https://github.com/tc39/test262 /tmp/test262
@@ -29,12 +29,14 @@ Every test runs as a module, so in strict mode. It skips:
 
 - tests with `negative: phase: parse`, which the parser check covers;
 - tests whose flags hold `noStrict` or `raw`, which run only as scripts, or `CanBlockIsFalse`;
-- tests whose `features:` come after ECMAScript 2025 (such as `Temporal`, `decorators`, `explicit-resource-management`, `Math.sumPrecise`, `RegExp.escape`, `Array.fromAsync`) or need a second realm or host hooks (`cross-realm`, `IsHTMLDDA`, `host-gc-required`);
+- tests whose `features:` come after ECMAScript 2025 and that jsn does not ship (such as `decorators`, `ShadowRealm`, `Math.sumPrecise`, `joint-iteration`, `immutable-arraybuffer` and `await-dictionary`) or need a second realm or host hooks (`cross-realm`, `IsHTMLDDA`, `host-gc-required`). A later feature that node v26 ships, and that the [standard library check](check-compat-stdlib.md) therefore counts, runs: `Temporal`, `explicit-resource-management`, `upsert`, `Error.isError`, `uint8array-base64`, `RegExp.escape`, `Array.fromAsync`, `iterator-sequencing`, `json-parse-with-source`, `Atomics.pause` and `Intl.Locale-info`. Until December 2026 these were skipped too, so the 4,636 Temporal tests never ran although the standard library check counted every Temporal member;
 - tests whose source or harness files use a `$262` hook the module does not provide: `createRealm`, `evalScript`, `agent`, `IsHTMLDDA`, `gc` and `AbstractModuleSource`.
 - tests of `eval`, which jsn does not support: every test under `built-ins/eval` and `language/eval-code`, and any other test whose source calls `eval` directly (`eval(` not after `.` or a name character), because a direct eval is a compile error in jsn. A test that reaches the global `eval` indirectly still runs, and fails if it needs `eval` to work, since the function throws an `EvalError`.
 - tests that call a `Function` constructor (`Function`, `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction`, as `Function(` not after `.` or a name character), which jsn does not support because they compile source text at run time. They throw an `EvalError` in jsn.
 
-The harness file `fnGlobalObject.js` finds the global object with `Function("return this;")()`, so the check gives tests that include it `globalThis` in its place, which is the same object.
+The harness file `fnGlobalObject.js` finds the global object with `Function("return this;")()`, so the check gives tests that include it `globalThis` in its place, which is the same object. The harness file `resizableArrayBufferUtils.js` makes its subclasses `MyUint8Array`, `MyFloat32Array` and `MyBigInt64Array` with `new Function`, inside a `try` that leaves them undefined when that throws, so its list of constructors held `undefined` and about 170 Array and TypedArray tests failed for that alone until December 2026. The check writes the three classes out in its place.
+
+Two known differences from a Test262 host remain. Every test runs as a module, so top-level `this` is `undefined`, where a script test expects the global object: about 96 failing tests, such as `built-ins/Infinity/prop-desc.js`, read a property of top-level `this`. And `wellKnownIntrinsicObjects.js` looks each intrinsic up with `new Function`, so every lookup gives undefined; it is included by 75 tests.
 
 Each test becomes its own program, so it runs the tests in parallel with `xargs -P`, as many at once as there are CPUs. It caches each result in `<result-directory>/cache` under a hash of the module, the files beside a module test and the compiler binary, so a second run with the same compiler takes seconds, and a new compiler reruns everything.
 

@@ -9,8 +9,11 @@
 #
 # Each built-in, such as Array or Intl.Collator, is one category, with one program that looks up
 # each of its members where the specification puts it, on the constructor or on its prototype,
-# and prints what it is: a function, an accessor, a value's type, or missing. It reads the
-# property's descriptor and never calls a getter. Node runs each program first, and a member node
+# and prints what it is: a function with its name and length, an accessor with its getter and
+# setter, a value's type, or missing, and the property's writable, enumerable and configurable
+# attributes. It reads the property's descriptor and never calls a getter, so it checks how each
+# member is defined and not what it does, which check-test262.sh measures. Node runs each program
+# first, and a member node
 # v26 does not have, such as one of a proposal node does not ship yet, is left out. jsn passes a
 # check when its executable prints the same as node for that member.
 #
@@ -172,21 +175,43 @@ for (const name of Object.keys(builtins)) {
 }
 programs.unshift({ category: "Global functions and values", root: "globalThis", checks: globals });
 
-// Each program prints `<name> <tab> <what it is>` for each check: `function`, `accessor`, the
-// type of a data property's value, `missing`, or `throws` when reaching it throws.
-const lookup = `function describe(holder, key) {
+// Each program prints `<name> <tab> <what it is>` for each check: `missing`, `throws` when
+// reaching it throws, or the property as the specification defines it. That is `accessor` with
+// `get` and `set` for the functions it has, or the type of a data property's value, and for a
+// function its name and length, then the property's attributes, `w` for writable, `e` for
+// enumerable and `c` for configurable, or `-` for each it lacks.
+const lookup = `function attributes(descriptor) {
+  return (descriptor.writable ? "w" : "-") + (descriptor.enumerable ? "e" : "-") +
+    (descriptor.configurable ? "c" : "-");
+}
+function describeFunction(value) {
+  const name = Object.getOwnPropertyDescriptor(value, "name");
+  const length = Object.getOwnPropertyDescriptor(value, "length");
+  return "function " + JSON.stringify(name ? name.value : null) + "/" +
+    (length ? length.value : "none");
+}
+function describe(holder, key) {
   for (let object = holder; object !== null && object !== undefined;
     object = Object.getPrototypeOf(object)) {
     const descriptor = Object.getOwnPropertyDescriptor(object, key);
     if (descriptor) {
-      return descriptor.get || descriptor.set ? "accessor" : typeof descriptor.value;
+      if (descriptor.get || descriptor.set) {
+        return "accessor" + (descriptor.get ? " get" : "") + (descriptor.set ? " set" : "") +
+          " " + attributes(descriptor).slice(1);
+      }
+      const value = descriptor.value;
+      const kind = typeof value === "function" ? describeFunction(value) : typeof value;
+      return kind + " " + attributes(descriptor);
     }
   }
   return "missing";
 }
 function check(root, kind, key, symbol) {
   const holder = kind === "prototype" ? root().prototype : root();
-  if (kind === "root") return holder === undefined ? "missing" : typeof holder;
+  if (kind === "root") {
+    if (holder === undefined) return "missing";
+    return typeof holder === "function" ? describeFunction(holder) : typeof holder;
+  }
   if (holder === undefined || holder === null) return "missing";
   return describe(Object(holder), symbol ? Symbol[key] : key);
 }
@@ -238,7 +263,10 @@ description="The checks are every built-in object, constructor, function, method
 description+=" that [MDN's browser compatibility data $bcd_version]($data_url) lists as standard:"
 description+=" ECMAScript's built-ins and ECMA-402's Intl. Each is looked up where the"
 description+=" specification puts it, on the constructor or its prototype, and passes when jsn"
-description+=" finds the same kind of property as node v$compat_node_major_version: a function, an"
-description+=" accessor or a value of the same type. $left_out listed members that node itself does"
-description+=" not have, such as those of proposals node does not ship yet, are left out."
+description+=" finds the same property as node v$compat_node_major_version: a function of the same"
+description+=" name and length, an accessor with the same getter and setter, or a value of the same"
+description+=" type, with the same writable, enumerable and configurable attributes. It checks how"
+description+=" each member is defined, not what it does; Test262's run-time tests measure that."
+description+=" $left_out listed members that node itself does not have, such as those of proposals"
+description+=" node does not ship yet, are left out."
 compat_write_checklist "JavaScript standard library compatibility" "$description" "$results_file"
