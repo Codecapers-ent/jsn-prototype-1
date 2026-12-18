@@ -53,6 +53,7 @@ const Field = struct {
 // a fresh errors state and a fresh utils state, as the module's dependencies give them.
 //
 fn make_state(rt: *Runtime) !Value {
+    install_process(rt, &.{"/bin/program"});
     const primordials = try node_primordials.__make_primordials(rt);
     const errors_state = try node_errors.create_errors(rt);
     const validate_object = try node_shared.state_get(rt, errors_state, "validateObject");
@@ -62,6 +63,20 @@ fn make_state(rt: *Runtime) !Value {
         validate_object,
     );
     return node_parse_args.create_parse_args(rt, primordials, errors_state, utils_state);
+}
+
+//
+// Defines a global process whose argv holds `argv`, which parseArgs reads when no args
+// option is given.
+//
+fn install_process(rt: *Runtime, argv: []const []const u8) void {
+    const process = object.create_plain_object(rt);
+    const list = node_shared.make_array(rt);
+    for (argv) |item| {
+        array_module.append(rt, list, text(rt, item));
+    }
+    node_shared.define_data(rt, process, "argv", list, 7);
+    node_shared.define_global(rt, "process", process, false);
 }
 
 //
@@ -1693,9 +1708,10 @@ test "parseArgs keeps working when prototype methods are replaced" {
 test "parseArgs direct helpers" {
     //
     // The Zig helpers under parseArgs: the token makers and their key order, the main
-    // arguments as a fresh empty array, storing options and defaults, the strict-mode
-    // checks, tokenising, validating one configuration, processing one token, applying
-    // one default, and the value, text and state helpers they are built from.
+    // arguments as a fresh copy of process.argv from index 1, storing options and
+    // defaults, the strict-mode checks, tokenising, validating one configuration,
+    // processing one token, applying one default, and the value, text and state helpers
+    // they are built from.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -1719,10 +1735,16 @@ test "parseArgs direct helpers" {
     try expect_keys(rt, positional_token, &.{ "kind", "index", "value" });
     const terminator_token = node_parse_args.make_terminator_token(rt, 1);
     try expect_keys(rt, terminator_token, &.{ "kind", "index" });
-    const first_main = node_parse_args.get_main_args(rt);
-    const second_main = node_parse_args.get_main_args(rt);
+    const first_main = try node_parse_args.get_main_args(rt, state);
+    const second_main = try node_parse_args.get_main_args(rt, state);
     try testing.expect(first_main != second_main);
     try testing.expectEqual(@as(u64, 0), array_module.length_of(first_main));
+    const process = try node_shared.read_global(rt, "process");
+    const argv = try property(rt, process, "argv");
+    array_module.append(rt, argv, text(rt, "--flag"));
+    array_module.append(rt, argv, text(rt, "file"));
+    const given_main = try node_parse_args.get_main_args(rt, state);
+    try expect_text_list(rt, given_main, &.{ "--flag", "file" });
     try testing.expectEqual(value_module.true_value, node_parse_args.bool_value(true));
     try testing.expectEqual(value_module.false_value, node_parse_args.bool_value(false));
     try testing.expectEqual(number(3), node_parse_args.number_value(3));

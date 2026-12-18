@@ -29,3 +29,6 @@ for (const args of [["--nope"], ["file"], ["--name"]]) {
 
 console.log(JSON.stringify(util.diff("abc", "abd")));
 console.log(JSON.stringify(util.diff(["a", "b", "c"], ["a", "c", "d"])));
+
+// Without args, parseArgs parses the program's own arguments, which the smoke test gives none of.
+console.log(JSON.stringify(util.parseArgs({ strict: false, tokens: true })));

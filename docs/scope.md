@@ -90,7 +90,6 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:util` and `node:util/types`, but these parts:
   - `util.inspect` uses its `depth` option, and calls `util.inspect.custom`, only for the value it is given. Its other options, such as `showHidden`, `colors`, `compact`, `breakLength` and `sorted`, are read and passed to custom inspect methods, but do not change the text. `%o` in `util.format` shows what `%O` does, without node's hidden properties such as `[length]`.
   - `util.styleText` gives the text without colours when it writes to a stream, because jsn's standard streams are never a colour terminal, and `util.inspect.colors` is there but never used.
-  - `util.parseArgs` with no `args` parses no arguments, because the util module does not read `process.argv` yet. When it does, a compiled program's arguments start at `argv[1]`, since `argv` holds no script file.
   - `getSystemErrorName`, `getSystemErrorMap`, `getSystemErrorMessage`, `getCallSites`, `parseEnv`, `convertProcessSignalToExitCode`, `setTraceSigInt`, `_errnoException` and `_exceptionWithHostPort` are not there, because they need `process` or the system's error names.
 
 ## Left out because Node.js deprecates them
@@ -143,13 +142,12 @@ Each compatibility check counts only what jsn means to give. A check that node v
 
 The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 18 December 2026 jsn passed 985 of its 1677 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
-1. What is left around `process`: `util.parseArgs` without `args` reading `process.argv` from `argv[1]`.
-2. What is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (`transcode`).
-3. `node:readline` (19), `node:tty` (13) and `node:perf_hooks` (35).
-4. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
-5. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
-6. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.
-7. The rest: `node:test`, `node:sqlite`, `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
+1. What is left of `node:events` (2: `EventEmitterAsyncResource`), `node:util` (7: the `process` and system error functions) and `node:buffer` (`transcode`).
+2. `node:readline` (19), `node:tty` (13) and `node:perf_hooks` (35).
+3. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
+4. Networking: `node:net`, `node:dns`, `node:http`, `node:https`, `node:tls`, `node:http2` and UDP sockets.
+5. Processes and threads: `node:child_process`, `node:worker_threads`, `node:cluster`, `node:async_hooks`.
+6. The rest: `node:test`, `node:sqlite`, `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
 
 `node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as the next section says.
 
