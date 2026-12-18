@@ -101,8 +101,9 @@ const [test262Directory, jobsFile, skippedFile, modulesDirectory, ...directories
 const skippedFeatures = new Set(["decorators", "source-phase-imports",
   "source-phase-imports-module-source", "import-defer", "export-defer", "ShadowRealm",
   "Math.sumPrecise", "joint-iteration", "canonical-tz", "immutable-arraybuffer",
-  "nonextensible-applies-to-private", "await-dictionary", "legacy-regexp", "cross-realm",
-  "IsHTMLDDA", "host-gc-required"]);
+  "nonextensible-applies-to-private", "await-dictionary", "iterator-chunking",
+  "iterator-includes", "Iterator.prototype.join", "error-stack-accessor",
+  "regexp-buffer-boundaries", "legacy-regexp", "cross-realm", "IsHTMLDDA", "host-gc-required"]);
 
 // jsn does not support eval: the tests of eval itself are skipped by directory, and any other
 // test that calls eval directly, `eval(` not after `.` or a name character, is skipped because
