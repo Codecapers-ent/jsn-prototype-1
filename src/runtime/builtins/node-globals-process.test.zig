@@ -301,9 +301,10 @@ test "env reads, writes and deletes through the proxy traps" {
 test "cpuUsage, resourceUsage, kill, chdir and umask" {
     //
     // The usage readings hold node's fields as numbers, a previous cpu reading
-    // is validated, kill with signal 0 to this process group gives true and a
-    // bad signal or pid throws, chdir to "." works and to a missing directory
-    // throws ENOENT with its dest, and umask takes an octal string.
+    // is validated, kill with signal 0 to this process group gives true away
+    // from Windows and throws ESRCH on Windows, where pid 0 names no process,
+    // and a bad signal or pid throws, chdir to "." works and to a missing
+    // directory throws ENOENT with its dest, and umask takes an octal string.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -328,7 +329,13 @@ test "cpuUsage, resourceUsage, kill, chdir and umask" {
         value_module.from_number(0),
         value_module.from_number(0),
     });
-    try testing.expectEqual(value_module.true_value, killed.value);
+    if (rt.platform.os == .windows) {
+        try test_runtime.expect_thrown(rt, killed, "Error");
+        const kill_code = try property(rt, killed.thrown, "code");
+        try testing.expect(string.equals_latin1(rt, kill_code, "ESRCH"));
+    } else {
+        try testing.expectEqual(value_module.true_value, killed.value);
+    }
     const bad_signal = call_process(rt, state, process_module.process_kill, &.{
         value_module.from_number(0),
         node_shared.text_value(rt, "SIGFOO"),

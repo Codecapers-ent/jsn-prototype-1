@@ -1440,8 +1440,13 @@ pub fn add_network_address(
     assert(value_module.is_object(result));
     assert(entry.interface_name_length <= entry.interface_name.len);
     const name = fixed_text(&entry.interface_name, entry.interface_name_length);
-    var group = try node_shared.property(rt, result, name);
-    if (group == undefined_value) {
+    // The group is read as an own property, so an interface named for a
+    // member of Object.prototype, such as toString, gets its own array
+    // rather than the inherited member.
+    var descriptor: object.PropertyDescriptor = .{};
+    const found = try object.get_own_property(rt, result, define.key_of(rt, name), &descriptor);
+    var group = descriptor.value;
+    if (!found) {
         group = array.create_array(rt, 0);
         node_shared.define_data(rt, result, name, group, attribute.default_data);
     }

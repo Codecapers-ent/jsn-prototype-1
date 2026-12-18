@@ -241,17 +241,6 @@ fn mod_text(rt: *Runtime, bytes: []const u8) Value {
 }
 
 //
-// Returns the file path text the running system gives: the Windows form on
-// Windows, the POSIX form elsewhere.
-//
-fn file_path_text(rt: *Runtime, windows: []const u8, posix: []const u8) []const u8 {
-    if (rt.platform.os == .windows) {
-        return windows;
-    }
-    return posix;
-}
-
-//
 // Checks that `value` is a string with the Latin-1 text `expected`.
 //
 fn mod_expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
@@ -616,10 +605,12 @@ test "URLSearchParams through node:url" {
 test "domain, file URL and format functions through node:url" {
     //
     // domainToASCII and domainToUnicode convert in both directions, pathToFileURL
-    // and fileURLToPath round-trip an escaped path, fileURLToPathBuffer gives a
-    // Buffer of the path, format gives the href for a URL, a string and an options
-    // object, and urlToHttpOptions gives node's fields, with node's coded errors
-    // for the inputs node refuses.
+    // and fileURLToPath round-trip an escaped path away from Windows, where a
+    // file URL with no drive letter and no host is refused, the windows option
+    // gives the drive and UNC forms, fileURLToPathBuffer gives a Buffer of the
+    // path, format gives the href for a URL, a string and an options object, and
+    // urlToHttpOptions gives node's fields, with node's coded errors for the
+    // inputs node refuses.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -681,20 +672,31 @@ test "domain, file URL and format functions through node:url" {
         undefined_value,
         &.{mod_text(rt, "file:///tmp/a%20b.txt")},
     ));
-    try mod_expect_outcome_text(rt, back, file_path_text(rt, "\\tmp\\a b.txt", "/tmp/a b.txt"));
     const back_url = test_runtime.outcome_of(rt, function.call(
         rt,
         file_to_path,
         undefined_value,
         &.{file_url},
     ));
-    try mod_expect_outcome_text(rt, back_url, file_path_text(rt, "\\tmp\\a b.txt", "/tmp/a b.txt"));
     const to_buffer = try mod_prop(rt, url_module, "fileURLToPathBuffer");
+    var buffer_input = mod_text(rt, "file:///tmp/a.txt");
+    var buffer_text: []const u8 = "/tmp/a.txt";
+    if (rt.platform.os == .windows) {
+        // A file URL with no drive letter and no host names no absolute
+        // Windows path, so node refuses it there, in both forms above.
+        try mod_expect_thrown(rt, back, "TypeError", "ERR_INVALID_FILE_URL_PATH");
+        try mod_expect_thrown(rt, back_url, "TypeError", "ERR_INVALID_FILE_URL_PATH");
+        buffer_input = mod_text(rt, "file:///C:/tmp/a.txt");
+        buffer_text = "C:\\tmp\\a.txt";
+    } else {
+        try mod_expect_outcome_text(rt, back, "/tmp/a b.txt");
+        try mod_expect_outcome_text(rt, back_url, "/tmp/a b.txt");
+    }
     const buffer = try function.call(
         rt,
         to_buffer,
         undefined_value,
-        &.{mod_text(rt, "file:///tmp/a.txt")},
+        &.{buffer_input},
     );
     try testing.expect(value_module.is_object(buffer));
     const buffer_class = modules.export_of("node:buffer", "Buffer");
@@ -704,8 +706,35 @@ test "domain, file URL and format functions through node:url" {
     try mod_expect_outcome_text(
         rt,
         mod_call(rt, buffer, "toString", &.{}),
-        file_path_text(rt, "\\tmp\\a.txt", "/tmp/a.txt"),
+        buffer_text,
     );
+    // The windows option gives the Windows forms on every system: a drive
+    // path and a UNC path convert, and a path with no drive letter and no
+    // host is refused.
+    const windows_options = try test_runtime.call_value(rt, "JSON.parse", undefined_value, &.{
+        mod_text(rt, "{\"windows\":true}"),
+    });
+    const drive_path = test_runtime.outcome_of(rt, function.call(
+        rt,
+        file_to_path,
+        undefined_value,
+        &.{ mod_text(rt, "file:///C:/tmp/a.txt"), windows_options },
+    ));
+    try mod_expect_outcome_text(rt, drive_path, "C:\\tmp\\a.txt");
+    const unc_path = test_runtime.outcome_of(rt, function.call(
+        rt,
+        file_to_path,
+        undefined_value,
+        &.{ mod_text(rt, "file://server/share/a.txt"), windows_options },
+    ));
+    try mod_expect_outcome_text(rt, unc_path, "\\\\server\\share\\a.txt");
+    const rooted_path = test_runtime.outcome_of(rt, function.call(
+        rt,
+        file_to_path,
+        undefined_value,
+        &.{ mod_text(rt, "file:///tmp/a.txt"), windows_options },
+    ));
+    try mod_expect_thrown(rt, rooted_path, "TypeError", "ERR_INVALID_FILE_URL_PATH");
     const format = try mod_prop(rt, url_module, "format");
     const url_class = modules.export_of("node:url", "URL");
     const made = try function.construct(
