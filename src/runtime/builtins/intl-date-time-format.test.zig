@@ -63,3 +63,18 @@ test "strip_fields leaves out fields with their joining text" {
     try std.testing.expectEqualStrings("M/d/y 'at' h", date_time_format.strip_fields("M/d/y 'at' h", "z", &kept));
     try std.testing.expectEqualStrings("", date_time_format.strip_fields("zzzz", "z", &kept));
 }
+
+test "the iso8601 calendar resolves and formats with its own patterns" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const date_time_format = @import("intl-date-time-format.zig");
+    const made = test_runtime.construct(rt, "Intl.DateTimeFormat", &.{ text(rt, "en"), options_of(rt, &.{ .{ "calendar", "iso8601" }, .{ "timeZone", "UTC" } }) }).value;
+    try std.testing.expectEqual(@import("intl-date-pattern.zig").CalendarSystem.iso8601, date_time_format.system_of(rt, made));
+    try test_runtime.expect_text(rt, format_with(rt, made, time), "2020-01-05");
+    const styled = test_runtime.construct(rt, "Intl.DateTimeFormat", &.{ text(rt, "en"), options_of(rt, &.{ .{ "calendar", "iso8601" }, .{ "dateStyle", "long" }, .{ "timeStyle", "short" }, .{ "timeZone", "UTC" } }) }).value;
+    try test_runtime.expect_text(rt, format_with(rt, styled, time), "2020 January 5 at 01:04 PM");
+    const default_format = test_runtime.construct(rt, "Intl.DateTimeFormat", &.{text(rt, "en")}).value;
+    try std.testing.expectEqual(@import("intl-date-pattern.zig").CalendarSystem.gregory, date_time_format.system_of(rt, default_format));
+}

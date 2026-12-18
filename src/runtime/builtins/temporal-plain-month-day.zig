@@ -247,8 +247,8 @@ pub fn to_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 pub fn to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = try this_month_day(rt, call.this, "toLocaleString");
-    return temporal_plain_year_month.locale_string_of_calendar_date(rt, call);
+    const date = try this_month_day(rt, call.this, "toLocaleString");
+    return temporal_plain_year_month.locale_string_of_calendar_date(rt, call, date, temporal_plain_year_month.month_day_kind);
 }
 
 pub fn value_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {

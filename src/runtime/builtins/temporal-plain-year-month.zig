@@ -8,10 +8,12 @@
 
 const std = @import("std");
 const date_time_format = @import("intl-date-time-format.zig");
+const date_format = @import("intl-date-format.zig");
 const define = @import("define.zig");
 const duration_record = @import("duration-record.zig");
 const errors = @import("../errors.zig");
 const intl = @import("intl.zig");
+const intl_time_zone = @import("intl-time-zone.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -23,6 +25,7 @@ const temporal_math = @import("../temporal-math.zig");
 const temporal_parse = @import("../temporal-parse.zig");
 const temporal_plain_date = @import("temporal-plain-date.zig");
 const temporal_plain_time = @import("temporal-plain-time.zig");
+const string = @import("../string.zig");
 const value_module = @import("../value.zig");
 
 const Date = temporal_iso.Date;
@@ -35,6 +38,7 @@ const Unit = temporal_math.Unit;
 const Value = value_module.Value;
 const argument = define.argument;
 const undefined_value = value_module.undefined_value;
+const milliseconds_per_day: f64 = 86_400_000;
 
 const class_name = "Temporal.PlainYearMonth";
 const prototype_name = class_name ++ ".prototype";
@@ -388,22 +392,60 @@ pub fn to_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// toLocaleString for a year-month or a month-day: node formats one only with a formatter whose
-// calendar is the object's, iso8601. jsn's Intl.DateTimeFormat knows only the gregory calendar,
-// so after the options are read and a timeStyle is refused, this throws node's error for a
-// formatter of another calendar.
+// What a year-month or a month-day writes, and the letters of the fields it leaves out: a
+// year-month has no day or weekday, a month-day no year, era or weekday.
 //
-pub fn locale_string_of_calendar_date(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+pub const CalendarDateKind = struct {
+    type_name: []const u8,
+    kept: []const u8,
+    strip: []const u8,
+};
+
+pub const year_month_kind: CalendarDateKind = .{
+    .type_name = "Temporal.PlainYearMonth",
+    .kept = "yYuUrMLl",
+    .strip = "dDFgEeczZOvVxX",
+};
+
+pub const month_day_kind: CalendarDateKind = .{
+    .type_name = "Temporal.PlainMonthDay",
+    .kept = "MLldD",
+    .strip = "yYuUrGEeczZOvVxX",
+};
+
+//
+// toLocaleString for a year-month or a month-day, as node does it: a new Intl.DateTimeFormat
+// with the date fields by default, refusing a timeStyle, then a RangeError unless its calendar
+// is the object's, iso8601, then a TypeError for a time field or when no field the type has is
+// left once the fields it lacks are taken out, as for a weekday alone or a day alone. The date
+// is written at midnight UTC in UTC with the fields the type lacks left out, so its pattern
+// "y-MM-dd" writes a year-month as "2024-03" and a month-day as "03-05".
+//
+pub fn locale_string_of_calendar_date(rt: *Runtime, call: *const NativeCall, date: Date, kind: CalendarDateKind) Thrown!Value {
+    std.debug.assert(kind.kept.len > 0 and kind.strip.len > 0);
     const made = try date_time_format.create(rt, undefined_value, argument(call, 0), argument(call, 1), .date, .date);
     if (date_time_format.has_time_style(made)) {
         return errors.throw_type_error(rt, "Invalid option : timeStyle");
     }
-    return errors.throw_range_error(rt, "Mismatched calendars.");
+    if (date_time_format.system_of(rt, made) != .iso8601) {
+        return errors.throw_range_error(rt, "Mismatched calendars.");
+    }
+    if (date_time_format.has_time_fields(rt, made) or !date_time_format.__has_pattern_letter(rt, made, kind.kept)) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Invalid argument for Temporal [object ");
+        errors.append_text(rt, &message, kind.type_name);
+        errors.append_text(rt, &message, "]");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    const days: f64 = @floatFromInt(temporal_calendar.epoch_days_of(date));
+    var output: date_format.Output = undefined;
+    date_time_format.format_time_in(rt, made, days * milliseconds_per_day, intl_time_zone.utc(), kind.strip, &output);
+    return string.string_from_wtf8(rt, output.slice());
 }
 
 pub fn to_locale_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = try this_year_month(rt, call.this, "toLocaleString");
-    return locale_string_of_calendar_date(rt, call);
+    const date = try this_year_month(rt, call.this, "toLocaleString");
+    return locale_string_of_calendar_date(rt, call, date, year_month_kind);
 }
 
 pub fn value_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {

@@ -152,3 +152,20 @@ test "until, since, toPlainDate and the strings" {
     try test_runtime.expect_thrown(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en-US"), object_with(rt, &.{.{ "timeStyle", text(rt, "short") }}) }), "TypeError");
     try test_runtime.expect_thrown(rt, method(rt, "toLocaleString", sample, &.{}), "RangeError");
 }
+
+test "toLocaleString writes the fields a year-month has with the iso8601 calendar" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const sample = try value_of(construct(rt, &.{ number(2024), number(3) }));
+    const iso = text(rt, "iso8601");
+    try test_runtime.expect_text(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{.{ "calendar", iso }}) }), "2024-03");
+    try test_runtime.expect_text(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{ .{ "calendar", iso }, .{ "dateStyle", text(rt, "full") } }) }), "2024 March");
+    try test_runtime.expect_text(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{ .{ "calendar", iso }, .{ "month", text(rt, "short") }, .{ "day", text(rt, "2-digit") } }) }), "Mar");
+    try test_runtime.expect_text(rt, method(rt, "toLocaleString", sample, &.{text(rt, "en-u-ca-iso8601")}), "2024-03");
+    try test_runtime.expect_thrown(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{.{ "calendar", text(rt, "gregory") }}) }), "RangeError");
+    try test_runtime.expect_thrown(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{ .{ "calendar", iso }, .{ "day", text(rt, "numeric") } }) }), "TypeError");
+    try test_runtime.expect_thrown(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{ .{ "calendar", iso }, .{ "hour", text(rt, "numeric") } }) }), "TypeError");
+    try test_runtime.expect_thrown(rt, method(rt, "toLocaleString", sample, &.{ text(rt, "en"), object_with(rt, &.{ .{ "calendar", iso }, .{ "weekday", text(rt, "long") } }) }), "TypeError");
+}

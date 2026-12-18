@@ -11,7 +11,7 @@ const time: f64 = 1578229445678;
 
 fn expect_format(pattern: []const u8, zone: time_zone.TimeZone, expected: []const u8) !void {
     var output: format.Output = undefined;
-    format.format(&output, pattern, time, zone);
+    format.format(&output, pattern, time, zone, .gregory);
     try std.testing.expectEqualStrings(expected, output.slice());
 }
 
@@ -29,11 +29,19 @@ test "format writes numbers, names and quoted text" {
 
 test "format records each field's id and place" {
     var output: format.Output = undefined;
-    format.format(&output, "MMM d, h:mm b", time, time_zone.utc());
+    format.format(&output, "MMM d, h:mm b", time, time_zone.utc(), .gregory);
     try std.testing.expectEqualStrings("Jan 5, 1:04 PM", output.slice());
     const parts = output.field_parts();
     try std.testing.expectEqual(@as(usize, 5), parts.len);
     try std.testing.expectEqual(format.id_of('M').?, parts[0].id);
     try std.testing.expectEqual(format.id_of('b').?, parts[4].id);
     try std.testing.expectEqualStrings("PM", output.slice()[parts[4].begin..parts[4].end]);
+}
+
+test "calendar_in leaves the era names out of the ISO 8601 calendar" {
+    var output: format.Output = undefined;
+    format.format(&output, "G y-MM-dd", time, time_zone.utc(), .iso8601);
+    try std.testing.expectEqualStrings(" 2020-01-05", output.slice());
+    try std.testing.expect(!format.calendar_in(time, time_zone.utc(), .iso8601).named_eras);
+    try std.testing.expect(format.calendar_in(time, time_zone.utc(), .gregory).named_eras);
 }

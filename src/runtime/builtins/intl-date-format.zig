@@ -10,6 +10,7 @@ const std = @import("std");
 const date = @import("date.zig");
 const table = @import("intl-date-table.zig");
 const time_zone = @import("intl-time-zone.zig");
+const CalendarSystem = @import("intl-date-pattern.zig").CalendarSystem;
 
 //
 // The pattern letters in the order ICU numbers its date format fields; a field's id is its
@@ -98,6 +99,12 @@ pub const Calendar = struct {
     time: f64,
     zone: time_zone.TimeZone,
 
+    //
+    // Whether eras have names. ICU writes an ISO 8601 date's era as nothing, so a pattern's G
+    // field adds no text and no part there.
+    //
+    named_eras: bool = true,
+
     pub fn of(time: f64, zone: time_zone.TimeZone) Calendar {
         const local = time + time_zone.offsets_at(zone, time).total();
         const fields = date.fields_of(local);
@@ -184,7 +191,9 @@ fn write_field(output: *Output, letter: u8, count: usize, id: u8, calendar: Cale
     switch (letter) {
         'G' => {
             const width: usize = if (count == 5) 2 else if (count == 4) 1 else 0;
-            output.append(table.era_names[width][calendar.era()]);
+            if (calendar.named_eras) {
+                output.append(table.era_names[width][calendar.era()]);
+            }
         },
         'y' => {
             const year = calendar.era_year();
@@ -322,11 +331,22 @@ pub fn append(output: *Output, pattern: []const u8, calendar: Calendar) void {
 }
 
 //
-// A time formatted with a pattern.
+// The calendar fields of a time in a time zone, in a calendar system.
 //
-pub fn format(output: *Output, pattern: []const u8, time: f64, zone: time_zone.TimeZone) void {
+pub fn calendar_in(time: f64, zone: time_zone.TimeZone, system: CalendarSystem) Calendar {
+    var calendar = Calendar.of(time, zone);
+    calendar.named_eras = system != .iso8601;
+    return calendar;
+}
+
+//
+// A time formatted with a pattern in a calendar system.
+//
+pub fn format(output: *Output, pattern: []const u8, time: f64, zone: time_zone.TimeZone, system: CalendarSystem) void {
+    std.debug.assert(std.math.isFinite(time));
     output.* = .{};
-    append(output, pattern, Calendar.of(time, zone));
+    append(output, pattern, calendar_in(time, zone, system));
+    std.debug.assert(output.len <= Output.capacity);
 }
 
 test {

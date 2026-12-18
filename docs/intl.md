@@ -72,7 +72,7 @@ Each service names the keywords it reads with a `KeySpec`: the key and the value
 
 `supportedLocalesOf` on each service returns the requested locales that fall back to an available one, so it keeps `en-GB` and drops `de`.
 
-`Intl.supportedValuesOf` lists what the services support: the Gregorian calendar, the `latn` numbering system, the 418 time zones node lists, the units ECMA-402 sanctions, the currencies of the currency table and no named collations. Any other key throws V8's `RangeError`.
+`Intl.supportedValuesOf` lists what the services support: the Gregorian and ISO 8601 calendars, the `latn` numbering system, the 418 time zones node lists, the units ECMA-402 sanctions, the currencies of the currency table and no named collations. Any other key throws V8's `RangeError`.
 
 ## Service objects
 
@@ -208,6 +208,10 @@ The components become a skeleton, a string of pattern letters such as `yMMMdjmm`
 
 `dateStyle` and `timeStyle` take the locale's standard patterns, `full` to `short`, and join them with ` 'at' ` for `full` and `long` dates and `, ` otherwise.
 
+### Calendars
+
+Two calendars exist, `gregory` and `iso8601`, as the `CalendarSystem` enum in `intl-date-pattern.zig`. Each has its own `CalendarData`: the standard patterns, the skeleton table, the append items and the interval patterns, which `gen-intl-date-data.mjs` takes from ICU's `gregorian` and `iso8601` resources. ISO 8601 writes the year first and pads numeric months and days, so `{ year: "numeric", month: "numeric", day: "numeric" }` is `2020-01-05` and `dateStyle: "long"` is `2020 January 5`. Both calendars count days from the proleptic Gregorian calendar, and the glue between a date and a time is always the Gregorian one, as ICU gives it. `calendar_in` in `intl-date-format.zig` turns off the era names for ISO 8601, which has none, so an `era` option writes nothing, as in node. The resolved calendar, from the `calendar` option or the `-u-ca-` keyword, is kept in the format's `calendar` slot, and `system_of` reads it back for `format`, `formatRange` and Temporal's `toLocaleString`. Any other calendar name resolves to `gregory`.
+
 ### The hour cycle
 
 The hour cycle decides the hour letter: `h` (1 to 12), `K` (0 to 11), `H` (0 to 23) or `k` (1 to 24). The locale's cycle is h12 unless a `-u-hc-` keyword sets it. `hour12: true` picks the locale's cycle if it is h11 or h12, otherwise h12, and `hour12: false` the locale's if it is h23 or h24, otherwise h23. Without `hour12`, `hourCycle` decides, then the keyword, then the locale. The pattern is chosen with the keyword's letter and then rewritten to the cycle, but only when the options asked for an hour or a `timeStyle`. An hour that only Date's defaults add keeps the cycle the defaults' skeleton gives. As in V8, `resolvedOptions().locale` keeps the `hc` keyword unless `hour12` or `hourCycle` was given and the format has no hour or uses another cycle.
@@ -222,7 +226,7 @@ The hour cycle decides the hour letter: `h` (1 to 12), `K` (0 to 11), `H` (0 to 
 
 ### The rest
 
-`resolvedOptions` reads the components back from the pattern, as V8 does, so it reports what the pattern really shows: `{ month: "narrow" }` alone resolves to `month: "narrow"`, but a skeleton that ICU widened reports the wider form. The `format` getter makes a bound function the first time and keeps it in a slot. Only the Gregorian calendar and the `latn` numbering system exist, so any other `calendar` or `numberingSystem` resolves to `gregory` and `latn`.
+`resolvedOptions` reads the components back from the pattern, as V8 does, so it reports what the pattern shows: `{ month: "narrow" }` alone resolves to `month: "narrow"`, but a skeleton that ICU widened reports the wider form. The `format` getter makes a bound function the first time and keeps it in a slot. Only the Gregorian and ISO 8601 calendars and the `latn` numbering system exist, so any other `calendar` or `numberingSystem` resolves to `gregory` and `latn`.
 
 `Date.prototype.toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` make a DateTimeFormat from their arguments with ECMA-402's defaults (date and time, the date, or the time) and format with it. They return `Invalid Date` for an invalid date before reading the options, as V8 does.
 

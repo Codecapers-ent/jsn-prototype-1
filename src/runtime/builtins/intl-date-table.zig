@@ -35,7 +35,13 @@ pub const date_time_patterns = [9][]const u8{ "h:mm:ss a zzzz", "h:mm:ss a z
 // How a date and a time join for each date style, full to short: {1} is the date, {0} the time.
 pub const at_time = [4][]const u8{ "{1} 'at' {0}", "{1} 'at' {0}", "{1}, {0}", "{1}, {0}" };
 
-// availableFormats, in ICU's order: skeleton, pattern.
+pub const Interval = struct { skeleton: []const u8, patterns: [9]?[]const u8 };
+
+// Gregorian: the standard patterns, time full, long, medium, short, then date full, long,
+// medium, short. The glue between a date and a time is English's Gregorian glue in every calendar.
+pub const patterns = [8][]const u8{ "h:mm:ss a zzzz", "h:mm:ss a z", "h:mm:ss a", "h:mm a", "EEEE, MMMM d, y", "MMMM d, y", "MMM d, y", "M/d/yy" };
+
+// Gregorian: availableFormats, in ICU's order: skeleton, pattern.
 pub const available_formats = [_][2][]const u8{
     .{ "Bh", "h B" },
     .{ "Bhm", "h:mm B" },
@@ -90,8 +96,9 @@ pub const available_formats = [_][2][]const u8{
     .{ "yQQQQ", "QQQQ y" },
 };
 
-// appendItems by DateTimePatternGenerator field (era, year, quarter, month, week of year, week of
-// month, weekday, day of year, weekday in month, day, day period, hour, minute, second, fraction, zone).
+// Gregorian: appendItems by DateTimePatternGenerator field (era, year, quarter, month, week of
+// year, week of month, weekday, day of year, weekday in month, day, day period, hour, minute,
+// second, fraction, zone).
 pub const append_items = [16]?[]const u8{
     "{0} {1}",
     "{0} {1}",
@@ -111,9 +118,8 @@ pub const append_items = [16]?[]const u8{
     "{0} {1}",
 };
 
-// intervalFormats in the order ICU's table of them iterates. Each entry's patterns are by the
-// largest field that differs: era, year, month, day, AM/PM, hour, minute, second, millisecond.
-pub const Interval = struct { skeleton: []const u8, patterns: [9]?[]const u8 };
+// Gregorian: intervalFormats in the order ICU's table of them iterates. Each entry's patterns are
+// by the largest field that differs: era, year, month, day, AM/PM, hour, minute, second, millisecond.
 pub const intervals = [_]Interval{
     .{ .skeleton = "hmv", .patterns = .{ null, null, null, null, "h:mm a – h:mm a v", "h:mm – h:mm a v", "h:mm – h:mm a v", null, null } },
     .{ .skeleton = "d", .patterns = .{ null, null, null, "d – d", null, null, null, null, null } },
@@ -149,3 +155,116 @@ pub const intervals = [_]Interval{
     .{ .skeleton = "Gy", .patterns = .{ "y G – y G", "y – y G", null, null, null, null, null, null, null } },
 };
 pub const interval_fallback = "{0} – {1}";
+
+// ISO 8601: the standard patterns, time full, long, medium, short, then date full, long,
+// medium, short. The glue between a date and a time is English's Gregorian glue in every calendar.
+pub const iso8601_patterns = [8][]const u8{ "HH:mm:ss zzzz", "HH:mm:ss z", "HH:mm:ss", "HH:mm", "y MMMM d, EEEE", "y MMMM d", "y MMM d", "y-MM-dd" };
+
+// ISO 8601: availableFormats, in ICU's order: skeleton, pattern.
+pub const iso8601_available_formats = [_][2][]const u8{
+    .{ "Bh", "h B" },
+    .{ "Bhm", "h:mm B" },
+    .{ "Bhms", "h:mm:ss B" },
+    .{ "E", "ccc" },
+    .{ "EBhm", "E h:mm B" },
+    .{ "EBhms", "E h:mm:ss B" },
+    .{ "EHm", "E HH:mm" },
+    .{ "EHms", "E HH:mm:ss" },
+    .{ "Ed", "d, E" },
+    .{ "Ehm", "E h:mm a" },
+    .{ "Ehms", "E h:mm:ss a" },
+    .{ "Gy", "G y" },
+    .{ "GyMMM", "G y MMM" },
+    .{ "GyMMMEd", "G y MMM d, E" },
+    .{ "GyMMMd", "G y MMM d" },
+    .{ "GyMd", "G y-MM-dd" },
+    .{ "H", "HH" },
+    .{ "Hm", "HH:mm" },
+    .{ "Hms", "HH:mm:ss" },
+    .{ "Hmsv", "HH:mm:ss v" },
+    .{ "Hmv", "HH:mm v" },
+    .{ "M", "L" },
+    .{ "MEd", "MM-dd, E" },
+    .{ "MMM", "LLL" },
+    .{ "MMMEd", "MMM d, E" },
+    .{ "MMMMd", "MMMM d" },
+    .{ "MMMd", "MMM d" },
+    .{ "Md", "MM-dd" },
+    .{ "d", "d" },
+    .{ "h", "h a" },
+    .{ "hm", "h:mm a" },
+    .{ "hms", "h:mm:ss a" },
+    .{ "hmsv", "h:mm:ss a v" },
+    .{ "hmv", "h:mm a v" },
+    .{ "ms", "mm:ss" },
+    .{ "y", "y" },
+    .{ "yM", "y-MM" },
+    .{ "yMEd", "y-MM-dd, E" },
+    .{ "yMMM", "y MMM" },
+    .{ "yMMMEd", "y MMM d, E" },
+    .{ "yMMMM", "y MMMM" },
+    .{ "yMMMd", "y MMM d" },
+    .{ "yMd", "y-MM-dd" },
+    .{ "yQQQ", "y QQQ" },
+    .{ "yQQQQ", "y QQQQ" },
+};
+
+// ISO 8601: appendItems by DateTimePatternGenerator field (era, year, quarter, month, week of
+// year, week of month, weekday, day of year, weekday in month, day, day period, hour, minute,
+// second, fraction, zone).
+pub const iso8601_append_items = [16]?[]const u8{
+    "{1} {0}",
+    "{1} {0}",
+    "{0} ({2}: {1})",
+    "{0} ({2}: {1})",
+    "{0} ({2}: {1})",
+    null,
+    "{0} {1}",
+    null,
+    null,
+    "{0} ({2}: {1})",
+    null,
+    "{0} ({2}: {1})",
+    "{0} ({2}: {1})",
+    "{0} ({2}: {1})",
+    null,
+    "{0} {1}",
+};
+
+// ISO 8601: intervalFormats in the order ICU's table of them iterates. Each entry's patterns are
+// by the largest field that differs: era, year, month, day, AM/PM, hour, minute, second, millisecond.
+pub const iso8601_intervals = [_]Interval{
+    .{ .skeleton = "hmv", .patterns = .{ null, null, null, null, "h:mm a – h:mm a v", "h:mm–h:mm a v", "h:mm–h:mm a v", null, null } },
+    .{ .skeleton = "d", .patterns = .{ null, null, null, "d–d", null, null, null, null, null } },
+    .{ .skeleton = "Hmv", .patterns = .{ null, null, null, null, null, "HH:mm–HH:mm v", "HH:mm–HH:mm v", null, null } },
+    .{ .skeleton = "h", .patterns = .{ null, null, null, null, "h a – h a", "h–h a", null, null, null } },
+    .{ .skeleton = "Hm", .patterns = .{ null, null, null, null, null, "HH:mm–HH:mm", "HH:mm–HH:mm", null, null } },
+    .{ .skeleton = "yM", .patterns = .{ null, "y-MM – y-MM", "y-MM – y-MM", null, null, null, null, null, null } },
+    .{ .skeleton = "Hv", .patterns = .{ null, null, null, null, null, "HH–HH v", null, null, null } },
+    .{ .skeleton = "MEd", .patterns = .{ null, null, "MM-dd, E – MM-dd, E", "MM-dd, E – MM-dd, E", null, null, null, null, null } },
+    .{ .skeleton = "y", .patterns = .{ null, "y–y", null, null, null, null, null, null, null } },
+    .{ .skeleton = "hm", .patterns = .{ null, null, null, null, "h:mm a – h:mm a", "h:mm–h:mm a", "h:mm–h:mm a", null, null } },
+    .{ .skeleton = "yMMM", .patterns = .{ null, "y MMM – y MMM", "y MMM–MMM", null, null, null, null, null, null } },
+    .{ .skeleton = "GyMMMd", .patterns = .{ "G y MMM d – G y MMM d", "G y MMM d – y MMM d", "G y MMM d – MMM d", "G y MMM d–d", null, null, null, null, null } },
+    .{ .skeleton = "Bh", .patterns = .{ null, null, null, null, "h B – h B", "h–h B", null, null, null } },
+    .{ .skeleton = "MMM", .patterns = .{ null, null, "LLL–LLL", null, null, null, null, null, null } },
+    .{ .skeleton = "MMMd", .patterns = .{ null, null, "MMM d – MMM d", "MMM d–d", null, null, null, null, null } },
+    .{ .skeleton = "MMMEd", .patterns = .{ null, null, "MMM d, E – MMM d, E", "MMM d, E – MMM d, E", null, null, null, null, null } },
+    .{ .skeleton = "GyMEd", .patterns = .{ "G y-MM-dd, E – G y-MM-dd, E", "G y-MM-dd, E – y-MM-dd, E", "G y-MM-dd, E – y-MM-dd, E", "G y-MM-dd, E – y-MM-dd, E", null, null, null, null, null } },
+    .{ .skeleton = "GyM", .patterns = .{ "G y-MM – G y-MM", "G y-MM – y-MM", "G y-MM – y-MM", null, null, null, null, null, null } },
+    .{ .skeleton = "M", .patterns = .{ null, null, "MM–MM", null, null, null, null, null, null } },
+    .{ .skeleton = "hv", .patterns = .{ null, null, null, null, "h a – h a v", "h–h a v", null, null, null } },
+    .{ .skeleton = "GyMMMEd", .patterns = .{ "G y MMM d, E – G y MMM d, E", "G y MMM d, E – y MMM d, E", "G y MMM d, E – MMM d, E", "G y MMM d, E – MMM d, E", null, null, null, null, null } },
+    .{ .skeleton = "GyMMM", .patterns = .{ "G y MMM – G y MMM", "G y MMM – y MMM", "G y MMM–MMM", null, null, null, null, null, null } },
+    .{ .skeleton = "GyMd", .patterns = .{ "G y-MM-dd – G y-MM-dd", "G y-MM-dd – y-MM-dd", "G y-MM-dd – y-MM-dd", "G y-MM-dd – y-MM-dd", null, null, null, null, null } },
+    .{ .skeleton = "yMMMM", .patterns = .{ null, "y MMMM – y MMMM", "y MMMM–MMMM", null, null, null, null, null, null } },
+    .{ .skeleton = "yMEd", .patterns = .{ null, "y-MM-dd, E – y-MM-dd, E", "y-MM-dd, E – y-MM-dd, E", "y-MM-dd, E – y-MM-dd, E", null, null, null, null, null } },
+    .{ .skeleton = "yMMMEd", .patterns = .{ null, "y MMM d, E – y MMM d, E", "y MMM d, E – MMM d, E", "y MMM d, E – MMM d, E", null, null, null, null, null } },
+    .{ .skeleton = "yMd", .patterns = .{ null, "y-MM-dd – y-MM-dd", "y-MM-dd – y-MM-dd", "y-MM-dd – y-MM-dd", null, null, null, null, null } },
+    .{ .skeleton = "H", .patterns = .{ null, null, null, null, null, "HH–HH", null, null, null } },
+    .{ .skeleton = "yMMMd", .patterns = .{ null, "y MMM d – y MMM d", "y MMM d – MMM d", "y MMM d–d", null, null, null, null, null } },
+    .{ .skeleton = "Bhm", .patterns = .{ null, null, null, null, "h:mm B – h:mm B", "h:mm–h:mm B", "h:mm–h:mm B", null, null } },
+    .{ .skeleton = "Md", .patterns = .{ null, null, "MM-dd – MM-dd", "MM-dd – MM-dd", null, null, null, null, null } },
+    .{ .skeleton = "Gy", .patterns = .{ "G y – G y", "y–y", null, null, null, null, null, null, null } },
+};
+pub const iso8601_interval_fallback = "{0} – {1}";

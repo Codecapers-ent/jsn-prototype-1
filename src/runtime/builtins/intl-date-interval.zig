@@ -15,6 +15,7 @@ const time_zone = @import("intl-time-zone.zig");
 
 const Text = date_pattern.Text;
 const Output = date_format.Output;
+const CalendarSystem = date_pattern.CalendarSystem;
 const Calendar = date_format.Calendar;
 
 //
@@ -89,15 +90,15 @@ fn widths_of(skeleton: []const u8) Widths {
     return widths;
 }
 
-fn interval_patterns_of(skeleton: []const u8) ?*const [9]?[]const u8 {
-    for (&table.intervals) |*entry| {
+fn interval_patterns_of(skeleton: []const u8, system: CalendarSystem) ?*const [9]?[]const u8 {
+    for (system.data().intervals) |*entry| {
         if (std.mem.eql(u8, entry.skeleton, skeleton)) return &entry.patterns;
     }
     return null;
 }
 
-fn interval_pattern(skeleton: []const u8, unit: Unit) ?[]const u8 {
-    const patterns = interval_patterns_of(skeleton) orelse return null;
+fn interval_pattern(skeleton: []const u8, unit: Unit, system: CalendarSystem) ?[]const u8 {
+    const patterns = interval_patterns_of(skeleton, system) orelse return null;
     return patterns[@intFromEnum(unit)];
 }
 
@@ -109,7 +110,7 @@ const BestSkeleton = struct { skeleton: []const u8, difference: i8 };
 // the skeleton's z, k, K, a or b had to be swapped for v, H, h or dropped, and -1 for fields that
 // differ.
 //
-fn best_skeleton(skeleton: []const u8) ?BestSkeleton {
+fn best_skeleton(skeleton: []const u8, system: CalendarSystem) ?BestSkeleton {
     var copy: Text = .{};
     var replaced = false;
     for (skeleton) |letter| {
@@ -130,7 +131,7 @@ fn best_skeleton(skeleton: []const u8) ?BestSkeleton {
     var best: ?[]const u8 = null;
     var best_distance: i32 = std.math.maxInt(i32);
     var difference: i8 = 0;
-    for (&table.intervals) |*entry| {
+    for (system.data().intervals) |*entry| {
         const widths = widths_of(entry.skeleton);
         var distance: i32 = 0;
         var field_difference: i8 = 1;
@@ -313,6 +314,7 @@ fn widen(result: *Text, letter: u8, count: usize, best_widths: *const Widths, in
 pub const IntervalFormat = struct {
     skeleton: Text,
     hour_letter: u8,
+    calendar: CalendarSystem,
     date_format: Text,
     date_pattern: ?Text = null,
     time_pattern: ?Text = null,
@@ -320,7 +322,7 @@ pub const IntervalFormat = struct {
     infos: [9]PatternInfo = [_]PatternInfo{.{}} ** 9,
 
     fn best_pattern(format: *const IntervalFormat, skeleton: []const u8) Text {
-        return date_pattern.best_pattern(skeleton, format.hour_letter, .{});
+        return date_pattern.best_pattern(skeleton, format.hour_letter, .{ .calendar = format.calendar });
     }
 
     fn set_pattern_info(format: *IntervalFormat, unit: Unit, first: ?[]const u8, second: ?[]const u8, later_first: bool) void {
@@ -351,11 +353,11 @@ pub const IntervalFormat = struct {
         var skeleton = skeleton_in;
         var best = best_in;
         var difference = difference_in;
-        var pattern = interval_pattern(best, unit);
+        var pattern = interval_pattern(best, unit, format.calendar);
         if (pattern == null) {
             if (is_unit_ignored(best, unit)) return false;
             if (unit == .am_pm) {
-                if (interval_pattern(best, .hour)) |hour_pattern| {
+                if (interval_pattern(best, .hour, format.calendar)) |hour_pattern| {
                     const suppress = std.mem.indexOfScalar(u8, format.skeleton.slice(), 'J') != null;
                     const adjusted = adjust_field_width(skeleton, best, hour_pattern, difference, suppress);
                     format.set_whole_pattern(unit, adjusted.slice());
@@ -368,12 +370,12 @@ pub const IntervalFormat = struct {
                 prepend(extended_best.?, letter);
                 skeleton = extended_skeleton.slice();
                 best = extended_best.?.slice();
-                pattern = interval_pattern(best, unit);
+                pattern = interval_pattern(best, unit, format.calendar);
                 if (pattern == null and difference == 0) {
-                    if (best_skeleton(best)) |found| {
+                    if (best_skeleton(best, format.calendar)) |found| {
                         difference = found.difference;
                         if (found.difference != -1) {
-                            pattern = interval_pattern(found.skeleton, unit);
+                            pattern = interval_pattern(found.skeleton, unit, format.calendar);
                             best = found.skeleton;
                         }
                     } else {
@@ -399,7 +401,7 @@ pub const IntervalFormat = struct {
 
     fn set_separate_date_time(format: *IntervalFormat, date_skeleton: []const u8, time_skeleton: []const u8) bool {
         const skeleton = if (time_skeleton.len != 0) time_skeleton else date_skeleton;
-        const found = best_skeleton(skeleton) orelse return false;
+        const found = best_skeleton(skeleton, format.calendar) orelse return false;
         if (date_skeleton.len != 0) format.date_pattern = format.best_pattern(date_skeleton);
         if (time_skeleton.len != 0) format.time_pattern = format.best_pattern(time_skeleton);
         if (found.difference == -1) return false;
@@ -443,14 +445,15 @@ pub const IntervalFormat = struct {
     }
 
     //
-    // DateIntervalFormat::createInstance(skeleton, locale) for English, whose hour cycle gives the
-    // hour letter.
+    // DateIntervalFormat::createInstance(skeleton, locale) for English in a calendar, whose hour
+    // cycle gives the hour letter.
     //
-    pub fn init(skeleton: []const u8, hour_letter: u8) IntervalFormat {
+    pub fn init(skeleton: []const u8, hour_letter: u8, calendar: CalendarSystem) IntervalFormat {
         var format: IntervalFormat = .{
             .skeleton = Text.of(skeleton),
             .hour_letter = hour_letter,
-            .date_format = date_pattern.best_pattern(skeleton, hour_letter, .{}),
+            .calendar = calendar,
+            .date_format = date_pattern.best_pattern(skeleton, hour_letter, .{ .calendar = calendar }),
         };
         const converted = format.normalize_hour_metacharacters(skeleton);
         const parts = split_skeleton(converted.slice());
@@ -634,7 +637,7 @@ pub const IntervalFormat = struct {
             var first_index: i8 = 0;
             if (zero < one) {
                 output.append_literal(date_time[0..zero]);
-                first_index = fallback_range(output, from, to, format.time_pattern.?.slice());
+                first_index = fallback_range(output, from, to, format.time_pattern.?.slice(), format.calendar.data().interval_fallback);
                 output.append_literal(date_time[zero + 3 .. one]);
                 date_format.append(output, format.date_pattern.?.slice(), from);
                 output.append_literal(date_time[one + 3 ..]);
@@ -642,20 +645,19 @@ pub const IntervalFormat = struct {
                 output.append_literal(date_time[0..one]);
                 date_format.append(output, format.date_pattern.?.slice(), from);
                 output.append_literal(date_time[one + 3 .. zero]);
-                first_index = fallback_range(output, from, to, format.time_pattern.?.slice());
+                first_index = fallback_range(output, from, to, format.time_pattern.?.slice(), format.calendar.data().interval_fallback);
                 output.append_literal(date_time[zero + 3 ..]);
             }
             return first_index;
         }
-        return fallback_range(output, from, to, pattern);
+        return fallback_range(output, from, to, pattern, format.calendar.data().interval_fallback);
     }
 };
 
 //
 // Both dates in full, joined by the fallback pattern "{0} – {1}".
 //
-fn fallback_range(output: *Output, from: Calendar, to: Calendar, pattern: []const u8) i8 {
-    const template = table.interval_fallback;
+fn fallback_range(output: *Output, from: Calendar, to: Calendar, pattern: []const u8, template: []const u8) i8 {
     const zero = std.mem.indexOf(u8, template, "{0}").?;
     const one = std.mem.indexOf(u8, template, "{1}").?;
     output.append_literal(template[0..zero]);

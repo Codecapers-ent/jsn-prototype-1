@@ -36,4 +36,8 @@ attempt("hour unit", () => month.until("2026-07", { smallestUnit: "hour" }));
 attempt("empty with", () => month.with({}));
 attempt("no day", () => month.toPlainDate({}));
 attempt("valueOf", () => month.valueOf());
+// toLocaleString needs the year-month's own calendar, iso8601, and leaves out the day.
+console.log(month.toLocaleString("en", { calendar: "iso8601" }), month.toLocaleString("en-u-ca-iso8601", { dateStyle: "full" }));
+attempt("Gregorian calendar", () => month.toLocaleString("en"));
+attempt("day alone", () => month.toLocaleString("en", { calendar: "iso8601", day: "numeric" }));
 attempt("not a year-month", () => Temporal.PlainYearMonth.from(5));

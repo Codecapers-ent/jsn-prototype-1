@@ -11,6 +11,62 @@ const std = @import("std");
 const table = @import("intl-date-table.zig");
 
 //
+// A calendar Intl.DateTimeFormat supports, and the pattern data English formats it with: the
+// Gregorian calendar's own, or root's ISO 8601 data, which English has none of its own for.
+// Both calendars count days and months the same way; they differ only in their patterns.
+//
+pub const CalendarSystem = enum {
+    gregory,
+    iso8601,
+
+    //
+    // The calendar named by a supported calendar identifier, the Gregorian one for any other.
+    //
+    pub fn of_name(name: []const u8) CalendarSystem {
+        std.debug.assert(name.len < 1024);
+        if (std.mem.eql(u8, name, "iso8601")) {
+            return .iso8601;
+        }
+        return .gregory;
+    }
+
+    pub fn data(system: CalendarSystem) *const CalendarData {
+        std.debug.assert(@intFromEnum(system) < calendar_data.len);
+        return &calendar_data[@intFromEnum(system)];
+    }
+};
+
+//
+// One calendar's patterns: the standard time and date patterns, the skeleton table, the append
+// items and the interval patterns. The glue between a date and a time is always English's
+// Gregorian glue, as ICU gives it.
+//
+pub const CalendarData = struct {
+    patterns: *const [8][]const u8,
+    available_formats: []const [2][]const u8,
+    append_items: *const [16]?[]const u8,
+    intervals: []const table.Interval,
+    interval_fallback: []const u8,
+};
+
+const calendar_data = [2]CalendarData{
+    .{
+        .patterns = &table.patterns,
+        .available_formats = &table.available_formats,
+        .append_items = &table.append_items,
+        .intervals = &table.intervals,
+        .interval_fallback = table.interval_fallback,
+    },
+    .{
+        .patterns = &table.iso8601_patterns,
+        .available_formats = &table.iso8601_available_formats,
+        .append_items = &table.iso8601_append_items,
+        .intervals = &table.iso8601_intervals,
+        .interval_fallback = table.iso8601_interval_fallback,
+    },
+};
+
+//
 // A short string with its storage inline. Patterns are short, so a fixed capacity is enough;
 // anything past it is cut off.
 //
@@ -504,17 +560,21 @@ const Map = struct {
     }
 };
 
-fn build_map() Map {
-    @setEvalBranchQuota(10_000_000);
+fn build_map(system: CalendarSystem) Map {
+    @setEvalBranchQuota(20_000_000);
+    const data = system.data();
     var map: Map = .{};
     for (canonical_items, 0..) |_, i| map.add(canonical_items[i .. i + 1], null, false);
-    for (table.date_time_patterns[0..8]) |pattern| map.add(pattern, null, false);
-    for (table.available_formats) |entry| map.add(entry[1], entry[0], true);
+    for (data.patterns) |pattern| map.add(pattern, null, false);
+    for (data.available_formats) |entry| map.add(entry[1], entry[0], true);
     map.order();
     return map;
 }
 
-const pattern_map: Map = build_map();
+//
+// Each calendar's table, by CalendarSystem.
+//
+const pattern_maps = [2]Map{ build_map(.gregory), build_map(.iso8601) };
 
 pub const Options = struct {
     //
@@ -522,6 +582,11 @@ pub const Options = struct {
     // for components; otherwise the matched pattern's width is kept.
     //
     match_hour_length: bool = false,
+
+    //
+    // The calendar whose skeleton table and append items to use.
+    //
+    calendar: CalendarSystem = .gregory,
 };
 
 const fix_fractional_seconds = 1 << 1;
@@ -544,6 +609,7 @@ const Search = struct {
         var best: []const u8 = "";
         var temporary: Distance = .{};
         specified.* = null;
+        const pattern_map = &pattern_maps[@intFromEnum(search.options.calendar)];
         for (pattern_map.entries[0..pattern_map.count]) |*trial| {
             const distance = distance_between(&search.request, &trial.skeleton, include_mask, &temporary);
             if (distance < best_distance or (distance == best_distance and best_missing < temporary.missing)) {
@@ -655,7 +721,7 @@ const Search = struct {
             const top = top_bit(found);
             // ICU fills a field without an append item with "{0} ├{2}: {1}┤", and a field
             // without a display name with "F" and its number.
-            const item = table.append_items[top] orelse "{0} \u{251C}{2}: {1}\u{2524}";
+            const item = search.options.calendar.data().append_items[top] orelse "{0} \u{251C}{2}: {1}\u{2524}";
             var name: Text = .{};
             name.append("'");
             if (field_names[top].len == 0) {

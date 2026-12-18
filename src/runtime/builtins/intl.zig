@@ -547,7 +547,7 @@ pub const sanctioned_units = [_][]const u8{
 // The calendars, collations and numbering systems jsn's services support (the time zones are
 // intl-time-zone.zig's).
 //
-pub const supported_calendars = [_][]const u8{"gregory"};
+pub const supported_calendars = [_][]const u8{ "gregory", "iso8601" };
 pub const supported_collations = [_][]const u8{};
 pub const supported_numbering_systems = [_][]const u8{"latn"};
 
