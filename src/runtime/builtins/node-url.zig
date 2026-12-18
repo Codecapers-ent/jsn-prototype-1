@@ -2516,8 +2516,6 @@ pub fn url_to_http_options_body(rt: *Runtime, call: *const NativeCall) Thrown!Va
     if (url.port) |port| {
         const number = value_module.from_number(@floatFromInt(port));
         node_modules.define_enumerable(rt, made, "port", number);
-    } else {
-        node_modules.define_enumerable(rt, made, "port", null_value);
     }
     if (url.includes_credentials()) {
         const username = parser.percent_decode(allocator, url.username) catch out_of_memory(rt);

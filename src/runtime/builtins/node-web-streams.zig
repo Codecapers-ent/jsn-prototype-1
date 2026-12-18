@@ -185,7 +185,8 @@ pub fn call_method(
     arguments: []const Value,
 ) Thrown!Value {
     assert(name.len > 0);
-    assert(value_module.is_object(target));
+    assert(target != undefined_value);
+    assert(target != null_value);
     return node_shared.call_method(rt, target, name, arguments);
 }
 
@@ -1690,7 +1691,7 @@ pub fn reader_release(rt: *Runtime, reader_record: Value) Thrown!Value {
     if (record == undefined_value) {
         return undefined_value;
     }
-    const made = try make_type_error(rt, "Reader was released");
+    const made = try make_type_error(rt, "Invalid state: Releasing reader");
     const requests = field(rt, reader_record, "readRequests");
     while (try list_length(rt, requests) > 0) {
         const request = try list_shift(rt, requests);
@@ -1704,8 +1705,16 @@ pub fn reader_release(rt: *Runtime, reader_record: Value) Thrown!Value {
         promise.reject_promise(rt, reject, made);
     }
     set_field(rt, record, "byobRequest", null_value);
-    const closed = field(rt, reader_record, "closedPromise");
-    promise.reject_promise(rt, closed, made);
+    const closed_error = try make_type_error(rt, "Invalid state: Reader released");
+    if (field_is_text(rt, record, "state", "readable")) {
+        const closed = field(rt, reader_record, "closedPromise");
+        promise.reject_promise(rt, closed, closed_error);
+    } else {
+        const closed = promise.create_intrinsic_promise(rt);
+        set_field(rt, reader_record, "closedPromise", closed);
+        try mark_handled(rt, closed);
+        promise.reject_promise(rt, closed, closed_error);
+    }
     set_field(rt, record, "reader", undefined_value);
     set_field(rt, record, "readerRecord", undefined_value);
     set_field(rt, reader_record, "streamRecord", undefined_value);
@@ -2832,7 +2841,7 @@ pub fn default_reader_read(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     };
     const record = field(rt, reader_record, "streamRecord");
     if (record == undefined_value) {
-        const made = try make_type_error(rt, "Reader was released");
+        const made = try make_type_error(rt, "Invalid state: The reader is not attached to a stream");
         return promise_reject(rt, made);
     }
     assert(value_module.is_object(record));
@@ -2860,7 +2869,7 @@ pub fn byob_reader_read(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     };
     const record = field(rt, reader_record, "streamRecord");
     if (record == undefined_value) {
-        const made = try make_type_error(rt, "Reader was released");
+        const made = try make_type_error(rt, "Invalid state: The reader is not attached to a stream");
         return promise_reject(rt, made);
     }
     const view = argument(call, 0);
@@ -2981,7 +2990,7 @@ pub fn reader_cancel(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     const record = field(rt, reader_record, "streamRecord");
     if (record == undefined_value) {
-        const made = try make_type_error(rt, "Reader was released");
+        const made = try make_type_error(rt, "Invalid state: The reader is not attached to a stream");
         return promise_reject(rt, made);
     }
     assert(value_module.is_object(record));

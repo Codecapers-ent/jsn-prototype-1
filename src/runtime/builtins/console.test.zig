@@ -423,3 +423,505 @@ fn text_of(rt: *runtime_state.Runtime, value: value_module.Value) []const u8 {
     inspect.append_string_units(rt, &text, value);
     return text.items;
 }
+
+//
+// The tests below drive node:console through the native module harness, as a
+// compiled program importing the module does, with recording streams in place of
+// the process streams so no test writes to the test process's own output.
+//
+const mod_function = @import("../function.zig");
+const mod_node_shared = @import("node-shared.zig");
+const mod_object = @import("../object.zig");
+const mod_string = @import("../string.zig");
+const node_modules_test = @import("node-modules.test.zig");
+
+const mod_testing = std.testing;
+const mod_runtime = runtime_state.Runtime;
+const mod_value = value_module.Value;
+const mod_undefined = value_module.undefined_value;
+
+//
+// Returns property `name` of `target` for the module tests.
+//
+fn mod_prop(rt: *mod_runtime, target: mod_value, name: []const u8) !mod_value {
+    return mod_node_shared.property(rt, target, name);
+}
+
+//
+// Returns a string value for Latin-1 text for the module tests.
+//
+fn mod_text(rt: *mod_runtime, bytes: []const u8) mod_value {
+    return test_runtime.text(rt, bytes);
+}
+
+//
+// Calls method `name` of `target` and returns its outcome.
+//
+fn mod_call(
+    rt: *mod_runtime,
+    target: mod_value,
+    name: []const u8,
+    arguments: []const mod_value,
+) test_runtime.Outcome {
+    return test_runtime.outcome_of(
+        rt,
+        mod_node_shared.call_method(rt, target, name, arguments),
+    );
+}
+
+//
+// Checks that `outcome` returned undefined, as a console method does.
+//
+fn mod_expect_undefined(outcome: test_runtime.Outcome) !void {
+    try mod_testing.expect(outcome == .value);
+    try mod_testing.expectEqual(mod_undefined, outcome.value);
+}
+
+//
+// Checks that `outcome` threw an error whose name is `name` and whose code is
+// `code`, when a code is given.
+//
+fn mod_expect_thrown(
+    rt: *mod_runtime,
+    outcome: test_runtime.Outcome,
+    name: []const u8,
+    code: ?[]const u8,
+) !void {
+    try mod_testing.expect(outcome == .thrown);
+    const error_name = try mod_prop(rt, outcome.thrown, "name");
+    try mod_testing.expect(mod_string.equals_latin1(rt, error_name, name));
+    if (code) |expected| {
+        const error_code = try mod_prop(rt, outcome.thrown, "code");
+        try mod_testing.expect(mod_string.equals_latin1(rt, error_code, expected));
+    }
+}
+
+//
+// The write method of a recording stream: records the text it is given in the
+// array the function holds as its state, and gives true.
+//
+fn mod_stream_write(
+    rt: *mod_runtime,
+    call: *const define.NativeCall,
+) runtime_state.Thrown!mod_value {
+    const chunks = mod_node_shared.state_of(call);
+    _ = try mod_node_shared.array_push(rt, chunks, define.argument(call, 0));
+    return value_module.true_value;
+}
+
+//
+// The once and removeListener methods of a recording stream: they accept the
+// error handler a console adds and takes off, and give true.
+//
+fn mod_stream_listen(
+    rt: *mod_runtime,
+    call: *const define.NativeCall,
+) runtime_state.Thrown!mod_value {
+    _ = rt;
+    _ = call;
+    return value_module.true_value;
+}
+
+//
+// Makes a recording stream and the array of text chunks written to it.
+//
+fn mod_stream(rt: *mod_runtime) struct { stream: mod_value, chunks: mod_value } {
+    const chunks = mod_node_shared.make_array(rt);
+    const stream = mod_object.create_plain_object(rt);
+    const write = mod_node_shared.make_plain_function(rt, mod_stream_write, "write", 1, chunks);
+    const once = mod_node_shared.make_plain_function(rt, mod_stream_listen, "once", 2, chunks);
+    const remove = mod_node_shared.make_plain_function(
+        rt,
+        mod_stream_listen,
+        "removeListener",
+        2,
+        chunks,
+    );
+    mod_node_shared.define_data(rt, stream, "write", write, 7);
+    mod_node_shared.define_data(rt, stream, "once", once, 7);
+    mod_node_shared.define_data(rt, stream, "removeListener", remove, 7);
+    return .{ .stream = stream, .chunks = chunks };
+}
+
+//
+// Returns the text written to a recording stream, joined into one buffer the
+// caller frees with the runtime's system allocator.
+//
+fn mod_written(rt: *mod_runtime, chunks: mod_value) !inspect.Text {
+    var text: inspect.Text = .empty;
+    const count = try mod_node_shared.array_length(rt, chunks);
+    for (0..count) |index| {
+        const chunk = try mod_node_shared.array_at(rt, chunks, index);
+        inspect.append_string_units(rt, &text, chunk);
+    }
+    return text;
+}
+
+//
+// Makes a Console writing to recording streams, and gives the console and the
+// two chunk arrays.
+//
+fn mod_console(
+    rt: *mod_runtime,
+    class: mod_value,
+) !struct { made: mod_value, out: mod_value, err: mod_value } {
+    const out = mod_stream(rt);
+    const err = mod_stream(rt);
+    const options = mod_object.create_plain_object(rt);
+    mod_node_shared.define_data(rt, options, "stdout", out.stream, 7);
+    mod_node_shared.define_data(rt, options, "stderr", err.stream, 7);
+    const made = try mod_function.construct(rt, class, &.{options}, class);
+    return .{ .made = made, .out = out.chunks, .err = err.chunks };
+}
+
+test "node:console default export is the global console with node's members" {
+    //
+    // The default export is the global console, every named export is the member
+    // of that name, the global console's methods have length 0 as node's do, and
+    // Console is a constructor of length 1. The global console's own writing
+    // methods are not called here; the instance tests below cover them.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const global_console = modules.export_of("node:console", "default");
+    try mod_testing.expect(value_module.is_object(global_console));
+    try mod_testing.expectEqual(global_console, test_runtime.lookup(rt, "console"));
+    const names = [_][]const u8{
+        "log", "info", "debug", "warn", "error", "dir", "time", "timeEnd",
+        "timeLog", "trace", "assert", "clear", "count", "countReset", "group",
+        "groupEnd", "table", "dirxml", "groupCollapsed", "Console", "profile",
+        "profileEnd", "timeStamp", "context", "createTask",
+    };
+    for (names) |name| {
+        const held = try mod_prop(rt, global_console, name);
+        try mod_testing.expectEqual(modules.export_of("node:console", name), held);
+        try mod_testing.expect(mod_object.is_callable(held));
+        const held_name = try mod_prop(rt, held, "name");
+        try mod_testing.expect(mod_string.equals_latin1(rt, held_name, name));
+    }
+    for (names[0..19]) |name| {
+        const held = try mod_prop(rt, global_console, name);
+        const length = try mod_prop(rt, held, "length");
+        try mod_testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(length));
+    }
+    const class = modules.export_of("node:console", "Console");
+    try mod_testing.expectEqual(
+        @as(f64, 1),
+        value_module.to_number_unchecked(try mod_prop(rt, class, "length")),
+    );
+    const prototype = try mod_prop(rt, class, "prototype");
+    try mod_testing.expectEqual(class, try mod_prop(rt, prototype, "constructor"));
+    const instance_lengths = [_]struct { name: []const u8, length: f64 }{
+        .{ .name = "log", .length = 0 },
+        .{ .name = "dir", .length = 2 },
+        .{ .name = "table", .length = 2 },
+        .{ .name = "assert", .length = 1 },
+        .{ .name = "count", .length = 0 },
+        .{ .name = "group", .length = 0 },
+        .{ .name = "trace", .length = 0 },
+        .{ .name = "clear", .length = 0 },
+        .{ .name = "time", .length = 0 },
+    };
+    for (instance_lengths) |entry| {
+        const held = try mod_prop(rt, prototype, entry.name);
+        try mod_testing.expect(mod_object.is_callable(held));
+        const length = try mod_prop(rt, held, "length");
+        try mod_testing.expectEqual(entry.length, value_module.to_number_unchecked(length));
+    }
+    for ([_][]const u8{ "profile", "profileEnd", "timeStamp" }) |name| {
+        try mod_expect_undefined(mod_call(rt, global_console, name, &.{mod_text(rt, "mark")}));
+    }
+    const context = mod_call(rt, global_console, "context", &.{});
+    try mod_testing.expect(context == .value);
+    try mod_testing.expect(value_module.is_object(context.value));
+    for ([_][]const u8{ "log", "dir", "table", "groupEnd", "clear", "profile" }) |name| {
+        try mod_testing.expect(mod_object.is_callable(try mod_prop(rt, context.value, name)));
+    }
+    const task = mod_call(rt, global_console, "createTask", &.{mod_text(rt, "job")});
+    try mod_testing.expect(task == .value);
+    const run = try mod_prop(rt, task.value, "run");
+    try mod_testing.expect(mod_object.is_callable(run));
+    const ran = try mod_function.call(
+        rt,
+        run,
+        mod_undefined,
+        &.{test_runtime.lookup(rt, "Object.is")},
+    );
+    try mod_testing.expectEqual(value_module.true_value, ran);
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, global_console, "createTask", &.{mod_text(rt, "")}),
+        "Error",
+        null,
+    );
+}
+
+test "a Console instance writes log, info, debug, warn and error to its streams" {
+    //
+    // log, info and debug write formatted lines to the stdout stream, warn and
+    // error write to the stderr stream, dir and dirxml inspect their argument,
+    // and every method gives undefined. A detached method still writes to its
+    // console's stream.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const class = modules.export_of("node:console", "Console");
+    const made = try mod_console(rt, class);
+    const prototype = try mod_prop(rt, class, "prototype");
+    try mod_testing.expectEqual(prototype, try mod_object.get_prototype_of(rt, made.made));
+    try mod_expect_undefined(mod_call(rt, made.made, "log", &.{
+        mod_text(rt, "hello %s %d"),
+        mod_text(rt, "world"),
+        test_runtime.number(42),
+    }));
+    try mod_expect_undefined(mod_call(rt, made.made, "info", &.{mod_text(rt, "info")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "debug", &.{mod_text(rt, "dbg")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "warn", &.{mod_text(rt, "careful")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "error", &.{
+        mod_text(rt, "bad %s"),
+        mod_text(rt, "x"),
+    }));
+    const object_value = try test_runtime.call_value(
+        rt,
+        "JSON.parse",
+        mod_undefined,
+        &.{mod_text(rt, "{\"a\":1}")},
+    );
+    try mod_expect_undefined(mod_call(rt, made.made, "dir", &.{object_value}));
+    try mod_expect_undefined(mod_call(rt, made.made, "dir", &.{mod_text(rt, "str")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "dirxml", &.{object_value}));
+    try mod_expect_undefined(mod_call(rt, made.made, "log", &.{}));
+    const log = try mod_prop(rt, made.made, "log");
+    const detached = test_runtime.outcome_of(rt, mod_function.call(
+        rt,
+        log,
+        mod_undefined,
+        &.{mod_text(rt, "detached")},
+    ));
+    try mod_expect_undefined(detached);
+    var out = try mod_written(rt, made.out);
+    defer out.deinit(runtime_state.system_allocator(rt));
+    try mod_testing.expectEqualStrings(
+        "hello world 42\ninfo\ndbg\n{ a: 1 }\n'str'\n{ a: 1 }\n\ndetached\n",
+        out.items,
+    );
+    var err = try mod_written(rt, made.err);
+    defer err.deinit(runtime_state.system_allocator(rt));
+    try mod_testing.expectEqualStrings("careful\nbad x\n", err.items);
+}
+
+test "a Console instance counts, asserts, groups and times" {
+    //
+    // count writes the label with its count, countReset starts the label again,
+    // a passing assert writes nothing and a failing one writes the assertion
+    // line to stderr, group indents the lines inside it and groupEnd takes the
+    // indentation off, and time, timeLog and timeEnd write the label with a
+    // duration. clear on a stream that is not a terminal writes nothing.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const class = modules.export_of("node:console", "Console");
+    const made = try mod_console(rt, class);
+    try mod_expect_undefined(mod_call(rt, made.made, "count", &.{mod_text(rt, "x")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "count", &.{mod_text(rt, "x")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "count", &.{}));
+    try mod_expect_undefined(mod_call(rt, made.made, "countReset", &.{mod_text(rt, "x")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "count", &.{mod_text(rt, "x")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "assert", &.{
+        value_module.true_value,
+        mod_text(rt, "no"),
+    }));
+    try mod_expect_undefined(mod_call(rt, made.made, "assert", &.{
+        value_module.false_value,
+        mod_text(rt, "failed %d"),
+        test_runtime.number(7),
+    }));
+    try mod_expect_undefined(mod_call(rt, made.made, "assert", &.{value_module.false_value}));
+    try mod_expect_undefined(mod_call(rt, made.made, "group", &.{mod_text(rt, "grp")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "log", &.{mod_text(rt, "inside")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "groupEnd", &.{}));
+    try mod_expect_undefined(mod_call(rt, made.made, "groupCollapsed", &.{mod_text(rt, "gc")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "log", &.{mod_text(rt, "in2")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "groupEnd", &.{}));
+    try mod_expect_undefined(mod_call(rt, made.made, "groupEnd", &.{}));
+    try mod_expect_undefined(mod_call(rt, made.made, "log", &.{mod_text(rt, "outside")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "clear", &.{}));
+    try mod_expect_undefined(mod_call(rt, made.made, "time", &.{mod_text(rt, "t")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "timeLog", &.{
+        mod_text(rt, "t"),
+        mod_text(rt, "extra"),
+    }));
+    try mod_expect_undefined(mod_call(rt, made.made, "timeEnd", &.{mod_text(rt, "t")}));
+    try mod_expect_undefined(mod_call(rt, made.made, "trace", &.{mod_text(rt, "where")}));
+    var out = try mod_written(rt, made.out);
+    defer out.deinit(runtime_state.system_allocator(rt));
+    const expected_head = "x: 1\nx: 2\ndefault: 1\nx: 1\ngrp\n  inside\ngc\n  in2\noutside\n";
+    try mod_testing.expect(std.mem.startsWith(u8, out.items, expected_head));
+    const rest = out.items[expected_head.len..];
+    try mod_testing.expect(std.mem.startsWith(u8, rest, "t: "));
+    try mod_testing.expect(std.mem.indexOf(u8, rest, " extra\n") != null);
+    try mod_testing.expect(std.mem.indexOf(u8, rest, "\nt: ") != null);
+    var err = try mod_written(rt, made.err);
+    defer err.deinit(runtime_state.system_allocator(rt));
+    try mod_testing.expect(std.mem.startsWith(
+        u8,
+        err.items,
+        "Assertion failed: failed 7\nAssertion failed\nTrace: where",
+    ));
+}
+
+test "a Console instance draws tables" {
+    //
+    // table draws node's box table for an array of objects, for an array of
+    // values, for an object and for a column list, to the stdout stream.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const class = modules.export_of("node:console", "Console");
+    const made = try mod_console(rt, class);
+    const rows = try test_runtime.call_value(rt, "JSON.parse", mod_undefined, &.{
+        mod_text(rt, "[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":\"y\"}]"),
+    });
+    try mod_expect_undefined(mod_call(rt, made.made, "table", &.{rows}));
+    const values = try test_runtime.call_value(rt, "JSON.parse", mod_undefined, &.{
+        mod_text(rt, "[1,2]"),
+    });
+    try mod_expect_undefined(mod_call(rt, made.made, "table", &.{values}));
+    const record = try test_runtime.call_value(rt, "JSON.parse", mod_undefined, &.{
+        mod_text(rt, "{\"a\":1}"),
+    });
+    try mod_expect_undefined(mod_call(rt, made.made, "table", &.{record}));
+    const columns = try test_runtime.call_value(rt, "JSON.parse", mod_undefined, &.{
+        mod_text(rt, "[\"a\"]"),
+    });
+    try mod_expect_undefined(mod_call(rt, made.made, "table", &.{ rows, columns }));
+    var out = try mod_written(rt, made.out);
+    defer out.deinit(runtime_state.system_allocator(rt));
+    const first_table = "\u{250c}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}" ++
+        "\u{2500}\u{2500}\u{252c}\u{2500}\u{2500}\u{2500}\u{252c}\u{2500}\u{2500}\u{2500}" ++
+        "\u{2500}\u{2500}\u{2510}\n";
+    try mod_testing.expect(std.mem.startsWith(u8, out.items, first_table));
+    try mod_testing.expect(std.mem.indexOf(u8, out.items, "(index)") != null);
+    try mod_testing.expect(std.mem.indexOf(u8, out.items, "'x'") != null);
+    try mod_testing.expect(std.mem.indexOf(u8, out.items, "Values") != null);
+    var err = try mod_written(rt, made.err);
+    defer err.deinit(runtime_state.system_allocator(rt));
+    try mod_testing.expectEqualStrings("", err.items);
+}
+
+test "the Console constructor options and errors" {
+    //
+    // A console is made from an options object, from two streams, and without
+    // new, with groupIndentation and colorMode taken from the options. No
+    // stream, a bad colorMode and a bad groupIndentation throw node's coded
+    // errors.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const class = modules.export_of("node:console", "Console");
+    const out = mod_stream(rt);
+    const err = mod_stream(rt);
+    const positional = try mod_function.construct(
+        rt,
+        class,
+        &.{ out.stream, err.stream },
+        class,
+    );
+    try mod_expect_undefined(mod_call(rt, positional, "log", &.{mod_text(rt, "positional")}));
+    var written = try mod_written(rt, out.chunks);
+    defer written.deinit(runtime_state.system_allocator(rt));
+    try mod_testing.expectEqualStrings("positional\n", written.items);
+    const options = mod_object.create_plain_object(rt);
+    const out2 = mod_stream(rt);
+    mod_node_shared.define_data(rt, options, "stdout", out2.stream, 7);
+    mod_node_shared.define_data(rt, options, "groupIndentation", test_runtime.number(4), 7);
+    mod_node_shared.define_data(rt, options, "colorMode", value_module.false_value, 7);
+    mod_node_shared.define_data(rt, options, "ignoreErrors", value_module.true_value, 7);
+    const called = test_runtime.outcome_of(rt, mod_function.call(
+        rt,
+        class,
+        mod_undefined,
+        &.{options},
+    ));
+    try mod_testing.expect(called == .value);
+    try mod_expect_undefined(mod_call(rt, called.value, "group", &.{mod_text(rt, "g")}));
+    try mod_expect_undefined(mod_call(rt, called.value, "log", &.{mod_text(rt, "deep")}));
+    try mod_expect_undefined(mod_call(rt, called.value, "groupEnd", &.{}));
+    var written2 = try mod_written(rt, out2.chunks);
+    defer written2.deinit(runtime_state.system_allocator(rt));
+    try mod_testing.expectEqualStrings("g\n    deep\n", written2.items);
+    const empty = mod_object.create_plain_object(rt);
+    try mod_expect_thrown(
+        rt,
+        test_runtime.outcome_of(rt, mod_function.construct(rt, class, &.{empty}, class)),
+        "TypeError",
+        "ERR_CONSOLE_WRITABLE_STREAM",
+    );
+    try mod_expect_thrown(
+        rt,
+        test_runtime.outcome_of(rt, mod_function.construct(rt, class, &.{}, class)),
+        "TypeError",
+        "ERR_CONSOLE_WRITABLE_STREAM",
+    );
+    const bad_color = mod_object.create_plain_object(rt);
+    mod_node_shared.define_data(rt, bad_color, "stdout", out.stream, 7);
+    mod_node_shared.define_data(rt, bad_color, "colorMode", mod_text(rt, "bogus"), 7);
+    try mod_expect_thrown(
+        rt,
+        test_runtime.outcome_of(rt, mod_function.construct(rt, class, &.{bad_color}, class)),
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+    );
+    const bad_indent = mod_object.create_plain_object(rt);
+    mod_node_shared.define_data(rt, bad_indent, "stdout", out.stream, 7);
+    mod_node_shared.define_data(rt, bad_indent, "groupIndentation", test_runtime.number(-1), 7);
+    try mod_expect_thrown(
+        rt,
+        test_runtime.outcome_of(rt, mod_function.construct(rt, class, &.{bad_indent}, class)),
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+    );
+    const fractional = mod_object.create_plain_object(rt);
+    mod_node_shared.define_data(rt, fractional, "stdout", out.stream, 7);
+    mod_node_shared.define_data(rt, fractional, "groupIndentation", test_runtime.number(1.5), 7);
+    try mod_expect_thrown(
+        rt,
+        test_runtime.outcome_of(rt, mod_function.construct(rt, class, &.{fractional}, class)),
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+    );
+    const text_indent = mod_object.create_plain_object(rt);
+    mod_node_shared.define_data(rt, text_indent, "stdout", out.stream, 7);
+    mod_node_shared.define_data(rt, text_indent, "groupIndentation", mod_text(rt, "x"), 7);
+    try mod_expect_thrown(
+        rt,
+        test_runtime.outcome_of(rt, mod_function.construct(rt, class, &.{text_indent}, class)),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+}

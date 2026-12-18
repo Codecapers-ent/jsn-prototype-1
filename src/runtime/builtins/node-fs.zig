@@ -396,7 +396,7 @@ pub fn throw_invalid_arg_value(
     return node_shared.throw_node_error(
         rt,
         constructor,
-        &.{ name_value, reason_value, received },
+        &.{ name_value, received, reason_value },
     );
 }
 
@@ -859,8 +859,8 @@ pub fn bytes_in_encoding(
 
 //
 // Checks encoding argument `value`: undefined, null or a string naming an
-// encoding Buffer knows, throwing node's error for another value. Returns the
-// encoding value to convert with, or undefined for the buffer encoding.
+// encoding Buffer knows or the buffer encoding, throwing node's error for
+// another value. Returns the encoding value to convert with.
 //
 pub fn read_encoding(
     rt: *Runtime,
@@ -875,13 +875,13 @@ pub fn read_encoding(
         const expected = node_shared.text_value(rt, "string");
         return throw_invalid_arg_type(rt, state, "encoding", expected, value);
     }
+    if (string.equals_latin1(rt, value, "buffer")) {
+        return value;
+    }
     const buffer = try node_shared.state_get(rt, state, "Buffer");
     const known = try call_method(rt, buffer, "isEncoding", &.{value});
     if (known != true_value) {
         return throw_invalid_arg_value(rt, state, "encoding", "is invalid encoding", value);
-    }
-    if (string.equals_latin1(rt, value, "buffer")) {
-        return undefined_value;
     }
     return value;
 }
@@ -1160,7 +1160,7 @@ pub fn flags_of_text(
     text: []const u8,
     given: Value,
 ) Thrown!OpenFlags {
-    assert(text.len > 0);
+    assert(given != value_module.empty_value);
     const read = platform_module.file_open_read;
     const write = platform_module.file_open_write;
     const append = platform_module.file_open_append;
@@ -2575,12 +2575,6 @@ pub fn op_stat(
     var throw_if_no_entry = true;
     if (args.len > 1) {
         try stat_options(rt, state, args[1], &bigint, &throw_if_no_entry);
-    }
-    if (is_fd_value(args[0])) {
-        const fd = try read_fd(rt, state, "fd", args[0]);
-        const stat = try stat_fd(rt, fd);
-        const made = try make_stats(rt, state, &stat, bigint);
-        return simple_result(rt, made);
     }
     var path = try read_path(rt, state, "path", args[0]);
     defer path.bytes.deinit(runtime_state.system_allocator(rt));
@@ -5914,6 +5908,7 @@ pub fn watch_poll(rt: *Runtime, state: Value, task: Value) Thrown!void {
                 event_type = "rename";
             }
             _ = try call_method(rt, watcher, "emit", &.{
+                node_shared.text_value(rt, "change"),
                 node_shared.text_value(rt, event_type),
                 field(rt, task, "filename"),
             });

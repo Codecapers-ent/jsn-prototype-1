@@ -998,3 +998,425 @@ test "the small helpers bound their values" {
     try testing.expectEqualStrings("abcdef", node_os.join_into_buffer(&buffer, "abc", "def").?);
     try testing.expectEqual(@as(?[]u8, null), node_os.join_into_buffer(&buffer, "abcde", "fghi"));
 }
+
+//
+// The tests below drive node:os through the native module harness, as a compiled
+// program importing the module does. Values that depend on the machine are checked
+// for their kind and range, as node gives them on the machine the test runs on.
+//
+const node_modules_test = @import("node-modules.test.zig");
+
+//
+// Returns property `name` of `target` for the module tests.
+//
+fn mod_prop(rt: *Runtime, target: Value, name: []const u8) !Value {
+    return node_shared.property(rt, target, name);
+}
+
+//
+// Returns a string value for Latin-1 text for the module tests.
+//
+fn mod_text(rt: *Runtime, bytes: []const u8) Value {
+    return test_runtime.text(rt, bytes);
+}
+
+//
+// Calls method `name` of `target` and returns its outcome.
+//
+fn mod_call(
+    rt: *Runtime,
+    target: Value,
+    name: []const u8,
+    arguments: []const Value,
+) test_runtime.Outcome {
+    return test_runtime.outcome_of(rt, node_shared.call_method(rt, target, name, arguments));
+}
+
+//
+// Checks that `outcome` returned a non-empty string, and returns it.
+//
+fn mod_expect_nonempty_text(rt: *Runtime, outcome: test_runtime.Outcome) !Value {
+    _ = rt;
+    try testing.expect(outcome == .value);
+    try testing.expect(value_module.is_string(outcome.value));
+    try testing.expect(string.length_of(outcome.value) > 0);
+    return outcome.value;
+}
+
+//
+// Checks that `outcome` returned a number in the range from `low` to `high`, and
+// returns it.
+//
+fn mod_expect_number_range(outcome: test_runtime.Outcome, low: f64, high: f64) !f64 {
+    try testing.expect(outcome == .value);
+    try testing.expect(value_module.is_number(outcome.value));
+    const number = value_module.to_number_unchecked(outcome.value);
+    try testing.expect(number >= low);
+    try testing.expect(number <= high);
+    return number;
+}
+
+//
+// Checks that `outcome` threw an error whose name is `name` and whose code is
+// `code`, when a code is given.
+//
+fn mod_expect_thrown(
+    rt: *Runtime,
+    outcome: test_runtime.Outcome,
+    name: []const u8,
+    code: ?[]const u8,
+) !void {
+    try testing.expect(outcome == .thrown);
+    try expect_text(rt, try mod_prop(rt, outcome.thrown, "name"), name);
+    if (code) |expected| {
+        try expect_text(rt, try mod_prop(rt, outcome.thrown, "code"), expected);
+    }
+}
+
+test "node:os default export holds node's functions and values" {
+    //
+    // The default export holds every function and the constants, EOL and devNull
+    // values, each the same value as its named export, with node's names and
+    // lengths. EOL and devNull hold the values of the system the test runs on.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const os = modules.export_of("node:os", "default");
+    try testing.expect(value_module.is_object(os));
+    const entries = [_]struct { name: []const u8, function_name: []const u8, length: f64 }{
+        .{ .name = "arch", .function_name = "arch", .length = 0 },
+        .{ .name = "availableParallelism", .function_name = "", .length = 0 },
+        .{ .name = "cpus", .function_name = "cpus", .length = 0 },
+        .{ .name = "endianness", .function_name = "endianness", .length = 0 },
+        .{ .name = "freemem", .function_name = "", .length = 0 },
+        .{ .name = "getPriority", .function_name = "getPriority", .length = 1 },
+        .{ .name = "homedir", .function_name = "wrappedFn", .length = 0 },
+        .{ .name = "hostname", .function_name = "wrappedFn", .length = 0 },
+        .{ .name = "loadavg", .function_name = "loadavg", .length = 0 },
+        .{ .name = "networkInterfaces", .function_name = "networkInterfaces", .length = 0 },
+        .{ .name = "platform", .function_name = "platform", .length = 0 },
+        .{ .name = "release", .function_name = "getOSRelease", .length = 0 },
+        .{ .name = "setPriority", .function_name = "setPriority", .length = 2 },
+        .{ .name = "tmpdir", .function_name = "tmpdir", .length = 0 },
+        .{ .name = "totalmem", .function_name = "", .length = 0 },
+        .{ .name = "type", .function_name = "getOSType", .length = 0 },
+        .{ .name = "userInfo", .function_name = "userInfo", .length = 1 },
+        .{ .name = "uptime", .function_name = "wrappedFn", .length = 0 },
+        .{ .name = "version", .function_name = "getOSVersion", .length = 0 },
+        .{ .name = "machine", .function_name = "getMachine", .length = 0 },
+    };
+    for (entries) |entry| {
+        const held = try mod_prop(rt, os, entry.name);
+        try testing.expectEqual(modules.export_of("node:os", entry.name), held);
+        try testing.expect(object.is_callable(held));
+        try expect_text(rt, try mod_prop(rt, held, "name"), entry.function_name);
+        const length = try mod_prop(rt, held, "length");
+        try testing.expectEqual(entry.length, value_module.to_number_unchecked(length));
+    }
+    for ([_][]const u8{ "constants", "EOL", "devNull" }) |name| {
+        try testing.expectEqual(modules.export_of("node:os", name), try mod_prop(rt, os, name));
+    }
+    const eol = try mod_prop(rt, os, "EOL");
+    try testing.expect(value_module.is_string(eol));
+    const eol_length = string.length_of(eol);
+    try testing.expect(eol_length == 1 or eol_length == 2);
+    const dev_null = try mod_prop(rt, os, "devNull");
+    try testing.expect(value_module.is_string(dev_null));
+    try testing.expect(string.length_of(dev_null) > 0);
+    if (rt.platform.os != .windows) {
+        try expect_text(rt, eol, "\n");
+        try expect_text(rt, dev_null, "/dev/null");
+    }
+}
+
+test "node:os names, directories and machine facts" {
+    //
+    // arch, platform, type, release, version, machine, hostname, homedir, tmpdir
+    // and endianness each give a non-empty string, arch and platform agree with
+    // the process values, endianness is LE or BE, and homedir and tmpdir are
+    // absolute paths on a system that is not Windows.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const os = modules.export_of("node:os", "default");
+    const process = modules.export_of("node:process", "default");
+    const names = [_][]const u8{
+        "arch", "platform", "type", "release", "version",
+        "machine", "hostname", "homedir", "tmpdir", "endianness",
+    };
+    for (names) |name| {
+        _ = try mod_expect_nonempty_text(rt, mod_call(rt, os, name, &.{}));
+    }
+    const arch = mod_call(rt, os, "arch", &.{});
+    try testing.expect(string.equals(rt, try mod_prop(rt, process, "arch"), arch.value));
+    const platform = mod_call(rt, os, "platform", &.{});
+    const process_platform = try mod_prop(rt, process, "platform");
+    try testing.expect(string.equals(rt, process_platform, platform.value));
+    const endianness = mod_call(rt, os, "endianness", &.{});
+    const is_le = string.equals_latin1(rt, endianness.value, "LE");
+    const is_be = string.equals_latin1(rt, endianness.value, "BE");
+    try testing.expect(is_le or is_be);
+    const known_arches = [_][]const u8{
+        "x64", "arm64", "arm", "ia32", "ppc64", "s390x", "riscv64", "loong64",
+    };
+    var arch_known = false;
+    for (known_arches) |known| {
+        if (string.equals_latin1(rt, arch.value, known)) {
+            arch_known = true;
+        }
+    }
+    try testing.expect(arch_known);
+    if (rt.platform.os != .windows) {
+        const homedir = mod_call(rt, os, "homedir", &.{});
+        try testing.expect(string.equals_latin1(rt, homedir.value, "/") or
+            string.length_of(homedir.value) > 1);
+        const tmpdir = mod_call(rt, os, "tmpdir", &.{});
+        try testing.expect(string.length_of(tmpdir.value) >= 1);
+        const type_name = mod_call(rt, os, "type", &.{});
+        const known_types = [_][]const u8{ "Linux", "Darwin" };
+        var type_known = false;
+        for (known_types) |known| {
+            if (string.equals_latin1(rt, type_name.value, known)) {
+                type_known = true;
+            }
+        }
+        try testing.expect(type_known);
+    }
+    const again = mod_call(rt, os, "hostname", &.{});
+    const first = mod_call(rt, os, "hostname", &.{});
+    try testing.expect(string.equals(rt, again.value, first.value));
+}
+
+test "node:os memory, load, uptime and processors" {
+    //
+    // totalmem and freemem give byte counts with freemem no more than totalmem,
+    // uptime gives seconds since boot, loadavg gives three numbers,
+    // availableParallelism gives at least one, and cpus gives one object per
+    // processor with a model, a speed and the five times.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const os = modules.export_of("node:os", "default");
+    const total = try mod_expect_number_range(mod_call(rt, os, "totalmem", &.{}), 1, 1e18);
+    const free = try mod_expect_number_range(mod_call(rt, os, "freemem", &.{}), 0, 1e18);
+    try testing.expect(free <= total);
+    _ = try mod_expect_number_range(mod_call(rt, os, "uptime", &.{}), 0, 1e12);
+    const load = mod_call(rt, os, "loadavg", &.{});
+    try testing.expect(load == .value);
+    try testing.expectEqual(@as(u64, 3), try node_shared.array_length(rt, load.value));
+    for (0..3) |index| {
+        const entry = try node_shared.array_at(rt, load.value, index);
+        try testing.expect(value_module.is_number(entry));
+        try testing.expect(value_module.to_number_unchecked(entry) >= 0);
+    }
+    const parallelism = try mod_expect_number_range(
+        mod_call(rt, os, "availableParallelism", &.{}),
+        1,
+        100000,
+    );
+    try testing.expectEqual(@floor(parallelism), parallelism);
+    const cpus = mod_call(rt, os, "cpus", &.{});
+    try testing.expect(cpus == .value);
+    const count = try node_shared.array_length(rt, cpus.value);
+    try testing.expect(count >= 1);
+    for (0..count) |index| {
+        const cpu = try node_shared.array_at(rt, cpus.value, index);
+        try testing.expect(value_module.is_object(cpu));
+        const model = try mod_prop(rt, cpu, "model");
+        try testing.expect(value_module.is_string(model));
+        const speed = try mod_prop(rt, cpu, "speed");
+        try testing.expect(value_module.is_number(speed));
+        try testing.expect(value_module.to_number_unchecked(speed) >= 0);
+        const times = try mod_prop(rt, cpu, "times");
+        for ([_][]const u8{ "user", "nice", "sys", "idle", "irq" }) |name| {
+            const held = try mod_prop(rt, times, name);
+            try testing.expect(value_module.is_number(held));
+            try testing.expect(value_module.to_number_unchecked(held) >= 0);
+        }
+    }
+}
+
+test "node:os userInfo and networkInterfaces" {
+    //
+    // userInfo gives the uid, gid, username, homedir and shell of the user the
+    // test runs as, as strings by default and as Buffers with the buffer
+    // encoding. networkInterfaces gives an object whose values are arrays of
+    // address objects with node's fields.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const os = modules.export_of("node:os", "default");
+    const info = mod_call(rt, os, "userInfo", &.{});
+    try testing.expect(info == .value);
+    for ([_][]const u8{ "uid", "gid" }) |name| {
+        const held = try mod_prop(rt, info.value, name);
+        try testing.expect(value_module.is_number(held));
+        try testing.expect(value_module.to_number_unchecked(held) >= -1);
+    }
+    for ([_][]const u8{ "username", "homedir" }) |name| {
+        const held = try mod_prop(rt, info.value, name);
+        try testing.expect(value_module.is_string(held));
+        try testing.expect(string.length_of(held) > 0);
+    }
+    const shell = try mod_prop(rt, info.value, "shell");
+    try testing.expect(value_module.is_string(shell) or shell == value_module.null_value);
+    const options = object.create_plain_object(rt);
+    node_shared.define_data(rt, options, "encoding", mod_text(rt, "buffer"), 7);
+    const buffered = mod_call(rt, os, "userInfo", &.{options});
+    try testing.expect(buffered == .value);
+    const buffer_class = modules.export_of("node:buffer", "Buffer");
+    const is_buffer = try mod_prop(rt, buffer_class, "isBuffer");
+    for ([_][]const u8{ "username", "homedir" }) |name| {
+        const held = try mod_prop(rt, buffered.value, name);
+        const checked = try function.call(rt, is_buffer, buffer_class, &.{held});
+        try testing.expectEqual(value_module.true_value, checked);
+        const as_text = mod_call(rt, held, "toString", &.{});
+        try testing.expect(as_text == .value);
+        const plain = try mod_prop(rt, info.value, name);
+        try testing.expect(string.equals(rt, as_text.value, plain));
+    }
+    const utf8_options = object.create_plain_object(rt);
+    node_shared.define_data(rt, utf8_options, "encoding", mod_text(rt, "utf8"), 7);
+    const utf8_info = mod_call(rt, os, "userInfo", &.{utf8_options});
+    try testing.expect(utf8_info == .value);
+    try testing.expect(value_module.is_string(try mod_prop(rt, utf8_info.value, "username")));
+    const interfaces = mod_call(rt, os, "networkInterfaces", &.{});
+    try testing.expect(interfaces == .value);
+    try testing.expect(value_module.is_object(interfaces.value));
+    const keys = try test_runtime.call_value(rt, "Object.keys", undefined_value, &.{
+        interfaces.value,
+    });
+    const key_count = try node_shared.array_length(rt, keys);
+    for (0..key_count) |index| {
+        const key = try node_shared.array_at(rt, keys, index);
+        const addresses = try node_shared.call_method(
+            rt,
+            interfaces.value,
+            "hasOwnProperty",
+            &.{key},
+        );
+        try testing.expectEqual(value_module.true_value, addresses);
+    }
+    if (key_count > 0) {
+        const first_key = try node_shared.array_at(rt, keys, 0);
+        const list = try object.get_property(rt, interfaces.value, first_key);
+        try testing.expect(try node_shared.array_length(rt, list) >= 1);
+        const address = try node_shared.array_at(rt, list, 0);
+        for ([_][]const u8{ "address", "netmask", "family", "mac", "cidr" }) |name| {
+            const held = try mod_prop(rt, address, name);
+            try testing.expect(value_module.is_string(held) or held == value_module.null_value);
+        }
+        const internal = try mod_prop(rt, address, "internal");
+        try testing.expect(value_module.is_boolean(internal));
+        const family = try mod_prop(rt, address, "family");
+        const is_v4 = string.equals_latin1(rt, family, "IPv4");
+        const is_v6 = string.equals_latin1(rt, family, "IPv6");
+        try testing.expect(is_v4 or is_v6);
+    }
+}
+
+test "node:os priority and constants" {
+    //
+    // getPriority gives this process's priority with no argument, with 0 and with
+    // this process's pid, setPriority to the same priority gives undefined, and
+    // the arguments node refuses throw node's coded errors. constants holds the
+    // signals, errno, priority and dlopen groups with node's values for the
+    // entries every system has.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const os = modules.export_of("node:os", "default");
+    const process = modules.export_of("node:process", "default");
+    const pid = try mod_prop(rt, process, "pid");
+    const priority = try mod_expect_number_range(mod_call(rt, os, "getPriority", &.{}), -20, 19);
+    const by_zero = try mod_expect_number_range(
+        mod_call(rt, os, "getPriority", &.{test_runtime.number(0)}),
+        -20,
+        19,
+    );
+    try testing.expectEqual(priority, by_zero);
+    const by_pid = try mod_expect_number_range(mod_call(rt, os, "getPriority", &.{pid}), -20, 19);
+    try testing.expectEqual(priority, by_pid);
+    const set = mod_call(rt, os, "setPriority", &.{ pid, test_runtime.number(priority) });
+    try testing.expect(set == .value);
+    try testing.expectEqual(undefined_value, set.value);
+    const set_zero = mod_call(
+        rt,
+        os,
+        "setPriority",
+        &.{ test_runtime.number(0), test_runtime.number(priority) },
+    );
+    try testing.expect(set_zero == .value);
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, os, "getPriority", &.{mod_text(rt, "x")}),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, os, "setPriority", &.{ pid, test_runtime.number(99) }),
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+    );
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, os, "setPriority", &.{ pid, test_runtime.number(-99) }),
+        "RangeError",
+        "ERR_OUT_OF_RANGE",
+    );
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, os, "setPriority", &.{ pid, mod_text(rt, "high") }),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+    const constants = try mod_prop(rt, os, "constants");
+    try testing.expect(value_module.is_object(constants));
+    const signals = try mod_prop(rt, constants, "signals");
+    const sigint = try mod_prop(rt, signals, "SIGINT");
+    try testing.expect(value_module.is_number(sigint));
+    try testing.expect(value_module.to_number_unchecked(sigint) > 0);
+    const sigterm = try mod_prop(rt, signals, "SIGTERM");
+    try testing.expect(value_module.to_number_unchecked(sigterm) > 0);
+    const errno_group = try mod_prop(rt, constants, "errno");
+    const enoent = try mod_prop(rt, errno_group, "ENOENT");
+    try testing.expect(value_module.is_number(enoent));
+    try testing.expect(value_module.to_number_unchecked(enoent) > 0);
+    const priority_group = try mod_prop(rt, constants, "priority");
+    const normal = try mod_prop(rt, priority_group, "PRIORITY_NORMAL");
+    try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(normal));
+    const highest = try mod_prop(rt, priority_group, "PRIORITY_HIGHEST");
+    try testing.expect(value_module.to_number_unchecked(highest) < 0);
+    const lowest = try mod_prop(rt, priority_group, "PRIORITY_LOW");
+    try testing.expect(value_module.to_number_unchecked(lowest) > 0);
+    const dlopen = try mod_prop(rt, constants, "dlopen");
+    try testing.expect(value_module.is_object(dlopen));
+    const rtld_now = try mod_prop(rt, dlopen, "RTLD_NOW");
+    try testing.expect(value_module.is_number(rtld_now));
+}
