@@ -27,6 +27,7 @@ const function = @import("../function.zig");
 const inspect_module = @import("../inspect.zig");
 const iteration = @import("../iteration.zig");
 const node_modules = @import("node-modules.zig");
+const node_os = @import("node-os.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const operators = @import("../operators.zig");
@@ -457,6 +458,7 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
         "stripVTControlCharacters",           "styleText",
         "inherits",         "callbackify",    "promisify",
         "deprecate",        "debuglog",       "debug",
+        "convertProcessSignalToExitCode",
         "isDeepStrictEqual",                  "isPartialDeepStrictEqual",
         "markPromiseAsHandled",               "aborted",
         "transferableAbortSignal",            "transferableAbortController",
@@ -796,6 +798,21 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
         state,
     );
     set_state_value(rt, state, "callbackify", callbackify);
+    const signals = node_os.make_constant_group(rt, rt.platform.os, &node_os.signal_constants);
+    _ = try object.set_integrity_level(rt, signals, true);
+    set_state_value(rt, state, "signals", signals);
+    const object_constructor = runtime_state.intrinsic(rt, .object_constructor);
+    const keys_key = define.key_of(rt, "keys");
+    const object_keys = try conversions.get_value_property(rt, object_constructor, keys_key);
+    set_state_value(rt, state, "ObjectKeys", object_keys);
+    const convert = node_shared.make_plain_function(
+        rt,
+        convert_process_signal_to_exit_code_body,
+        "convertProcessSignalToExitCode",
+        1,
+        state,
+    );
+    set_state_value(rt, state, "convertProcessSignalToExitCode", convert);
     try create_promisify(rt, state);
     try create_codes_warned(rt, state);
     const deprecate = node_shared.make_plain_function(rt, deprecate_body, "deprecate", 3, state);
@@ -2672,6 +2689,28 @@ pub fn debug_enabled_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value 
 }
 
 //
+// convertProcessSignalToExitCode(signalCode): 128 plus the number os.constants.signals
+// gives signalCode, after validateOneOf checks signalCode is one of its keys, read with
+// Object.keys as jsn's runtime first defined it, as node's primordial ObjectKeys is.
+// node reads the signals from its constants binding, the frozen object os.constants.signals
+// holds; jsn makes a frozen table with the same signals for the system when the module is
+// evaluated, since node:os depends on node:util through node:buffer.
+//
+pub fn convert_process_signal_to_exit_code_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const signal_code = argument(call, 0);
+    const signals = try module_value(rt, state, "signals");
+    const keys = try call_module_value(rt, state, "ObjectKeys", &.{signals});
+    const name = node_shared.text_value(rt, "signalCode");
+    _ = try call_module_value(rt, state, "validateOneOf", &.{ signal_code, name, keys });
+    const key = try conversions.to_property_key(rt, signal_code);
+    const signal = try conversions.get_value_property(rt, signals, key);
+    const sum = try operators.add(rt, value_module.from_number(128), signal);
+    return node_shared.finish_construct(made, sum);
+}
+
+//
 // isDeepStrictEqual(a, b, skipPrototype): gives what node:internal/util/comparisons'
 // isDeepStrictEqual gives for the three arguments, called with undefined as `this`.
 //
@@ -2864,7 +2903,8 @@ pub fn make_default_object(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
     const default_object = object.create_plain_object(rt);
     const names = [_][]const u8{
-        "callbackify",       "debug",          "debuglog",
+        "callbackify",       "convertProcessSignalToExitCode",
+        "debug",             "debuglog",
         "deprecate",         "format",         "styleText",
         "formatWithOptions", "inherits",       "inspect",
         "isDeepStrictEqual", "isPartialDeepStrictEqual",

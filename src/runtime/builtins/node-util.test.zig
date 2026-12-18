@@ -1012,7 +1012,8 @@ test "the default object holds node's keys in order with the module's values" {
     const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
     try testing.expectEqual(object_prototype, try object.get_prototype_of(rt, util));
     try expect_own_keys(rt, util, &.{
-        "callbackify",       "debug",          "debuglog",
+        "callbackify",       "convertProcessSignalToExitCode",
+        "debug",             "debuglog",
         "deprecate",         "format",         "styleText",
         "formatWithOptions", "inherits",       "inspect",
         "isDeepStrictEqual", "isPartialDeepStrictEqual",
@@ -1025,7 +1026,8 @@ test "the default object holds node's keys in order with the module's values" {
     });
     const state = try node_shared.state_get(rt, fixture, "moduleState");
     const names = [_][]const u8{
-        "callbackify", "debug", "debuglog", "deprecate", "format", "styleText",
+        "callbackify", "convertProcessSignalToExitCode", "debug", "debuglog", "deprecate",
+        "format", "styleText",
         "formatWithOptions", "inherits", "inspect", "isDeepStrictEqual",
         "isPartialDeepStrictEqual", "markPromiseAsHandled", "promisify",
         "stripVTControlCharacters", "transferableAbortSignal",
@@ -2338,6 +2340,37 @@ test "debuglog writes to process.stderr for a section NODE_DEBUG names" {
         const record = try work_call(rt, write, index);
         try expect_text_list(rt, try node_shared.state_get(rt, record, "arguments"), &.{line});
     }
+}
+
+test "convertProcessSignalToExitCode gives 128 plus the signal's number" {
+    //
+    // A signal name os.constants.signals holds gives 128 plus its number. Each call
+    // passes the value through validateOneOf with "signalCode" and the signal names
+    // first, which throws for a name the table does not hold.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const fixture = try make_fixture(rt);
+    const convert = try util_function(rt, fixture, "convertProcessSignalToExitCode");
+    try expect_function(rt, convert, "convertProcessSignalToExitCode", 1, true, true);
+    try testing.expectEqual(number(130), try call(rt, convert, &.{text(rt, "SIGINT")}));
+    try testing.expectEqual(number(137), try call(rt, convert, &.{text(rt, "SIGKILL")}));
+    const unknown = function.call(rt, convert, undefined_value, &.{text(rt, "SIGNOPE")});
+    try testing.expect(test_runtime.outcome_of(rt, unknown) == .thrown);
+    const recorded = try recorded_of(rt, fixture);
+    const calls = try node_shared.state_get(rt, recorded, "validatorCalls");
+    try expect_text_list(rt, calls, &.{
+        "validateOneOf:signalCode", "validateOneOf:signalCode", "validateOneOf:signalCode",
+    });
+    const choices = try node_shared.state_get(rt, recorded, "lastOneOfChoices");
+    try testing.expectEqual(value_module.true_value, try call_on(
+        rt,
+        try property(rt, choices, "includes"),
+        choices,
+        &.{text(rt, "SIGINT")},
+    ));
 }
 
 test "the equality wrappers and markPromiseAsHandled reach their dependencies" {
