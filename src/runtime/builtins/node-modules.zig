@@ -37,6 +37,7 @@ const node_encoding = @import("node-encoding.zig");
 const node_event_target = @import("node-event-target.zig");
 const node_globals_process = @import("node-globals-process.zig");
 const node_os = @import("node-os.zig");
+const node_histogram = @import("node-histogram.zig");
 const node_performance = @import("node-performance.zig");
 const node_parse_args = @import("node-parse-args.zig");
 const node_parse_args_utils = @import("node-parse-args-utils.zig");
@@ -154,6 +155,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try evaluate_console(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/performance")) {
         try node_performance.evaluate_performance_globals(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/histogram")) {
+        try node_histogram.evaluate_histogram(rt, index);
     } else if (std.mem.eql(u8, path, "node:perf_hooks")) {
         try node_performance.evaluate_perf_hooks(rt, index);
     } else if (std.mem.eql(u8, path, "node:os")) {

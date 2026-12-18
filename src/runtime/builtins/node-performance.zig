@@ -22,10 +22,11 @@
 // queued, since jsn makes none of node's gc, http, net, dns or function entries yet.
 //
 // timerify is timerify.js: it queues a PerformanceNodeEntry of type 'function' for each call it
-// times. jsn has no histograms yet, so a histogram option always throws.
+// times. Its histogram option is not translated yet and always throws. node:perf_hooks takes
+// createHistogram from node:internal/histogram, which node-histogram.zig makes.
 //
-// Not translated yet, as docs/scope.md lists: PerformanceResourceTiming and markResourceTiming, the histograms,
-// monitorEventLoopDelay and the 'resourcetimingbufferfull' event. node-modules.zig evaluates the modules by
+// Not translated yet, as docs/scope.md lists: PerformanceResourceTiming and markResourceTiming,
+// timerify's histogram option, monitorEventLoopDelay and the 'resourcetimingbufferfull' event. node-modules.zig evaluates the modules by
 // calling evaluate_performance_globals and evaluate_perf_hooks here. docs/node-modules.md
 // explains how native modules work.
 //
@@ -90,6 +91,7 @@ pub const perf_hooks_export_names = [_][]const u8{
     "PerformanceObserverEntryList",
     "eventLoopUtilization",
     "timerify",
+    "createHistogram",
     "performance",
 };
 
@@ -247,14 +249,15 @@ pub fn create_performance(rt: *Runtime, state: Value, event_target: Value) Throw
 }
 
 //
-// Fills node:perf_hooks' exports from node:internal/globals/performance, its one
-// dependency: an exports object holding each name, given as the default export, and each
-// name as a named export.
+// Fills node:perf_hooks' exports from node:internal/globals/performance and, for
+// createHistogram, node:internal/histogram, its two dependencies: an exports object holding
+// each name, given as the default export, and each name as a named export.
 //
 pub fn evaluate_perf_hooks(rt: *Runtime, index: u64) Thrown!void {
     const exports = object.create_plain_object(rt);
     for (perf_hooks_export_names[1..]) |name| {
-        const value = try node_modules.dependency_export(rt, index, 0, name);
+        const dependency: u64 = if (std.mem.eql(u8, name, "createHistogram")) 1 else 0;
+        const value = try node_modules.dependency_export(rt, index, dependency, name);
         try node_shared.set_property(rt, exports, name, value);
         try node_modules.set_export(rt, index, name, value);
     }
