@@ -332,6 +332,21 @@ fn fake_validator(rt: *Runtime, call_value: *const define.NativeCall) runtime_st
         }
         return undefined_value;
     }
+    if (string.equals_latin1(rt, name, "validateInteger")) {
+        if (!value_module.is_number(value)) {
+            return throw_fake_error(rt, "ERR_INVALID_ARG_TYPE", "must be a number");
+        }
+        const number_value = value_module.to_number_unchecked(value);
+        const lowest = value_module.to_number_unchecked(define.argument(call_value, 2));
+        const highest = value_module.to_number_unchecked(define.argument(call_value, 3));
+        if (@trunc(number_value) != number_value) {
+            return throw_fake_error(rt, "ERR_OUT_OF_RANGE", "must be an integer");
+        }
+        if (number_value < lowest or number_value > highest) {
+            return throw_fake_error(rt, "ERR_OUT_OF_RANGE", "out of range");
+        }
+        return undefined_value;
+    }
     if (string.equals_latin1(rt, name, "validateBoolean")) {
         if (!value_module.is_boolean(value)) {
             return throw_fake_error(rt, "ERR_INVALID_ARG_TYPE", "must be a boolean");
@@ -686,8 +701,8 @@ fn make_module_state(rt: *Runtime, recorded: Value) Value {
     node_shared.state_set(rt, state, "kValidateObjectAllowArray", number(2));
     const validator_names = [_][]const u8{
         "validateAbortSignal", "validateBoolean", "validateFunction",
-        "validateNumber",      "validateObject",  "validateOneOf",
-        "validateString",
+        "validateInteger",     "validateNumber",  "validateObject",
+        "validateOneOf",       "validateString",
     };
     for (validator_names) |name| {
         const held = node_shared.make_state(rt);
@@ -1021,10 +1036,11 @@ test "the default object holds node's keys in order with the module's values" {
     const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
     try testing.expectEqual(object_prototype, try object.get_prototype_of(rt, util));
     try expect_own_keys(rt, util, &.{
+        "_errnoException",   "_exceptionWithHostPort",
         "callbackify",       "convertProcessSignalToExitCode",
         "debug",             "debuglog",
         "deprecate",         "format",         "styleText",
-        "formatWithOptions", "getSystemErrorMap",
+        "formatWithOptions", "getCallSites",   "getSystemErrorMap",
         "getSystemErrorName",                  "getSystemErrorMessage",
         "inherits",          "inspect",
         "isDeepStrictEqual", "isPartialDeepStrictEqual",
@@ -1034,19 +1050,20 @@ test "the default object holds node's keys in order with the module's values" {
         "types",             "parseEnv",       "parseArgs",
         "TextDecoder",       "TextEncoder",    "MIMEType",
         "MIMEParams",        "diff",           "debounce",
-        "throttle",
+        "throttle",          "setTraceSigInt",
     });
     const state = try node_shared.state_get(rt, fixture, "moduleState");
     const names = [_][]const u8{
-        "callbackify", "convertProcessSignalToExitCode", "debug", "debuglog", "deprecate",
+        "_errnoException", "_exceptionWithHostPort", "callbackify",
+        "convertProcessSignalToExitCode", "debug", "debuglog", "deprecate",
         "format", "styleText",
-        "formatWithOptions", "getSystemErrorMap", "getSystemErrorName",
+        "formatWithOptions", "getCallSites", "getSystemErrorMap", "getSystemErrorName",
         "getSystemErrorMessage", "inherits", "inspect", "isDeepStrictEqual",
         "isPartialDeepStrictEqual", "markPromiseAsHandled", "promisify",
         "stripVTControlCharacters", "transferableAbortSignal",
         "transferableAbortController", "aborted", "types", "parseEnv", "parseArgs",
         "TextDecoder", "TextEncoder", "MIMEType", "MIMEParams", "diff",
-        "debounce", "throttle",
+        "debounce", "throttle", "setTraceSigInt",
     };
     for (names) |name| {
         const value = try property(rt, util, name);
@@ -1092,6 +1109,15 @@ test "the default object holds node's keys in order with the module's values" {
         .{ .name = "stripVTControlCharacters", .length = 1 },
         .{ .name = "transferableAbortSignal", .length = 1 },
         .{ .name = "transferableAbortController", .length = 0 },
+        .{ .name = "_errnoException", .length = 0 },
+        .{ .name = "_exceptionWithHostPort", .length = 0 },
+        .{ .name = "getCallSites", .length = 0 },
+        .{ .name = "setTraceSigInt", .length = 1 },
+        .{ .name = "convertProcessSignalToExitCode", .length = 1 },
+        .{ .name = "getSystemErrorMap", .length = 0 },
+        .{ .name = "getSystemErrorName", .length = 1 },
+        .{ .name = "getSystemErrorMessage", .length = 1 },
+        .{ .name = "parseEnv", .length = 1 },
     };
     for (function_specs) |spec| {
         const function_value = try property(rt, util, spec.name);
@@ -2965,4 +2991,307 @@ test "the table has node's 85 errors with negative codes on every system" {
     try std.testing.expectEqualStrings("Unknown system error -1234", unknown);
     const known = node_uv_errors.message_for(-2, .macos, &buffer);
     try std.testing.expectEqualStrings("no such file or directory", known);
+}
+
+test "_errnoException makes node's system error object" {
+    //
+    // The message is the syscall, the error name and a truthy original, errno, code
+    // and syscall are writable, enumerable and configurable properties holding the
+    // arguments as given, extra arguments are ignored, an unknown code names itself
+    // and the code is validated as getSystemErrorName validates it.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const fixture = try make_fixture(rt);
+    const errno_exception = try util_function(rt, fixture, "_errnoException");
+    try expect_function(rt, errno_exception, "_errnoException", 0, true, true);
+    var no_entry_code: i32 = 0;
+    for (node_uv_errors.uv_errors) |entry| {
+        if (std.mem.eql(u8, entry.name, "ENOENT")) {
+            no_entry_code = node_uv_errors.code_on(entry, rt.platform.os);
+        }
+    }
+    const made = try call(rt, errno_exception, &.{
+        number(@floatFromInt(no_entry_code)),
+        text(rt, "open"),
+        text(rt, "/tmp/x"),
+        text(rt, "ignored"),
+    });
+    try expect_text(rt, try property(rt, made, "message"), "open ENOENT /tmp/x");
+    try testing.expectEqual(
+        number(@floatFromInt(no_entry_code)),
+        try property(rt, made, "errno"),
+    );
+    try expect_text(rt, try property(rt, made, "code"), "ENOENT");
+    try expect_text(rt, try property(rt, made, "syscall"), "open");
+    try testing.expect(!try object.has_property(rt, made, define.key_of(rt, "path")));
+    try testing.expect(!try object.has_property(rt, made, define.key_of(rt, "dest")));
+    const errno_descriptor = try descriptor_of(rt, made, "errno");
+    try expect_data_descriptor(
+        errno_descriptor,
+        number(@floatFromInt(no_entry_code)),
+        true,
+        true,
+        true,
+    );
+    const falsy = [_]Value{
+        text(rt, ""), number(0), value_module.false_value, value_module.null_value,
+        undefined_value,
+    };
+    for (falsy) |original| {
+        const bare = try call(rt, errno_exception, &.{
+            number(@floatFromInt(no_entry_code)), text(rt, "open"), original,
+        });
+        try expect_text(rt, try property(rt, bare, "message"), "open ENOENT");
+    }
+    const numeric = try call(rt, errno_exception, &.{
+        number(@floatFromInt(no_entry_code)), number(123), number(456),
+    });
+    try expect_text(rt, try property(rt, numeric, "message"), "123 ENOENT 456");
+    try testing.expectEqual(number(123), try property(rt, numeric, "syscall"));
+    const missing = try call(rt, errno_exception, &.{number(@floatFromInt(no_entry_code))});
+    try expect_text(rt, try property(rt, missing, "message"), "undefined ENOENT");
+    try testing.expectEqual(undefined_value, try property(rt, missing, "syscall"));
+    const unknown = try call(rt, errno_exception, &.{
+        number(-9999), text(rt, "open"), text(rt, "/x"),
+    });
+    try expect_text(rt, try property(rt, unknown, "code"), "Unknown system error -9999");
+    try expect_text(
+        rt,
+        try property(rt, unknown, "message"),
+        "open Unknown system error -9999 /x",
+    );
+    const zero_outcome = test_runtime.outcome_of(rt, call(rt, errno_exception, &.{
+        number(0), text(rt, "open"),
+    }));
+    try testing.expect(zero_outcome == .thrown);
+    const text_outcome = test_runtime.outcome_of(rt, call(rt, errno_exception, &.{
+        text(rt, "x"), text(rt, "open"),
+    }));
+    try testing.expect(text_outcome == .thrown);
+    const state = try node_shared.state_get(rt, fixture, "moduleState");
+    const direct_name = try node_util.system_error_name(rt, state, number(-4095));
+    try expect_text(rt, direct_name, "EOF");
+    const direct = try node_util.errno_exception(
+        rt,
+        state,
+        number(-4095),
+        text(rt, "read"),
+        undefined_value,
+    );
+    try expect_text(rt, try property(rt, direct, "message"), "read EOF");
+}
+
+test "_exceptionWithHostPort makes node's connection error object" {
+    //
+    // The address is always assigned, the port only when truthy, the message holds
+    // the address and port, the address alone, or neither, with the local address
+    // named when truthy, and a null or undefined err throws for the code read node
+    // makes before validating the code.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const fixture = try make_fixture(rt);
+    const host_port = try util_function(rt, fixture, "_exceptionWithHostPort");
+    try expect_function(rt, host_port, "_exceptionWithHostPort", 0, true, true);
+    var refused_code: i32 = 0;
+    for (node_uv_errors.uv_errors) |entry| {
+        if (std.mem.eql(u8, entry.name, "ECONNREFUSED")) {
+            refused_code = node_uv_errors.code_on(entry, rt.platform.os);
+        }
+    }
+    const code = number(@floatFromInt(refused_code));
+    const made = try call(rt, host_port, &.{
+        code, text(rt, "connect"), text(rt, "127.0.0.1"), number(1234),
+    });
+    try expect_text(
+        rt,
+        try property(rt, made, "message"),
+        "connect ECONNREFUSED 127.0.0.1:1234",
+    );
+    try expect_text(rt, try property(rt, made, "code"), "ECONNREFUSED");
+    try testing.expectEqual(code, try property(rt, made, "errno"));
+    try expect_text(rt, try property(rt, made, "address"), "127.0.0.1");
+    try testing.expectEqual(number(1234), try property(rt, made, "port"));
+    const port_descriptor = try descriptor_of(rt, made, "port");
+    try expect_data_descriptor(port_descriptor, number(1234), true, true, true);
+    const no_port = try call(rt, host_port, &.{
+        code, text(rt, "connect"), text(rt, "127.0.0.1"), number(0),
+    });
+    try expect_text(
+        rt,
+        try property(rt, no_port, "message"),
+        "connect ECONNREFUSED 127.0.0.1",
+    );
+    try testing.expect(!try object.has_property(rt, no_port, define.key_of(rt, "port")));
+    const empty_address = try call(rt, host_port, &.{
+        code, text(rt, "connect"), text(rt, ""), number(80),
+    });
+    try expect_text(
+        rt,
+        try property(rt, empty_address, "message"),
+        "connect ECONNREFUSED :80",
+    );
+    const missing_address = try call(rt, host_port, &.{
+        code, text(rt, "connect"), undefined_value, number(80),
+    });
+    try expect_text(
+        rt,
+        try property(rt, missing_address, "message"),
+        "connect ECONNREFUSED undefined:80",
+    );
+    try testing.expectEqual(undefined_value, try property(rt, missing_address, "address"));
+    const local = try call(rt, host_port, &.{
+        code, text(rt, "connect"), text(rt, "127.0.0.1"), number(80), text(rt, "10.0.0.1"),
+    });
+    try expect_text(
+        rt,
+        try property(rt, local, "message"),
+        "connect ECONNREFUSED 127.0.0.1:80 - Local (10.0.0.1)",
+    );
+    try testing.expect(!try object.has_property(rt, local, define.key_of(rt, "localAddress")));
+    const local_only = try call(rt, host_port, &.{
+        code, text(rt, "connect"), undefined_value, undefined_value, text(rt, "local"),
+    });
+    try expect_text(
+        rt,
+        try property(rt, local_only, "message"),
+        "connect ECONNREFUSED - Local (local)",
+    );
+    const empty_local = try call(rt, host_port, &.{
+        code, text(rt, "connect"), text(rt, "127.0.0.1"), number(80), text(rt, ""),
+    });
+    try expect_text(
+        rt,
+        try property(rt, empty_local, "message"),
+        "connect ECONNREFUSED 127.0.0.1:80",
+    );
+    const null_outcome = test_runtime.outcome_of(rt, call(rt, host_port, &.{
+        value_module.null_value, text(rt, "connect"), text(rt, "127.0.0.1"), number(80),
+    }));
+    try testing.expect(null_outcome == .thrown);
+    const undefined_outcome = test_runtime.outcome_of(rt, call(rt, host_port, &.{
+        undefined_value, text(rt, "connect"),
+    }));
+    try testing.expect(undefined_outcome == .thrown);
+    const state = try node_shared.state_get(rt, fixture, "moduleState");
+    const direct = try node_util.exception_with_host_port(
+        rt,
+        state,
+        code,
+        text(rt, "connect"),
+        text(rt, "127.0.0.1"),
+        number(80),
+        undefined_value,
+    );
+    try expect_text(
+        rt,
+        try property(rt, direct, "message"),
+        "connect ECONNREFUSED 127.0.0.1:80",
+    );
+}
+
+test "getCallSites validates as node validates and gives an empty array" {
+    //
+    // jsn keeps no source positions, so the array is empty where node gives one
+    // object per frame. The options and its sourceMap are validated before the
+    // frame count, an options object may stand in for the frame count, and the
+    // frame count is an integer from 1 to 200.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const fixture = try make_fixture(rt);
+    const get_call_sites = try util_function(rt, fixture, "getCallSites");
+    try expect_function(rt, get_call_sites, "getCallSites", 0, true, true);
+    const empty_options = object.create_plain_object(rt);
+    const source_map_options = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        source_map_options,
+        "sourceMap",
+        value_module.true_value,
+        property_table.attribute.default_data,
+    );
+    const valid = [_][]const Value{
+        &.{},
+        &.{number(1)},
+        &.{number(200)},
+        &.{empty_options},
+        &.{ number(1), empty_options },
+        &.{ number(1), source_map_options },
+        &.{source_map_options},
+    };
+    for (valid) |arguments| {
+        const sites = try call(rt, get_call_sites, arguments);
+        try testing.expect(object.is_array(sites));
+        try testing.expectEqual(@as(u64, 0), array_module.length_of(sites));
+    }
+    const bad_source_map = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        bad_source_map,
+        "sourceMap",
+        text(rt, "x"),
+        property_table.attribute.default_data,
+    );
+    const invalid = [_][]const Value{
+        &.{number(0)},
+        &.{number(-1)},
+        &.{number(201)},
+        &.{number(1.5)},
+        &.{text(rt, "1")},
+        &.{value_module.true_value},
+        &.{value_module.null_value},
+        &.{node_shared.make_array(rt)},
+        &.{ number(1), number(123) },
+        &.{ number(1), bad_source_map },
+        &.{bad_source_map},
+        &.{ number(0), bad_source_map },
+    };
+    for (invalid) |arguments| {
+        const outcome = test_runtime.outcome_of(rt, call(rt, get_call_sites, arguments));
+        try testing.expect(outcome == .thrown);
+    }
+    const recorded = try recorded_of(rt, fixture);
+    const calls = try validator_calls(rt, recorded);
+    const last = array_module.dense_elements_of(calls)[array_module.length_of(calls) - 1];
+    try expect_text(rt, last, "validateBoolean:options.sourceMap");
+}
+
+test "setTraceSigInt records the flag and gives undefined" {
+    //
+    // The argument is taken for its truth, as node takes it, and the flag is
+    // recorded in the runtime; jsn keeps no call stack, so no trace is written
+    // when SIGINT arrives.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const fixture = try make_fixture(rt);
+    const set_trace = try util_function(rt, fixture, "setTraceSigInt");
+    try expect_function(rt, set_trace, "setTraceSigInt", 1, true, true);
+    try testing.expect(!rt.trace_sig_int);
+    try testing.expectEqual(undefined_value, try call(rt, set_trace, &.{}));
+    try testing.expect(!rt.trace_sig_int);
+    try testing.expectEqual(
+        undefined_value,
+        try call(rt, set_trace, &.{value_module.true_value}),
+    );
+    try testing.expect(rt.trace_sig_int);
+    try testing.expectEqual(undefined_value, try call(rt, set_trace, &.{text(rt, "yes")}));
+    try testing.expect(rt.trace_sig_int);
+    try testing.expectEqual(
+        undefined_value,
+        try call(rt, set_trace, &.{value_module.false_value}),
+    );
+    try testing.expect(!rt.trace_sig_int);
+    try testing.expectEqual(undefined_value, try call(rt, set_trace, &.{number(0)}));
+    try testing.expect(!rt.trace_sig_int);
 }

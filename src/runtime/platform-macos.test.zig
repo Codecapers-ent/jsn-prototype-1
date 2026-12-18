@@ -239,3 +239,427 @@ test "the stat and directory indexes follow the processor" {
         try testing.expectEqualStrings(long[0 .. long.len - "$INODE64".len], short);
     }
 }
+
+//
+// Checks apply_terminal_mode clears the flags node's tty modes clear with
+// Darwin's values, mode 2 clearing output post-processing where mode 3
+// keeps it.
+//
+test "terminal mode changes a Darwin termios" {
+    //
+    // A termios holding every flag bit gives the cleared input, local and
+    // control words, with VMIN one and VTIME zero.
+    //
+    var settings: [72]u8 = std.mem.zeroes([72]u8);
+    for (0..4) |index| {
+        platform_macos.set_termios_word(&settings, @intCast(index * 8), 0xffffffffffffffff);
+    }
+    platform_macos.apply_terminal_mode(&settings, 3);
+    try testing.expectEqual(
+        @as(u64, 0xfffffffffffffc14),
+        platform_macos.termios_word(&settings, 0),
+    );
+    try testing.expectEqual(
+        @as(u64, 0xffffffffffffffff),
+        platform_macos.termios_word(&settings, 8),
+    );
+    try testing.expectEqual(
+        @as(u64, 0xffffffffffffefff),
+        platform_macos.termios_word(&settings, 16),
+    );
+    try testing.expectEqual(
+        @as(u64, 0xfffffffffffffa67),
+        platform_macos.termios_word(&settings, 24),
+    );
+    try testing.expectEqual(@as(u8, 0), settings[32 + 17]);
+    try testing.expectEqual(@as(u8, 1), settings[32 + 16]);
+    platform_macos.apply_terminal_mode(&settings, 2);
+    try testing.expectEqual(
+        @as(u64, 0xfffffffffffffffe),
+        platform_macos.termios_word(&settings, 8),
+    );
+}
+
+//
+// The values the fake socket functions below were called with and the counts and flags
+// that steer them, so the test can check the calls dns_exchange makes through the
+// imports table.
+//
+var fake_dns_family: i32 = 0;
+var fake_dns_sent_address: [28]u8 = std.mem.zeroes([28]u8);
+var fake_dns_sent_length: u32 = 0;
+var fake_dns_poll_timeout: i32 = 0;
+var fake_dns_poll_ready: bool = true;
+var fake_dns_receive_count: u32 = 0;
+var fake_dns_socket_fails: bool = false;
+var fake_dns_clock_nanoseconds: u64 = 0;
+
+//
+// A fake clock_gettime that fills the test's monotonic count and moves it on by 100
+// milliseconds a call, so a wait in dns_exchange runs down without real time passing.
+//
+fn fake_dns_clock(clock: u64, time: *platform_macos.Timespec) callconv(.c) i32 {
+    _ = clock;
+    time.seconds = @intCast(fake_dns_clock_nanoseconds / std.time.ns_per_s);
+    time.nanoseconds = @intCast(fake_dns_clock_nanoseconds % std.time.ns_per_s);
+    fake_dns_clock_nanoseconds += 100 * std.time.ns_per_ms;
+    return 0;
+}
+
+//
+// A fake socket that records the family and returns descriptor 43, or fails with the
+// test's errno when the test sets the failure flag.
+//
+fn fake_dns_socket(family: i32, socket_type: i32, protocol: i32) callconv(.c) i32 {
+    _ = socket_type;
+    _ = protocol;
+    fake_dns_family = family;
+    if (fake_dns_socket_fails) {
+        return -1;
+    }
+    return 43;
+}
+
+//
+// A fake sendto that records the destination socket address and its length and reports
+// the whole query sent.
+//
+fn fake_dns_sendto(
+    descriptor: i32,
+    bytes: [*]const u8,
+    length: u64,
+    flags: i32,
+    address: [*]const u8,
+    address_length: u32,
+) callconv(.c) i64 {
+    _ = descriptor;
+    _ = bytes;
+    _ = flags;
+    @memcpy(fake_dns_sent_address[0..address_length], address[0..address_length]);
+    fake_dns_sent_length = address_length;
+    return @intCast(length);
+}
+
+//
+// A fake poll that records its timeout and reports the descriptor ready to read, or
+// reports no descriptor ready when the test clears the ready flag.
+//
+fn fake_dns_poll(
+    descriptor: *platform_macos.PollDescriptor,
+    count: u32,
+    timeout: i32,
+) callconv(.c) i32 {
+    _ = count;
+    fake_dns_poll_timeout = timeout;
+    if (!fake_dns_poll_ready) {
+        return 0;
+    }
+    descriptor.returned_events = platform_macos.poll_input;
+    return 1;
+}
+
+//
+// A fake recvfrom that first returns a datagram from another port and then the
+// response from the address the query was sent to, so the test can check dns_exchange
+// waits past the first datagram.
+//
+fn fake_dns_recvfrom(
+    descriptor: i32,
+    bytes: [*]u8,
+    length: u64,
+    flags: i32,
+    address: [*]u8,
+    address_length: *u32,
+) callconv(.c) i64 {
+    _ = descriptor;
+    _ = length;
+    _ = flags;
+    fake_dns_receive_count += 1;
+    @memcpy(address[0..fake_dns_sent_length], fake_dns_sent_address[0..fake_dns_sent_length]);
+    address_length.* = fake_dns_sent_length;
+    if (fake_dns_receive_count == 1) {
+        address[3] += 1;
+        @memcpy(bytes[0..5], "stray");
+        return 5;
+    }
+    @memcpy(bytes[0..6], "answer");
+    return 6;
+}
+
+//
+// Checks dns_exchange calls through the imports table: an IPv6 server is reached with
+// family 30 and a socket address whose first byte is its length, a datagram from
+// another port is waited past, the response is returned and the socket is closed. A
+// poll that reports no descriptor ready is the timeout return, -1, and a socket that
+// fails with EPERM returns -13, the access denied error it is reported as, so -1 means
+// only the timeout.
+//
+test "dns_exchange calls through the imports table" {
+    var imports = std.mem.zeroes([platform.macos_imports.len]u64);
+    imports[platform.macos_index.clock_gettime] = @intFromPtr(&fake_dns_clock);
+    imports[platform.macos_index.close] = @intFromPtr(&fake_close);
+    imports[platform.macos_index.__error] = @intFromPtr(&fake_error);
+    imports[platform.macos_index.socket] = @intFromPtr(&fake_dns_socket);
+    imports[platform.macos_index.sendto] = @intFromPtr(&fake_dns_sendto);
+    imports[platform.macos_index.recvfrom] = @intFromPtr(&fake_dns_recvfrom);
+    imports[platform.macos_index.poll] = @intFromPtr(&fake_dns_poll);
+
+    fake_dns_clock_nanoseconds = 0;
+    fake_dns_poll_ready = true;
+    fake_dns_receive_count = 0;
+    fake_dns_socket_fails = false;
+    const ipv6 = platform.parse_dns_server_address("fe80::1%3").?;
+    var response: [64]u8 = undefined;
+    const count = platform_macos.dns_exchange(
+        &imports,
+        &ipv6,
+        53,
+        "query",
+        &response,
+        5000,
+    );
+    try testing.expectEqual(@as(i64, 6), count);
+    try testing.expectEqualStrings("answer", response[0..6]);
+    try testing.expectEqual(@as(i32, 30), fake_dns_family);
+    try testing.expectEqual(@as(u32, 28), fake_dns_sent_length);
+    try testing.expectEqualSlices(u8, &.{ 28, 30, 0, 53 }, fake_dns_sent_address[0..4]);
+    try testing.expectEqual(@as(u8, 3), fake_dns_sent_address[24]);
+    try testing.expectEqual(@as(u32, 2), fake_dns_receive_count);
+    try testing.expectEqual(@as(i32, 43), fake_closed_descriptor);
+    try testing.expect(fake_dns_poll_timeout > 0);
+    try testing.expect(fake_dns_poll_timeout <= 5000);
+
+    fake_dns_poll_ready = false;
+    fake_dns_receive_count = 0;
+    const ipv4 = platform.parse_dns_server_address("192.0.2.53").?;
+    try testing.expectEqual(
+        @as(i64, -1),
+        platform_macos.dns_exchange(&imports, &ipv4, 53, "query", &response, 250),
+    );
+    try testing.expectEqual(@as(i32, 2), fake_dns_family);
+    try testing.expectEqual(@as(u32, 16), fake_dns_sent_length);
+    try testing.expectEqualSlices(u8, &.{ 16, 2, 0, 53 }, fake_dns_sent_address[0..4]);
+    try testing.expectEqual(@as(u32, 0), fake_dns_receive_count);
+
+    fake_dns_socket_fails = true;
+    fake_errno = 1;
+    try testing.expectEqual(
+        @as(i64, -13),
+        platform_macos.dns_exchange(&imports, &ipv4, 53, "query", &response, 250),
+    );
+    fake_dns_socket_fails = false;
+}
+
+//
+// A fake waitpid that reports the child exited with code 3, and records the options it
+// was given.
+//
+var fake_waitpid_options: i32 = -1;
+
+fn fake_waitpid(pid: i32, status: *i32, options: i32) callconv(.c) i32 {
+    fake_waitpid_options = options;
+    status.* = 3 << 8;
+    return pid;
+}
+
+//
+// A fake fcntl that reports status flags with no O_NONBLOCK bit for F_GETFL and records
+// the flags F_SETFL is given. The third argument is read only for F_SETFL, because a
+// F_GETFL call passes none.
+//
+var fake_fcntl_flags: i32 = -1;
+
+fn fake_fcntl(descriptor: i32, command: i32, ...) callconv(.c) i32 {
+    _ = descriptor;
+    if (command == platform_macos.fcntl_get_status_flags) {
+        return 0x0002;
+    }
+    if (comptime @import("builtin").os.tag == .windows) {
+        // Zig disables @cVaStart on Windows, and the x86_64 variadic third
+        // argument arrives where a fixed third parameter reads it, so the
+        // Windows fake below is the one the test installs there.
+        unreachable;
+    }
+    var arguments = @cVaStart();
+    defer @cVaEnd(&arguments);
+    fake_fcntl_flags = @cVaArg(&arguments, i32);
+    return 0;
+}
+
+//
+// The Windows form of fake_fcntl, with the flags as a fixed third parameter.
+//
+fn fake_fcntl_windows(descriptor: i32, command: i32, flags: i32) callconv(.c) i32 {
+    _ = descriptor;
+    if (command == platform_macos.fcntl_get_status_flags) {
+        return 0x0002;
+    }
+    fake_fcntl_flags = flags;
+    return 0;
+}
+
+//
+// Checks the child process functions call through the imports table: waiting reports
+// the exit code the table's waitpid filled with the options a blocking and a
+// nonblocking wait pass, setting a descriptor nonblocking writes the status flags back
+// with O_NONBLOCK set, and the imports the child functions need are at the indexes the
+// table gives them.
+//
+test "child process functions call through the imports table" {
+    var imports = std.mem.zeroes([platform.macos_imports.len]u64);
+    imports[platform.macos_index.waitpid] = @intFromPtr(&fake_waitpid);
+    if (comptime @import("builtin").os.tag == .windows) {
+        imports[platform.macos_index.fcntl] = @intFromPtr(&fake_fcntl_windows);
+    } else {
+        imports[platform.macos_index.fcntl] = @intFromPtr(&fake_fcntl);
+    }
+    imports[platform.macos_index.__error] = @intFromPtr(&fake_error);
+    var exit: platform.ChildExit = .{
+        .exited = false,
+        .code = 0,
+        .signal = 0,
+    };
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_macos.child_wait(&imports, 4242, true, &exit),
+    );
+    try testing.expect(exit.exited);
+    try testing.expectEqual(@as(i32, 3), exit.code);
+    try testing.expectEqual(@as(i32, 0), fake_waitpid_options);
+    exit.exited = false;
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_macos.child_wait(&imports, 4242, false, &exit),
+    );
+    try testing.expectEqual(platform_macos.wait_no_hang, fake_waitpid_options);
+    try testing.expectEqual(
+        @as(i32, 10),
+        platform_macos.child_wait(&imports, -1, true, &exit),
+    );
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_macos.child_set_nonblocking(&imports, 7, true),
+    );
+    try testing.expectEqual(
+        @as(i32, 0x0002 | platform_macos.open_nonblocking),
+        fake_fcntl_flags,
+    );
+    try testing.expectEqualStrings("fork", platform.macos_imports[platform.macos_index.fork].name);
+    try testing.expectEqualStrings(
+        "execve",
+        platform.macos_imports[platform.macos_index.execve].name,
+    );
+    try testing.expectEqualStrings(
+        "_exit",
+        platform.macos_imports[platform.macos_index._exit].name,
+    );
+    try testing.expectEqualStrings(
+        "sigprocmask",
+        platform.macos_imports[platform.macos_index.sigprocmask].name,
+    );
+}
+
+
+//
+// Checks the socket address conversion: IPv4, IPv6 with the family macOS numbers 30, a
+// Unix domain path with the length byte macOS lays first, a refusal for an abstract
+// path and a path past 103 bytes, and an address of a family the interface does not
+// report.
+//
+test "__socket_address and __socket_endpoint_from round-trip" {
+    var buffer: [platform_macos.socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    var endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    endpoint.family = 4;
+    endpoint.port = 8080;
+    @memcpy(endpoint.bytes[0..4], &[_]u8{ 192, 0, 2, 1 });
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_macos.__socket_address(&endpoint, &buffer, &length),
+    );
+    try testing.expectEqual(@as(u32, 16), length);
+    try testing.expectEqual(@as(u8, 16), buffer[0]);
+    try testing.expectEqual(@as(u8, 2), buffer[1]);
+    var read_back: platform.SocketEndpoint = undefined;
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_macos.__socket_endpoint_from(&buffer, length, &read_back),
+    );
+    try testing.expectEqual(@as(u32, 8080), read_back.port);
+    try testing.expectEqualSlices(u8, &.{ 192, 0, 2, 1 }, read_back.bytes[0..4]);
+
+    endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    endpoint.family = 6;
+    endpoint.port = 443;
+    endpoint.flowlabel = 0xabcde;
+    endpoint.scope_id = 7;
+    endpoint.bytes[0] = 0xfe;
+    endpoint.bytes[1] = 0x80;
+    endpoint.bytes[15] = 1;
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_macos.__socket_address(&endpoint, &buffer, &length),
+    );
+    try testing.expectEqual(@as(u32, 28), length);
+    try testing.expectEqual(@as(u8, 30), buffer[1]);
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_macos.__socket_endpoint_from(&buffer, length, &read_back),
+    );
+    try testing.expectEqual(@as(u32, 6), read_back.family);
+    try testing.expectEqual(@as(u32, 7), read_back.scope_id);
+
+    endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    @memcpy(endpoint.path[0..9], "/tmp/a.so");
+    endpoint.path_length = 9;
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_macos.__socket_address(&endpoint, &buffer, &length),
+    );
+    try testing.expectEqual(@as(u32, 12), length);
+    try testing.expectEqual(@as(u8, 12), buffer[0]);
+    try testing.expectEqual(
+        @as(i32, 0),
+        platform_macos.__socket_endpoint_from(&buffer, length, &read_back),
+    );
+    try testing.expectEqualStrings("/tmp/a.so", read_back.path[0..read_back.path_length]);
+
+    endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    endpoint.path[1] = 'a';
+    endpoint.path_length = 2;
+    try testing.expectEqual(
+        platform_macos.error_invalid_argument,
+        platform_macos.__socket_address(&endpoint, &buffer, &length),
+    );
+    endpoint = std.mem.zeroes(platform.SocketEndpoint);
+    @memset(&endpoint.path, 'a');
+    endpoint.path_length = 104;
+    try testing.expectEqual(
+        platform_macos.error_name_too_long,
+        platform_macos.__socket_address(&endpoint, &buffer, &length),
+    );
+    @memset(&buffer, 0);
+    buffer[1] = 99;
+    try testing.expectEqual(
+        platform_macos.error_family_not_supported,
+        platform_macos.__socket_endpoint_from(&buffer, 16, &read_back),
+    );
+}
+
+//
+// Checks __socket_resolve_error translates the EAI codes of macOS getaddrinfo into the
+// negative EAI codes socket_resolve returns on every operating system.
+//
+test "__socket_resolve_error translates EAI codes" {
+    try testing.expectEqual(@as(i32, -5), platform_macos.__socket_resolve_error(1));
+    try testing.expectEqual(@as(i32, -3), platform_macos.__socket_resolve_error(2));
+    try testing.expectEqual(@as(i32, -4), platform_macos.__socket_resolve_error(4));
+    try testing.expectEqual(@as(i32, -6), platform_macos.__socket_resolve_error(5));
+    try testing.expectEqual(@as(i32, -10), platform_macos.__socket_resolve_error(6));
+    try testing.expectEqual(@as(i32, -5), platform_macos.__socket_resolve_error(7));
+    try testing.expectEqual(@as(i32, -2), platform_macos.__socket_resolve_error(8));
+    try testing.expectEqual(@as(i32, -8), platform_macos.__socket_resolve_error(9));
+    try testing.expectEqual(@as(i32, -7), platform_macos.__socket_resolve_error(10));
+    try testing.expectEqual(@as(i32, -11), platform_macos.__socket_resolve_error(11));
+    try testing.expectEqual(@as(i32, -4), platform_macos.__socket_resolve_error(99));
+}

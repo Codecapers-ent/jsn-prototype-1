@@ -263,7 +263,8 @@ pub fn mark_roots(rt: *Runtime, mark_stack: *MarkStack) void {
     scan_words(rt, mark_stack, runtime_words[0 .. @sizeOf(Runtime) / 8]);
     scan_words(rt, mark_stack, rt.symbol_registry.items);
     const job_words: [*]const u64 = @ptrCast(rt.jobs.items.ptr);
-    scan_words(rt, mark_stack, job_words[0 .. rt.jobs.items.len * 4]);
+    const job_word_count = rt.jobs.items.len * (@sizeOf(runtime_state.Job) / 8);
+    scan_words(rt, mark_stack, job_words[0..job_word_count]);
     const timer_words: [*]const u64 = @ptrCast(rt.timer_slots.items.ptr);
     const timer_word_count = rt.timer_slots.items.len * (@sizeOf(runtime_state.Timer) / 8);
     scan_words(rt, mark_stack, timer_words[0..timer_word_count]);

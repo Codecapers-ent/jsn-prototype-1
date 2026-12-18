@@ -1497,11 +1497,7 @@ pub fn finish_destroy(
     }
     if (is_function(callback)) {
         const stream = field(rt, holder, "self");
-        var callback_argument = given;
-        if (callback_argument == null_value) {
-            callback_argument = undefined_value;
-        }
-        _ = try call_value(rt, callback, stream, &.{callback_argument});
+        _ = try call_value(rt, callback, stream, &.{given});
     }
     try queue_action(rt, state, holder, "emitErrorClose");
     if (!field_bool(rt, holder, "drainQueuedWrites")) {
@@ -2550,7 +2546,7 @@ pub fn writable_write(
             set_field(rt, task, "action", node_shared.text_value(rt, "callCallback"));
             set_field(rt, task, "holder", holder);
             set_field(rt, task, "callback", write_callback);
-            set_field(rt, task, "argument", undefined_value);
+            set_field(rt, task, "argument", null_value);
             try queue_task(rt, state, task);
         }
         return true;
@@ -2772,8 +2768,8 @@ pub fn write_completed(
 
 //
 // Queues a write callback on the tick queue with the error its write completed
-// with, or no argument when it completed cleanly, as node calls write callbacks
-// after the current turn.
+// with, null when it completed cleanly, as node calls write callbacks after
+// the current turn.
 //
 pub fn queue_write_callback(
     rt: *Runtime,
@@ -2787,15 +2783,11 @@ pub fn queue_write_callback(
     if (!is_function(callback)) {
         return;
     }
-    var given = failure;
-    if (given == null_value) {
-        given = undefined_value;
-    }
     const task = make_record(rt);
     set_field(rt, task, "action", node_shared.text_value(rt, "callCallback"));
     set_field(rt, task, "holder", holder);
     set_field(rt, task, "callback", callback);
-    set_field(rt, task, "argument", given);
+    set_field(rt, task, "argument", failure);
     try queue_task(rt, state, task);
 }
 

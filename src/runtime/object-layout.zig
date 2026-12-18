@@ -286,6 +286,12 @@ pub const PromiseObject = extern struct {
     // 1 once a handler was added, so a rejection is not reported as unhandled.
     //
     is_handled: u64,
+
+    //
+    // The promise's async id and the id that triggered it, for node:async_hooks.
+    //
+    async_id: i64,
+    async_trigger_id: i64,
 };
 
 //
@@ -332,6 +338,18 @@ pub const PromiseReactionObject = extern struct {
     // For an await reaction, the address of the suspended coroutine's state object; else 0.
     //
     awaiting: Value,
+
+    //
+    // The async context captured where the reaction was registered, which the
+    // handler or the resumed coroutine runs in.
+    //
+    async_context: Value,
+
+    //
+    // The derived promise's async id and the source promise's id that triggered it.
+    //
+    async_id: i64,
+    async_trigger_id: i64,
 };
 
 //

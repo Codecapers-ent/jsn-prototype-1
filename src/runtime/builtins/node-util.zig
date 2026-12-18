@@ -13,7 +13,10 @@
 // (DEP0044 to DEP0060, DEP0175) and util.types.isNativeError (DEP0197) are left out, as
 // they were. util.debuglog reads NODE_DEBUG from the initial environment, and
 // util.styleText gives text without colors unless its validateStream option is false, as
-// the JavaScript module gave. node-modules.zig evaluates the module by calling
+// the JavaScript module gave. util.getCallSites validates its arguments as node
+// validates them and gives an empty array, since jsn keeps no source positions for
+// its frames, and util.setTraceSigInt records the flag in the runtime and writes no
+// trace, since there is no call stack to print. node-modules.zig evaluates the module by calling
 // evaluate_util here. docs/node-modules.md explains how native modules work.
 //
 
@@ -423,8 +426,9 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
     const error_names = [_][]const u8{
         "ERR_FALSY_VALUE_REJECTION", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE",
         "ERR_OUT_OF_RANGE",          "kValidateObjectAllowArray", "validateAbortSignal",
-        "validateBoolean",           "validateFunction",     "validateNumber",
-        "validateObject",            "validateOneOf",        "validateString",
+        "validateBoolean",           "validateFunction",     "validateInteger",
+        "validateNumber",            "validateObject",       "validateOneOf",
+        "validateString",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 0, name);
@@ -467,7 +471,8 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
         "types",            "debounce",       "throttle",
         "MIMEType",         "MIMEParams",     "parseArgs",
         "diff",             "TextEncoder",    "TextDecoder",
-        "default",
+        "getCallSites",     "setTraceSigInt", "_errnoException",
+        "_exceptionWithHostPort",             "default",
     };
     for (export_names) |name| {
         const value = try module_value(rt, state, name);
@@ -817,6 +822,38 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
     set_state_value(rt, state, "convertProcessSignalToExitCode", convert);
     const parse_env = node_shared.make_plain_function(rt, parse_env_body, "parseEnv", 1, state);
     set_state_value(rt, state, "parseEnv", parse_env);
+    const call_sites = node_shared.make_plain_function(
+        rt,
+        get_call_sites_body,
+        "getCallSites",
+        0,
+        state,
+    );
+    set_state_value(rt, state, "getCallSites", call_sites);
+    const trace_sig_int = node_shared.make_plain_function(
+        rt,
+        set_trace_sig_int_body,
+        "setTraceSigInt",
+        1,
+        state,
+    );
+    set_state_value(rt, state, "setTraceSigInt", trace_sig_int);
+    const errno_exception_fn = node_shared.make_plain_function(
+        rt,
+        errno_exception_body,
+        "_errnoException",
+        0,
+        state,
+    );
+    set_state_value(rt, state, "_errnoException", errno_exception_fn);
+    const host_port_fn = node_shared.make_plain_function(
+        rt,
+        exception_with_host_port_body,
+        "_exceptionWithHostPort",
+        0,
+        state,
+    );
+    set_state_value(rt, state, "_exceptionWithHostPort", host_port_fn);
     const error_map = node_shared.make_plain_function(
         rt,
         get_system_error_map_body,
@@ -3185,6 +3222,207 @@ pub fn read_text_coders(rt: *Runtime, state: Value) Thrown!void {
 }
 
 //
+// The name of the system error the negative code `err` names on this system,
+// validating err as getSystemErrorName validates it, or "Unknown system error
+// <err>" for a code the table holds no name for. The error constructors
+// _errnoException and _exceptionWithHostPort name their code with it.
+//
+pub fn system_error_name(rt: *Runtime, state: Value, err: Value) Thrown!Value {
+    assert(value_module.is_object(state));
+    assert(err != value_module.empty_value);
+    const number = try validate_system_error(rt, state, err);
+    const code: i64 = @intFromFloat(number);
+    if (node_uv_errors.find_by_code(code, rt.platform.os)) |entry| {
+        return node_shared.text_value(rt, entry.name);
+    }
+    const prefix = node_shared.text_value(rt, "Unknown system error ");
+    return operators.add(rt, prefix, err);
+}
+
+//
+// Makes node's system error object for _errnoException: an Error whose message is
+// the syscall, the error name and, when `original` is truthy, the original text,
+// with errno, code and syscall as writable, enumerable, configurable properties
+// in that order, as node makes it.
+//
+pub fn errno_exception(
+    rt: *Runtime,
+    state: Value,
+    err: Value,
+    syscall: Value,
+    original: Value,
+) Thrown!Value {
+    assert(value_module.is_object(state));
+    assert(err != value_module.empty_value);
+    const code_name = try system_error_name(rt, state, err);
+    var message = try conversions.to_string(rt, syscall);
+    message = try string.concat(rt, message, node_shared.text_value(rt, " "));
+    message = try string.concat(rt, message, code_name);
+    if (conversions.to_boolean(original)) {
+        message = try string.concat(rt, message, node_shared.text_value(rt, " "));
+        const original_text = try conversions.to_string(rt, original);
+        message = try string.concat(rt, message, original_text);
+    }
+    const error_constructor = try node_shared.read_global(rt, "Error");
+    const made = try function.construct(rt, error_constructor, &.{message}, error_constructor);
+    assert(value_module.is_object(made));
+    try assign_named(rt, made, "errno", err);
+    try assign_named(rt, made, "code", code_name);
+    try assign_named(rt, made, "syscall", syscall);
+    assert(value_module.is_object(made));
+    return made;
+}
+
+//
+// _errnoException(err, syscall, original): node's system error for the negative
+// code `err`, as the internal errors module makes it for a failed call.
+//
+pub fn errno_exception_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    assert(object.is_callable(call.callee));
+    const state = node_shared.state_of(call);
+    const error_value = try errno_exception(
+        rt,
+        state,
+        argument(call, 0),
+        argument(call, 1),
+        argument(call, 2),
+    );
+    assert(value_module.is_object(error_value));
+    return node_shared.finish_construct(made, error_value);
+}
+
+//
+// Makes node's system error object for _exceptionWithHostPort: the errno exception
+// whose original text is the address and port, or the address alone, with address
+// always assigned, port assigned when it is truthy, and the local address named in
+// the message when it is truthy, as node makes it for a failed connection. The
+// code property of `err` is read first, as node reads it, so a null or undefined
+// err throws for that read before the code is validated.
+//
+pub fn exception_with_host_port(
+    rt: *Runtime,
+    state: Value,
+    err: Value,
+    syscall: Value,
+    address: Value,
+    port: Value,
+    local_address: Value,
+) Thrown!Value {
+    assert(value_module.is_object(state));
+    assert(err != value_module.empty_value);
+    _ = try node_shared.property(rt, err, "code");
+    var details = undefined_value;
+    if (conversions.to_boolean(port)) {
+        const address_text = try conversions.to_string(rt, address);
+        const colon = node_shared.text_value(rt, ":");
+        const joined = try string.concat(rt, address_text, colon);
+        const port_text = try conversions.to_string(rt, port);
+        details = try string.concat(rt, joined, port_text);
+    } else {
+        if (conversions.to_boolean(address)) {
+            details = address;
+        }
+    }
+    const made = try errno_exception(rt, state, err, syscall, details);
+    try assign_named(rt, made, "address", address);
+    if (conversions.to_boolean(port)) {
+        try assign_named(rt, made, "port", port);
+    }
+    if (conversions.to_boolean(local_address)) {
+        const message = try node_shared.property(rt, made, "message");
+        var longer = try string.concat(rt, message, node_shared.text_value(rt, " - Local ("));
+        const local_text = try conversions.to_string(rt, local_address);
+        longer = try string.concat(rt, longer, local_text);
+        longer = try string.concat(rt, longer, node_shared.text_value(rt, ")"));
+        try assign_named(rt, made, "message", longer);
+    }
+    assert(value_module.is_object(made));
+    return made;
+}
+
+//
+// _exceptionWithHostPort(err, syscall, address, port, localAddress): node's system
+// error for a failed connection to an address and port.
+//
+pub fn exception_with_host_port_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    assert(object.is_callable(call.callee));
+    const state = node_shared.state_of(call);
+    const error_value = try exception_with_host_port(
+        rt,
+        state,
+        argument(call, 0),
+        argument(call, 1),
+        argument(call, 2),
+        argument(call, 3),
+        argument(call, 4),
+    );
+    assert(value_module.is_object(error_value));
+    return node_shared.finish_construct(made, error_value);
+}
+
+//
+// setTraceSigInt(enable): records whether a trace is wanted when SIGINT arrives
+// and gives undefined, as node gives. jsn keeps no call stack to print, so no
+// trace is written when the signal arrives; the flag is recorded in the runtime.
+//
+pub fn set_trace_sig_int_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    assert(object.is_callable(call.callee));
+    rt.trace_sig_int = conversions.to_boolean(argument(call, 0));
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// getCallSites(frameCount, options): validates the options and the frame count as
+// node validates them, the options first, and gives the call sites. jsn keeps no
+// source positions for its frames, as console.trace's missing stack records, so
+// the array is empty where node gives one object per frame.
+//
+pub fn get_call_sites_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    assert(object.is_callable(call.callee));
+    const state = node_shared.state_of(call);
+    var frame_count = argument(call, 0);
+    var options = argument(call, 1);
+    if (options == undefined_value) {
+        if (frame_count == value_module.null_value or node_shared.has_object_type(frame_count)) {
+            options = frame_count;
+            frame_count = undefined_value;
+        }
+    }
+    if (options == undefined_value) {
+        options = object.create_plain_object(rt);
+    }
+    const options_name = node_shared.text_value(rt, "options");
+    _ = try call_module_value(rt, state, "validateObject", &.{ options, options_name });
+    const source_map = try node_shared.property(rt, options, "sourceMap");
+    if (source_map != undefined_value) {
+        const source_map_name = node_shared.text_value(rt, "options.sourceMap");
+        _ = try call_module_value(
+            rt,
+            state,
+            "validateBoolean",
+            &.{ source_map, source_map_name },
+        );
+    }
+    if (frame_count != undefined_value) {
+        const frame_name = node_shared.text_value(rt, "frameCount");
+        const arguments = [_]Value{
+            frame_count,
+            frame_name,
+            value_module.from_number(1),
+            value_module.from_number(200),
+        };
+        _ = try call_module_value(rt, state, "validateInteger", &arguments);
+    }
+    const sites = node_shared.make_array(rt);
+    assert(array_module.length_of(sites) == 0);
+    return node_shared.finish_construct(made, sites);
+}
+
+//
 // Makes the default export object with node's keys in the order the object literal in
 // the JavaScript module listed them, each a writable, enumerable, configurable data
 // property holding the value the shared state holds under that name.
@@ -3193,10 +3431,11 @@ pub fn make_default_object(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
     const default_object = object.create_plain_object(rt);
     const names = [_][]const u8{
+        "_errnoException",   "_exceptionWithHostPort",
         "callbackify",       "convertProcessSignalToExitCode",
         "debug",             "debuglog",
         "deprecate",         "format",         "styleText",
-        "formatWithOptions", "getSystemErrorMap",
+        "formatWithOptions", "getCallSites",   "getSystemErrorMap",
         "getSystemErrorName",                  "getSystemErrorMessage",
         "inherits",          "inspect",
         "isDeepStrictEqual", "isPartialDeepStrictEqual",
@@ -3206,7 +3445,7 @@ pub fn make_default_object(rt: *Runtime, state: Value) Thrown!Value {
         "types",             "parseEnv",       "parseArgs",
         "TextDecoder",       "TextEncoder",    "MIMEType",
         "MIMEParams",        "diff",           "debounce",
-        "throttle",
+        "throttle",          "setTraceSigInt",
     };
     for (names) |name| {
         const value = try module_value(rt, state, name);

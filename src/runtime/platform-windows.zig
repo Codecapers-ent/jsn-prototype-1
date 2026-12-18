@@ -1,7 +1,7 @@
 //
-// Calls the kernel32.dll and bcryptprimitives.dll functions of the Windows imports table, whose
-// addresses the executable's import address table holds, with the Microsoft x64 calling
-// convention.
+// Calls the functions of the Windows imports table, from kernel32.dll, bcryptprimitives.dll,
+// advapi32.dll, ntdll.dll, iphlpapi.dll and ws2_32.dll, whose addresses the executable's
+// import address table holds, with the Microsoft x64 calling convention.
 //
 
 const std = @import("std");
@@ -1575,6 +1575,20 @@ pub const ReadFileFunction = *const fn (
 pub const GetConsoleModeFunction = *const fn (u64, *u32) callconv(windows_call) i32;
 
 //
+// The signature of SetConsoleMode.
+//
+pub const SetConsoleModeFunction = *const fn (u64, u32) callconv(windows_call) i32;
+
+//
+// The signature of GetConsoleScreenBufferInfo, whose second argument points
+// at a CONSOLE_SCREEN_BUFFER_INFO.
+//
+pub const GetConsoleScreenBufferInfoFunction = *const fn (
+    u64,
+    [*]u8,
+) callconv(windows_call) i32;
+
+//
 // The signature of SetConsoleCtrlHandler. The handler is passed as its address.
 //
 pub const SetConsoleCtrlHandlerFunction = *const fn (u64, i32) callconv(windows_call) i32;
@@ -2328,6 +2342,94 @@ pub fn stream_is_tty(imports: [*]const u64, handle: u64) bool {
     var mode: u32 = 0;
     const function = imported(GetConsoleModeFunction, imports, windows_index.GetConsoleMode);
     return function(handle, &mode) != 0;
+}
+
+//
+// Reads the console size of `handle` into `columns` and `rows` with
+// GetConsoleScreenBufferInfo, whose dwSize holds the buffer's columns and
+// rows first. Returns zero, or -25, the ENOTTY node gives, where the
+// handle is no console.
+//
+pub fn terminal_size(imports: [*]const u64, handle: u64, columns: *u32, rows: *u32) i32 {
+    if (handle == 0 or handle == std.math.maxInt(u64)) {
+        return -25;
+    }
+    var info: [24]u8 = std.mem.zeroes([24]u8);
+    const function = imported(
+        GetConsoleScreenBufferInfoFunction,
+        imports,
+        windows_index.GetConsoleScreenBufferInfo,
+    );
+    if (function(handle, &info) == 0) {
+        return -25;
+    }
+    columns.* = @intCast(std.mem.readInt(i16, info[0..2], .little));
+    rows.* = @intCast(std.mem.readInt(i16, info[2..4], .little));
+    assert(columns.* <= 32767);
+    assert(rows.* <= 32767);
+    return 0;
+}
+
+//
+// Changes a console input mode to the mode node's tty handle gives for
+// mode 2, called io, and mode 3, called raw: line input, echo and
+// processed input are cleared, and mode 3 sets virtual terminal input.
+//
+pub fn apply_terminal_mode(mode_value: u32, mode: u32) u32 {
+    assert(mode >= 1);
+    assert(mode <= 3);
+    var changed = mode_value & ~@as(u32, 0x0001 | 0x0002 | 0x0004);
+    if (mode == 3) {
+        changed |= 0x0200;
+    }
+    assert(changed & 0x0002 == 0);
+    return changed;
+}
+
+//
+// Puts console `handle` in mode `mode` with GetConsoleMode and
+// SetConsoleMode: zero restores the mode in the first four bytes of
+// `saved` where `saved_valid` holds, and does no work where it does not,
+// and modes 2 and 3 save the current mode first where none is saved and
+// write the changed mode. Returns zero, or -25, the ENOTTY node gives,
+// where the handle is no console.
+//
+pub fn terminal_set_mode(
+    imports: [*]const u64,
+    handle: u64,
+    mode: u32,
+    saved: []u8,
+    saved_valid: *bool,
+) i32 {
+    assert(saved.len >= 4);
+    assert(mode <= 3);
+    if (mode == 0 and !saved_valid.*) {
+        return 0;
+    }
+    if (handle == 0 or handle == std.math.maxInt(u64)) {
+        return -25;
+    }
+    const set = imported(SetConsoleModeFunction, imports, windows_index.SetConsoleMode);
+    if (mode == 0) {
+        const held = std.mem.readInt(u32, saved[0..4], .little);
+        if (set(handle, held) == 0) {
+            return -25;
+        }
+        return 0;
+    }
+    var current: u32 = 0;
+    const get = imported(GetConsoleModeFunction, imports, windows_index.GetConsoleMode);
+    if (get(handle, &current) == 0) {
+        return -25;
+    }
+    if (!saved_valid.*) {
+        std.mem.writeInt(u32, saved[0..4], current, .little);
+        saved_valid.* = true;
+    }
+    if (set(handle, apply_terminal_mode(current, mode)) == 0) {
+        return -25;
+    }
+    return 0;
 }
 
 //
@@ -4745,6 +4847,3586 @@ pub fn file_statfs(imports: [*]const u64, path: []const u8, out: *platform.StatF
     assert(out.bsize > 0);
     return 0;
 }
+
+//
+// The socket family numbers of Windows, AF_INET and AF_INET6, and the datagram socket
+// type, SOCK_DGRAM, for dns_exchange. AF_INET6 is 23 on Windows where Linux has 10 and
+// macOS has 30.
+//
+pub const address_family_ipv4: i32 = 2;
+pub const address_family_ipv6: i32 = 23;
+pub const socket_datagram: i32 = 2;
+
+//
+// The socket value socket returns when it fails, INVALID_SOCKET, for dns_exchange.
+//
+pub const invalid_socket: u64 = std.math.maxInt(u64);
+
+//
+// The Winsock error codes dns_exchange compares a failed call against: WSAEINTR,
+// WSAEWOULDBLOCK, WSAEMSGSIZE and WSAECONNRESET, which Windows reports on a receive
+// after an unreachable port report where Linux and macOS report no error for an
+// unconnected socket.
+//
+pub const error_wsa_interrupted: i32 = 10004;
+pub const error_wsa_would_block: i32 = 10035;
+pub const error_wsa_message_too_long: i32 = 10040;
+pub const error_wsa_connection_reset: i32 = 10054;
+
+//
+// The WSADATA structure WSAStartup fills. dns_exchange reads none of it; the fields are
+// here so the buffer it passes has the size and alignment Winsock writes.
+//
+pub const WsaData = extern struct {
+    version: u16,
+    high_version: u16,
+    description: [257]u8,
+    system_status: [129]u8,
+    max_sockets: u16,
+    max_datagram: u16,
+    vendor_info: ?[*]u8,
+};
+
+comptime {
+    assert(@sizeOf(WsaData) == 408);
+}
+
+//
+// An fd_set for select, holding the one socket dns_exchange waits on. The array holds
+// FD_SETSIZE sockets, 64, which is the size Winsock reads.
+//
+pub const FdSet = extern struct {
+    count: u32,
+    sockets: [64]u64,
+};
+
+comptime {
+    assert(@sizeOf(FdSet) == 520);
+}
+
+//
+// A struct timeval, as select reads it on Windows, where each field is a 32-bit long.
+//
+pub const Timeval = extern struct {
+    seconds: i32,
+    microseconds: i32,
+};
+
+comptime {
+    assert(@sizeOf(Timeval) == 8);
+}
+
+//
+// The signature of WSAStartup.
+//
+pub const WsaStartupFunction = *const fn (u16, *WsaData) callconv(windows_call) i32;
+
+//
+// The signature of socket.
+//
+pub const SocketFunction = *const fn (i32, i32, i32) callconv(windows_call) u64;
+
+//
+// The signature of sendto.
+//
+pub const SendtoFunction = *const fn (
+    u64,
+    [*]const u8,
+    i32,
+    i32,
+    [*]const u8,
+    i32,
+) callconv(windows_call) i32;
+
+//
+// The signature of recvfrom.
+//
+pub const RecvfromFunction = *const fn (
+    u64,
+    [*]u8,
+    i32,
+    i32,
+    [*]u8,
+    *i32,
+) callconv(windows_call) i32;
+
+//
+// The signature of closesocket.
+//
+pub const ClosesocketFunction = *const fn (u64) callconv(windows_call) i32;
+
+//
+// The signature of select, called with a read set and no write or exception set.
+//
+pub const SelectFunction = *const fn (
+    i32,
+    *FdSet,
+    ?*FdSet,
+    ?*FdSet,
+    *const Timeval,
+) callconv(windows_call) i32;
+
+//
+// The signature of WSAGetLastError.
+//
+pub const WsaGetLastErrorFunction = *const fn () callconv(windows_call) i32;
+
+//
+// Returns the Windows socket family number of a parsed DNS server address.
+//
+pub fn __dns_family_value(server: *const platform.DnsServerAddress) i32 {
+    if (server.family == .ipv6) {
+        return address_family_ipv6;
+    }
+    assert(server.family == .ipv4);
+    assert(server.scope_id == 0);
+    return address_family_ipv4;
+}
+
+//
+// Returns the negative error number dns_exchange reports for a Winsock error code, as
+// platform.dns_exchange describes: the negative of the errno number the code maps to,
+// in the numbers Linux gives those errors, or the negative of the code itself when it
+// has no mapping here. The mapped codes are WSAEINTR, WSAEACCES, WSAEFAULT, WSAEINVAL,
+// WSAEMFILE, WSAEWOULDBLOCK, WSAENOTSOCK, WSAEDESTADDRREQ, WSAEMSGSIZE,
+// WSAEPROTONOSUPPORT, WSAESOCKTNOSUPPORT, WSAEAFNOSUPPORT, WSAEADDRNOTAVAIL,
+// WSAENETDOWN, WSAENETUNREACH, WSAECONNRESET, WSAENOBUFS, WSAEISCONN, WSAENOTCONN,
+// WSAESHUTDOWN, WSAETIMEDOUT, WSAECONNREFUSED, WSAEHOSTDOWN and WSAEHOSTUNREACH.
+//
+pub fn __dns_error_number(wsa_code: i32) i64 {
+    assert(wsa_code != 0);
+    const errno_value: i64 = switch (wsa_code) {
+        10004 => 4,
+        10013 => 13,
+        10014 => 14,
+        10022 => 22,
+        10024 => 24,
+        10035 => 11,
+        10038 => 88,
+        10039 => 89,
+        10040 => 90,
+        10043 => 93,
+        10044 => 94,
+        10047 => 97,
+        10049 => 99,
+        10050 => 100,
+        10051 => 101,
+        10054 => 104,
+        10055 => 105,
+        10056 => 106,
+        10057 => 107,
+        10058 => 108,
+        10060 => 110,
+        10061 => 111,
+        10064 => 112,
+        10065 => 113,
+        else => wsa_code,
+    };
+    assert(errno_value != 0);
+    return -errno_value;
+}
+
+//
+// Sends one UDP datagram to a DNS server and waits for one response datagram from it,
+// as platform.dns_exchange describes, with the ws2_32.dll functions of the imports
+// table. WSAStartup is called once for the exchange, asking for Winsock 2.2, and is
+// never paired with a cleanup call, because the imports table has none and the process
+// keeps Winsock for its life; each call raises the count Winsock keeps, which no code
+// here lowers. A response from another address or port, an interrupted wait and a
+// connection reset report from an unreachable port all leave the wait running until
+// the deadline, which the monotonic clock measures.
+//
+pub fn dns_exchange(
+    imports: [*]const u64,
+    server: *const platform.DnsServerAddress,
+    port: u16,
+    query: []const u8,
+    response: []u8,
+    timeout_milliseconds: u32,
+) i64 {
+    assert(query.len > 0);
+    assert(response.len > 0);
+    assert(query.len <= std.math.maxInt(i32));
+    const family_value = __dns_family_value(server);
+    var address: [28]u8 = undefined;
+    const address_length = platform.build_dns_sockaddr(
+        server,
+        port,
+        @intCast(family_value),
+        false,
+        &address,
+    );
+    const deadline = platform.dns_deadline_nanoseconds(
+        monotonic_nanoseconds(imports),
+        timeout_milliseconds,
+    );
+    const startup_function = imported(
+        WsaStartupFunction,
+        imports,
+        windows_index.WSAStartup,
+    );
+    var startup_data: WsaData = std.mem.zeroes(WsaData);
+    const started = startup_function(0x0202, &startup_data);
+    if (started != 0) {
+        return __dns_error_number(started);
+    }
+    assert(started == 0);
+    const socket_function = imported(SocketFunction, imports, windows_index.socket);
+    const socket_value = socket_function(family_value, socket_datagram, 0);
+    const error_function = imported(
+        WsaGetLastErrorFunction,
+        imports,
+        windows_index.WSAGetLastError,
+    );
+    if (socket_value == invalid_socket) {
+        return __dns_error_number(error_function());
+    }
+    assert(socket_value != invalid_socket);
+    const close_function = imported(
+        ClosesocketFunction,
+        imports,
+        windows_index.closesocket,
+    );
+    defer _ = close_function(socket_value);
+    const send_function = imported(SendtoFunction, imports, windows_index.sendto);
+    var send_attempts: u32 = 0;
+    while (send_attempts < 1000000) {
+        send_attempts += 1;
+        const sent = send_function(
+            socket_value,
+            query.ptr,
+            @intCast(query.len),
+            0,
+            &address,
+            @intCast(address_length),
+        );
+        if (sent >= 0) {
+            if (sent != @as(i32, @intCast(query.len))) {
+                return __dns_error_number(error_wsa_message_too_long);
+            }
+            break;
+        }
+        if (error_function() != error_wsa_interrupted) {
+            return __dns_error_number(error_function());
+        }
+        if (send_attempts == 1000000) {
+            return __dns_error_number(error_wsa_interrupted);
+        }
+    }
+    var response_length = response.len;
+    if (response_length > 65535) {
+        response_length = 65535;
+    }
+    const select_function = imported(SelectFunction, imports, windows_index.select);
+    const receive_function = imported(RecvfromFunction, imports, windows_index.recvfrom);
+    var waited = false;
+    var attempts: u32 = 0;
+    while (attempts < 1000000) {
+        attempts += 1;
+        const remaining = platform.dns_remaining_nanoseconds(
+            deadline,
+            monotonic_nanoseconds(imports),
+        );
+        if (waited and remaining == 0) {
+            return -1;
+        }
+        waited = true;
+        const wait_microseconds = std.math.divCeil(
+            u64,
+            remaining,
+            std.time.ns_per_us,
+        ) catch unreachable;
+        const wait: Timeval = .{
+            .seconds = @intCast(wait_microseconds / std.time.us_per_s),
+            .microseconds = @intCast(wait_microseconds % std.time.us_per_s),
+        };
+        var read_set: FdSet = .{
+            .count = 1,
+            .sockets = std.mem.zeroes([64]u64),
+        };
+        read_set.sockets[0] = socket_value;
+        const ready = select_function(0, &read_set, null, null, &wait);
+        if (ready < 0) {
+            if (error_function() == error_wsa_interrupted) {
+                continue;
+            }
+            return __dns_error_number(error_function());
+        }
+        if (ready == 0) {
+            return -1;
+        }
+        assert(ready == 1);
+        var source: [28]u8 = undefined;
+        var source_length: i32 = source.len;
+        const received = receive_function(
+            socket_value,
+            response.ptr,
+            @intCast(response_length),
+            0,
+            &source,
+            &source_length,
+        );
+        if (received < 0) {
+            const wsa_code = error_function();
+            if (wsa_code == error_wsa_interrupted or wsa_code == error_wsa_would_block) {
+                continue;
+            }
+            if (wsa_code == error_wsa_connection_reset) {
+                continue;
+            }
+            return __dns_error_number(wsa_code);
+        }
+        assert(received <= @as(i32, @intCast(response_length)));
+        var source_count: u32 = 0;
+        if (source_length > 0) {
+            source_count = @intCast(source_length);
+        }
+        if (source_count > source.len) {
+            source_count = source.len;
+        }
+        const matches = platform.dns_source_matches(
+            server,
+            port,
+            @intCast(family_value),
+            false,
+            source[0..source_count],
+        );
+        if (matches) {
+            return received;
+        }
+    }
+    assert(attempts == 1000000);
+    return -1;
+}
+
+//
+// The error code and flag values the child process functions below use:
+// ERROR_NO_DATA, which a nowait pipe read with no data ready reports; the handle
+// inheritance flag SetHandleInformation sets and clears; the CreateProcessW creation
+// flags CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, CREATE_UNICODE_ENVIRONMENT and
+// CREATE_NO_WINDOW; the STARTUPINFOW flags STARTF_USESHOWWINDOW and
+// STARTF_USESTDHANDLES with SW_HIDE; the pipe modes PIPE_WAIT and PIPE_NOWAIT
+// SetNamedPipeHandleState takes; DUPLICATE_SAME_ACCESS for DuplicateHandle; the
+// SYNCHRONIZE access WaitForSingleObject needs; and the WaitForSingleObject results
+// WAIT_OBJECT_0, WAIT_TIMEOUT and WAIT_FAILED.
+//
+pub const error_no_data: i32 = 232;
+pub const handle_flag_inherit: u32 = 0x0000_0001;
+pub const create_new_process_group: u32 = 0x0000_0200;
+pub const detached_process: u32 = 0x0000_0008;
+pub const create_unicode_environment: u32 = 0x0000_0400;
+pub const create_no_window: u32 = 0x0800_0000;
+pub const startf_use_show_window: u32 = 0x0000_0001;
+pub const startf_use_std_handles: u32 = 0x0000_0100;
+pub const show_window_hide: u16 = 0;
+pub const pipe_wait: u32 = 0;
+pub const pipe_nowait: u32 = 1;
+pub const duplicate_same_access: u32 = 0x0000_0002;
+pub const process_synchronize: u32 = 0x0010_0000;
+pub const wait_object_zero: u32 = 0;
+pub const wait_timeout: u32 = 258;
+pub const wait_failed: u32 = 0xffff_ffff;
+
+//
+// The C runtime descriptor flag bits written into the STARTUPINFOW reserved area, so a
+// child built with the Microsoft C runtime finds its descriptors past the standard
+// three: _FOPEN for a descriptor that is open, _FPIPE for a pipe and _FDEV for a
+// character device such as the null device or a console.
+//
+pub const crt_descriptor_open: u8 = 0x01;
+pub const crt_descriptor_pipe: u8 = 0x08;
+pub const crt_descriptor_device: u8 = 0x40;
+
+//
+// A SECURITY_ATTRIBUTES, which CreatePipe, CreateFileW and CreateProcessW take to say
+// whether the handle they make can be inherited by a child process.
+//
+pub const SecurityAttributes = extern struct {
+    //
+    // The size of this record, in bytes.
+    //
+    length: u32,
+
+    //
+    // The security descriptor, or null for the default one.
+    //
+    descriptor: ?*anyopaque,
+
+    //
+    // Whether the handle can be inherited.
+    //
+    inherit_handle: i32,
+};
+
+comptime {
+    assert(@sizeOf(SecurityAttributes) == 24);
+    assert(@offsetOf(SecurityAttributes, "inherit_handle") == 16);
+}
+
+//
+// A STARTUPINFOW, which CreateProcessW takes: the standard handles for the child, how
+// its window is shown and the reserved area the C runtime reads its descriptor table
+// from. The desktop and title are null, so the child shares this process's desktop and
+// takes its title from the command line.
+//
+pub const StartupInfo = extern struct {
+    //
+    // The size of this record, in bytes.
+    //
+    size: u32,
+
+    //
+    // Reserved, and null.
+    //
+    reserved: ?[*:0]u16,
+
+    //
+    // The desktop name, or null for this process's desktop.
+    //
+    desktop: ?[*:0]u16,
+
+    //
+    // The window title, or null.
+    //
+    title: ?[*:0]u16,
+
+    //
+    // The window position and size and the console size and fill, which this interface
+    // does not set.
+    //
+    x: u32,
+    y: u32,
+    x_size: u32,
+    y_size: u32,
+    x_count_chars: u32,
+    y_count_chars: u32,
+    fill_attribute: u32,
+
+    //
+    // The STARTF_ flags: which of the other fields CreateProcessW reads.
+    //
+    flags: u32,
+
+    //
+    // How the child's window is shown, when the flags request it.
+    //
+    show_window: u16,
+
+    //
+    // How many bytes reserved_two holds.
+    //
+    reserved_two_length: u16,
+
+    //
+    // The C runtime descriptor table: a count, a flag byte for each descriptor and a
+    // handle for each descriptor, in that order with no padding between the flag bytes
+    // and the handles.
+    //
+    reserved_two: ?[*]u8,
+
+    //
+    // The child's standard input handle.
+    //
+    standard_input: u64,
+
+    //
+    // The child's standard output handle.
+    //
+    standard_output: u64,
+
+    //
+    // The child's standard error handle.
+    //
+    standard_error: u64,
+};
+
+comptime {
+    assert(@sizeOf(StartupInfo) == 104);
+    assert(@offsetOf(StartupInfo, "flags") == 60);
+    assert(@offsetOf(StartupInfo, "reserved_two") == 72);
+    assert(@offsetOf(StartupInfo, "standard_input") == 80);
+}
+
+//
+// A PROCESS_INFORMATION, which CreateProcessW fills with the child's process and
+// thread handles and ids.
+//
+pub const ProcessInformation = extern struct {
+    //
+    // The child's process handle.
+    //
+    process: u64,
+
+    //
+    // The child's first thread handle.
+    //
+    thread: u64,
+
+    //
+    // The child's process id.
+    //
+    process_id: u32,
+
+    //
+    // The child's first thread id.
+    //
+    thread_id: u32,
+};
+
+comptime {
+    assert(@sizeOf(ProcessInformation) == 24);
+    assert(@offsetOf(ProcessInformation, "process_id") == 16);
+}
+
+//
+// The signature of CreateProcessW.
+//
+pub const CreateProcessFunction = *const fn (
+    ?[*:0]const u16,
+    ?[*]u16,
+    ?*SecurityAttributes,
+    ?*SecurityAttributes,
+    i32,
+    u32,
+    ?*anyopaque,
+    ?[*:0]const u16,
+    *StartupInfo,
+    *ProcessInformation,
+) callconv(windows_call) i32;
+
+//
+// The signature of CreatePipe.
+//
+pub const CreatePipeFunction = *const fn (
+    *u64,
+    *u64,
+    ?*SecurityAttributes,
+    u32,
+) callconv(windows_call) i32;
+
+//
+// The signature of SetHandleInformation.
+//
+pub const SetHandleInformationFunction = *const fn (
+    u64,
+    u32,
+    u32,
+) callconv(windows_call) i32;
+
+//
+// The signature of WaitForSingleObject.
+//
+pub const WaitForSingleObjectFunction = *const fn (
+    u64,
+    u32,
+) callconv(windows_call) u32;
+
+//
+// The signature of DuplicateHandle.
+//
+pub const DuplicateHandleFunction = *const fn (
+    u64,
+    u64,
+    u64,
+    *u64,
+    u32,
+    i32,
+    u32,
+) callconv(windows_call) i32;
+
+//
+// The signature of SetNamedPipeHandleState.
+//
+pub const SetNamedPipeHandleStateFunction = *const fn (
+    u64,
+    ?*u32,
+    ?*u32,
+    ?*u32,
+) callconv(windows_call) i32;
+
+//
+// One child process handle child_spawn kept for child_wait, named by the child's
+// process id. A process id of zero marks a free entry.
+//
+pub const ChildHandleSlot = struct {
+    //
+    // The child's process id, or zero when the entry is free.
+    //
+    pid: i64,
+
+    //
+    // The child's process handle, which child_wait closes when the child has ended.
+    //
+    handle: u64,
+};
+
+//
+// How many child process handles are kept at once. The table is a global because the
+// child interface passes only the process id between child_spawn and child_wait, with
+// nowhere to keep the handle; keeping it is what lets child_wait report the exit code
+// of a child that ended before the wait, where opening the process by id again could
+// fail because the process object went away with the last handle. A spawn past the
+// table size closes its handle at once and child_wait opens that child by id, which
+// works while the child is still running. Sixty-four is past the children a program
+// holds unwaited at once in practice.
+//
+pub const child_handle_slot_count: u32 = 64;
+
+//
+// The child process handle table, one entry per child spawned and not yet waited for.
+//
+pub var child_handle_slots: [child_handle_slot_count]ChildHandleSlot =
+    [_]ChildHandleSlot{.{
+        .pid = 0,
+        .handle = 0,
+    }} ** child_handle_slot_count;
+
+//
+// Keeps the process `handle` of child `pid` for child_wait and returns whether it was
+// kept. When every entry is in use the caller closes the handle itself.
+//
+pub fn __child_handle_remember(pid: i64, handle: u64) bool {
+    assert(pid > 0);
+    assert(handle != 0);
+    for (&child_handle_slots) |*slot| {
+        if (slot.pid == 0) {
+            slot.pid = pid;
+            slot.handle = handle;
+            assert(slot.handle == handle);
+            return true;
+        }
+    }
+    return false;
+}
+
+//
+// Returns the process handle kept for child `pid`, or null when none was kept. The
+// entry stays in the table, for a nonblocking wait that finds the child still running
+// to wait on again.
+//
+pub fn __child_handle_peek(pid: i64) ?u64 {
+    assert(pid > 0);
+    for (&child_handle_slots) |*slot| {
+        if (slot.pid == pid) {
+            assert(slot.handle != 0);
+            return slot.handle;
+        }
+    }
+    return null;
+}
+
+//
+// Takes the process handle kept for child `pid` out of the table and returns it, or
+// returns null when none was kept. The caller closes the handle it gets, because the
+// child has ended and no later wait can report it again.
+//
+pub fn __child_handle_take(pid: i64) ?u64 {
+    assert(pid > 0);
+    for (&child_handle_slots) |*slot| {
+        if (slot.pid == pid) {
+            const handle = slot.handle;
+            slot.pid = 0;
+            slot.handle = 0;
+            assert(handle != 0);
+            return handle;
+        }
+    }
+    return null;
+}
+
+//
+// Returns whether `first` and `second` are the same text with ASCII letters compared
+// without regard to case, which is how Windows compares environment names, file
+// extensions and the PATH name.
+//
+pub fn __child_equal_ignore_case(first: []const u8, second: []const u8) bool {
+    assert(first.len < (1 << 32));
+    assert(second.len < (1 << 32));
+    if (first.len != second.len) {
+        return false;
+    }
+    for (first, second) |first_character, second_character| {
+        var first_folded = first_character;
+        var second_folded = second_character;
+        if (first_folded >= 'A' and first_folded <= 'Z') {
+            first_folded += 'a' - 'A';
+        }
+        if (second_folded >= 'A' and second_folded <= 'Z') {
+            second_folded += 'a' - 'A';
+        }
+        if (first_folded != second_folded) {
+            return false;
+        }
+    }
+    return true;
+}
+
+//
+// Returns the value of the first entry of `entries` whose name is `name`, compared
+// without regard to case as Windows compares environment names, or null when no entry
+// sets it. An entry is "NAME=value"; an entry with no equals sign sets no name here.
+//
+pub fn __child_environment_value(entries: []const []const u8, name: []const u8) ?[]const u8 {
+    assert(name.len > 0);
+    assert(entries.len <= 8192);
+    for (entries) |entry| {
+        const equals = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
+        if (__child_equal_ignore_case(entry[0..equals], name)) {
+            return entry[equals + 1 ..];
+        }
+    }
+    return null;
+}
+
+//
+// Returns whether `file` has an extension: a dot in its last path element that is not
+// the element's first character. The file lookup tries the extensions of
+// __child_extension_at only for a name with no extension of its own.
+//
+pub fn __child_has_extension(file: []const u8) bool {
+    assert(file.len > 0);
+    var element_start: u32 = 0;
+    for (file, 0..) |character, index| {
+        if (character == '/' or character == '\\') {
+            element_start = @intCast(index + 1);
+        }
+    }
+    var index = element_start + 1;
+    while (index < file.len) {
+        if (file[index] == '.') {
+            return true;
+        }
+        index += 1;
+    }
+    assert(element_start <= file.len);
+    return false;
+}
+
+//
+// Returns whether `file` names a batch file, ending in .bat or .cmd without regard to
+// case. A batch file is not a program CreateProcessW can start, so child_spawn runs it
+// through the command interpreter, as node and libuv do.
+//
+pub fn __child_is_batch_file(file: []const u8) bool {
+    assert(file.len > 0);
+    if (file.len < 4) {
+        return false;
+    }
+    const ending = file[file.len - 4 ..];
+    if (__child_equal_ignore_case(ending, ".bat")) {
+        return true;
+    }
+    return __child_equal_ignore_case(ending, ".cmd");
+}
+
+//
+// Returns extension `index` of the file lookup, in the order of the default PATHEXT
+// list, or null past the last one. The lookup tries each extension on a file name with
+// no extension of its own, so spawn of "npm" finds "npm.cmd" as node finds it.
+//
+pub fn __child_extension_at(index: u32) ?[]const u8 {
+    assert(index < 16);
+    const extensions = [_][]const u8{ ".com", ".exe", ".bat", ".cmd" };
+    if (index >= extensions.len) {
+        return null;
+    }
+    const extension = extensions[index];
+    assert(extension[0] == '.');
+    return extension;
+}
+
+//
+// Writes `argument` into `buffer` in the form a Windows command line takes it in, and
+// returns the written text, or null when it does not fit. An argument with no space,
+// tab, newline, carriage return or quote and at least one character is written as it
+// is. Any other argument is wrapped in quotes, a quote inside it is escaped with a
+// backslash and a run of backslashes before a quote or the closing quote is doubled,
+// which is the quoting the Microsoft C runtime command line reader undoes and the
+// quoting libuv writes for node. The buffer needs at most twice the argument length
+// plus three bytes.
+//
+pub fn __child_quote_argument(argument: []const u8, buffer: []u8) ?[]u8 {
+    assert(argument.len < (1 << 32));
+    assert(buffer.len < (1 << 32));
+    var needs_quotes = argument.len == 0;
+    for (argument) |character| {
+        if (character == ' ' or character == '\t' or character == '"' or
+            character == '\n' or character == '\r')
+        {
+            needs_quotes = true;
+        }
+    }
+    if (!needs_quotes) {
+        if (argument.len > buffer.len) {
+            return null;
+        }
+        @memcpy(buffer[0..argument.len], argument);
+        assert(buffer.len >= argument.len);
+        return buffer[0..argument.len];
+    }
+    var written: u32 = 0;
+    if (!__child_append_byte(buffer, &written, '"')) {
+        return null;
+    }
+    var backslashes: u32 = 0;
+    for (argument) |character| {
+        if (character == '\\') {
+            backslashes += 1;
+            continue;
+        }
+        if (character == '"') {
+            var count: u32 = 0;
+            while (count < backslashes * 2 + 1) {
+                if (!__child_append_byte(buffer, &written, '\\')) {
+                    return null;
+                }
+                count += 1;
+            }
+            if (!__child_append_byte(buffer, &written, '"')) {
+                return null;
+            }
+            backslashes = 0;
+            continue;
+        }
+        var count: u32 = 0;
+        while (count < backslashes) {
+            if (!__child_append_byte(buffer, &written, '\\')) {
+                return null;
+            }
+            count += 1;
+        }
+        backslashes = 0;
+        if (!__child_append_byte(buffer, &written, character)) {
+            return null;
+        }
+    }
+    var count: u32 = 0;
+    while (count < backslashes * 2) {
+        if (!__child_append_byte(buffer, &written, '\\')) {
+            return null;
+        }
+        count += 1;
+    }
+    if (!__child_append_byte(buffer, &written, '"')) {
+        return null;
+    }
+    assert(written >= 2);
+    assert(buffer[0] == '"');
+    return buffer[0..written];
+}
+
+//
+// Appends `byte` to `buffer` at `written` and moves `written` past it, returning
+// whether there was room. The quoting and command line building below write through
+// it, so a buffer that is too short is reported and never overrun.
+//
+pub fn __child_append_byte(buffer: []u8, written: *u32, byte: u8) bool {
+    assert(written.* <= buffer.len);
+    if (written.* >= buffer.len) {
+        return false;
+    }
+    buffer[written.*] = byte;
+    written.* += 1;
+    assert(written.* <= buffer.len);
+    return true;
+}
+
+//
+// Appends `text` to `buffer` at `written` and moves `written` past it, returning
+// whether there was room for the whole text.
+//
+pub fn __child_append_text(buffer: []u8, written: *u32, text: []const u8) bool {
+    assert(written.* <= buffer.len);
+    assert(text.len < (1 << 32));
+    if (written.* + text.len > buffer.len) {
+        return false;
+    }
+    @memcpy(buffer[written.*..][0..text.len], text);
+    written.* += @intCast(text.len);
+    assert(written.* <= buffer.len);
+    return true;
+}
+
+//
+// Appends `argument` to `buffer` at `written` in command line form, through
+// __child_quote_argument, and moves `written` past it, returning whether there was
+// room.
+//
+pub fn __child_append_quoted(buffer: []u8, written: *u32, argument: []const u8) bool {
+    assert(written.* <= buffer.len);
+    assert(argument.len < (1 << 32));
+    const quoted = __child_quote_argument(argument, buffer[written.*..]) orelse return false;
+    written.* += @intCast(quoted.len);
+    assert(written.* <= buffer.len);
+    return true;
+}
+
+
+//
+// Returns whether `candidate` names a file that is there and is not a directory, by
+// reading its attributes. A candidate too long to convert, or with a zero byte in it,
+// is not a file the lookup can start.
+//
+pub fn __child_candidate_exists(imports: [*]const u64, candidate: []const u8) bool {
+    assert(candidate.len > 0);
+    assert(candidate.len < platform.file_path_buffer_length);
+    var wide: [4096]u16 = undefined;
+    var path_error: i32 = 0;
+    const converted = __file_path_wide(imports, candidate, &wide, &path_error) orelse {
+        return false;
+    };
+    defer __wide_text_release(imports, converted);
+    const function = imported(GetFileAttributesFunction, imports, windows_index.GetFileAttributesW);
+    const attributes = function(converted.text);
+    if (attributes == 0xffff_ffff) {
+        return false;
+    }
+    assert(attributes != 0xffff_ffff);
+    return attributes & attribute_directory == 0;
+}
+
+//
+// Writes one candidate of the file lookup into `buffer`: the directory `directory`,
+// which may be empty for the working directory, joined to `file` and `extension`, and
+// returns it, or null when it does not fit. A directory already ending in a slash or
+// backslash is joined without another one, and a quoted PATH element has its quotes
+// taken off, as Windows takes them off when it reads PATH.
+//
+pub fn __child_candidate_text(
+    directory: []const u8,
+    file: []const u8,
+    extension: []const u8,
+    buffer: []u8,
+) ?[]u8 {
+    assert(file.len > 0);
+    assert(buffer.len > 0);
+    var element = directory;
+    if (element.len >= 2 and element[0] == '"' and element[element.len - 1] == '"') {
+        element = element[1 .. element.len - 1];
+    }
+    var written: u32 = 0;
+    if (element.len == 0) {
+        if (!__child_append_text(buffer, &written, ".\\")) {
+            return null;
+        }
+    } else {
+        if (!__child_append_text(buffer, &written, element)) {
+            return null;
+        }
+        const last = element[element.len - 1];
+        if (last != '\\' and last != '/') {
+            if (!__child_append_byte(buffer, &written, '\\')) {
+                return null;
+            }
+        }
+    }
+    if (!__child_append_text(buffer, &written, file)) {
+        return null;
+    }
+    if (!__child_append_text(buffer, &written, extension)) {
+        return null;
+    }
+    assert(written > file.len);
+    return buffer[0..written];
+}
+
+//
+// Resolves `file` to the program path child_spawn starts, writing it into `buffer` and
+// the path to `out_candidate` with whether it is a batch file in `out_is_batch`.
+// Returns zero, or ERROR_FILE_NOT_FOUND when no candidate is there. A file name holding
+// a slash, a backslash or a colon is used as written, and CreateProcessW reports a
+// missing one itself. Any other name is looked up in the working directory first and
+// then in each element of the PATH value `path_value`, trying the extensions of
+// __child_extension_at on a name with no extension of its own, as CreateProcessW and
+// libuv look a name up. A null PATH value looks in the working directory only.
+//
+pub fn __child_resolve_file(
+    imports: [*]const u64,
+    file: []const u8,
+    path_value: ?[]const u8,
+    buffer: []u8,
+    out_candidate: *[]u8,
+    out_is_batch: *bool,
+) i32 {
+    assert(file.len > 0);
+    assert(buffer.len >= platform.file_path_buffer_length);
+    out_is_batch.* = __child_is_batch_file(file);
+    if (std.mem.indexOfAny(u8, file, "/\\:") != null) {
+        if (file.len > buffer.len) {
+            return error_filename_too_long;
+        }
+        @memcpy(buffer[0..file.len], file);
+        out_candidate.* = buffer[0..file.len];
+        assert(out_candidate.len == file.len);
+        return 0;
+    }
+    const path = path_value orelse "";
+    var element_start: u32 = 0;
+    var first_element = true;
+    while (true) {
+        var element: []const u8 = "";
+        if (first_element) {
+            first_element = false;
+        } else {
+            if (element_start > path.len) {
+                break;
+            }
+            var element_end: u32 = element_start;
+            while (element_end < path.len and path[element_end] != ';') {
+                element_end += 1;
+            }
+            element = path[element_start..element_end];
+            element_start = element_end + 1;
+            if (element.len == 0) {
+                if (element_end >= path.len) {
+                    break;
+                }
+                continue;
+            }
+        }
+        var extension_index: u32 = 0;
+        while (true) {
+            var extension: []const u8 = "";
+            if (!__child_has_extension(file)) {
+                extension = __child_extension_at(extension_index) orelse break;
+            }
+            const candidate = __child_candidate_text(element, file, extension, buffer);
+            if (candidate) |text| {
+                if (text.len < platform.file_path_buffer_length) {
+                    if (__child_candidate_exists(imports, text)) {
+                        out_candidate.* = text;
+                        out_is_batch.* = __child_is_batch_file(text);
+                        assert(out_candidate.len > 0);
+                        return 0;
+                    }
+                }
+            }
+            if (__child_has_extension(file)) {
+                break;
+            }
+            extension_index += 1;
+            assert(extension_index <= 4);
+        }
+        if (path.len == 0) {
+            break;
+        }
+    }
+    return error_file_not_found;
+}
+
+//
+// The entries an environment block is sorted from: the entries the caller gave and the
+// SystemRoot entry child_spawn adds when the caller gave none, because programs that
+// load Winsock fail without it and libuv adds it for node the same way.
+//
+pub const ChildEnvironmentSort = struct {
+    //
+    // The entries the caller gave.
+    //
+    entries: []const []const u8,
+
+    //
+    // The added SystemRoot entry, or null when the caller gave one or this process has
+    // none to add.
+    //
+    extra: ?[]const u8,
+};
+
+//
+// Returns entry `index` of the environment being sorted, which is the added entry at
+// the index past the caller's entries.
+//
+pub fn __child_environment_entry(sort: ChildEnvironmentSort, index: u32) []const u8 {
+    assert(index <= sort.entries.len);
+    if (index < sort.entries.len) {
+        return sort.entries[index];
+    }
+    assert(sort.extra != null);
+    return sort.extra.?;
+}
+
+//
+// Returns whether environment entry `first` sorts before entry `second`, comparing the
+// names without regard to case, which is the order an environment block is sorted in
+// for CreateProcessW. The whole entry breaks a tie of names, so two entries of one
+// name keep a fixed order.
+//
+pub fn __child_environment_less_than(
+    sort: ChildEnvironmentSort,
+    first: u32,
+    second: u32,
+) bool {
+    assert(first <= sort.entries.len);
+    assert(second <= sort.entries.len);
+    const first_entry = __child_environment_entry(sort, first);
+    const second_entry = __child_environment_entry(sort, second);
+    const first_name = __child_environment_name(first_entry);
+    const second_name = __child_environment_name(second_entry);
+    const shared = @min(first_name.len, second_name.len);
+    var index: u32 = 0;
+    while (index < shared) {
+        var first_character = first_name[index];
+        var second_character = second_name[index];
+        if (first_character >= 'A' and first_character <= 'Z') {
+            first_character += 'a' - 'A';
+        }
+        if (second_character >= 'A' and second_character <= 'Z') {
+            second_character += 'a' - 'A';
+        }
+        if (first_character != second_character) {
+            return first_character < second_character;
+        }
+        index += 1;
+    }
+    if (first_name.len != second_name.len) {
+        return first_name.len < second_name.len;
+    }
+    return first < second;
+}
+
+//
+// Returns the name of an environment entry, the part before its first equals sign, or
+// the whole entry when it has none. An entry starting with an equals sign, which holds
+// a drive's working directory, has the name up to its second equals sign.
+//
+pub fn __child_environment_name(entry: []const u8) []const u8 {
+    assert(entry.len < (1 << 32));
+    var start: u32 = 0;
+    if (entry.len > 0 and entry[0] == '=') {
+        start = 1;
+    }
+    var index = start;
+    while (index < entry.len) {
+        if (entry[index] == '=') {
+            return entry[0..index];
+        }
+        index += 1;
+    }
+    assert(index == entry.len);
+    return entry;
+}
+
+//
+// Builds the UTF-16 environment block CreateProcessW takes from `entries`, sorted by
+// name, with a SystemRoot entry added from this process when `entries` sets none, and
+// writes the block and the mapped memory holding it to the out parameters. Returns
+// zero, or the error code that stopped it with no memory held. The caller gives the
+// memory back with unmap after CreateProcessW, which copies the block into the child.
+//
+pub fn __child_environment_block(
+    imports: [*]const u64,
+    entries: []const []const u8,
+    out_block: *[*]u16,
+    out_memory: *?[*]u8,
+) i32 {
+    assert(entries.len <= 8192);
+    assert(out_memory.* == null);
+    var extra_buffer: [2048]u8 = undefined;
+    var extra: ?[]const u8 = null;
+    if (__child_environment_value(entries, "SystemRoot") == null) {
+        var value_buffer: [1024]u8 = undefined;
+        if (environment_variable(imports, "SystemRoot", &value_buffer)) |value| {
+            var written: u32 = 0;
+            if (__child_append_text(&extra_buffer, &written, "SystemRoot=")) {
+                if (__child_append_text(&extra_buffer, &written, value)) {
+                    extra = extra_buffer[0..written];
+                }
+            }
+        }
+    }
+    var count: u32 = @intCast(entries.len);
+    if (extra != null) {
+        count += 1;
+    }
+    var units: u64 = 1;
+    for (entries) |entry| {
+        units += entry.len + 1;
+    }
+    if (extra) |entry| {
+        units += entry.len + 1;
+    }
+    const index_bytes = @as(u64, count) * 4;
+    const length = std.mem.alignForward(u64, index_bytes + units * 2 + 8, 64 * 1024);
+    const memory = map_scratch(imports, length) orelse return error_not_enough_memory;
+    const indexes: [*]u32 = @ptrCast(@alignCast(memory));
+    var index: u32 = 0;
+    while (index < count) {
+        indexes[index] = index;
+        index += 1;
+    }
+    const sort: ChildEnvironmentSort = .{
+        .entries = entries,
+        .extra = extra,
+    };
+    std.sort.block(u32, indexes[0..count], sort, __child_environment_less_than);
+    const block_offset = std.mem.alignForward(u64, index_bytes, 2);
+    const block: [*]u16 = @ptrCast(@alignCast(memory + block_offset));
+    var written: u64 = 0;
+    index = 0;
+    while (index < count) {
+        const entry = __child_environment_entry(sort, indexes[index]);
+        const converted = wtf8_to_wide(entry, block[written..][0..units - written - 1]);
+        if (converted == null) {
+            unmap(imports, memory);
+            return error_invalid_parameter;
+        }
+        written += converted.?;
+        block[written] = 0;
+        written += 1;
+        index += 1;
+    }
+    block[written] = 0;
+    written += 1;
+    assert(written <= units);
+    out_block.* = block;
+    out_memory.* = memory;
+    return 0;
+}
+
+//
+// Builds the UTF-16 command line CreateProcessW takes and writes it and the mapped
+// memory holding it to the out parameters. Returns zero, or the error code that
+// stopped it with no memory held. The command line is the request's arguments quoted
+// through __child_quote_argument and joined with spaces. A batch file is run through
+// the command interpreter instead: the interpreter named by `comspec`, or cmd.exe when
+// there is none, with /d /s /c and the batch path and the arguments after the first
+// inside one pair of quotes, which is the form libuv builds for node. The caller gives
+// the memory back with unmap after CreateProcessW, which copies the command line.
+//
+pub fn __child_command_line(
+    imports: [*]const u64,
+    request: *const platform.ChildRequest,
+    candidate: []const u8,
+    is_batch: bool,
+    comspec: ?[]const u8,
+    out_text: *[*]u16,
+    out_memory: *?[*]u8,
+) i32 {
+    assert(candidate.len > 0);
+    assert(out_memory.* == null);
+    const child_argument_count = platform.__child_argument_count(request);
+    var capacity: u64 = 256 + candidate.len * 2;
+    var index: u32 = 0;
+    while (index < child_argument_count) {
+        capacity += platform.__child_argument_at(request, index).len * 2 + 4;
+        index += 1;
+    }
+    if (comspec) |text| {
+        capacity += text.len * 2 + 4;
+    }
+    capacity = std.mem.alignForward(u64, capacity, 8);
+    const length = std.mem.alignForward(u64, capacity * 3 + 8, 64 * 1024);
+    const memory = map_scratch(imports, length) orelse return error_not_enough_memory;
+    const text_buffer = memory[0..capacity];
+    var written: u32 = 0;
+    var built = true;
+    if (is_batch) {
+        var interpreter: []const u8 = "cmd.exe";
+        if (comspec) |text| {
+            interpreter = text;
+        }
+        built = __child_append_quoted(text_buffer, &written, interpreter);
+        if (built) {
+            built = __child_append_text(text_buffer, &written, " /d /s /c \"");
+        }
+        if (built) {
+            built = __child_append_quoted(text_buffer, &written, candidate);
+        }
+        index = 1;
+        while (built and index < child_argument_count) {
+            built = __child_append_byte(text_buffer, &written, ' ');
+            if (built) {
+                built = __child_append_quoted(
+                    text_buffer,
+                    &written,
+                    platform.__child_argument_at(request, index),
+                );
+            }
+            index += 1;
+        }
+        if (built) {
+            built = __child_append_byte(text_buffer, &written, '"');
+        }
+    } else {
+        index = 0;
+        while (built and index < child_argument_count) {
+            if (index > 0) {
+                built = __child_append_byte(text_buffer, &written, ' ');
+            }
+            if (built and request.windows_verbatim_arguments) {
+                built = __child_append_text(
+                    text_buffer,
+                    &written,
+                    platform.__child_argument_at(request, index),
+                );
+            } else if (built) {
+                built = __child_append_quoted(
+                    text_buffer,
+                    &written,
+                    platform.__child_argument_at(request, index),
+                );
+            }
+            index += 1;
+        }
+    }
+    if (!built) {
+        unmap(imports, memory);
+        return error_not_enough_memory;
+    }
+    assert(written > 0);
+    assert(written <= capacity);
+    const wide: [*]u16 = @ptrCast(@alignCast(memory + capacity));
+    const wide_capacity: u64 = @divFloor(length - capacity, 2);
+    const converted = wtf8_to_wide(
+        text_buffer[0..written],
+        wide[0 .. wide_capacity - 1],
+    ) orelse {
+        unmap(imports, memory);
+        return error_invalid_parameter;
+    };
+    wide[converted] = 0;
+    out_text.* = wide;
+    out_memory.* = memory;
+    return 0;
+}
+
+//
+// The handles child_spawn set up before CreateProcessW: the handle for each stdio
+// index in the child, whether child_spawn made that handle and so closes it after the
+// child starts, and the parent end of each pipe. A parent end of -1 is an index with
+// no pipe.
+//
+pub const ChildSetup = struct {
+    //
+    // The handle for each stdio index in the child.
+    //
+    child_handles: [64]u64,
+
+    //
+    // Whether child_spawn made the handle at each index, as a pipe end, the null
+    // device or a duplicate, rather than naming a standard handle of this process.
+    //
+    child_owned: [64]bool,
+
+    //
+    // The parent end of the pipe at each stdio index, as the descriptor file_read and
+    // file_write take, or -1 where there is no pipe.
+    //
+    parent_ends: [64]i64,
+};
+
+//
+// Closes the child handles of `setup` that child_spawn made, after CreateProcessW has
+// copied them into the child or after a failed setup. The parent pipe ends stay open
+// for the caller on the success path and are closed by __child_close_parent_ends on a
+// failure path.
+//
+pub fn __child_close_child_handles(imports: [*]const u64, setup: *const ChildSetup) void {
+    assert(setup.parent_ends[0] >= -1);
+    const function = imported(CloseHandleFunction, imports, windows_index.CloseHandle);
+    for (setup.child_handles, setup.child_owned) |handle, owned| {
+        if (owned and handle != 0) {
+            _ = function(handle);
+        }
+    }
+}
+
+//
+// Closes the parent pipe ends of `setup`, for a failed spawn where no caller receives
+// them.
+//
+pub fn __child_close_parent_ends(imports: [*]const u64, setup: *const ChildSetup) void {
+    assert(setup.child_handles[0] != invalid_handle);
+    const function = imported(CloseHandleFunction, imports, windows_index.CloseHandle);
+    for (setup.parent_ends) |descriptor| {
+        if (descriptor > 0) {
+            _ = function(@bitCast(descriptor));
+        }
+    }
+}
+
+//
+// Sets up stdio index `index` of `setup` for the entry `entry`, with the standard
+// handles of this process in `standard_handles` for inherit: makes the pipe and
+// records its parent end, with the parent end made non-inheritable so no later child
+// inherits it, opens the null device for ignore and duplicates the named handle for
+// descriptor. Returns zero, or the error code that stopped it. Inherit past index two
+// is ERROR_NOT_SUPPORTED, because Windows has no descriptor there to inherit, and a
+// pipe past index two is a read end in the parent, because an anonymous pipe runs one
+// way.
+//
+pub fn __child_setup_stdio(
+    imports: [*]const u64,
+    standard_handles: *const [3]u64,
+    index: u32,
+    entry: platform.ChildStdio,
+    setup: *ChildSetup,
+) i32 {
+    assert(index < platform.child_stdio_max);
+    assert(setup.child_handles[index] == 0);
+    var security: SecurityAttributes = .{
+        .length = @sizeOf(SecurityAttributes),
+        .descriptor = null,
+        .inherit_handle = 1,
+    };
+    switch (entry.kind) {
+        .pipe => {
+            var read_end: u64 = 0;
+            var write_end: u64 = 0;
+            const create_pipe = imported(CreatePipeFunction, imports, windows_index.CreatePipe);
+            if (create_pipe(&read_end, &write_end, &security, 0) == 0) {
+                return __file_last_error(imports);
+            }
+            assert(read_end != 0);
+            assert(write_end != 0);
+            var parent_end = read_end;
+            var child_end = write_end;
+            if (index == 0) {
+                parent_end = write_end;
+                child_end = read_end;
+            }
+            const set_information = imported(
+                SetHandleInformationFunction,
+                imports,
+                windows_index.SetHandleInformation,
+            );
+            if (set_information(parent_end, handle_flag_inherit, 0) == 0) {
+                const code = __file_last_error(imports);
+                const close = imported(CloseHandleFunction, imports, windows_index.CloseHandle);
+                _ = close(read_end);
+                _ = close(write_end);
+                return code;
+            }
+            setup.child_handles[index] = child_end;
+            setup.child_owned[index] = true;
+            setup.parent_ends[index] = @bitCast(parent_end);
+            assert(setup.parent_ends[index] > 0);
+            return 0;
+        },
+        .inherit => {
+            if (index >= 3) {
+                return error_not_supported;
+            }
+            const handle = standard_handles[index];
+            if (handle == 0 or handle == invalid_handle) {
+                return error_invalid_handle;
+            }
+            setup.child_handles[index] = handle;
+            assert(setup.child_handles[index] != 0);
+            return 0;
+        },
+        .ignore => {
+            var access: u32 = access_generic_write;
+            if (index == 0) {
+                access = access_generic_read;
+            }
+            const name = [_]u16{ 'N', 'U', 'L', 0 };
+            const create_file = imported(CreateFileFunction, imports, windows_index.CreateFileW);
+            const handle = create_file(
+                @ptrCast(&name),
+                access,
+                share_read_write_delete,
+                @ptrCast(&security),
+                open_existing,
+                attribute_normal,
+                0,
+            );
+            if (handle == invalid_handle) {
+                return __file_last_error(imports);
+            }
+            assert(handle != 0);
+            setup.child_handles[index] = handle;
+            setup.child_owned[index] = true;
+            return 0;
+        },
+        .descriptor => {
+            if (__directory_slot_of(entry.descriptor) != null) {
+                return error_invalid_handle;
+            }
+            const handle = __file_handle(entry.descriptor) orelse return error_invalid_handle;
+            const get_current = imported(
+                GetCurrentProcessFunction,
+                imports,
+                windows_index.GetCurrentProcess,
+            );
+            const duplicate = imported(
+                DuplicateHandleFunction,
+                imports,
+                windows_index.DuplicateHandle,
+            );
+            var copy: u64 = 0;
+            const current = get_current();
+            const made = duplicate(
+                current,
+                handle,
+                current,
+                &copy,
+                0,
+                1,
+                duplicate_same_access,
+            );
+            if (made == 0) {
+                return __file_last_error(imports);
+            }
+            assert(copy != 0);
+            setup.child_handles[index] = copy;
+            setup.child_owned[index] = true;
+            return 0;
+        },
+    }
+}
+
+
+//
+// Starts the child `request` describes, as platform.child_spawn describes, with
+// CreateProcessW. The standard handles of this process are given for inherit entries
+// and for standard indexes past the request's stdio list. The program name is resolved
+// through __child_resolve_file, a batch file is run through the command interpreter,
+// the environment block and command line are built as UTF-16 and the child's process
+// handle is kept in the handle table for child_wait. The user and group ids of the
+// request are ignored, as Windows has none to set and node ignores them there.
+//
+pub fn child_spawn(
+    imports: [*]const u64,
+    standard_input: u64,
+    standard_output: u64,
+    standard_error: u64,
+    request: *const platform.ChildRequest,
+    out: *platform.ChildSpawned,
+) i32 {
+    assert(request.file.len < (1 << 32));
+    assert(request.stdio.len < (1 << 32));
+    if (!platform.__child_request_valid(request)) {
+        return error_invalid_parameter;
+    }
+    const standard_handles = [3]u64{ standard_input, standard_output, standard_error };
+    var path_scratch: ?[*]u8 = null;
+    defer {
+        if (path_scratch) |memory| {
+            unmap(imports, memory);
+        }
+    }
+    var path_value: ?[]const u8 = null;
+    var comspec_value: ?[]const u8 = null;
+    var comspec_buffer: [4096]u8 = undefined;
+    if (request.environment) |entries| {
+        path_value = __child_environment_value(entries, "PATH");
+        comspec_value = __child_environment_value(entries, "COMSPEC");
+    } else {
+        const scratch = map_scratch(imports, 64 * 1024) orelse {
+            return error_not_enough_memory;
+        };
+        path_scratch = scratch;
+        path_value = environment_variable(imports, "PATH", scratch[0 .. 32 * 1024]);
+        comspec_value = environment_variable(imports, "COMSPEC", &comspec_buffer);
+    }
+    var candidate_buffer: [platform.file_path_buffer_length]u8 = undefined;
+    var candidate: []u8 = undefined;
+    var is_batch = false;
+    const resolved = __child_resolve_file(
+        imports,
+        request.file,
+        path_value,
+        &candidate_buffer,
+        &candidate,
+        &is_batch,
+    );
+    if (resolved != 0) {
+        return resolved;
+    }
+    assert(candidate.len > 0);
+    var setup: ChildSetup = .{
+        .child_handles = [_]u64{0} ** 64,
+        .child_owned = [_]bool{false} ** 64,
+        .parent_ends = [_]i64{-1} ** 64,
+    };
+    var index: u32 = 0;
+    while (index < request.stdio.len) {
+        const made = __child_setup_stdio(
+            imports,
+            &standard_handles,
+            index,
+            request.stdio[index],
+            &setup,
+        );
+        if (made != 0) {
+            __child_close_child_handles(imports, &setup);
+            __child_close_parent_ends(imports, &setup);
+            return made;
+        }
+        index += 1;
+    }
+    var environment_block: [*]u16 = undefined;
+    var environment_memory: ?[*]u8 = null;
+    defer {
+        if (environment_memory) |memory| {
+            unmap(imports, memory);
+        }
+    }
+    var environment_pointer: ?*anyopaque = null;
+    if (request.environment) |entries| {
+        const built = __child_environment_block(
+            imports,
+            entries,
+            &environment_block,
+            &environment_memory,
+        );
+        if (built != 0) {
+            __child_close_child_handles(imports, &setup);
+            __child_close_parent_ends(imports, &setup);
+            return built;
+        }
+        environment_pointer = @ptrCast(environment_block);
+    }
+    var command_line: [*]u16 = undefined;
+    var command_memory: ?[*]u8 = null;
+    defer {
+        if (command_memory) |memory| {
+            unmap(imports, memory);
+        }
+    }
+    const command_built = __child_command_line(
+        imports,
+        request,
+        candidate,
+        is_batch,
+        comspec_value,
+        &command_line,
+        &command_memory,
+    );
+    if (command_built != 0) {
+        __child_close_child_handles(imports, &setup);
+        __child_close_parent_ends(imports, &setup);
+        return command_built;
+    }
+    var application_wide: [4096]u16 = undefined;
+    var application: ?[*:0]const u16 = null;
+    var application_text: ?WideText = null;
+    defer {
+        if (application_text) |converted| {
+            __wide_text_release(imports, converted);
+        }
+    }
+    var application_name: ?[]const u8 = candidate;
+    if (is_batch) {
+        application_name = comspec_value;
+    }
+    if (application_name) |name| {
+        application_text = __wide_text(imports, name, &application_wide);
+        if (application_text == null) {
+            __child_close_child_handles(imports, &setup);
+            __child_close_parent_ends(imports, &setup);
+            return error_invalid_parameter;
+        }
+        application = application_text.?.text;
+    }
+    var cwd_wide: [2048]u16 = undefined;
+    var cwd_text: ?WideText = null;
+    defer {
+        if (cwd_text) |converted| {
+            __wide_text_release(imports, converted);
+        }
+    }
+    var cwd_pointer: ?[*:0]const u16 = null;
+    if (request.cwd) |cwd| {
+        cwd_text = __wide_text(imports, cwd, &cwd_wide);
+        if (cwd_text == null) {
+            __child_close_child_handles(imports, &setup);
+            __child_close_parent_ends(imports, &setup);
+            return error_invalid_parameter;
+        }
+        cwd_pointer = cwd_text.?.text;
+    }
+    var startup: StartupInfo = std.mem.zeroes(StartupInfo);
+    startup.size = @sizeOf(StartupInfo);
+    startup.flags = startf_use_std_handles;
+    if (request.windows_hide) {
+        startup.flags |= startf_use_show_window;
+        startup.show_window = show_window_hide;
+    }
+    startup.standard_input = __child_standard_handle(&setup, &standard_handles, 0);
+    startup.standard_output = __child_standard_handle(&setup, &standard_handles, 1);
+    startup.standard_error = __child_standard_handle(&setup, &standard_handles, 2);
+    var descriptor_table: [128]u8 align(8) = std.mem.zeroes([128]u8);
+    const descriptor_count = __child_descriptor_table(
+        imports,
+        request,
+        &setup,
+        &standard_handles,
+        &descriptor_table,
+    );
+    startup.reserved_two = &descriptor_table;
+    startup.reserved_two_length = @intCast(4 + descriptor_count + descriptor_count * 8);
+    var creation_flags: u32 = create_unicode_environment;
+    if (request.detached) {
+        creation_flags |= create_new_process_group | detached_process;
+    }
+    if (request.windows_hide) {
+        creation_flags |= create_no_window;
+    }
+    var process_information: ProcessInformation = std.mem.zeroes(ProcessInformation);
+    const create_process = imported(CreateProcessFunction, imports, windows_index.CreateProcessW);
+    const created = create_process(
+        application,
+        command_line,
+        null,
+        null,
+        1,
+        creation_flags,
+        environment_pointer,
+        cwd_pointer,
+        &startup,
+        &process_information,
+    );
+    if (created == 0) {
+        const code = __file_last_error(imports);
+        __child_close_child_handles(imports, &setup);
+        __child_close_parent_ends(imports, &setup);
+        return code;
+    }
+    assert(process_information.process != 0);
+    assert(process_information.process_id != 0);
+    const close = imported(CloseHandleFunction, imports, windows_index.CloseHandle);
+    _ = close(process_information.thread);
+    __child_close_child_handles(imports, &setup);
+    const pid: i64 = process_information.process_id;
+    if (!__child_handle_remember(pid, process_information.process)) {
+        _ = close(process_information.process);
+    }
+    out.pid = pid;
+    out.descriptors = setup.parent_ends;
+    assert(out.pid > 0);
+    return 0;
+}
+
+//
+// Returns the handle for standard index `index` of the child: the handle the setup
+// made for that index, or this process's standard handle when the request's stdio
+// list does not reach the index.
+//
+pub fn __child_standard_handle(
+    setup: *const ChildSetup,
+    standard_handles: *const [3]u64,
+    index: u32,
+) u64 {
+    assert(index < 3);
+    assert(setup.parent_ends[index] >= -1);
+    if (setup.child_handles[index] != 0) {
+        return setup.child_handles[index];
+    }
+    return standard_handles[index];
+}
+
+//
+// Writes the C runtime descriptor table for the child into `table` and returns how
+// many descriptors it holds: the count, a flag byte for each descriptor and a handle
+// for each descriptor, with no padding between the flag bytes and the handles, which
+// is the form the Microsoft C runtime reads from the STARTUPINFOW reserved area. The
+// count covers the three standard descriptors and every stdio index past them, so a
+// child built with that runtime finds a pipe at index three as descriptor three. A
+// descriptor with no handle has a flag byte of zero.
+//
+pub fn __child_descriptor_table(
+    imports: [*]const u64,
+    request: *const platform.ChildRequest,
+    setup: *const ChildSetup,
+    standard_handles: *const [3]u64,
+    table: []u8,
+) u32 {
+    assert(table.len >= 4 + 8 + 8 * 8);
+    assert(request.stdio.len <= platform.child_stdio_max);
+    var count: u32 = 3;
+    if (request.stdio.len > count) {
+        count = @intCast(request.stdio.len);
+    }
+    std.mem.writeInt(i32, table[0..4], @intCast(count), .little);
+    const get_file_type = imported(GetFileTypeFunction, imports, windows_index.GetFileType);
+    var index: u32 = 0;
+    while (index < count) {
+        var handle: u64 = 0;
+        if (index < request.stdio.len) {
+            handle = setup.child_handles[index];
+        } else {
+            if (index < 3) {
+                handle = standard_handles[index];
+            }
+        }
+        var flag: u8 = 0;
+        if (handle != 0 and handle != invalid_handle) {
+            flag = crt_descriptor_open;
+            const file_type = get_file_type(handle);
+            if (file_type == file_type_pipe) {
+                flag |= crt_descriptor_pipe;
+            } else {
+                if (file_type == file_type_char) {
+                    flag |= crt_descriptor_device;
+                }
+            }
+        }
+        table[4 + index] = flag;
+        const handle_offset = 4 + count + index * 8;
+        std.mem.writeInt(u64, table[handle_offset..][0..8], handle, .little);
+        index += 1;
+    }
+    assert(count >= 3);
+    assert(count <= platform.child_stdio_max);
+    return count;
+}
+
+//
+// Waits for the child `pid` with WaitForSingleObject, as platform.child_wait
+// describes. The process handle child_spawn kept for the pid is waited on when there
+// is one, and a handle opened by pid with the access the wait and the exit code need
+// when there is none, for a child spawned past the handle table size. The handle is
+// closed and taken out of the table when the child has ended, so waiting again for the
+// same pid opens it by id and reports the error Windows gives for a process that is
+// gone. The signal of the result is always zero, because Windows ends a process with
+// an exit code and not with a signal.
+//
+pub fn child_wait(
+    imports: [*]const u64,
+    pid: i64,
+    blocking: bool,
+    out: *platform.ChildExit,
+) i32 {
+    assert(pid != std.math.minInt(i64));
+    assert(out.signal < (1 << 31));
+    if (pid <= 0 or pid > std.math.maxInt(u32)) {
+        return error_invalid_parameter;
+    }
+    var handle: u64 = 0;
+    var kept = false;
+    if (__child_handle_peek(pid)) |kept_handle| {
+        handle = kept_handle;
+        kept = true;
+    } else {
+        const open_process = imported(OpenProcessFunction, imports, windows_index.OpenProcess);
+        const access = process_synchronize | process_query_limited_information;
+        handle = open_process(access, 0, @intCast(pid));
+        if (handle == 0) {
+            return __file_last_error(imports);
+        }
+    }
+    assert(handle != 0);
+    var timeout: u32 = 0;
+    if (blocking) {
+        timeout = 0xffff_ffff;
+    }
+    const wait = imported(WaitForSingleObjectFunction, imports, windows_index.WaitForSingleObject);
+    const waited = wait(handle, timeout);
+    if (waited == wait_timeout) {
+        assert(!blocking);
+        if (!kept) {
+            const close = imported(CloseHandleFunction, imports, windows_index.CloseHandle);
+            _ = close(handle);
+        }
+        return 1;
+    }
+    if (waited != wait_object_zero) {
+        var code: i32 = error_invalid_parameter;
+        if (waited == wait_failed) {
+            code = __file_last_error(imports);
+        }
+        if (!kept) {
+            const close = imported(CloseHandleFunction, imports, windows_index.CloseHandle);
+            _ = close(handle);
+        }
+        return code;
+    }
+    var exit_code: u32 = 0;
+    const get_exit_code = imported(
+        GetExitCodeProcessFunction,
+        imports,
+        windows_index.GetExitCodeProcess,
+    );
+    const read_code = get_exit_code(handle, &exit_code);
+    var code: i32 = 0;
+    if (read_code == 0) {
+        code = __file_last_error(imports);
+    }
+    if (kept) {
+        _ = __child_handle_take(pid);
+    }
+    const close = imported(CloseHandleFunction, imports, windows_index.CloseHandle);
+    _ = close(handle);
+    if (code != 0) {
+        return code;
+    }
+    out.* = .{
+        .exited = true,
+        .code = @bitCast(exit_code),
+        .signal = 0,
+    };
+    assert(out.exited);
+    return 0;
+}
+
+//
+// Sets the pipe at descriptor `descriptor` to nowait or wait mode with
+// SetNamedPipeHandleState, as platform.child_set_nonblocking describes. A read of a
+// nowait pipe with no data ready fails through file_read with ERROR_NO_DATA, 232, and
+// the end of the pipe is still a read of no bytes. A descriptor that is not a pipe is
+// refused with the error Windows gives for it.
+//
+pub fn child_set_nonblocking(imports: [*]const u64, descriptor: i64, nonblocking: bool) i32 {
+    assert(descriptor != std.math.minInt(i64));
+    if (__directory_slot_of(descriptor) != null) {
+        return error_invalid_handle;
+    }
+    const handle = __file_handle(descriptor) orelse return error_invalid_handle;
+    var mode: u32 = pipe_wait;
+    if (nonblocking) {
+        mode = pipe_nowait;
+    }
+    const function = imported(
+        SetNamedPipeHandleStateFunction,
+        imports,
+        windows_index.SetNamedPipeHandleState,
+    );
+    if (function(handle, &mode, null, null) == 0) {
+        return __file_last_error(imports);
+    }
+    assert(mode == pipe_wait or mode == pipe_nowait);
+    return 0;
+}
+
+
+//
+// The Linux errno values the socket functions below return, negated, without calling
+// Windows, and the ones they compare a failed call against: EBADF, ENOMEM, EINVAL,
+// EAGAIN, EOPNOTSUPP, EAFNOSUPPORT, ENAMETOOLONG and EINPROGRESS. Windows socket errors
+// are mapped to the Linux errno of the same meaning, as platform.socket_open describes,
+// so a caller sees the Linux numbers on Windows. The file functions return the positive
+// Windows error code instead, which node:fs translates; the socket functions do not,
+// because node:net reads the same numbers on Linux and Windows then.
+//
+pub const socket_error_bad_descriptor: i32 = 9;
+pub const socket_error_no_memory: i32 = 12;
+pub const socket_error_invalid_argument: i32 = 22;
+pub const socket_error_name_too_long: i32 = 36;
+pub const socket_error_again: i32 = 11;
+pub const socket_error_operation_not_supported: i32 = 95;
+pub const socket_error_family_not_supported: i32 = 97;
+pub const socket_error_in_progress: i32 = 115;
+pub const socket_error_interrupted: i32 = 4;
+
+//
+// The Windows socket error codes the socket functions compare against: WSAEINTR,
+// WSAEWOULDBLOCK, which a nonblocking call reports when it can do no work yet and a
+// connect reports while the connection is being made, and WSANOTINITIALISED, which no
+// call here should report because __socket_start starts the socket library first.
+//
+pub const wsa_error_interrupted: i32 = 10004;
+pub const wsa_error_would_block: i32 = 10035;
+pub const wsa_error_not_initialised: i32 = 10093;
+
+//
+// The address families socket_open passes to Windows: AF_UNIX, AF_INET and AF_INET6,
+// which Windows numbers 23 where Linux numbers it 10 and macOS 30.
+//
+pub const address_family_unix: i32 = 1;
+
+//
+// The socket type and protocol socket_open asks for: SOCK_STREAM, IPPROTO_TCP for an
+// Internet socket and no protocol for a Unix domain socket, which takes the one protocol
+// it has. The creation flags are WSA_FLAG_OVERLAPPED, so the socket can be used with
+// overlapped input and output, and WSA_FLAG_NO_HANDLE_INHERIT, so a child process never
+// inherits it.
+//
+pub const socket_type_stream: i32 = 1;
+pub const protocol_tcp: i32 = 6;
+pub const socket_flag_overlapped: u32 = 0x01;
+pub const socket_flag_no_inherit: u32 = 0x80;
+
+//
+// The ioctlsocket command that sets nonblocking mode, FIONBIO, and the WSAIoctl command
+// that sets the keepalive times, SIO_KEEPALIVE_VALS. The handle flag SetHandleInformation
+// clears on an accepted socket, HANDLE_FLAG_INHERIT, so a child process never inherits
+// it, as WSA_FLAG_NO_HANDLE_INHERIT does for a socket socket_open makes.
+//
+pub const ioctl_nonblocking: i32 = @bitCast(@as(u32, 0x8004_667e));
+pub const ioctl_keepalive_values: u32 = 0x9800_0004;
+
+//
+// The option levels setsockopt and getsockopt take: SOL_SOCKET, IPPROTO_IP, IPPROTO_TCP
+// and IPPROTO_IPV6.
+//
+pub const option_level_socket: i32 = 0xffff;
+pub const option_level_ip: i32 = 0;
+pub const option_level_tcp: i32 = 6;
+pub const option_level_ipv6: i32 = 41;
+
+//
+// The socket options: SO_REUSEADDR, SO_ERROR and SO_KEEPALIVE at the socket level, IP_TOS
+// at the IP level, TCP_NODELAY at the TCP level, and IPV6_V6ONLY and IPV6_TCLASS at the
+// IPv6 level.
+//
+pub const option_reuse_address: i32 = 0x0004;
+pub const option_error: i32 = 0x1007;
+pub const option_keep_alive: i32 = 0x0008;
+pub const option_ip_type_of_service: i32 = 3;
+pub const option_tcp_no_delay: i32 = 0x0001;
+pub const option_ipv6_only: i32 = 27;
+pub const option_ipv6_traffic_class: i32 = 39;
+
+//
+// The shutdown sides: SD_RECEIVE, SD_SEND and SD_BOTH.
+//
+pub const shutdown_read: i32 = 0;
+pub const shutdown_write: i32 = 1;
+pub const shutdown_both: i32 = 2;
+
+//
+// The size of the buffer a socket address is written into: a SOCKADDR_STORAGE, which
+// holds the longest address, a Unix domain path of 108 bytes and its family and zero
+// byte, with room to spare.
+//
+pub const socket_address_length: u32 = 128;
+
+//
+// The socket handle Windows returns when a call that makes a socket fails,
+// INVALID_SOCKET, which is -1 as a handle.
+//
+
+//
+// One WSAPOLLFD WSAPoll takes: the socket handle, the events wanted and the events
+// found, in the layout of Windows, whose poll event bits differ from the POSIX ones.
+//
+pub const PollRecord = extern struct {
+    //
+    // The socket handle.
+    //
+    handle: u64,
+
+    //
+    // The events wanted, the POLLRDNORM, POLLRDBAND and POLLWRNORM bits.
+    //
+    events: i16,
+
+    //
+    // The events found, filled by WSAPoll.
+    //
+    revents: i16,
+
+    //
+    // Padding to the size Windows lays the record out at.
+    //
+    padding: u32,
+};
+
+comptime {
+    assert(@sizeOf(PollRecord) == 16);
+    assert(socket_address_length > 2 + 108);
+}
+
+//
+// The keepalive times WSAIoctl takes for SIO_KEEPALIVE_VALS: whether keepalive probes
+// are on, the idle time before the first probe in milliseconds and the time between
+// probes in milliseconds.
+//
+pub const KeepaliveValues = extern struct {
+    //
+    // Whether keepalive probes are on, as a Windows BOOL.
+    //
+    enabled: u32,
+
+    //
+    // The idle time before the first probe, in milliseconds.
+    //
+    idle_milliseconds: u32,
+
+    //
+    // The time between probes, in milliseconds.
+    //
+    interval_milliseconds: u32,
+};
+
+comptime {
+    assert(@sizeOf(KeepaliveValues) == 12);
+}
+
+//
+// The struct ADDRINFOW GetAddrInfoW fills, as Windows lays it out: the flags, family,
+// socket type and protocol, the address length as a size_t, and the canonical name,
+// address and next entry pointers. The address is read as bytes.
+//
+pub const Addrinfo = extern struct {
+    //
+    // The AI_ flag bits.
+    //
+    flags: i32,
+
+    //
+    // The address family, AF_INET or AF_INET6 in the values of Windows.
+    //
+    family: i32,
+
+    //
+    // The socket type, SOCK_STREAM for the hints socket_resolve gives.
+    //
+    socket_type: i32,
+
+    //
+    // The protocol, IPPROTO_TCP for the hints socket_resolve gives.
+    //
+    protocol: i32,
+
+    //
+    // How many bytes the address uses.
+    //
+    address_length: u64,
+
+    //
+    // The canonical name, which socket_resolve does not ask for.
+    //
+    canonical_name: ?[*:0]const u16,
+
+    //
+    // The socket address bytes.
+    //
+    address: ?[*]const u8,
+
+    //
+    // The next entry, or null at the end of the list.
+    //
+    next: ?*Addrinfo,
+};
+
+comptime {
+    assert(@sizeOf(Addrinfo) == 48);
+    assert(@offsetOf(Addrinfo, "address_length") == 16);
+    assert(@offsetOf(Addrinfo, "address") == 32);
+}
+
+//
+// The signature of WSAStartup, which fills a WSADATA record this interface does not read
+// past the call, so the record is a byte buffer of the size Windows lays it out at with
+// room to spare.
+//
+
+//
+// The signature of WSAGetLastError.
+//
+
+//
+// The signature of WSASocketW.
+//
+pub const WsaSocketFunction = *const fn (
+    i32,
+    i32,
+    i32,
+    ?*anyopaque,
+    u32,
+    u32,
+) callconv(windows_call) u64;
+
+//
+// The signature of bind and connect, which take a socket address and its length.
+//
+pub const AddressFunction = *const fn (u64, [*]const u8, i32) callconv(windows_call) i32;
+
+//
+// The signature of listen and shutdown, which take a socket and a number.
+//
+pub const SocketNumberFunction = *const fn (u64, i32) callconv(windows_call) i32;
+
+//
+// The signature of accept, getsockname and getpeername, which fill a socket address and
+// its length; accept returns the new socket and the other two a success value, both in
+// the whole register, so the caller reads the low part for those two.
+//
+pub const AcceptFunction = *const fn (u64, [*]u8, *i32) callconv(windows_call) u64;
+
+//
+// The signature of setsockopt, which takes the option value by address and its length.
+//
+pub const SetsockoptFunction = *const fn (
+    u64,
+    i32,
+    i32,
+    [*]const u8,
+    i32,
+) callconv(windows_call) i32;
+
+//
+// The signature of getsockopt, which fills the option value and its length.
+//
+pub const GetsockoptFunction = *const fn (u64, i32, i32, [*]u8, *i32) callconv(windows_call) i32;
+
+//
+// The signature of recv and send, which move bytes with flag bits this interface leaves
+// at zero.
+//
+pub const TransferFunction = *const fn (u64, [*]u8, i32, i32) callconv(windows_call) i32;
+
+//
+// The signature of closesocket.
+//
+
+//
+// The signature of WSAPoll.
+//
+pub const PollFunction = *const fn ([*]PollRecord, u32, i32) callconv(windows_call) i32;
+
+//
+// The signature of ioctlsocket, whose argument is the address of the value the command
+// takes, a nonzero word for FIONBIO.
+//
+pub const IoctlsocketFunction = *const fn (u64, i32, *u32) callconv(windows_call) i32;
+
+//
+// The signature of WSAIoctl, called here with an input record and no output record, no
+// overlapped record and no completion routine, so it finishes before it returns.
+//
+pub const WsaIoctlFunction = *const fn (
+    u64,
+    u32,
+    ?*anyopaque,
+    u32,
+    ?*anyopaque,
+    u32,
+    *u32,
+    ?*anyopaque,
+    ?*anyopaque,
+) callconv(windows_call) i32;
+
+//
+// The signature of GetAddrInfoW, called with no service text, because the port is the
+// caller's number and is written into the endpoints here.
+//
+pub const GetAddrInfoFunction = *const fn (
+    [*:0]const u16,
+    ?[*:0]const u16,
+    *const Addrinfo,
+    *?*Addrinfo,
+) callconv(windows_call) i32;
+
+//
+// The signature of FreeAddrInfoW.
+//
+pub const FreeAddrInfoFunction = *const fn (*Addrinfo) callconv(windows_call) void;
+
+//
+// The signature of if_nametoindex, which returns the interface index of a name as an
+// ASCII string, or zero when no interface has that name.
+//
+pub const IfNametoindexFunction = *const fn ([*:0]const u8) callconv(windows_call) u32;
+
+//
+// The signature of SetHandleInformation.
+//
+
+//
+// Whether WSAStartup has started the socket library: 0 not started, 1 a thread is
+// starting it and 2 started. The state is a global because the socket interface passes
+// no state of its own between calls and Windows needs the library started once for the
+// process; the library is then kept for the whole life of the process and WSACleanup is
+// never called, as a program that has opened a socket has no point where it can know no
+// other part of it will open another.
+//
+pub var socket_library_state: std.atomic.Value(u32) = .init(0);
+
+//
+// Starts the Windows socket library with WSAStartup when it is not started yet, and
+// returns zero, or the negative errno the failure maps to. A thread that finds another
+// thread starting it waits for that thread, a millisecond at a time for up to a hundred
+// seconds, which bounds the wait a stuck start can cause; the start itself is a call
+// Windows finishes at once in ordinary use.
+//
+pub fn __socket_start(imports: [*]const u64) i32 {
+    var waits: u32 = 0;
+    while (waits < 100000) {
+        const state = socket_library_state.load(.seq_cst);
+        if (state == 2) {
+            return 0;
+        }
+        if (state == 0) {
+            const claimed = socket_library_state.cmpxchgStrong(0, 1, .seq_cst, .seq_cst);
+            if (claimed == null) {
+                var data: WsaData = std.mem.zeroes(WsaData);
+                const function = imported(WsaStartupFunction, imports, windows_index.WSAStartup);
+                const result = function(0x0202, &data);
+                if (result != 0) {
+                    socket_library_state.store(0, .seq_cst);
+                    return -__socket_errno_from_wsa(result);
+                }
+                socket_library_state.store(2, .seq_cst);
+                assert(socket_library_state.load(.seq_cst) == 2);
+                return 0;
+            }
+        }
+        sleep(imports, std.time.ns_per_ms);
+        waits += 1;
+    }
+    assert(waits == 100000);
+    return -socket_error_again;
+}
+
+//
+// Returns the Linux errno of the same meaning as a Windows socket error code, for the
+// mapping platform.socket_open documents. A code with no Linux errno of the same meaning
+// is EIO, 5, so a failure never reads as success and never as a number a caller would
+// compare against for another meaning.
+//
+pub fn __socket_errno_from_wsa(code: i32) i32 {
+    assert(code != 0);
+    switch (code) {
+        10004 => {
+            return 4;
+        },
+        10009 => {
+            return 9;
+        },
+        10013 => {
+            return 13;
+        },
+        10014 => {
+            return 14;
+        },
+        10022 => {
+            return 22;
+        },
+        10024 => {
+            return 24;
+        },
+        10035 => {
+            return 11;
+        },
+        10036 => {
+            return 115;
+        },
+        10037 => {
+            return 114;
+        },
+        10038 => {
+            return 88;
+        },
+        10039 => {
+            return 89;
+        },
+        10040 => {
+            return 90;
+        },
+        10041 => {
+            return 91;
+        },
+        10042 => {
+            return 92;
+        },
+        10043, 10092 => {
+            return 93;
+        },
+        10044 => {
+            return 94;
+        },
+        10045 => {
+            return 95;
+        },
+        10046 => {
+            return 96;
+        },
+        10047 => {
+            return 97;
+        },
+        10048 => {
+            return 98;
+        },
+        10049 => {
+            return 99;
+        },
+        10050, 10091 => {
+            return 100;
+        },
+        10051 => {
+            return 101;
+        },
+        10052 => {
+            return 102;
+        },
+        10053 => {
+            return 103;
+        },
+        10054, 10101 => {
+            return 104;
+        },
+        10055 => {
+            return 105;
+        },
+        10056 => {
+            return 106;
+        },
+        10057 => {
+            return 107;
+        },
+        10058 => {
+            return 108;
+        },
+        10060 => {
+            return 110;
+        },
+        10061 => {
+            return 111;
+        },
+        10062 => {
+            return 40;
+        },
+        10063 => {
+            return 36;
+        },
+        10064 => {
+            return 112;
+        },
+        10065 => {
+            return 113;
+        },
+        10066 => {
+            return 39;
+        },
+        10067 => {
+            return 11;
+        },
+        10068 => {
+            return 87;
+        },
+        10069 => {
+            return 122;
+        },
+        10070 => {
+            return 116;
+        },
+        10093 => {
+            return 22;
+        },
+        else => {
+            return 5;
+        },
+    }
+}
+
+//
+// Returns the Linux errno of the same meaning as a Windows error code from a kernel32
+// call the socket functions make, SetHandleInformation: the file not found and path not
+// found codes are ENOENT, access denied is EACCES, the invalid handle code is EBADF, not
+// enough memory is ENOMEM and the invalid parameter code is EINVAL. Another code is EIO,
+// 5, for the reason __socket_errno_from_wsa gives.
+//
+pub fn __socket_errno_from_windows(code: i32) i32 {
+    assert(code != 0);
+    switch (code) {
+        2, 3 => {
+            return 2;
+        },
+        5 => {
+            return 13;
+        },
+        6 => {
+            return 9;
+        },
+        8 => {
+            return 12;
+        },
+        87 => {
+            return 22;
+        },
+        else => {
+            return 5;
+        },
+    }
+}
+
+//
+// Returns the negative Linux errno for the Windows socket error the last call on this
+// thread reported, through WSAGetLastError. A code of zero, which Windows leaves when a
+// call failed without setting one, becomes EINVAL, so a failure never reads as success.
+//
+pub fn __socket_last_error(imports: [*]const u64) i32 {
+    const function = imported(WsaGetLastErrorFunction, imports, windows_index.WSAGetLastError);
+    const code = function();
+    if (code == 0) {
+        return -socket_error_invalid_argument;
+    }
+    assert(code != 0);
+    return -__socket_errno_from_wsa(code);
+}
+
+//
+// Returns zero for a Windows socket result that worked, or the negative Linux errno of
+// one that failed, in the form the socket functions return. Windows reports a failure
+// as -1, SOCKET_ERROR, for the calls this reads.
+//
+pub fn __socket_result(imports: [*]const u64, result: i32) i32 {
+    if (result == 0) {
+        return 0;
+    }
+    assert(result == -1);
+    return __socket_last_error(imports);
+}
+
+//
+// Returns the socket handle `handle` names, or null when it cannot be one, so the caller
+// reports EBADF instead of passing Windows a value it would refuse as a socket.
+//
+pub fn __socket_handle(handle: i64) ?u64 {
+    if (handle <= 0) {
+        return null;
+    }
+    assert(handle > 0);
+    return @bitCast(handle);
+}
+
+//
+// Writes `endpoint` as a Windows socket address into `buffer`, which must hold
+// socket_address_length bytes, and its length in bytes to `out_length`. Returns zero, or
+// the Linux errno that refuses the endpoint, in the positive form the file functions
+// return their codes: EINVAL for an endpoint __socket_endpoint_valid refuses and for an
+// abstract Unix domain path, which Windows has no form of, and ENAMETOOLONG for a Unix
+// domain path past 107 bytes, which leaves no room for its zero byte. The whole buffer
+// is zeroed first, so no byte of an earlier address is passed on.
+//
+pub fn __socket_address(
+    endpoint: *const platform.SocketEndpoint,
+    buffer: []u8,
+    out_length: *u32,
+) i32 {
+    assert(buffer.len == socket_address_length);
+    out_length.* = 0;
+    if (!platform.__socket_endpoint_valid(endpoint, false)) {
+        return socket_error_invalid_argument;
+    }
+    @memset(buffer, 0);
+    if (endpoint.family == 4) {
+        std.mem.writeInt(u16, buffer[0..2], @intCast(address_family_ipv4), .little);
+        buffer[2] = @intCast(endpoint.port >> 8);
+        buffer[3] = @intCast(endpoint.port & 0xff);
+        @memcpy(buffer[4..8], endpoint.bytes[0..4]);
+        out_length.* = 16;
+        return 0;
+    }
+    if (endpoint.family == 6) {
+        std.mem.writeInt(u16, buffer[0..2], @intCast(address_family_ipv6), .little);
+        buffer[2] = @intCast(endpoint.port >> 8);
+        buffer[3] = @intCast(endpoint.port & 0xff);
+        std.mem.writeInt(u32, buffer[4..8], endpoint.flowlabel, .big);
+        @memcpy(buffer[8..24], &endpoint.bytes);
+        std.mem.writeInt(u32, buffer[24..28], endpoint.scope_id, .little);
+        out_length.* = 28;
+        return 0;
+    }
+    assert(endpoint.family == 0);
+    const path = endpoint.path[0..endpoint.path_length];
+    if (path[0] == 0) {
+        return socket_error_invalid_argument;
+    }
+    if (path.len > 107) {
+        return socket_error_name_too_long;
+    }
+    std.mem.writeInt(u16, buffer[0..2], @intCast(address_family_unix), .little);
+    @memcpy(buffer[2 .. 2 + path.len], path);
+    buffer[2 + path.len] = 0;
+    out_length.* = 2 + endpoint.path_length + 1;
+    assert(out_length.* <= socket_address_length);
+    return 0;
+}
+
+//
+// Fills `out` from a Windows socket address of `length` bytes in `buffer`, the form
+// accept, getsockname, getpeername and GetAddrInfoW write. Returns zero, or the Linux
+// errno that refuses the address: EINVAL for an address too short for its family and
+// EAFNOSUPPORT for a family this interface does not report. An address of no bytes and a
+// Unix domain address with no path both give family 0 with no path, the endpoint of a
+// socket with no name. The zero byte after a Unix domain path is not part of the path
+// and is left out of it.
+//
+pub fn __socket_endpoint_from(buffer: []const u8, length: u32, out: *platform.SocketEndpoint) i32 {
+    assert(length <= buffer.len);
+    out.* = std.mem.zeroes(platform.SocketEndpoint);
+    if (length == 0) {
+        return 0;
+    }
+    if (length < 2) {
+        return socket_error_invalid_argument;
+    }
+    const family = std.mem.readInt(u16, buffer[0..2], .little);
+    if (family == address_family_ipv4) {
+        if (length < 16) {
+            return socket_error_invalid_argument;
+        }
+        out.family = 4;
+        out.port = (@as(u32, buffer[2]) << 8) | buffer[3];
+        @memcpy(out.bytes[0..4], buffer[4..8]);
+        return 0;
+    }
+    if (family == address_family_ipv6) {
+        if (length < 28) {
+            return socket_error_invalid_argument;
+        }
+        out.family = 6;
+        out.port = (@as(u32, buffer[2]) << 8) | buffer[3];
+        out.flowlabel = std.mem.readInt(u32, buffer[4..8], .big) & 0x000f_ffff;
+        @memcpy(&out.bytes, buffer[8..24]);
+        out.scope_id = std.mem.readInt(u32, buffer[24..28], .little);
+        return 0;
+    }
+    if (family == address_family_unix) {
+        var path = buffer[2..length];
+        if (path.len > 0 and path[path.len - 1] == 0) {
+            path = path[0 .. path.len - 1];
+        }
+        if (path.len > 108) {
+            return socket_error_name_too_long;
+        }
+        out.family = 0;
+        @memcpy(out.path[0..path.len], path);
+        out.path_length = @intCast(path.len);
+        assert(out.path_length <= 108);
+        return 0;
+    }
+    return socket_error_family_not_supported;
+}
+
+//
+// Sets the integer socket option `option` at `level` on socket `handle` to `value` with
+// setsockopt, and returns zero or the negative errno that stopped it.
+//
+pub fn __socket_set_option(
+    imports: [*]const u64,
+    handle: u64,
+    level: i32,
+    option: i32,
+    value: i32,
+) i32 {
+    assert(handle != invalid_socket);
+    const bytes: *const [4]u8 = @ptrCast(&value);
+    const function = imported(SetsockoptFunction, imports, windows_index.setsockopt);
+    return __socket_result(imports, function(handle, level, option, bytes, 4));
+}
+
+//
+// Reads the integer socket option `option` at `level` on socket `handle` with
+// getsockopt into `out`, and returns zero or the negative errno that stopped it.
+//
+pub fn __socket_get_option(
+    imports: [*]const u64,
+    handle: u64,
+    level: i32,
+    option: i32,
+    out: *i32,
+) i32 {
+    assert(handle != invalid_socket);
+    out.* = 0;
+    var length: i32 = 4;
+    const bytes: [*]u8 = @ptrCast(out);
+    const function = imported(GetsockoptFunction, imports, windows_index.getsockopt);
+    const result = function(handle, level, option, bytes, &length);
+    if (result != 0) {
+        return __socket_result(imports, result);
+    }
+    assert(length == 4);
+    return 0;
+}
+
+//
+// Makes socket `handle` nonblocking with ioctlsocket and FIONBIO, and returns zero or
+// the negative errno that stopped it. WSASocketW and accept leave a socket blocking, so
+// every socket this interface hands out passes through here first.
+//
+pub fn __socket_make_nonblocking(imports: [*]const u64, handle: u64) i32 {
+    assert(handle != invalid_socket);
+    var value: u32 = 1;
+    const function = imported(IoctlsocketFunction, imports, windows_index.ioctlsocket);
+    const result = function(handle, ioctl_nonblocking, &value);
+    assert(value == 1);
+    return __socket_result(imports, result);
+}
+
+//
+// Returns the family of the socket `handle` names, 0, 4 or 6, read from its local
+// endpoint, or the negative errno that stopped the read. The type of service functions
+// need it to choose between IP_TOS and IPV6_TCLASS.
+//
+pub fn __socket_family(imports: [*]const u64, handle: i64) i32 {
+    var endpoint: platform.SocketEndpoint = undefined;
+    const result = socket_local_endpoint(imports, handle, &endpoint);
+    if (result != 0) {
+        return result;
+    }
+    assert(endpoint.family <= 6);
+    return @intCast(endpoint.family);
+}
+
+//
+// Opens a nonblocking stream socket of `family` with WSASocketW and ioctlsocket, as
+// platform.socket_open describes. A socket that cannot be made nonblocking is closed
+// and the error is returned, so no blocking socket reaches the caller.
+//
+pub fn socket_open(imports: [*]const u64, family: u32) i64 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    var kernel_family: i32 = 0;
+    var protocol: i32 = protocol_tcp;
+    if (family == 4) {
+        kernel_family = address_family_ipv4;
+    } else {
+        if (family == 6) {
+            kernel_family = address_family_ipv6;
+        } else {
+            if (family == 0) {
+                kernel_family = address_family_unix;
+                protocol = 0;
+            } else {
+                return -socket_error_family_not_supported;
+            }
+        }
+    }
+    const flags = socket_flag_overlapped | socket_flag_no_inherit;
+    const function = imported(WsaSocketFunction, imports, windows_index.WSASocketW);
+    const handle = function(kernel_family, socket_type_stream, protocol, null, 0, flags);
+    if (handle == invalid_socket) {
+        return __socket_last_error(imports);
+    }
+    const setup_result = __socket_make_nonblocking(imports, handle);
+    if (setup_result != 0) {
+        const close_function = imported(ClosesocketFunction, imports, windows_index.closesocket);
+        _ = close_function(handle);
+        return setup_result;
+    }
+    assert(handle != invalid_socket);
+    return @bitCast(handle);
+}
+
+//
+// Binds `handle` to `endpoint` with bind, setting the reuse and IPv6-only options
+// first, as platform.socket_bind describes.
+//
+pub fn socket_bind(
+    imports: [*]const u64,
+    handle: i64,
+    endpoint: *const platform.SocketEndpoint,
+    reuse_address: bool,
+    ipv6_only: bool,
+) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    var buffer: [socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    const address_error = __socket_address(endpoint, &buffer, &length);
+    if (address_error != 0) {
+        return -address_error;
+    }
+    if (reuse_address) {
+        const option_result = __socket_set_option(
+            imports,
+            socket_handle,
+            option_level_socket,
+            option_reuse_address,
+            1,
+        );
+        if (option_result != 0) {
+            return option_result;
+        }
+    }
+    if (ipv6_only and endpoint.family == 6) {
+        const option_result = __socket_set_option(
+            imports,
+            socket_handle,
+            option_level_ipv6,
+            option_ipv6_only,
+            1,
+        );
+        if (option_result != 0) {
+            return option_result;
+        }
+    }
+    const function = imported(AddressFunction, imports, windows_index.bind);
+    return __socket_result(imports, function(socket_handle, &buffer, @intCast(length)));
+}
+
+//
+// Listens on `handle` with listen, as platform.socket_listen describes.
+//
+pub fn socket_listen(imports: [*]const u64, handle: i64, backlog: u32) i32 {
+    assert(backlog < (1 << 31));
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    const function = imported(SocketNumberFunction, imports, windows_index.listen);
+    return __socket_result(imports, function(socket_handle, @intCast(backlog)));
+}
+
+//
+// Accepts one connection on `handle` with accept and makes the new socket nonblocking
+// and not inherited, as platform.socket_accept describes. A peer address this interface
+// cannot report, or a socket that cannot be made nonblocking or not inherited, closes
+// the new socket and is the error returned.
+//
+pub fn socket_accept(
+    imports: [*]const u64,
+    handle: i64,
+    out: *platform.SocketEndpoint,
+) i64 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    out.* = std.mem.zeroes(platform.SocketEndpoint);
+    var buffer: [socket_address_length]u8 = std.mem.zeroes([socket_address_length]u8);
+    var length: i32 = socket_address_length;
+    const function = imported(AcceptFunction, imports, windows_index.accept);
+    const accepted = function(socket_handle, &buffer, &length);
+    if (accepted == invalid_socket) {
+        return __socket_last_error(imports);
+    }
+    const close_function = imported(ClosesocketFunction, imports, windows_index.closesocket);
+    if (length < 0 or length > socket_address_length) {
+        _ = close_function(accepted);
+        return -socket_error_name_too_long;
+    }
+    const endpoint_error = __socket_endpoint_from(&buffer, @intCast(length), out);
+    if (endpoint_error != 0) {
+        _ = close_function(accepted);
+        out.* = std.mem.zeroes(platform.SocketEndpoint);
+        return -endpoint_error;
+    }
+    const setup_result = __socket_make_nonblocking(imports, accepted);
+    if (setup_result != 0) {
+        _ = close_function(accepted);
+        out.* = std.mem.zeroes(platform.SocketEndpoint);
+        return setup_result;
+    }
+    const inherit_function = imported(
+        SetHandleInformationFunction,
+        imports,
+        windows_index.SetHandleInformation,
+    );
+    if (inherit_function(accepted, handle_flag_inherit, 0) == 0) {
+        const code = __file_last_error(imports);
+        _ = close_function(accepted);
+        out.* = std.mem.zeroes(platform.SocketEndpoint);
+        return -__socket_errno_from_windows(code);
+    }
+    assert(accepted != invalid_socket);
+    return @bitCast(accepted);
+}
+
+//
+// Starts connecting `handle` to `endpoint` with connect, as platform.socket_connect
+// describes. Windows reports a connection being made as WSAEWOULDBLOCK, which is the
+// negative EINPROGRESS here, as on Linux, and not the EAGAIN a read or write reports.
+//
+pub fn socket_connect(
+    imports: [*]const u64,
+    handle: i64,
+    endpoint: *const platform.SocketEndpoint,
+) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    var buffer: [socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    const address_error = __socket_address(endpoint, &buffer, &length);
+    if (address_error != 0) {
+        return -address_error;
+    }
+    const function = imported(AddressFunction, imports, windows_index.connect);
+    const result = function(socket_handle, &buffer, @intCast(length));
+    if (result == 0) {
+        return 0;
+    }
+    const error_function = imported(
+        WsaGetLastErrorFunction,
+        imports,
+        windows_index.WSAGetLastError,
+    );
+    const code = error_function();
+    if (code == wsa_error_would_block) {
+        return -socket_error_in_progress;
+    }
+    if (code == 0) {
+        return -socket_error_invalid_argument;
+    }
+    assert(code != 0);
+    return -__socket_errno_from_wsa(code);
+}
+
+//
+// Returns the SO_ERROR value of `handle`, mapped from its Windows socket error code to
+// the Linux errno of the same meaning and negated, as platform.socket_connect_error
+// describes.
+//
+pub fn socket_connect_error(imports: [*]const u64, handle: i64) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    var value: i32 = 0;
+    const result = __socket_get_option(
+        imports,
+        socket_handle,
+        option_level_socket,
+        option_error,
+        &value,
+    );
+    if (result != 0) {
+        return result;
+    }
+    if (value == 0) {
+        return 0;
+    }
+    assert(value > 0);
+    return -__socket_errno_from_wsa(value);
+}
+
+//
+// Moves bytes on `handle` with recv or send, chosen by `writing`, for socket_read and
+// socket_write, making the call again when Windows reports it interrupted, as the file
+// functions make theirs again after an interruption.
+//
+pub fn __socket_transfer(
+    imports: [*]const u64,
+    handle: i64,
+    buffer: []u8,
+    writing: bool,
+) i64 {
+    assert(buffer.len > 0);
+    assert(buffer.len < (1 << 32));
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    var wanted: u64 = buffer.len;
+    if (wanted > file_transfer_length_max) {
+        wanted = file_transfer_length_max;
+    }
+    var index: u32 = windows_index.recv;
+    if (writing) {
+        index = windows_index.send;
+    }
+    const function = imported(TransferFunction, imports, index);
+    const error_function = imported(
+        WsaGetLastErrorFunction,
+        imports,
+        windows_index.WSAGetLastError,
+    );
+    var attempts: u32 = 0;
+    while (attempts < 1000) {
+        const result = function(socket_handle, buffer.ptr, @intCast(wanted), 0);
+        if (result >= 0) {
+            assert(@as(u64, @intCast(result)) <= wanted);
+            return result;
+        }
+        const code = error_function();
+        if (code != wsa_error_interrupted) {
+            if (code == 0) {
+                return -socket_error_invalid_argument;
+            }
+            return -__socket_errno_from_wsa(code);
+        }
+        attempts += 1;
+    }
+    assert(attempts == 1000);
+    return -socket_error_interrupted;
+}
+
+//
+// Reads from `handle` with recv, as platform.socket_read describes.
+//
+pub fn socket_read(imports: [*]const u64, handle: i64, buffer: []u8) i64 {
+    return __socket_transfer(imports, handle, buffer, false);
+}
+
+//
+// Writes to `handle` with send, as platform.socket_write describes. Windows raises no
+// signal for a closed socket, so the write reports the broken pipe error the mapping
+// gives EPIPE for.
+//
+pub fn socket_write(imports: [*]const u64, handle: i64, bytes: []const u8) i64 {
+    const writable: []u8 = @constCast(bytes);
+    return __socket_transfer(imports, handle, writable, true);
+}
+
+//
+// Shuts down the sides of `handle` the flags name, with shutdown, as
+// platform.socket_shutdown describes.
+//
+pub fn socket_shutdown(
+    imports: [*]const u64,
+    handle: i64,
+    read_side: bool,
+    write_side: bool,
+) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    var how: i32 = shutdown_both;
+    if (read_side and !write_side) {
+        how = shutdown_read;
+    } else {
+        if (write_side and !read_side) {
+            how = shutdown_write;
+        } else {
+            if (!read_side and !write_side) {
+                return -socket_error_invalid_argument;
+            }
+        }
+    }
+    const function = imported(SocketNumberFunction, imports, windows_index.shutdown);
+    return __socket_result(imports, function(socket_handle, how));
+}
+
+//
+// Closes `handle` with closesocket, once, as platform.socket_close describes.
+//
+pub fn socket_close(imports: [*]const u64, handle: i64) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    const function = imported(ClosesocketFunction, imports, windows_index.closesocket);
+    return __socket_result(imports, function(socket_handle));
+}
+
+//
+// Fills `out` with the local or remote endpoint of `handle`, with getsockname or
+// getpeername chosen by `remote`, for socket_local_endpoint and socket_remote_endpoint.
+//
+pub fn __socket_endpoint_of(
+    imports: [*]const u64,
+    handle: i64,
+    remote: bool,
+    out: *platform.SocketEndpoint,
+) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    out.* = std.mem.zeroes(platform.SocketEndpoint);
+    var buffer: [socket_address_length]u8 = std.mem.zeroes([socket_address_length]u8);
+    var length: i32 = socket_address_length;
+    var index: u32 = windows_index.getsockname;
+    if (remote) {
+        index = windows_index.getpeername;
+    }
+    const function = imported(AcceptFunction, imports, index);
+    const result: i32 = @bitCast(@as(u32, @truncate(function(socket_handle, &buffer, &length))));
+    if (result != 0) {
+        return __socket_result(imports, result);
+    }
+    if (length < 0 or length > socket_address_length) {
+        return -socket_error_name_too_long;
+    }
+    const endpoint_error = __socket_endpoint_from(&buffer, @intCast(length), out);
+    if (endpoint_error != 0) {
+        out.* = std.mem.zeroes(platform.SocketEndpoint);
+        return -endpoint_error;
+    }
+    return 0;
+}
+
+//
+// Fills `out` with the local endpoint of `handle`, as platform.socket_local_endpoint
+// describes.
+//
+pub fn socket_local_endpoint(
+    imports: [*]const u64,
+    handle: i64,
+    out: *platform.SocketEndpoint,
+) i32 {
+    return __socket_endpoint_of(imports, handle, false, out);
+}
+
+//
+// Fills `out` with the remote endpoint of `handle`, as platform.socket_remote_endpoint
+// describes.
+//
+pub fn socket_remote_endpoint(
+    imports: [*]const u64,
+    handle: i64,
+    out: *platform.SocketEndpoint,
+) i32 {
+    return __socket_endpoint_of(imports, handle, true, out);
+}
+
+//
+// Sets TCP_NODELAY on `handle`, as platform.socket_set_no_delay describes.
+//
+pub fn socket_set_no_delay(imports: [*]const u64, handle: i64, enabled: bool) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    var value: i32 = 0;
+    if (enabled) {
+        value = 1;
+    }
+    return __socket_set_option(
+        imports,
+        socket_handle,
+        option_level_tcp,
+        option_tcp_no_delay,
+        value,
+    );
+}
+
+//
+// Sets SO_KEEPALIVE on `handle` and, when `delay_seconds` is above zero, the keepalive
+// idle time with WSAIoctl and SIO_KEEPALIVE_VALS, with one second between probes, as
+// platform.socket_set_keep_alive describes. A delay whose milliseconds pass a 32-bit
+// field is cut to that field.
+//
+pub fn socket_set_keep_alive(
+    imports: [*]const u64,
+    handle: i64,
+    enabled: bool,
+    delay_seconds: u32,
+) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    var value: i32 = 0;
+    if (enabled) {
+        value = 1;
+    }
+    const result = __socket_set_option(
+        imports,
+        socket_handle,
+        option_level_socket,
+        option_keep_alive,
+        value,
+    );
+    if (result != 0) {
+        return result;
+    }
+    if (delay_seconds == 0) {
+        return 0;
+    }
+    var idle_milliseconds: u64 = @as(u64, delay_seconds) * 1000;
+    if (idle_milliseconds > std.math.maxInt(u32)) {
+        idle_milliseconds = std.math.maxInt(u32);
+    }
+    var values: KeepaliveValues = .{
+        .enabled = @intCast(value),
+        .idle_milliseconds = @intCast(idle_milliseconds),
+        .interval_milliseconds = 1000,
+    };
+    var returned: u32 = 0;
+    const function = imported(WsaIoctlFunction, imports, windows_index.WSAIoctl);
+    const ioctl_result = function(
+        socket_handle,
+        ioctl_keepalive_values,
+        &values,
+        @sizeOf(KeepaliveValues),
+        null,
+        0,
+        &returned,
+        null,
+        null,
+    );
+    assert(values.interval_milliseconds == 1000);
+    return __socket_result(imports, ioctl_result);
+}
+
+//
+// Sets the type of service byte of `handle`, as platform.socket_set_type_of_service
+// describes, choosing IP_TOS or IPV6_TCLASS by the socket's family.
+//
+pub fn socket_set_type_of_service(imports: [*]const u64, handle: i64, value: u32) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    if (value > 255) {
+        return -socket_error_invalid_argument;
+    }
+    const family = __socket_family(imports, handle);
+    if (family < 0) {
+        return family;
+    }
+    if (family == 0) {
+        return -socket_error_operation_not_supported;
+    }
+    var level: i32 = option_level_ip;
+    var option: i32 = option_ip_type_of_service;
+    if (family == 6) {
+        level = option_level_ipv6;
+        option = option_ipv6_traffic_class;
+    }
+    return __socket_set_option(imports, socket_handle, level, option, @intCast(value));
+}
+
+//
+// Returns the type of service byte of `handle`, as platform.socket_type_of_service
+// describes. A value past 255 from Windows is cut to 255, the largest the byte holds,
+// and a negative value is reported as zero.
+//
+pub fn socket_type_of_service(imports: [*]const u64, handle: i64) i32 {
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    const socket_handle = __socket_handle(handle) orelse return -socket_error_bad_descriptor;
+    const family = __socket_family(imports, handle);
+    if (family < 0) {
+        return family;
+    }
+    if (family == 0) {
+        return -socket_error_operation_not_supported;
+    }
+    var level: i32 = option_level_ip;
+    var option: i32 = option_ip_type_of_service;
+    if (family == 6) {
+        level = option_level_ipv6;
+        option = option_ipv6_traffic_class;
+    }
+    var value: i32 = 0;
+    const result = __socket_get_option(imports, socket_handle, level, option, &value);
+    if (result != 0) {
+        return result;
+    }
+    if (value < 0) {
+        return 0;
+    }
+    if (value > 255) {
+        return 255;
+    }
+    assert(value <= 255);
+    return value;
+}
+
+//
+// Translates the socket_poll bits wanted into the events field of a Windows poll record:
+// POLLRDNORM and POLLRDBAND together, 0x0300, for reading, which is the POLLIN of
+// Windows, and POLLWRNORM, 0x0010, for writing, its POLLOUT. The error bit asks for no
+// event, because WSAPoll reports POLLERR, POLLHUP and POLLNVAL without being asked.
+//
+pub fn __socket_poll_events(wanted: u32) i16 {
+    assert(wanted & ~platform.socket_poll_bits_all == 0);
+    var events: i16 = 0;
+    if (wanted & platform.socket_poll_read != 0) {
+        events |= 0x0300;
+    }
+    if (wanted & platform.socket_poll_write != 0) {
+        events |= 0x0010;
+    }
+    assert(events & ~@as(i16, 0x0310) == 0);
+    return events;
+}
+
+//
+// Translates the revents field of a Windows poll record into socket_poll bits: the
+// POLLIN bits, 0x0300, and POLLPRI, 0x0400, are readable, POLLWRNORM, 0x0010, is
+// writable, and POLLERR, 0x0001, POLLHUP, 0x0002, and POLLNVAL, 0x0004, are the error
+// bit, with a hangup also readable so the caller reads the end of the stream.
+//
+pub fn __socket_poll_ready(revents: i16) u32 {
+    var ready: u32 = 0;
+    if (revents & 0x0700 != 0) {
+        ready |= platform.socket_poll_read;
+    }
+    if (revents & 0x0010 != 0) {
+        ready |= platform.socket_poll_write;
+    }
+    if (revents & 0x0002 != 0) {
+        ready |= platform.socket_poll_read;
+    }
+    if (revents & 0x0007 != 0) {
+        ready |= platform.socket_poll_error;
+    }
+    assert(ready & ~platform.socket_poll_bits_all == 0);
+    return ready;
+}
+
+//
+// Sleeps for `timeout_milliseconds` with no socket to wait on, for socket_poll with no
+// valid socket in its list, and returns zero, or the negative EINTR when a signal is
+// waiting to be delivered during a wait without a limit. A wait without a limit sleeps
+// a hundred milliseconds at a time and checks the pending signal mask, because Sleep
+// does not end when the console control handler records a signal, and the event loop
+// waiting with no sockets is waiting for a signal or a timer it set the timeout from.
+//
+pub fn __socket_poll_sleep(imports: [*]const u64, timeout_milliseconds: i32) i32 {
+    assert(timeout_milliseconds >= -1);
+    if (timeout_milliseconds >= 0) {
+        sleep(imports, @as(u64, @intCast(timeout_milliseconds)) * std.time.ns_per_ms);
+        return 0;
+    }
+    var waits: u32 = 0;
+    while (waits < 1000000) {
+        if (platform.pending_signal_mask.load(.seq_cst) != 0) {
+            return -socket_error_interrupted;
+        }
+        sleep(imports, 100 * std.time.ns_per_ms);
+        waits += 1;
+    }
+    assert(waits == 1000000);
+    return -socket_error_interrupted;
+}
+
+//
+// Waits on the sockets in `polls` with WSAPoll, as platform.socket_poll describes. The
+// poll record array and the array of the entry each record belongs to are on the stack
+// for up to 256 sockets and in mapped memory past that. A handle of zero or below is
+// left out of the array, because WSAPoll refuses the whole wait for a handle that is not
+// a socket, and gets the error bit when the wait finishes; a positive handle that is not
+// a socket fails the whole wait, which is what WSAPoll reports for it. With no valid
+// socket to wait on, the wait is a sleep for the timeout.
+//
+pub fn socket_poll(
+    imports: [*]const u64,
+    polls: []platform.SocketPoll,
+    timeout_milliseconds: i32,
+) i32 {
+    assert(polls.len < (1 << 32));
+    if (timeout_milliseconds < -1) {
+        return -socket_error_invalid_argument;
+    }
+    for (polls) |*entry| {
+        entry.ready = 0;
+        if (entry.wanted & ~platform.socket_poll_bits_all != 0) {
+            return -socket_error_invalid_argument;
+        }
+    }
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return start_result;
+    }
+    var stack_records: [256]PollRecord = undefined;
+    var stack_indexes: [256]u32 = undefined;
+    var records: []PollRecord = stack_records[0..0];
+    var indexes: []u32 = stack_indexes[0..0];
+    var mapped: ?[*]u8 = null;
+    if (polls.len <= stack_records.len) {
+        records = stack_records[0..polls.len];
+        indexes = stack_indexes[0..polls.len];
+    } else {
+        const records_length = polls.len * @sizeOf(PollRecord);
+        const indexes_length = polls.len * @sizeOf(u32);
+        const mapped_length = std.mem.alignForward(
+            u64,
+            records_length + indexes_length,
+            64 * 1024,
+        );
+        mapped = map_scratch(imports, mapped_length) orelse return -socket_error_no_memory;
+        const records_pointer: [*]PollRecord = @ptrCast(@alignCast(mapped.?));
+        records = records_pointer[0..polls.len];
+        const indexes_pointer: [*]u32 = @ptrCast(@alignCast(mapped.? + records_length));
+        indexes = indexes_pointer[0..polls.len];
+    }
+    defer {
+        if (mapped) |memory| {
+            unmap(imports, memory);
+        }
+    }
+    var record_count: u32 = 0;
+    for (polls, 0..) |entry, index| {
+        if (__socket_handle(entry.handle)) |socket_handle| {
+            records[record_count] = .{
+                .handle = socket_handle,
+                .events = __socket_poll_events(entry.wanted),
+                .revents = 0,
+                .padding = 0,
+            };
+            indexes[record_count] = @intCast(index);
+            record_count += 1;
+        }
+    }
+    if (record_count == 0) {
+        const sleep_result = __socket_poll_sleep(imports, timeout_milliseconds);
+        for (polls) |*entry| {
+            entry.ready = platform.socket_poll_error;
+        }
+        return sleep_result;
+    }
+    const function = imported(PollFunction, imports, windows_index.WSAPoll);
+    const result = function(records.ptr, record_count, timeout_milliseconds);
+    if (result < 0) {
+        return __socket_last_error(imports);
+    }
+    assert(result <= record_count);
+    for (polls) |*entry| {
+        if (__socket_handle(entry.handle) == null) {
+            entry.ready = platform.socket_poll_error;
+        }
+    }
+    var record_index: u32 = 0;
+    while (record_index < record_count) {
+        const entry = &polls[indexes[record_index]];
+        entry.ready = __socket_poll_ready(records[record_index].revents);
+        record_index += 1;
+    }
+    return 0;
+}
+
+//
+// Translates a Windows socket error code from GetAddrInfoW into the negative EAI code
+// platform.socket_resolve returns on every operating system: WSAHOST_NOT_FOUND is the
+// name-not-known error, WSATRY_AGAIN the temporary failure, WSANO_RECOVERY the failure
+// retrying will not fix, WSANO_DATA the no-address error, WSA_NOT_ENOUGH_MEMORY the
+// out-of-memory error and WSAEINVAL and WSAEAFNOSUPPORT the family error. Another code
+// is the system error.
+//
+pub fn __socket_resolve_error(code: i32) i32 {
+    assert(code != 0);
+    switch (code) {
+        11001 => {
+            return -2;
+        },
+        11002 => {
+            return -3;
+        },
+        11003 => {
+            return -4;
+        },
+        11004 => {
+            return -5;
+        },
+        8, 10055 => {
+            return -10;
+        },
+        10022, 10047 => {
+            return -6;
+        },
+        else => {
+            return -11;
+        },
+    }
+}
+
+//
+// Looks `host` up with GetAddrInfoW, as platform.socket_resolve describes. A numeric
+// host is answered here, with if_nametoindex turning a zone name into a scope id, so the
+// numeric forms and errors match the other operating systems; a name goes to
+// GetAddrInfoW as UTF-16 text, with hints asking for a TCP stream socket of the family
+// the hint names, and the list it returns is read into `out` in its order, each endpoint
+// given `service_port`, and freed with FreeAddrInfoW. At most 1024 entries are read,
+// which bounds the work a list can cause; `out` fills long before that.
+//
+pub fn socket_resolve(
+    imports: [*]const u64,
+    host: []const u8,
+    service_port: u32,
+    family_hint: u32,
+    out: []platform.SocketEndpoint,
+    out_count: *u32,
+) i32 {
+    out_count.* = 0;
+    const argument_error = platform.__socket_resolve_arguments(
+        host,
+        service_port,
+        family_hint,
+        out.len,
+    );
+    if (argument_error != 0) {
+        return argument_error;
+    }
+    if (std.mem.indexOfScalar(u8, host, 0) != null) {
+        return -22;
+    }
+    const start_result = __socket_start(imports);
+    if (start_result != 0) {
+        return -11;
+    }
+    if (platform.__socket_parse_numeric(host, service_port)) |numeric| {
+        if (family_hint != 0 and numeric.endpoint.family != family_hint) {
+            return -2;
+        }
+        var endpoint = numeric.endpoint;
+        if (numeric.scope_name.len > 0) {
+            if (numeric.scope_name.len >= 256) {
+                return -2;
+            }
+            var name_buffer: [256]u8 = std.mem.zeroes([256]u8);
+            @memcpy(name_buffer[0..numeric.scope_name.len], numeric.scope_name);
+            const name_text: [*:0]const u8 = @ptrCast(&name_buffer);
+            const function = imported(IfNametoindexFunction, imports, windows_index.if_nametoindex);
+            endpoint.scope_id = function(name_text);
+            if (endpoint.scope_id == 0) {
+                return -2;
+            }
+        }
+        out[0] = endpoint;
+        out_count.* = 1;
+        return 0;
+    }
+    var host_wide: [1024]u16 = undefined;
+    const converted = __wide_text(imports, host, &host_wide) orelse return -2;
+    defer __wide_text_release(imports, converted);
+    var hints = std.mem.zeroes(Addrinfo);
+    if (family_hint == 4) {
+        hints.family = address_family_ipv4;
+    } else {
+        if (family_hint == 6) {
+            hints.family = address_family_ipv6;
+        }
+    }
+    hints.socket_type = socket_type_stream;
+    hints.protocol = protocol_tcp;
+    var list: ?*Addrinfo = null;
+    const function = imported(GetAddrInfoFunction, imports, windows_index.GetAddrInfoW);
+    const result = function(converted.text, null, &hints, &list);
+    if (result != 0) {
+        return __socket_resolve_error(result);
+    }
+    const entries = list orelse return -5;
+    defer {
+        const free_function = imported(FreeAddrInfoFunction, imports, windows_index.FreeAddrInfoW);
+        free_function(entries);
+    }
+    var entry: ?*Addrinfo = entries;
+    var read_count: u32 = 0;
+    while (entry != null and read_count < 1024) {
+        const current = entry.?;
+        entry = current.next;
+        read_count += 1;
+        const address = current.address orelse continue;
+        if (current.address_length > socket_address_length) {
+            continue;
+        }
+        var endpoint: platform.SocketEndpoint = undefined;
+        const endpoint_error = __socket_endpoint_from(
+            address[0..@intCast(current.address_length)],
+            @intCast(current.address_length),
+            &endpoint,
+        );
+        if (endpoint_error != 0) {
+            continue;
+        }
+        if (endpoint.family != 4 and endpoint.family != 6) {
+            continue;
+        }
+        if (family_hint != 0 and endpoint.family != family_hint) {
+            continue;
+        }
+        endpoint.port = service_port;
+        out_count.* = platform.__socket_endpoint_add(out, out_count.*, &endpoint);
+    }
+    if (out_count.* == 0) {
+        return -5;
+    }
+    assert(out_count.* <= out.len);
+    return 0;
+}
+
+
 
 test {
     _ = @import("platform-windows.test.zig");

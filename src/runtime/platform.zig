@@ -2,16 +2,18 @@
 // Gives the runtime its only access to the operating system: the standard streams, mapping
 // and protecting pages, the clocks, sleeping, random bytes, the local time zone, the
 // program's arguments and environment, the process operations process.* needs, signals,
-// the file operations node:fs needs and ending the process. Linux is reached by raw
-// system calls in platform-linux.zig.
+// the file operations node:fs needs, the socket operations node:net and the UDP
+// exchange node:dns need and ending the
+// process. Linux is reached by raw system calls in platform-linux.zig.
 // macOS and Windows are reached through a table of library function addresses that the
 // executable's startup code passes to jsn_runtime_start, because neither has a stable system call
 // interface: the executable writers import exactly the functions named in macos_imports and
 // windows_imports, in that order, and put their addresses in the table.
 //
 // The table on macOS lists libSystem functions, called with the C calling convention. The table on
-// Windows lists kernel32.dll functions and ProcessPrng from bcryptprimitives.dll, called with the
-// Microsoft x64 calling convention. Each entry is the 64-bit address the loader bound.
+// Windows lists functions from kernel32.dll, ProcessPrng from bcryptprimitives.dll and the
+// socket functions from ws2_32.dll, called with the Microsoft x64 calling convention. Each
+// entry is the 64-bit address the loader bound.
 //
 
 const std = @import("std");
@@ -175,9 +177,10 @@ pub const UserInfo = struct {
 };
 
 //
-// The family of a network address, with the values the socket interfaces use for AF_INET and
-// AF_INET6 on Linux and Windows. macOS numbers AF_INET6 30 in its socket interface; the
-// platform code translates, so this type always holds 4 or 6.
+// The family of a network address, holding the IP version number. The socket interfaces
+// number the families differently: AF_INET is 2 on Linux, macOS and Windows, and AF_INET6
+// is 10 on Linux, 30 on macOS and 23 on Windows. The platform code translates, so this
+// type always holds 4 or 6.
 //
 pub const AddressFamily = enum(u32) {
     ipv4 = 4,
@@ -239,6 +242,29 @@ pub const NetworkAddress = struct {
     //
     // The IPv6 scope id, the interface index for a link-local address and zero otherwise.
     // Always zero for IPv4.
+    //
+    scope_id: u32,
+};
+
+//
+// One DNS server address, parsed from the numeric text node:dns keeps for a server, for
+// dns_exchange. parse_dns_server_address fills it.
+//
+pub const DnsServerAddress = struct {
+    //
+    // Whether the address is IPv4 or IPv6.
+    //
+    family: AddressFamily,
+
+    //
+    // The address bytes in network order: the first four for IPv4, with the rest zero, and
+    // all sixteen for IPv6.
+    //
+    address: [16]u8,
+
+    //
+    // The IPv6 scope id from a "%<number>" suffix, the interface index for a link-local
+    // address. Zero when the text has no suffix, and always zero for IPv4.
     //
     scope_id: u32,
 };
@@ -446,6 +472,97 @@ pub const file_open_flags_all: u32 = 1023;
 pub const file_path_buffer_length: u32 = 8192;
 
 //
+// One endpoint of a socket, for the socket functions below. The family is 4 for IPv4, 6
+// for IPv6 and 0 for a Unix domain path. For IPv4 and IPv6 the address is in bytes, in
+// network order: the first four bytes for IPv4 and all sixteen for IPv6, with the rest
+// zero. The port is in host order, from 0 to 65535. The flow label and scope id belong
+// to IPv6 and are zero for IPv4; the scope id names the interface of a link-local
+// address. For a Unix domain endpoint the path is path[0..path_length], without a zero
+// byte after it; a path whose first byte is zero is a Linux abstract address, whose
+// remaining bytes are the name. The fields a family does not use are zero in an endpoint
+// the platform code fills, and are ignored in an endpoint the caller passes.
+//
+pub const SocketEndpoint = struct {
+    //
+    // The address family: 4, 6 or 0 for a Unix domain path.
+    //
+    family: u32,
+
+    //
+    // The port in host order, from 0 to 65535. Zero for a Unix domain endpoint.
+    //
+    port: u32,
+
+    //
+    // The address bytes in network order: four used for IPv4, sixteen for IPv6.
+    //
+    bytes: [16]u8,
+
+    //
+    // The IPv6 flow label, from 0 to 1048575. Zero for IPv4 and Unix domain endpoints.
+    //
+    flowlabel: u32,
+
+    //
+    // The IPv6 scope id, the interface index of a link-local address, or zero.
+    //
+    scope_id: u32,
+
+    //
+    // The Unix domain path bytes, path_length of them.
+    //
+    path: [108]u8,
+
+    //
+    // How many bytes of path the Unix domain path uses, from 0 to 108. Zero for IPv4
+    // and IPv6 endpoints, and for a Unix domain endpoint with no name.
+    //
+    path_length: u32,
+};
+
+//
+// The readiness bits socket_poll takes in wanted and fills in ready, one bit each:
+// reading would return data or the end of the stream, writing would take data, and an
+// error or a hangup is waiting. The error bit is reported whether or not it is wanted,
+// as poll reports POLLERR, POLLHUP and POLLNVAL without being asked. A hangup sets the
+// read bit as well as the error bit, so a caller reading on the read bit sees the end
+// of the stream.
+//
+pub const socket_poll_read: u32 = 1;
+pub const socket_poll_write: u32 = 2;
+pub const socket_poll_error: u32 = 4;
+
+//
+// Every socket_poll bit together, so the platform code can refuse a bit it does not
+// know instead of dropping it. The value is the sum of the three bits above.
+//
+pub const socket_poll_bits_all: u32 = 7;
+
+//
+// One socket socket_poll waits on: the handle socket_open or socket_accept returned,
+// the readiness bits wanted and the readiness bits the wait found. ready is set to zero
+// before the wait, so a failed wait leaves no value from an earlier call in it.
+//
+pub const SocketPoll = struct {
+    //
+    // The socket handle.
+    //
+    handle: i64,
+
+    //
+    // The socket_poll bits the caller waits for.
+    //
+    wanted: u32,
+
+    //
+    // The socket_poll bits that are ready, filled by socket_poll.
+    //
+    ready: u32,
+};
+
+//
+
+//
 // A time split into whole seconds and the nanoseconds past them, in the form the POSIX
 // timespec the platform code passes to the operating system holds. The nanoseconds run
 // from 0 to 999,999,999, also for a time before the epoch, so the seconds are the floor.
@@ -529,6 +646,622 @@ pub fn directory_type_mode(entry_type: u32) u32 {
             return 0;
         },
     }
+}
+
+//
+// Returns whether `endpoint` holds values the socket functions can pass to the operating
+// system: a family of 0, 4 or 6, a port a sixteen-bit field holds for IPv4 and IPv6, a
+// flow label a twenty-bit field holds for IPv6, and a Unix domain path that fits the
+// 108-byte field with no zero byte in it past the first byte, where a zero byte marks a
+// Linux abstract address. An empty Unix domain path is accepted only when
+// `allow_empty_path` is set, for an endpoint read back from a socket with no name;
+// binding and connecting need a path. Fields the family does not use are not checked.
+//
+pub fn __socket_endpoint_valid(endpoint: *const SocketEndpoint, allow_empty_path: bool) bool {
+    if (endpoint.family == 4) {
+        return endpoint.port <= 65535;
+    }
+    if (endpoint.family == 6) {
+        if (endpoint.port > 65535) {
+            return false;
+        }
+        return endpoint.flowlabel <= 0x000f_ffff;
+    }
+    if (endpoint.family != 0) {
+        return false;
+    }
+    if (endpoint.path_length > 108) {
+        return false;
+    }
+    if (endpoint.path_length == 0) {
+        return allow_empty_path;
+    }
+    const path = endpoint.path[0..endpoint.path_length];
+    if (std.mem.indexOfScalar(u8, path[1..], 0) != null) {
+        return false;
+    }
+    assert(path.len >= 1);
+    return true;
+}
+
+//
+// A numeric address socket_resolve read from a host text, with the interface name of an
+// IPv6 zone, such as the "lo" of "fe80::1%lo", kept apart because turning a name into a
+// scope id is an operating system call. scope_name is empty when the zone is a number,
+// which is already in the endpoint's scope id, and when there is no zone.
+//
+pub const SocketNumeric = struct {
+    //
+    // The endpoint the numeric address names, with the port socket_resolve was given.
+    //
+    endpoint: SocketEndpoint,
+
+    //
+    // The interface name of the zone, a slice of the host text, or empty.
+    //
+    scope_name: []const u8,
+};
+
+//
+// Reads one part of an inet_aton address: decimal, octal with a leading zero, or
+// hexadecimal with a 0x prefix, as getaddrinfo reads a numeric IPv4 host on Linux, macOS
+// and Windows alike. Returns null for empty text, a sign, a digit the base does not hold
+// or a value past the largest a part can hold, 0xffffffff for a one-part address.
+//
+pub fn __socket_aton_part(text: []const u8) ?u32 {
+    if (text.len == 0) {
+        return null;
+    }
+    var digits = text;
+    var base: u32 = 10;
+    if (text.len > 2 and text[0] == '0' and (text[1] == 'x' or text[1] == 'X')) {
+        digits = text[2..];
+        base = 16;
+    } else {
+        if (text.len > 1 and text[0] == '0') {
+            digits = text[1..];
+            base = 8;
+        }
+    }
+    if (digits.len == 0) {
+        return null;
+    }
+    var value: u64 = 0;
+    for (digits) |byte| {
+        var digit: u32 = 0;
+        if (byte >= '0' and byte <= '9') {
+            digit = byte - '0';
+        } else {
+            if (byte >= 'a' and byte <= 'f') {
+                digit = byte - 'a' + 10;
+            } else {
+                if (byte >= 'A' and byte <= 'F') {
+                    digit = byte - 'A' + 10;
+                } else {
+                    return null;
+                }
+            }
+        }
+        if (digit >= base) {
+            return null;
+        }
+        value = value * base + digit;
+        if (value > 0xffff_ffff) {
+            return null;
+        }
+    }
+    assert(value <= 0xffff_ffff);
+    return @intCast(value);
+}
+
+//
+// Reads a numeric IPv4 host in the inet_aton forms getaddrinfo accepts: one to four
+// parts separated by dots, where every part but the last is one byte and the last part
+// holds the remaining bytes, so "127.1" and "2130706433" both name 127.0.0.1. Returns
+// the four address bytes in network order, or null when the text is not such an address,
+// which leaves it to be read as a host name.
+//
+pub fn __socket_parse_ipv4(host: []const u8) ?[4]u8 {
+    assert(host.len < (1 << 32));
+    var parts: [4]u32 = .{ 0, 0, 0, 0 };
+    var part_count: u32 = 0;
+    var start: u32 = 0;
+    var index: u32 = 0;
+    while (index <= host.len) {
+        if (index == host.len or host[index] == '.') {
+            if (part_count >= 4) {
+                return null;
+            }
+            const part = __socket_aton_part(host[start..index]) orelse return null;
+            parts[part_count] = part;
+            part_count += 1;
+            start = index + 1;
+        }
+        index += 1;
+    }
+    assert(part_count >= 1);
+    assert(part_count <= 4);
+    var part_index: u32 = 0;
+    while (part_index + 1 < part_count) {
+        if (parts[part_index] > 255) {
+            return null;
+        }
+        part_index += 1;
+    }
+    const last_limit: u64 = @as(u64, 1) << @intCast(8 * (5 - part_count));
+    if (parts[part_count - 1] >= last_limit) {
+        return null;
+    }
+    var bytes: [4]u8 = .{ 0, 0, 0, 0 };
+    part_index = 0;
+    while (part_index + 1 < part_count) {
+        bytes[part_index] = @intCast(parts[part_index]);
+        part_index += 1;
+    }
+    var remaining: u32 = parts[part_count - 1];
+    var byte_index: u32 = 4;
+    while (byte_index > part_count - 1) {
+        byte_index -= 1;
+        bytes[byte_index] = @intCast(remaining & 0xff);
+        remaining >>= 8;
+    }
+    assert(remaining == 0);
+    return bytes;
+}
+
+//
+// Reads one group of an IPv6 address, one to four hexadecimal digits, and returns its
+// value, or null for empty text, a fifth digit or a character that is not a hexadecimal
+// digit.
+//
+pub fn __socket_ipv6_group(text: []const u8) ?u16 {
+    if (text.len == 0 or text.len > 4) {
+        return null;
+    }
+    var value: u32 = 0;
+    for (text) |byte| {
+        var digit: u32 = 0;
+        if (byte >= '0' and byte <= '9') {
+            digit = byte - '0';
+        } else {
+            if (byte >= 'a' and byte <= 'f') {
+                digit = byte - 'a' + 10;
+            } else {
+                if (byte >= 'A' and byte <= 'F') {
+                    digit = byte - 'A' + 10;
+                } else {
+                    return null;
+                }
+            }
+        }
+        value = value * 16 + digit;
+    }
+    assert(value <= 0xffff);
+    return @intCast(value);
+}
+
+//
+// Reads the dotted decimal tail of an IPv6 address, such as the "192.0.2.1" of
+// "::ffff:192.0.2.1", in the strict four-part decimal form inet_pton takes there, and
+// returns the four bytes, or null when the text is not that form. A part with a leading
+// zero is refused, as inet_pton refuses it, so the tail is never read as octal.
+//
+pub fn __socket_ipv6_tail(text: []const u8) ?[4]u8 {
+    var bytes: [4]u8 = .{ 0, 0, 0, 0 };
+    var part_count: u32 = 0;
+    var start: u32 = 0;
+    var index: u32 = 0;
+    while (index <= text.len) {
+        if (index == text.len or text[index] == '.') {
+            if (part_count >= 4) {
+                return null;
+            }
+            const part = text[start..index];
+            if (part.len == 0 or part.len > 3) {
+                return null;
+            }
+            if (part.len > 1 and part[0] == '0') {
+                return null;
+            }
+            var value: u32 = 0;
+            for (part) |byte| {
+                if (byte < '0' or byte > '9') {
+                    return null;
+                }
+                value = value * 10 + (byte - '0');
+            }
+            if (value > 255) {
+                return null;
+            }
+            bytes[part_count] = @intCast(value);
+            part_count += 1;
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if (part_count != 4) {
+        return null;
+    }
+    assert(part_count == 4);
+    return bytes;
+}
+
+//
+// Reads a numeric IPv6 host without its zone, in the inet_pton form: eight groups of
+// hexadecimal digits separated by colons, one run of zero groups written "::", and a
+// dotted decimal tail allowed for the last two groups. Returns the sixteen address
+// bytes in network order, or null when the text is not such an address.
+//
+pub fn __socket_parse_ipv6(host: []const u8) ?[16]u8 {
+    assert(host.len < (1 << 32));
+    var groups: [8]u16 = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var head_count: u32 = 0;
+    var tail_groups: [8]u16 = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    var tail_count: u32 = 0;
+    var compressed = false;
+    var index: u32 = 0;
+    if (host.len >= 2 and host[0] == ':' and host[1] == ':') {
+        compressed = true;
+        index = 2;
+        if (index == host.len) {
+            return std.mem.zeroes([16]u8);
+        }
+    } else {
+        if (host.len > 0 and host[0] == ':') {
+            return null;
+        }
+    }
+    while (index < host.len) {
+        var end: u32 = index;
+        while (end < host.len and host[end] != ':') {
+            end += 1;
+        }
+        const piece = host[index..end];
+        if (piece.len == 0) {
+            return null;
+        }
+        if (std.mem.indexOfScalar(u8, piece, '.') != null) {
+            if (end != host.len) {
+                return null;
+            }
+            const tail = __socket_ipv6_tail(piece) orelse return null;
+            const high: u16 = (@as(u16, tail[0]) << 8) | tail[1];
+            const low: u16 = (@as(u16, tail[2]) << 8) | tail[3];
+            if (compressed) {
+                if (tail_count + 2 > 8) {
+                    return null;
+                }
+                tail_groups[tail_count] = high;
+                tail_groups[tail_count + 1] = low;
+                tail_count += 2;
+            } else {
+                if (head_count + 2 > 8) {
+                    return null;
+                }
+                groups[head_count] = high;
+                groups[head_count + 1] = low;
+                head_count += 2;
+            }
+            index = end;
+            break;
+        }
+        const group = __socket_ipv6_group(piece) orelse return null;
+        if (compressed) {
+            if (tail_count >= 8) {
+                return null;
+            }
+            tail_groups[tail_count] = group;
+            tail_count += 1;
+        } else {
+            if (head_count >= 8) {
+                return null;
+            }
+            groups[head_count] = group;
+            head_count += 1;
+        }
+        index = end;
+        if (index < host.len) {
+            assert(host[index] == ':');
+            if (index + 1 < host.len and host[index + 1] == ':') {
+                if (compressed) {
+                    return null;
+                }
+                compressed = true;
+                index += 2;
+                if (index == host.len) {
+                    break;
+                }
+            } else {
+                index += 1;
+                if (index == host.len) {
+                    return null;
+                }
+            }
+        }
+    }
+    if (compressed) {
+        if (head_count + tail_count >= 8) {
+            return null;
+        }
+        var tail_index: u32 = 0;
+        while (tail_index < tail_count) {
+            groups[8 - tail_count + tail_index] = tail_groups[tail_index];
+            tail_index += 1;
+        }
+    } else {
+        if (head_count != 8) {
+            return null;
+        }
+    }
+    var bytes: [16]u8 = std.mem.zeroes([16]u8);
+    var group_index: u32 = 0;
+    while (group_index < 8) {
+        bytes[group_index * 2] = @intCast(groups[group_index] >> 8);
+        bytes[group_index * 2 + 1] = @intCast(groups[group_index] & 0xff);
+        group_index += 1;
+    }
+    assert(group_index == 8);
+    return bytes;
+}
+
+//
+// Reads a numeric host, IPv4 or IPv6 with an optional zone after '%', and
+// returns the endpoint it names with `port`, or null when the host is a name to look up
+// instead. A zone that is a decimal number becomes the scope id; a zone that is an
+// interface name is returned in scope_name for the operating system code to turn into a
+// scope id. A zone on an IPv4 address, an empty zone and a scope id past a 32-bit field
+// are refused, as getaddrinfo refuses them, by returning null with the host holding a
+// ':' or a '%', which the caller reads as a numeric host that failed rather than a name.
+//
+pub fn __socket_parse_numeric(host: []const u8, port: u32) ?SocketNumeric {
+    assert(port <= 65535);
+    assert(host.len < (1 << 32));
+    var address_text = host;
+    var zone_text: []const u8 = "";
+    if (std.mem.indexOfScalar(u8, host, '%')) |percent| {
+        address_text = host[0..percent];
+        zone_text = host[percent + 1 ..];
+        if (zone_text.len == 0) {
+            return null;
+        }
+    }
+    var endpoint = std.mem.zeroes(SocketEndpoint);
+    endpoint.port = port;
+    if (std.mem.indexOfScalar(u8, address_text, ':') != null) {
+        const bytes = __socket_parse_ipv6(address_text) orelse return null;
+        endpoint.family = 6;
+        endpoint.bytes = bytes;
+    } else {
+        if (zone_text.len > 0) {
+            return null;
+        }
+        const bytes = __socket_parse_ipv4(address_text) orelse return null;
+        endpoint.family = 4;
+        @memcpy(endpoint.bytes[0..4], &bytes);
+    }
+    var scope_name: []const u8 = "";
+    if (zone_text.len > 0) {
+        var numeric_zone = true;
+        var scope_id: u64 = 0;
+        for (zone_text) |byte| {
+            if (byte < '0' or byte > '9') {
+                numeric_zone = false;
+                break;
+            }
+            scope_id = scope_id * 10 + (byte - '0');
+            if (scope_id > 0xffff_ffff) {
+                return null;
+            }
+        }
+        if (numeric_zone) {
+            endpoint.scope_id = @intCast(scope_id);
+        } else {
+            scope_name = zone_text;
+        }
+    }
+    assert(endpoint.family == 4 or endpoint.family == 6);
+    return .{
+        .endpoint = endpoint,
+        .scope_name = scope_name,
+    };
+}
+
+//
+// Returns whether `host` is a host name the resolver can look up: labels of letters,
+// digits, hyphens and underscores separated by dots, no label empty, starting or ending
+// with a hyphen, or past 63 bytes, and the whole name past 253 bytes with one trailing
+// dot allowed. A name in another script reaches here as the punycode the caller made of
+// it, so a byte past ASCII is refused.
+//
+pub fn __socket_name_valid(host: []const u8) bool {
+    var name = host;
+    if (name.len > 0 and name[name.len - 1] == '.') {
+        name = name[0 .. name.len - 1];
+    }
+    if (name.len == 0 or name.len > 253) {
+        return false;
+    }
+    var label_start: u32 = 0;
+    var index: u32 = 0;
+    while (index <= name.len) {
+        if (index == name.len or name[index] == '.') {
+            const label = name[label_start..index];
+            if (label.len == 0 or label.len > 63) {
+                return false;
+            }
+            if (label[0] == '-' or label[label.len - 1] == '-') {
+                return false;
+            }
+            label_start = index + 1;
+        } else {
+            const byte = name[index];
+            const letter = (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z');
+            const digit = byte >= '0' and byte <= '9';
+            if (!letter and !digit and byte != '-' and byte != '_') {
+                return false;
+            }
+        }
+        index += 1;
+    }
+    assert(name.len >= 1);
+    return true;
+}
+
+//
+// Returns whether two host names name the same host: the same letters ignoring case,
+// with one trailing dot on either side ignored, as host name comparison defines it.
+//
+pub fn __socket_name_equal(first: []const u8, second: []const u8) bool {
+    var first_name = first;
+    var second_name = second;
+    if (first_name.len > 0 and first_name[first_name.len - 1] == '.') {
+        first_name = first_name[0 .. first_name.len - 1];
+    }
+    if (second_name.len > 0 and second_name[second_name.len - 1] == '.') {
+        second_name = second_name[0 .. second_name.len - 1];
+    }
+    if (first_name.len != second_name.len) {
+        return false;
+    }
+    var index: u32 = 0;
+    while (index < first_name.len) {
+        var first_byte = first_name[index];
+        var second_byte = second_name[index];
+        if (first_byte >= 'A' and first_byte <= 'Z') {
+            first_byte += 'a' - 'A';
+        }
+        if (second_byte >= 'A' and second_byte <= 'Z') {
+            second_byte += 'a' - 'A';
+        }
+        if (first_byte != second_byte) {
+            return false;
+        }
+        index += 1;
+    }
+    assert(index == first_name.len);
+    return true;
+}
+
+//
+// Checks the arguments of socket_resolve before any operating system call and returns
+// zero when they can be looked up, or the negative error socket_resolve returns for
+// them, in the EAI numbering its documentation gives: -2 for an empty host, -8 for a
+// port past 65535, -6 for a family hint that is not 0, 4 or 6, and -22 for no room to
+// write an endpoint into.
+//
+pub fn __socket_resolve_arguments(host: []const u8, port: u32, family_hint: u32, room: u64) i32 {
+    assert(host.len < (1 << 32));
+    assert(room < (1 << 32));
+    if (host.len == 0) {
+        return -2;
+    }
+    if (port > 65535) {
+        return -8;
+    }
+    if (family_hint != 0 and family_hint != 4 and family_hint != 6) {
+        return -6;
+    }
+    if (room == 0) {
+        return -22;
+    }
+    return 0;
+}
+
+//
+// Returns whether `endpoint` is already among the first `count` endpoints of `out`, by
+// family, address, scope and path, so a lookup that finds one address twice, in
+// /etc/hosts and from a name server or in two answers, reports it once. The port is not
+// compared, because every endpoint of one lookup holds the same port.
+//
+pub fn __socket_endpoint_listed(
+    out: []const SocketEndpoint,
+    count: u32,
+    endpoint: *const SocketEndpoint,
+) bool {
+    assert(count <= out.len);
+    var index: u32 = 0;
+    while (index < count) {
+        const listed = &out[index];
+        if (listed.family == endpoint.family and listed.scope_id == endpoint.scope_id and
+            std.mem.eql(u8, &listed.bytes, &endpoint.bytes) and
+            listed.path_length == endpoint.path_length and
+            std.mem.eql(
+                u8,
+                listed.path[0..listed.path_length],
+                endpoint.path[0..endpoint.path_length],
+            ))
+        {
+            return true;
+        }
+        index += 1;
+    }
+    assert(index == count);
+    return false;
+}
+
+//
+// Adds `endpoint` to `out` at `count` when it is not already listed and `out` has room,
+// and returns the new count. An endpoint past the room given is dropped, which is how a
+// lookup with more answers than the caller gave room for is cut short.
+//
+pub fn __socket_endpoint_add(
+    out: []SocketEndpoint,
+    count: u32,
+    endpoint: *const SocketEndpoint,
+) u32 {
+    assert(count <= out.len);
+    if (count >= out.len) {
+        return count;
+    }
+    if (__socket_endpoint_listed(out, count, endpoint)) {
+        return count;
+    }
+    out[count] = endpoint.*;
+    assert(count + 1 <= out.len);
+    return count + 1;
+}
+
+//
+// Translates the socket_poll bits wanted into the events field of a Linux and macOS
+// pollfd: POLLIN, 0x0001, for reading and POLLOUT, 0x0004, for writing. The error bit
+// asks for no event, because poll reports POLLERR, POLLHUP and POLLNVAL without being
+// asked. Windows numbers its poll events differently and translates its own.
+//
+pub fn __socket_poll_events(wanted: u32) i16 {
+    assert(wanted & ~socket_poll_bits_all == 0);
+    var events: i16 = 0;
+    if (wanted & socket_poll_read != 0) {
+        events |= 0x0001;
+    }
+    if (wanted & socket_poll_write != 0) {
+        events |= 0x0004;
+    }
+    assert(events & ~@as(i16, 0x0005) == 0);
+    return events;
+}
+
+//
+// Translates the revents field of a Linux and macOS pollfd into socket_poll bits:
+// POLLIN, 0x0001, and POLLPRI, 0x0002, are readable, POLLOUT, 0x0004, is writable, and
+// POLLERR, 0x0008, POLLHUP, 0x0010, and POLLNVAL, 0x0020, are the error bit, with a
+// hangup also readable so the caller reads the end of the stream.
+//
+pub fn __socket_poll_ready(revents: i16) u32 {
+    var ready: u32 = 0;
+    if (revents & 0x0003 != 0) {
+        ready |= socket_poll_read;
+    }
+    if (revents & 0x0004 != 0) {
+        ready |= socket_poll_write;
+    }
+    if (revents & 0x0010 != 0) {
+        ready |= socket_poll_read;
+    }
+    if (revents & 0x0038 != 0) {
+        ready |= socket_poll_error;
+    }
+    assert(ready & ~socket_poll_bits_all == 0);
+    return ready;
 }
 
 //
@@ -627,6 +1360,37 @@ pub const macos_index = struct {
     pub const fdopendir_aarch64: u32 = 82;
     pub const readdir_aarch64: u32 = 83;
     pub const statfs_aarch64: u32 = 84;
+    pub const ioctl: u32 = 85;
+    pub const tcgetattr: u32 = 86;
+    pub const tcsetattr: u32 = 87;
+    pub const socket: u32 = 88;
+    pub const sendto: u32 = 89;
+    pub const recvfrom: u32 = 90;
+    pub const poll: u32 = 91;
+    pub const fork: u32 = 92;
+    pub const execve: u32 = 93;
+    pub const pipe: u32 = 94;
+    pub const dup2: u32 = 95;
+    pub const fcntl: u32 = 96;
+    pub const setsid: u32 = 97;
+    pub const waitpid: u32 = 98;
+    pub const _exit: u32 = 99;
+    pub const socketpair: u32 = 100;
+    pub const sigprocmask: u32 = 101;
+    pub const bind: u32 = 102;
+    pub const listen: u32 = 103;
+    pub const accept: u32 = 104;
+    pub const connect: u32 = 105;
+    pub const setsockopt: u32 = 106;
+    pub const getsockopt: u32 = 107;
+    pub const shutdown: u32 = 108;
+    pub const recv: u32 = 109;
+    pub const send: u32 = 110;
+    pub const getsockname: u32 = 111;
+    pub const getpeername: u32 = 112;
+    pub const getaddrinfo: u32 = 113;
+    pub const freeaddrinfo: u32 = 114;
+    pub const if_nametoindex: u32 = 115;
 };
 
 //
@@ -971,6 +1735,130 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "statfs",
     },
+    .{
+        .library = libsystem_path,
+        .name = "ioctl",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "tcgetattr",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "tcsetattr",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "socket",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "sendto",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "recvfrom",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "poll",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fork",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "execve",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "pipe",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "dup2",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fcntl",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setsid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "waitpid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "_exit",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "socketpair",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "sigprocmask",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "bind",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "listen",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "accept",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "connect",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setsockopt",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getsockopt",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "shutdown",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "recv",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "send",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getsockname",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getpeername",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getaddrinfo",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "freeaddrinfo",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "if_nametoindex",
+    },
 };
 
 //
@@ -1046,6 +1934,39 @@ pub const windows_index = struct {
     pub const GetFileType: u32 = 65;
     pub const DeviceIoControl: u32 = 66;
     pub const SetFileInformationByHandle: u32 = 67;
+    pub const GetConsoleScreenBufferInfo: u32 = 68;
+    pub const SetConsoleMode: u32 = 69;
+    pub const WSAStartup: u32 = 70;
+    pub const socket: u32 = 71;
+    pub const sendto: u32 = 72;
+    pub const recvfrom: u32 = 73;
+    pub const closesocket: u32 = 74;
+    pub const select: u32 = 75;
+    pub const WSAGetLastError: u32 = 76;
+    pub const CreateProcessW: u32 = 77;
+    pub const CreatePipe: u32 = 78;
+    pub const SetHandleInformation: u32 = 79;
+    pub const WaitForSingleObject: u32 = 80;
+    pub const DuplicateHandle: u32 = 81;
+    pub const SetNamedPipeHandleState: u32 = 82;
+    pub const WSASocketW: u32 = 83;
+    pub const bind: u32 = 84;
+    pub const listen: u32 = 85;
+    pub const accept: u32 = 86;
+    pub const connect: u32 = 87;
+    pub const setsockopt: u32 = 88;
+    pub const getsockopt: u32 = 89;
+    pub const shutdown: u32 = 90;
+    pub const recv: u32 = 91;
+    pub const send: u32 = 92;
+    pub const getsockname: u32 = 93;
+    pub const getpeername: u32 = 94;
+    pub const WSAPoll: u32 = 95;
+    pub const ioctlsocket: u32 = 96;
+    pub const WSAIoctl: u32 = 97;
+    pub const GetAddrInfoW: u32 = 98;
+    pub const FreeAddrInfoW: u32 = 99;
+    pub const if_nametoindex: u32 = 100;
 };
 
 //
@@ -1324,11 +2245,143 @@ pub const windows_imports = [_]ImportedFunction{
         .library = "kernel32.dll",
         .name = "SetFileInformationByHandle",
     },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetConsoleScreenBufferInfo",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetConsoleMode",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSAStartup",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "socket",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "sendto",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "recvfrom",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "closesocket",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "select",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSAGetLastError",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreateProcessW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreatePipe",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetHandleInformation",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "WaitForSingleObject",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "DuplicateHandle",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetNamedPipeHandleState",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSASocketW",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "bind",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "listen",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "accept",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "connect",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "setsockopt",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "getsockopt",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "shutdown",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "recv",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "send",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "getsockname",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "getpeername",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSAPoll",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "ioctlsocket",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSAIoctl",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "GetAddrInfoW",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "FreeAddrInfoW",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "if_nametoindex",
+    },
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.statfs_aarch64 + 1);
-    assert(windows_imports.len == windows_index.SetFileInformationByHandle + 1);
+    assert(macos_imports.len == macos_index.if_nametoindex + 1);
+    assert(windows_imports.len == windows_index.if_nametoindex + 1);
 }
 
 //
@@ -1881,6 +2934,394 @@ pub fn write_hexadecimal(buffer: []u8, value: u32) u32 {
         index += 1;
     }
     return count;
+}
+
+//
+// Parses the numeric text of a DNS server address into a DnsServerAddress, for
+// dns_exchange. The text is a dotted decimal IPv4 address, or a colon hexadecimal IPv6
+// address with at most one "::" run and an optional dotted decimal last part, which may
+// sit in square brackets and may end with a "%<number>" scope id. A scope name after the
+// percent sign, a scope on an IPv4 address, a leading zero in a decimal part and every
+// other text return null, so the caller reports the server text as invalid instead of
+// sending a query to a different address than the one written.
+//
+pub fn parse_dns_server_address(text: []const u8) ?DnsServerAddress {
+    assert(text.len < (1 << 32));
+    if (text.len == 0 or text.len > 64) {
+        return null;
+    }
+    var address_text = text;
+    if (address_text[0] == '[') {
+        if (address_text[address_text.len - 1] != ']') {
+            return null;
+        }
+        address_text = address_text[1 .. address_text.len - 1];
+        if (std.mem.indexOfScalar(u8, address_text, ':') == null) {
+            return null;
+        }
+    }
+    var scope_id: u32 = 0;
+    if (std.mem.indexOfScalar(u8, address_text, '%')) |percent| {
+        scope_id = __parse_scope_id(address_text[percent + 1 ..]) orelse return null;
+        address_text = address_text[0..percent];
+        if (std.mem.indexOfScalar(u8, address_text, ':') == null) {
+            return null;
+        }
+    }
+    var result: DnsServerAddress = .{
+        .family = .ipv4,
+        .address = std.mem.zeroes([16]u8),
+        .scope_id = scope_id,
+    };
+    if (std.mem.indexOfScalar(u8, address_text, ':') != null) {
+        result.family = .ipv6;
+        if (!__parse_ipv6_address(address_text, &result.address)) {
+            return null;
+        }
+        assert(result.family == .ipv6);
+        return result;
+    }
+    assert(scope_id == 0);
+    var ipv4: [4]u8 = undefined;
+    if (!__parse_ipv4_address(address_text, &ipv4)) {
+        return null;
+    }
+    @memcpy(result.address[0..4], &ipv4);
+    assert(result.scope_id == 0);
+    return result;
+}
+
+//
+// Parses the decimal scope id after the percent sign of an IPv6 server address and
+// returns it, or returns null for empty text, a non-digit, a sign or a value past the
+// largest u32. A scope name returns null here, because resolving a name to an interface
+// index needs an interface list this layer does not keep for one exchange.
+//
+pub fn __parse_scope_id(text: []const u8) ?u32 {
+    assert(text.len < (1 << 32));
+    if (text.len == 0 or text.len > 10) {
+        return null;
+    }
+    var value: u64 = 0;
+    for (text) |byte| {
+        if (byte < '0' or byte > '9') {
+            return null;
+        }
+        value = value * 10 + (byte - '0');
+    }
+    if (value > std.math.maxInt(u32)) {
+        return null;
+    }
+    assert(value <= std.math.maxInt(u32));
+    return @intCast(value);
+}
+
+//
+// Parses a dotted decimal IPv4 address into the four bytes of `out`, in network order,
+// and returns whether the text was one: four decimal parts from 0 to 255, each without a
+// leading zero unless the part is the single digit zero, as inet_pton and node's
+// net.isIPv4 accept them.
+//
+pub fn __parse_ipv4_address(text: []const u8, out: *[4]u8) bool {
+    assert(text.len < (1 << 32));
+    var parts: [4]u8 = undefined;
+    var part_count: u32 = 0;
+    var index: u32 = 0;
+    while (index < text.len) {
+        if (part_count == 4) {
+            return false;
+        }
+        const start = index;
+        var value: u32 = 0;
+        while (index < text.len and text[index] != '.') {
+            const byte = text[index];
+            if (byte < '0' or byte > '9') {
+                return false;
+            }
+            value = value * 10 + (byte - '0');
+            index += 1;
+        }
+        const digits = index - start;
+        if (digits == 0 or digits > 3 or value > 255) {
+            return false;
+        }
+        if (digits > 1 and text[start] == '0') {
+            return false;
+        }
+        parts[part_count] = @intCast(value);
+        part_count += 1;
+        if (index < text.len) {
+            assert(text[index] == '.');
+            index += 1;
+            if (index == text.len) {
+                return false;
+            }
+        }
+    }
+    if (part_count != 4) {
+        return false;
+    }
+    out.* = parts;
+    assert(part_count == 4);
+    return true;
+}
+
+//
+// Returns the value of one hexadecimal digit, in either case, or null for every other
+// byte, for the IPv6 address parser.
+//
+pub fn __hex_digit_value(byte: u8) ?u32 {
+    if (byte >= '0' and byte <= '9') {
+        return byte - '0';
+    }
+    if (byte >= 'a' and byte <= 'f') {
+        return byte - 'a' + 10;
+    }
+    if (byte >= 'A' and byte <= 'F') {
+        return byte - 'A' + 10;
+    }
+    assert(byte != '0');
+    return null;
+}
+
+//
+// Parses one side of an IPv6 address, the colon separated groups before or after a "::"
+// run or the whole address when there is no run, into the first groups of `groups` and
+// returns how many groups it held. A dotted decimal part counts as two groups and is
+// accepted only as the last part of the side and only when `ipv4_at_end` is set, which
+// the caller sets for the side that ends the address. Empty text holds no groups. Every
+// other text returns null: a group of more than four hexadecimal digits, an empty group
+// from a single colon at either end or doubled, and more than eight groups in all.
+//
+pub fn __parse_ipv6_side(text: []const u8, groups: *[8]u16, ipv4_at_end: bool) ?u32 {
+    assert(text.len < (1 << 32));
+    if (text.len == 0) {
+        return 0;
+    }
+    var count: u32 = 0;
+    var index: u32 = 0;
+    while (index < text.len) {
+        if (count == 8) {
+            return null;
+        }
+        const start = index;
+        while (index < text.len and text[index] != ':') {
+            index += 1;
+        }
+        const part = text[start..index];
+        if (part.len == 0) {
+            return null;
+        }
+        if (std.mem.indexOfScalar(u8, part, '.') != null) {
+            if (!ipv4_at_end or index != text.len or count > 6) {
+                return null;
+            }
+            var ipv4: [4]u8 = undefined;
+            if (!__parse_ipv4_address(part, &ipv4)) {
+                return null;
+            }
+            groups[count] = (@as(u16, ipv4[0]) << 8) | ipv4[1];
+            groups[count + 1] = (@as(u16, ipv4[2]) << 8) | ipv4[3];
+            count += 2;
+        } else {
+            if (part.len > 4) {
+                return null;
+            }
+            var value: u32 = 0;
+            for (part) |byte| {
+                const digit = __hex_digit_value(byte) orelse return null;
+                value = value * 16 + digit;
+            }
+            assert(value <= 65535);
+            groups[count] = @intCast(value);
+            count += 1;
+        }
+        if (index < text.len) {
+            assert(text[index] == ':');
+            index += 1;
+            if (index == text.len) {
+                return null;
+            }
+        }
+    }
+    assert(count <= 8);
+    return count;
+}
+
+//
+// Parses a colon hexadecimal IPv6 address into the sixteen bytes of `out`, in network
+// order, and returns whether the text was one. At most one "::" run stands for one or
+// more zero groups, and the last part may be a dotted decimal IPv4 address holding the
+// last two groups. Without a "::" run the text holds eight groups, or six groups and a
+// dotted decimal part.
+//
+pub fn __parse_ipv6_address(text: []const u8, out: *[16]u8) bool {
+    assert(text.len < (1 << 32));
+    if (text.len < 2 or text.len > 45) {
+        return false;
+    }
+    var compression: ?u32 = null;
+    var index: u32 = 0;
+    while (index + 1 < text.len) {
+        if (text[index] == ':' and text[index + 1] == ':') {
+            if (compression != null) {
+                return false;
+            }
+            compression = index;
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+    var groups = std.mem.zeroes([8]u16);
+    if (compression) |at| {
+        var head: [8]u16 = undefined;
+        var tail: [8]u16 = undefined;
+        const head_count = __parse_ipv6_side(text[0..at], &head, false) orelse return false;
+        const tail_count = __parse_ipv6_side(text[at + 2 ..], &tail, true) orelse return false;
+        if (head_count + tail_count > 7) {
+            return false;
+        }
+        @memcpy(groups[0..head_count], head[0..head_count]);
+        @memcpy(groups[8 - tail_count ..], tail[0..tail_count]);
+    } else {
+        const count = __parse_ipv6_side(text, &groups, true) orelse return false;
+        if (count != 8) {
+            return false;
+        }
+    }
+    for (groups, 0..) |group, group_index| {
+        out[group_index * 2] = @intCast(group >> 8);
+        out[group_index * 2 + 1] = @intCast(group & 255);
+    }
+    assert(groups.len == 8);
+    return true;
+}
+
+//
+// Writes the socket address of `server` at `port` into `out`, which must hold 28 bytes,
+// zeroes the rest of those 28 bytes and returns the length to pass to sendto: 16 for IPv4
+// and 28 for IPv6. `family_value` is the operating system's AF_INET or AF_INET6 number
+// for the server's family. With `length_byte` set, for macOS, the first byte holds the
+// length and the second the family; without it, for Linux and Windows, the first two
+// bytes hold the family in native byte order. The port and the address go in network
+// order, the IPv6 flow information is zero and the scope id goes in native byte order,
+// as struct sockaddr_in and struct sockaddr_in6 lay them out on each system.
+//
+pub fn build_dns_sockaddr(
+    server: *const DnsServerAddress,
+    port: u16,
+    family_value: u16,
+    length_byte: bool,
+    out: []u8,
+) u32 {
+    assert(out.len >= 28);
+    assert(family_value > 0);
+    var length: u32 = 16;
+    if (server.family == .ipv6) {
+        length = 28;
+    }
+    @memset(out[0..28], 0);
+    if (length_byte) {
+        assert(family_value < 256);
+        out[0] = @intCast(length);
+        out[1] = @intCast(family_value);
+    } else {
+        std.mem.writeInt(u16, out[0..2], family_value, .native);
+    }
+    std.mem.writeInt(u16, out[2..4], port, .big);
+    if (server.family == .ipv4) {
+        assert(server.scope_id == 0);
+        @memcpy(out[4..8], server.address[0..4]);
+    } else {
+        @memcpy(out[8..24], &server.address);
+        std.mem.writeInt(u32, out[24..28], server.scope_id, .native);
+    }
+    assert(length == 16 or length == 28);
+    return length;
+}
+
+//
+// Returns whether the socket address in `source`, as recvfrom filled it, is `server` at
+// `port`, in the layout build_dns_sockaddr writes for the same `family_value` and
+// `length_byte`, so dns_exchange takes a response only from the server it queried and
+// waits on past a datagram from anywhere else. An unspecified server address, all zero
+// bytes, matches any source address of its family at the port, because the system picks
+// the interface for such a server and the reply comes from the address it picked. A
+// server scope id other than zero must match the source scope id.
+//
+pub fn dns_source_matches(
+    server: *const DnsServerAddress,
+    port: u16,
+    family_value: u16,
+    length_byte: bool,
+    source: []const u8,
+) bool {
+    assert(family_value > 0);
+    var length: u32 = 16;
+    if (server.family == .ipv6) {
+        length = 28;
+    }
+    if (source.len < length) {
+        return false;
+    }
+    if (length_byte) {
+        if (source[1] != family_value) {
+            return false;
+        }
+    } else {
+        if (std.mem.readInt(u16, source[0..2], .native) != family_value) {
+            return false;
+        }
+    }
+    if (std.mem.readInt(u16, source[2..4], .big) != port) {
+        return false;
+    }
+    const unspecified = std.mem.allEqual(u8, &server.address, 0);
+    if (server.family == .ipv4) {
+        assert(server.scope_id == 0);
+        if (!unspecified and !std.mem.eql(u8, source[4..8], server.address[0..4])) {
+            return false;
+        }
+    } else {
+        if (!unspecified and !std.mem.eql(u8, source[8..24], &server.address)) {
+            return false;
+        }
+        if (server.scope_id != 0) {
+            if (std.mem.readInt(u32, source[24..28], .native) != server.scope_id) {
+                return false;
+            }
+        }
+    }
+    assert(source.len >= length);
+    return true;
+}
+
+//
+// Returns the monotonic nanosecond count at which a wait of `timeout_milliseconds`
+// starting at `now_nanoseconds` ends, held at the largest u64 when the end is past what
+// a u64 holds, for the dns_exchange waits.
+//
+pub fn dns_deadline_nanoseconds(now_nanoseconds: u64, timeout_milliseconds: u32) u64 {
+    const wait: u64 = @as(u64, timeout_milliseconds) * std.time.ns_per_ms;
+    assert(wait <= @as(u64, std.math.maxInt(u32)) * std.time.ns_per_ms);
+    if (now_nanoseconds > std.math.maxInt(u64) - wait) {
+        return std.math.maxInt(u64);
+    }
+    assert(now_nanoseconds + wait >= now_nanoseconds);
+    return now_nanoseconds + wait;
+}
+
+//
+// Returns the nanoseconds from `now_nanoseconds` to `deadline_nanoseconds`, or zero when
+// the deadline has passed, for the dns_exchange waits.
+//
+pub fn dns_remaining_nanoseconds(deadline_nanoseconds: u64, now_nanoseconds: u64) u64 {
+    if (now_nanoseconds >= deadline_nanoseconds) {
+        return 0;
+    }
+    assert(deadline_nanoseconds > now_nanoseconds);
+    return deadline_nanoseconds - now_nanoseconds;
 }
 
 //
@@ -2745,6 +4186,194 @@ pub fn stream_is_tty(platform: *const Platform, stream: Stream) bool {
 }
 
 //
+// Returns the Windows handle of descriptor `fd` where it is one of the
+// three standard streams, or zero where it is not, because the runtime
+// holds no table from a descriptor past those to its handle.
+//
+pub fn handle_of_fd(platform: *const Platform, fd: i64) u64 {
+    assert(fd >= 0);
+    if (fd == 0) {
+        return platform.standard_input;
+    }
+    if (fd == 1) {
+        return platform.standard_output;
+    }
+    if (fd == 2) {
+        return platform.standard_error;
+    }
+    return 0;
+}
+
+//
+// Returns whether descriptor `fd` is a terminal, for node:tty's isatty: a
+// TCGETS ioctl on Linux, isatty on macOS and GetConsoleMode on Windows,
+// where only the three standard streams can answer.
+//
+pub fn fd_is_tty(platform: *const Platform, fd: i64) bool {
+    assert(fd >= 0);
+    assert(fd <= 2147483647);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.stream_is_tty(@intCast(fd));
+        },
+        .macos => {
+            return platform_macos.stream_is_tty(platform.imports, @intCast(fd));
+        },
+        .windows => {
+            return platform_windows.stream_is_tty(platform.imports, handle_of_fd(platform, fd));
+        },
+    }
+}
+
+//
+// Reads the window size of terminal descriptor `fd` into `columns` and
+// `rows`, for node:tty. Returns zero, or the negative of the error number,
+// ENOTTY where the descriptor is no terminal. On Windows only the three
+// standard streams can answer.
+//
+pub fn terminal_size(platform: *const Platform, fd: i64, columns: *u32, rows: *u32) i32 {
+    assert(fd >= 0);
+    assert(fd <= 2147483647);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.terminal_size(@intCast(fd), columns, rows);
+        },
+        .macos => {
+            return platform_macos.terminal_size(platform.imports, @intCast(fd), columns, rows);
+        },
+        .windows => {
+            const handle = handle_of_fd(platform, fd);
+            return platform_windows.terminal_size(platform.imports, handle, columns, rows);
+        },
+    }
+}
+
+//
+// Puts terminal descriptor `fd` in mode `mode`, for node:tty's setRawMode:
+// zero restores the settings in `saved` where `saved_valid` holds, and
+// does no work where it does not, and modes 2 and 3 save the current
+// settings first where none are saved. The caller keeps `saved`, at least
+// 72 bytes, with the stream, so two streams restore their own settings.
+// Returns zero, or the negative of the error number, ENOTTY where the
+// descriptor is no terminal. On Windows only the three standard streams
+// can answer.
+//
+pub fn terminal_set_mode(
+    platform: *const Platform,
+    fd: i64,
+    mode: u32,
+    saved: []u8,
+    saved_valid: *bool,
+) i32 {
+    assert(fd >= 0);
+    assert(fd <= 2147483647);
+    assert(saved.len >= 72);
+    assert(mode <= 3);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.terminal_set_mode(@intCast(fd), mode, saved, saved_valid);
+        },
+        .macos => {
+            return platform_macos.terminal_set_mode(
+                platform.imports,
+                @intCast(fd),
+                mode,
+                saved,
+                saved_valid,
+            );
+        },
+        .windows => {
+            const handle = handle_of_fd(platform, fd);
+            return platform_windows.terminal_set_mode(
+                platform.imports,
+                handle,
+                mode,
+                saved,
+                saved_valid,
+            );
+        },
+    }
+}
+
+//
+// Fills `out` with the status of descriptor `fd`, for node:tty's handle
+// creation. On Windows only the three standard streams can answer, through
+// the handle the platform holds for each, because the runtime holds no
+// table from a descriptor past those to its handle; a descriptor past
+// those, or a standard stream with no handle, gives the invalid handle
+// error. Returns zero, or the error number file_stat_fd gives.
+//
+pub fn fd_stat(platform: *const Platform, fd: i64, out: *FileStat) i32 {
+    assert(fd >= 0);
+    assert(fd <= 2147483647);
+    out.* = std.mem.zeroes(FileStat);
+    if (platform.os == .windows) {
+        const handle = handle_of_fd(platform, fd);
+        if (handle == 0 or handle == platform_windows.invalid_handle) {
+            return platform_windows.error_invalid_handle;
+        }
+        return platform_windows.__file_stat_handle(platform.imports, handle, out);
+    }
+    return file_stat_fd(platform, fd, out);
+}
+
+//
+// Reads up to buffer.len bytes from descriptor `fd` into `buffer` and
+// writes how many were read to `out_count`, zero at the end of the input,
+// for node:tty's stream read. On Windows only the three standard streams
+// can answer, through the handle the platform holds for each. Returns
+// zero, or the error number file_read gives.
+//
+pub fn fd_read(
+    platform: *const Platform,
+    fd: i64,
+    buffer: []u8,
+    out_count: *u32,
+) i32 {
+    assert(fd >= 0);
+    assert(fd <= 2147483647);
+    assert(buffer.len < (1 << 32));
+    out_count.* = 0;
+    if (platform.os == .windows) {
+        const handle = handle_of_fd(platform, fd);
+        if (handle == 0 or handle == platform_windows.invalid_handle) {
+            return platform_windows.error_invalid_handle;
+        }
+        const handle_fd: i64 = @bitCast(handle);
+        return platform_windows.file_read(platform.imports, handle_fd, buffer, -1, out_count);
+    }
+    return file_read(platform, fd, buffer, -1, out_count);
+}
+
+//
+// Writes up to bytes.len bytes of `bytes` to descriptor `fd` and writes
+// how many were written to `out_count`, which can be fewer than
+// bytes.len, for node:tty's stream write. On Windows only the three
+// standard streams can answer, through the handle the platform holds for
+// each. Returns zero, or the error number file_write gives.
+//
+pub fn fd_write(
+    platform: *const Platform,
+    fd: i64,
+    bytes: []const u8,
+    out_count: *u32,
+) i32 {
+    assert(fd >= 0);
+    assert(fd <= 2147483647);
+    assert(bytes.len < (1 << 32));
+    out_count.* = 0;
+    if (platform.os == .windows) {
+        const handle = handle_of_fd(platform, fd);
+        if (handle == 0 or handle == platform_windows.invalid_handle) {
+            return platform_windows.error_invalid_handle;
+        }
+        const handle_fd: i64 = @bitCast(handle);
+        return platform_windows.file_write(platform.imports, handle_fd, bytes, -1, out_count);
+    }
+    return file_write(platform, fd, bytes, -1, out_count);
+}
+
+//
 // Installs the handler that records signal `signal` for the event loop, replacing the
 // system's default action for it, so process.on('SIGINT') and its kin can hear it.
 // Returns whether the handler was installed. Installing the same signal again replaces
@@ -3415,6 +5044,1312 @@ pub fn file_statfs(platform: *const Platform, path: []const u8, out: *StatFs) i3
         },
     }
 }
+
+//
+// Sends `query` as one UDP datagram to the DNS server at the numeric address `server`
+// and `port`, waits up to `timeout_milliseconds` for one response datagram from that
+// server at that port, writes the response into `response` and returns its byte count,
+// which is at most response.len and at most 65535. A response longer than `response` is
+// cut to response.len on Linux and macOS and is the message-too-long error below on
+// Windows, so the caller gives a buffer that holds the largest response it accepts. A
+// datagram from another address or port does not end the wait. The wait is measured on
+// the monotonic clock from just before the query is sent, and a timeout of zero checks
+// once without waiting. The socket is closed before every return.
+//
+// The return value is -1 when no response from the server arrived within the timeout,
+// including the case where the system reports the port unreachable, which each system
+// is made to treat as no response yet rather than an error, so the three systems agree.
+// Every other negative return is the negative of an error number: the errno on Linux and
+// macOS, and on Windows the errno number the Winsock error maps to in
+// platform-windows.zig, with a Winsock error that has no mapping returned as the
+// negative of its own code. The one exception is EPERM, errno 1 on Linux and macOS,
+// which is reported as -13, the access denied error, so -1 means only the timeout.
+// Server text parse_dns_server_address refuses, an empty
+// `query` and an empty `response` return -22, the invalid argument error, on every
+// system, without sending anything. A query too long for one datagram returns the
+// message-too-long error of the system.
+//
+pub fn dns_exchange(
+    platform: *const Platform,
+    server: []const u8,
+    port: u16,
+    query: []const u8,
+    response: []u8,
+    timeout_milliseconds: u32,
+) i64 {
+    assert(server.len < (1 << 32));
+    assert(query.len < (1 << 32));
+    assert(response.len < (1 << 32));
+    if (query.len == 0 or response.len == 0) {
+        return -22;
+    }
+    const address = parse_dns_server_address(server) orelse return -22;
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.dns_exchange(
+                &address,
+                port,
+                query,
+                response,
+                timeout_milliseconds,
+            );
+        },
+        .macos => {
+            return platform_macos.dns_exchange(
+                platform.imports,
+                &address,
+                port,
+                query,
+                response,
+                timeout_milliseconds,
+            );
+        },
+        .windows => {
+            return platform_windows.dns_exchange(
+                platform.imports,
+                &address,
+                port,
+                query,
+                response,
+                timeout_milliseconds,
+            );
+        },
+    }
+}
+
+//
+// The child process functions below give node:child_process its access to starting a
+// program, waiting for it and setting its pipes to nonblocking reads and writes. Each
+// one returns zero when the operating system did the work, or the positive system error
+// number that stopped it: an errno on Linux and macOS and a Windows error code on
+// Windows, so node:child_process can throw the error node throws. child_wait also
+// returns one, which is not an error number here, when a nonblocking wait finds the
+// child still running.
+//
+
+//
+// How one standard stream, or one extra descriptor, of a child process is set up: pipe
+// makes a pipe whose parent end child_spawn returns, inherit gives the child this
+// process's descriptor of the same index, ignore connects the child to the null device
+// and descriptor duplicates the descriptor the caller names onto the index.
+//
+pub const ChildStdioKind = enum {
+    pipe,
+    inherit,
+    ignore,
+    descriptor,
+};
+
+//
+// One entry of a child process's standard streams, at the index it has in the stdio
+// list of ChildRequest: index zero is the child's standard input, one its standard
+// output, two its standard error and higher indexes are extra descriptors.
+//
+pub const ChildStdio = struct {
+    //
+    // How the child's descriptor at this index is set up.
+    //
+    kind: ChildStdioKind,
+
+    //
+    // The descriptor to duplicate onto this index when kind is descriptor: a file
+    // descriptor on Linux and macOS and a handle value, as file_open returned it, on
+    // Windows. Unused for the other kinds.
+    //
+    descriptor: i64 = -1,
+};
+
+//
+// The most standard stream entries a child process can be given. Sixty-four covers
+// the three standard streams and sixty-one extra descriptors, which is past what
+// node:child_process programs pass in practice, and keeps the spawned record a fixed
+// size. Node itself sets no limit; past sixty-four node:child_process refuses the
+// stdio option, as docs/child-process.md records.
+//
+pub const child_stdio_max: u32 = 64;
+
+//
+// What child_spawn is asked to start: the program, its arguments, its environment, its
+// working directory and its standard streams, with the detached, user id, group id and
+// window options node:child_process passes.
+//
+pub const ChildRequest = struct {
+    //
+    // The program to run. A name holding a slash is run as written; a name without one
+    // is looked up in the PATH of the environment below, or of this process when the
+    // environment is inherited, as execvp looks it up on Linux and macOS and as
+    // CreateProcess and the PATH search do on Windows.
+    //
+    file: []const u8,
+
+    //
+    // The arguments, with arguments[0] as the name the program is told it was run
+    // under, usually file itself. An empty list runs the program with file as its only
+    // argument.
+    //
+    arguments: []const []const u8,
+
+    //
+    // The environment entries, each "NAME=value", or null to inherit this process's
+    // environment, including changes set_environment made.
+    //
+    environment: ?[]const []const u8,
+
+    //
+    // The working directory to start the child in, or null for this process's working
+    // directory.
+    //
+    cwd: ?[]const u8,
+
+    //
+    // How each of the child's descriptors is set up, at most child_stdio_max entries.
+    // Indexes past the list are left as this process has them on Linux and macOS; on
+    // Windows the standard handles past the list are inherited.
+    //
+    stdio: []const ChildStdio,
+
+    //
+    // Whether the child is detached: a new session and process group on Linux and
+    // macOS, and a new process group with no console on Windows.
+    //
+    detached: bool = false,
+
+    //
+    // The user id to run the child as, or null to keep this process's. Windows has no
+    // user ids to set and ignores it, as node does there.
+    //
+    uid: ?u32 = null,
+
+    //
+    // The group id to run the child as, or null to keep this process's. Windows
+    // ignores it, as it ignores uid.
+    //
+    gid: ?u32 = null,
+
+    //
+    // Whether the child's console window is hidden on Windows. Linux and macOS ignore
+    // it, as they have no console window to hide.
+    //
+    windows_hide: bool = false,
+
+    //
+    // Whether the arguments are written to the Windows command line as given, without
+    // the quoting the C runtime reader undoes, as node's windowsVerbatimArguments
+    // option asks. Linux and macOS ignore it, as they take arguments directly.
+    //
+    windows_verbatim_arguments: bool = false,
+};
+
+//
+// What child_spawn made: the child's process id and the parent end of each pipe the
+// request asked for. A descriptor entry is -1 where no pipe was asked for at that
+// index. The parent ends are read and written with file_read and file_write and closed
+// with file_close: index zero is a write end, indexes one and two are read ends and a
+// higher index is a socket end that can be read and written on Linux and macOS and a
+// pipe read end on Windows, whose anonymous pipes run one way.
+//
+pub const ChildSpawned = struct {
+    //
+    // The child's process id, or zero when child_spawn failed.
+    //
+    pid: i64,
+
+    //
+    // The parent end of the pipe at each stdio index, or -1 where the request asked
+    // for no pipe at that index.
+    //
+    descriptors: [64]i64,
+};
+
+//
+// How a child process ended, as child_wait reports it: exited with an exit code, or
+// ended by a signal. On Windows a child always exits with a code and the signal is
+// zero, because Windows has no signals to end a process with.
+//
+pub const ChildExit = struct {
+    //
+    // Whether the child exited with a code, rather than ending by a signal.
+    //
+    exited: bool,
+
+    //
+    // The exit code when exited is set, and zero when it is not.
+    //
+    code: i32,
+
+    //
+    // The signal that ended the child when exited is not set, and zero when it is.
+    //
+    signal: u32,
+};
+
+//
+// Returns whether `request` is one child_spawn can act on: a file name, arguments,
+// environment entries and a working directory with no zero byte in them, at most
+// child_stdio_max stdio entries and a descriptor in range for each descriptor entry.
+// The counts and lengths are bounded so the packed form child_spawn builds has a fixed
+// largest size; a request past a bound is refused with the invalid argument error
+// rather than cut short.
+//
+pub fn __child_request_valid(request: *const ChildRequest) bool {
+    assert(request.file.len < (1 << 32));
+    assert(request.stdio.len < (1 << 32));
+    if (request.file.len == 0 or request.file.len > 65536) {
+        return false;
+    }
+    if (std.mem.indexOfScalar(u8, request.file, 0) != null) {
+        return false;
+    }
+    if (request.arguments.len > 8192) {
+        return false;
+    }
+    for (request.arguments) |argument| {
+        if (argument.len > 1024 * 1024) {
+            return false;
+        }
+        if (std.mem.indexOfScalar(u8, argument, 0) != null) {
+            return false;
+        }
+    }
+    if (request.environment) |entries| {
+        if (entries.len > 8192) {
+            return false;
+        }
+        for (entries) |entry| {
+            if (entry.len > 1024 * 1024) {
+                return false;
+            }
+            if (std.mem.indexOfScalar(u8, entry, 0) != null) {
+                return false;
+            }
+        }
+    }
+    if (request.cwd) |cwd| {
+        if (cwd.len == 0 or cwd.len >= file_path_buffer_length) {
+            return false;
+        }
+        if (std.mem.indexOfScalar(u8, cwd, 0) != null) {
+            return false;
+        }
+    }
+    if (request.stdio.len > child_stdio_max) {
+        return false;
+    }
+    for (request.stdio) |entry| {
+        if (entry.kind == .descriptor) {
+            if (entry.descriptor < 0 or entry.descriptor >= (1 << 31)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+//
+// Returns how many arguments the child is run with: the request's arguments, or one,
+// the file name, when the request lists none.
+//
+pub fn __child_argument_count(request: *const ChildRequest) u32 {
+    assert(request.arguments.len <= 8192);
+    if (request.arguments.len == 0) {
+        return 1;
+    }
+    const count: u32 = @intCast(request.arguments.len);
+    assert(count >= 1);
+    return count;
+}
+
+//
+// Returns argument `index` of the child, which is the file name when the request lists
+// no arguments, as __child_argument_count describes.
+//
+pub fn __child_argument_at(request: *const ChildRequest, index: u32) []const u8 {
+    assert(index < __child_argument_count(request));
+    if (request.arguments.len == 0) {
+        assert(index == 0);
+        return request.file;
+    }
+    return request.arguments[index];
+}
+
+//
+// Returns the value of the first PATH entry of `entries`, the environment the child is
+// given, or null when no entry sets PATH. The name must match in full, so a PATHX
+// entry does not count.
+//
+pub fn __child_path_value(entries: []const []const u8) ?[]const u8 {
+    assert(entries.len <= 8192);
+    for (entries) |entry| {
+        if (entry.len >= 5) {
+            if (std.mem.eql(u8, entry[0..5], "PATH=")) {
+                return entry[5..];
+            }
+        }
+    }
+    return null;
+}
+
+//
+// Returns how many candidate paths the file lookup tries for `file` with the PATH value
+// `path_value`: one when the file name holds a slash or PATH is not set to a list the
+// lookup walks, and otherwise one for each colon-separated element of PATH, an empty
+// PATH counting as one empty element. When PATH is not set at all the lookup walks the
+// default list execvp uses, "/bin:/usr/bin", which is two candidates.
+//
+pub fn __child_candidate_count(file: []const u8, path_value: ?[]const u8) u32 {
+    assert(file.len > 0);
+    if (std.mem.indexOfScalar(u8, file, '/') != null) {
+        return 1;
+    }
+    const path = path_value orelse "/bin:/usr/bin";
+    if (path.len == 0) {
+        return 1;
+    }
+    var count: u32 = 1;
+    for (path) |character| {
+        if (character == ':') {
+            count += 1;
+        }
+    }
+    assert(count >= 1);
+    assert(count <= path.len + 1);
+    return count;
+}
+
+//
+// Writes candidate `index` of the file lookup for `file` with the PATH value
+// `path_value` into `buffer`, with a zero byte after it, and returns it without the
+// zero byte, or returns null when the index is past the last candidate or the
+// candidate does not fit. A file name holding a slash is its own only candidate. An
+// empty PATH element names the working directory, so the candidate is the file name
+// itself; any other element is joined to the file name with a slash. PATH not set at
+// all walks "/bin:/usr/bin", the default list execvp uses.
+//
+pub fn __child_candidate(
+    file: []const u8,
+    path_value: ?[]const u8,
+    index: u32,
+    buffer: []u8,
+) ?[]u8 {
+    assert(file.len > 0);
+    assert(buffer.len > 0);
+    if (std.mem.indexOfScalar(u8, file, '/') != null) {
+        if (index != 0) {
+            return null;
+        }
+        if (file.len >= buffer.len) {
+            return null;
+        }
+        @memcpy(buffer[0..file.len], file);
+        buffer[file.len] = 0;
+        assert(buffer[file.len] == 0);
+        return buffer[0..file.len];
+    }
+    const path = path_value orelse "/bin:/usr/bin";
+    var element_start: u32 = 0;
+    var element_index: u32 = 0;
+    while (true) {
+        var element_end: u32 = element_start;
+        while (element_end < path.len and path[element_end] != ':') {
+            element_end += 1;
+        }
+        if (element_index == index) {
+            const element = path[element_start..element_end];
+            var length: u32 = @intCast(file.len);
+            if (element.len > 0) {
+                length += @as(u32, @intCast(element.len)) + 1;
+            }
+            if (length >= buffer.len) {
+                return null;
+            }
+            var written: u32 = 0;
+            if (element.len > 0) {
+                @memcpy(buffer[0..element.len], element);
+                written = @intCast(element.len);
+                buffer[written] = '/';
+                written += 1;
+            }
+            @memcpy(buffer[written..][0..file.len], file);
+            written += @intCast(file.len);
+            buffer[written] = 0;
+            assert(written == length);
+            assert(buffer[written] == 0);
+            return buffer[0..written];
+        }
+        if (element_end >= path.len) {
+            return null;
+        }
+        element_start = element_end + 1;
+        element_index += 1;
+        assert(element_index <= path.len + 1);
+    }
+}
+
+//
+// Returns the size of buffer every candidate path of the lookup for `file` fits in,
+// with its zero byte: the longest PATH element, a slash, the file name and the zero
+// byte, or the file name and its zero byte when the name holds a slash.
+//
+pub fn __child_candidate_capacity(file: []const u8, path_value: ?[]const u8) u32 {
+    assert(file.len > 0);
+    assert(file.len <= 65536);
+    if (std.mem.indexOfScalar(u8, file, '/') != null) {
+        return @as(u32, @intCast(file.len)) + 1;
+    }
+    const path = path_value orelse "/bin:/usr/bin";
+    var longest: u32 = 0;
+    var element_start: u32 = 0;
+    while (true) {
+        var element_end: u32 = element_start;
+        while (element_end < path.len and path[element_end] != ':') {
+            element_end += 1;
+        }
+        const element_length = element_end - element_start;
+        if (element_length > longest) {
+            longest = element_length;
+        }
+        if (element_end >= path.len) {
+            break;
+        }
+        element_start = element_end + 1;
+    }
+    const capacity = longest + @as(u32, @intCast(file.len)) + 2;
+    assert(capacity > file.len);
+    return capacity;
+}
+
+//
+// The packed form of a child request the Linux and macOS code builds in mapped memory
+// before forking, so the child between fork and exec only reads pointers: the file
+// name, the argument table, the table for running a script the kernel refuses with
+// ENOEXEC through /bin/sh, the environment table, the working directory, the PATH
+// value inside the packed environment and the buffer the candidate path is written
+// into. Every string is zero-terminated and every table ends with a null pointer, as
+// execve takes them.
+//
+pub const ChildPacked = struct {
+    //
+    // The file name, zero-terminated.
+    //
+    file: [*:0]const u8,
+
+    //
+    // The argument table, ended by a null pointer.
+    //
+    arguments: [*]const ?[*:0]const u8,
+
+    //
+    // The argument table for /bin/sh: the shell name, a place the child writes the
+    // candidate path into, then arguments[1..] and a null pointer.
+    //
+    shell_arguments: [*]?[*:0]const u8,
+
+    //
+    // The environment table, ended by a null pointer.
+    //
+    environment: [*]const ?[*:0]const u8,
+
+    //
+    // The working directory, zero-terminated, or null to keep this process's.
+    //
+    cwd: ?[*:0]const u8,
+
+    //
+    // The PATH value inside the packed environment, or null when the environment sets
+    // no PATH and the lookup walks its default list.
+    //
+    path_value: ?[]const u8,
+
+    //
+    // The buffer the child writes each candidate path into.
+    //
+    candidate: [*]u8,
+
+    //
+    // How many bytes the candidate buffer holds, zero byte included.
+    //
+    candidate_capacity: u32,
+};
+
+//
+// Returns how many bytes __child_pack needs for `request` with the environment
+// `entries` the child is given, which the caller maps and hands to __child_pack. The
+// caller refuses a request whose packed form is past the size it is willing to map
+// before mapping it.
+//
+pub fn __child_packed_length(request: *const ChildRequest, entries: []const []const u8) u64 {
+    assert(__child_request_valid(request));
+    assert(entries.len <= 8192);
+    const child_argument_count = __child_argument_count(request);
+    var length: u64 = 8;
+    length += @as(u64, child_argument_count + 1) * 8;
+    length += @as(u64, child_argument_count + 2) * 8;
+    length += @as(u64, @intCast(entries.len + 1)) * 8;
+    length += request.file.len + 1;
+    var index: u32 = 0;
+    while (index < child_argument_count) {
+        length += __child_argument_at(request, index).len + 1;
+        index += 1;
+    }
+    length += "/bin/sh".len + 1;
+    for (entries) |entry| {
+        length += entry.len + 1;
+    }
+    if (request.cwd) |cwd| {
+        length += cwd.len + 1;
+    }
+    length += __child_candidate_capacity(request.file, __child_path_value(entries));
+    assert(length > 0);
+    return length;
+}
+
+//
+// Writes the packed form of `request` with the environment `entries` into `memory`,
+// which __child_packed_length sized, and fills `out` with pointers into it. The caller
+// owns the memory and gives it back once the child has exec'd or reported its failure,
+// which is when the parent stops reading the error pipe in the Linux and macOS code.
+//
+pub fn __child_pack(
+    memory: []u8,
+    request: *const ChildRequest,
+    entries: []const []const u8,
+    out: *ChildPacked,
+) void {
+    assert(memory.len >= __child_packed_length(request, entries));
+    assert(@intFromPtr(memory.ptr) % 8 == 0);
+    const child_argument_count = __child_argument_count(request);
+    const arguments_table: [*]?[*:0]const u8 = @ptrCast(@alignCast(memory.ptr));
+    const shell_table: [*]?[*:0]const u8 = arguments_table + child_argument_count + 1;
+    const environment_table: [*]?[*:0]const u8 = shell_table + child_argument_count + 2;
+    var offset: u64 = @as(u64, child_argument_count + 1 + child_argument_count + 2) * 8;
+    offset += @as(u64, @intCast(entries.len + 1)) * 8;
+    const file_text = __child_pack_text(memory, &offset, request.file);
+    var index: u32 = 0;
+    while (index < child_argument_count) {
+        arguments_table[index] =
+            __child_pack_text(memory, &offset, __child_argument_at(request, index));
+        index += 1;
+    }
+    arguments_table[child_argument_count] = null;
+    shell_table[0] = __child_pack_text(memory, &offset, "/bin/sh");
+    shell_table[1] = null;
+    index = 1;
+    while (index < child_argument_count) {
+        shell_table[index + 1] = arguments_table[index];
+        index += 1;
+    }
+    shell_table[child_argument_count + 1] = null;
+    var path_value: ?[]const u8 = null;
+    for (entries, 0..) |entry, entry_index| {
+        const text = __child_pack_text(memory, &offset, entry);
+        environment_table[entry_index] = text;
+        if (path_value == null and entry.len >= 5) {
+            if (std.mem.eql(u8, entry[0..5], "PATH=")) {
+                const value_pointer: [*]const u8 = @ptrCast(text);
+                path_value = value_pointer[5..entry.len];
+            }
+        }
+    }
+    environment_table[entries.len] = null;
+    var cwd_text: ?[*:0]const u8 = null;
+    if (request.cwd) |cwd| {
+        cwd_text = __child_pack_text(memory, &offset, cwd);
+    }
+    const candidate_capacity = __child_candidate_capacity(request.file, path_value);
+    assert(offset + candidate_capacity <= memory.len);
+    out.* = .{
+        .file = file_text,
+        .arguments = arguments_table,
+        .shell_arguments = shell_table,
+        .environment = environment_table,
+        .cwd = cwd_text,
+        .path_value = path_value,
+        .candidate = memory.ptr + offset,
+        .candidate_capacity = candidate_capacity,
+    };
+    assert(out.arguments[child_argument_count] == null);
+    assert(out.environment[entries.len] == null);
+}
+
+//
+// Copies `text` into `memory` at `offset` with a zero byte after it, moves `offset`
+// past the copy and returns the copy as a C string, for __child_pack.
+//
+pub fn __child_pack_text(memory: []u8, offset: *u64, text: []const u8) [*:0]const u8 {
+    assert(offset.* + text.len + 1 <= memory.len);
+    assert(std.mem.indexOfScalar(u8, text, 0) == null);
+    const start: u32 = @intCast(offset.*);
+    @memcpy(memory[start..][0..text.len], text);
+    memory[start + text.len] = 0;
+    offset.* += text.len + 1;
+    assert(memory[start + text.len] == 0);
+    return @ptrCast(memory.ptr + start);
+}
+
+//
+// Fills `out` from a wait status word of Linux and macOS: the low seven bits are the
+// signal that ended the child, or zero when it exited, and the next byte is the exit
+// code. The core dump bit past the signal is not reported, as node does not report it.
+//
+pub fn __child_exit_from_status(status: i32, out: *ChildExit) void {
+    assert(status >= 0);
+    const signal: u32 = @intCast(status & 0x7f);
+    if (signal == 0) {
+        out.* = .{
+            .exited = true,
+            .code = @intCast((status >> 8) & 0xff),
+            .signal = 0,
+        };
+    } else {
+        out.* = .{
+            .exited = false,
+            .code = 0,
+            .signal = signal,
+        };
+    }
+    assert(out.exited == (out.signal == 0));
+}
+
+//
+// Starts the child `request` describes and fills `out` with its process id and the
+// parent end of each pipe asked for, as ChildSpawned describes. Returns zero when the
+// child started, or the system error number that stopped it, with out.pid zero and
+// every descriptor -1. A failure to start the program at all, such as the file not
+// being found, the working directory not being there or the user id being refused, is
+// reported here and not as a child that exits with a code: on Linux and macOS the child
+// writes the error number to a pipe the parent reads before returning, and on Windows
+// CreateProcessW reports it itself. A script with no interpreter line, which the
+// kernel refuses with ENOEXEC, is run through /bin/sh on Linux and macOS, as execvp
+// and node run it. The parent ends of the pipes are blocking; child_set_nonblocking
+// makes one nonblocking. On Windows a pipe at an index past two is a read end only,
+// inherit past index two is refused because Windows has no descriptor there to
+// inherit, and uid and gid are ignored.
+//
+pub fn child_spawn(
+    platform: *const Platform,
+    request: *const ChildRequest,
+    out: *ChildSpawned,
+) i32 {
+    assert(request.file.len < (1 << 32));
+    assert(request.stdio.len < (1 << 32));
+    out.* = .{
+        .pid = 0,
+        .descriptors = [_]i64{-1} ** 64,
+    };
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.child_spawn(platform.environment, request, out);
+        },
+        .macos => {
+            return platform_macos.child_spawn(platform.imports, request, out);
+        },
+        .windows => {
+            return platform_windows.child_spawn(
+                platform.imports,
+                platform.standard_input,
+                platform.standard_output,
+                platform.standard_error,
+                request,
+                out,
+            );
+        },
+    }
+}
+
+//
+// Waits for the child with process id `pid`, which child_spawn returned, and fills
+// `out` with how it ended, as ChildExit describes. Returns zero when the child has
+// ended and out is filled, one when `blocking` is not set and the child is still
+// running, and otherwise the system error number that stopped the wait, such as the
+// no-child error for a pid that is not a child of this process or was already waited
+// for. A child that ended is reaped by the call that reports it, so waiting again for
+// the same pid is the no-child error. On Windows the process handle child_spawn kept
+// for the pid is waited on, or a handle opened by pid when none was kept.
+//
+pub fn child_wait(platform: *const Platform, pid: i64, blocking: bool, out: *ChildExit) i32 {
+    assert(pid != std.math.minInt(i64));
+    out.* = .{
+        .exited = false,
+        .code = 0,
+        .signal = 0,
+    };
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.child_wait(pid, blocking, out);
+        },
+        .macos => {
+            return platform_macos.child_wait(platform.imports, pid, blocking, out);
+        },
+        .windows => {
+            return platform_windows.child_wait(platform.imports, pid, blocking, out);
+        },
+    }
+}
+
+//
+// Sets descriptor `descriptor`, a parent pipe end child_spawn returned, to
+// nonblocking reads and writes when `nonblocking` is set and back to blocking when it
+// is not, and returns zero or the system error number that stopped it. A nonblocking
+// pipe read with no data ready fails through file_read with EAGAIN, 11 on Linux and 35
+// on macOS, and on Windows with ERROR_NO_DATA, 232, where SetNamedPipeHandleState sets
+// the pipe to nowait mode; a nonblocking write with no room fails the same way. The
+// end of the pipe is still a file_read of no bytes on every system.
+//
+pub fn child_set_nonblocking(
+    platform: *const Platform,
+    descriptor: i64,
+    nonblocking: bool,
+) i32 {
+    assert(descriptor != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.child_set_nonblocking(descriptor, nonblocking);
+        },
+        .macos => {
+            return platform_macos.child_set_nonblocking(platform.imports, descriptor, nonblocking);
+        },
+        .windows => {
+            return platform_windows.child_set_nonblocking(
+                platform.imports,
+                descriptor,
+                nonblocking,
+            );
+        },
+    }
+}
+
+
+//
+// The socket functions below give node:net its access to TCP and Unix domain stream
+// sockets. Every socket is nonblocking and is not inherited by a child process, so the
+// caller waits with socket_poll and never blocks the event loop on one socket. A handle
+// is the file descriptor on Linux and macOS and the socket handle as an integer on
+// Windows; socket_close closes it, and on Linux and macOS file_close closes it too.
+//
+// Errors are the negative of an error number, so zero is success and a result below
+// zero names the failure. On Linux and macOS the number is the errno of that system,
+// which differs between them: EAGAIN is 11 on Linux and 35 on macOS, EINPROGRESS 115
+// and 36, EINTR 4 on both, EPIPE 32 on both, ECONNRESET 104 and 54, ECONNREFUSED 111
+// and 61, EADDRINUSE 98 and 48, EADDRNOTAVAIL 99 and 49, ENOTCONN 107 and 57,
+// EAFNOSUPPORT 97 and 47, EOPNOTSUPP 95 and 102, ENAMETOOLONG 36 and 63. The file
+// functions return the positive Windows error code on Windows, which node:fs translates;
+// the socket functions instead map each Windows socket error to the negative of the
+// Linux errno of the same meaning, so EAGAIN is -11 and EINPROGRESS -115 there as on
+// Linux. A caller that compares an error against a number therefore needs the numbers
+// of the system it runs on for Linux and macOS, and the Linux numbers on Windows.
+//
+// socket_resolve is the exception: its errors are the negative EAI codes getaddrinfo
+// returns on Linux, on every operating system, documented at socket_resolve.
+//
+// One read or write moves at most 0x7ffff000 bytes, the most one Linux call moves, so a
+// longer buffer is moved over more than one call by the caller. Writing to a socket the
+// other end closed reports EPIPE and never raises SIGPIPE: Linux sends with
+// MSG_NOSIGNAL and macOS sets SO_NOSIGPIPE on every socket it opens or accepts.
+//
+
+//
+// Opens a nonblocking stream socket of `family`, 4 for IPv4, 6 for IPv6 and 0 for a
+// Unix domain socket, and returns its handle, or the negative error that stopped it: the
+// address family error for another family. On Windows the first socket call starts the
+// socket library, which the process then keeps for its whole life.
+//
+pub fn socket_open(platform: *const Platform, family: u32) i64 {
+    assert(family < (1 << 31));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_open(family);
+        },
+        .macos => {
+            return platform_macos.socket_open(platform.imports, family);
+        },
+        .windows => {
+            return platform_windows.socket_open(platform.imports, family);
+        },
+    }
+}
+
+//
+// Binds `handle` to `endpoint`. With `reuse_address` set, SO_REUSEADDR is set before the
+// bind, so a local address in the time-wait state can be bound again; on Windows that
+// option also lets another socket bind an address already bound, which is the meaning
+// Windows gives it. With `ipv6_only` set on an IPv6 socket, IPV6_V6ONLY is set before
+// the bind, so the socket takes IPv6 connections only and no IPv4-mapped ones; on a
+// socket of another family the option is ignored. An endpoint that is not valid, as
+// __socket_endpoint_valid defines it, fails with the invalid argument error and no call
+// is made. A Unix domain path past the length the system holds, 107 bytes on Linux and
+// Windows and 103 on macOS for a path in the file system, fails with the name-too-long
+// error. Binding does not remove a socket file already at a Unix domain path.
+//
+pub fn socket_bind(
+    platform: *const Platform,
+    handle: i64,
+    endpoint: *const SocketEndpoint,
+    reuse_address: bool,
+    ipv6_only: bool,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    assert(endpoint.family < (1 << 31));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_bind(handle, endpoint, reuse_address, ipv6_only);
+        },
+        .macos => {
+            return platform_macos.socket_bind(
+                platform.imports,
+                handle,
+                endpoint,
+                reuse_address,
+                ipv6_only,
+            );
+        },
+        .windows => {
+            return platform_windows.socket_bind(
+                platform.imports,
+                handle,
+                endpoint,
+                reuse_address,
+                ipv6_only,
+            );
+        },
+    }
+}
+
+//
+// Listens on the bound socket `handle` with a queue of `backlog` connections waiting to
+// be accepted. The system cuts a backlog past its own limit down to that limit.
+//
+pub fn socket_listen(platform: *const Platform, handle: i64, backlog: u32) i32 {
+    assert(handle != std.math.minInt(i64));
+    assert(backlog < (1 << 31));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_listen(handle, backlog);
+        },
+        .macos => {
+            return platform_macos.socket_listen(platform.imports, handle, backlog);
+        },
+        .windows => {
+            return platform_windows.socket_listen(platform.imports, handle, backlog);
+        },
+    }
+}
+
+//
+// Accepts one connection waiting on the listening socket `handle` and returns the new
+// socket's handle, nonblocking and not inherited like socket_open makes, with the other
+// end's endpoint in `out`. When no connection is waiting the result is the negative
+// EAGAIN error, and `out` is zeroed. A Unix domain peer with no name gives an endpoint
+// of family 0 and no path.
+//
+pub fn socket_accept(platform: *const Platform, handle: i64, out: *SocketEndpoint) i64 {
+    assert(handle != std.math.minInt(i64));
+    out.* = std.mem.zeroes(SocketEndpoint);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_accept(handle, out);
+        },
+        .macos => {
+            return platform_macos.socket_accept(platform.imports, handle, out);
+        },
+        .windows => {
+            return platform_windows.socket_accept(platform.imports, handle, out);
+        },
+    }
+}
+
+//
+// Starts connecting `handle` to `endpoint`. Zero means the connection is made, which a
+// Unix domain socket and a loopback connection can do at once. The negative EINPROGRESS
+// error means the connection is being made: the caller waits for the socket to become
+// writable with socket_poll, then reads socket_connect_error. Any other negative error
+// is the failure itself, such as ECONNREFUSED for a port with no listener, which a
+// loopback connection can also report at once. An invalid endpoint fails as socket_bind
+// describes. Calling connect again while a connection is being made reports EALREADY,
+// and on a connected socket EISCONN, as the system reports them.
+//
+pub fn socket_connect(
+    platform: *const Platform,
+    handle: i64,
+    endpoint: *const SocketEndpoint,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    assert(endpoint.family < (1 << 31));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_connect(handle, endpoint);
+        },
+        .macos => {
+            return platform_macos.socket_connect(platform.imports, handle, endpoint);
+        },
+        .windows => {
+            return platform_windows.socket_connect(platform.imports, handle, endpoint);
+        },
+    }
+}
+
+//
+// Returns the error a connection being made on `handle` finished with, from SO_ERROR:
+// zero when it connected, or the negative error that stopped it, such as ECONNREFUSED.
+// Reading it clears it, as SO_ERROR does, so a second call reports zero. It is read
+// after socket_poll reports the socket writable or in error for a connection
+// socket_connect left in progress.
+//
+pub fn socket_connect_error(platform: *const Platform, handle: i64) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_connect_error(handle);
+        },
+        .macos => {
+            return platform_macos.socket_connect_error(platform.imports, handle);
+        },
+        .windows => {
+            return platform_windows.socket_connect_error(platform.imports, handle);
+        },
+    }
+}
+
+//
+// Reads up to buffer.len bytes from `handle` into `buffer` and returns how many were
+// read, zero when the other end closed its writing side and every byte it sent has been
+// read, or the negative error that stopped the read: EAGAIN when no data is waiting, so
+// the caller waits with socket_poll and reads again. The buffer must hold at least one
+// byte, so a zero return is never an empty buffer.
+//
+pub fn socket_read(platform: *const Platform, handle: i64, buffer: []u8) i64 {
+    assert(handle != std.math.minInt(i64));
+    assert(buffer.len > 0);
+    assert(buffer.len < (1 << 32));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_read(handle, buffer);
+        },
+        .macos => {
+            return platform_macos.socket_read(platform.imports, handle, buffer);
+        },
+        .windows => {
+            return platform_windows.socket_read(platform.imports, handle, buffer);
+        },
+    }
+}
+
+//
+// Writes up to bytes.len bytes of `bytes` to `handle` and returns how many were taken,
+// which can be fewer than bytes.len, or the negative error that stopped the write:
+// EAGAIN when the socket can take no more for now, so the caller waits for it to become
+// writable and writes the rest, and EPIPE when the other end has closed. The bytes must
+// hold at least one byte.
+//
+pub fn socket_write(platform: *const Platform, handle: i64, bytes: []const u8) i64 {
+    assert(handle != std.math.minInt(i64));
+    assert(bytes.len > 0);
+    assert(bytes.len < (1 << 32));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_write(handle, bytes);
+        },
+        .macos => {
+            return platform_macos.socket_write(platform.imports, handle, bytes);
+        },
+        .windows => {
+            return platform_windows.socket_write(platform.imports, handle, bytes);
+        },
+    }
+}
+
+//
+// Shuts down the reading side of `handle` when `read_side` is set and the writing side
+// when `write_side` is set, so the other end reads the end of the stream after the bytes
+// already sent when the writing side shuts down. Shutting down neither side is the
+// invalid argument error. A socket that is not connected reports ENOTCONN, as the system
+// reports it.
+//
+pub fn socket_shutdown(
+    platform: *const Platform,
+    handle: i64,
+    read_side: bool,
+    write_side: bool,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_shutdown(handle, read_side, write_side);
+        },
+        .macos => {
+            return platform_macos.socket_shutdown(platform.imports, handle, read_side, write_side);
+        },
+        .windows => {
+            return platform_windows.socket_shutdown(
+                platform.imports,
+                handle,
+                read_side,
+                write_side,
+            );
+        },
+    }
+}
+
+//
+// Closes `handle`. The close is made once: a close a signal interrupts may or may not
+// have closed the socket, and making it again could close a socket another part of the
+// program opened in between, so the error is reported and the handle is not used again
+// either way. Closing does not remove a Unix domain socket file the socket was bound to.
+//
+pub fn socket_close(platform: *const Platform, handle: i64) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_close(handle);
+        },
+        .macos => {
+            return platform_macos.socket_close(platform.imports, handle);
+        },
+        .windows => {
+            return platform_windows.socket_close(platform.imports, handle);
+        },
+    }
+}
+
+//
+// Fills `out` with the local endpoint of `handle`, the address and port it is bound to,
+// which is how a caller learns the port the system chose for a bind to port 0. An
+// unbound socket reports its family with a zero address and port, and a Unix domain
+// socket with no name an endpoint of family 0 and no path.
+//
+pub fn socket_local_endpoint(platform: *const Platform, handle: i64, out: *SocketEndpoint) i32 {
+    assert(handle != std.math.minInt(i64));
+    out.* = std.mem.zeroes(SocketEndpoint);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_local_endpoint(handle, out);
+        },
+        .macos => {
+            return platform_macos.socket_local_endpoint(platform.imports, handle, out);
+        },
+        .windows => {
+            return platform_windows.socket_local_endpoint(platform.imports, handle, out);
+        },
+    }
+}
+
+//
+// Fills `out` with the remote endpoint of `handle`, the address and port of the other
+// end of a connected socket. A socket that is not connected reports ENOTCONN.
+//
+pub fn socket_remote_endpoint(platform: *const Platform, handle: i64, out: *SocketEndpoint) i32 {
+    assert(handle != std.math.minInt(i64));
+    out.* = std.mem.zeroes(SocketEndpoint);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_remote_endpoint(handle, out);
+        },
+        .macos => {
+            return platform_macos.socket_remote_endpoint(platform.imports, handle, out);
+        },
+        .windows => {
+            return platform_windows.socket_remote_endpoint(platform.imports, handle, out);
+        },
+    }
+}
+
+//
+// Sets TCP_NODELAY on `handle` to `enabled`, so small writes go out at once instead of
+// waiting for more data to join them when it is set. A Unix domain socket has no such
+// option and reports the error the system gives for it.
+//
+pub fn socket_set_no_delay(platform: *const Platform, handle: i64, enabled: bool) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_set_no_delay(handle, enabled);
+        },
+        .macos => {
+            return platform_macos.socket_set_no_delay(platform.imports, handle, enabled);
+        },
+        .windows => {
+            return platform_windows.socket_set_no_delay(platform.imports, handle, enabled);
+        },
+    }
+}
+
+//
+// Sets SO_KEEPALIVE on `handle` to `enabled`, so the system probes a connection that has
+// been idle and reports a dead one. When `delay_seconds` is above zero it is also the
+// idle time before the first probe, in seconds; zero leaves the system's own idle time,
+// two hours on each of the three systems, as it is. The time between probes and the
+// probe count stay the system's own.
+//
+pub fn socket_set_keep_alive(
+    platform: *const Platform,
+    handle: i64,
+    enabled: bool,
+    delay_seconds: u32,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_set_keep_alive(handle, enabled, delay_seconds);
+        },
+        .macos => {
+            return platform_macos.socket_set_keep_alive(
+                platform.imports,
+                handle,
+                enabled,
+                delay_seconds,
+            );
+        },
+        .windows => {
+            return platform_windows.socket_set_keep_alive(
+                platform.imports,
+                handle,
+                enabled,
+                delay_seconds,
+            );
+        },
+    }
+}
+
+//
+// Sets the type of service byte of `handle` to `value`, from 0 to 255: IP_TOS on an
+// IPv4 socket and the traffic class, IPV6_TCLASS, on an IPv6 socket. A value past 255
+// is the invalid argument error, and a Unix domain socket reports the not supported
+// error.
+//
+pub fn socket_set_type_of_service(platform: *const Platform, handle: i64, value: u32) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_set_type_of_service(handle, value);
+        },
+        .macos => {
+            return platform_macos.socket_set_type_of_service(platform.imports, handle, value);
+        },
+        .windows => {
+            return platform_windows.socket_set_type_of_service(platform.imports, handle, value);
+        },
+    }
+}
+
+//
+// Returns the type of service byte of `handle`, from 0 to 255, read as
+// socket_set_type_of_service sets it, or the negative error that stopped the read. An
+// IPv6 socket whose traffic class was never set reports zero, where the system reports
+// its own unset value.
+//
+pub fn socket_type_of_service(platform: *const Platform, handle: i64) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_type_of_service(handle);
+        },
+        .macos => {
+            return platform_macos.socket_type_of_service(platform.imports, handle);
+        },
+        .windows => {
+            return platform_windows.socket_type_of_service(platform.imports, handle);
+        },
+    }
+}
+
+//
+// Waits until one of the sockets in `polls` is ready in a way its wanted bits name, or
+// `timeout_milliseconds` passes, and fills each entry's ready bits, as SocketPoll
+// describes. A timeout of -1 waits without a limit and a timeout of 0 returns at once
+// with the readiness of the moment; a timeout below -1 and a wanted bit outside the
+// socket_poll bits are the invalid argument error. Zero is returned when the wait
+// finished, whether or not a socket is ready, so a timeout with no socket ready is zero
+// with every ready field zero. A signal that interrupts the wait is the negative EINTR
+// error, so the event loop can deliver the signal and wait again. A handle that is not
+// an open socket gets the error bit on Linux and macOS, where poll reports POLLNVAL for
+// it; on Windows a handle of zero or below gets the error bit the same way, and a
+// positive handle that is not a socket fails the whole wait with the not-a-socket error,
+// which is what WSAPoll reports. Waiting on no sockets sleeps for the timeout.
+//
+pub fn socket_poll(platform: *const Platform, polls: []SocketPoll, timeout_milliseconds: i32) i32 {
+    assert(polls.len < (1 << 32));
+    for (polls) |*entry| {
+        entry.ready = 0;
+    }
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_poll(polls, timeout_milliseconds);
+        },
+        .macos => {
+            return platform_macos.socket_poll(platform.imports, polls, timeout_milliseconds);
+        },
+        .windows => {
+            return platform_windows.socket_poll(platform.imports, polls, timeout_milliseconds);
+        },
+    }
+}
+
+//
+// Looks up `host` and fills `out` with the endpoints it names, each with
+// `service_port` as its port, writing how many were filled to `out_count`. The call
+// blocks until the lookup answers, as getaddrinfo does, so a caller that must not block
+// the event loop calls it off that loop. `family_hint` is 0 for either family, 4 for
+// IPv4 only and 6 for IPv6 only. A numeric host, in the inet_aton and inet_pton forms
+// __socket_parse_numeric reads, with an IPv6 zone naming an interface or its number, is
+// answered without a lookup; a numeric host of the other family than the hint is the
+// name-not-found error. More endpoints than `out` holds are cut short at the length of
+// `out`, and `out_count` is that length, so a caller that needs every endpoint gives
+// room for as many as it can use. The order is the order the system returns on macOS and
+// Windows; on Linux, which has no C library and so no getaddrinfo, the lookup reads
+// /etc/hosts first, then asks the name servers of /etc/resolv.conf, with its search
+// domains, over UDP and over TCP when an answer is cut short, and returns IPv4 endpoints
+// before IPv6 ones. The name "localhost" is answered with the loopback addresses when
+// /etc/hosts does not name it, and is never sent to a name server.
+//
+// The errors are the negative EAI codes of getaddrinfo on Linux, the same on every
+// operating system, so a caller reads one set of numbers: -2 the name is not known,
+// -3 a temporary failure in name resolution, -4 a failure that retrying will not fix,
+// -5 the name is known but has no address of the family asked for, -6 the family hint
+// is not one this interface takes, -7 the socket type is not supported, -8 the port is
+// past 65535, -10 the system ran out of
+// memory for the lookup, -11 a system error stopped the lookup, and -22 no room was
+// given to write an endpoint into or the host text holds a zero byte. On Linux a name
+// server that does not answer within the time /etc/resolv.conf allows is -3, and a name
+// the servers answer that they do not know is -2.
+//
+pub fn socket_resolve(
+    platform: *const Platform,
+    host: []const u8,
+    service_port: u32,
+    family_hint: u32,
+    out: []SocketEndpoint,
+    out_count: *u32,
+) i32 {
+    assert(host.len < (1 << 32));
+    assert(out.len < (1 << 32));
+    out_count.* = 0;
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.socket_resolve(host, service_port, family_hint, out, out_count);
+        },
+        .macos => {
+            return platform_macos.socket_resolve(
+                platform.imports,
+                host,
+                service_port,
+                family_hint,
+                out,
+                out_count,
+            );
+        },
+        .windows => {
+            return platform_windows.socket_resolve(
+                platform.imports,
+                host,
+                service_port,
+                family_hint,
+                out,
+                out_count,
+            );
+        },
+    }
+}
+
+
 
 test {
     _ = @import("platform.test.zig");
