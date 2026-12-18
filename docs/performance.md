@@ -47,7 +47,7 @@ perf-stages-statements, a million `console.log` statements, in seconds:
 | x86_64-linux | 0.50 | 0.05 | 0.05 | 0.15 | 0.05 | 0.25 |
 | aarch64-linux | 0.35 | 0.05 | 0.05 | 0.12 | 0.05 | 0.25 |
 | x86_64-macos | 0.50 | 0.06 | 0.05 | 0.60 | 0.05 | 0.25 |
-| aarch64-macos | 0.10 | 0.05 | 0.05 | 0.10 | 0.05 | 0.25 |
+| aarch64-macos | 0.25 | 0.05 | 0.05 | 0.10 | 0.05 | 0.25 |
 | x86_64-windows | 0.55 | 0.05 | 0.05 | 0.10 | 0.05 | 0.25 |
 
 perf-stages-calls, a million calls between modules, in seconds:
@@ -57,10 +57,10 @@ perf-stages-calls, a million calls between modules, in seconds:
 | x86_64-linux | 0.30 | 0.12 | 0.05 | 0.05 | 0.05 | 0.10 |
 | aarch64-linux | 0.20 | 0.10 | 0.05 | 0.05 | 0.05 | 0.10 |
 | x86_64-macos | 0.40 | 0.18 | 0.05 | 0.08 | 0.05 | 0.10 |
-| aarch64-macos | 0.10 | 0.06 | 0.05 | 0.05 | 0.05 | 0.10 |
+| aarch64-macos | 0.20 | 0.06 | 0.05 | 0.05 | 0.05 | 0.10 |
 | x86_64-windows | 0.35 | 0.12 | 0.05 | 0.05 | 0.05 | 0.10 |
 
-The x86_64 macOS generate target is wider than the other platforms', because generating a macOS executable includes hashing every page of it for its code signature, which is slowest on the Intel runner: 0.19 s there for the large program, against 0.03 s on Apple silicon. The write targets of the small executable have a floor of 0.10 s, because a disk can stall a write for longer than the scheduler stalls a stage.
+The x86_64 macOS generate target is wider than the other platforms', because generating a macOS executable includes hashing every page of it for its code signature, which is slowest on the Intel runner: 0.19 s there for the large program, against 0.03 s on Apple silicon. The aarch64 macOS load targets are wider than three times the measured time, because the same compiler took from 0.67 s to 3.26 s to load the million statements on that runner in CI, with no change to the compiler between the runs. The write targets of the small executable have a floor of 0.10 s, because a disk can stall a write for longer than the scheduler stalls a stage.
 
 ## How the tests are measured
 

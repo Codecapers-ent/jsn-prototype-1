@@ -26,7 +26,7 @@ platform          load  resolve  layout  generate  free  write
 x86_64-linux      0.50  0.05     0.05    0.15      0.05  0.25
 aarch64-linux     0.35  0.05     0.05    0.12      0.05  0.25
 x86_64-macos      0.50  0.06     0.05    0.60      0.05  0.25
-aarch64-macos     0.10  0.05     0.05    0.10      0.05  0.25
+aarch64-macos     0.25  0.05     0.05    0.10      0.05  0.25
 x86_64-windows    0.55  0.05     0.05    0.10      0.05  0.25
 "
 memory_target_kib=$((256 * 1024))
