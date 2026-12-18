@@ -249,12 +249,12 @@ test "stringify throws on a revoked proxy as the replacer or a value" {
 }
 
 //
-// A replacer or reviver that deletes this.b when it visits "a", and gives "<replaced>" for a
+// A replacer (two arguments) or reviver (three) that deletes this.b when it visits "a", and gives "<replaced>" for a
 // "b" whose value is undefined.
 //
 fn delete_b_on_a(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
     _ = .{ callee, new_target };
-    std.debug.assert(argument_count == 2);
+    std.debug.assert(argument_count >= 2);
     const key = arguments[0];
     if (string.equals_latin1(rt, key, "a")) {
         _ = object.delete(rt, this, object.key_from_bytes(rt, "b")) catch unreachable;
@@ -286,4 +286,56 @@ test "stringify and parse visit the keys that were enumerable before a callback 
     _ = try object.delete(rt, object_prototype, object.key_from_bytes(rt, "b"));
     try test_runtime.expect_value(test_runtime.call(rt, "Object.hasOwn", undefined_value, &.{ parsed, test_runtime.text(rt, "b") }), value_module.true_value);
     try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, parsed, object.key_from_bytes(rt, "b"))), 3);
+}
+
+//
+// A reviver that returns the source text its context gives, or the value when it gives none. On
+// the key "a" it also replaces the holder's "b" with [9], so "b" loses its parse record.
+//
+pub fn source_or_value(rt: *Runtime, call: *const NativeCall) runtime_state.Thrown!Value {
+    const context = define.argument(call, 2);
+    std.debug.assert(value_module.is_object(context));
+    if (string.equals_latin1(rt, define.argument(call, 0), "a") and value_module.is_object(call.this)) {
+        const replacement = array.create_array(rt, 0);
+        array.append(rt, replacement, value_module.from_number(9));
+        try object.set_property(rt, call.this, object.key_from_bytes(rt, "b"), replacement);
+    }
+    const source = try object.get_property(rt, context, object.key_from_bytes(rt, "source"));
+    if (source != value_module.undefined_value) {
+        return source;
+    }
+    return define.argument(call, 1);
+}
+
+test "parse gives the reviver the source text of each primitive it has not replaced" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const reviver = define.create_function(rt, source_or_value, string.string_from_latin1(rt, "r"), 3);
+
+    const text = string.string_from_latin1(rt, "[1.0, {\"x\": -2e0, \"x\": \"y\"}, [true, null]]");
+    const parsed = try call_body(rt, json.parse, &.{ text, reviver });
+    try expect_stringify(rt, "[\"1.0\",{\"x\":\"\\\"y\\\"\"},[\"true\",\"null\"]]", &.{parsed});
+
+    // The reviver replaced "b" while reviving "a", so its elements get no source.
+    const replaced = string.string_from_latin1(rt, "{\"a\": 1E0, \"b\": [2.50]}");
+    const revived = try call_body(rt, json.parse, &.{ replaced, reviver });
+    try expect_stringify(rt, "{\"a\":\"1E0\",\"b\":[9]}", &.{revived});
+
+    // A primitive at the top gets its source too.
+    const top = try call_body(rt, json.parse, &.{ string.string_from_latin1(rt, " 10.00 "), reviver });
+    try testing.expect(string.equals_latin1(rt, top, "10.00"));
+}
+
+test "create_parse_record keeps its parts and record_part reads them" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const source = string.string_from_latin1(rt, "1.50");
+    const record = json.create_parse_record(rt, value_module.from_number(1.5), source, value_module.undefined_value, value_module.undefined_value);
+    try testing.expectEqual(@as(u64, 4), array.length_of(record));
+    try testing.expectEqual(value_module.from_number(1.5), json.record_part(rt, record, json.parse_record.value));
+    try testing.expect(string.equals_latin1(rt, json.record_part(rt, record, json.parse_record.source), "1.50"));
+    try testing.expectEqual(value_module.undefined_value, json.record_part(rt, record, json.parse_record.elements));
+    try testing.expectEqual(value_module.undefined_value, json.record_part(rt, record, json.parse_record.entries));
 }
