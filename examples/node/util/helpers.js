@@ -1,6 +1,6 @@
 // The smaller helpers of node:util: inherits, debounce, throttle, aborted, debuglog,
-// convertProcessSignalToExitCode, the system error functions and the text encoders it
-// shares with the globals.
+// convertProcessSignalToExitCode, the system error functions, getCallSites,
+// setTraceSigInt and the text encoders it shares with the globals.
 import util from "node:util";
 
 function Animal() {}
@@ -57,3 +57,29 @@ for (const value of [0, -1.5, "x"]) {
     console.log(error.code, error.message);
   }
 }
+
+const errnoError = util._errnoException(noEntryCode, "open", "/tmp/x");
+console.log(errnoError.message, errnoError.errno, errnoError.code, errnoError.syscall, Object.keys(errnoError));
+const hostPortError = util._exceptionWithHostPort(noEntryCode, "connect", "127.0.0.1", 1234, "10.0.0.1");
+console.log(hostPortError.message, hostPortError.address, hostPortError.port, Object.keys(hostPortError));
+console.log(util._exceptionWithHostPort(noEntryCode, "connect", "127.0.0.1", 0).message);
+try {
+  util._exceptionWithHostPort(null, "connect", "127.0.0.1", 80);
+} catch (error) {
+  console.log(error.name, error.message);
+}
+
+console.log(typeof util.getCallSites, Array.isArray(util.getCallSites(1)), Array.isArray(util.getCallSites({ sourceMap: true })));
+for (const value of [0, 201, 1.5, "1"]) {
+  try {
+    util.getCallSites(value);
+  } catch (error) {
+    console.log(error.code, error.message);
+  }
+}
+try {
+  util.getCallSites(1, { sourceMap: "x" });
+} catch (error) {
+  console.log(error.code, error.message);
+}
+console.log(typeof util.setTraceSigInt, util.setTraceSigInt(true), util.setTraceSigInt(false));
