@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const define = @import("define.zig");
+const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
 const node_performance = @import("node-performance.zig");
 const node_shared = @import("node-shared.zig");
@@ -80,6 +81,7 @@ fn make_performance(rt: *Runtime) !Value {
     const state = node_shared.make_state(rt);
     const codes = [_][]const u8{
         "ERR_ILLEGAL_CONSTRUCTOR",
+        "ERR_INVALID_ARG_TYPE",
         "ERR_INVALID_ARG_VALUE",
         "ERR_INVALID_THIS",
         "ERR_MISSING_ARGS",
@@ -98,6 +100,7 @@ fn make_performance(rt: *Runtime) !Value {
     node_shared.state_set(rt, number_state, "error", node_shared.make_plain_function(rt, fake_error, "validateNumber", 0, number_error_state));
     node_shared.state_set(rt, state, "validateNumber", node_shared.make_plain_function(rt, fake_validate_number, "validateNumber", 2, number_state));
     node_shared.state_set(rt, state, "validateObject", node_shared.make_plain_function(rt, fake_accept, "validateObject", 2, state));
+    node_shared.state_set(rt, state, "validateFunction", node_shared.make_plain_function(rt, fake_accept, "validateFunction", 2, state));
     node_shared.state_set(rt, state, "validateString", node_shared.make_plain_function(rt, fake_accept, "validateString", 2, state));
     node_shared.state_set(rt, state, "inspect", node_shared.make_plain_function(rt, fake_inspect, "inspect", 2, state));
     node_shared.state_set(rt, state, "structuredClone", node_shared.make_plain_function(rt, fake_clone, "structuredClone", 1, state));
@@ -370,4 +373,115 @@ test "toJSON gives nodeTiming, timeOrigin and eventLoopUtilization and checks it
     const performance = try node_shared.state_get(rt, state, "performance");
     const to_json = try field(rt, performance, "toJSON");
     try expect_code(rt, test_runtime.outcome_of(rt, function.call(rt, to_json, object.create_plain_object(rt), &.{})), "ERR_INVALID_THIS");
+}
+
+//
+// A fake observer callback: keeps the list and observer it was called with, and `this`, in
+// its state.
+//
+fn fake_callback(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    node_shared.state_set(rt, state, "list", argument(call, 0));
+    node_shared.state_set(rt, state, "observer", argument(call, 1));
+    node_shared.state_set(rt, state, "this", call.this);
+    return undefined_value;
+}
+
+//
+// Makes a PerformanceObserver whose callback records its call in `seen`.
+//
+fn make_observer(rt: *Runtime, state: Value, seen: Value) !Value {
+    const observer_class = try node_shared.state_get(rt, state, "PerformanceObserver");
+    const callback = node_shared.make_plain_function(rt, fake_callback, "callback", 2, seen);
+    return value_of(test_runtime.outcome_of(rt, function.construct(rt, observer_class, &.{callback}, observer_class)));
+}
+
+//
+// Makes an array of the given strings.
+//
+fn string_array(rt: *Runtime, items: []const []const u8) !Value {
+    const made = node_shared.make_array(rt);
+    for (items) |item| {
+        _ = try node_shared.array_push(rt, made, text(rt, item));
+    }
+    return made;
+}
+
+test "an observer gets the marks and measures of its types, sorted, in one immediate" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    const seen = node_shared.make_state(rt);
+    const observer = try make_observer(rt, state, seen);
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "entryTypes", try string_array(rt, &.{ "mark", "bogus", "mark" }));
+    _ = try value_of(test_runtime.outcome_of(rt, node_shared.call_method(rt, observer, "observe", &.{options})));
+    _ = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "late"), try start_options(rt, 20) }));
+    _ = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "early"), try start_options(rt, 5) }));
+    _ = try value_of(call_performance(rt, state, "measure", &.{ text(rt, "span"), text(rt, "early"), text(rt, "late") }));
+    try testing.expectEqual(@as(u64, 1), rt.immediates.items.len);
+    try testing.expect(event_loop.run_immediates(rt) == .completed);
+    try testing.expectEqual(observer, try node_shared.state_get(rt, seen, "observer"));
+    try testing.expectEqual(observer, try node_shared.state_get(rt, seen, "this"));
+    const list = try node_shared.state_get(rt, seen, "list");
+    const entries = try node_shared.call_method(rt, list, "getEntries", &.{});
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, entries));
+    try testing.expect(string.equals_latin1(rt, try field(rt, try node_shared.array_at(rt, entries, 0), "name"), "early"));
+    const named = try node_shared.call_method(rt, list, "getEntriesByName", &.{ text(rt, "late"), text(rt, "measure") });
+    try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, named));
+    const typed = try node_shared.call_method(rt, list, "getEntriesByType", &.{text(rt, "mark")});
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, typed));
+    try expect_code(rt, test_runtime.outcome_of(rt, node_shared.call_method(rt, list, "getEntriesByType", &.{})), "ERR_MISSING_ARGS");
+
+    _ = try node_shared.call_method(rt, observer, "disconnect", &.{});
+    _ = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "after"), try start_options(rt, 30) }));
+    try testing.expect(!event_loop.has_pending_immediates(rt));
+}
+
+test "a single-type observer takes buffered entries and its records, and its options are checked" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    _ = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "old"), try start_options(rt, 1) }));
+    const seen = node_shared.make_state(rt);
+    const observer = try make_observer(rt, state, seen);
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "type", text(rt, "mark"));
+    try node_shared.set_property(rt, options, "buffered", value_module.true_value);
+    _ = try value_of(test_runtime.outcome_of(rt, node_shared.call_method(rt, observer, "observe", &.{options})));
+    const records = try node_shared.call_method(rt, observer, "takeRecords", &.{});
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, records));
+    const empty = try node_shared.call_method(rt, observer, "takeRecords", &.{});
+    try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, empty));
+
+    const multiple = object.create_plain_object(rt);
+    try node_shared.set_property(rt, multiple, "entryTypes", try string_array(rt, &.{"mark"}));
+    try expect_code(rt, test_runtime.outcome_of(rt, node_shared.call_method(rt, observer, "observe", &.{multiple})), "DOMException");
+    try node_shared.set_property(rt, multiple, "type", text(rt, "mark"));
+    try expect_code(rt, test_runtime.outcome_of(rt, node_shared.call_method(rt, observer, "observe", &.{multiple})), "ERR_INVALID_ARG_VALUE");
+    const nothing = object.create_plain_object(rt);
+    try expect_code(rt, test_runtime.outcome_of(rt, node_shared.call_method(rt, observer, "observe", &.{nothing})), "ERR_MISSING_ARGS");
+    const fresh = try make_observer(rt, state, seen);
+    const not_array = object.create_plain_object(rt);
+    try node_shared.set_property(rt, not_array, "entryTypes", text(rt, "mark"));
+    try expect_code(rt, test_runtime.outcome_of(rt, node_shared.call_method(rt, fresh, "observe", &.{not_array})), "ERR_INVALID_ARG_TYPE");
+
+    const observer_class = try node_shared.state_get(rt, state, "PerformanceObserver");
+    const prototype = try field(rt, observer_class, "prototype");
+    const take = try field(rt, prototype, "takeRecords");
+    switch (test_runtime.outcome_of(rt, function.call(rt, take, object.create_plain_object(rt), &.{}))) {
+        .value => return error.TestExpectedThrow,
+        .thrown => {},
+    }
+    const supported = try field(rt, observer_class, "supportedEntryTypes");
+    try testing.expectEqual(@as(u64, 10), try node_shared.array_length(rt, supported));
+    const list_class = try node_shared.state_get(rt, state, "PerformanceObserverEntryList");
+    try expect_code(rt, test_runtime.outcome_of(rt, function.construct(rt, list_class, &.{}, list_class)), "ERR_ILLEGAL_CONSTRUCTOR");
+    const list_prototype = try field(rt, list_class, "prototype");
+    const get_entries = try field(rt, list_prototype, "getEntries");
+    try expect_code(rt, test_runtime.outcome_of(rt, function.call(rt, get_entries, object.create_plain_object(rt), &.{})), "ERR_INVALID_THIS");
 }
