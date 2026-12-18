@@ -195,14 +195,21 @@ test "arguments and environment over hand-made tables" {
         "here",
         platform.environment_variable(&record, "JSN_PLATFORM_TABLE", &buffer).?,
     );
-    try testing.expect(platform.set_environment(&record, "JSN_PLATFORM_SET", "yes"));
-    try testing.expectEqual(before + 1, platform.environment_count(&record));
-    try testing.expectEqualStrings(
-        "JSN_PLATFORM_SET=yes",
-        platform.environment_at(&record, before, &buffer).?,
-    );
-    try testing.expect(platform.set_environment(&record, "JSN_PLATFORM_SET", null));
-    try testing.expectEqual(before, platform.environment_count(&record));
+    //
+    // Setting a variable in the Linux record runs the Linux overlay, whose raw system
+    // calls only a Linux host can run, so this part runs there alone, as the Linux
+    // platform tests do.
+    //
+    if (builtin.os.tag == .linux) {
+        try testing.expect(platform.set_environment(&record, "JSN_PLATFORM_SET", "yes"));
+        try testing.expectEqual(before + 1, platform.environment_count(&record));
+        try testing.expectEqualStrings(
+            "JSN_PLATFORM_SET=yes",
+            platform.environment_at(&record, before, &buffer).?,
+        );
+        try testing.expect(platform.set_environment(&record, "JSN_PLATFORM_SET", null));
+        try testing.expectEqual(before, platform.environment_count(&record));
+    }
 
     if (builtin.os.tag == .linux) {
         const path = platform.executable_path(&record, &buffer).?;

@@ -38,6 +38,7 @@ The runtime is compiled once per processor, not once per target. `build.zig` bui
 
 - `single_threaded`, so there is no thread-local storage.
 - No stack protector, because it reads its canary from thread-local storage.
+- Stack checking on x86-64, so a runtime function whose frame is a page or more touches each page of its frame in order as it reserves it. Windows commits the main thread's stack one guard page at a time, and a frame reserved in one subtraction and first touched near its bottom would jump over the guard page and fault instead of growing the stack; the runtime has such frames, among them the 64 KiB copy buffers of `node:fs` and `node:zlib` and the wide path buffers of the Windows platform layer. Zig gives stack checking on x86-64 alone and refuses it on aarch64, which has no Windows target. Compiled code probes its own large frames the same way, as [code-generation.md](code-generation.md#frames-and-stack-probes) explains.
 - No red zone, because the runtime switches stacks for coroutines.
 - On aarch64, x18 reserved, because macOS owns it. On x86-64, the baseline processor.
 - Stripped of debug information and `.symtab`, but with every `jsn_` function exported in `.dynsym`, so the linker can find each one by name.
@@ -171,7 +172,7 @@ macOS has no stable system call interface, so the runtime calls libSystem functi
 - The image loads at `0x140000000`, above 4 GiB so a truncated 32-bit pointer faults. It has no base relocations and `DYNAMIC_BASE` is off, so it loads there or not at all, and the absolute addresses the linker wrote hold.
 - `NX_COMPAT` and `LARGE_ADDRESS_AWARE` are set, and the subsystem is the console (`WINDOWS_CUI`), version 6.0.
 - The file is unsigned. Of the data directories only the import directory and the import address table are filled, so the certificate table that would hold an Authenticode signature is empty, and the optional header's checksum is 0. Windows runs unsigned console programs, but SmartScreen may warn before it opens one that was downloaded. To ship one, sign it after jsn writes it with Microsoft's `signtool sign` and a code-signing certificate.
-- The loader reserves 8 MiB for the main thread's stack, the same as Linux and macOS, so a program recurses as deep on Windows. Only one page is committed at first, and the guard page below it grows the stack as it is touched.
+- The loader reserves 8 MiB for the main thread's stack, the same as Linux and macOS, so a program recurses as deep on Windows. Only one page is committed at first, and the guard page below it grows the stack as it is touched, which is why both the compiled code and the x86-64 runtime image probe each page of a large frame in order.
 
 The import data sits at the start of the data segment: the import directory, one import lookup table and one import address table per library, the hint/name entries and the library names. Each hint is 0, so the loader looks every name up in the library's export table. The loader overwrites each address table entry with the function's address, and the startup stub copies the address tables into one contiguous table after the import data.
 

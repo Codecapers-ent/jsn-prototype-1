@@ -587,7 +587,11 @@ pub fn free_memory(imports: [*]const u64) u64 {
         imports,
         macos_index.host_statistics64,
     );
-    var counts: [38]i32 = std.mem.zeroes([38]i32);
+    //
+    // vm_statistics64 is 168 bytes, 42 integer_t values, and the count handed to
+    // host_statistics64 must cover the whole structure the kernel writes.
+    //
+    var counts: [42]i32 = std.mem.zeroes([42]i32);
     var count: u32 = counts.len;
     const host_port = host_self();
     assert(host_port != 0);
@@ -1394,6 +1398,59 @@ pub const file_transfer_length_max: u64 = 0x7ffff000;
 pub const OpenFunction = *const fn ([*:0]const u8, i32, ...) callconv(.c) i32;
 
 //
+// Calls open with a mode. On aarch64 Darwin reads the variadic mode from the stack,
+// while the runtime image is built freestanding, where the C calling convention puts
+// a variadic argument in a register, so a plain variadic call hands Darwin whatever
+// the stack held and a created file gets garbage permissions. The assembly below
+// puts the mode on the stack itself, as Darwin's variadic convention requires, on
+// every aarch64 build, the native test build included. On x86_64 the variadic form
+// already matches Darwin, so it calls through the function type.
+//
+pub fn __open_with_mode(
+    function: OpenFunction,
+    path: [*:0]const u8,
+    flags: i32,
+    mode: i32,
+) i32 {
+    assert(flags != 0 or mode >= 0);
+    assert(mode >= 0);
+    if (on_aarch64) {
+        return asm volatile (
+            \\ sub sp, sp, #16
+            \\ str x3, [sp]
+            \\ blr x4
+            \\ add sp, sp, #16
+            : [ret] "={x0}" (-> i32),
+            : [path] "{x0}" (path),
+              [flags] "{x1}" (@as(i64, flags)),
+              [mode] "{x3}" (@as(i64, mode)),
+              [function] "{x4}" (@intFromPtr(function)),
+            : .{
+              .x1 = true,
+              .x2 = true,
+              .x3 = true,
+              .x4 = true,
+              .x5 = true,
+              .x6 = true,
+              .x7 = true,
+              .x8 = true,
+              .x9 = true,
+              .x10 = true,
+              .x11 = true,
+              .x12 = true,
+              .x13 = true,
+              .x14 = true,
+              .x15 = true,
+              .x16 = true,
+              .x17 = true,
+              .x30 = true,
+              .memory = true,
+            });
+    }
+    return function(path, flags, mode);
+}
+
+//
 // The signature of close and fsync and fdatasync.
 //
 pub const DescriptorFunction = *const fn (i32) callconv(.c) i32;
@@ -1990,7 +2047,12 @@ pub fn file_open(
     var descriptor: i32 = -1;
     var attempts: u32 = 0;
     while (attempts < 1000) {
-        descriptor = function(path_text, translated, @as(i32, @intCast(mode & 0o7777)));
+        descriptor = __open_with_mode(
+            function,
+            path_text,
+            translated,
+            @as(i32, @intCast(mode & 0o7777)),
+        );
         if (descriptor >= 0) {
             break;
         }

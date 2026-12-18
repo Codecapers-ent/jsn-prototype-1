@@ -47,6 +47,11 @@ test "error names carry each system's errno" {
     host.init();
     defer host.deinit();
     const rt = host.rt;
+    // The system is changed only to read the values of that system; the host system
+    // is put back before the runtime is given back, because giving it back unmaps
+    // its memory through the platform of the system it names.
+    const host_os = rt.platform.os;
+    defer rt.platform.os = host_os;
     rt.platform.os = .linux;
     try testing.expectEqual(@as(i32, 2), node_fs.errno_of(rt, "ENOENT"));
     try testing.expectEqual(@as(i32, 21), node_fs.errno_of(rt, "EISDIR"));
@@ -73,6 +78,11 @@ test "flag numbers read in the running system's values" {
     host.init();
     defer host.deinit();
     const rt = host.rt;
+    // The system is changed only to read the values of that system; the host system
+    // is put back before the runtime is given back, because giving it back unmaps
+    // its memory through the platform of the system it names.
+    const host_os = rt.platform.os;
+    defer rt.platform.os = host_os;
     rt.platform.os = .linux;
     const read_write = node_fs.flags_of_number(rt, 2 | 64 | 512);
     try testing.expect(read_write.bits & platform_module.file_open_read != 0);
@@ -99,6 +109,11 @@ test "path joining and parents follow the separator" {
     host.init();
     defer host.deinit();
     const rt = host.rt;
+    // The system is changed only to read the values of that system; the host system
+    // is put back before the runtime is given back, because giving it back unmaps
+    // its memory through the platform of the system it names.
+    const host_os = rt.platform.os;
+    defer rt.platform.os = host_os;
     rt.platform.os = .linux;
     const gpa = runtime_state.system_allocator(rt);
     var joined = node_fs.join_path_bytes(rt, "/tmp/folder", "note.txt");
