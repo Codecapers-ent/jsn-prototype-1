@@ -1,0 +1,295 @@
+//
+// Tests for node-performance.zig: the performance object's marks, measures and entry
+// buffers, the entry classes and their errors, with fakes in place of the modules it reads.
+//
+
+const std = @import("std");
+const define = @import("define.zig");
+const function = @import("../function.zig");
+const node_performance = @import("node-performance.zig");
+const node_shared = @import("node-shared.zig");
+const object = @import("../object.zig");
+const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const test_runtime = @import("../test-runtime.zig");
+const value_module = @import("../value.zig");
+
+const testing = std.testing;
+const NativeCall = define.NativeCall;
+const Runtime = runtime_state.Runtime;
+const Thrown = runtime_state.Thrown;
+const Value = value_module.Value;
+const argument = define.argument;
+const number = test_runtime.number;
+const text = test_runtime.text;
+const undefined_value = value_module.undefined_value;
+
+//
+// A fake error constructor: an object holding the code it was made for and its first
+// argument as `value`.
+//
+fn fake_error(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const made = object.create_plain_object(rt);
+    try node_shared.set_property(rt, made, "code", try node_shared.state_get(rt, state, "code"));
+    try node_shared.set_property(rt, made, "value", argument(call, 0));
+    try node_shared.set_property(rt, made, "second", argument(call, 1));
+    return made;
+}
+
+//
+// A fake validateNumber: throws a fake error with code validateNumber for a value that is
+// not a number.
+//
+fn fake_validate_number(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (!value_module.is_number(argument(call, 0))) {
+        const constructor = try node_shared.state_get(rt, node_shared.state_of(call), "error");
+        return node_shared.throw_node_error(rt, constructor, &.{argument(call, 1)});
+    }
+    return undefined_value;
+}
+
+//
+// A fake validator that accepts every value, and a fake structuredClone and inspect.
+//
+fn fake_accept(_: *Runtime, _: *const NativeCall) Thrown!Value {
+    return undefined_value;
+}
+
+fn fake_clone(_: *Runtime, call: *const NativeCall) Thrown!Value {
+    return argument(call, 0);
+}
+
+fn fake_inspect(rt: *Runtime, _: *const NativeCall) Thrown!Value {
+    return text(rt, "inspected");
+}
+
+//
+// A fake EventTarget: a constructor that makes an object from new.target's prototype.
+//
+fn fake_event_target(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Makes the module's state with fakes for its dependencies, and its classes and
+// performance object.
+//
+fn make_performance(rt: *Runtime) !Value {
+    const state = node_shared.make_state(rt);
+    const codes = [_][]const u8{
+        "ERR_ILLEGAL_CONSTRUCTOR",
+        "ERR_INVALID_ARG_VALUE",
+        "ERR_INVALID_THIS",
+        "ERR_MISSING_ARGS",
+        "ERR_PERFORMANCE_INVALID_TIMESTAMP",
+        "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
+        "DOMException",
+    };
+    for (codes) |code| {
+        const fake_state = node_shared.make_state(rt);
+        node_shared.state_set(rt, fake_state, "code", text(rt, code));
+        node_shared.state_set(rt, state, code, node_shared.make_plain_function(rt, fake_error, code, 0, fake_state));
+    }
+    const number_state = node_shared.make_state(rt);
+    const number_error_state = node_shared.make_state(rt);
+    node_shared.state_set(rt, number_error_state, "code", text(rt, "validateNumber"));
+    node_shared.state_set(rt, number_state, "error", node_shared.make_plain_function(rt, fake_error, "validateNumber", 0, number_error_state));
+    node_shared.state_set(rt, state, "validateNumber", node_shared.make_plain_function(rt, fake_validate_number, "validateNumber", 2, number_state));
+    node_shared.state_set(rt, state, "validateObject", node_shared.make_plain_function(rt, fake_accept, "validateObject", 2, state));
+    node_shared.state_set(rt, state, "validateString", node_shared.make_plain_function(rt, fake_accept, "validateString", 2, state));
+    node_shared.state_set(rt, state, "inspect", node_shared.make_plain_function(rt, fake_inspect, "inspect", 2, state));
+    node_shared.state_set(rt, state, "structuredClone", node_shared.make_plain_function(rt, fake_clone, "structuredClone", 1, state));
+    const process = object.create_plain_object(rt);
+    try node_shared.set_property(rt, process, "emitWarning", node_shared.make_plain_function(rt, fake_accept, "emitWarning", 1, state));
+    node_shared.state_set(rt, state, "process", process);
+    const event_target = node_shared.make_plain_function(rt, fake_event_target, "EventTarget", 0, state);
+    try node_performance.create_performance(rt, state, event_target);
+    return state;
+}
+
+//
+// Calls method `name` of the performance object with `arguments`.
+//
+fn call_performance(rt: *Runtime, state: Value, name: []const u8, arguments: []const Value) test_runtime.Outcome {
+    const performance = node_shared.state_get(rt, state, "performance") catch unreachable;
+    const method = node_shared.property(rt, performance, name) catch unreachable;
+    return test_runtime.outcome_of(rt, function.call(rt, method, performance, arguments));
+}
+
+fn value_of(outcome: test_runtime.Outcome) !Value {
+    return switch (outcome) {
+        .value => |value| value,
+        .thrown => error.TestUnexpectedThrow,
+    };
+}
+
+//
+// Expects `outcome` to have thrown a fake error with code `code`.
+//
+fn expect_code(rt: *Runtime, outcome: test_runtime.Outcome, code: []const u8) !void {
+    switch (outcome) {
+        .value => return error.TestExpectedThrow,
+        .thrown => |thrown| {
+            const given = try node_shared.property(rt, thrown, "code");
+            try testing.expect(string.equals_latin1(rt, given, code));
+        },
+    }
+}
+
+fn field(rt: *Runtime, target: Value, name: []const u8) !Value {
+    return node_shared.property(rt, target, name);
+}
+
+//
+// Makes an options object { startTime: time }.
+//
+fn start_options(rt: *Runtime, time: f64) !Value {
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "startTime", number(time));
+    return options;
+}
+
+test "mark makes a PerformanceMark with its start time, detail and fields" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    const options = try start_options(rt, 10);
+    const detail = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "detail", detail);
+    const mark = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "start"), options }));
+    try testing.expect(string.equals_latin1(rt, try field(rt, mark, "name"), "start"));
+    try testing.expect(string.equals_latin1(rt, try field(rt, mark, "entryType"), "mark"));
+    try testing.expectEqual(number(10), try field(rt, mark, "startTime"));
+    try testing.expectEqual(number(0), try field(rt, mark, "duration"));
+    try testing.expectEqual(detail, try field(rt, mark, "detail"));
+    const mark_class = try node_shared.state_get(rt, state, "PerformanceMark");
+    const prototype = try field(rt, mark_class, "prototype");
+    try testing.expectEqual(prototype, object.get_prototype_of(rt, mark) catch unreachable);
+
+    const plain = try value_of(call_performance(rt, state, "mark", &.{ number(7), try start_options(rt, 2) }));
+    try testing.expect(string.equals_latin1(rt, try field(rt, plain, "name"), "7"));
+    try testing.expectEqual(value_module.null_value, try field(rt, plain, "detail"));
+    const json = try node_shared.call_method(rt, plain, "toJSON", &.{});
+    try testing.expectEqual(number(2), try field(rt, json, "startTime"));
+    try testing.expectEqual(value_module.null_value, try field(rt, json, "detail"));
+}
+
+test "measure works out start and duration from marks, numbers and options" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    _ = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "a"), try start_options(rt, 5) }));
+    _ = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "b"), try start_options(rt, 15) }));
+
+    const between = try value_of(call_performance(rt, state, "measure", &.{ text(rt, "ab"), text(rt, "a"), text(rt, "b") }));
+    try testing.expectEqual(number(5), try field(rt, between, "startTime"));
+    try testing.expectEqual(number(10), try field(rt, between, "duration"));
+    try testing.expect(string.equals_latin1(rt, try field(rt, between, "entryType"), "measure"));
+
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "start", text(rt, "a"));
+    try node_shared.set_property(rt, options, "duration", number(3));
+    const lasting = try value_of(call_performance(rt, state, "measure", &.{ text(rt, "a3"), options }));
+    try testing.expectEqual(number(5), try field(rt, lasting, "startTime"));
+    try testing.expectEqual(number(3), try field(rt, lasting, "duration"));
+
+    const ending = object.create_plain_object(rt);
+    try node_shared.set_property(rt, ending, "end", number(20));
+    try node_shared.set_property(rt, ending, "duration", number(4));
+    const before = try value_of(call_performance(rt, state, "measure", &.{ text(rt, "e"), ending }));
+    try testing.expectEqual(number(16), try field(rt, before, "startTime"));
+
+    try expect_code(rt, call_performance(rt, state, "measure", &.{ text(rt, "x"), text(rt, "nope") }), "DOMException");
+    try expect_code(rt, call_performance(rt, state, "measure", &.{ text(rt, "x"), options, text(rt, "b") }), "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS");
+    try node_shared.set_property(rt, options, "end", text(rt, "b"));
+    try expect_code(rt, call_performance(rt, state, "measure", &.{ text(rt, "x"), options }), "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS");
+    const negative = object.create_plain_object(rt);
+    try node_shared.set_property(rt, negative, "start", number(-2));
+    try expect_code(rt, call_performance(rt, state, "measure", &.{ text(rt, "x"), negative }), "ERR_PERFORMANCE_INVALID_TIMESTAMP");
+    try expect_code(rt, call_performance(rt, state, "measure", &.{}), "ERR_MISSING_ARGS");
+}
+
+test "the entry buffers sort by start time, filter and clear" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    _ = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "late"), try start_options(rt, 30) }));
+    _ = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "early"), try start_options(rt, 1) }));
+    _ = try value_of(call_performance(rt, state, "measure", &.{ text(rt, "span"), text(rt, "early"), text(rt, "late") }));
+    _ = try value_of(call_performance(rt, state, "mark", &.{ text(rt, "early"), try start_options(rt, 1) }));
+
+    const all = try value_of(call_performance(rt, state, "getEntries", &.{}));
+    try testing.expectEqual(@as(u64, 4), try node_shared.array_length(rt, all));
+    const names = [_][]const u8{ "early", "early", "span", "late" };
+    for (names, 0..) |name, index| {
+        const entry = try node_shared.array_at(rt, all, index);
+        try testing.expect(string.equals_latin1(rt, try field(rt, entry, "name"), name));
+    }
+    const marks = try value_of(call_performance(rt, state, "getEntriesByType", &.{text(rt, "mark")}));
+    try testing.expectEqual(@as(u64, 3), try node_shared.array_length(rt, marks));
+    const unknown = try value_of(call_performance(rt, state, "getEntriesByType", &.{text(rt, "other")}));
+    try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, unknown));
+    const named = try value_of(call_performance(rt, state, "getEntriesByName", &.{ text(rt, "early"), text(rt, "measure") }));
+    try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, named));
+
+    _ = try value_of(call_performance(rt, state, "clearMarks", &.{text(rt, "early")}));
+    const left = try value_of(call_performance(rt, state, "getEntries", &.{}));
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, left));
+    try expect_code(rt, call_performance(rt, state, "measure", &.{ text(rt, "x"), text(rt, "early") }), "DOMException");
+    _ = try value_of(call_performance(rt, state, "clearMeasures", &.{}));
+    const last = try value_of(call_performance(rt, state, "getEntries", &.{}));
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, last));
+    try expect_code(rt, call_performance(rt, state, "clearMarks", &.{text(rt, "loopStart")}), "ERR_INVALID_ARG_VALUE");
+}
+
+test "constructors, brand checks and mark options give node's errors" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    for ([_][]const u8{ "PerformanceEntry", "PerformanceMeasure", "Performance" }) |name| {
+        const constructor = try node_shared.state_get(rt, state, name);
+        try expect_code(rt, test_runtime.outcome_of(rt, function.construct(rt, constructor, &.{}, constructor)), "ERR_ILLEGAL_CONSTRUCTOR");
+    }
+    const mark_class = try node_shared.state_get(rt, state, "PerformanceMark");
+    try expect_code(rt, test_runtime.outcome_of(rt, function.construct(rt, mark_class, &.{}, mark_class)), "ERR_MISSING_ARGS");
+    try expect_code(rt, test_runtime.outcome_of(rt, function.construct(rt, mark_class, &.{text(rt, "nodeStart")}, mark_class)), "ERR_INVALID_ARG_VALUE");
+    try expect_code(rt, call_performance(rt, state, "mark", &.{ text(rt, "x"), try start_options(rt, -1) }), "ERR_PERFORMANCE_INVALID_TIMESTAMP");
+    const wrong = object.create_plain_object(rt);
+    try node_shared.set_property(rt, wrong, "startTime", text(rt, "soon"));
+    try expect_code(rt, call_performance(rt, state, "mark", &.{ text(rt, "x"), wrong }), "validateNumber");
+    try expect_code(rt, call_performance(rt, state, "mark", &.{}), "ERR_MISSING_ARGS");
+
+    const performance = try node_shared.state_get(rt, state, "performance");
+    const now = try field(rt, performance, "now");
+    try expect_code(rt, test_runtime.outcome_of(rt, function.call(rt, now, object.create_plain_object(rt), &.{})), "ERR_INVALID_THIS");
+    const entry_class = try node_shared.state_get(rt, state, "PerformanceEntry");
+    const entry_prototype = try field(rt, entry_class, "prototype");
+    const to_json = try field(rt, entry_prototype, "toJSON");
+    try expect_code(rt, test_runtime.outcome_of(rt, function.call(rt, to_json, object.create_plain_object(rt), &.{})), "ERR_INVALID_THIS");
+    try expect_code(rt, call_performance(rt, state, "setResourceTimingBufferSize", &.{}), "ERR_MISSING_ARGS");
+}
+
+test "now counts from the time origin and timeOrigin is on the wall clock" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    const first = value_module.to_number_unchecked(try value_of(call_performance(rt, state, "now", &.{})));
+    const second = value_module.to_number_unchecked(try value_of(call_performance(rt, state, "now", &.{})));
+    try testing.expect(first >= 0);
+    try testing.expect(second >= first);
+    const origin = node_performance.time_origin_timestamp(rt);
+    try testing.expect(origin > 1e12);
+    try testing.expectEqual(@floor(origin * 1000), origin * 1000);
+}

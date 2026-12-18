@@ -366,7 +366,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(54),
+    program: Program(56),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -379,7 +379,7 @@ pub const NativeModules = struct {
     //
     pub fn init(self: *NativeModules, rt: *Runtime) !void {
         const allocator = testing.allocator;
-        comptime std.debug.assert(table_modules.len == 54);
+        comptime std.debug.assert(table_modules.len == 56);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -593,6 +593,7 @@ const table_modules = [_]struct {
         "kValidateObjectAllowNullable", "kValidateObjectAllowArray", "kValidateObjectAllowFunction",
         "kValidateObjectAllowObjects", "validateObject", "validateAbortSignal",
         "ERR_INVALID_RETURN_VALUE", "ERR_CONSTRUCT_CALL_REQUIRED", "ERR_AMBIGUOUS_ARGUMENT",
+        "ERR_PERFORMANCE_INVALID_TIMESTAMP", "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
         "inspect" }, .dependencies = &.{  } },
     .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
         .dependencies = &.{ "node:internal/globals/dom-exception",
@@ -612,6 +613,11 @@ const table_modules = [_]struct {
     .{ .path = "node:internal/globals/event-target", .exports = &.{ "Event", "trustEvent",
         "CustomEvent", "targetListeners", "EventTarget", "ErrorEvent", "MessageEvent", "CloseEvent"
         }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
+    .{ .path = "node:internal/globals/performance", .exports = &.{ "Performance",
+        "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "performance" },
+        .dependencies = &.{ "node:internal/errors", "node:internal/globals/dom-exception",
+        "node:internal/globals/event-target", "node:internal/globals/clone",
+        "node:internal/globals/process" } },
     .{ .path = "node:internal/globals/process", .exports = &.{ "default" }, .dependencies = &.{
         "node:events", "node:internal/errors", "node:internal/warnings" } },
     .{ .path = "node:internal/globals/url", .exports = &.{ "URL", "URLPattern", "URLSearchParams" },
@@ -701,6 +707,9 @@ const table_modules = [_]struct {
     .{ .path = "node:path/win32", .exports = &.{ "default", "resolve", "normalize", "isAbsolute",
         "join", "relative", "toNamespacedPath", "dirname", "basename", "extname", "format", "parse",
         "matchesGlob", "sep", "delimiter", "posix", "win32" }, .dependencies = &.{ "node:path" } },
+    .{ .path = "node:perf_hooks", .exports = &.{ "default", "Performance", "PerformanceEntry",
+        "PerformanceMark", "PerformanceMeasure", "performance" }, .dependencies =
+        &.{ "node:internal/globals/performance" } },
     .{ .path = "node:process", .exports = &.{ "default", "abort", "allowedNodeEnvironmentFlags",
         "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
         "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "exit",

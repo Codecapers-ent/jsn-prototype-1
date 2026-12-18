@@ -18,6 +18,7 @@ jsn gives some of node's built-in modules, such as `node:path`, to a program tha
 | `node:path` | native | Every function of node's `path`, for POSIX and Windows paths, with `path.posix` and `path.win32`. |
 | `node:path/posix` | native | `path.posix` as a module. |
 | `node:path/win32` | native | `path.win32` as a module. |
+| `node:perf_hooks` | native | The `performance` global and its classes, as [node:perf_hooks](#nodeperf_hooks) explains. |
 | `node:process` | native | The `process` global as its default export, with its methods and properties as named exports, as the next section explains. |
 | `node:querystring` | native | `parse`, `stringify`, `escape`, `unescape`, `unescapeBuffer`, and `decode` and `encode` as other names for `parse` and `stringify`. |
 | `node:stream` | native | `Stream`, `Readable`, `Writable`, `Duplex`, `Transform` and `PassThrough`, with `pipeline`, `finished`, `compose`, `duplexPair`, `addAbortSignal`, the state checks and the default highWaterMark functions, as [streams.md](streams.md) explains. |
@@ -71,7 +72,7 @@ flowchart LR
 - **The body.** The body function calls `jsn_native_module_evaluate` with the module's index. The runtime tells the module by its path and runs its implementation, which fills each export cell once, with values it makes in Zig or takes from a dependency or the global object. A path with no implementation is a disagreement between the table and the runtime, and asserts.
 - **Globals.** A native module that defines globals, such as `node:internal/globals/buffer`, is marked and evaluated before the entry module as a JavaScript one is, and its implementation defines the globals on the global object with node's attributes.
 
-[builtin-internals.md](builtin-internals.md#how-a-built-in-function-works) explains how a built-in function is defined in Zig, installed and called. Every built-in module is native: `node:assert`, `node:assert/strict`, `node:buffer`, `node:events`, `node:fs`, `node:fs/promises`, `node:module`, `node:os`, `node:path`, `node:path/posix`, `node:path/win32`, `node:process`, `node:querystring`, `node:string_decoder`, `node:timers`, `node:timers/promises`, `node:url`, `node:util`, `node:util/types`, every `node:internal/globals/` module, and the internal modules `node:internal/buffer`, `node:internal/buffer-binding`, `node:internal/commonjs`, `node:internal/errors`, `node:internal/mime`, `node:internal/primordials`, `node:internal/typescript-decorators`, `node:internal/warnings`, `node:internal/assert/myers_diff`, `node:internal/util/colors`, `node:internal/util/comparisons`, `node:internal/util/debounce`, `node:internal/util/diff`, `node:internal/util/throttle`, `node:internal/util/types` and the `node:internal/util/parse_args/` modules. No embedded JavaScript remains: the count is zero, and the table has no source to embed. Some modules assemble their exports from another module or the global object; the others are implemented in Zig in their own files under `src/runtime/builtins/`, as [builtin-internals.md](builtin-internals.md#how-a-built-in-function-works) explains. A module whose implementation is node's own JavaScript is rewritten in Zig against the runtime's object and function helpers, with its examples and compatibility checks unchanged, so a replacement that changes behaviour fails the same tests the JavaScript module passed.
+[builtin-internals.md](builtin-internals.md#how-a-built-in-function-works) explains how a built-in function is defined in Zig, installed and called. Every built-in module is native: `node:assert`, `node:assert/strict`, `node:buffer`, `node:events`, `node:fs`, `node:fs/promises`, `node:module`, `node:os`, `node:path`, `node:path/posix`, `node:path/win32`, `node:perf_hooks`, `node:process`, `node:querystring`, `node:string_decoder`, `node:timers`, `node:timers/promises`, `node:url`, `node:util`, `node:util/types`, every `node:internal/globals/` module, and the internal modules `node:internal/buffer`, `node:internal/buffer-binding`, `node:internal/commonjs`, `node:internal/errors`, `node:internal/mime`, `node:internal/primordials`, `node:internal/typescript-decorators`, `node:internal/warnings`, `node:internal/assert/myers_diff`, `node:internal/util/colors`, `node:internal/util/comparisons`, `node:internal/util/debounce`, `node:internal/util/diff`, `node:internal/util/throttle`, `node:internal/util/types` and the `node:internal/util/parse_args/` modules. No embedded JavaScript remains: the count is zero, and the table has no source to embed. Some modules assemble their exports from another module or the global object; the others are implemented in Zig in their own files under `src/runtime/builtins/`, as [builtin-internals.md](builtin-internals.md#how-a-built-in-function-works) explains. A module whose implementation is node's own JavaScript is rewritten in Zig against the runtime's object and function helpers, with its examples and compatibility checks unchanged, so a replacement that changes behaviour fails the same tests the JavaScript module passed.
 
 ## Errors with a code
 
@@ -174,7 +175,7 @@ flowchart LR
 
 ## Globals
 
-Some of node's globals, such as `EventTarget` and `atob`, come from internal modules under `node:internal/globals`, each native, implemented in Zig under `src/runtime/builtins/`: `node-event-target.zig`, `node-abort.zig`, `node-clone.zig`, `node-encoding.zig`, `node-dom-exception.zig` and `node-globals-process.zig`, with the helpers they share in `node-shared.zig`. Each one puts its globals on the global object when it runs, with the attributes node gives them: a class is writable, configurable and not enumerable, and a function such as `atob` or `structuredClone` is enumerable as well.
+Some of node's globals, such as `EventTarget` and `atob`, come from internal modules under `node:internal/globals`, each native, implemented in Zig under `src/runtime/builtins/`: `node-event-target.zig`, `node-abort.zig`, `node-clone.zig`, `node-encoding.zig`, `node-dom-exception.zig`, `node-performance.zig` and `node-globals-process.zig`, with the helpers they share in `node-shared.zig`. Each one puts its globals on the global object when it runs, with the attributes node gives them: a class is writable, configurable and not enumerable, and a function such as `atob` or `structuredClone` is enumerable as well.
 
 | Module | Globals |
 | --- | --- |
@@ -185,6 +186,7 @@ Some of node's globals, such as `EventTarget` and `atob`, come from internal mod
 | `node:internal/globals/dom-exception` | `DOMException`, with its legacy codes and their constants. |
 | `node:internal/globals/encoding` | `TextEncoder`, `TextDecoder` for UTF-8, UTF-16LE and windows-1252, and node's forgiving `atob` and `btoa`. |
 | `node:internal/globals/event-target` | `Event`, `EventTarget`, `CustomEvent`, `ErrorEvent`, `MessageEvent` and `CloseEvent`. |
+| `node:internal/globals/performance` | `performance`, `Performance`, `PerformanceEntry`, `PerformanceMark` and `PerformanceMeasure`, as [node:perf_hooks](#nodeperf_hooks) explains. |
 | `node:internal/globals/process` | `process`, as [the process global](#the-process-global) explains. |
 
 A program holds only the ones it uses, as with the other built-in modules, although nothing imports them:
@@ -257,6 +259,12 @@ None of these compile or run code from text, so the rule against dynamic compila
 
 - `path.resolve` reads the current directory from the platform layer when its arguments leave the path relative. On Windows, node reads a drive's own current directory from the hidden `=C:` environment variable for a path such as `C:file`; jsn cannot read the environment yet, so it uses the root of that drive unless the current directory is on it.
 - `path.matchesGlob` matches with a small glob matcher of its own, which turns the pattern into a regular expression: `*` and `?` stay within one segment, `**` spans segments, and `[...]` and `{a,b}` work. Node uses a fuller glob library, so rare patterns such as extglobs can differ.
+
+## node:perf_hooks
+
+The native `node:internal/globals/performance`, in `src/runtime/builtins/node-performance.zig`, is the user timing half of node's `lib/internal/perf/performance.js`, `usertiming.js` and `performance_entry.js` from v26.15.0 rewritten in Zig, and `node:perf_hooks` exports what it makes. `performance.now()` counts milliseconds from the moment the program started, and `timeOrigin` is that moment on the wall clock. `mark` and `measure` keep their entries in buffers sorted by start time, a measure between marks reads their times, and the errors for a missing mark, a negative time or options that conflict are node's. A user timing buffer past a million entries warns once, as node does. `Performance` extends `EventTarget`, and `new Performance()`, `new PerformanceEntry()` and `new PerformanceMeasure()` throw `ERR_ILLEGAL_CONSTRUCTOR`.
+
+Not there yet: `nodeTiming` and its mark names such as `nodeStart`, `eventLoopUtilization`, `toJSON` and the inspect form of the `performance` object, `PerformanceObserver`, `timerify`, the histograms, `monitorEventLoopDelay` and resource timing. A mark name such as `nodeStart` is looked up as an ordinary mark until `nodeTiming` is there.
 
 ## node:querystring
 
