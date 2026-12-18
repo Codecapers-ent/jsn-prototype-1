@@ -60,7 +60,7 @@ It leaves out 4,339 tests whose baseline expects compile errors, that need sever
 - **12 leaked private fields.** jsn stores a private element such as `#x` as a property keyed by a private symbol, and `Reflect.ownKeys` and `Object.getOwnPropertySymbols` listed those keys, so any code could see that a class has private state. Tests such as `classStaticBlock17` and `autoAccessor2`. Fixed in `append_table_keys` in `src/runtime/object.zig`, and recorded in [security.md](../security.md).
 - **1 dropped namespace.** In `ambientInsideNonAmbient`, a namespace whose members are all `declare` statements produced no namespace object. Fixed in `src/lib/ts-parse-ambient.zig` and `src/lib/ts-parse-namespaces.zig`.
 - **6 mistakes in the observer itself**: 5 printed names of TypeScript's emitted helpers and 1 depended on the key order of built-in objects. Fixed in the check.
-- **1 left as a failure.** `additionOperatorWithAnyAndEveryType` adds a function to a string, which needs `Function.prototype.toString` to return the function's source text. [scope.md](../scope.md) leaves source text out of jsn, which prints `function foo() { [native code] }`.
+- **1 left as a failure.** `additionOperatorWithAnyAndEveryType` adds a function to a string, which needs `Function.prototype.toString` to return the function's source text. CLAUDE.md bans JavaScript and TypeScript source text in a compiled program, so jsn prints `function foo() { [native code] }`, as [scope.md](../scope.md) says. The test also compares against the JavaScript TypeScript emits, whose text differs from the `.ts` source, so carrying the source would not pass it either.
 
 **Tests node fails.** Node fails 203 tests, mostly because `declare` statements transpile to references to values that do not exist; 4 time out in node and 2 throw at the top level. They are listed and not counted. jsn passes 188 of them.
 
@@ -91,7 +91,8 @@ It leaves out 4,339 tests whose baseline expects compile errors, that need sever
 | The check as it was | 17,615 | 16,434 | 1,181 | 6,393 |
 | Running the features node v26 ships | 22,813 | 21,413 | 1,400 | 1,195 |
 | With the typed array helper fixed | 22,813 | 21,582 | 1,231 | 1,195 |
-| With proposals node lacks skipped (now) | 22,626 | 21,565 | 1,061 | 1,382 |
+| With proposals node lacks skipped | 22,626 | 21,565 | 1,061 | 1,382 |
+| After the fixes up to 51362cc (2026-12-18) | 22,626 | 22,508 | 118 | 1,382 |
 
 The features that had never run:
 
@@ -117,6 +118,14 @@ The features that had never run:
 **What is skipped and why.** 192 parse-phase tests, which the parser check covers; 183 that run only as scripts; 180 that call a `Function` constructor and 48 that need `eval`, which jsn must not support; 158 that need a second realm and 112 that need the `$262.agent` host hook; and the proposals node v26 does not ship. `wellKnownIntrinsicObjects.js` also looks intrinsics up with `new Function`, so its 75 tests run with those lookups giving `undefined`.
 
 The `test/language` folder was not rerun in this recheck.
+
+**Update, 2026-12-18 at 51362cc: 22,508 of 22,626 (99.5%).** The RegExp property escapes, Temporal `relativeTo`, the Array, Object, Promise and Function failures and the rest of the list below were fixed in batches. Of the 118 tests left, node fails 97 too, so they are not jsn's to fix: Promise 25, Temporal 22, Atomics 15, Function 9, Iterator 7, DataView 6, RegExp 4, Array 2 and 7 more. The other 21 are out of scope:
+
+- **10 need the source text of a function.** The tests under `Function/prototype/toString` for classes, methods and private methods compare `toString` with the function's source. CLAUDE.md bans JavaScript source text in a compiled program, so jsn gives the `[native code]` placeholder.
+- **9 compile code at run time.** `Function/S15.3_A2_T1`, `A2_T2` and `A3_T1` call the `Function` constructor, four `Object/seal` tests and `Function/prototype/toString/AsyncGenerator` use the `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors, and `Proxy/create-target-is-not-a-constructor` calls `eval`. CLAUDE.md requires each of these to throw `EvalError`.
+- **2 leave a rejection unhandled.** `Promise/prototype/then/rxn-handler-fulfilled-next-abrupt` and `rxn-handler-rejected-next-abrupt` throw in a handler whose promise nobody handles, and node also exits with code 1 when it runs them as modules, as the check does.
+
+So every built-ins test that node passes and that jsn may pass now passes. TypeScript stays at 688 of 689 and the JavaScript standard library at 909 of 909.
 
 ### CI during the recheck
 
