@@ -8,6 +8,7 @@ const array = @import("../array.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
+const function = @import("../function.zig");
 const json = @import("json.zig");
 const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
@@ -230,4 +231,59 @@ test "rawJSON takes one JSON primitive, isRawJSON knows its objects and stringif
     }
     try testing.expect(json.is_json_white_space('\r'));
     try testing.expect(!json.is_json_white_space('a'));
+}
+
+test "stringify throws on a revoked proxy as the replacer or a value" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const target = array.create_array(rt, 0);
+    const pair = try test_runtime.call_value(rt, "Proxy.revocable", value_module.undefined_value, &.{ target, object.create_plain_object(rt) });
+    const proxy = try object.get_property(rt, pair, object.key_from_bytes(rt, "proxy"));
+    const revoke = try object.get_property(rt, pair, object.key_from_bytes(rt, "revoke"));
+    _ = try test_runtime.call_value(rt, "Function.prototype.call", revoke, &.{});
+    const one = value_module.from_number(1);
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "JSON.stringify", value_module.undefined_value, &.{ one, proxy }), "TypeError");
+    try test_runtime.expect_thrown(rt, test_runtime.call(rt, "JSON.stringify", value_module.undefined_value, &.{proxy}), "TypeError");
+}
+
+//
+// A replacer or reviver that deletes this.b when it visits "a", and gives "<replaced>" for a
+// "b" whose value is undefined.
+//
+fn delete_b_on_a(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = .{ callee, new_target };
+    std.debug.assert(argument_count == 2);
+    const key = arguments[0];
+    if (string.equals_latin1(rt, key, "a")) {
+        _ = object.delete(rt, this, object.key_from_bytes(rt, "b")) catch unreachable;
+    }
+    if (string.equals_latin1(rt, key, "b") and arguments[1] == value_module.undefined_value) {
+        return test_runtime.text(rt, "<replaced>");
+    }
+    return arguments[1];
+}
+
+test "stringify and parse visit the keys that were enumerable before a callback deleted one" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const callback = function.create_native_function(rt, &delete_b_on_a, function.native_name(rt, "callback"), 2, .{});
+    const undefined_value = value_module.undefined_value;
+
+    // stringify still serializes b after the replacer deleted it, as undefined.
+    const target = object.create_plain_object(rt);
+    try object.set_property(rt, target, object.key_from_bytes(rt, "a"), value_module.from_number(1));
+    try object.set_property(rt, target, object.key_from_bytes(rt, "b"), value_module.from_number(2));
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "JSON.stringify", undefined_value, &.{ target, callback }), "{\"a\":1,\"b\":\"<replaced>\"}");
+
+    // parse revives b after the reviver deleted it, reading it from the prototype.
+    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
+    try object.set_property(rt, object_prototype, object.key_from_bytes(rt, "b"), value_module.from_number(3));
+    const parsed = try test_runtime.call_value(rt, "JSON.parse", undefined_value, &.{ test_runtime.text(rt, "{\"a\":1,\"b\":2}"), callback });
+    _ = try object.delete(rt, object_prototype, object.key_from_bytes(rt, "b"));
+    try test_runtime.expect_value(test_runtime.call(rt, "Object.hasOwn", undefined_value, &.{ parsed, test_runtime.text(rt, "b") }), value_module.true_value);
+    try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, parsed, object.key_from_bytes(rt, "b"))), 3);
 }

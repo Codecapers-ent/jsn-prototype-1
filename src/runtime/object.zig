@@ -1054,6 +1054,23 @@ pub fn is_array(value: Value) bool {
 }
 
 //
+// IsArray as the specification writes it: like is_array, but a revoked proxy on the way to the
+// answer throws a TypeError.
+//
+pub fn is_array_or_throw(rt: *Runtime, value: Value) Thrown!bool {
+    var current = value;
+    while (object_layout.is_class(current, .proxy)) {
+        const target = proxy.target_of(current);
+        if (target == value_module.null_value) {
+            return errors.throw_type_error(rt, "Cannot perform 'IsArray' on a proxy that has been revoked");
+        }
+        current = target;
+    }
+    std.debug.assert(!object_layout.is_class(current, .proxy));
+    return object_layout.is_class(current, .array);
+}
+
+//
 // SetIntegrityLevel: seals or freezes an object. Returns whether every property took the level.
 //
 pub fn set_integrity_level(rt: *Runtime, object: Value, frozen: bool) Thrown!bool {
