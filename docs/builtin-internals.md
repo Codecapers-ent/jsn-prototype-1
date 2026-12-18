@@ -97,6 +97,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-globals-process.zig` | `node:internal/globals/process`: the `process` global, its tick queue, streams and exit events. |
 | `node-assert.zig` | `node:assert` and `node:assert/strict`: the `assert` and `strict` functions, every method, `AssertionError` and the `Assert` class. |
 | `node-process-module.zig` | `node:process`: the `process` global as a module, with its named exports and EventEmitter wrappers. |
+| `node-diagnostics-channel.zig` | `node:diagnostics_channel`: channels, bound stores, `BoundedChannel` and tracing, as [diagnostics-channel.md](diagnostics-channel.md) explains. |
 | `node-string-decoder.zig` | `node:string_decoder`: `StringDecoder` over split chunks in every encoding. |
 | `node-timers-promises.zig` | `node:timers/promises`: promise timers, the interval async iterator and the scheduler. |
 | `node-events.zig` | `node:events`: `EventEmitter`, `once`, `on`, `addAbortListener` and the listener helpers. |

@@ -22,6 +22,7 @@ scripts/test-node-assert.sh zig-out/bin/jsn
 scripts/test-node-buffer.sh zig-out/bin/jsn
 scripts/test-node-console.sh zig-out/bin/jsn
 scripts/test-node-crypto.sh zig-out/bin/jsn
+scripts/test-node-diagnostics-channel.sh zig-out/bin/jsn
 scripts/test-node-events.sh zig-out/bin/jsn
 scripts/test-node-fs.sh zig-out/bin/jsn
 scripts/test-node-globals.sh zig-out/bin/jsn

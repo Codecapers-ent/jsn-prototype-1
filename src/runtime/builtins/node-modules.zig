@@ -32,6 +32,7 @@ const node_internal_buffer = @import("node-internal-buffer.zig");
 const node_path = @import("node-path.zig");
 const node_clone = @import("node-clone.zig");
 const node_crypto = @import("node-crypto.zig");
+const node_diagnostics_channel = @import("node-diagnostics-channel.zig");
 const node_encoding = @import("node-encoding.zig");
 const node_event_target = @import("node-event-target.zig");
 const node_globals_process = @import("node-globals-process.zig");
@@ -146,6 +147,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_crypto.evaluate_crypto_globals(rt, index);
     } else if (std.mem.eql(u8, path, "node:crypto")) {
         try node_crypto.evaluate_crypto(rt, index);
+    } else if (std.mem.eql(u8, path, "node:diagnostics_channel")) {
+        try node_diagnostics_channel.evaluate_diagnostics_channel(rt, index);
     } else if (std.mem.eql(u8, path, "node:console")) {
         try evaluate_console(rt, index);
     } else if (std.mem.eql(u8, path, "node:os")) {
