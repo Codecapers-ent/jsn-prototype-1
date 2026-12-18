@@ -186,7 +186,7 @@ Some of node's globals, such as `EventTarget` and `atob`, come from internal mod
 | `node:internal/globals/dom-exception` | `DOMException`, with its legacy codes and their constants. |
 | `node:internal/globals/encoding` | `TextEncoder`, `TextDecoder` for UTF-8, UTF-16LE and windows-1252, and node's forgiving `atob` and `btoa`. |
 | `node:internal/globals/event-target` | `Event`, `EventTarget`, `CustomEvent`, `ErrorEvent`, `MessageEvent` and `CloseEvent`. |
-| `node:internal/globals/performance` | `performance`, `Performance`, `PerformanceEntry`, `PerformanceMark` and `PerformanceMeasure`, as [node:perf_hooks](#nodeperf_hooks) explains. |
+| `node:internal/globals/performance` | `performance`, `Performance`, `PerformanceEntry`, `PerformanceMark`, `PerformanceMeasure`, `PerformanceObserver` and `PerformanceObserverEntryList`, as [node:perf_hooks](#nodeperf_hooks) explains. |
 | `node:internal/globals/process` | `process`, as [the process global](#the-process-global) explains. |
 
 A program holds only the ones it uses, as with the other built-in modules, although nothing imports them:
@@ -266,7 +266,9 @@ The native `node:internal/globals/performance`, in `src/runtime/builtins/node-pe
 
 `performance.nodeTiming` reports the milestones the runtime records, and a measure can start or end at one by its name, such as `'loopStart'`. jsn has no separate start of Node.js or V8, so `nodeStart` and `v8Start` are the time origin, 0. `environment` is when the realm was ready, `bootstrapComplete` when the globals were, before the entry module runs, `loopStart` and `loopExit` when the event loop started and ran out of work, -1 until then, and `idleTime` the time the loop spent sleeping. `nodeTiming` has no `uvMetricsInfo`, since jsn's loop is not libuv's. `performance.eventLoopUtilization()`, also exported by `node:perf_hooks`, works out the loop's idle and active time from those, and `performance.toJSON()` and `util.inspect` show the object as node does.
 
-Not there yet: `PerformanceObserver`, `timerify`, the histograms, `monitorEventLoopDelay` and resource timing.
+`PerformanceObserver` is node's `lib/internal/perf/observe.js` rewritten in Zig. An observer of `entryTypes` or of one `type`, which can take the entries already buffered, gets the marks and measures of its types, sorted by start time, in a `PerformanceObserverEntryList` passed to its callback in one immediate. `takeRecords` and `disconnect` work as node's do, and `supportedEntryTypes` lists node's types, though jsn makes only marks and measures so far. Mixing the two kinds of `observe` options throws node's `InvalidModificationError`.
+
+Not there yet: `timerify`, the histograms, `monitorEventLoopDelay` and resource timing.
 
 ## node:querystring
 
