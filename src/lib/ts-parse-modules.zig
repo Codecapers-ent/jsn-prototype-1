@@ -7,6 +7,7 @@
 //
 
 const std = @import("std");
+const commonjs = @import("commonjs.zig");
 const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_enums = @import("ts-parse-enums.zig");
@@ -284,6 +285,25 @@ pub fn parse_import_specifier(gpa: Allocator, parser: *Parser) ParseError!?NodeI
 }
 
 //
+// Returns whether the specifier the parser is reading is the CommonJS loader's import that the
+// compiler writes at the start of a module it wrote source around: the parser allows internal
+// syntax for such a module, the specifier stands where that import's stands, and it names the
+// loader. A module's own code comes later, so its specifiers never qualify.
+//
+pub fn __is_loader_import(parser: *Parser, location: SourceLocation) bool {
+    assert(parser.current.kind == .string_literal);
+    assert(location.line > 0);
+
+    if (!parser.allows_internal_syntax) {
+        return false;
+    }
+    if (!commonjs.is_loader_import(location)) {
+        return false;
+    }
+    return std.mem.eql(u8, parser.current.text, commonjs.loader_specifier);
+}
+
+//
 // Parses the string literal of a module specifier into a Literal node, telling the module request
 // listener about it while it is still the current token.
 //
@@ -292,7 +312,9 @@ pub fn parse_module_specifier(gpa: Allocator, parser: *Parser) ParseError!NodeIn
     if (parser.current.kind != .string_literal) {
         return parser_module.fail(parser, location, "Expected the module's path as a string here.");
     }
-    if (std.mem.startsWith(u8, parser.current.text, "node:internal/")) {
+    if (std.mem.startsWith(u8, parser.current.text, "node:internal/") and
+        !__is_loader_import(parser, location))
+    {
         return parser_module.fail(
             parser,
             location,

@@ -590,6 +590,50 @@ test "parse_module_specifier needs a string" {
     );
 }
 
+//
+// Checks that a module the compiler wrote source around may import the CommonJS loader, whose
+// import stands at the start of the module, and that the same import anywhere else, or without
+// internal syntax allowed, is refused like any other internal module.
+//
+test "parse_module_specifier allows only the compiler's own loader import" {
+    const gpa = std.testing.allocator;
+    const source = "import __jsn_loader from \"node:internal/commonjs\"; console.log('hi');";
+
+    var wrapped: Fixture = undefined;
+    try init_fixture(gpa, &wrapped, source);
+    defer deinit_fixture(gpa, &wrapped);
+    wrapped.parser.allows_internal_syntax = true;
+    try parse_all_items(gpa, &wrapped);
+    try expectEqualStrings("node:internal/commonjs@1:26\n", wrapped.requests.items);
+
+    var plain: Fixture = undefined;
+    try init_fixture(gpa, &plain, source);
+    defer deinit_fixture(gpa, &plain);
+    try expectError(error.InvalidSyntax, parse_all_items(gpa, &plain));
+    try expect_diagnostic(
+        &plain,
+        1,
+        26,
+        "Only jsn's own built-in modules can import a `node:internal/` module.",
+    );
+
+    var later: Fixture = undefined;
+    try init_fixture(
+        gpa,
+        &later,
+        "console.log('hi'); import __jsn_loader from \"node:internal/commonjs\";",
+    );
+    defer deinit_fixture(gpa, &later);
+    later.parser.allows_internal_syntax = true;
+    try expectError(error.InvalidSyntax, parse_all_items(gpa, &later));
+    try expect_diagnostic(
+        &later,
+        1,
+        45,
+        "Only jsn's own built-in modules can import a `node:internal/` module.",
+    );
+}
+
 test "parse_import_attributes parses keys and string values once each" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;
