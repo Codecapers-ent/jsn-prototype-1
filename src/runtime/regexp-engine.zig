@@ -1267,26 +1267,9 @@ pub fn match_node(matcher: *Matcher, node: u32, position: usize, backward: bool,
     const program = matcher.program;
     switch (program.nodes.items[node]) {
         .empty => return run_continuation(matcher, continuation, position),
-        .char => |expected| {
-            const read = read_char(matcher, position, backward) orelse return false;
-            if (canonicalize(matcher, read.value) != canonicalize(matcher, expected)) {
-                return false;
-            }
-            return run_continuation(matcher, continuation, advance(position, read.length, backward));
-        },
-        .any => {
-            const read = read_char(matcher, position, backward) orelse return false;
-            if (!matcher.flags.dot_all and is_line_terminator(read.value)) {
-                return false;
-            }
-            return run_continuation(matcher, continuation, advance(position, read.length, backward));
-        },
-        .class => |class| {
-            const read = read_char(matcher, position, backward) orelse return false;
-            if (class_contains(matcher, class.ranges, read.value) == class.negate) {
-                return false;
-            }
-            return run_continuation(matcher, continuation, advance(position, read.length, backward));
+        .char, .any, .class => {
+            const length = match_single(matcher, node, position, backward) orelse return false;
+            return run_continuation(matcher, continuation, advance(position, length, backward));
         },
         .line_start => {
             if (position == 0 or (matcher.flags.multiline and is_line_terminator(matcher.input[position - 1]))) {
@@ -1330,7 +1313,12 @@ pub fn match_node(matcher: *Matcher, node: u32, position: usize, backward: bool,
             }
             return false;
         },
-        .repeat => return repeat_step(matcher, node, 0, position, backward, continuation),
+        .repeat => |repeat| {
+            if (is_single(program.nodes.items[repeat.child])) {
+                return repeat_single(matcher, node, position, backward, continuation);
+            }
+            return repeat_step(matcher, node, 0, position, backward, continuation);
+        },
         .backref => |index| {
             const start = matcher.captures[index * 2];
             const end = matcher.captures[index * 2 + 1];
@@ -1386,6 +1374,102 @@ pub fn match_node(matcher: *Matcher, node: u32, position: usize, backward: bool,
             return false;
         },
     }
+}
+
+//
+// Whether a node matches exactly one character: a char, any or class node.
+//
+pub fn is_single(node: Node) bool {
+    return switch (node) {
+        .char, .any, .class => true,
+        else => false,
+    };
+}
+
+//
+// Matches a char, any or class node at a position: the length in code units of the character
+// it matched, or null if it doesn't match there.
+//
+pub fn match_single(matcher: *const Matcher, node: u32, position: usize, backward: bool) ?usize {
+    const program = matcher.program;
+    assert(node < program.nodes.items.len);
+    assert(is_single(program.nodes.items[node]));
+    const read = read_char(matcher, position, backward) orelse return null;
+    const matched = switch (program.nodes.items[node]) {
+        .char => |expected| canonicalize(matcher, read.value) == canonicalize(matcher, expected),
+        .any => matcher.flags.dot_all or !is_line_terminator(read.value),
+        .class => |class| class_contains(matcher, class.ranges, read.value) != class.negate,
+        else => unreachable,
+    };
+    if (!matched) {
+        return null;
+    }
+    return read.length;
+}
+
+//
+// A repeat whose child matches one character, such as \p{L}+ or .*, matched with loops: it
+// takes as many characters as it may, then gives them back one at a time (greedy), or takes one
+// more each time what follows fails (lazy). Each character would otherwise cost a level of
+// native stack, which ran out on inputs of about 100,000 characters.
+//
+pub fn repeat_single(matcher: *Matcher, node: u32, position: usize, backward: bool, continuation: *const Continuation) bool {
+    const repeat = matcher.program.nodes.items[node].repeat;
+    assert(is_single(matcher.program.nodes.items[repeat.child]));
+    assert(repeat.min <= repeat.max);
+    var count: u32 = 0;
+    var current = position;
+    while (count < repeat.min or (repeat.greedy and count < repeat.max)) {
+        if (matcher.budget == 0) {
+            return false;
+        }
+        matcher.budget -= 1;
+        const length = match_single(matcher, repeat.child, current, backward) orelse break;
+        current = advance(current, length, backward);
+        count += 1;
+    }
+    if (count < repeat.min) {
+        return false;
+    }
+    while (true) {
+        if (run_continuation(matcher, continuation, current)) {
+            return true;
+        }
+        if (matcher.budget == 0) {
+            return false;
+        }
+        matcher.budget -= 1;
+        if (repeat.greedy) {
+            if (count == repeat.min) {
+                return false;
+            }
+            current = __repeat_single_step_back(matcher, current, position, backward);
+            count -= 1;
+        } else {
+            if (count >= repeat.max) {
+                return false;
+            }
+            const length = match_single(matcher, repeat.child, current, backward) orelse return false;
+            current = advance(current, length, backward);
+            count += 1;
+        }
+    }
+}
+
+//
+// Gives back the last character a single-character repeat took. Read in the other direction, a
+// lone surrogate taken first could pair with the unit before the start, so the result stops at
+// the start.
+//
+fn __repeat_single_step_back(matcher: *const Matcher, current: usize, start: usize, backward: bool) usize {
+    assert(current != start);
+    const read = read_char(matcher, current, !backward).?;
+    const back = advance(current, read.length, !backward);
+    assert(read.length <= 2);
+    if (backward) {
+        return @min(back, start);
+    }
+    return @max(back, start);
 }
 
 //
