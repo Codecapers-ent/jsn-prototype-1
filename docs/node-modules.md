@@ -268,7 +268,9 @@ The native `node:internal/globals/performance`, in `src/runtime/builtins/node-pe
 
 `PerformanceObserver` is node's `lib/internal/perf/observe.js` rewritten in Zig. An observer of `entryTypes` or of one `type`, which can take the entries already buffered, gets the marks and measures of its types, sorted by start time, in a `PerformanceObserverEntryList` passed to its callback in one immediate. `takeRecords` and `disconnect` work as node's do, and `supportedEntryTypes` lists node's types, though jsn makes only marks and measures so far. Mixing the two kinds of `observe` options throws node's `InvalidModificationError`.
 
-Not there yet: `timerify`, the histograms, `monitorEventLoopDelay` and resource timing.
+`timerify`, on `node:perf_hooks` and on `performance`, is node's `lib/internal/perf/timerify.js` rewritten in Zig. The function it returns calls or constructs the one it wraps and queues a `'function'` entry, a `PerformanceNodeEntry` with the call's arguments as its detail, for the observers of that type; for a call that returns a promise, the entry waits for the promise to settle. jsn has no histograms yet, so any `histogram` option throws `ERR_INVALID_ARG_TYPE`, as one that is not a `RecordableHistogram` does in node.
+
+Not there yet: the histograms, `monitorEventLoopDelay` and resource timing.
 
 ## node:querystring
 

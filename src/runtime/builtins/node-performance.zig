@@ -21,7 +21,10 @@
 // immediate hands each observer the entries it gathered. Only marks and measures are ever
 // queued, since jsn makes none of node's gc, http, net, dns or function entries yet.
 //
-// Not translated yet, as docs/scope.md lists: PerformanceResourceTiming and markResourceTiming, timerify, the histograms,
+// timerify is timerify.js: it queues a PerformanceNodeEntry of type 'function' for each call it
+// times. jsn has no histograms yet, so a histogram option always throws.
+//
+// Not translated yet, as docs/scope.md lists: PerformanceResourceTiming and markResourceTiming, the histograms,
 // monitorEventLoopDelay and the 'resourcetimingbufferfull' event. node-modules.zig evaluates the modules by
 // calling evaluate_performance_globals and evaluate_perf_hooks here. docs/node-modules.md
 // explains how native modules work.
@@ -41,6 +44,7 @@ const operators = @import("../operators.zig");
 const platform_module = @import("../platform.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
+const array_module = @import("../array.zig");
 const event_loop = @import("../event-loop.zig");
 const errors = @import("../errors.zig");
 const string = @import("../string.zig");
@@ -68,6 +72,7 @@ pub const export_names = [_][]const u8{
     "PerformanceObserver",
     "PerformanceObserverEntryList",
     "eventLoopUtilization",
+    "timerify",
     "performance",
 };
 
@@ -84,6 +89,7 @@ pub const perf_hooks_export_names = [_][]const u8{
     "PerformanceObserver",
     "PerformanceObserverEntryList",
     "eventLoopUtilization",
+    "timerify",
     "performance",
 };
 
@@ -222,6 +228,8 @@ pub fn create_performance(rt: *Runtime, state: Value, event_target: Value) Throw
     node_shared.state_set(rt, state, "PerformanceMeasure", measure_class);
     node_shared.state_set(rt, state, "PerformanceObserverEntryList", create_entry_list_class(rt, state, inspect_key));
     node_shared.state_set(rt, state, "PerformanceObserver", create_observer_class(rt, state, inspect_key));
+    node_shared.state_set(rt, state, "PerformanceNodeEntry", try create_node_entry_class(rt, state, entry_class));
+    node_shared.state_set(rt, state, "timerify", node_shared.make_plain_function(rt, timerify, "timerify", 1, state));
     const node_timing_class = create_node_timing_class(rt, state, entry_class, inspect_key);
     node_shared.state_set(rt, state, "PerformanceNodeTiming", node_timing_class);
     const node_timing = try function.construct(rt, node_timing_class, &.{}, node_timing_class);
@@ -346,6 +354,8 @@ pub fn create_performance_class(rt: *Runtime, state: Value, event_target: Value,
     object.define_property_with_attributes(rt, prototype, define.key_of(rt, "eventLoopUtilization"), utilization, hidden);
     const node_timing = try node_shared.state_get(rt, state, "nodeTiming");
     object.define_property_with_attributes(rt, prototype, define.key_of(rt, "nodeTiming"), node_timing, hidden);
+    const timerify_function = try node_shared.state_get(rt, state, "timerify");
+    object.define_property_with_attributes(rt, prototype, define.key_of(rt, "timerify"), timerify_function, hidden);
     return constructor;
 }
 
@@ -1738,6 +1748,156 @@ pub fn dispatch_pending(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         _ = try function.call(rt, callback, observer, &.{ list, observer });
     }
     return undefined_value;
+}
+
+//
+// Makes PerformanceNodeEntry, extending PerformanceEntry, the class of the 'function'
+// entries timerify makes: a detail getter and a toJSON that adds the detail, neither
+// enumerable, as node's class body defines them.
+//
+pub fn create_node_entry_class(rt: *Runtime, state: Value, entry_class: Value) Thrown!Value {
+    const entry_prototype = try node_shared.property(rt, entry_class, "prototype");
+    const prototype = object.create_object(rt, entry_prototype);
+    const constructor = node_shared.create_class(rt, construct_node_entry, "PerformanceNodeEntry", 0, prototype, entry_class, state);
+    node_shared.define_accessor_on(rt, prototype, "detail", node_entry_detail_getter, null, state, false);
+    _ = node_shared.define_method_on(rt, prototype, "toJSON", node_entry_to_json, 0, state, false);
+    return constructor;
+}
+
+//
+// The PerformanceNodeEntry constructor: an illegal constructor for a program, as the
+// PerformanceEntry constructor it calls is.
+//
+pub fn construct_node_entry(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(rt, call, "PerformanceNodeEntry");
+    return throw_error(rt, node_shared.state_of(call), "ERR_ILLEGAL_CONSTRUCTOR", &.{});
+}
+
+pub fn node_entry_detail_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return detail_of(rt, call, "NodePerformanceEntry");
+}
+
+//
+// PerformanceNodeEntry's toJSON: the entry's four fields and its detail as a plain object.
+//
+pub fn node_entry_to_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    try check_field(rt, state, call.this, "kName", "PerformanceEntry");
+    const made = object.create_plain_object(rt);
+    const fields = [_][2][]const u8{
+        .{ "name", "kName" },
+        .{ "entryType", "kEntryType" },
+        .{ "startTime", "kStartTime" },
+        .{ "duration", "kDuration" },
+        .{ "detail", "kDetail" },
+    };
+    for (fields) |pair| {
+        try node_shared.set_property(rt, made, pair[0], try get_field(rt, state, call.this, pair[1]));
+    }
+    return made;
+}
+
+//
+// timerify(fn, options): returns a function that calls or constructs `fn` and queues a
+// 'function' entry for the time it took, once a promise it returns settles, for the
+// observers of 'function' entries, as node's timerify.js does. The returned function's
+// length and name, `timerified` and fn's name, are enumerable and fixed. jsn has no
+// histograms yet, so any options.histogram throws ERR_INVALID_ARG_TYPE, as one that is not a
+// RecordableHistogram does in node.
+//
+pub fn timerify(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const given = argument(call, 0);
+    try validate(rt, state, "validateFunction", given, "fn");
+    var options = argument(call, 1);
+    if (options == undefined_value) {
+        options = object.create_object(rt, null_value);
+    }
+    try validate(rt, state, "validateObject", options, "options");
+    const histogram = try get_value(rt, options, "histogram");
+    if (histogram != undefined_value) {
+        return throw_error(rt, state, "ERR_INVALID_ARG_TYPE", &.{
+            node_shared.text_value(rt, "options.histogram"),
+            node_shared.text_value(rt, "RecordableHistogram"),
+            histogram,
+        });
+    }
+    const timed = node_shared.make_plain_function(rt, timerified, "timerified", 0, state);
+    define.slots_of(timed)[1] = given;
+    const fixed = attribute.enumerable;
+    const length = try node_shared.property(rt, given, "length");
+    const length_descriptor = object.data_descriptor(length, fixed);
+    try object.define_property_or_throw(rt, timed, runtime_state.name_value(rt, .length), &length_descriptor);
+    const fn_name = try node_shared.to_string_value(rt, try node_shared.property(rt, given, "name"));
+    const name = try string.concat(rt, node_shared.text_value(rt, "timerified "), fn_name);
+    const name_descriptor = object.data_descriptor(name, fixed);
+    try object.define_property_or_throw(rt, timed, runtime_state.name_value(rt, .name), &name_descriptor);
+    return timed;
+}
+
+//
+// The function timerify returns: calls the function it wraps with `this` and the arguments,
+// or constructs it when called with `new`, and records the time it took. A thenable result
+// of a call records it in its `finally`, when it settles, and returns what `finally` returns.
+//
+pub fn timerified(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const wrapped = define.slots_of(call.callee)[1];
+    const is_construct = call.new_target != undefined_value;
+    const start = now_milliseconds(rt);
+    const result = if (is_construct)
+        try function.construct(rt, wrapped, call.arguments, wrapped)
+    else
+        try function.call(rt, wrapped, call.this, call.arguments);
+    const args = array_module.create_array_from(rt, call.arguments);
+    const name = try node_shared.property(rt, wrapped, "name");
+    if (!is_construct and !value_module.is_nullish(result)) {
+        const finally_method = try get_value(rt, result, "finally");
+        if (object.is_callable(finally_method)) {
+            const record = node_shared.make_array(rt);
+            for ([_]Value{ name, value_module.from_number(start), args }) |item| {
+                _ = try node_shared.array_push(rt, record, item);
+            }
+            const complete = node_shared.make_plain_function(rt, complete_timerified, "bound processComplete", 0, state);
+            define.slots_of(complete)[1] = record;
+            return function.call(rt, finally_method, result, &.{complete});
+        }
+    }
+    try process_complete(rt, state, name, start, args);
+    return result;
+}
+
+//
+// The `finally` callback of a timerified call's promise: records the call from the name,
+// start and arguments the call kept.
+//
+pub fn complete_timerified(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const record = define.slots_of(call.callee)[1];
+    const name = try node_shared.array_at(rt, record, 0);
+    const start = value_module.to_number_unchecked(try node_shared.array_at(rt, record, 1));
+    const args = try node_shared.array_at(rt, record, 2);
+    try process_complete(rt, state, name, start, args);
+    return undefined_value;
+}
+
+//
+// Makes the 'function' entry for a timerified call that began at `start`, with the call's
+// arguments as its detail and as its own indexed properties, and queues it for the
+// observers, as node's processComplete does.
+//
+pub fn process_complete(rt: *Runtime, state: Value, name: Value, start: f64, args: Value) Thrown!void {
+    const duration = now_milliseconds(rt) - start;
+    const node_entry_class = try node_shared.state_get(rt, state, "PerformanceNodeEntry");
+    const prototype = try node_shared.property(rt, node_entry_class, "prototype");
+    const entry = try make_entry(rt, state, prototype, name, "function", value_module.from_number(start), value_module.from_number(duration), args);
+    const length = try node_shared.array_length(rt, args);
+    var index: u64 = 0;
+    while (index < length) : (index += 1) {
+        const key = try conversions.to_property_key(rt, value_module.from_number(@floatFromInt(index)));
+        try object.create_data_property_or_throw(rt, entry, key, try node_shared.array_at(rt, args, index));
+    }
+    try enqueue(rt, state, entry);
 }
 
 test {

@@ -485,3 +485,111 @@ test "a single-type observer takes buffered entries and its records, and its opt
     const get_entries = try field(rt, list_prototype, "getEntries");
     try expect_code(rt, test_runtime.outcome_of(rt, function.call(rt, get_entries, object.create_plain_object(rt), &.{})), "ERR_INVALID_THIS");
 }
+
+//
+// A fake function to timerify: returns its two arguments added, or for `new` an object
+// holding the first as `x`.
+//
+fn fake_sum(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (call.new_target != undefined_value) {
+        const made = object.create_plain_object(rt);
+        try node_shared.set_property(rt, made, "x", argument(call, 0));
+        return made;
+    }
+    const left = value_module.to_number_unchecked(argument(call, 0));
+    const right = value_module.to_number_unchecked(argument(call, 1));
+    return number(left + right);
+}
+
+//
+// A fake thenable's finally: keeps the callback it was given in the state and returns
+// "chained".
+//
+fn fake_finally(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    node_shared.state_set(rt, node_shared.state_of(call), "onFinally", argument(call, 0));
+    return text(rt, "chained");
+}
+
+//
+// A fake function that returns the thenable in its state.
+//
+fn fake_thenable(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return node_shared.state_get(rt, node_shared.state_of(call), "thenable");
+}
+
+//
+// Starts an observer of 'function' entries that records its call in `seen`.
+//
+fn observe_functions(rt: *Runtime, state: Value, seen: Value) !Value {
+    const observer = try make_observer(rt, state, seen);
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "type", text(rt, "function"));
+    _ = try value_of(test_runtime.outcome_of(rt, node_shared.call_method(rt, observer, "observe", &.{options})));
+    return observer;
+}
+
+test "timerify names its function and queues a function entry with the call's arguments" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    const seen = node_shared.make_state(rt);
+    _ = try observe_functions(rt, state, seen);
+    const sum = node_shared.make_plain_function(rt, fake_sum, "sum", 2, state);
+    const timed = try value_of(call_performance(rt, state, "timerify", &.{sum}));
+    try testing.expect(string.equals_latin1(rt, try field(rt, timed, "name"), "timerified sum"));
+    try testing.expectEqual(number(2), try field(rt, timed, "length"));
+    const result = try value_of(test_runtime.outcome_of(rt, function.call(rt, timed, undefined_value, &.{ number(2), number(3) })));
+    try testing.expectEqual(number(5), result);
+    const made = try value_of(test_runtime.outcome_of(rt, function.construct(rt, timed, &.{number(7)}, timed)));
+    try testing.expectEqual(number(7), try field(rt, made, "x"));
+    try testing.expect(event_loop.run_immediates(rt) == .completed);
+
+    const list = try node_shared.state_get(rt, seen, "list");
+    const entries = try node_shared.call_method(rt, list, "getEntries", &.{});
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, entries));
+    const entry = try node_shared.array_at(rt, entries, 0);
+    try testing.expect(string.equals_latin1(rt, try field(rt, entry, "name"), "sum"));
+    try testing.expect(string.equals_latin1(rt, try field(rt, entry, "entryType"), "function"));
+    try testing.expectEqual(number(3), try field(rt, entry, "1"));
+    const detail = try field(rt, entry, "detail");
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, detail));
+    const json = try node_shared.call_method(rt, entry, "toJSON", &.{});
+    try testing.expectEqual(detail, try field(rt, json, "detail"));
+    const prototype = try node_shared.property(rt, try node_shared.state_get(rt, state, "PerformanceNodeEntry"), "prototype");
+    var descriptor: object.PropertyDescriptor = .{};
+    try testing.expect(try object.get_own_property(rt, prototype, define.key_of(rt, "detail"), &descriptor));
+    const bad = function.call(rt, descriptor.getter, object.create_plain_object(rt), &.{});
+    try expect_code(rt, test_runtime.outcome_of(rt, bad), "ERR_INVALID_THIS");
+}
+
+test "timerify records a thenable's call when it settles and checks its histogram option" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_performance(rt);
+    const seen = node_shared.make_state(rt);
+    _ = try observe_functions(rt, state, seen);
+    const thenable_state = node_shared.make_state(rt);
+    const thenable = object.create_plain_object(rt);
+    try node_shared.set_property(rt, thenable, "finally", node_shared.make_plain_function(rt, fake_finally, "finally", 1, thenable_state));
+    node_shared.state_set(rt, thenable_state, "thenable", thenable);
+    const later = node_shared.make_plain_function(rt, fake_thenable, "later", 0, thenable_state);
+    const timed = try value_of(call_performance(rt, state, "timerify", &.{later}));
+    const result = try value_of(test_runtime.outcome_of(rt, function.call(rt, timed, undefined_value, &.{text(rt, "a")})));
+    try testing.expect(string.equals_latin1(rt, result, "chained"));
+    try testing.expect(!event_loop.has_pending_immediates(rt));
+    const on_finally = try node_shared.state_get(rt, thenable_state, "onFinally");
+    _ = try value_of(test_runtime.outcome_of(rt, function.call(rt, on_finally, thenable, &.{})));
+    try testing.expect(event_loop.run_immediates(rt) == .completed);
+    const list = try node_shared.state_get(rt, seen, "list");
+    const entry = try node_shared.array_at(rt, try node_shared.call_method(rt, list, "getEntries", &.{}), 0);
+    try testing.expect(string.equals_latin1(rt, try field(rt, entry, "name"), "later"));
+    try testing.expect(string.equals_latin1(rt, try field(rt, entry, "0"), "a"));
+
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "histogram", object.create_plain_object(rt));
+    try expect_code(rt, call_performance(rt, state, "timerify", &.{ later, options }), "ERR_INVALID_ARG_TYPE");
+}
