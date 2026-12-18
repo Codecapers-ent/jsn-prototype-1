@@ -602,6 +602,47 @@ pub fn make_system_error(
         name = entry.name;
         description = entry.description;
     }
+    return __make_system_error_with(rt, name, description, errno_value, syscall, path, dest);
+}
+
+//
+// Makes node's system error for an error this module raises itself, named by
+// its errno name, such as EEXIST for a recursive mkdir over a file. The name
+// is not a platform code, so no platform translation applies on Windows.
+//
+pub fn make_system_error_named(
+    rt: *Runtime,
+    name: []const u8,
+    syscall: []const u8,
+    path: Value,
+    dest: Value,
+) Thrown!Value {
+    assert(name.len > 0);
+    assert(syscall.len > 0);
+    var description: []const u8 = "unknown error";
+    for (&error_names) |*entry| {
+        if (std.mem.eql(u8, entry.name, name)) {
+            description = entry.description;
+        }
+    }
+    return __make_system_error_with(rt, name, description, errno_of(rt, name), syscall, path, dest);
+}
+
+//
+// Makes node's system error holding the code name, description and errno
+// value given. make_system_error and make_system_error_named call it.
+//
+pub fn __make_system_error_with(
+    rt: *Runtime,
+    name: []const u8,
+    description: []const u8,
+    errno_value: i32,
+    syscall: []const u8,
+    path: Value,
+    dest: Value,
+) Thrown!Value {
+    assert(name.len > 0);
+    assert(errno_value > 0);
     const gpa = runtime_state.system_allocator(rt);
     var message: std.ArrayList(u8) = .empty;
     defer message.deinit(gpa);
@@ -654,6 +695,24 @@ pub fn throw_system_error(
     assert(code > 0);
     assert(syscall.len > 0);
     const made = try make_system_error(rt, code, syscall, path, dest);
+    assert(value_module.is_object(made));
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// Throws node's system error for an error this module raises itself, named by
+// its errno name, as make_system_error_named makes it.
+//
+pub fn throw_system_error_named(
+    rt: *Runtime,
+    name: []const u8,
+    syscall: []const u8,
+    path: Value,
+    dest: Value,
+) Thrown {
+    assert(name.len > 0);
+    assert(syscall.len > 0);
+    const made = try make_system_error_named(rt, name, syscall, path, dest);
     assert(value_module.is_object(made));
     return runtime_state.throw_value(rt, made);
 }
@@ -2803,9 +2862,9 @@ pub fn op_read_file(rt: *Runtime, state: Value, args: []const Value) Thrown!Valu
     defer close_quietly(rt, fd);
     const stat = try stat_fd(rt, fd);
     if (stat.mode & 0o170000 == 0o040000) {
-        return throw_system_error(
+        return throw_system_error_named(
             rt,
-            errno_of(rt, "EISDIR"),
+            "EISDIR",
             "read",
             path.text,
             undefined_value,
@@ -2987,9 +3046,9 @@ pub fn mkdir_recursive(
         if (stat.mode & 0o170000 == 0o040000) {
             return undefined_value;
         }
-        return throw_system_error(
+        return throw_system_error_named(
             rt,
-            errno_of(rt, "EEXIST"),
+            "EEXIST",
             "mkdir",
             path_text,
             undefined_value,
@@ -3755,9 +3814,9 @@ pub fn copy_tree(
         var dest_stat: platform_module.FileStat = undefined;
         const dest_code = platform_module.file_stat_path(&rt.platform, dest, false, &dest_stat);
         if (dest_code == 0 and field_bool(rt, options_record, "errorOnExist")) {
-            return throw_system_error(
+            return throw_system_error_named(
                 rt,
-                errno_of(rt, "EEXIST"),
+                "EEXIST",
                 "cp",
                 source_text,
                 dest_text,
@@ -3776,9 +3835,9 @@ pub fn copy_tree(
         return;
     }
     if (!field_bool(rt, options_record, "recursive")) {
-        return throw_system_error(
+        return throw_system_error_named(
             rt,
-            errno_of(rt, "EISDIR"),
+            "EISDIR",
             "cp",
             source_text,
             dest_text,
@@ -3921,9 +3980,9 @@ pub fn op_mkdtemp(rt: *Runtime, state: Value, args: []const Value) Thrown!Value 
         }
     }
     assert(attempt == 100);
-    return throw_system_error(
+    return throw_system_error_named(
         rt,
-        errno_of(rt, "EEXIST"),
+        "EEXIST",
         "mkdtemp",
         prefix.text,
         undefined_value,
@@ -3985,9 +4044,9 @@ pub fn op_mkstemp(rt: *Runtime, state: Value, args: []const Value) Thrown!Value 
         }
     }
     assert(attempt == 100);
-    return throw_system_error(
+    return throw_system_error_named(
         rt,
-        errno_of(rt, "EEXIST"),
+        "EEXIST",
         "mkstemp",
         prefix.text,
         undefined_value,
@@ -4612,9 +4671,9 @@ pub fn dir_close_sync_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(call);
     const record = try dir_record(rt, state, call.this);
     if (field_bool(rt, record, "closed")) {
-        return throw_system_error(
+        return throw_system_error_named(
             rt,
-            errno_of(rt, "EBADF"),
+            "EBADF",
             "closedir",
             field(rt, record, "path"),
             undefined_value,
@@ -4634,9 +4693,9 @@ pub fn dir_close_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const record = try dir_record(rt, state, call.this);
     const callback = argument(call, 0);
     if (field_bool(rt, record, "closed")) {
-        const made = try make_system_error(
+        const made = try make_system_error_named(
             rt,
-            errno_of(rt, "EBADF"),
+            "EBADF",
             "closedir",
             field(rt, record, "path"),
             undefined_value,
@@ -5330,9 +5389,9 @@ pub fn file_handle_method_body(rt: *Runtime, call: *const NativeCall) Thrown!Val
     const state = state_of(call);
     const record = try file_handle_record(rt, state, call.this);
     if (field_bool(rt, record, "closed")) {
-        const made = try make_system_error(
+        const made = try make_system_error_named(
             rt,
-            errno_of(rt, "EBADF"),
+            "EBADF",
             "close",
             undefined_value,
             undefined_value,
@@ -6751,9 +6810,9 @@ pub fn write_stream_write_body(rt: *Runtime, call: *const NativeCall) Thrown!Val
     const stream = field(rt, holder, "stream");
     if (!try stream_open(rt, state, holder)) {
         if (is_function(callback)) {
-            const made = try make_system_error(
+            const made = try make_system_error_named(
                 rt,
-                errno_of(rt, "EBADF"),
+                "EBADF",
                 "write",
                 field(rt, holder, "path"),
                 undefined_value,

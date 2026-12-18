@@ -688,7 +688,7 @@ test "ecb and cbc padding round trips and rejects bad padding" {
         ),
     );
     try testing.expectError(
-        error.InvalidPadding,
+        error.InvalidLength,
         run_cipher(false, .ecb, &key, "", null, "short", 5, 16, null, true),
     );
     try testing.expectError(

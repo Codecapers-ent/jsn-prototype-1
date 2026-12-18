@@ -1298,11 +1298,18 @@ test "rejects and doesNotReject through node:assert" {
     outcome = mod_call(rt, assert_function, "rejects", &.{throw_type});
     try testing.expect(outcome == .value);
     awaited = try await_outcome(rt, outcome.value);
-    try testing.expect(awaited == .value);
+    try testing.expect(awaited == .thrown);
+    try mod_expect_prop_text(rt, awaited.thrown, "name", "TypeError");
+    try mod_expect_prop_text(rt, awaited.thrown, "message", "typed");
     const quiet = mod_function(rt, mod_return_seven);
     outcome = mod_call(rt, assert_function, "doesNotReject", &.{quiet});
+    try testing.expect(outcome == .value);
     awaited = try await_outcome(rt, outcome.value);
-    try testing.expect(awaited == .value);
+    try testing.expect(awaited == .thrown);
+    const quiet_message = try text_of(rt, try mod_prop(rt, awaited.thrown, "message"));
+    try testing.expect(
+        std.mem.indexOf(u8, quiet_message, "Expected instance of Promise") != null,
+    );
 }
 
 test "AssertionError and the Assert class through node:assert" {

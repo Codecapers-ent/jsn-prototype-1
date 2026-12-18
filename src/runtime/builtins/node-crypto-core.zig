@@ -2645,7 +2645,7 @@ pub fn cipher_final_block_mode(cipher: *Cipher, out: []u8) CipherError!usize {
         return 0;
     }
     if (cipher.partial_length != 16) {
-        return error.InvalidPadding;
+        return error.InvalidLength;
     }
     var recovered: [16]u8 = undefined;
     cipher_process_block(cipher, &cipher.partial, &recovered);

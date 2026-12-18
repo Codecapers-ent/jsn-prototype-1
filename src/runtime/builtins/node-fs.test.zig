@@ -1436,7 +1436,12 @@ test "sync renaming, copying and linking move files" {
     );
     const buffer = modules.export_of("node:buffer", "Buffer");
     var victim_buffer: [1024]u8 = undefined;
-    const victim_text = try std.fmt.bufPrint(&victim_buffer, "{s}/victim.txt", .{real_base});
+    const separator: []const u8 = if (rt.platform.os == .windows) "\\" else "/";
+    const victim_text = try std.fmt.bufPrint(
+        &victim_buffer,
+        "{s}{s}victim.txt",
+        .{ real_base, separator },
+    );
     try expect_buffer_text(rt, buffer, realpath_buffer, victim_text);
     // cpSync copies a file, a folder tree with recursive, and refuses a
     // folder without it. errorOnExist refuses an existing destination.

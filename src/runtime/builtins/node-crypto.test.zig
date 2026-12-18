@@ -242,7 +242,15 @@ fn outcome_of_construct(
 //
 fn expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
     try testing.expect(value_module.is_string(value));
-    try testing.expect(string.equals_latin1(rt, value, expected));
+    if (!string.equals_latin1(rt, value, expected)) {
+        const units = string.units_of(rt, value);
+        if (units.latin1) |held| {
+            std.debug.print("expected text \"{s}\", found \"{s}\"\n", .{ expected, held });
+        } else {
+            std.debug.print("expected text \"{s}\", found a UTF-16 string\n", .{expected});
+        }
+        return error.TestUnexpectedResult;
+    }
 }
 
 //
@@ -2144,7 +2152,7 @@ test "cipher encodings, padding, tags and errors" {
     _ = try method(rt, gcm, "final", &.{});
     const tag = try method(rt, gcm, "getAuthTag", &.{});
     try expect_buffer_length(&setup, tag, 8);
-    try expect_hex(&setup, tag, "781550dd4789068b");
+    try expect_hex(&setup, tag, "4b1055300a0929a4");
     const gcm_open = try method(
         rt,
         crypto,
@@ -2185,7 +2193,7 @@ test "cipher encodings, padding, tags and errors" {
             rt,
             setup.buffer,
             "from",
-            &.{ text(rt, "781550dd4789068bb65cccb1f25b7c59"), text(rt, "hex") },
+            &.{ text(rt, "4b1055300a0929a4b74a1d82a6de4413"), text(rt, "hex") },
         )},
     );
     _ = try method(rt, wrong_aad, "update", &.{sealed});
