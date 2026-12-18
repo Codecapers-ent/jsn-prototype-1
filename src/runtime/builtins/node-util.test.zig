@@ -1020,9 +1020,10 @@ test "the default object holds node's keys in order with the module's values" {
         "markPromiseAsHandled",                "promisify",
         "stripVTControlCharacters",            "transferableAbortSignal",
         "transferableAbortController",         "aborted",
-        "types",             "parseArgs",      "TextDecoder",
-        "TextEncoder",       "MIMEType",       "MIMEParams",
-        "diff",              "debounce",       "throttle",
+        "types",             "parseEnv",       "parseArgs",
+        "TextDecoder",       "TextEncoder",    "MIMEType",
+        "MIMEParams",        "diff",           "debounce",
+        "throttle",
     });
     const state = try node_shared.state_get(rt, fixture, "moduleState");
     const names = [_][]const u8{
@@ -1031,7 +1032,7 @@ test "the default object holds node's keys in order with the module's values" {
         "formatWithOptions", "inherits", "inspect", "isDeepStrictEqual",
         "isPartialDeepStrictEqual", "markPromiseAsHandled", "promisify",
         "stripVTControlCharacters", "transferableAbortSignal",
-        "transferableAbortController", "aborted", "types", "parseArgs",
+        "transferableAbortController", "aborted", "types", "parseEnv", "parseArgs",
         "TextDecoder", "TextEncoder", "MIMEType", "MIMEParams", "diff",
         "debounce", "throttle",
     };
@@ -1055,7 +1056,7 @@ test "the default object holds node's keys in order with the module's values" {
         );
     }
     const absent_names = [_][]const u8{
-        "isArray", "_extend", "toUSVString", "getSystemErrorName", "parseEnv",
+        "isArray", "_extend", "toUSVString", "getSystemErrorName",
     };
     for (absent_names) |name| {
         try testing.expect(!try object.has_property(rt, util, define.key_of(rt, name)));
@@ -2371,6 +2372,40 @@ test "convertProcessSignalToExitCode gives 128 plus the signal's number" {
         choices,
         &.{text(rt, "SIGINT")},
     ));
+}
+
+test "parseEnv gives what node's dotenv parser finds" {
+    //
+    // parseEnv validates content as a string and gives a null-prototype object with the
+    // keys in byte order: comments and lines with no equals sign are skipped, export is
+    // dropped from a key, a value after # is cut off, quotes are taken off, \n in double
+    // quotes becomes a newline, an unclosed quote keeps the line, a later key replaces an
+    // earlier one and carriage returns are dropped.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const fixture = try make_fixture(rt);
+    const parse_env = try util_function(rt, fixture, "parseEnv");
+    try expect_function(rt, parse_env, "parseEnv", 1, true, true);
+    const content = "B=2\r\nA=1 # comment\n export  C = \"x\\ny\"\n=bad\nD\n" ++
+        "E='q' trailing\nF=`open\n# note\n10=ten\nB=again\nG=";
+    const parsed = try call(rt, parse_env, &.{text(rt, content)});
+    try testing.expectEqual(value_module.null_value, try object.get_prototype_of(rt, parsed));
+    try expect_own_keys(rt, parsed, &.{ "10", "A", "B", "C", "E", "F", "G" });
+    try expect_text(rt, try property(rt, parsed, "10"), "ten");
+    try expect_text(rt, try property(rt, parsed, "A"), "1");
+    try expect_text(rt, try property(rt, parsed, "B"), "again");
+    try expect_text(rt, try property(rt, parsed, "C"), "x\ny");
+    try expect_text(rt, try property(rt, parsed, "E"), "q");
+    try expect_text(rt, try property(rt, parsed, "F"), "`open");
+    try expect_text(rt, try property(rt, parsed, "G"), "");
+    const recorded = try recorded_of(rt, fixture);
+    const calls = try node_shared.state_get(rt, recorded, "validatorCalls");
+    try expect_text_list(rt, calls, &.{"validateString:content"});
+    const outcome = function.call(rt, parse_env, undefined_value, &.{number(1)});
+    try testing.expect(test_runtime.outcome_of(rt, outcome) == .thrown);
 }
 
 test "the equality wrappers and markPromiseAsHandled reach their dependencies" {

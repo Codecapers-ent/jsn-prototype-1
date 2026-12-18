@@ -1,5 +1,5 @@
-// util.MIMEType, util.parseArgs and util.diff: parsing MIME types and command-line arguments,
-// and the differences between two strings or arrays.
+// util.MIMEType, util.parseArgs, util.diff and util.parseEnv: parsing MIME types, command-line
+// arguments and dotenv text, and the differences between two strings or arrays.
 import util from "node:util";
 
 const mime = new util.MIMEType("Text/HTML; charset=utf-8; q=1");
@@ -32,3 +32,12 @@ console.log(JSON.stringify(util.diff(["a", "b", "c"], ["a", "c", "d"])));
 
 // Without args, parseArgs parses the program's own arguments, which the smoke test gives none of.
 console.log(JSON.stringify(util.parseArgs({ strict: false, tokens: true })));
+
+// parseEnv reads dotenv text the way node's --env-file does.
+const environment = util.parseEnv("B=2\r\nA=1 # comment\n export  C = \"x\\ny\"\n=bad\nD\nE='q' trailing\nF=`open\n10=ten\nB=again\nG=");
+console.log(Object.getPrototypeOf(environment), JSON.stringify(environment));
+try {
+  util.parseEnv(1);
+} catch (error) {
+  console.log(error.code, error.message);
+}
