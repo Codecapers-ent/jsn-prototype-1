@@ -21,6 +21,8 @@ test "module_path resolves node: and bare specifiers" {
     try expectEqualStrings("node:path", node_modules.module_path("path").?);
     try expectEqualStrings("node:path/posix", node_modules.module_path("node:path/posix").?);
     try expectEqualStrings("node:path/win32", node_modules.module_path("path/win32").?);
+    try expectEqualStrings("node:perf_hooks", node_modules.module_path("perf_hooks").?);
+    try expectEqualStrings("node:async_hooks", node_modules.module_path("async_hooks").?);
 }
 
 //
@@ -106,6 +108,9 @@ test "global_module_mask finds the module that defines a global" {
     try expectEqualStrings("node:internal/globals/abort", node_modules.global_module_path(index));
     try expectEqual(node_modules.all_global_modules, node_modules.global_module_mask("globalThis"));
     try expectEqual(node_modules.all_global_modules, node_modules.global_module_mask("global"));
+    const performance_mask = node_modules.global_module_mask("performance");
+    try expectEqual(performance_mask, node_modules.global_module_mask("PerformanceObserver"));
+    try expectEqual(@as(u64, 1), @popCount(performance_mask));
     try expectEqual(@as(u64, 0), node_modules.global_module_mask("console"));
     try expectEqual(@as(u64, 0), node_modules.global_module_mask("myVariable"));
 }

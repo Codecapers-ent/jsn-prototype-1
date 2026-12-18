@@ -392,6 +392,130 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "statfs",
     },
+    .{
+        .library = libsystem_path,
+        .name = "ioctl",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "tcgetattr",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "tcsetattr",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "socket",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "sendto",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "recvfrom",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "poll",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fork",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "execve",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "pipe",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "dup2",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "fcntl",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setsid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "waitpid",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "_exit",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "socketpair",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "sigprocmask",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "bind",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "listen",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "accept",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "connect",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setsockopt",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getsockopt",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "shutdown",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "recv",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "send",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getsockname",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getpeername",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getaddrinfo",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "freeaddrinfo",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "if_nametoindex",
+    },
 };
 
 //
@@ -669,6 +793,138 @@ pub const windows_imports = [_]ImportedFunction{
         .library = "kernel32.dll",
         .name = "SetFileInformationByHandle",
     },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetConsoleScreenBufferInfo",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetConsoleMode",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSAStartup",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "socket",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "sendto",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "recvfrom",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "closesocket",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "select",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSAGetLastError",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreateProcessW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreatePipe",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetHandleInformation",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "WaitForSingleObject",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "DuplicateHandle",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "SetNamedPipeHandleState",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSASocketW",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "bind",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "listen",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "accept",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "connect",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "setsockopt",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "getsockopt",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "shutdown",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "recv",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "send",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "getsockname",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "getpeername",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSAPoll",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "ioctlsocket",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "WSAIoctl",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "GetAddrInfoW",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "FreeAddrInfoW",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "if_nametoindex",
+    },
 };
 
 //
@@ -702,8 +958,8 @@ pub fn group_libraries(comptime imports: []const ImportedFunction) []const Impor
 }
 
 comptime {
-    assert(windows_libraries.len == 7);
-    assert(windows_libraries[6].first + windows_libraries[6].count == windows_imports.len);
+    assert(windows_libraries.len == 10);
+    assert(windows_libraries[9].first + windows_libraries[9].count == windows_imports.len);
 }
 
 test {

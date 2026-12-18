@@ -31,14 +31,17 @@ const RelocationKind = machine_code.RelocationKind;
 const Target = target_module.Target;
 
 //
-// The most bytes a stub takes.
+// The most bytes a stub takes: the Windows stub copies each library's
+// import table, fifteen bytes a library, and ten libraries with the
+// rest of the stub come to 200 bytes, so the room is 224.
 //
-pub const stub_size_max: u32 = 160;
+pub const stub_size_max: u32 = 224;
 
 //
-// The most fixups a stub has.
+// The most fixups a stub has: the Windows stub has one a library for
+// the ten libraries and five more, so the room is sixteen.
 //
-pub const fixup_max: u32 = 12;
+pub const fixup_max: u32 = 16;
 
 //
 // What a fixup in the stub points at.

@@ -55,17 +55,17 @@ test "encode_stub passes the __got on macOS and copies the import tables on Wind
     try testing.expectEqualSlices(u8, &.{ 0x48, 0x8D, 0x3D }, code[4..7]);
     try testing.expectEqualSlices(u8, &.{ 0xB9, 0x0E, 0x00, 0x00, 0x00 }, code[18..23]);
     try testing.expectEqualSlices(u8, &.{ 0xF3, 0x48, 0xA5 }, code[23..26]);
-    try testing.expectEqual(@as(u32, 12), windows.fixup_count);
+    try testing.expectEqual(@as(u32, 15), windows.fixup_count);
     try testing.expectEqual(startup_stub.StubTarget.imports_table, windows.fixups[0].target);
     try testing.expectEqual(
         startup_stub.StubTarget{ .import_library = 1 },
         windows.fixups[2].target,
     );
-    try testing.expectEqualSlices(u8, &.{ 0xBF, 0x02, 0x00, 0x00, 0x00 }, code[116..121]);
+    try testing.expectEqualSlices(u8, &.{ 0xBF, 0x02, 0x00, 0x00, 0x00 }, code[161..166]);
     // Zero as the fifth and sixth arguments, after the four lea and mov instructions.
-    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC0 }, code[142..145]);
-    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC9 }, code[145..148]);
-    try testing.expectEqual(@as(u32, 155), windows.length);
+    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC0 }, code[187..190]);
+    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC9 }, code[190..193]);
+    try testing.expectEqual(@as(u32, 200), windows.length);
 }
 
 test "encode_stub calls the runtime with adrp and add on aarch64" {

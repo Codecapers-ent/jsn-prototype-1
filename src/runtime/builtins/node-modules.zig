@@ -24,8 +24,11 @@ const node_typescript_decorators = @import("node-typescript-decorators.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
 const node_events = @import("node-events.zig");
 const node_fs = @import("node-fs.zig");
+const node_http = @import("node-http.zig");
 const node_abort = @import("node-abort.zig");
 const node_assert = @import("node-assert.zig");
+const node_async_hooks = @import("node-async-hooks.zig");
+const node_child_process = @import("node-child-process.zig");
 const node_buffer_binding = @import("node-buffer-binding.zig");
 const node_buffer_module = @import("node-buffer-module.zig");
 const node_internal_buffer = @import("node-internal-buffer.zig");
@@ -36,17 +39,22 @@ const node_diagnostics_channel = @import("node-diagnostics-channel.zig");
 const node_encoding = @import("node-encoding.zig");
 const node_event_target = @import("node-event-target.zig");
 const node_globals_process = @import("node-globals-process.zig");
+const node_net = @import("node-net.zig");
 const node_os = @import("node-os.zig");
 const node_histogram = @import("node-histogram.zig");
-const node_performance = @import("node-performance.zig");
+const node_perf_hooks = @import("node-perf-hooks.zig");
 const node_parse_args = @import("node-parse-args.zig");
 const node_parse_args_utils = @import("node-parse-args-utils.zig");
 const node_primordials = @import("node-primordials.zig");
 const node_querystring = @import("node-querystring.zig");
+const node_readline = @import("node-readline.zig");
+const node_sqlite = @import("node-sqlite.zig");
 const node_process_module = @import("node-process-module.zig");
 const node_stream = @import("node-stream.zig");
 const node_string_decoder = @import("node-string-decoder.zig");
+const node_test = @import("node-test.zig");
 const node_throttle = @import("node-throttle.zig");
+const node_tty = @import("node-tty.zig");
 const node_timers_promises = @import("node-timers-promises.zig");
 const node_url = @import("node-url.zig");
 const node_web_streams = @import("node-web-streams.zig");
@@ -54,6 +62,7 @@ const node_util = @import("node-util.zig");
 const node_util_types = @import("node-util-types.zig");
 const node_warnings = @import("node-warnings.zig");
 const node_zlib = @import("node-zlib.zig");
+const node_dns = @import("node-dns.zig");
 const object = @import("../object.zig");
 const program_info = @import("../program-info.zig");
 const property_table = @import("../property-table.zig");
@@ -119,6 +128,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try evaluate_path_half(rt, index, "win32");
     } else if (std.mem.eql(u8, path, "node:timers")) {
         try evaluate_timers(rt, index);
+    } else if (std.mem.eql(u8, path, "node:async_hooks")) {
+        try node_async_hooks.evaluate_async_hooks(rt, index);
     } else if (std.mem.eql(u8, path, "node:assert")) {
         try node_assert.evaluate_assert(rt, index);
     } else if (std.mem.eql(u8, path, "node:assert/strict")) {
@@ -153,12 +164,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_diagnostics_channel.evaluate_diagnostics_channel(rt, index);
     } else if (std.mem.eql(u8, path, "node:console")) {
         try evaluate_console(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/globals/performance")) {
-        try node_performance.evaluate_performance_globals(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/histogram")) {
-        try node_histogram.evaluate_histogram(rt, index);
-    } else if (std.mem.eql(u8, path, "node:perf_hooks")) {
-        try node_performance.evaluate_perf_hooks(rt, index);
+    } else if (std.mem.eql(u8, path, "node:net")) {
+        try node_net.evaluate_net(rt, index);
     } else if (std.mem.eql(u8, path, "node:os")) {
         try node_os.evaluate_os(rt, index);
     } else if (std.mem.eql(u8, path, "node:fs")) {
@@ -189,8 +196,34 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_parse_args.evaluate_parse_args(rt, index);
     } else if (std.mem.eql(u8, path, "node:util")) {
         try node_util.evaluate_util(rt, index);
+    } else if (std.mem.eql(u8, path, "node:dns")) {
+        try node_dns.evaluate_dns(rt, index);
+    } else if (std.mem.eql(u8, path, "node:dns/promises")) {
+        try node_dns.evaluate_dns_promises(rt, index);
+    } else if (std.mem.eql(u8, path, "node:child_process")) {
+        try node_child_process.evaluate_child_process(rt, index);
+    } else if (std.mem.eql(u8, path, "node:test")) {
+        try node_test.evaluate_test(rt, index);
+    } else if (std.mem.eql(u8, path, "node:sqlite")) {
+        try node_sqlite.evaluate_sqlite(rt, index);
     } else if (std.mem.eql(u8, path, "node:zlib")) {
         try node_zlib.evaluate_zlib(rt, index);
+    } else if (std.mem.eql(u8, path, "node:http")) {
+        try node_http.evaluate_http(rt, index);
+    } else if (std.mem.eql(u8, path, "node:https")) {
+        try node_http.evaluate_https(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/histogram")) {
+        try node_histogram.evaluate_histogram(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/performance")) {
+        try node_perf_hooks.evaluate_performance_globals(rt, index);
+    } else if (std.mem.eql(u8, path, "node:perf_hooks")) {
+        try node_perf_hooks.evaluate_perf_hooks(rt, index);
+    } else if (std.mem.eql(u8, path, "node:tty")) {
+        try node_tty.evaluate_tty(rt, index);
+    } else if (std.mem.eql(u8, path, "node:readline")) {
+        try node_readline.evaluate_readline(rt, index);
+    } else if (std.mem.eql(u8, path, "node:readline/promises")) {
+        try node_readline.evaluate_readline_promises(rt, index);
     } else if (std.mem.eql(u8, path, "node:util/types")) {
         try evaluate_util_types(rt, index);
     } else {

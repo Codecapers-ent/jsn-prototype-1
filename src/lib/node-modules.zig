@@ -293,6 +293,20 @@ const fs_promises_exports = [_][]const u8{
 };
 
 //
+// The names node:net exports: the module object as the default export and
+// each of its functions and classes as a named export, in the order the
+// module object holds them.
+//
+const net_exports = [_][]const u8{
+    "default", "_createServerHandle", "_normalizeArgs", "_TransferredBoundSocket",
+    "BlockList", "SocketAddress", "BoundSocket", "connect", "createConnection",
+    "createServer", "isIP", "isIPv4", "isIPv6", "Server", "Socket", "Stream",
+    "getDefaultAutoSelectFamily", "setDefaultAutoSelectFamily",
+    "getDefaultAutoSelectFamilyAttemptTimeout",
+    "setDefaultAutoSelectFamilyAttemptTimeout",
+};
+
+//
 // The names node:zlib exports: the module object as the default export and
 // each of its functions, classes and objects as a named export, in the order
 // the module object holds them.
@@ -314,17 +328,96 @@ const zlib_exports = [_][]const u8{
     "setMaxZipContentSize",
 };
 
+const child_process_exports = [_][]const u8{
+    "default", "_forkChild", "ChildProcess", "exec", "execFile", "execFileSync",
+    "execSync", "fork", "spawn", "spawnSync",
+};
+
+//
+// The names node:dns exports: the module object as the default export and
+// each of its functions, classes and constants as a named export, in the
+// order the module object holds them.
+//
+const dns_exports = [_][]const u8{
+    "default", "lookup", "lookupService", "Resolver", "getDefaultResultOrder",
+    "setDefaultResultOrder", "setServers", "ADDRCONFIG", "ALL", "V4MAPPED",
+    "NODATA", "FORMERR", "SERVFAIL", "NOTFOUND", "NOTIMP", "REFUSED",
+    "BADQUERY", "BADNAME", "BADFAMILY", "BADRESP", "CONNREFUSED", "TIMEOUT",
+    "EOF", "FILE", "NOMEM", "DESTRUCTION", "BADSTR", "BADFLAGS", "NONAME",
+    "BADHINTS", "NOTINITIALIZED", "LOADIPHLPAPI", "ADDRGETNETWORKPARAMS",
+    "CANCELLED", "getServers", "resolve", "resolve4", "resolve6",
+    "resolveAny", "resolveCaa", "resolveCname", "resolveMx", "resolveNaptr",
+    "resolveNs", "resolvePtr", "resolveSoa", "resolveSrv", "resolveTlsa",
+    "resolveTxt", "reverse", "promises",
+};
+
+//
+// The names node:dns/promises exports, in the order its module object
+// holds them: the dns names without the constants and promises itself.
+//
+const dns_promises_exports = [_][]const u8{
+    "default", "lookup", "lookupService", "Resolver", "getDefaultResultOrder",
+    "setDefaultResultOrder", "setServers", "NODATA", "FORMERR", "SERVFAIL",
+    "NOTFOUND", "NOTIMP", "REFUSED", "BADQUERY", "BADNAME", "BADFAMILY",
+    "BADRESP", "CONNREFUSED", "TIMEOUT", "EOF", "FILE", "NOMEM",
+    "DESTRUCTION", "BADSTR", "BADFLAGS", "NONAME", "BADHINTS",
+    "NOTINITIALIZED", "LOADIPHLPAPI", "ADDRGETNETWORKPARAMS", "CANCELLED",
+    "getServers", "resolve", "resolve4", "resolve6", "resolveAny",
+    "resolveCaa", "resolveCname", "resolveMx", "resolveNaptr", "resolveNs",
+    "resolvePtr", "resolveSoa", "resolveSrv", "resolveTlsa", "resolveTxt",
+    "reverse",
+};
+
+//
+// The names node:sqlite exports: the module object as the default export and
+// each class, the constants and backup as a named export, in the order the
+// module object holds them.
+//
+const sqlite_exports = [_][]const u8{
+    "default", "Database", "DatabaseSync", "Statement",
+    "StatementSync", "Session", "constants", "backup",
+};
+
+//
+// The names node:http exports: the module object as the default export and
+// each of its classes, functions and values as a named export, in the order
+// the module object holds them.
+//
+const http_exports = [_][]const u8{
+    "default", "_connectionListener", "METHODS", "STATUS_CODES", "Agent",
+    "ClientRequest", "IncomingMessage", "OutgoingMessage", "Server",
+    "ServerResponse", "createServer", "isValidHeaderName",
+    "isValidHeaderValue", "validateHeaderName", "validateHeaderValue", "get",
+    "request", "setMaxIdleHTTPParsers", "setGlobalProxyFromEnv",
+    "websocketMask", "websocketUnmask", "maxHeaderSize", "globalAgent",
+    "WebSocket", "CloseEvent", "MessageEvent",
+};
+
+//
+// The names node:https exports: the module object as the default export and
+// each of its classes and functions as a named export, in the order the
+// module object holds them.
+//
+const https_exports = [_][]const u8{
+    "default", "Agent", "globalAgent", "Server", "createServer", "get",
+    "request",
+};
+
 //
 // Every built-in module, by name.
 //
 pub const modules = [_]NodeModule{
+    .{ .name = "async_hooks", .native = .{ .exports = &.{ "default", "AsyncLocalStorage", "createHook", "executionAsyncId", "triggerAsyncId", "executionAsyncResource", "asyncWrapProviders", "AsyncResource" }, .dependencies = &.{"node:internal/errors"} } },
     .{ .name = "assert", .native = .{ .exports = &assert_exports, .dependencies = &.{ "node:internal/errors", "node:internal/assert/myers_diff", "node:internal/util/comparisons" } } },
     .{ .name = "assert/strict", .native = .{ .exports = &assert_exports, .dependencies = &.{"node:assert"} } },
     .{ .name = "buffer", .native = .{ .exports = &.{ "default", "Buffer", "transcode", "isUtf8", "isAscii", "isLatin1", "kMaxLength", "kStringMaxLength", "btoa", "atob", "constants", "Blob", "resolveObjectURL", "File" }, .dependencies = &.{ "node:internal/primordials", "node:internal/buffer-binding", "node:util/types", "node:util", "node:internal/errors", "node:internal/buffer", "node:internal/globals/web-streams" } } },
     .{ .name = "diagnostics_channel", .native = .{ .exports = &.{ "default", "channel", "hasSubscribers", "subscribe", "tracingChannel", "unsubscribe", "boundedChannel", "Channel", "BoundedChannel" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/process" } } },
+    .{ .name = "child_process", .native = .{ .exports = &child_process_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:events", "node:internal/globals/process", "node:url" } } },
     .{ .name = "console", .native = .{ .exports = &console_exports, .dependencies = &.{} } },
     .{ .name = "crypto", .native = .{ .exports = &crypto_exports, .dependencies = &.{ "node:internal/globals/crypto", "node:buffer", "node:stream", "node:internal/globals/process" } } },
-    .{ .name = "events", .native = .{ .exports = &.{ "default", "EventEmitter", "errorMonitor", "captureRejectionSymbol", "getEventListeners", "listenerCount", "getMaxListeners", "setMaxListeners", "once", "on", "addAbortListener", "init", "usingDomains", "captureRejections", "defaultMaxListeners" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/event-target" } } },
+    .{ .name = "dns", .native = .{ .exports = &dns_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:internal/globals/process" } } },
+    .{ .name = "dns/promises", .native = .{ .exports = &dns_promises_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:internal/globals/process" } } },
+    .{ .name = "events", .native = .{ .exports = &.{ "default", "EventEmitter", "EventEmitterAsyncResource", "errorMonitor", "captureRejectionSymbol", "getEventListeners", "listenerCount", "getMaxListeners", "setMaxListeners", "once", "on", "addAbortListener", "init", "usingDomains", "captureRejections", "defaultMaxListeners" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/event-target", "node:async_hooks" } } },
     .{ .name = "internal/assert/myers_diff", .is_internal = true, .native = .{ .exports = &.{ "myersDiff", "printMyersDiff", "printSimpleMyersDiff" }, .dependencies = &.{ "node:internal/errors", "node:internal/util/colors" } } },
     .{ .name = "internal/buffer", .is_internal = true, .native = .{ .exports = &.{ "FastBuffer", "addBufferPrototypeMethods", "alignmentPadding", "markAsUntransferable", "isMarkedAsUntransferable", "createUnsafeBuffer", "createUnsafeAlignedBuffer", "readUInt16BE", "readUInt32BE", "hexSlice", "asciiWrite", "latin1Write", "utf8Write" }, .dependencies = &.{ "node:internal/primordials", "node:internal/buffer-binding", "node:internal/errors", "node:util/types" } } },
     .{ .name = "internal/buffer-binding", .is_internal = true, .native = .{ .exports = &buffer_binding_exports, .dependencies = &.{ "node:internal/errors", "node:internal/globals/encoding" } } },
@@ -337,7 +430,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/globals/dom-exception", .is_internal = true, .native = .{ .exports = &.{ "default", "DOMException" }, .dependencies = &.{} } },
     .{ .name = "internal/globals/encoding", .is_internal = true, .native = .{ .exports = &.{ "TextEncoder", "TextDecoder", "btoa", "atob" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } } },
     .{ .name = "internal/globals/event-target", .is_internal = true, .native = .{ .exports = &.{ "Event", "trustEvent", "CustomEvent", "targetListeners", "EventTarget", "ErrorEvent", "MessageEvent", "CloseEvent" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } } },
-    .{ .name = "internal/globals/performance", .is_internal = true, .native = .{ .exports = &.{ "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "eventLoopUtilization", "timerify", "performance" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/dom-exception", "node:internal/globals/event-target", "node:internal/globals/clone", "node:internal/globals/process" } } },
+    .{ .name = "internal/globals/performance", .is_internal = true, .native = .{ .exports = &.{ "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceResourceTiming", "monitorEventLoopDelay", "eventLoopUtilization", "timerify", "createHistogram", "createSlidingWindowHistogram", "importHistogram", "performance", "constants" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/event-target", "node:internal/globals/dom-exception", "node:internal/globals/clone" } } },
     .{ .name = "internal/globals/process", .is_internal = true, .native = .{ .exports = &.{"default"}, .dependencies = &.{ "node:events", "node:internal/errors", "node:internal/warnings" } } },
     .{ .name = "internal/globals/url", .is_internal = true, .native = .{ .exports = &.{ "URL", "URLPattern", "URLSearchParams" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/web-streams" } } },
     .{ .name = "internal/globals/web-streams", .is_internal = true, .native = .{ .exports = &web_stream_exports, .dependencies = &.{ "node:internal/errors", "node:internal/globals/encoding", "node:internal/globals/abort" } } },
@@ -357,11 +450,14 @@ pub const modules = [_]NodeModule{
     .{ .name = "fs", .native = .{ .exports = &fs_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:events", "node:internal/globals/process", "node:url" } } },
     .{ .name = "fs/promises", .native = .{ .exports = &fs_promises_exports, .dependencies = &.{"node:fs"} } },
     .{ .name = "module", .native = .{ .exports = &.{ "default", "Module", "builtinModules", "createRequire", "isBuiltin" }, .dependencies = &.{"node:internal/commonjs"} } },
+    .{ .name = "net", .native = .{ .exports = &net_exports, .dependencies = &.{ "node:internal/errors", "node:events", "node:buffer", "node:stream", "node:internal/globals/process" } } },
     .{ .name = "os", .native = .{ .exports = &os_exports, .dependencies = &.{ "node:internal/errors", "node:buffer" } } },
     .{ .name = "path", .native = .{ .exports = &path_exports, .dependencies = &.{} } },
     .{ .name = "path/posix", .native = .{ .exports = &path_half_exports, .dependencies = &.{"node:path"} } },
     .{ .name = "path/win32", .native = .{ .exports = &path_half_exports, .dependencies = &.{"node:path"} } },
-    .{ .name = "perf_hooks", .native = .{ .exports = &.{ "default", "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "eventLoopUtilization", "timerify", "createHistogram", "performance" }, .dependencies = &.{ "node:internal/globals/performance", "node:internal/histogram" } } },
+    .{ .name = "perf_hooks", .native = .{ .exports = &.{ "default", "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceResourceTiming", "monitorEventLoopDelay", "eventLoopUtilization", "timerify", "createHistogram", "createSlidingWindowHistogram", "importHistogram", "performance", "constants" }, .dependencies = &.{"node:internal/globals/performance"} } },
+    .{ .name = "readline", .native = .{ .exports = &.{ "default", "Interface", "clearLine", "clearScreenDown", "createInterface", "cursorTo", "emitKeypressEvents", "moveCursor", "promises" }, .dependencies = &.{ "node:internal/errors", "node:events", "node:buffer", "node:string_decoder", "node:stream" } } },
+    .{ .name = "readline/promises", .native = .{ .exports = &.{ "default", "Interface", "Readline", "createInterface" }, .dependencies = &.{"node:readline"} } },
     .{ .name = "process", .native = .{ .exports = &process_exports, .dependencies = &.{"node:internal/globals/process"} } },
     .{ .name = "querystring", .native = .{ .exports = &.{ "default", "unescapeBuffer", "unescape", "escape", "stringify", "encode", "parse", "decode" }, .dependencies = &.{"node:buffer"} } },
     .{ .name = "stream", .native = .{ .exports = &stream_exports, .dependencies = &.{ "node:events", "node:internal/errors", "node:buffer", "node:string_decoder", "node:internal/globals/process", "node:internal/globals/web-streams" } } },
@@ -369,12 +465,17 @@ pub const modules = [_]NodeModule{
     .{ .name = "stream/promises", .native = .{ .exports = &.{ "default", "finished", "pipeline" }, .dependencies = &.{"node:stream"} } },
     .{ .name = "stream/web", .native = .{ .exports = &stream_web_exports, .dependencies = &.{"node:internal/globals/web-streams"} } },
     .{ .name = "string_decoder", .native = .{ .exports = &.{ "default", "StringDecoder" }, .dependencies = &.{ "node:buffer", "node:internal/buffer-binding", "node:internal/errors" } } },
+    .{ .name = "tty", .native = .{ .exports = &.{ "default", "isatty", "ReadStream", "WriteStream" }, .dependencies = &.{ "node:internal/errors", "node:stream", "node:buffer" } } },
     .{ .name = "timers", .native = .{ .exports = &.{ "default", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "promises" }, .dependencies = &.{"node:timers/promises"}, .global_modules = all_global_modules } },
     .{ .name = "timers/promises", .native = .{ .exports = &.{ "default", "setTimeout", "setImmediate", "setInterval", "scheduler" }, .dependencies = &.{"node:internal/errors"}, .global_modules = all_global_modules } },
-    .{ .name = "util", .native = .{ .exports = &.{ "inspect", "format", "formatWithOptions", "stripVTControlCharacters", "styleText", "inherits", "callbackify", "promisify", "deprecate", "debuglog", "debug", "convertProcessSignalToExitCode", "getSystemErrorMap", "getSystemErrorName", "getSystemErrorMessage", "parseEnv", "isDeepStrictEqual", "isPartialDeepStrictEqual", "markPromiseAsHandled", "aborted", "transferableAbortSignal", "transferableAbortController", "types", "debounce", "throttle", "MIMEType", "MIMEParams", "parseArgs", "diff", "TextEncoder", "TextDecoder", "default" }, .dependencies = &.{ "node:internal/errors", "node:internal/warnings", "node:util/types", "node:internal/util/comparisons", "node:internal/util/debounce", "node:internal/util/throttle", "node:internal/mime", "node:internal/util/parse_args/parse_args", "node:internal/util/diff", "node:timers" }, .global_modules = all_global_modules } },
+    .{ .name = "util", .native = .{ .exports = &.{ "inspect", "format", "formatWithOptions", "stripVTControlCharacters", "styleText", "inherits", "callbackify", "promisify", "deprecate", "debuglog", "debug", "convertProcessSignalToExitCode", "getSystemErrorMap", "getSystemErrorName", "getSystemErrorMessage", "parseEnv", "isDeepStrictEqual", "isPartialDeepStrictEqual", "markPromiseAsHandled", "aborted", "transferableAbortSignal", "transferableAbortController", "types", "debounce", "throttle", "MIMEType", "MIMEParams", "parseArgs", "diff", "TextEncoder", "TextDecoder", "getCallSites", "setTraceSigInt", "_errnoException", "_exceptionWithHostPort", "default" }, .dependencies = &.{ "node:internal/errors", "node:internal/warnings", "node:util/types", "node:internal/util/comparisons", "node:internal/util/debounce", "node:internal/util/throttle", "node:internal/mime", "node:internal/util/parse_args/parse_args", "node:internal/util/diff", "node:timers" }, .global_modules = all_global_modules } },
     .{ .name = "url", .native = .{ .exports = &url_exports, .dependencies = &.{ "node:internal/globals/url", "node:internal/errors", "node:buffer" } } },
     .{ .name = "util/types", .native = .{ .exports = &util_types_exports, .dependencies = &.{"node:internal/util/types"} } },
+    .{ .name = "test", .native = .{ .exports = &.{ "default", "expectFailure", "skip", "todo", "only", "after", "afterEach", "before", "beforeEach", "describe", "getTestContext", "it", "run", "suite", "test", "mock", "snapshot", "assert" }, .dependencies = &.{ "node:internal/errors", "node:assert/strict", "node:internal/globals/process", "node:util", "node:fs", "node:stream", "node:async_hooks", "node:os" } } },
+    .{ .name = "sqlite", .native = .{ .exports = &sqlite_exports, .dependencies = &.{ "node:internal/errors", "node:url" } } },
     .{ .name = "zlib", .native = .{ .exports = &zlib_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:fs", "node:internal/globals/process" } } },
+    .{ .name = "http", .native = .{ .exports = &http_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:events", "node:internal/globals/process", "node:net", "node:url" } } },
+    .{ .name = "https", .native = .{ .exports = &https_exports, .dependencies = &.{"node:http"} } },
 };
 
 //
@@ -411,7 +512,7 @@ pub const global_modules = [_]GlobalModule{
     .{ .name = "internal/globals/dom-exception", .globals = &.{"DOMException"} },
     .{ .name = "internal/globals/encoding", .globals = &.{ "TextEncoder", "TextDecoder", "atob", "btoa" } },
     .{ .name = "internal/globals/event-target", .globals = &.{ "Event", "EventTarget", "CustomEvent", "ErrorEvent", "MessageEvent", "CloseEvent" } },
-    .{ .name = "internal/globals/performance", .globals = &.{ "performance", "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList" } },
+    .{ .name = "internal/globals/performance", .globals = &.{ "performance", "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceResourceTiming" } },
     .{ .name = "internal/globals/process", .globals = &.{"process"} },
     .{ .name = "internal/globals/url", .globals = &.{ "URL", "URLPattern", "URLSearchParams" } },
     .{ .name = "internal/globals/web-streams", .globals = &web_stream_global_names },
