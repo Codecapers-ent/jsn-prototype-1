@@ -302,6 +302,10 @@ pub fn set_prototype_of(rt: *Runtime, object: Value, prototype: Value) Thrown!bo
     if (object_layout.class_of(object) == .module_namespace) {
         return false;
     }
+    // Object.prototype is an immutable prototype exotic object: only its own prototype stays.
+    if (object == runtime_state.intrinsic(rt, .object_prototype)) {
+        return false;
+    }
     if (target.header.flags & object_flag.extensible == 0) {
         return false;
     }
@@ -335,6 +339,10 @@ pub fn is_extensible(rt: *Runtime, object: Value) Thrown!bool {
 pub fn prevent_extensions(rt: *Runtime, object: Value) Thrown!bool {
     if (object_layout.class_of(object) == .proxy) {
         return proxy.prevent_extensions(rt, object);
+    }
+    // A TypedArray whose length can change can't be made non-extensible, so freeze throws.
+    if (object_layout.class_of(object) == .typed_array and !typed_array_object.is_fixed_length(typed_array_object.typed_array_of(object))) {
+        return false;
     }
     object_layout.object_of(object).header.flags &= ~object_flag.extensible;
     return true;

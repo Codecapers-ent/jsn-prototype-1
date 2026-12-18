@@ -10,6 +10,8 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const elements = @import("../typed-array-elements.zig");
 const errors = @import("../errors.zig");
+const event_loop = @import("../event-loop.zig");
+const function = @import("../function.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const promise = @import("../promise.zig");
@@ -26,6 +28,7 @@ const Runtime = runtime_state.Runtime;
 const Thrown = runtime_state.Thrown;
 const TypedArrayObject = typed_array_module.TypedArrayObject;
 const Value = value_module.Value;
+const assert = std.debug.assert;
 const argument = define.argument;
 const attribute = property_table.attribute;
 const undefined_value = value_module.undefined_value;
@@ -285,8 +288,9 @@ pub fn wait(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 //
 // Atomics.waitAsync(typedArray, index, value, timeout) (25.4.16): { async, value }. A wait that
-// would block gets a promise; a finite timeout fulfills it with "timed-out" at once, and an infinite
-// one joins the waiter list of its buffer and byte index, pending until Atomics.notify wakes it.
+// would block gets a promise and joins the waiter list of its buffer and byte index, pending until
+// Atomics.notify wakes it with "ok". A finite timeout also starts a timer that fulfills it with
+// "timed-out" when no notify came first.
 //
 pub fn wait_async(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const setup = try wait_setup(rt, call);
@@ -298,11 +302,11 @@ pub fn wait_async(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         if (setup.timeout > 0) {
             is_async = true;
             const pending = promise.create_intrinsic_promise(rt);
+            var timer = undefined_value;
             if (std.math.isFinite(setup.timeout)) {
-                promise.fulfill_promise(rt, pending, value);
-            } else {
-                add_waiter(rt, setup.buffer, setup.byte_index, pending);
+                timer = start_wait_timer(rt, pending, setup.timeout);
             }
+            add_waiter(rt, setup.buffer, setup.byte_index, pending, timer);
             value = pending;
         }
     }
@@ -312,19 +316,67 @@ pub fn wait_async(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Appends a waitAsync waiter to the agent's waiter list (each waiter is three elements: the buffer,
-// the byte index and the pending promise).
+// Starts the timer of a waitAsync with a finite timeout, which calls wait_timed_out with the
+// pending promise. A timeout beyond what a timer can wait waits that long. The timer does not keep
+// the program running.
 //
-pub fn add_waiter(rt: *Runtime, buffer: Value, byte_index: u64, pending: Value) void {
+pub fn start_wait_timer(rt: *Runtime, pending: Value, timeout: f64) Value {
+    assert(timeout > 0);
+    assert(std.math.isFinite(timeout));
+    const callback = function.create_native_function(rt, &wait_timed_out, function.native_name(rt, ""), 1, .{});
+    const arguments = array_module.create_array(rt, 0);
+    array_module.append(rt, arguments, pending);
+    const delay = event_loop.clamp_delay(@min(@max(timeout, 1), event_loop.delay_max));
+    const timer = event_loop.start_timer(rt, callback, delay, arguments, false);
+    // As in node, a pending wait does not keep the program running.
+    event_loop.set_timer_referenced(rt, timer, false);
+    return timer;
+}
+
+//
+// The timer callback of a waitAsync: fulfills the pending promise with "timed-out" when it is
+// still on the waiter list, and takes it off.
+//
+pub fn wait_timed_out(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = callee;
+    _ = this;
+    _ = new_target;
+    const pending = function.argument_at(function.arguments_slice(argument_count, arguments), 0);
+    const list = runtime_state.intrinsic(rt, .atomics_waiter_list);
+    const waiters = array_module.dense_elements_of(list);
+    var position: usize = 0;
+    while (position + waiter_words <= waiters.len) : (position += waiter_words) {
+        if (waiters[position + 2] == pending) {
+            const tail = waiters.len - position - waiter_words;
+            std.mem.copyForwards(Value, waiters[position..][0..tail], waiters[position + waiter_words ..][0..tail]);
+            _ = array_module.truncate(rt, list, waiters.len - waiter_words);
+            promise.fulfill_promise(rt, pending, string.string_from_latin1(rt, "timed-out"));
+            break;
+        }
+    }
+    return undefined_value;
+}
+
+//
+// The elements of one waiter on the agent's waiter list: the buffer, the byte index, the pending
+// promise and its timeout timer (undefined when it waits forever).
+//
+pub const waiter_words = 4;
+
+//
+// Appends a waitAsync waiter to the agent's waiter list.
+//
+pub fn add_waiter(rt: *Runtime, buffer: Value, byte_index: u64, pending: Value, timer: Value) void {
     const list = runtime_state.intrinsic(rt, .atomics_waiter_list);
     array_module.append(rt, list, buffer);
     array_module.append(rt, list, value_module.from_number(@floatFromInt(byte_index)));
     array_module.append(rt, list, pending);
+    array_module.append(rt, list, timer);
 }
 
 //
 // Wakes up to `count` waiters on `buffer` at `byte_index`, oldest first, fulfilling each one's
-// promise with "ok", and removes them from the list. Returns how many it woke.
+// promise with "ok", stopping its timer, and removes them from the list. Returns how many it woke.
 //
 pub fn wake_waiters(rt: *Runtime, buffer: Value, byte_index: u64, count: f64) u64 {
     const list = runtime_state.intrinsic(rt, .atomics_waiter_list);
@@ -333,17 +385,18 @@ pub fn wake_waiters(rt: *Runtime, buffer: Value, byte_index: u64, count: f64) u6
     var woken: u64 = 0;
     var kept: usize = 0;
     var position: usize = 0;
-    while (position + 3 <= waiters.len) : (position += 3) {
+    while (position + waiter_words <= waiters.len) : (position += waiter_words) {
         const matches = waiters[position] == buffer and waiters[position + 1] == index_value;
         if (matches and @as(f64, @floatFromInt(woken)) < count) {
             woken += 1;
+            if (waiters[position + 3] != undefined_value) {
+                event_loop.clear_timer(rt, waiters[position + 3]);
+            }
             promise.fulfill_promise(rt, waiters[position + 2], string.string_from_latin1(rt, "ok"));
             continue;
         }
-        waiters[kept] = waiters[position];
-        waiters[kept + 1] = waiters[position + 1];
-        waiters[kept + 2] = waiters[position + 2];
-        kept += 3;
+        std.mem.copyForwards(Value, waiters[kept..][0..waiter_words], waiters[position..][0..waiter_words]);
+        kept += waiter_words;
     }
     _ = array_module.truncate(rt, list, kept);
     return woken;

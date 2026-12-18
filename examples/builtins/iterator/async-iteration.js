@@ -45,3 +45,24 @@ const manual = {
 for await (const value of manual) {
   console.log("manual " + value)
 }
+
+// yield* over a sync iterator closes it when a value it yields is a rejected promise.
+{
+  const source = {
+    [Symbol.iterator]() {
+      return {
+        next: () => ({ value: Promise.reject(new Error("rejected value")), done: false }),
+        return() {
+          console.log("sync iterator closed")
+          return {}
+        },
+      }
+    },
+  }
+  async function* delegate() {
+    yield* source
+  }
+  delegate()
+    .next()
+    .catch((error) => console.log("next rejected: " + error.message))
+}

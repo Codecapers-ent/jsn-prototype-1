@@ -129,6 +129,18 @@ pub fn is_length_tracking(typed_array: *const TypedArrayObject) bool {
 }
 
 //
+// IsTypedArrayFixedLength: the view has a set length over a buffer that can't shrink, which is
+// a fixed-length or a shared one.
+//
+pub fn is_fixed_length(typed_array: *const TypedArrayObject) bool {
+    if (is_length_tracking(typed_array)) {
+        return false;
+    }
+    const buffer = viewed_buffer(typed_array);
+    return !buffer_module.is_resizable(buffer) or buffer_module.is_shared(buffer);
+}
+
+//
 // IsTypedArrayOutOfBounds: the buffer is detached, or the view no longer fits in its bytes.
 //
 pub fn is_out_of_bounds(typed_array: *const TypedArrayObject) bool {

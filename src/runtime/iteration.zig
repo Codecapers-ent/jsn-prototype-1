@@ -213,6 +213,40 @@ pub fn step(rt: *Runtime, record_value: Value) Thrown!Value {
 }
 
 //
+// IteratorStep alone: advances the iterator and reports whether it is done, without reading the
+// result's value. Iterator.prototype.drop skips values this way, so a value getter never runs.
+//
+pub fn step_skipping_value(rt: *Runtime, record_value: Value) Thrown!bool {
+    const record = object_layout.layout_of(IteratorRecordObject, record_value);
+    assert(record.is_async != record_async);
+    if (record.done != 0) {
+        return true;
+    }
+    if (record.fast_array != 0) {
+        if (record.index >= array.length_of(record.iterator)) {
+            record.done = 1;
+            return true;
+        }
+        record.index += 1;
+        return false;
+    }
+    record.done = 1;
+    const result = try function.call(rt, record.next_method, record.iterator, &.{});
+    if (!value_module.is_object(result)) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Iterator result ");
+        errors.append_value(rt, &message, result);
+        errors.append_text(rt, &message, " is not an object");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    if (conversions.to_boolean(try object.get_named(rt, result, .done))) {
+        return true;
+    }
+    record.done = 0;
+    return false;
+}
+
+//
 // IteratorClose for a normal completion: calls the iterator's `return` (awaiting it for an async
 // record) and throws when it throws or returns a non-object.
 //

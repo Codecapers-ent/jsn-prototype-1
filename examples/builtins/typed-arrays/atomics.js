@@ -32,3 +32,15 @@ for (const action of [
   }
 }
 console.log(Object.prototype.toString.call(Atomics))
+
+// waitAsync with a timeout waits for a notify, or reports "timed-out" once the time passes. A
+// pending wait does not keep the program running, so a timer does here.
+{
+  setTimeout(() => console.log("timer done"), 50)
+  const shared = new Int32Array(new SharedArrayBuffer(8))
+  const woken = Atomics.waitAsync(shared, 0, 0, 1000)
+  const timed = Atomics.waitAsync(shared, 1, 0, 5)
+  woken.value.then((outcome) => console.log("notified wait:", outcome))
+  timed.value.then((outcome) => console.log("timed wait:", outcome))
+  console.log("woken:", Atomics.notify(shared, 0))
+}

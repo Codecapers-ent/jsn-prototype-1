@@ -138,8 +138,27 @@ pub fn significant_digits(gpa: Allocator, number: f64, count: u32) Allocator.Err
             exponent -= 1;
             continue;
         }
-        return .{ .digits = digits, .exponent = exponent };
+        return prefer_lower_exponent(gpa, number, count, .{ .digits = digits, .exponent = exponent });
     }
+}
+
+//
+// When a number just below a power of ten rounds up to 1000..., the exponent below it can also
+// give `count` digits, as 9.99..., and that pair lies closer to the number.
+//
+pub fn prefer_lower_exponent(gpa: Allocator, number: f64, count: u32, found: Significant) Allocator.Error!Significant {
+    assert(found.digits.len == count);
+    if (found.digits[0] != '1' or std.mem.indexOfNone(u8, found.digits[1..], "0") != null) {
+        return found;
+    }
+    const exponent = found.exponent - 1;
+    const lower = try scaled_digits(gpa, number, @as(i32, @intCast(count)) - 1 - exponent);
+    if (lower.len != count) {
+        gpa.free(lower);
+        return found;
+    }
+    gpa.free(found.digits);
+    return .{ .digits = lower, .exponent = exponent };
 }
 
 //

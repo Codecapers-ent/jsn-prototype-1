@@ -57,3 +57,15 @@ console.log(Object.isFrozen(Object.preventExtensions({})))
 const frozenArray = Object.freeze([1, 2])
 attempt("push to frozen array", () => frozenArray.push(3))
 console.log(frozenArray.length)
+
+// A typed array over a resizable buffer can change length, so it stays extensible.
+{
+  const view = new Uint8Array(new ArrayBuffer(4, { maxByteLength: 8 }), 0, 0)
+  console.log("prevent extensions:", Reflect.preventExtensions(view), Object.isExtensible(view))
+  try {
+    Object.freeze(view)
+  } catch (error) {
+    console.log("freeze: " + error.constructor.name)
+  }
+  console.log("Object.prototype's prototype:", Reflect.setPrototypeOf(Object.prototype, {}))
+}

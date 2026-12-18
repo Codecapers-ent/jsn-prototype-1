@@ -732,7 +732,10 @@ pub fn helper_return(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (helper.state == helper_state.completed) {
         return generator.create_iter_result(rt, undefined_value, true);
     }
-    helper.state = helper_state.executing;
+    // A helper that never started is completed before its iterator closes; one suspended at a
+    // yield stays executing while it closes, so a next() or return() from inside throws.
+    const started = helper.state != helper_state.suspended_start;
+    helper.state = if (started) helper_state.executing else helper_state.completed;
     if (helper.inner != undefined_value) {
         const inner = helper.inner;
         helper.inner = undefined_value;
@@ -742,8 +745,8 @@ pub fn helper_return(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             return error.Thrown;
         };
     }
-    helper.state = helper_state.completed;
     // concat has no underlying iterator, only the inner one.
+    defer helper.state = helper_state.completed;
     if (helper.underlying != undefined_value) try close_helper_iterator(rt, helper.underlying);
     return generator.create_iter_result(rt, undefined_value, true);
 }
@@ -827,8 +830,7 @@ pub fn helper_step(rt: *Runtime, helper: *IteratorHelperObject) Thrown!Value {
                 if (remaining != std.math.inf(f64)) {
                     helper.remaining = value_module.from_number(remaining - 1);
                 }
-                const skipped = try iteration.step(rt, record);
-                if (skipped == empty_value) {
+                if (try iteration.step_skipping_value(rt, record)) {
                     return empty_value;
                 }
             }

@@ -6,7 +6,9 @@ const std = @import("std");
 const atomics = @import("atomics.zig");
 const bigint = @import("../bigint.zig");
 const buffer_module = @import("../typed-array-buffer.zig");
+const array_module = @import("../array.zig");
 const define = @import("define.zig");
+const event_loop = @import("../event-loop.zig");
 const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
 const promise = @import("../promise.zig");
@@ -133,7 +135,15 @@ test "Atomics.wait, waitAsync, notify, isLockFree and pause on one agent" {
     try testing.expect(is_string(rt, try object.get_property(rt, immediate, value_key), "timed-out"));
     const timed = try atomics.wait_async(rt, &make_call(&.{ shared, number(0), number(0), number(10) }));
     try testing.expectEqual(value_module.from_boolean(true), try object.get_property(rt, timed, async_key));
-    try testing.expect(promise.is_promise(try object.get_property(rt, timed, value_key)));
+    const timed_promise = try object.get_property(rt, timed, value_key);
+    try testing.expect(promise.is_promise(timed_promise));
+    // The timed waiter stays pending until its timer fires, which then takes it off the list.
+    try testing.expectEqual(@as(u64, 0), promise.promise_of(timed_promise).state);
+    const timer_arguments = [_]Value{timed_promise};
+    _ = atomics.wait_timed_out(rt, undefined_value, undefined_value, 1, &timer_arguments, undefined_value);
+    try testing.expectEqual(@as(u64, 1), promise.promise_of(timed_promise).state);
+    try testing.expect(is_string(rt, promise.promise_of(timed_promise).result, "timed-out"));
+    _ = atomics.wait_timed_out(rt, undefined_value, undefined_value, 1, &timer_arguments, undefined_value);
     const forever = try atomics.wait_async(rt, &make_call(&.{ shared, number(0), number(0) }));
     try testing.expect(promise.is_promise(try object.get_property(rt, forever, value_key)));
 
@@ -157,6 +167,24 @@ test "Atomics.wait, waitAsync, notify, isLockFree and pause on one agent" {
     try testing.expectError(error.Thrown, atomics.pause(rt, &make_call(&.{number(1.5)})));
     try testing.expectError(error.Thrown, atomics.pause(rt, &make_call(&.{number(std.math.inf(f64))})));
     try testing.expectError(error.Thrown, atomics.pause(rt, &make_call(&.{value_module.from_boolean(true)})));
+}
+
+test "Atomics.notify stops the timer of a waitAsync it wakes" {
+    var platform: platform_module.Platform = undefined;
+    const rt = value_array_test.create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const shared = try make_array(rt, .int32, 1, true);
+    const before = rt.referenced_timer_count;
+    const timed = try atomics.wait_async(rt, &make_call(&.{ shared, number(0), number(0), number(1000) }));
+    // The timer does not keep the program running, and notify stops it.
+    try testing.expectEqual(before, rt.referenced_timer_count);
+    const waiters = array_module.dense_elements_of(runtime_state.intrinsic(rt, .atomics_waiter_list));
+    const timer = waiters[waiters.len - 1];
+    try testing.expect(event_loop.find_timer(rt, timer) != null);
+    try testing.expectEqual(number(1), try atomics.notify(rt, &make_call(&.{ shared, number(0) })));
+    try testing.expect(event_loop.find_timer(rt, timer) == null);
+    const timed_promise = try object.get_property(rt, timed, define.key_of(rt, "value"));
+    try testing.expect(is_string(rt, promise.promise_of(timed_promise).result, "ok"));
 }
 
 test "Atomics is installed with its functions and tag" {

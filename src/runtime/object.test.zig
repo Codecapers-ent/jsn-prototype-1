@@ -56,6 +56,17 @@ test "set_prototype_of to the same prototype succeeds even when not extensible" 
     try testing.expect(!try object.set_prototype_of(rt, target, value_module.null_value));
 }
 
+test "set_prototype_of keeps Object.prototype's prototype, which is immutable" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
+    try testing.expect(try object.set_prototype_of(rt, object_prototype, value_module.null_value));
+    try testing.expect(!try object.set_prototype_of(rt, object_prototype, object.create_object(rt, value_module.null_value)));
+    try testing.expectEqual(value_module.null_value, try object.get_prototype_of(rt, object_prototype));
+}
+
 test "String wrapper objects: own index properties, define, delete and keys" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();

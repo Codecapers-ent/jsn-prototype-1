@@ -103,3 +103,39 @@ try {
   console.log("reduce of nothing: " + error.constructor.name)
 }
 console.log(naturals().take(0).toArray().length, typeof Iterator.prototype.map)
+
+// A helper suspended at a yield is still running while its iterator closes, so a call back
+// into it throws; drop never reads the values it skips.
+{
+  let helper
+  const underlying = {
+    next: () => ({ value: 1, done: false }),
+    return() {
+      try {
+        helper.next()
+      } catch (error) {
+        console.log("next while closing: " + error.constructor.name)
+      }
+      return {}
+    },
+    __proto__: Iterator.prototype,
+  }
+  helper = underlying.map((x) => x)
+  helper.next()
+  helper.return()
+  const counted = {
+    count: 0,
+    next() {
+      const self = this
+      return {
+        done: false,
+        get value() {
+          self.count += 1
+          return 7
+        },
+      }
+    },
+    __proto__: Iterator.prototype,
+  }
+  console.log(counted.drop(3).next().value, "values read:", counted.count)
+}
