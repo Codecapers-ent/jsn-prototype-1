@@ -117,6 +117,8 @@ pub fn create_runtime(platform: *const Platform, stack_base: u64) *Runtime {
         slot.* = symbol.create_symbol(rt, string.string_from_latin1(rt, description));
     }
     registry.install_builtins(rt);
+    // The realm is ready: the moment performance.nodeTiming reports as `environment`.
+    rt.milestones.environment = platform_module.monotonic_nanoseconds(&rt.platform);
     return rt;
 }
 

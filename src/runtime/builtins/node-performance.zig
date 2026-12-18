@@ -4,15 +4,21 @@
 // lib/internal/perf/performance.js, performance_entry.js, usertiming.js and utils.js and the
 // entry buffers of observe.js, and node:perf_hooks, which gives them as a module, as
 // lib/perf_hooks.js does. `performance.now()` counts milliseconds from the time origin, the
-// moment the program's event loop started, and `performance.timeOrigin` is that moment on the
+// moment the runtime started, and `performance.timeOrigin` is that moment on the
 // wall clock. Marks and measures go into node's global buffers, which getEntries,
 // getEntriesByName and getEntriesByType read, sorted by start time.
 //
+// `performance.nodeTiming` is nodetiming.js's PerformanceNodeTiming and
+// `performance.eventLoopUtilization` is event_loop_utilization.js, both read from the
+// milestones the runtime records. jsn has no separate start of Node.js or V8, so nodeStart and
+// v8Start are the time origin, 0; environment is when the realm was ready, bootstrapComplete
+// when the globals were, loopStart and loopExit when the event loop started and ran out of
+// work, and idleTime the time the loop spent sleeping. nodeTiming has no uvMetricsInfo or
+// uvMetricsInfoBigInt, since jsn's loop is not libuv's.
+//
 // Not translated yet, as docs/scope.md lists: PerformanceObserver and the observers an entry
-// is queued for, PerformanceResourceTiming and markResourceTiming, nodeTiming (so a mark name
-// such as 'nodeStart' is looked up as an ordinary mark), eventLoopUtilization, timerify, the
-// histograms, monitorEventLoopDelay, toJSON and the util.inspect form of the performance
-// object, and the 'resourcetimingbufferfull' event. node-modules.zig evaluates the modules by
+// is queued for, PerformanceResourceTiming and markResourceTiming, timerify, the histograms,
+// monitorEventLoopDelay and the 'resourcetimingbufferfull' event. node-modules.zig evaluates the modules by
 // calling evaluate_performance_globals and evaluate_perf_hooks here. docs/node-modules.md
 // explains how native modules work.
 //
@@ -32,6 +38,7 @@ const platform_module = @import("../platform.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const symbol = @import("../symbol.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -52,6 +59,7 @@ pub const export_names = [_][]const u8{
     "PerformanceEntry",
     "PerformanceMark",
     "PerformanceMeasure",
+    "eventLoopUtilization",
     "performance",
 };
 
@@ -65,6 +73,7 @@ pub const perf_hooks_export_names = [_][]const u8{
     "PerformanceEntry",
     "PerformanceMark",
     "PerformanceMeasure",
+    "eventLoopUtilization",
     "performance",
 };
 
@@ -161,10 +170,19 @@ pub fn create_performance(rt: *Runtime, state: Value, event_target: Value) Throw
     node_shared.state_set(rt, state, "PerformanceMark", mark_class);
     const measure_class = try create_detail_class(rt, state, entry_class, "PerformanceMeasure", construct_measure, 0);
     node_shared.state_set(rt, state, "PerformanceMeasure", measure_class);
-    const performance_class = try create_performance_class(rt, state, event_target);
+    const node_timing_class = create_node_timing_class(rt, state, entry_class, inspect_key);
+    node_shared.state_set(rt, state, "PerformanceNodeTiming", node_timing_class);
+    const node_timing = try function.construct(rt, node_timing_class, &.{}, node_timing_class);
+    node_shared.state_set(rt, state, "nodeTiming", node_timing);
+    const utilization = node_shared.make_plain_function(rt, event_loop_utilization, "eventLoopUtilization", 2, state);
+    node_shared.state_set(rt, state, "eventLoopUtilization", utilization);
+    const performance_class = try create_performance_class(rt, state, event_target, inspect_key);
     node_shared.state_set(rt, state, "Performance", performance_class);
     const performance = try function.construct(rt, event_target, &.{}, performance_class);
     assert(value_module.is_object(performance));
+    // createPerformance marks the object as node's does, with an enumerable own symbol.
+    const brand = symbol.create_symbol(rt, node_shared.text_value(rt, "performance"));
+    try object.create_data_property_or_throw(rt, performance, brand, value_module.true_value);
     node_shared.state_set(rt, state, "performance", performance);
 }
 
@@ -251,7 +269,7 @@ pub fn create_detail_class(
 // Makes the Performance class, extending EventTarget, with its enumerable methods and
 // timeOrigin getter, in node's order, and Symbol.toStringTag.
 //
-pub fn create_performance_class(rt: *Runtime, state: Value, event_target: Value) Thrown!Value {
+pub fn create_performance_class(rt: *Runtime, state: Value, event_target: Value, inspect_key: Value) Thrown!Value {
     const target_prototype = try node_shared.property(rt, event_target, "prototype");
     const prototype = object.create_object(rt, target_prototype);
     const constructor = node_shared.create_class(rt, construct_performance, "Performance", 0, prototype, event_target, state);
@@ -266,7 +284,16 @@ pub fn create_performance_class(rt: *Runtime, state: Value, event_target: Value)
     _ = node_shared.define_method_on(rt, prototype, "now", performance_now, 0, state, true);
     _ = node_shared.define_method_on(rt, prototype, "setResourceTimingBufferSize", set_resource_timing_buffer_size, 1, state, true);
     node_shared.define_accessor_on(rt, prototype, "timeOrigin", time_origin_getter, null, state, true);
+    _ = node_shared.define_method_on(rt, prototype, "toJSON", performance_to_json, 0, state, true);
+    const inspect_function = define.create_function(rt, performance_inspect, define.key_of(rt, "[nodejs.util.inspect.custom]"), 2);
+    define.slots_of(inspect_function)[0] = state;
+    object.define_property_with_attributes(rt, prototype, inspect_key, inspect_function, attribute.writable | attribute.configurable);
     node_shared.define_tag(rt, prototype, "Performance");
+    const hidden = attribute.writable | attribute.configurable;
+    const utilization = try node_shared.state_get(rt, state, "eventLoopUtilization");
+    object.define_property_with_attributes(rt, prototype, define.key_of(rt, "eventLoopUtilization"), utilization, hidden);
+    const node_timing = try node_shared.state_get(rt, state, "nodeTiming");
+    object.define_property_with_attributes(rt, prototype, define.key_of(rt, "nodeTiming"), node_timing, hidden);
     return constructor;
 }
 
@@ -568,6 +595,10 @@ pub fn get_mark(rt: *Runtime, state: Value, given: Value) Thrown!Value {
         return given;
     }
     const name = try node_shared.to_string_value(rt, given);
+    if (is_node_timing_name(rt, name)) {
+        const node_timing = try node_shared.state_get(rt, state, "nodeTiming");
+        return object.get_property(rt, node_timing, try conversions.to_property_key(rt, name));
+    }
     const timings = try node_shared.state_get(rt, state, "markTimings");
     const time = try node_shared.call_map(rt, timings, "get", &.{name});
     if (time == undefined_value) {
@@ -940,4 +971,234 @@ pub fn set_resource_timing_buffer_size(rt: *Runtime, call: *const NativeCall) Th
 pub fn time_origin_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = try check_performance(rt, call);
     return node_shared.state_get(rt, state, "timeOrigin");
+}
+
+//
+// Makes the PerformanceNodeTiming class, whose one instance is performance.nodeTiming: its
+// prototype's prototype is PerformanceEntry.prototype, as node sets it, and holds toJSON and
+// the util.inspect.custom method that entries use.
+//
+pub fn create_node_timing_class(rt: *Runtime, state: Value, entry_class: Value, inspect_key: Value) Value {
+    const entry_prototype = node_shared.property(rt, entry_class, "prototype") catch unreachable;
+    const prototype = object.create_object(rt, entry_prototype);
+    const constructor = node_shared.create_class(rt, construct_node_timing, "PerformanceNodeTiming", 0, prototype, 0, state);
+    const inspect_function = define.create_function(rt, entry_inspect, define.key_of(rt, "[nodejs.util.inspect.custom]"), 2);
+    define.slots_of(inspect_function)[0] = state;
+    object.define_property_with_attributes(rt, prototype, inspect_key, inspect_function, attribute.writable | attribute.configurable);
+    _ = node_shared.define_method_on(rt, prototype, "toJSON", node_timing_to_json, 0, state, false);
+    return constructor;
+}
+
+//
+// The PerformanceNodeTiming constructor: an object with node's enumerable, configurable
+// name, entryType and startTime values and the getters of its duration, milestones and idle
+// time, as the class's constructor defines them on each instance.
+//
+pub fn construct_node_timing(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(rt, call, "PerformanceNodeTiming");
+    const state = node_shared.state_of(call);
+    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
+    const prototype = try node_shared.prototype_from_new_target(rt, call, object_prototype);
+    const made = object.create_object(rt, prototype);
+    const shown = attribute.enumerable | attribute.configurable;
+    const node_text = node_shared.text_value(rt, "node");
+    object.define_property_with_attributes(rt, made, define.key_of(rt, "name"), node_text, shown);
+    object.define_property_with_attributes(rt, made, define.key_of(rt, "entryType"), node_text, shown);
+    object.define_property_with_attributes(rt, made, define.key_of(rt, "startTime"), value_module.from_number(0), shown);
+    node_shared.define_accessor_on(rt, made, "duration", node_timing_duration, null, state, true);
+    node_shared.define_accessor_on(rt, made, "nodeStart", node_start_getter, null, state, true);
+    node_shared.define_accessor_on(rt, made, "v8Start", node_start_getter, null, state, true);
+    node_shared.define_accessor_on(rt, made, "environment", environment_getter, null, state, true);
+    node_shared.define_accessor_on(rt, made, "loopStart", loop_start_getter, null, state, true);
+    node_shared.define_accessor_on(rt, made, "loopExit", loop_exit_getter, null, state, true);
+    node_shared.define_accessor_on(rt, made, "bootstrapComplete", bootstrap_complete_getter, null, state, true);
+    node_shared.define_accessor_on(rt, made, "idleTime", idle_time_getter, null, state, true);
+    return made;
+}
+
+//
+// Returns a milestone as getMilestoneTimestamp does: its milliseconds since the time
+// origin, or -1 when the program has not reached it.
+//
+pub fn milestone_timestamp(rt: *Runtime, reading: u64) f64 {
+    if (reading == 0) {
+        return -1;
+    }
+    const since = reading -| rt.loop_start_nanoseconds;
+    return @as(f64, @floatFromInt(since)) / 1_000_000.0;
+}
+
+//
+// Returns the milliseconds the event loop has spent waiting, as loopIdleTime does.
+//
+pub fn idle_milliseconds(rt: *Runtime) f64 {
+    return @as(f64, @floatFromInt(rt.milestones.loop_idle_nanoseconds)) / 1_000_000.0;
+}
+
+//
+// nodeTiming.duration: the milliseconds since the time origin, as now() gives them.
+//
+pub fn node_timing_duration(rt: *Runtime, _: *const NativeCall) Thrown!Value {
+    return value_module.from_number(now_milliseconds(rt));
+}
+
+//
+// nodeTiming.nodeStart and v8Start: the time origin itself, 0, since jsn starts as one.
+//
+pub fn node_start_getter(rt: *Runtime, _: *const NativeCall) Thrown!Value {
+    return value_module.from_number(milestone_timestamp(rt, rt.loop_start_nanoseconds));
+}
+
+//
+// nodeTiming.environment: when the realm was ready.
+//
+pub fn environment_getter(rt: *Runtime, _: *const NativeCall) Thrown!Value {
+    return value_module.from_number(milestone_timestamp(rt, rt.milestones.environment));
+}
+
+//
+// nodeTiming.loopStart: when the event loop started, or -1 before it has.
+//
+pub fn loop_start_getter(rt: *Runtime, _: *const NativeCall) Thrown!Value {
+    return value_module.from_number(milestone_timestamp(rt, rt.milestones.loop_start));
+}
+
+//
+// nodeTiming.loopExit: when the event loop ran out of work, or -1 before it has.
+//
+pub fn loop_exit_getter(rt: *Runtime, _: *const NativeCall) Thrown!Value {
+    return value_module.from_number(milestone_timestamp(rt, rt.milestones.loop_exit));
+}
+
+//
+// nodeTiming.bootstrapComplete: when the globals were ready, before the entry module ran.
+//
+pub fn bootstrap_complete_getter(rt: *Runtime, _: *const NativeCall) Thrown!Value {
+    return value_module.from_number(milestone_timestamp(rt, rt.milestones.bootstrap_complete));
+}
+
+//
+// nodeTiming.idleTime: the milliseconds the event loop has spent waiting.
+//
+pub fn idle_time_getter(rt: *Runtime, _: *const NativeCall) Thrown!Value {
+    return value_module.from_number(idle_milliseconds(rt));
+}
+
+//
+// nodeTiming.toJSON(): a plain object of its fields, read from `this`, in node's order.
+//
+pub fn node_timing_to_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = object.create_plain_object(rt);
+    const node_text = node_shared.text_value(rt, "node");
+    try object.create_data_property_or_throw(rt, made, define.key_of(rt, "name"), node_text);
+    try object.create_data_property_or_throw(rt, made, define.key_of(rt, "entryType"), node_text);
+    const fields = [_][]const u8{
+        "startTime",
+        "duration",
+        "nodeStart",
+        "v8Start",
+        "bootstrapComplete",
+        "environment",
+        "loopStart",
+        "loopExit",
+        "idleTime",
+    };
+    for (fields) |name| {
+        const value = try get_value(rt, call.this, name);
+        try object.create_data_property_or_throw(rt, made, define.key_of(rt, name), value);
+    }
+    return made;
+}
+
+//
+// performance.toJSON(): its nodeTiming, timeOrigin and a fresh eventLoopUtilization().
+//
+pub fn performance_to_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = try check_performance(rt, call);
+    const made = object.create_plain_object(rt);
+    const node_timing = try get_value(rt, call.this, "nodeTiming");
+    try object.create_data_property_or_throw(rt, made, define.key_of(rt, "nodeTiming"), node_timing);
+    const time_origin = try get_value(rt, call.this, "timeOrigin");
+    try object.create_data_property_or_throw(rt, made, define.key_of(rt, "timeOrigin"), time_origin);
+    const utilization = try node_shared.call_method(rt, call.this, "eventLoopUtilization", &.{});
+    try object.create_data_property_or_throw(rt, made, define.key_of(rt, "eventLoopUtilization"), utilization);
+    return made;
+}
+
+//
+// The performance object's util.inspect.custom method: itself below depth 0, otherwise
+// `Performance` and its nodeTiming and timeOrigin inspected one level down.
+//
+pub fn performance_inspect(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const depth = argument(call, 0);
+    const options = argument(call, 1);
+    if (value_module.is_number(depth) and value_module.to_number_unchecked(depth) < 0) {
+        return call.this;
+    }
+    const given_depth = try get_value(rt, options, "depth");
+    const opts = object.create_plain_object(rt);
+    try node_util.copy_data_properties(rt, opts, options);
+    var next_depth = null_value;
+    if (!value_module.is_nullish(given_depth)) {
+        const number = try conversions.to_number(rt, given_depth);
+        next_depth = value_module.from_number(number - 1);
+    }
+    try object.create_data_property_or_throw(rt, opts, define.key_of(rt, "depth"), next_depth);
+    const shown_object = object.create_plain_object(rt);
+    const node_timing = try get_value(rt, call.this, "nodeTiming");
+    try object.create_data_property_or_throw(rt, shown_object, define.key_of(rt, "nodeTiming"), node_timing);
+    const time_origin = try get_value(rt, call.this, "timeOrigin");
+    try object.create_data_property_or_throw(rt, shown_object, define.key_of(rt, "timeOrigin"), time_origin);
+    const inspect = try node_shared.state_get(rt, state, "inspect");
+    const shown = try function.call(rt, inspect, undefined_value, &.{ shown_object, opts });
+    return string.concat(rt, node_shared.text_value(rt, "Performance "), shown);
+}
+
+//
+// Makes the plain object eventLoopUtilization gives.
+//
+pub fn utilization_object(rt: *Runtime, idle: f64, active: f64, utilization: f64) Thrown!Value {
+    const made = object.create_plain_object(rt);
+    try object.create_data_property_or_throw(rt, made, define.key_of(rt, "idle"), value_module.from_number(idle));
+    try object.create_data_property_or_throw(rt, made, define.key_of(rt, "active"), value_module.from_number(active));
+    try object.create_data_property_or_throw(rt, made, define.key_of(rt, "utilization"), value_module.from_number(utilization));
+    return made;
+}
+
+//
+// Reads a number from an earlier result of eventLoopUtilization, as `util.idle` in a
+// subtraction does.
+//
+pub fn utilization_field(rt: *Runtime, given: Value, name: []const u8) Thrown!f64 {
+    return conversions.to_number(rt, try get_value(rt, given, name));
+}
+
+//
+// performance.eventLoopUtilization(util1, util2): how much of its time the event loop has
+// been busy, as event_loop_utilization.js works it out: zeros before the loop starts, the
+// difference of two earlier results, or the idle and active time since the loop started,
+// or since `util1`.
+//
+pub fn event_loop_utilization(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const util1 = argument(call, 0);
+    const util2 = argument(call, 1);
+    if (rt.milestones.loop_start == 0) {
+        return utilization_object(rt, 0, 0, 0);
+    }
+    if (conversions.to_boolean(util2)) {
+        const idle = try utilization_field(rt, util1, "idle") - try utilization_field(rt, util2, "idle");
+        const active = try utilization_field(rt, util1, "active") - try utilization_field(rt, util2, "active");
+        return utilization_object(rt, idle, active, active / (idle + active));
+    }
+    const loop_idle = idle_milliseconds(rt);
+    const now = platform_module.monotonic_nanoseconds(&rt.platform);
+    const since_start = @as(f64, @floatFromInt(now -| rt.milestones.loop_start)) / 1_000_000.0;
+    const active = since_start - loop_idle;
+    if (!conversions.to_boolean(util1)) {
+        return utilization_object(rt, loop_idle, active, active / (loop_idle + active));
+    }
+    const idle_delta = loop_idle - try utilization_field(rt, util1, "idle");
+    const active_delta = active - try utilization_field(rt, util1, "active");
+    return utilization_object(rt, idle_delta, active_delta, active_delta / (idle_delta + active_delta));
 }

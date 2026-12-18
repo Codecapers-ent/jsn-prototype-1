@@ -264,7 +264,9 @@ None of these compile or run code from text, so the rule against dynamic compila
 
 The native `node:internal/globals/performance`, in `src/runtime/builtins/node-performance.zig`, is the user timing half of node's `lib/internal/perf/performance.js`, `usertiming.js` and `performance_entry.js` from v26.15.0 rewritten in Zig, and `node:perf_hooks` exports what it makes. `performance.now()` counts milliseconds from the moment the program started, and `timeOrigin` is that moment on the wall clock. `mark` and `measure` keep their entries in buffers sorted by start time, a measure between marks reads their times, and the errors for a missing mark, a negative time or options that conflict are node's. A user timing buffer past a million entries warns once, as node does. `Performance` extends `EventTarget`, and `new Performance()`, `new PerformanceEntry()` and `new PerformanceMeasure()` throw `ERR_ILLEGAL_CONSTRUCTOR`.
 
-Not there yet: `nodeTiming` and its mark names such as `nodeStart`, `eventLoopUtilization`, `toJSON` and the inspect form of the `performance` object, `PerformanceObserver`, `timerify`, the histograms, `monitorEventLoopDelay` and resource timing. A mark name such as `nodeStart` is looked up as an ordinary mark until `nodeTiming` is there.
+`performance.nodeTiming` reports the milestones the runtime records, and a measure can start or end at one by its name, such as `'loopStart'`. jsn has no separate start of Node.js or V8, so `nodeStart` and `v8Start` are the time origin, 0. `environment` is when the realm was ready, `bootstrapComplete` when the globals were, before the entry module runs, `loopStart` and `loopExit` when the event loop started and ran out of work, -1 until then, and `idleTime` the time the loop spent sleeping. `nodeTiming` has no `uvMetricsInfo`, since jsn's loop is not libuv's. `performance.eventLoopUtilization()`, also exported by `node:perf_hooks`, works out the loop's idle and active time from those, and `performance.toJSON()` and `util.inspect` show the object as node does.
+
+Not there yet: `PerformanceObserver`, `timerify`, the histograms, `monitorEventLoopDelay` and resource timing.
 
 ## node:querystring
 

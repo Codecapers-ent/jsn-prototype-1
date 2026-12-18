@@ -90,6 +90,8 @@ pub fn run_program_status(rt: *Runtime) u8 {
     module_records.evaluate_global_modules(rt) catch {
         return report_uncaught(rt, promise.take_exception(rt));
     };
+    // The globals are ready and the entry module is next: nodeTiming's bootstrapComplete.
+    rt.milestones.bootstrap_complete = platform_module.monotonic_nanoseconds(&rt.platform);
     const evaluation = module_records.evaluate(rt, 0);
     // Node 26 evaluates an entry module whose graph has no top-level await synchronously, and
     // runs its tick queue before the microtasks; a graph with one is evaluated inside a promise
@@ -117,6 +119,9 @@ pub fn run_program_status(rt: *Runtime) u8 {
             break;
         }
     }
+    // The loop ran out of work, as node's does before it marks loopExit; a loop an uncaught
+    // exception ends leaves it unset, as node's does.
+    rt.milestones.loop_exit = platform_module.monotonic_nanoseconds(&rt.platform);
     const evaluated = promise.promise_of(evaluation);
     if (evaluated.state == object_layout.promise_state.rejected) {
         return report_uncaught(rt, evaluated.result);

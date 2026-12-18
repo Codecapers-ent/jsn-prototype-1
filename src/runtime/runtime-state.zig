@@ -420,6 +420,19 @@ pub const Immediate = struct {
 };
 
 //
+// The moments of a program's life that node's performance.nodeTiming reports, as monotonic
+// clock readings, each zero until the program reaches it, and the nanoseconds the event loop
+// has spent waiting, which nodeTiming.idleTime and performance.eventLoopUtilization read.
+//
+pub const Milestones = struct {
+    environment: u64 = 0,
+    bootstrap_complete: u64 = 0,
+    loop_start: u64 = 0,
+    loop_exit: u64 = 0,
+    loop_idle_nanoseconds: u64 = 0,
+};
+
+//
 // The state of a running program.
 //
 pub const Runtime = struct {
@@ -572,6 +585,11 @@ pub const Runtime = struct {
     // The monotonic clock reading the loop's milliseconds count from.
     //
     loop_start_nanoseconds: u64,
+
+    //
+    // The moments performance.nodeTiming reports and the time the event loop spent waiting.
+    //
+    milestones: Milestones = .{},
 
     //
     // How many spaces console.group indents the console's output by.
