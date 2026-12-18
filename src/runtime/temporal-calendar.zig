@@ -280,8 +280,9 @@ pub fn __round_difference_set_unit(duration: *DateDuration, unit: Unit, value: i
 }
 
 //
-// RoundRelativeDuration for a date difference from `origin` to `dest`: NudgeToCalendarUnit (or
-// the day rounding it equals here) and then BubbleRelativeDuration. `increment` steps of the
+// RoundRelativeDuration for a date difference from `origin` to `dest`: NudgeToDayOrTime for
+// days, which finds no dates and so stays inside the limits, else NudgeToCalendarUnit, and then
+// BubbleRelativeDuration. `increment` steps of the
 // smallest unit are rounded with `mode`, and a carry may move into the larger units.
 //
 pub fn round_difference(
@@ -296,6 +297,10 @@ pub fn round_difference(
     std.debug.assert(largest.is_date() and smallest.is_date());
     std.debug.assert(increment >= 1);
     const ends = DateTimeEnds{ .origin = origin, .dest = dest };
+    if (smallest == .day) {
+        const rounded = try round_date_time_difference(ends, .{ .date = duration }, largest, smallest, increment, mode);
+        return rounded.date;
+    }
     return round_calendar_difference(ends, duration, duration.sign(), largest, smallest, increment, mode);
 }
 
@@ -387,6 +392,26 @@ pub fn round_calendar_difference(
         return result;
     }
     return bubble(ends, result, sign, nudged, largest, temporal_math.larger(smallest, .day));
+}
+
+//
+// NudgeToCalendarUnit's total, as TotalRelativeDuration takes it: the steps of `unit` from the
+// origin, truncated, and the destination's progress through the next step, as the Number
+// nearest the exact fraction.
+//
+pub fn total_calendar_difference(ends: DateTimeEnds, duration: DateDuration, sign: i64, unit: Unit) Error!f64 {
+    std.debug.assert(unit.is_date());
+    std.debug.assert(sign == -1 or sign == 1);
+    var window = try __round_calendar_window(ends, duration, sign, unit, 1, false);
+    const dest = ends.dest_nanoseconds();
+    const outside = sign * (dest - window.start_epoch) < 0 or sign * (window.end_epoch - dest) < 0;
+    if (outside and (unit == .year or unit == .month)) {
+        window = try __round_calendar_window(ends, duration, sign, unit, 1, true);
+    }
+    const numerator = dest - window.start_epoch;
+    const denominator = window.end_epoch - window.start_epoch;
+    std.debug.assert(denominator != 0);
+    return temporal_math.divide_to_number(@as(i128, window.r1) * denominator + sign * numerator, denominator);
 }
 
 //

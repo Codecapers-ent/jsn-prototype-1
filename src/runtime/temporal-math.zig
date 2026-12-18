@@ -196,13 +196,14 @@ pub fn round_to_increment_as_if_positive(x: i128, increment: i128, mode: Roundin
 }
 
 //
-// The Number nearest numerator / denominator, as TotalTimeDuration asks. Below 2^53 a double
-// division rounds once; above it the quotient is taken in 128-bit floating point, which holds
-// every numerator a time duration can have exactly, and then rounded to a double.
+// The Number nearest numerator / denominator, as TotalTimeDuration asks. When both are below
+// 2^53 a double division rounds once; otherwise the quotient is taken in 128-bit floating
+// point, which holds every numerator and denominator a duration can have exactly, and then
+// rounded to a double.
 //
 pub fn divide_to_number(numerator: i128, denominator: i128) f64 {
     if (denominator == 1) return @floatFromInt(numerator);
-    if (@abs(numerator) < (1 << 53)) {
+    if (@abs(numerator) < (1 << 53) and @abs(denominator) < (1 << 53)) {
         return @as(f64, @floatFromInt(numerator)) / @as(f64, @floatFromInt(denominator));
     }
     const quotient = @as(f128, @floatFromInt(numerator)) / @as(f128, @floatFromInt(denominator));

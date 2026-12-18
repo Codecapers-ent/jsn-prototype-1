@@ -2,9 +2,9 @@
 // Built-in area: Temporal.Duration (ECMA-262 Temporal, 7). A duration's ten fields live in the
 // words of a TemporalObject: years to milliseconds one word each, microseconds and nanoseconds
 // two each. The records, their parsing, validity and string form are in duration-record.zig,
-// which Intl.DurationFormat shares; rounding is in ../temporal-math.zig. relativeTo is not
-// built yet, so a relativeTo option is read and checked and then refused. docs/temporal.md
-// describes the class.
+// which Intl.DurationFormat shares; rounding is in ../temporal-math.zig, and the relativeTo
+// option of compare, round and total in temporal-relative-to.zig. docs/temporal.md describes
+// the class.
 //
 
 const std = @import("std");
@@ -18,6 +18,7 @@ const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const temporal = @import("temporal.zig");
 const temporal_math = @import("../temporal-math.zig");
+const temporal_relative_to = @import("temporal-relative-to.zig");
 const value_module = @import("../value.zig");
 
 const NativeCall = define.NativeCall;
@@ -150,50 +151,27 @@ pub fn from(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 //
 // Temporal.Duration.compare(one, two, options). Durations with calendar units need a
-// relativeTo date to compare; without calendar units days count 24 hours.
+// relativeTo to compare; without one, days count 24 hours.
 //
 pub fn compare(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const one = try duration_record.to_duration(rt, argument(call, 0));
     const two = try duration_record.to_duration(rt, argument(call, 1));
-    const has_relative_to = try read_relative_to(rt, argument(call, 2), false);
-    if (std.meta.eql(one, two)) return value_module.from_number(0);
-    const calendar = duration_record.default_largest_unit(&one).is_calendar() or duration_record.default_largest_unit(&two).is_calendar();
-    if (calendar) {
-        if (!has_relative_to) return temporal.throw_temporal(rt, .range_error, "");
-        return throw_relative_to_unsupported(rt);
+    const options = argument(call, 2);
+    var relative: temporal_relative_to.RelativeTo = .none;
+    if (options != undefined_value) {
+        if (!value_module.is_object(options)) return temporal.throw_temporal(rt, .type_error, "Option must be object: relativeTo.");
+        relative = try temporal_relative_to.read(rt, options);
     }
-    const first = with_24_hour_days(&one);
-    const second = with_24_hour_days(&two);
-    return value_module.from_number(if (first < second) -1 else if (first > second) 1 else 0);
+    if (std.meta.eql(one, two)) return value_module.from_number(0);
+    const result = try temporal_relative_to.compare(rt, &one, &two, relative);
+    return value_module.from_number(@floatFromInt(result));
 }
 
 //
 // The time part with the days as 24 hours each: ToInternalDurationRecordWith24HourDays.
 //
-fn with_24_hour_days(record: *const Record) i128 {
+pub fn with_24_hour_days(record: *const Record) i128 {
     return duration_record.time_nanoseconds(record) + @as(i128, record.days) * temporal_math.nanoseconds_per_day;
-}
-
-//
-// GetTemporalRelativeToOption: whether `options` has a relativeTo. V8 reads it from an object
-// only, and wants an object or a string. With `is_options_bag` the options have already been
-// checked to be an object.
-//
-fn read_relative_to(rt: *Runtime, options: Value, comptime is_options_bag: bool) Thrown!bool {
-    if (!is_options_bag) {
-        if (options == undefined_value) return false;
-        if (!value_module.is_object(options)) return temporal.throw_temporal(rt, .type_error, "Option must be object: relativeTo.");
-    }
-    const value = try object.get(rt, options, define.key_of(rt, "relativeTo"), options);
-    if (value == undefined_value) return false;
-    if (!value_module.is_object(value) and !value_module.is_string(value)) {
-        return temporal.throw_temporal(rt, .type_error, "relativeTo must be object or string.");
-    }
-    return throw_relative_to_unsupported(rt);
-}
-
-fn throw_relative_to_unsupported(rt: *Runtime) Thrown {
-    return errors.throw_range_error(rt, "jsn does not support the relativeTo option of Temporal.Duration yet.");
 }
 
 fn field_getter(comptime name: []const u8) define.NativeBody {
@@ -288,7 +266,7 @@ pub fn round(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return temporal.throw_temporal(rt, .type_error, "roundTo must be an object.");
     }
     const largest_choice = try temporal.get_unit_option(rt, options, "largestUnit", owner, false);
-    _ = try read_relative_to(rt, options, true);
+    const relative = try temporal_relative_to.read(rt, options);
     const increment = try temporal.get_rounding_increment(rt, options);
     const mode = try temporal.get_rounding_mode(rt, options, .half_expand, owner);
     const smallest_choice = try temporal.get_unit_option(rt, options, "smallestUnit", owner, false);
@@ -310,6 +288,10 @@ pub fn round(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (smallest.maximum_increment()) |maximum| try validate_increment(rt, increment, maximum, false);
     if (increment > 1 and largest != smallest and smallest.is_date()) {
         return temporal.throw_temporal(rt, .range_error, "roundingIncrement > 1 and largest_unit is not smallest_unit and smallest_unit is date");
+    }
+    if (relative != .none) {
+        const relative_result = try temporal_relative_to.round(rt, &record, relative, largest, smallest, increment, mode);
+        return create(rt, &relative_result, undefined_value);
     }
     if (existing_largest.is_calendar() or largest.is_calendar()) {
         return temporal.throw_temporal(rt, .range_error, "largestUnit when rounding Duration was not the largest provided unit");
@@ -355,9 +337,12 @@ pub fn total(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     } else if (!value_module.is_object(given)) {
         return temporal.throw_temporal(rt, .type_error, "totalOf must be an object.");
     }
-    _ = try read_relative_to(rt, options, true);
+    const relative = try temporal_relative_to.read(rt, options);
     const unit_choice = try temporal.get_unit_option(rt, options, "unit", owner, true);
     const unit = (try temporal.validate_unit(rt, unit_choice, .datetime, false)).?;
+    if (relative != .none) {
+        return value_module.from_number(try temporal_relative_to.total(rt, &record, relative, unit));
+    }
     if (duration_record.default_largest_unit(&record).is_calendar() or unit.is_calendar()) {
         return temporal.throw_temporal(rt, .range_error, "");
     }

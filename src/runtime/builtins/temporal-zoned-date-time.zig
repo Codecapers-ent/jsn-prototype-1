@@ -597,6 +597,16 @@ pub fn add_duration(rt: *Runtime, call: *const NativeCall, comptime method: []co
         .weeks = sign * record.weeks,
         .days = sign * record.days,
     };
+    const epoch = try add_to_zoned(rt, zoned, date_part, time, overflow);
+    return create(rt, .{ .epoch = epoch, .zone = zoned.zone }, undefined_value);
+}
+
+//
+// AddZonedDateTime's arithmetic: the instant `zoned` moved by a date part on its wall clock
+// and then by `time` nanoseconds.
+//
+pub fn add_to_zoned(rt: *Runtime, zoned: Zoned, date_part: temporal_calendar.DateDuration, time: i128, overflow: Overflow) Thrown!i128 {
+    std.debug.assert(temporal_iso.is_valid_epoch_nanoseconds(zoned.epoch));
     var start = zoned.epoch;
     if (date_part.sign() != 0) {
         const local = time_zone.local_of(zoned.zone, zoned.epoch);
@@ -608,8 +618,7 @@ pub fn add_duration(rt: *Runtime, call: *const NativeCall, comptime method: []co
         const wall = temporal_iso.epoch_of_date_time(intermediate);
         start = time_zone.epoch_for(zoned.zone, wall, .compatible) catch |failure| return throw_zone_error(rt, failure);
     }
-    const epoch = try temporal_instant.require_valid(rt, start + time);
-    return create(rt, .{ .epoch = epoch, .zone = zoned.zone }, undefined_value);
+    return temporal_instant.require_valid(rt, start + time);
 }
 
 pub fn add(rt: *Runtime, call: *const NativeCall) Thrown!Value {

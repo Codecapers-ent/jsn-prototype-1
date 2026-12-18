@@ -1,6 +1,6 @@
 # Temporal
 
-jsn's `Temporal` follows node 26, whose V8 implements Temporal with the temporal_rs library. jsn reads V8's `js-temporal-objects.cc` and temporal_rs's sources for each method and gives node's results and node's error messages, which are mostly temporal_rs's, such as `Temporal error: Duration was not valid.`. `Temporal.Duration`, `Temporal.Instant`, `Temporal.PlainDate`, `Temporal.PlainTime`, `Temporal.PlainDateTime`, `Temporal.PlainYearMonth`, `Temporal.PlainMonthDay`, `Temporal.ZonedDateTime`, every function of `Temporal.Now` and `Date.prototype.toTemporalInstant` are built. A Duration's `relativeTo` option is the one part still to come. jsn knows only the `iso8601` calendar, as the [PlainDate](#plaindate) section explains.
+jsn's `Temporal` follows node 26, whose V8 implements Temporal with the temporal_rs library. jsn reads V8's `js-temporal-objects.cc` and temporal_rs's sources for each method and gives node's results and node's error messages, which are mostly temporal_rs's, such as `Temporal error: Duration was not valid.`. `Temporal.Duration`, `Temporal.Instant`, `Temporal.PlainDate`, `Temporal.PlainTime`, `Temporal.PlainDateTime`, `Temporal.PlainYearMonth`, `Temporal.PlainMonthDay`, `Temporal.ZonedDateTime`, every function of `Temporal.Now` and `Date.prototype.toTemporalInstant` are built. jsn knows only the `iso8601` calendar, as the [PlainDate](#plaindate) section explains.
 
 node 26.15.0 links temporal_rs 0.2.4 and its string parser ixdtf 0.6.5, which are older than those libraries' current sources and behave differently in places. jsn follows those two versions.
 
@@ -11,6 +11,7 @@ node 26.15.0 links temporal_rs 0.2.4 and its string parser ixdtf 0.6.5, which ar
 | `src/runtime/temporal-math.zig` | The units from years to nanoseconds, the nine rounding modes, rounding to an increment, dividing to a Number for `total`, checking an increment against its unit, and writing a fraction of a second. It knows nothing of the runtime. |
 | `src/runtime/builtins/temporal.zig` | The `Temporal` namespace, the storage shared by every Temporal object, and the option readers: units, `roundingIncrement`, `roundingMode` and `fractionalSecondDigits`, with V8's errors. |
 | `src/runtime/builtins/temporal-duration.zig` | `Temporal.Duration`: its constructor, `from`, `compare`, the getters and the methods. |
+| `src/runtime/builtins/temporal-relative-to.zig` | The `relativeTo` option of a Duration's `compare`, `round` and `total`: reading it (GetTemporalRelativeToOption), the end of a duration from it, and rounding, totalling and comparing against the two ends. [Relative to a date](#relative-to-a-date) explains it. |
 | `src/runtime/temporal-parse.zig` | The ISO 8601 and RFC 9557 string grammar: date-times, instants, times, year-months, month-days and time zone identifiers, ported from ixdtf 0.6.5 with the checks temporal_rs 0.2.4 adds. It knows nothing of the runtime. |
 | `src/runtime/temporal-iso.zig` | ISO calendar arithmetic on epoch days and nanoseconds, and writing dates, times and offsets as Temporal writes them. It knows nothing of the runtime. |
 | `src/runtime/temporal-calendar.zig` | The ISO calendar's date arithmetic: the limits of a date, ISO weeks, days of the week and year, adding years, months, weeks and days, the difference of two dates by its largest unit, and rounding that difference with a carry into the larger units. It knows nothing of the runtime. |
@@ -39,7 +40,7 @@ The constructor converts each of its ten arguments with ToIntegerIfIntegral, so 
 
 ## Rounding and totals
 
-`round` and `total` read their options in alphabetical order, as V8 does, and accept a unit name as a string for `smallestUnit` or `unit`. A Duration with years, months or weeks, or a request for one of those units, needs a `relativeTo` date, which jsn reads and checks but does not support yet: it throws `jsn does not support the relativeTo option of Temporal.Duration yet.`. Without a calendar unit, days are 24 hours, so the whole duration is one 128-bit count of nanoseconds:
+`round` and `total` read their options in alphabetical order, as V8 does, and accept a unit name as a string for `smallestUnit` or `unit`. A Duration with years, months or weeks, or a request for one of those units, needs a `relativeTo` date, as [Relative to a date](#relative-to-a-date) explains. Without `relativeTo`, days are 24 hours, so the whole duration is one 128-bit count of nanoseconds:
 
 ```mermaid
 flowchart TD
@@ -51,7 +52,7 @@ flowchart TD
     F -->|yes| D
     F -->|no| G[Check the increment against the unit above smallestUnit]
     G --> H{A calendar unit or relativeTo?}
-    H -->|yes| I[RangeError for now]
+    H -->|yes| I[Round against the two ends, under Relative to a date]
     H -->|no| J[All the fields as one count of nanoseconds]
     J --> K[Round the count to increment times smallestUnit with the mode]
     K --> L[Balance it into days down to nanoseconds, up to largestUnit]
@@ -61,6 +62,29 @@ flowchart TD
 The rounding modes work on the magnitude and the sign, so `halfCeil` rounds `-2.5` to `-2` and `halfFloor` to `-3`. `total` divides the count of nanoseconds by the unit's length and returns the quotient as the nearest double: exactly when the count is below 2^53, and through a 128-bit float above that, so a large count still gives node's last digit.
 
 `compare` reads `relativeTo` first and returns 0 when every field of the two durations is equal. Otherwise a calendar unit in either needs `relativeTo`, and without one it compares the two durations as counts of nanoseconds. `add` and `subtract` add the two counts and balance the sum up to the larger of the two largest units; a calendar unit in either throws temporal_rs's `Largest unit cannot be a calendar unit when adding two durations.`.
+
+## Relative to a date
+
+`compare`, `round` and `total` read `relativeTo` with GetTemporalRelativeToOption in `temporal-relative-to.zig`. A ZonedDateTime gives its instant and time zone. A PlainDate gives its date, and a PlainDateTime gives its date without its time. A property bag gives its calendar, then its fields in alphabetical order with `offset` and `timeZone` among them, and a string is parsed as a date-time; either one without a time zone is a date, and either one with a time zone is resolved to an instant with the `compatible` disambiguation and the offset checked with `reject`. A string with `Z` and no time zone annotation throws, as does a fraction of a second with more than nine digits. Any other value throws a TypeError.
+
+With a date, the duration is added to the date at midnight, its time part spilling whole days into the date part first, which gives the other end. With a ZonedDateTime, AddZonedDateTime adds the date part in the time zone's wall time and the time part as exact nanoseconds, so a day across a daylight saving change is 23 or 25 hours. Then:
+
+- `round` with a largest unit of a day or more takes the difference between the two ends by that unit and rounds it with `temporal-calendar.zig`'s `round_difference` or `round_date_time_difference`, which carry into the larger units. With a ZonedDateTime and a time largest unit, it rounds the exact difference in nanoseconds.
+- `total` in a calendar unit, or in days with a ZonedDateTime, takes the whole steps of that unit from the start and the share of the next step that the end covers, as `total_calendar_difference` computes it, so `P45D` from 2024-01-01 is `1.4827586206896552` months. In a time unit it divides the nanoseconds between the ends.
+- `compare` with a ZonedDateTime and a date unit in either duration compares the two ends. Otherwise it counts each duration's years, months and weeks as days from the date, with `date_duration_days`, and compares the two counts of nanoseconds.
+
+```mermaid
+flowchart TD
+    A[relativeTo] --> B{What is it?}
+    B -->|ZonedDateTime, or a bag or string with a time zone| C[An instant and a time zone]
+    B -->|PlainDate, PlainDateTime, or a bag or string without one| D[A date]
+    B -->|anything else| E[TypeError]
+    C --> F[AddZonedDateTime gives the other end]
+    D --> G[Add the duration to the date at midnight]
+    F --> H[Difference of the two ends by largestUnit]
+    G --> H
+    H --> I[round_difference, or total_calendar_difference for total]
+```
 
 ## Strings
 

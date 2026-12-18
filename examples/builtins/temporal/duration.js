@@ -2,7 +2,8 @@
 // Temporal.Duration: making durations from numbers, objects and ISO 8601 strings, the field
 // getters, sign and blank, with, negated, abs, add and subtract, comparing, rounding and totals
 // in time units with each rounding mode, toString with its precision options, toJSON,
-// toLocaleString in English, and the errors for bad fields, options and receivers.
+// toLocaleString in English, the errors for bad fields, options and receivers, and rounding,
+// totals and comparisons relative to a date or a date-time in a time zone.
 //
 
 function show(label, compute) {
@@ -70,3 +71,17 @@ show("total year", () => time.total("year"))
 show("toString hour", () => time.toString({ smallestUnit: "hour" }))
 show("valueOf", () => time + 1)
 show("receiver", () => Temporal.Duration.prototype.toString.call({}))
+
+// relativeTo gives months and years their lengths, and a time zone the length of each day.
+const february = Temporal.PlainDate.from("2024-02-01")
+show("month in February", () => Temporal.Duration.from("P1M").round({ largestUnit: "day", relativeTo: february }))
+show("month from a bag", () => Temporal.Duration.from("P1M").round({ largestUnit: "day", relativeTo: { year: 2024, month: 3, day: 1 } }))
+show("months from the 31st", () => Temporal.Duration.from("P1Y2M").round({ largestUnit: "month", relativeTo: "2024-01-31" }))
+show("hours across a change", () => Temporal.Duration.from("PT36H").round({ largestUnit: "day", relativeTo: "2024-03-09T12:00[America/New_York]" }))
+show("days in 2024", () => Temporal.Duration.from("P1Y").total({ unit: "day", relativeTo: "2024-01-01" }))
+show("months in 45 days", () => Temporal.Duration.from("P45D").total({ unit: "month", relativeTo: "2024-01-01" }))
+show("hours in a short day", () => Temporal.Duration.from("P1D").total({ unit: "hour", relativeTo: "2024-03-10[America/New_York]" }))
+show("month against 30 days", () => Temporal.Duration.compare("P1M", "P30D", { relativeTo: february }))
+show("day against 24 hours", () => Temporal.Duration.compare("P1D", "PT24H", { relativeTo: "2024-03-10[America/New_York]" }))
+show("relativeTo number", () => Temporal.Duration.from("P1M").total({ unit: "day", relativeTo: 5 }))
+show("compare options", () => Temporal.Duration.compare("P1Y", "P1Y", 7))
