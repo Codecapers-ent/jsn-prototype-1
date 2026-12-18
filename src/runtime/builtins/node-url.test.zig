@@ -735,6 +735,30 @@ test "domain, file URL and format functions through node:url" {
         &.{ mod_text(rt, "file:///tmp/a.txt"), windows_options },
     ));
     try mod_expect_thrown(rt, rooted_path, "TypeError", "ERR_INVALID_FILE_URL_PATH");
+    // pathToFileURL under the windows option writes one slash before the
+    // drive letter and a UNC host as the URL's host.
+    const drive_url = try function.call(
+        rt,
+        path_to_file,
+        undefined_value,
+        &.{ mod_text(rt, "C:\\tmp\\a b.txt"), windows_options },
+    );
+    try mod_expect_text(
+        rt,
+        try mod_prop(rt, drive_url, "href"),
+        "file:///C:/tmp/a%20b.txt",
+    );
+    const unc_url = try function.call(
+        rt,
+        path_to_file,
+        undefined_value,
+        &.{ mod_text(rt, "\\\\server\\share\\a.txt"), windows_options },
+    );
+    try mod_expect_text(
+        rt,
+        try mod_prop(rt, unc_url, "href"),
+        "file://server/share/a.txt",
+    );
     const format = try mod_prop(rt, url_module, "format");
     const url_class = modules.export_of("node:url", "URL");
     const made = try function.construct(

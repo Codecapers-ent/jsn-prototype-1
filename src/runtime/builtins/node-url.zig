@@ -2236,7 +2236,9 @@ pub fn normalize_file_path(rt: *Runtime, path: []const u8, windows: bool) []u8 {
         prefix.appendSlice(allocator, path[0..2]) catch out_of_memory(rt);
         rest = path[2..];
     } else if (windows and path.len >= 2 and path[0] == '\\' and path[1] == '\\') {
-        prefix.appendSlice(allocator, "//") catch out_of_memory(rt);
+        // The loop below writes a slash before every segment, so one more
+        // slash makes the two that start a UNC path.
+        prefix.append(allocator, '/') catch out_of_memory(rt);
         rest = path[2..];
     }
     var segments: ArrayList([]const u8) = .empty;
@@ -2298,9 +2300,8 @@ pub fn file_url_of_path(rt: *Runtime, path: []const u8, windows: bool) parser.Ur
     defer text.deinit(allocator);
     text.appendSlice(allocator, "file://") catch out_of_memory(rt);
     text.appendSlice(allocator, host) catch out_of_memory(rt);
-    if (windows and rest.len >= 2 and parser.is_ascii_alpha(rest[0]) and rest[1] == ':') {
-        text.append(allocator, '/') catch out_of_memory(rt);
-    }
+    // A drive path such as C:/a gets its leading slash from the loop below,
+    // which writes one before every segment after the first character.
     var start: usize = 0;
     var index: usize = 0;
     while (index <= rest.len) {

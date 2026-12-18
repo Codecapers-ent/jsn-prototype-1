@@ -581,6 +581,11 @@ test "compile loads each module of an import cycle once" {
 // worker opens b.js while the first is still reading a.js.
 //
 test "compile loads files in parallel" {
+    // Compile starts no more workers than the machine has CPUs, so a machine that lets the
+    // tests run on one CPU cannot load two files at once.
+    if (compiler.__compile_worker_limit(2) < 2) {
+        return error.SkipZigTest;
+    }
     var b_opened: std.Io.Event = .unset;
     const files = [_]MemoryFile{
         .{
@@ -777,6 +782,11 @@ test "compile reports an imported file it cannot read" {
 // so b.js finishes first when there are several workers.
 //
 test "compile reports the first error in load order" {
+    // b.js finishes first only when a second worker loads it, and compile starts no more
+    // workers than the machine has CPUs.
+    if (compiler.__compile_worker_limit(3) < 2) {
+        return error.SkipZigTest;
+    }
     var b_opened: std.Io.Event = .unset;
     const files = [_]MemoryFile{
         .{

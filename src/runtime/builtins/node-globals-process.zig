@@ -3019,8 +3019,11 @@ pub fn report_get(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const environment = try report_environment(rt, state);
     const variables_name = "environmentVariables";
     node_shared.define_data(rt, report, variables_name, environment, attribute.default_data);
-    const limits = object.create_plain_object(rt);
-    node_shared.define_data(rt, report, "userLimits", limits, attribute.default_data);
+    // Node's report has no user limits on Windows, which has no resource limits.
+    if (rt.platform.os != .windows) {
+        const limits = object.create_plain_object(rt);
+        node_shared.define_data(rt, report, "userLimits", limits, attribute.default_data);
+    }
     node_shared.define_data(
         rt,
         report,

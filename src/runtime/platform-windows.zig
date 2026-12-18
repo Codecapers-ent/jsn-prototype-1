@@ -2502,7 +2502,8 @@ pub const invalid_handle: u64 = std.math.maxInt(u64);
 //
 // A BY_HANDLE_FILE_INFORMATION, which GetFileInformationByHandle fills: the attributes,
 // the creation, access and write times as FILETIME counts, the volume serial number,
-// the size in two words, the link count and the file index in two words.
+// the size in two words, the link count and the file index in two words. A FILETIME is
+// two 4-byte words, so the times are aligned to 4 and nothing pads the record.
 //
 pub const FileInformation = extern struct {
     //
@@ -2511,24 +2512,19 @@ pub const FileInformation = extern struct {
     attributes: u32,
 
     //
-    // Padding before the first time.
-    //
-    padding: u32,
-
-    //
     // The creation time, a FILETIME count of 100-nanosecond units from 1601.
     //
-    creation_time: u64,
+    creation_time: u64 align(4),
 
     //
     // The last access time, a FILETIME count.
     //
-    access_time: u64,
+    access_time: u64 align(4),
 
     //
     // The last write time, a FILETIME count.
     //
-    write_time: u64,
+    write_time: u64 align(4),
 
     //
     // The serial number of the volume the file is on.
@@ -2562,8 +2558,9 @@ pub const FileInformation = extern struct {
 };
 
 comptime {
-    assert(@sizeOf(FileInformation) == 56);
-    assert(@offsetOf(FileInformation, "creation_time") == 8);
+    assert(@sizeOf(FileInformation) == 52);
+    assert(@offsetOf(FileInformation, "creation_time") == 4);
+    assert(@offsetOf(FileInformation, "size_high") == 32);
 }
 
 //
@@ -2643,6 +2640,8 @@ comptime {
 // entry: the attributes, the times, the size, the reparse tag in the first reserved
 // word when the entry is a reparse point, and the name as UTF-16 with a zero unit after
 // it. The alternate name is the short 8.3 name, which this interface does not report.
+// A FILETIME is two 4-byte words, so the times are aligned to 4 and the name starts at
+// byte 44.
 //
 pub const FindData = extern struct {
     //
@@ -2651,24 +2650,19 @@ pub const FindData = extern struct {
     attributes: u32,
 
     //
-    // Padding before the first time.
-    //
-    padding: u32,
-
-    //
     // The creation time, a FILETIME count.
     //
-    creation_time: u64,
+    creation_time: u64 align(4),
 
     //
     // The last access time, a FILETIME count.
     //
-    access_time: u64,
+    access_time: u64 align(4),
 
     //
     // The last write time, a FILETIME count.
     //
-    write_time: u64,
+    write_time: u64 align(4),
 
     //
     // The high word of the file size.
@@ -2702,8 +2696,9 @@ pub const FindData = extern struct {
 };
 
 comptime {
-    assert(@sizeOf(FindData) == 600);
-    assert(@offsetOf(FindData, "name") == 48);
+    assert(@sizeOf(FindData) == 592);
+    assert(@offsetOf(FindData, "size_high") == 28);
+    assert(@offsetOf(FindData, "name") == 44);
 }
 
 //
