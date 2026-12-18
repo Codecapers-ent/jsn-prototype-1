@@ -5,7 +5,7 @@
 // and the console formatter directly, with the options object the JavaScript module built,
 // so a custom inspect method sees the depth, the options and util.inspect itself as it did.
 // The module was not protected by primordials, so the globals and methods it named, such as
-// Object.defineProperty, Reflect.apply, Promise and queueMicrotask, are read where the
+// Object.defineProperty, Reflect.apply, Promise and process, are read where the
 // JavaScript read them, and a program that replaces one changes this module as it changed
 // the JavaScript. Each function holds the shared state, with the dependency values, the
 // symbols and the module-level values, in its first slot, where JavaScript code cannot
@@ -1929,10 +1929,8 @@ pub fn set_descriptor_prototype(rt: *Runtime, descriptor: Value) Thrown!void {
 // One call of a callbackified function: takes the last argument as the callback through
 // the arguments array's pop, validates it as a function, binds it to this call's `this`
 // through its bind, calls original with the remaining arguments and this `this` through
-// the global Reflect.apply, and queues the callback on a microtask with null and the
-// result, or with the rejection reason, through the promise's then. Node calls the
-// callback on process.nextTick; jsn has no process yet, so it is a microtask, as the
-// JavaScript module queued it.
+// the global Reflect.apply, and queues the callback with process.nextTick with null and
+// the result, or with the rejection reason, through the promise's then, as node does.
 //
 pub fn callbackified_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
@@ -1985,68 +1983,41 @@ pub fn make_callbackified_handler(
 }
 
 //
-// The fulfillment handler of a callbackified call: queues a microtask through the global
-// queueMicrotask that calls the bound callback with null and the result.
+// The fulfillment handler of a callbackified call, node's
+// `(ret) => process.nextTick(cb, null, ret)`: calls the global process's nextTick with the
+// bound callback, null and the result.
 //
 pub fn callbackified_fulfilled_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(call.callee));
     const held = node_shared.state_of(call);
-    set_state_value(rt, held, "result", argument(call, 0));
-    const queued = make_closure_function(rt, callbackified_result_body, "", 0, held);
-    const queue_microtask = try node_shared.read_global(rt, "queueMicrotask");
-    const given = try function.call(rt, queue_microtask, undefined_value, &.{queued});
-    assert(given != value_module.empty_value);
-    return given;
-}
-
-//
-// The microtask a fulfilled callbackified call queues: calls the bound callback with
-// null and the result, and gives what it gives.
-//
-pub fn callbackified_result_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    assert(value_module.is_object(call.callee));
-    const held = node_shared.state_of(call);
     const callback = try held_value(rt, held, "callback");
-    const result = try held_value(rt, held, "result");
-    const called = try function.call(rt, callback, undefined_value, &.{
-        value_module.null_value,
-        result,
-    });
-    assert(called != value_module.empty_value);
-    return called;
+    return next_tick(rt, &.{ callback, value_module.null_value, argument(call, 0) });
 }
 
 //
-// The rejection handler of a callbackified call: queues a microtask through the global
-// queueMicrotask that calls callbackifyOnRejected with the reason and the bound
-// callback.
+// The rejection handler of a callbackified call, node's
+// `(rej) => process.nextTick(callbackifyOnRejected, rej, cb)`: calls the global process's
+// nextTick with the module's callbackifyOnRejected, the reason and the bound callback.
 //
 pub fn callbackified_rejected_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(call.callee));
     const held = node_shared.state_of(call);
-    set_state_value(rt, held, "reason", argument(call, 0));
-    const queued = make_closure_function(rt, callbackified_reason_body, "", 0, held);
-    const queue_microtask = try node_shared.read_global(rt, "queueMicrotask");
-    const given = try function.call(rt, queue_microtask, undefined_value, &.{queued});
-    assert(given != value_module.empty_value);
-    return given;
+    const state = try held_value(rt, held, "moduleState");
+    const on_rejected = try module_value(rt, state, "callbackifyOnRejected");
+    const callback = try held_value(rt, held, "callback");
+    return next_tick(rt, &.{ on_rejected, argument(call, 0), callback });
 }
 
 //
-// The microtask a rejected callbackified call queues: calls the module's
-// callbackifyOnRejected function with the reason and the bound callback, and gives what
-// it gives.
+// Calls `process.nextTick(...arguments)` on the global process, read when called, as node's
+// util.js reads the global `process`.
 //
-pub fn callbackified_reason_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    assert(value_module.is_object(call.callee));
-    const held = node_shared.state_of(call);
-    const state = try held_value(rt, held, "moduleState");
-    const on_rejected = try module_value(rt, state, "callbackifyOnRejected");
-    const reason = try held_value(rt, held, "reason");
-    const callback = try held_value(rt, held, "callback");
-    const called = try function.call(rt, on_rejected, undefined_value, &.{ reason, callback });
-    assert(called != value_module.empty_value);
-    return called;
+pub fn next_tick(rt: *Runtime, arguments: []const Value) Thrown!Value {
+    assert(arguments.len > 0);
+    const process = try node_shared.read_global(rt, "process");
+    const given = try node_shared.call_method(rt, process, "nextTick", arguments);
+    assert(given != value_module.empty_value);
+    return given;
 }
 
 //

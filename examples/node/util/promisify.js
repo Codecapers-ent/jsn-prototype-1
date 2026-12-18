@@ -34,3 +34,17 @@ try {
 } catch (error) {
   console.log(error.code, error.message);
 }
+
+// A callbackified function calls back on process.nextTick, as node does: once the promise
+// settles, after every microtask that is waiting, where a microtask would have come sooner.
+await new Promise((resolve) =>
+  setTimeout(() => {
+    const order = [];
+    util.callbackify(async () => "value")((error, result) => {
+      order.push(`callback ${result}`);
+      resolve(console.log(order.join(", ")));
+    });
+    Promise.resolve().then(() => {}).then(() => {}).then(() => order.push("third microtask"));
+    process.nextTick(() => order.push("tick"));
+  }, 1),
+);
