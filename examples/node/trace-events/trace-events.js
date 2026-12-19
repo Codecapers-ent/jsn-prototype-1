@@ -1,8 +1,15 @@
 // node:trace_events: Tracing objects from createTracing, turned on and off, their inspect
-// form, the sorted list getEnabledCategories gives, and the errors for wrong options.
+// form, the sorted list getEnabledCategories gives, and the errors for wrong options. node
+// writes its trace file into the current directory, so the example moves to a directory of
+// its own under the temporary directory first.
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import traceEvents from "node:trace_events";
 import util from "node:util";
+
+process.chdir(fs.mkdtempSync(path.join(os.tmpdir(), "trace-events-")));
 
 const { createTracing, getEnabledCategories } = traceEvents;
 console.log(getEnabledCategories());
