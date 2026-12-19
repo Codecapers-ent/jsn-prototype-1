@@ -30,15 +30,16 @@ const undefined_value = value_module.undefined_value;
 // does not hold them, as node's module namespace holds no name a system lacks.
 //
 pub const value_export_names = [_][]const u8{
-    "abort", "allowedNodeEnvironmentFlags", "arch", "argv", "argv0", "availableMemory",
-    "chdir", "config", "constrainedMemory", "cpuUsage", "cwd", "debugPort", "emitWarning",
-    "env", "execArgv", "execPath", "execve", "exit", "exitCode", "features", "finalization",
-    "getActiveResourcesInfo", "getegid", "geteuid", "getgid", "getgroups", "getuid",
-    "hasUncaughtExceptionCaptureCallback", "hrtime", "kill", "loadEnvFile", "memoryUsage",
-    "nextTick", "openStdin", "pid", "platform", "ppid", "ref", "release", "report",
-    "resourceUsage", "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback", "setegid",
-    "seteuid", "setgid", "setuid", "sourceMapsEnabled", "stderr", "stdin", "stdout",
-    "threadCpuUsage", "title", "umask", "unref", "uptime", "version", "versions",
+    "abort", "addUncaughtExceptionCaptureCallback", "allowedNodeEnvironmentFlags", "arch",
+    "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory", "cpuUsage",
+    "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "execve", "exit",
+    "exitCode", "features", "finalization", "getActiveResourcesInfo", "getegid", "geteuid",
+    "getgid", "getgroups", "getuid", "hasUncaughtExceptionCaptureCallback", "hrtime", "kill",
+    "loadEnvFile", "memoryUsage", "nextTick", "openStdin", "pid", "platform", "ppid", "ref",
+    "release", "report", "resourceUsage", "setSourceMapsEnabled",
+    "setUncaughtExceptionCaptureCallback", "setegid", "seteuid", "setgid", "setuid",
+    "sourceMapsEnabled", "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask",
+    "unref", "uptime", "version", "versions",
 };
 
 //

@@ -77,18 +77,19 @@ const util_types_exports = [_][]const u8{
 // JavaScript module listed them.
 //
 const process_exports = [_][]const u8{
-    "default", "abort", "allowedNodeEnvironmentFlags", "arch", "argv", "argv0",
-    "availableMemory", "chdir", "config", "constrainedMemory", "cpuUsage", "cwd", "debugPort",
-    "emitWarning", "env", "execArgv", "execPath", "execve", "exit", "exitCode", "features",
-    "finalization", "getActiveResourcesInfo", "getegid", "geteuid", "getgid", "getgroups",
-    "getuid", "hasUncaughtExceptionCaptureCallback", "hrtime", "kill", "loadEnvFile",
-    "memoryUsage", "nextTick", "openStdin", "pid", "platform", "ppid", "ref", "release",
-    "report", "resourceUsage", "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback",
-    "setegid", "seteuid", "setgid", "setuid", "sourceMapsEnabled", "stderr", "stdin", "stdout",
-    "threadCpuUsage", "title", "umask", "unref", "uptime", "version", "versions",
-    "addListener", "emit", "eventNames", "getMaxListeners", "listenerCount", "listeners",
-    "off", "on", "once", "prependListener", "prependOnceListener", "rawListeners",
-    "removeAllListeners", "removeListener", "setMaxListeners",
+    "default", "abort", "addUncaughtExceptionCaptureCallback", "allowedNodeEnvironmentFlags",
+    "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
+    "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "execve",
+    "exit", "exitCode", "features", "finalization", "getActiveResourcesInfo", "getegid",
+    "geteuid", "getgid", "getgroups", "getuid", "hasUncaughtExceptionCaptureCallback",
+    "hrtime", "kill", "loadEnvFile", "memoryUsage", "nextTick", "openStdin", "pid", "platform",
+    "ppid", "ref", "release", "report", "resourceUsage", "setSourceMapsEnabled",
+    "setUncaughtExceptionCaptureCallback", "setegid", "seteuid", "setgid", "setuid",
+    "sourceMapsEnabled", "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask",
+    "unref", "uptime", "version", "versions", "addListener", "emit", "eventNames",
+    "getMaxListeners", "listenerCount", "listeners", "off", "on", "once", "prependListener",
+    "prependOnceListener", "rawListeners", "removeAllListeners", "removeListener",
+    "setMaxListeners",
 };
 
 //
@@ -431,6 +432,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/globals/dom-exception", .is_internal = true, .native = .{ .exports = &.{ "default", "DOMException" }, .dependencies = &.{} } },
     .{ .name = "internal/globals/encoding", .is_internal = true, .native = .{ .exports = &.{ "TextEncoder", "TextDecoder", "btoa", "atob" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } } },
     .{ .name = "internal/globals/event-target", .is_internal = true, .native = .{ .exports = &.{ "Event", "trustEvent", "CustomEvent", "targetListeners", "EventTarget", "ErrorEvent", "MessageEvent", "CloseEvent" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } } },
+    .{ .name = "internal/globals/navigator", .is_internal = true, .native = .{ .exports = &.{ "Navigator", "navigator", "Lock", "LockManager", "locks" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/dom-exception", "node:diagnostics_channel" } } },
     .{ .name = "internal/globals/performance", .is_internal = true, .native = .{ .exports = &.{ "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceResourceTiming", "monitorEventLoopDelay", "eventLoopUtilization", "timerify", "createHistogram", "createSlidingWindowHistogram", "importHistogram", "performance", "constants" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/event-target", "node:internal/globals/dom-exception", "node:internal/globals/clone" } } },
     .{ .name = "internal/globals/process", .is_internal = true, .native = .{ .exports = &.{ "default", "getSourceMapsSupport", "setSourceMapsSupport" }, .dependencies = &.{ "node:events", "node:internal/errors", "node:internal/warnings" } } },
     .{ .name = "internal/globals/url", .is_internal = true, .native = .{ .exports = &.{ "URL", "URLPattern", "URLSearchParams" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/web-streams" } } },
@@ -513,6 +515,7 @@ pub const global_modules = [_]GlobalModule{
     .{ .name = "internal/globals/dom-exception", .globals = &.{"DOMException"} },
     .{ .name = "internal/globals/encoding", .globals = &.{ "TextEncoder", "TextDecoder", "atob", "btoa" } },
     .{ .name = "internal/globals/event-target", .globals = &.{ "Event", "EventTarget", "CustomEvent", "ErrorEvent", "MessageEvent", "CloseEvent" } },
+    .{ .name = "internal/globals/navigator", .globals = &.{ "navigator", "Navigator" } },
     .{ .name = "internal/globals/performance", .globals = &.{ "performance", "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceResourceTiming" } },
     .{ .name = "internal/globals/process", .globals = &.{"process"} },
     .{ .name = "internal/globals/url", .globals = &.{ "URL", "URLPattern", "URLSearchParams" } },

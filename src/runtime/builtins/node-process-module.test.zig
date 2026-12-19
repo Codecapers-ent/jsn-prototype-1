@@ -87,10 +87,10 @@ test "the eventNames wrapper passes no arguments" {
 
 test "the export name lists hold the destructured names and the wrappers" {
     //
-    // Fifty-eight names come from the process object itself and fifteen are
+    // Fifty-nine names come from the process object itself and fifteen are
     // wrappers, with no name in both lists.
     //
-    try testing.expectEqual(@as(usize, 58), node_process_module.value_export_names.len);
+    try testing.expectEqual(@as(usize, 59), node_process_module.value_export_names.len);
     try testing.expectEqual(@as(usize, 15), node_process_module.wrapper_export_names.len);
     for (node_process_module.value_export_names) |name| {
         for (node_process_module.wrapper_export_names) |wrapper| {
