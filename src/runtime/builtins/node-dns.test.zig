@@ -988,12 +988,13 @@ test "validation helpers cover bounds kinds and combinations" {
         );
         rt.pending_exception = undefined_value;
     }
+    const flags = node_dns.hint_flags(rt.platform.os);
     const good_hints = [_]u32{
         0,
-        node_dns.ai_addrconfig,
-        node_dns.ai_all,
-        node_dns.ai_v4mapped,
-        node_dns.ai_addrconfig | node_dns.ai_all | node_dns.ai_v4mapped,
+        flags.addrconfig,
+        flags.all,
+        flags.v4mapped,
+        flags.addrconfig | flags.all | flags.v4mapped,
     };
     for (good_hints) |hints| {
         try node_dns.validate_hints(rt, state, hints);

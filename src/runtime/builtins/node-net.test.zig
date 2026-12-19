@@ -612,7 +612,12 @@ test "BoundSocket binds, closes and throws after adoption" {
     const bound = try function.construct(rt, constructor, &.{options}, constructor);
     try testing.expectEqual(false_value, try prop(rt, bound, "isPipe"));
     const fd = harness.call_method(bound, "fd", &.{}).value;
-    try testing.expect(value_module.to_number_unchecked(fd) > 0);
+    // libuv gives no descriptor for a Windows socket, so node's fd is -1 there.
+    if (builtin.os.tag == .windows) {
+        try testing.expectEqual(@as(f64, -1), value_module.to_number_unchecked(fd));
+    } else {
+        try testing.expect(value_module.to_number_unchecked(fd) > 0);
+    }
     const address = harness.call_method(bound, "address", &.{}).value;
     try expect_text(rt, try prop(rt, address, "address"), "127.0.0.1");
     try expect_text(rt, try prop(rt, address, "family"), "IPv4");

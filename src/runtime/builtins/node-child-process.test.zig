@@ -947,7 +947,13 @@ test "sync forms cover encodings quoting stdio and timeout" {
         shell_options,
     });
     try testing.expect(quoted == .value);
-    try expect_text(rt, try prop(rt, quoted.value, "stdout"), "a b it's $HOME\n");
+    // On Windows the shell is cmd.exe, which node hands the joined command line unquoted, and
+    // its echo ends the line with a carriage return.
+    const quoted_expected = if (builtin.os.tag == .windows)
+        "a b it's $HOME\r\n"
+    else
+        "a b it's $HOME\n";
+    try expect_text(rt, try prop(rt, quoted.value, "stdout"), quoted_expected);
     const failing = harness.call("spawnSync", &.{
         text(rt, "sh"),
         try array_of(rt, &.{ text(rt, "-c"), text(rt, "echo out; echo err >&2; exit 3") }),
@@ -999,15 +1005,22 @@ test "sync forms cover encodings quoting stdio and timeout" {
     try expect_text(rt, try prop(rt, timed.value, "signal"), "SIGTERM");
     const timeout_error = try prop(rt, timed.value, "error");
     try expect_text(rt, try prop(rt, timeout_error, "code"), "ETIMEDOUT");
+    // The exec forms run a POSIX shell's command lines, so on Windows they name sh rather than
+    // node's default cmd.exe.
+    const exec_options = object.create_plain_object(rt);
+    try set_prop(rt, exec_options, "encoding", text(rt, "utf8"));
+    if (builtin.os.tag == .windows) {
+        try set_prop(rt, exec_options, "shell", text(rt, "sh"));
+    }
     const exec_out = harness.call("execSync", &.{
         text(rt, "printf 'no newline'"),
-        utf8_options,
+        exec_options,
     });
     try testing.expect(exec_out == .value);
     try expect_text(rt, exec_out.value, "no newline");
     const exec_failed = harness.call("execSync", &.{
         text(rt, "echo out; echo err >&2; exit 4"),
-        utf8_options,
+        exec_options,
     });
     try testing.expect(exec_failed == .thrown);
     try expect_number(try prop(rt, exec_failed.thrown, "status"), 4);

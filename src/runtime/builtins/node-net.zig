@@ -2495,6 +2495,9 @@ pub fn socket_connect_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         _ = try socket_set_timeout(rt, state, holder, timeout, undefined_value);
     }
     set_field_bool(rt, holder, "connecting", true);
+    // Node makes the socket's handle as connect starts, so a socket destroyed while it is
+    // still connecting closes with hadError false, not undefined.
+    set_field(rt, holder, "closeHadError", false_value);
     set_field_bool(rt, holder, "counted", true);
     try set_property(rt, socket, "connecting", true_value);
     if (is_function(normalized.callback)) {
