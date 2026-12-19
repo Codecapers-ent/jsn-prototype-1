@@ -1459,6 +1459,7 @@ pub const AlterStmt = union(enum) {
         schema: ?[]u8,
         name: []u8,
         column: Column,
+        definition: []u8,
     },
     rename_table: struct {
         schema: ?[]u8,
@@ -3750,6 +3751,7 @@ pub fn stmt_kind_deinit(allocator: std.mem.Allocator, kind: *StmtKind) void {
                     }
                     allocator.free(add.name);
                     column_deinit(allocator, &add.column);
+                    allocator.free(add.definition);
                 },
                 .rename_table => |rename| {
                     if (rename.schema) |schema| {
@@ -7991,13 +7993,24 @@ pub fn parse_alter_statement(parser: *Parser) Error!StmtKind {
             .foreign_keys = .empty,
         };
         defer column_extras_deinit(allocator, &extras);
-        const column = try parse_column_definition(parser, &extras);
+        const definition_start = parser_peek(parser).start;
+        var column = try parse_column_definition(parser, &extras);
+        errdefer column_deinit(allocator, &column);
+        // SQLite keeps the definition as written, up to where the statement ends, with
+        // the closing semicolon and spaces trimmed, comments included.
+        const definition_end = parser_peek(parser).start;
+        const definition = std.mem.trimEnd(
+            u8,
+            parser.sql[definition_start..@max(definition_start, definition_end)],
+            " \t\r\n\x0b\x0c;",
+        );
         return .{
             .alter = .{
                 .add_column = .{
                     .schema = qualified.schema,
                     .name = qualified.name,
                     .column = column,
+                    .definition = try allocator.dupe(u8, definition),
                 },
             },
         };
@@ -20506,396 +20519,6 @@ pub fn identifier_length(name: []const u8) usize {
 }
 
 //
-// Rebuilds the CREATE TABLE text of a table from its definition, for the schema record after
-// a change the stored text cannot follow, such as dropping a column. The caller frees the
-// result.
-//
-pub fn build_create_table_sql(allocator: std.mem.Allocator, table: *const Table) Error![]u8 {
-    assert(table.name.len > 0);
-    assert(@sizeOf(Table) > 0);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    try out.appendSlice(allocator, "CREATE TABLE ");
-    const quoted_name = try quote_identifier(allocator, table.name);
-    defer allocator.free(quoted_name);
-    try out.appendSlice(allocator, quoted_name);
-    try out.append(allocator, '(');
-    var first = true;
-    for (table.columns) |*column| {
-        if (!first) {
-            try out.appendSlice(allocator, ", ");
-        }
-        first = false;
-        const definition = try column_definition_text(allocator, column);
-        defer allocator.free(definition);
-        try out.appendSlice(allocator, definition);
-    }
-    const pk_indexes = try table_pk_indexes(allocator, table);
-    defer allocator.free(pk_indexes);
-    if (pk_indexes.len > 1 or (pk_indexes.len == 1 and table.without_rowid)) {
-        try out.appendSlice(allocator, ", PRIMARY KEY(");
-        for (pk_indexes, 0..) |column_index, position| {
-            if (position > 0) {
-                try out.appendSlice(allocator, ", ");
-            }
-            const quoted = try quote_identifier(allocator, table.columns[column_index].name);
-            defer allocator.free(quoted);
-            try out.appendSlice(allocator, quoted);
-        }
-        try out.append(allocator, ')');
-    }
-    const unique_sets = try table_unique_sets(allocator, table);
-    defer {
-        for (unique_sets) |set| {
-            allocator.free(set);
-        }
-        allocator.free(unique_sets);
-    }
-    for (unique_sets) |set| {
-        try out.appendSlice(allocator, ", UNIQUE(");
-        for (set, 0..) |column_index, position| {
-            if (position > 0) {
-                try out.appendSlice(allocator, ", ");
-            }
-            const quoted = try quote_identifier(allocator, table.columns[column_index].name);
-            defer allocator.free(quoted);
-            try out.appendSlice(allocator, quoted);
-        }
-        try out.append(allocator, ')');
-    }
-    for (table.checks) |check| {
-        if (std.mem.startsWith(u8, check.text, "\x01unique:")) {
-            continue;
-        }
-        try out.appendSlice(allocator, ", ");
-        if (check.name) |name| {
-            const quoted = try quote_identifier(allocator, name);
-            defer allocator.free(quoted);
-            try out.appendSlice(allocator, "CONSTRAINT ");
-            try out.appendSlice(allocator, quoted);
-            try out.append(allocator, ' ');
-        }
-        try out.appendSlice(allocator, "CHECK(");
-        try out.appendSlice(allocator, check.text);
-        try out.append(allocator, ')');
-    }
-    for (table.foreign_keys) |foreign_key| {
-        try out.appendSlice(allocator, ", FOREIGN KEY(");
-        for (foreign_key.columns, 0..) |column_name, position| {
-            if (position > 0) {
-                try out.appendSlice(allocator, ", ");
-            }
-            const quoted = try quote_identifier(allocator, column_name);
-            defer allocator.free(quoted);
-            try out.appendSlice(allocator, quoted);
-        }
-        try out.appendSlice(allocator, ") REFERENCES ");
-        const quoted_table = try quote_identifier(allocator, foreign_key.ref_table);
-        defer allocator.free(quoted_table);
-        try out.appendSlice(allocator, quoted_table);
-        if (foreign_key.ref_columns.len > 0) {
-            try out.append(allocator, '(');
-            for (foreign_key.ref_columns, 0..) |column_name, position| {
-                if (position > 0) {
-                    try out.appendSlice(allocator, ", ");
-                }
-                const quoted = try quote_identifier(allocator, column_name);
-                defer allocator.free(quoted);
-                try out.appendSlice(allocator, quoted);
-            }
-            try out.append(allocator, ')');
-        }
-        if (foreign_key.on_delete != .no_action) {
-            try out.appendSlice(allocator, " ON DELETE ");
-            try out.appendSlice(allocator, foreign_action_name(foreign_key.on_delete));
-        }
-        if (foreign_key.on_update != .no_action) {
-            try out.appendSlice(allocator, " ON UPDATE ");
-            try out.appendSlice(allocator, foreign_action_name(foreign_key.on_update));
-        }
-    }
-    try out.append(allocator, ')');
-    if (table.without_rowid) {
-        try out.appendSlice(allocator, " WITHOUT ROWID");
-    }
-    if (table.strict) {
-        if (table.without_rowid) {
-            try out.appendSlice(allocator, ", STRICT");
-        } else {
-            try out.appendSlice(allocator, " STRICT");
-        }
-    }
-    return out.toOwnedSlice(allocator);
-}
-
-//
-// Renders one column definition as SQL text from its stored parts. The caller frees the
-// result.
-//
-pub fn column_definition_text(allocator: std.mem.Allocator, column: *const Column) Error![]u8 {
-    assert(column.name.len > 0);
-    assert(column.collation.len > 0);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    const quoted = try quote_identifier(allocator, column.name);
-    defer allocator.free(quoted);
-    try out.appendSlice(allocator, quoted);
-    if (column.type_name) |type_name| {
-        try out.append(allocator, ' ');
-        try out.appendSlice(allocator, type_name);
-    }
-    if (column.primary_key > 0) {
-        try out.appendSlice(allocator, " PRIMARY KEY");
-        if (column.autoincrement) {
-            try out.appendSlice(allocator, " AUTOINCREMENT");
-        }
-    }
-    if (column.not_null) {
-        try out.appendSlice(allocator, " NOT NULL");
-    }
-    if (column.unique) {
-        try out.appendSlice(allocator, " UNIQUE");
-    }
-    if (column.default_text) |default_text| {
-        try out.appendSlice(allocator, " DEFAULT ");
-        try out.appendSlice(allocator, default_text);
-    }
-    if (!std.ascii.eqlIgnoreCase(column.collation, "BINARY")) {
-        try out.appendSlice(allocator, " COLLATE ");
-        try out.appendSlice(allocator, column.collation);
-    }
-    if (column.generated_expr) |expr| {
-        const expr_text = try expr_to_sql(allocator, expr);
-        defer allocator.free(expr_text);
-        try out.appendSlice(allocator, " GENERATED ALWAYS AS (");
-        try out.appendSlice(allocator, expr_text);
-        try out.append(allocator, ')');
-        if (column.generated_stored) {
-            try out.appendSlice(allocator, " STORED");
-        }
-    }
-    return out.toOwnedSlice(allocator);
-}
-
-//
-// Renders an expression back to SQL text well enough for a schema record: literals through
-// the literal renderer, names quoted, and operators parenthesised. The caller frees the
-// result.
-//
-pub fn expr_to_sql(allocator: std.mem.Allocator, expr: *const Expr) Error![]u8 {
-    assert(@sizeOf(Expr) > 0);
-    assert(@alignOf(Expr) >= 1);
-    switch (expr.*) {
-        .literal => |value| return value_literal_text(allocator, value),
-        .parameter => return allocator.dupe(u8, "?"),
-        .column => |ref| {
-            if (ref.table) |table| {
-                const quoted_table = try quote_identifier(allocator, table);
-                defer allocator.free(quoted_table);
-                const quoted_name = try quote_identifier(allocator, ref.name);
-                defer allocator.free(quoted_name);
-                return std.fmt.allocPrint(allocator, "{s}.{s}", .{ quoted_table, quoted_name });
-            }
-            return quote_identifier(allocator, ref.name);
-        },
-        .star => return allocator.dupe(u8, "*"),
-        .unary => |node| {
-            const operand = try expr_to_sql(allocator, node.operand);
-            defer allocator.free(operand);
-            switch (node.op) {
-                .negate => return std.fmt.allocPrint(allocator, "-({s})", .{operand}),
-                .identity => return std.fmt.allocPrint(allocator, "+({s})", .{operand}),
-                .bit_not => return std.fmt.allocPrint(allocator, "~({s})", .{operand}),
-                .not_op => return std.fmt.allocPrint(allocator, "NOT ({s})", .{operand}),
-                .is_null => return std.fmt.allocPrint(allocator, "({s}) IS NULL", .{operand}),
-                .is_not_null => {
-                    return std.fmt.allocPrint(allocator, "({s}) IS NOT NULL", .{operand});
-                },
-            }
-        },
-        .binary => |node| {
-            const left = try expr_to_sql(allocator, node.left);
-            defer allocator.free(left);
-            const right = try expr_to_sql(allocator, node.right);
-            defer allocator.free(right);
-            const symbol = binary_op_sql(node.op);
-            return std.fmt.allocPrint(allocator, "({s} {s} {s})", .{ left, symbol, right });
-        },
-        .function => |*call| {
-            var out: std.ArrayList(u8) = .empty;
-            errdefer out.deinit(allocator);
-            try out.appendSlice(allocator, call.name);
-            try out.append(allocator, '(');
-            if (call.star) {
-                try out.append(allocator, '*');
-            }
-            for (call.args, 0..) |arg, index| {
-                if (index > 0) {
-                    try out.appendSlice(allocator, ", ");
-                }
-                const arg_text = try expr_to_sql(allocator, arg);
-                defer allocator.free(arg_text);
-                try out.appendSlice(allocator, arg_text);
-            }
-            for (call.order_by, 0..) |term, index| {
-                if (index == 0) {
-                    try out.appendSlice(allocator, " ORDER BY ");
-                } else {
-                    try out.appendSlice(allocator, ", ");
-                }
-                const term_text = try expr_to_sql(allocator, term.expr);
-                defer allocator.free(term_text);
-                try out.appendSlice(allocator, term_text);
-                if (term.descending) {
-                    try out.appendSlice(allocator, " DESC");
-                }
-            }
-            try out.append(allocator, ')');
-            return out.toOwnedSlice(allocator);
-        },
-        .case_expr => |case_node| {
-            var out: std.ArrayList(u8) = .empty;
-            errdefer out.deinit(allocator);
-            try out.appendSlice(allocator, "CASE");
-            if (case_node.base) |base| {
-                const base_text = try expr_to_sql(allocator, base);
-                defer allocator.free(base_text);
-                try out.append(allocator, ' ');
-                try out.appendSlice(allocator, base_text);
-            }
-            for (case_node.arms) |arm| {
-                const when_text = try expr_to_sql(allocator, arm.when_expr);
-                defer allocator.free(when_text);
-                const then_text = try expr_to_sql(allocator, arm.then_expr);
-                defer allocator.free(then_text);
-                try out.appendSlice(allocator, " WHEN ");
-                try out.appendSlice(allocator, when_text);
-                try out.appendSlice(allocator, " THEN ");
-                try out.appendSlice(allocator, then_text);
-            }
-            if (case_node.else_expr) |else_expr| {
-                const else_text = try expr_to_sql(allocator, else_expr);
-                defer allocator.free(else_text);
-                try out.appendSlice(allocator, " ELSE ");
-                try out.appendSlice(allocator, else_text);
-            }
-            try out.appendSlice(allocator, " END");
-            return out.toOwnedSlice(allocator);
-        },
-        .cast => |node| {
-            const operand = try expr_to_sql(allocator, node.operand);
-            defer allocator.free(operand);
-            return std.fmt.allocPrint(allocator, "CAST({s} AS {s})", .{
-                operand,
-                node.type_name,
-            });
-        },
-        .collate => |node| {
-            const operand = try expr_to_sql(allocator, node.operand);
-            defer allocator.free(operand);
-            return std.fmt.allocPrint(allocator, "({s}) COLLATE {s}", .{
-                operand,
-                node.collation,
-            });
-        },
-        .between => |node| {
-            const value = try expr_to_sql(allocator, node.value);
-            defer allocator.free(value);
-            const low = try expr_to_sql(allocator, node.low);
-            defer allocator.free(low);
-            const high = try expr_to_sql(allocator, node.high);
-            defer allocator.free(high);
-            var negated: []const u8 = "";
-            if (node.negated) {
-                negated = "NOT ";
-            }
-            return std.fmt.allocPrint(allocator, "({s} {s}BETWEEN {s} AND {s})", .{
-                value,
-                negated,
-                low,
-                high,
-            });
-        },
-        .like => |node| {
-            const value = try expr_to_sql(allocator, node.value);
-            defer allocator.free(value);
-            const pattern = try expr_to_sql(allocator, node.pattern);
-            defer allocator.free(pattern);
-            var operator: []const u8 = "LIKE";
-            if (node.glob) {
-                operator = "GLOB";
-            }
-            var negated: []const u8 = "";
-            if (node.negated) {
-                negated = "NOT ";
-            }
-            return std.fmt.allocPrint(allocator, "({s} {s}{s} {s})", .{
-                value,
-                negated,
-                operator,
-                pattern,
-            });
-        },
-        .in_list => |node| {
-            const value = try expr_to_sql(allocator, node.value);
-            defer allocator.free(value);
-            var out: std.ArrayList(u8) = .empty;
-            errdefer out.deinit(allocator);
-            try out.append(allocator, '(');
-            try out.appendSlice(allocator, value);
-            if (node.negated) {
-                try out.appendSlice(allocator, " NOT IN (");
-            } else {
-                try out.appendSlice(allocator, " IN (");
-            }
-            for (node.items, 0..) |item, index| {
-                if (index > 0) {
-                    try out.appendSlice(allocator, ", ");
-                }
-                const item_text = try expr_to_sql(allocator, item);
-                defer allocator.free(item_text);
-                try out.appendSlice(allocator, item_text);
-            }
-            try out.appendSlice(allocator, "))");
-            return out.toOwnedSlice(allocator);
-        },
-        .in_select, .exists, .subquery => {
-            return allocator.dupe(u8, "(SELECT NULL)");
-        },
-    }
-}
-
-//
-// Returns the SQL symbol of a binary operator for schema text rendering.
-//
-pub fn binary_op_sql(op: BinaryOp) []const u8 {
-    assert(@intFromEnum(op) <= 19);
-    assert(@sizeOf(BinaryOp) > 0);
-    switch (op) {
-        .add => return "+",
-        .subtract => return "-",
-        .multiply => return "*",
-        .divide => return "/",
-        .remainder => return "%",
-        .concat => return "||",
-        .bit_and => return "&",
-        .bit_or => return "|",
-        .shift_left => return "<<",
-        .shift_right => return ">>",
-        .equal => return "=",
-        .not_equal => return "<>",
-        .less => return "<",
-        .less_equal => return "<=",
-        .greater => return ">",
-        .greater_equal => return ">=",
-        .is_op => return "IS",
-        .is_not_op => return "IS NOT",
-        .and_op => return "AND",
-        .or_op => return "OR",
-    }
-}
-
-//
 // Replaces whole-word occurrences of a name in SQL text outside string literals, which table
 // and column renames apply to the stored schema text. The caller frees the result.
 //
@@ -21116,16 +20739,11 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                 }
             }
             if (table.sql) |sql| {
-                const definition = try column_definition_text(
-                    allocator,
-                    &table.columns[table.columns.len - 1],
-                );
-                defer allocator.free(definition);
                 const updated = try insert_column_into_sql(
                     database,
                     sql,
                     table.columns.len - 1,
-                    definition,
+                    add.definition,
                 );
                 allocator.free(sql);
                 table.sql = updated;
@@ -21337,16 +20955,13 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                     }
                 }
             }
-            var edited_sql: ?[]u8 = null;
+            var edited_sql: ?[]u8 = try remove_column_from_sql(
+                database,
+                table.sql.?,
+                table.columns.len,
+                column_index,
+            );
             errdefer if (edited_sql) |held| allocator.free(held);
-            if (table.sql) |sql| {
-                edited_sql = try remove_column_from_sql(
-                    database,
-                    sql,
-                    table.columns.len,
-                    column_index,
-                );
-            }
             var removed_column = table.columns[column_index];
             const new_columns = try allocator.alloc(Column, table.columns.len - 1);
             @memcpy(new_columns[0..column_index], table.columns[0..column_index]);
@@ -21390,12 +21005,6 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                     allocator.free(sql);
                 }
                 table.sql = edited;
-            } else {
-                const rebuilt = try build_create_table_sql(allocator, table);
-                if (table.sql) |sql| {
-                    allocator.free(sql);
-                }
-                table.sql = rebuilt;
             }
         },
     }
@@ -24890,30 +24499,6 @@ pub fn schema_entries_deinit(
 }
 
 //
-// Returns the SQL text a table schema record carries, rebuilding it from the definition when
-// the table holds none, as a table created as a select may. The second field tells whether
-// the caller owns the text.
-//
-pub fn table_schema_sql(
-    allocator: std.mem.Allocator,
-    table: *const Table,
-) Error!struct { sql: []const u8, owned: ?[]u8 } {
-    assert(table.name.len > 0);
-    assert(@sizeOf(Table) > 0);
-    if (table.sql) |sql| {
-        return .{
-            .sql = sql,
-            .owned = null,
-        };
-    }
-    const built = try build_create_table_sql(allocator, table);
-    return .{
-        .sql = built,
-        .owned = built,
-    };
-}
-
-//
 // Builds the btree of one constraint index of a table and returns its root page, or zero for
 // the primary key of a WITHOUT ROWID table, whose btree is the table itself and which takes
 // no schema record.
@@ -24995,8 +24580,6 @@ pub fn database_serialize(database: *Database, allocator: std.mem.Allocator) Err
         if (!std.ascii.eqlIgnoreCase(table.schema_name, "main")) {
             continue;
         }
-        const sql_text = try table_schema_sql(allocator, table);
-        errdefer if (sql_text.owned) |owned| allocator.free(owned);
         var kind: []const u8 = "table";
         var root_page: u32 = 0;
         if (table.is_view) {
@@ -25012,9 +24595,9 @@ pub fn database_serialize(database: *Database, allocator: std.mem.Allocator) Err
             .name = table.name,
             .table_name = table.name,
             .root_page = root_page,
-            .sql = sql_text.sql,
+            .sql = table.sql.?,
             .owned_name = null,
-            .owned_sql = sql_text.owned,
+            .owned_sql = null,
         });
         if (!table.is_view) {
             const auto_indexes = try table_auto_indexes(allocator, table);
@@ -25045,21 +24628,14 @@ pub fn database_serialize(database: *Database, allocator: std.mem.Allocator) Err
         defer btree_cells_deinit(allocator, cells);
         const root_page = try build_btree(&builder, cells, true, null);
         index.root_page = root_page;
-        var owned_sql: ?[]u8 = null;
-        var sql_text: ?[]const u8 = index.sql;
-        if (sql_text == null) {
-            owned_sql = try build_create_index_sql(allocator, index);
-            sql_text = owned_sql;
-        }
-        errdefer if (owned_sql) |owned| allocator.free(owned);
         try entries.append(allocator, .{
             .kind = "index",
             .name = index.name,
             .table_name = index.table_name,
             .root_page = root_page,
-            .sql = sql_text,
+            .sql = index.sql.?,
             .owned_name = null,
-            .owned_sql = owned_sql,
+            .owned_sql = null,
         });
     }
     for (database.triggers.items) |*trigger| {
@@ -25115,59 +24691,6 @@ pub fn database_serialize(database: *Database, allocator: std.mem.Allocator) Err
         @memcpy(image[start .. start + database.page_size], page);
     }
     return image;
-}
-
-//
-// Rebuilds the CREATE INDEX text of an index that holds none, for its schema record. The
-// caller frees the result.
-//
-pub fn build_create_index_sql(allocator: std.mem.Allocator, index: *const Index) Error![]u8 {
-    assert(index.name.len > 0);
-    assert(index.columns.len > 0);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    if (index.unique) {
-        try out.appendSlice(allocator, "CREATE UNIQUE INDEX ");
-    } else {
-        try out.appendSlice(allocator, "CREATE INDEX ");
-    }
-    const quoted_name = try quote_identifier(allocator, index.name);
-    defer allocator.free(quoted_name);
-    try out.appendSlice(allocator, quoted_name);
-    try out.appendSlice(allocator, " ON ");
-    const quoted_table = try quote_identifier(allocator, index.table_name);
-    defer allocator.free(quoted_table);
-    try out.appendSlice(allocator, quoted_table);
-    try out.append(allocator, '(');
-    for (index.columns, 0..) |column, position| {
-        if (position > 0) {
-            try out.appendSlice(allocator, ", ");
-        }
-        if (column.expr) |expr| {
-            const expr_text = try expr_to_sql(allocator, expr);
-            defer allocator.free(expr_text);
-            try out.appendSlice(allocator, expr_text);
-        } else {
-            const quoted = try quote_identifier(allocator, column.name orelse "");
-            defer allocator.free(quoted);
-            try out.appendSlice(allocator, quoted);
-        }
-        if (!std.ascii.eqlIgnoreCase(column.collation, "BINARY")) {
-            try out.appendSlice(allocator, " COLLATE ");
-            try out.appendSlice(allocator, column.collation);
-        }
-        if (column.descending) {
-            try out.appendSlice(allocator, " DESC");
-        }
-    }
-    try out.append(allocator, ')');
-    if (index.where_expr) |where_expr| {
-        const expr_text = try expr_to_sql(allocator, where_expr);
-        defer allocator.free(expr_text);
-        try out.appendSlice(allocator, " WHERE ");
-        try out.appendSlice(allocator, expr_text);
-    }
-    return out.toOwnedSlice(allocator);
 }
 
 //
