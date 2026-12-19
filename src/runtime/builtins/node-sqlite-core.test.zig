@@ -3768,8 +3768,8 @@ test "sqlite functions, compound selects, conflicts and pragmas follow node's SQ
 }
 
 // Runs the math functions over numbers, number text, nulls and the arguments that give
-// null, the tables CREATE TABLE AS makes, aggregates over ordered rows and the percentile
-// aggregates, each case checked against node:sqlite.
+// null, the tables CREATE TABLE AS makes, aggregates over ordered rows, the percentile
+// aggregates and the text ADD COLUMN keeps, each case checked against node:sqlite.
 test "sqlite math functions, CREATE TABLE AS and ordered aggregates follow node's SQLite" {
     const database = try open_database();
     defer database.destroy();
@@ -3860,4 +3860,13 @@ test "sqlite math functions, CREATE TABLE AS and ordered aggregates follow node'
     try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
     // node: the fraction argument to percentile() is not between 0.0 and 100.0
     try expect_prepare_or_exec_error(database, "SELECT percentile(1, 'x')");
+    try database.exec("CREATE TABLE ac(a)");
+    try database.exec("ALTER TABLE ac ADD COLUMN   c  INTEGER   DEFAULT (1+2)  CHECK( c > 0 ) ;  ");
+    try database.exec("ALTER TABLE ac ADD d TEXT COLLATE nocase /* x */");
+    try database.exec("ALTER TABLE ac ADD COLUMN e AS (a * 2)");
+    try database.exec("INSERT INTO ac(a) VALUES (4)");
+    try expect_rows(database, "SELECT sql FROM sqlite_schema WHERE name = 'ac' UNION ALL SELECT a || c || coalesce(d, '-') || e FROM ac", &.{
+        "CREATE TABLE ac(a, c  INTEGER   DEFAULT (1+2)  CHECK( c > 0 ), d TEXT COLLATE nocase /* x */, e AS (a * 2))",
+        "43-8",
+    });
 }
