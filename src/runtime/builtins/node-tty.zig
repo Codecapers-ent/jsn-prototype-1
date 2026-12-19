@@ -19,6 +19,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const node_modules = @import("node-modules.zig");
+const node_uv_errors = @import("node-uv-errors.zig");
 const node_shared = @import("node-shared.zig");
 const number_format = @import("../number-format.zig");
 const object = @import("../object.zig");
@@ -2153,7 +2154,9 @@ pub fn make_system_error(
 pub fn error_code_name(os: platform_module.Os, errno: i32) []const u8 {
     assert(errno != 0);
     if (os == .windows) {
-        return "EIO";
+        // The handle gives libuv's Windows codes, such as -4029 for ENOTTY.
+        const entry = node_uv_errors.find_by_code(-@as(i64, errno), .windows) orelse return "EIO";
+        return entry.name;
     }
     switch (errno) {
         1 => return "EPERM",
