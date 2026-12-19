@@ -92,6 +92,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-shared.zig` | The helpers the native globals modules share: classes with WebIDL's enumerable methods and accessors, WeakMap instance state, globals, and node's errors. |
 | `node-event-target.zig` | `node:internal/globals/event-target`: the `Event`, `EventTarget` and `CustomEvent` globals. |
 | `node-abort.zig` | `node:internal/globals/abort`: the `AbortController` and `AbortSignal` globals. |
+| `node-navigator.zig` | `node:internal/globals/navigator`: the `navigator` and `Navigator` globals and the Web Locks API of `navigator.locks`. |
 | `node-clone.zig` | `node:internal/globals/clone`: the `structuredClone` global. |
 | `node-encoding.zig` | `node:internal/globals/encoding`: the `TextEncoder`, `TextDecoder`, `atob` and `btoa` globals. |
 | `node-globals-process.zig` | `node:internal/globals/process`: the `process` global, its tick queue, streams and exit events. |

@@ -20,6 +20,7 @@ const node_comparisons = @import("node-comparisons.zig");
 const node_debounce = @import("node-debounce.zig");
 const node_errors = @import("node-errors.zig");
 const node_mime = @import("node-mime.zig");
+const node_navigator = @import("node-navigator.zig");
 const node_typescript_decorators = @import("node-typescript-decorators.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
 const node_events = @import("node-events.zig");
@@ -215,6 +216,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_http.evaluate_https(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/histogram")) {
         try node_histogram.evaluate_histogram(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/navigator")) {
+        try node_navigator.evaluate_navigator(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/performance")) {
         try node_perf_hooks.evaluate_performance_globals(rt, index);
     } else if (std.mem.eql(u8, path, "node:perf_hooks")) {

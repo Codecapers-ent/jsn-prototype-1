@@ -397,7 +397,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(63),
+    program: Program(64),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -410,7 +410,7 @@ pub const NativeModules = struct {
     //
     pub fn init(self: *NativeModules, rt: *Runtime) !void {
         const allocator = testing.allocator;
-        comptime std.debug.assert(table_modules.len == 63);
+        comptime std.debug.assert(table_modules.len == 64);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -652,6 +652,9 @@ const table_modules = [_]struct {
     .{ .path = "node:internal/globals/event-target", .exports = &.{ "Event", "trustEvent",
         "CustomEvent", "targetListeners", "EventTarget", "ErrorEvent", "MessageEvent", "CloseEvent"
         }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
+    .{ .path = "node:internal/globals/navigator", .exports = &.{ "Navigator", "navigator",
+        "Lock", "LockManager", "locks" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/globals/dom-exception", "node:diagnostics_channel" } },
     .{ .path = "node:internal/globals/performance", .exports = &.{ "Performance",
         "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver",
         "PerformanceObserverEntryList", "PerformanceResourceTiming", "monitorEventLoopDelay",
@@ -776,7 +779,8 @@ const table_modules = [_]struct {
         "eventLoopUtilization", "timerify", "createHistogram", "createSlidingWindowHistogram",
         "importHistogram", "performance", "constants" }, .dependencies = &.{
         "node:internal/globals/performance" } },
-    .{ .path = "node:process", .exports = &.{ "default", "abort", "allowedNodeEnvironmentFlags",
+    .{ .path = "node:process", .exports = &.{ "default", "abort",
+        "addUncaughtExceptionCaptureCallback", "allowedNodeEnvironmentFlags",
         "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
         "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "execve", "exit",
         "exitCode", "features", "finalization", "getActiveResourcesInfo", "getegid", "geteuid",
