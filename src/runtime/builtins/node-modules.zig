@@ -49,6 +49,7 @@ const node_primordials = @import("node-primordials.zig");
 const node_querystring = @import("node-querystring.zig");
 const node_readline = @import("node-readline.zig");
 const node_sqlite = @import("node-sqlite.zig");
+const node_source_map = @import("node-source-map.zig");
 const node_process_module = @import("node-process-module.zig");
 const node_stream = @import("node-stream.zig");
 const node_string_decoder = @import("node-string-decoder.zig");
@@ -415,7 +416,7 @@ pub fn colors_refresh(rt: *Runtime, call: *const define.NativeCall) Thrown!Value
 // createRequire and isBuiltin properties node puts on the class itself. The source map
 // settings functions come from the process global, which keeps the settings that
 // process.sourceMapsEnabled reads, and are on the class and exported by name too, as
-// syncBuiltinESMExports is.
+// SourceMap, findSourceMap and syncBuiltinESMExports are.
 //
 pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     const module_class = try dependency_export(rt, index, 0, "Module");
@@ -438,6 +439,18 @@ pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     try set_property_of(rt, module_class, "setSourceMapsSupport", set_support);
     try set_export(rt, index, "getSourceMapsSupport", get_support);
     try set_export(rt, index, "setSourceMapsSupport", set_support);
+    const validate_object = try dependency_export(rt, index, 2, "validateObject");
+    const source_map = try node_source_map.make_source_map_class(rt, validate_object);
+    try set_property_of(rt, module_class, "SourceMap", source_map);
+    try set_export(rt, index, "SourceMap", source_map);
+    const find_source_map = define.create_function(
+        rt,
+        node_source_map.find_source_map,
+        define.key_of(rt, "findSourceMap"),
+        1,
+    );
+    try set_property_of(rt, module_class, "findSourceMap", find_source_map);
+    try set_export(rt, index, "findSourceMap", find_source_map);
     const sync = define.create_function(
         rt,
         sync_builtin_esm_exports,

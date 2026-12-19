@@ -450,7 +450,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/warnings", .is_internal = true, .native = .{ .exports = &.{ "emitWarning", "writeWarning" }, .dependencies = &.{} } },
     .{ .name = "fs", .native = .{ .exports = &fs_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:events", "node:internal/globals/process", "node:url" } } },
     .{ .name = "fs/promises", .native = .{ .exports = &fs_promises_exports, .dependencies = &.{"node:fs"} } },
-    .{ .name = "module", .native = .{ .exports = &.{ "default", "Module", "builtinModules", "createRequire", "isBuiltin", "getSourceMapsSupport", "setSourceMapsSupport", "syncBuiltinESMExports" }, .dependencies = &.{ "node:internal/commonjs", "node:internal/globals/process" } } },
+    .{ .name = "module", .native = .{ .exports = &.{ "default", "Module", "builtinModules", "createRequire", "isBuiltin", "getSourceMapsSupport", "setSourceMapsSupport", "syncBuiltinESMExports", "SourceMap", "findSourceMap" }, .dependencies = &.{ "node:internal/commonjs", "node:internal/globals/process", "node:internal/errors" } } },
     .{ .name = "net", .native = .{ .exports = &net_exports, .dependencies = &.{ "node:internal/errors", "node:events", "node:buffer", "node:stream", "node:internal/globals/process" } } },
     .{ .name = "os", .native = .{ .exports = &os_exports, .dependencies = &.{ "node:internal/errors", "node:buffer" } } },
     .{ .name = "path", .native = .{ .exports = &path_exports, .dependencies = &.{} } },
