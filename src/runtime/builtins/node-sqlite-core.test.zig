@@ -3870,3 +3870,88 @@ test "sqlite math functions, CREATE TABLE AS and ordered aggregates follow node'
         "43-8",
     });
 }
+
+// Runs table constraints, table and column renames, CTEs before data changes and the
+// string functions over their edge arguments, each case checked against node:sqlite.
+test "sqlite constraints, renames, statement CTEs and string functions follow node's SQLite" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("CREATE TABLE p(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, CONSTRAINT pk_code UNIQUE (code), CONSTRAINT ck CHECK (length(code) < 10))");
+    try database.exec("CREATE TABLE c(id INTEGER, pid INTEGER, note TEXT DEFAULT 'n', CONSTRAINT fk FOREIGN KEY (pid) REFERENCES p(id) ON DELETE CASCADE ON UPDATE SET NULL, PRIMARY KEY (id), CHECK (note <> 'bad'))");
+    try database.exec("INSERT INTO p(code) VALUES ('a'), ('b')");
+    try database.exec("INSERT INTO c VALUES (1, 1, 'x'), (2, 2, 'y')");
+    try database.exec("ALTER TABLE p RENAME TO parent");
+    try database.exec("ALTER TABLE c RENAME COLUMN pid TO parent_id");
+    try database.exec("ALTER TABLE c RENAME COLUMN note TO memo");
+    try expect_rows(database, "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name", &.{
+        "table|c|c|CREATE TABLE c(id INTEGER, parent_id INTEGER, memo TEXT DEFAULT 'n', CONSTRAINT fk FOREIGN KEY (parent_id) REFERENCES \"parent\"(id) ON DELETE CASCADE ON UPDATE SET NULL, PRIMARY KEY (id), CHECK (memo <> 'bad'))",
+        "table|parent|parent|CREATE TABLE \"parent\"(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, CONSTRAINT pk_code UNIQUE (code), CONSTRAINT ck CHECK (length(code) < 10))",
+        "index|sqlite_autoindex_parent_1|parent|NULL",
+        "table|sqlite_sequence|sqlite_sequence|CREATE TABLE sqlite_sequence(name,seq)",
+    });
+    try database.exec("CREATE TABLE p(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT)");
+    try database.exec("INSERT INTO p(code) VALUES ('a')");
+    try database.exec("ALTER TABLE p RENAME TO q");
+    try expect_rows(database, "SELECT name, seq FROM sqlite_sequence", &.{
+        "parent|2",
+        "q|1",
+    });
+    try database.exec("CREATE TABLE r1(a, b CHECK (b > 0))");
+    try database.exec("ALTER TABLE r1 RENAME COLUMN b TO bb");
+    // node: CHECK constraint failed: bb > 0
+    try expect_prepare_or_exec_error(database, "INSERT INTO r1 VALUES (1, -1)");
+    try database.exec("CREATE TABLE r2(a, b)");
+    // node: error in table r2 after rename: duplicate column name: b
+    try expect_prepare_or_exec_error(database, "ALTER TABLE r2 RENAME COLUMN a TO b");
+    try database.exec("CREATE TABLE r3(a, b)");
+    // node: there is already another table or index with this name: r3
+    try expect_prepare_or_exec_error(database, "ALTER TABLE r3 RENAME TO r3");
+    try database.exec("CREATE TABLE r4(a, b)");
+    try database.exec("CREATE TABLE s4(x)");
+    // node: there is already another table or index with this name: s4
+    try expect_prepare_or_exec_error(database, "ALTER TABLE r4 RENAME TO s4");
+    try database.exec("CREATE TABLE r5(a, b)");
+    // node: duplicate column name: a
+    try expect_prepare_or_exec_error(database, "ALTER TABLE r5 ADD COLUMN a INT");
+    try database.exec("CREATE TABLE r6(a, b)");
+    try database.exec("INSERT INTO r6 VALUES (1, 2)");
+    // node: Cannot add a NOT NULL column with default value NULL
+    try expect_prepare_or_exec_error(database, "ALTER TABLE r6 ADD COLUMN z NOT NULL");
+    try database.exec("CREATE TABLE r7(a, b)");
+    // node: Cannot add a UNIQUE column
+    try expect_prepare_or_exec_error(database, "ALTER TABLE r7 ADD COLUMN z UNIQUE");
+    try database.exec("CREATE TABLE r8(a, b)");
+    try expect_rows(database, "ALTER TABLE r8 ADD COLUMN z DEFAULT (random())", &.{});
+    try database.exec("CREATE TABLE r9(a, b)");
+    try database.exec("INSERT INTO r9 VALUES (1, 2)");
+    // node: Cannot add a column with non-constant default
+    try expect_prepare_or_exec_error(database, "ALTER TABLE r9 ADD COLUMN z DEFAULT CURRENT_TIMESTAMP");
+    try database.exec("CREATE TABLE r10(a, b)");
+    try database.exec("ALTER TABLE r10 ADD COLUMN z INT NOT NULL DEFAULT 3");
+    try database.exec("INSERT INTO r10(a) VALUES (1)");
+    try expect_rows(database, "SELECT a, b, z FROM r10", &.{"1|NULL|3"});
+    try database.exec("CREATE TABLE w(id INTEGER PRIMARY KEY, v)");
+    try database.exec("INSERT INTO w VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+    try database.exec("WITH t(k) AS (SELECT 2) UPDATE w SET v = v || '!' WHERE id IN (SELECT k FROM t)");
+    try database.exec("WITH t(k) AS (VALUES (3)) DELETE FROM w WHERE id = (SELECT k FROM t)");
+    try database.exec("WITH t AS (SELECT 9 AS id, 'z' AS v) INSERT INTO w SELECT * FROM t");
+    try expect_rows(database, "SELECT id, v FROM w ORDER BY id", &.{
+        "1|a",
+        "2|b!",
+        "9|z",
+    });
+    try expect_rows(database, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5), m AS (SELECT i * i AS sq FROM n) SELECT group_concat(sq) FROM m", &.{"1,4,9,16,25"});
+    try expect_rows(database, "SELECT replace('aXbXc', 'X', '--'), replace('abc', '', 'z'), replace(NULL, 'a', 'b'), replace('abc', 'b', NULL), typeof(replace(x'616263', x'62', x'7a')), hex(replace(x'616263', 'b', 'z'))", &.{"a--b--c|abc|NULL|NULL|text|617A63"});
+    try expect_rows(database, "SELECT trim('  a  '), ltrim('xxaxx', 'x'), rtrim('xxaxx', 'x'), trim('abcba', 'ab'), trim(NULL), trim('a', NULL), hex(trim(x'00610000', x'00'))", &.{"a|axx|xxa|c|NULL|NULL|00610000"});
+    try expect_rows(database, "SELECT instr('hello', 'l'), instr('hello', ''), instr(NULL, 'a'), instr(x'0102', x'02'), instr('abc', 'z'), substr('hello', -3, 2), substr('hello', 0, 2), substr('hello', 2), substr(x'01020304', 2, 2) = x'0203', substring('abc', 2, -1)", &.{"3|1|NULL|2|0|ll|h|ello|1|a"});
+    try expect_rows(database, "SELECT char(72, 105), char(), unicode('A'), unicode(''), hex('é'), lower('ÄB'), upper('äb'), length('héllo'), length(x'0102'), octet_length('héllo'), quote('it''s'), quote(x'0a'), quote(1.5), quote(NULL)", &.{"Hi||65|NULL|C3A9|Äb|äB|5|2|6|'it''s'|X'0A'|1.5|NULL"});
+    try expect_rows(database, "SELECT unhex('4142'), unhex('41 42', ' '), unhex('4'), unhex('zz'), typeof(zeroblob(3)), length(randomblob(4)), hex(zeroblob(2)), iif(1, 'y', 'n'), iif(0, 'y'), nullif(1, 1), nullif(1, 2), ifnull(NULL, 3), coalesce(NULL, NULL, 'c')", &.{"blob:4142|blob:4142|NULL|NULL|blob|4|0000|y|NULL|NULL|1|3|c"});
+    try expect_rows(database, "SELECT like('a%', 'ABC'), like('a\\%', 'a%', '\\'), glob('a*', 'abc'), glob('[a-c]?', 'bz'), 'abc' LIKE 'A_C', 'abc' GLOB 'A*', 'a_c' LIKE 'a\\_c' ESCAPE '\\', likely(1), unlikely(0), likelihood(1, 0.5)", &.{"1|1|1|1|1|0|1|1|0|1"});
+    try expect_rows(database, "SELECT abs(-9223372036854775807), sign('x'), sign('3'), sign(-0.5), abs('-3'), abs(NULL), round(-2.5), round(2.5), round(1.005, 2) || '', round(123.456, -1) || ''", &.{"9223372036854775807|NULL|1|-1|3.0|NULL|-3.0|3.0|1.0|123.0"});
+    // node: integer overflow
+    try expect_prepare_or_exec_error(database, "SELECT abs(-9223372036854775808)");
+    try expect_rows(database, "SELECT printf('%5s|%-5s|%05d|%+d|%x|%X|%o|%c|%%|%.3s|%q|%Q|%w', 'ab', 'cd', 42, 7, 255, 255, 8, 'z', 'abcdef', 'it''s', NULL, 'a\"b')", &.{"   ab|cd   |00042|+7|ff|FF|10|z|%|abc|it''s|NULL|a\"\"b"});
+    try expect_rows(database, "SELECT format('%e|%.2e|%g|%10.3f|%-10d|', 1234.5, 0.000123, 1e20, 3.14159, 5), printf('%s'), printf('%d', 'abc'), printf('%lld', 9007199254740993), printf('%,d', 1234567)", &.{"1.234500e+03|1.23e-04|1e+20|     3.142|5         |||0|9007199254740993|1,234,567"});
+    try expect_rows(database, "SELECT typeof(replace(5, '', 'x')), typeof(replace(x'01', '', 'x')), replace('abc', '', NULL), typeof(replace(5, '5', '6'))", &.{"text|text|abc|text"});
+    try expect_rows(database, "SELECT typeof(trim(x'61')), hex(trim('éa', 'è')), trim('éaé', 'é'), hex(trim(x'20610020')), typeof(ltrim(5)), rtrim('abcab', 'ba')", &.{"text|C3A961|a|6100|text|abc"});
+}

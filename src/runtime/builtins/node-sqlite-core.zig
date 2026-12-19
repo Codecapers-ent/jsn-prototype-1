@@ -5059,6 +5059,17 @@ pub fn parse_unary_expr(parser: *Parser) Error!*Expr {
         }
     }
     if (op) |chosen| {
+        // The one integer past the positive end reads as the smallest integer when negated,
+        // as SQLite reads -9223372036854775808.
+        const ahead = parser_peek(parser);
+        if (chosen == .negate and ahead.kind == .number and
+            std.mem.eql(u8, ahead.text, "9223372036854775808"))
+        {
+            _ = parser_advance(parser);
+            return expr_new(parser.database.allocator, .{
+                .literal = .{ .integer = std.math.minInt(i64) },
+            });
+        }
         const operand = try parse_unary_expr(parser);
         errdefer expr_deinit(parser.database.allocator, operand);
         if (chosen == .negate and operand.* == .literal and operand.literal == .integer) {
@@ -6161,7 +6172,9 @@ pub fn parse_leading_ctes(parser: *Parser, recursive_out: *bool) Error![]Cte {
             depth -= 1;
             if (depth == 0) {
                 const next = &parser.tokens[@min(scan + 1, parser.tokens.len - 1)];
-                if (!(next.kind == .symbol and std.mem.eql(u8, next.text, ","))) {
+                const continues = (next.kind == .symbol and std.mem.eql(u8, next.text, ",")) or
+                    (next.kind == .ident and !next.quoted and std.ascii.eqlIgnoreCase(next.text, "AS"));
+                if (!continues) {
                     clause_end = scan + 1;
                     break;
                 }
@@ -7897,6 +7910,10 @@ pub fn with_clause_leads_to_select(parser: *Parser) bool {
             if (depth == 0) {
                 const next = &parser.tokens[@min(scan + 1, parser.tokens.len - 1)];
                 if (next.kind == .symbol and std.mem.eql(u8, next.text, ",")) {
+                    continue;
+                }
+                // A column list such as the (k) of t(k) AS (...) closes before AS.
+                if (next.kind == .ident and !next.quoted and std.ascii.eqlIgnoreCase(next.text, "AS")) {
                     continue;
                 }
                 if (next.kind == .ident and !next.quoted) {
@@ -10937,6 +10954,33 @@ pub fn eval_scalar_function(
 }
 
 //
+// Returns the byte length of the character of a trim set that the text starts with, or ends
+// with when start is false, or null when none does. The set's characters are whole UTF-8
+// sequences, as SQLite's trim reads them.
+//
+pub fn trim_character_at(characters: []const u8, text: []const u8, start: bool) ?usize {
+    assert(characters.len < 100000000);
+    assert(text.len < 100000000);
+    var index: usize = 0;
+    while (index < characters.len) {
+        var end = index + 1;
+        while (end < characters.len and (characters[end] & 0xC0) == 0x80) : (end += 1) {}
+        const character = characters[index..end];
+        index = end;
+        if (character.len > text.len) {
+            continue;
+        }
+        if (start and std.mem.startsWith(u8, text, character)) {
+            return character.len;
+        }
+        if (!start and std.mem.endsWith(u8, text, character)) {
+            return character.len;
+        }
+    }
+    return null;
+}
+
+//
 // Evaluates a built-in scalar function over evaluated borrowed arguments and returns an
 // owned value. An unknown name or a wrong argument count gives the SQLite error for it.
 //
@@ -10987,6 +11031,10 @@ pub fn eval_builtin_scalar(
     if (std.ascii.eqlIgnoreCase(name, "abs")) {
         if (args[0] == .null) {
             return .null;
+        }
+        // SQLite reads text and blobs as reals here, whatever number they hold.
+        if (args[0] == .text or args[0] == .blob) {
+            return .{ .real = @abs(numeric_operand(args[0]).real) };
         }
         const operand = numeric_operand(args[0]);
         if (operand.integer) |integer| {
@@ -11077,44 +11125,48 @@ pub fn eval_builtin_scalar(
             }
             owned_characters = try value_to_text(allocator, args[1]);
             characters = owned_characters.?;
+            // SQLite reads the set as a C string, so it ends at the first zero byte.
+            if (std.mem.indexOfScalar(u8, characters, 0)) |zero| {
+                characters = characters[0..zero];
+            }
         }
         const text = (try value_to_text(allocator, args[0])).?;
         defer allocator.free(text);
         var trimmed: []const u8 = text;
         if (!std.ascii.eqlIgnoreCase(name, "rtrim")) {
-            trimmed = std.mem.trimStart(u8, trimmed, characters);
+            while (trim_character_at(characters, trimmed, true)) |length| {
+                trimmed = trimmed[length..];
+            }
         }
         if (!std.ascii.eqlIgnoreCase(name, "ltrim")) {
-            trimmed = std.mem.trimEnd(u8, trimmed, characters);
+            while (trim_character_at(characters, trimmed, false)) |length| {
+                trimmed = trimmed[0 .. trimmed.len - length];
+            }
         }
-        const result = try allocator.dupe(u8, trimmed);
-        if (args[0] == .blob) {
-            return .{ .blob = result };
-        }
-        return .{ .text = result };
+        return .{ .text = try allocator.dupe(u8, trimmed) };
     }
     if (std.ascii.eqlIgnoreCase(name, "substr") or std.ascii.eqlIgnoreCase(name, "substring")) {
         return eval_substr(env, args);
     }
     if (std.ascii.eqlIgnoreCase(name, "replace")) {
-        for (args) |arg| {
-            if (arg == .null) {
-                return .null;
-            }
+        // SQLite reads the text and the pattern first, gives the text back unchanged for an
+        // empty pattern before it reads the replacement, and always returns text.
+        if (args[0] == .null or args[1] == .null) {
+            return .null;
         }
         const text = (try value_to_text(allocator, args[0])).?;
-        defer allocator.free(text);
+        errdefer allocator.free(text);
         const pattern = (try value_to_text(allocator, args[1])).?;
         defer allocator.free(pattern);
+        if (pattern.len == 0) {
+            return .{ .text = text };
+        }
+        defer allocator.free(text);
+        if (args[2] == .null) {
+            return .null;
+        }
         const replacement = (try value_to_text(allocator, args[2])).?;
         defer allocator.free(replacement);
-        if (pattern.len == 0) {
-            const result = try allocator.dupe(u8, text);
-            if (args[0] == .blob) {
-                return .{ .blob = result };
-            }
-            return .{ .text = result };
-        }
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(allocator);
         var index: usize = 0;
@@ -11129,11 +11181,7 @@ pub fn eval_builtin_scalar(
                 index += 1;
             }
         }
-        const result = try out.toOwnedSlice(allocator);
-        if (args[0] == .blob) {
-            return .{ .blob = result };
-        }
-        return .{ .text = result };
+        return .{ .text = try out.toOwnedSlice(allocator) };
     }
     if (std.ascii.eqlIgnoreCase(name, "instr")) {
         if (args[0] == .null or args[1] == .null) {
@@ -11163,7 +11211,8 @@ pub fn eval_builtin_scalar(
             if (args[1] == .null) {
                 return .null;
             }
-            digits = value_to_integer(args[1]).?;
+            // SQLite holds the digit count between 0 and 30.
+            digits = std.math.clamp(value_to_integer(args[1]).?, 0, 30);
         }
         const number = value_to_real(args[0]).?;
         return .{ .real = round_half_away(number, digits) };
@@ -11217,6 +11266,12 @@ pub fn eval_builtin_scalar(
     }
     if (std.ascii.eqlIgnoreCase(name, "quote")) {
         const text = try value_literal_text(allocator, args[0]);
+        // quote writes a blob's digits in upper case, where expanded SQL writes lower.
+        if (args[0] == .blob) {
+            for (text) |*byte| {
+                byte.* = std.ascii.toUpper(byte.*);
+            }
+        }
         return .{ .text = text };
     }
     if (std.ascii.eqlIgnoreCase(name, "randomblob") or
@@ -20520,13 +20575,16 @@ pub fn identifier_length(name: []const u8) usize {
 
 //
 // Replaces whole-word occurrences of a name in SQL text outside string literals, which table
-// and column renames apply to the stored schema text. The caller frees the result.
+// and column renames apply to the stored schema text. A table rename writes the new name in
+// double quotes, as SQLite does, and a column rename quotes it only where it must be. The
+// caller frees the result.
 //
 pub fn replace_name_in_sql(
     allocator: std.mem.Allocator,
     sql: []const u8,
     old_name: []const u8,
     new_name: []const u8,
+    quote_always: bool,
 ) Error![]u8 {
     assert(old_name.len > 0);
     assert(new_name.len > 0);
@@ -20557,15 +20615,114 @@ pub fn replace_name_in_sql(
             while (index < sql.len and is_name_byte(sql[index])) : (index += 1) {}
             const word = sql[start..index];
             if (std.ascii.eqlIgnoreCase(word, old_name)) {
-                const quoted = try quote_identifier(allocator, new_name);
-                defer allocator.free(quoted);
-                try out.appendSlice(allocator, quoted);
+                if (quote_always) {
+                    try append_quoted_name(allocator, &out, new_name);
+                } else {
+                    const quoted = try quote_identifier(allocator, new_name);
+                    defer allocator.free(quoted);
+                    try out.appendSlice(allocator, quoted);
+                }
             } else {
                 try out.appendSlice(allocator, word);
             }
             continue;
         }
         try out.append(allocator, sql[index]);
+        index += 1;
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+//
+// Appends a name in double quotes, doubling any double quote inside it.
+//
+pub fn append_quoted_name(
+    allocator: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    name: []const u8,
+) Error!void {
+    assert(name.len > 0);
+    assert(name.len < 1000000);
+    try out.append(allocator, '"');
+    for (name) |byte| {
+        if (byte == '"') {
+            try out.append(allocator, '"');
+        }
+        try out.append(allocator, byte);
+    }
+    try out.append(allocator, '"');
+}
+
+//
+// Rewrites the table named after each REFERENCES in SQL text from one name to another, as
+// a table rename does to the foreign keys of other tables, writing the new name in double
+// quotes as SQLite does. The caller frees the result.
+//
+pub fn rename_references_in_sql(
+    allocator: std.mem.Allocator,
+    sql: []const u8,
+    old_name: []const u8,
+    new_name: []const u8,
+) Error![]u8 {
+    assert(old_name.len > 0);
+    assert(new_name.len > 0);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var index: usize = 0;
+    var after_references = false;
+    while (index < sql.len) {
+        const byte = sql[index];
+        if (byte == '\'') {
+            const start = index;
+            index += 1;
+            while (index < sql.len) {
+                if (sql[index] == '\'') {
+                    index += 1;
+                    if (index < sql.len and sql[index] == '\'') {
+                        index += 1;
+                        continue;
+                    }
+                    break;
+                }
+                index += 1;
+            }
+            try out.appendSlice(allocator, sql[start..index]);
+            after_references = false;
+            continue;
+        }
+        if (byte == '"' or is_name_start_byte(byte)) {
+            const start = index;
+            var name: []const u8 = undefined;
+            if (byte == '"') {
+                index += 1;
+                while (index < sql.len) {
+                    if (sql[index] == '"') {
+                        index += 1;
+                        if (index < sql.len and sql[index] == '"') {
+                            index += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    index += 1;
+                }
+                name = sql[start + 1 .. @max(start + 1, index - 1)];
+            } else {
+                while (index < sql.len and is_name_byte(sql[index])) : (index += 1) {}
+                name = sql[start..index];
+            }
+            if (after_references and std.ascii.eqlIgnoreCase(name, old_name)) {
+                try append_quoted_name(allocator, &out, new_name);
+            } else {
+                try out.appendSlice(allocator, sql[start..index]);
+            }
+            after_references = byte != '"' and std.ascii.eqlIgnoreCase(name, "REFERENCES");
+            continue;
+        }
+        if (!is_space_byte(byte)) {
+            after_references = false;
+        }
+        try out.append(allocator, byte);
         index += 1;
     }
     return out.toOwnedSlice(allocator);
@@ -20773,6 +20930,7 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                     sql,
                     old_name,
                     rename.new_name,
+                    true,
                 );
                 allocator.free(sql);
                 table.sql = updated;
@@ -20790,10 +20948,24 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                 }
             }
             for (database.tables.items) |*other| {
+                var referenced = false;
                 for (other.foreign_keys) |*foreign_key| {
                     if (std.ascii.eqlIgnoreCase(foreign_key.ref_table, old_name)) {
                         allocator.free(foreign_key.ref_table);
                         foreign_key.ref_table = try allocator.dupe(u8, rename.new_name);
+                        referenced = true;
+                    }
+                }
+                if (referenced and other != table) {
+                    if (other.sql) |sql| {
+                        const updated = try rename_references_in_sql(
+                            allocator,
+                            sql,
+                            old_name,
+                            rename.new_name,
+                        );
+                        allocator.free(sql);
+                        other.sql = updated;
                     }
                 }
             }
@@ -20828,6 +21000,7 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                     sql,
                     rename.old_name,
                     rename.new_name,
+                    false,
                 );
                 allocator.free(sql);
                 table.sql = updated;
@@ -20839,6 +21012,7 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                     check.text,
                     rename.old_name,
                     rename.new_name,
+                    false,
                 );
                 allocator.free(check.text);
                 check.text = updated_text;
@@ -20906,6 +21080,7 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                         sql,
                         rename.old_name,
                         rename.new_name,
+                        false,
                     );
                     allocator.free(sql);
                     index.sql = updated;
