@@ -5024,4 +5024,5 @@ pub fn socket_resolve(
 
 test {
     _ = @import("platform-macos.test.zig");
+    _ = @import("platform-macos-system.test.zig");
 }
