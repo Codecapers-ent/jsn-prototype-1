@@ -9504,6 +9504,26 @@ pub fn expr_contains_aggregate(database: *Database, expr: *const Expr) bool {
 // the index or null and reporting ambiguity through the out parameter. Correlated lookup
 // walks enclosing rows with this before it gives up.
 //
+// Returns the index of the column named `name` that a USING or NATURAL join takes from
+// its left side, or null when the left side has none. When more than one table on the
+// left has the column, the right-most of them is taken, as SQLite does.
+//
+pub fn resolve_using_left(cols: []const RelCol, name: []const u8) ?usize {
+    assert(name.len > 0);
+    assert(cols.len < 1000000);
+    var found: ?usize = null;
+    for (cols, 0..) |column, index| {
+        if (column.hidden or column.qualified_only) {
+            continue;
+        }
+        if (std.ascii.eqlIgnoreCase(column.name, name)) {
+            found = index;
+        }
+    }
+    return found;
+}
+
+//
 pub fn resolve_column_quiet(
     cols: []const RelCol,
     qualifier: ?[]const u8,
@@ -13435,7 +13455,7 @@ pub fn build_join_relation(
     defer allocator.free(right_using);
     for (using_names.items, 0..) |name, index| {
         var ambiguous = false;
-        left_using[index] = resolve_column_quiet(left.cols, null, name, &ambiguous);
+        left_using[index] = resolve_using_left(left.cols, name);
         right_using[index] = resolve_column_quiet(right.cols, null, name, &ambiguous);
         if (left_using[index] == null or right_using[index] == null) {
             return fail(
