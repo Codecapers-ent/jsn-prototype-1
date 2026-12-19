@@ -1351,7 +1351,12 @@ pub fn terminal_size(
     assert(descriptor < (1 << 31));
     var size: [4]u16 = std.mem.zeroes([4]u16);
     const function = imported(IoctlFunction, imports, macos_index.ioctl);
-    const result = function(@intCast(descriptor), tiocgwinsz, &size);
+    const result = __call_variadic_three(
+        @ptrCast(function),
+        @intCast(descriptor),
+        @bitCast(@as(u64, tiocgwinsz)),
+        @intCast(@intFromPtr(&size)),
+    );
     if (result != 0) {
         return -read_errno(imports);
     }
@@ -1588,6 +1593,71 @@ pub fn __open_with_mode(
             });
     }
     return function(path, flags, mode);
+}
+
+//
+// Calls a variadic libSystem function with two fixed arguments and one variadic one, as
+// fcntl and ioctl are called. On aarch64 Darwin reads a variadic argument from the stack,
+// while the runtime image is built freestanding, where the C calling convention puts it
+// in a register, so a plain call hands Darwin whatever the stack held: fcntl's F_SETFD
+// then sets no close-on-exec flag, and a child inherits the parent's pipe ends. The
+// assembly below puts the argument on the stack, as Darwin requires, and in x2 too, so a
+// function that reads it from the register, as a test's fake does on aarch64 Linux,
+// reads the same value. On x86_64 the variadic form already matches Darwin.
+//
+pub fn __call_variadic_three(
+    function: *const anyopaque,
+    first: i64,
+    second: i64,
+    third: i64,
+) i32 {
+    if (on_aarch64) {
+        return asm volatile (
+            \\ sub sp, sp, #16
+            \\ str x2, [sp]
+            \\ blr x4
+            \\ add sp, sp, #16
+            : [ret] "={x0}" (-> i32),
+            : [first] "{x0}" (first),
+              [second] "{x1}" (second),
+              [third] "{x2}" (third),
+              [function] "{x4}" (@intFromPtr(function)),
+            : .{
+              .x1 = true,
+              .x2 = true,
+              .x3 = true,
+              .x4 = true,
+              .x5 = true,
+              .x6 = true,
+              .x7 = true,
+              .x8 = true,
+              .x9 = true,
+              .x10 = true,
+              .x11 = true,
+              .x12 = true,
+              .x13 = true,
+              .x14 = true,
+              .x15 = true,
+              .x16 = true,
+              .x17 = true,
+              .x30 = true,
+              .memory = true,
+            });
+    }
+    const variadic: *const fn (i64, i64, ...) callconv(.c) i32 = @ptrCast(@alignCast(function));
+    return variadic(first, second, third);
+}
+
+//
+// Calls fcntl with an argument, through __call_variadic_three.
+//
+pub fn __fcntl_with_argument(
+    function: FcntlFunction,
+    descriptor: i32,
+    command: i32,
+    argument: i64,
+) i32 {
+    return __call_variadic_three(@ptrCast(function), descriptor, command, argument);
 }
 
 //
@@ -3367,7 +3437,7 @@ pub fn __child_stage(imports: [*]const u64, error_write: i32, descriptor: i32) i
     assert(error_write >= 0);
     assert(descriptor >= 0);
     const function = imported(FcntlFunction, imports, macos_index.fcntl);
-    const result = function(descriptor, fcntl_duplicate_close_on_exec, @as(i32, 16));
+    const result = __fcntl_with_argument(function, descriptor, fcntl_duplicate_close_on_exec, 16);
     if (result < 0) {
         __child_fail(imports, error_write, read_errno(imports));
     }
@@ -3533,7 +3603,8 @@ pub fn __child_exec(
 pub fn __child_set_close_on_exec(imports: [*]const u64, descriptor: i32) i32 {
     assert(descriptor >= 0);
     const function = imported(FcntlFunction, imports, macos_index.fcntl);
-    const result = function(
+    const result = __fcntl_with_argument(
+        function,
         descriptor,
         fcntl_set_descriptor_flags,
         descriptor_close_on_exec,
@@ -3854,7 +3925,7 @@ pub fn child_set_nonblocking(imports: [*]const u64, descriptor: i64, nonblocking
     } else {
         updated &= ~open_nonblocking;
     }
-    if (function(file_descriptor, fcntl_set_status_flags, updated) < 0) {
+    if (__fcntl_with_argument(function, file_descriptor, fcntl_set_status_flags, updated) < 0) {
         return read_errno(imports);
     }
     assert((updated & open_nonblocking != 0) == nonblocking);
@@ -4242,7 +4313,8 @@ pub fn __socket_make_nonblocking(imports: [*]const u64, descriptor: i32) i32 {
     if (flags < 0) {
         return -read_errno(imports);
     }
-    if (function(descriptor, fcntl_set_flags, flags | open_nonblocking) < 0) {
+    const nonblocking_flags = flags | open_nonblocking;
+    if (__fcntl_with_argument(function, descriptor, fcntl_set_flags, nonblocking_flags) < 0) {
         return -read_errno(imports);
     }
     const descriptor_flags = function(descriptor, fcntl_get_descriptor_flags);
@@ -4250,7 +4322,7 @@ pub fn __socket_make_nonblocking(imports: [*]const u64, descriptor: i32) i32 {
         return -read_errno(imports);
     }
     const set_flags = descriptor_flags | descriptor_close_on_exec;
-    if (function(descriptor, fcntl_set_descriptor_flags, set_flags) < 0) {
+    if (__fcntl_with_argument(function, descriptor, fcntl_set_descriptor_flags, set_flags) < 0) {
         return -read_errno(imports);
     }
     const option_result = __socket_set_option(
