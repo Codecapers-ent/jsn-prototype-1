@@ -91,6 +91,13 @@ recorded here rather than hidden.
   handle, such as the `_events` close wrapper Node registers on listen,
   the `_listeningId` count and the handle's owner symbol, is not
   reproduced; the names and values a program reads in normal use match.
+- On Windows Node serves a path that starts `\\.\pipe\` or `\\?\pipe\` as a
+  named pipe. jsn has no named pipes yet, so it gives such a path a Unix domain
+  socket at a file in the temporary directory (`TEMP`, then `TMP`) named
+  `jsn-pipe-` and the pipe's name. Every program the compiler builds finds the
+  same file for the same pipe name, so a jsn server and a jsn client meet as
+  Node's would, and `server.address()` still gives the pipe name. A program
+  Node runs cannot reach these pipes, nor these programs Node's pipes.
 
 ## Errors
 

@@ -627,6 +627,81 @@ pub fn endpoint_of_path(path: []const u8) ?platform_module.SocketEndpoint {
 }
 
 //
+// Whether `path` names a Windows named pipe, as node's Windows pipe handles take it: a
+// path that starts \\.\pipe\ or \\?\pipe\, in any case.
+//
+pub fn is_windows_pipe_name(path: []const u8) bool {
+    if (path.len <= 9) {
+        return false;
+    }
+    if (path[0] != '\\' or path[1] != '\\' or path[3] != '\\' or path[8] != '\\') {
+        return false;
+    }
+    if (path[2] != '.' and path[2] != '?') {
+        return false;
+    }
+    return std.ascii.eqlIgnoreCase(path[4..8], "pipe");
+}
+
+//
+// Returns the path the platform layer binds, connects or unlinks for socket path `path`.
+// On Windows node serves a path under \\.\pipe\ as a named pipe. This runtime has no
+// named pipes, so it gives such a path a Unix domain socket file in the temporary
+// directory, named jsn-pipe- and the pipe's name, which every program it builds finds in
+// the same place. Any other path is used as it is. A departure from node: a program node
+// runs cannot reach these pipes, nor these programs node's.
+//
+pub fn socket_path_for(rt: *Runtime, path: []const u8, buffer: []u8) []const u8 {
+    assert(buffer.len >= 512);
+    if (rt.platform.os != .windows or !is_windows_pipe_name(path)) {
+        return path;
+    }
+    var directory_buffer: [256]u8 = undefined;
+    const directory = platform_module.environment_variable(
+        &rt.platform,
+        "TEMP",
+        &directory_buffer,
+    ) orelse platform_module.environment_variable(
+        &rt.platform,
+        "TMP",
+        &directory_buffer,
+    ) orelse "C:\\Windows\\Temp";
+    const name = path[9..];
+    const made = std.fmt.bufPrint(buffer, "{s}\\jsn-pipe-", .{directory}) catch return path;
+    var length = made.len;
+    for (name) |byte| {
+        if (length >= buffer.len) {
+            return path;
+        }
+        // A pipe name may hold characters a file name cannot, so those become '_'.
+        const safe = switch (byte) {
+            '\\', '/', ':', '*', '?', '"', '<', '>', '|' => '_',
+            else => byte,
+        };
+        buffer[length] = safe;
+        length += 1;
+    }
+    return buffer[0..length];
+}
+
+//
+// Returns the endpoint of socket path `path` as socket_path_for gives it, or null when
+// the path is too long for a Unix domain socket.
+//
+pub fn endpoint_of_socket_path(rt: *Runtime, path: []const u8) ?platform_module.SocketEndpoint {
+    var buffer: [512]u8 = undefined;
+    return endpoint_of_path(socket_path_for(rt, path, &buffer));
+}
+
+//
+// Unlinks the file of socket path `path`, as socket_path_for gives it.
+//
+pub fn unlink_socket_path(rt: *Runtime, path: []const u8) void {
+    var buffer: [512]u8 = undefined;
+    _ = platform_module.file_unlink(&rt.platform, socket_path_for(rt, path, &buffer));
+}
+
+//
 // Stores an endpoint the platform layer gave in record `holder` under the
 // field prefix `prefix`: family, address text and port fields, as the
 // localAddress and remoteAddress getters read them.
@@ -1808,7 +1883,7 @@ pub fn begin_listen(rt: *Runtime, holder: Value) Thrown!void {
         const path_value = field(rt, holder, "path");
         var path_bytes = text_bytes(rt, path_value);
         defer path_bytes.deinit(runtime_state.system_allocator(rt));
-        const made_endpoint = endpoint_of_path(path_bytes.items) orelse {
+        const made_endpoint = endpoint_of_socket_path(rt, path_bytes.items) orelse {
             _ = platform_module.socket_close(&rt.platform, handle);
             const made = try make_socket_error(rt, 36, "listen", undefined_value, -1, path_value);
             try fail_listen(rt, holder, made);
@@ -1816,7 +1891,7 @@ pub fn begin_listen(rt: *Runtime, holder: Value) Thrown!void {
         };
         endpoint = made_endpoint;
         if (!field_bool(rt, holder, "exclusive")) {
-            _ = platform_module.file_unlink(&rt.platform, path_bytes.items);
+            unlink_socket_path(rt, path_bytes.items);
         }
     } else {
         const address_value = field(rt, holder, "address");
@@ -2086,7 +2161,7 @@ pub fn connect_unix(rt: *Runtime, holder: Value) Thrown!void {
     const path_value = field(rt, holder, "path");
     var path_bytes = text_bytes(rt, path_value);
     defer path_bytes.deinit(runtime_state.system_allocator(rt));
-    const endpoint = endpoint_of_path(path_bytes.items) orelse {
+    const endpoint = endpoint_of_socket_path(rt, path_bytes.items) orelse {
         try fail_connect(rt, holder, 36);
         return;
     };
@@ -3489,7 +3564,7 @@ pub fn server_close_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         if (value_module.is_string(path_value)) {
             var path_bytes = text_bytes(rt, path_value);
             defer path_bytes.deinit(runtime_state.system_allocator(rt));
-            _ = platform_module.file_unlink(&rt.platform, path_bytes.items);
+            unlink_socket_path(rt, path_bytes.items);
         }
     }
     set_field_bool(rt, holder, "counted", field_number(rt, holder, "connections") > 0);
@@ -4617,7 +4692,7 @@ pub fn bind_bound_socket(
     if (value_module.is_string(path_value)) {
         var path_bytes = text_bytes(rt, path_value);
         defer path_bytes.deinit(runtime_state.system_allocator(rt));
-        endpoint = endpoint_of_path(path_bytes.items) orelse {
+        endpoint = endpoint_of_socket_path(rt, path_bytes.items) orelse {
             const made = try make_socket_error(rt, 36, "bind", undefined_value, -1, path_value);
             return runtime_state.throw_value(rt, made);
         };
@@ -4898,7 +4973,7 @@ pub fn server_handle_bind_body(rt: *Runtime, call: *const NativeCall) Thrown!Val
         }
         var path_bytes = text_bytes(rt, address_value);
         defer path_bytes.deinit(runtime_state.system_allocator(rt));
-        endpoint = endpoint_of_path(path_bytes.items) orelse {
+        endpoint = endpoint_of_socket_path(rt, path_bytes.items) orelse {
             return value_module.from_number(-36);
         };
         set_field(rt, holder, "path", address_value);
