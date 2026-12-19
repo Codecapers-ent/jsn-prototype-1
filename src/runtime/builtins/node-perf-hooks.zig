@@ -24,7 +24,10 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const hdr = @import("../hdr-histogram.zig");
 const inspect_module = @import("../inspect.zig");
+const node_crypto = @import("node-crypto.zig");
+const node_histogram = @import("node-histogram.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
@@ -2174,9 +2177,9 @@ pub fn create_performance(rt: *Runtime, state: Value) Thrown!Value {
 // idleTime and uvMetricsInfo as own enumerable getters, and
 // uvMetricsInfoBigInt as a getter that is not enumerable, in node's order
 // with node's getter names. The milestones jsn can name are the runtime
-// start and the moment the module evaluated; loopStart and loopExit are -1
-// and idleTime is 0, where node gives the loop times and idle time it
-// counts, which jsn does not count. The uv metrics give zero counters.
+// start, the moment the module evaluated, the loop start and the loop exit,
+// and idleTime is the time the event loop has spent waiting. The uv metrics
+// give zero counters.
 //
 pub fn create_node_timing(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
@@ -2230,7 +2233,9 @@ pub fn create_node_timing(rt: *Runtime, state: Value) Thrown!Value {
 // A getter of a node timing field, named in its second slot: duration is the
 // milliseconds since the runtime started, the uv metrics give a new object
 // of loop counters at each read, with bigint values for uvMetricsInfoBigInt,
-// and every other field is the stored milestone.
+// idleTime is the milliseconds the event loop has spent waiting, loopExit is
+// the milliseconds at which the loop ended once it has, and every other field
+// is the stored milestone.
 //
 pub fn node_timing_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
@@ -2245,6 +2250,13 @@ pub fn node_timing_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     if (std.mem.eql(u8, name, "uvMetricsInfoBigInt")) {
         return make_uv_metrics(rt, true);
+    }
+    if (std.mem.eql(u8, name, "idleTime")) {
+        return number_value(loop_idle_milliseconds(rt));
+    }
+    if (std.mem.eql(u8, name, "loopExit") and rt.milestones.loop_exit != 0) {
+        const since = rt.milestones.loop_exit -| rt.loop_start_nanoseconds;
+        return number_value(@as(f64, @floatFromInt(since)) / 1_000_000.0);
     }
     const value = try field(rt, held, name);
     assert(value_module.is_number(value));
@@ -3096,8 +3108,9 @@ pub fn observer_maybe_buffer_body(rt: *Runtime, call: *const NativeCall) Thrown!
 }
 
 //
-// The kDispatch method of an observer: calls its callback with an entry list
-// of its queued records, sorted by start time, and the observer itself,
+// The kDispatch method of an observer: calls its callback, with the observer
+// as `this`, with an entry list of its queued records, sorted by start time,
+// and the observer itself,
 // taking the records first, as node dispatches an observer. Returns
 // undefined.
 //
@@ -3109,7 +3122,7 @@ pub fn observer_dispatch_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     const list = try create_entry_list(rt, state, records);
     const callback = try field(rt, held, "callback");
     assert(object.is_callable(callback));
-    _ = try function.call(rt, callback, undefined_value, &.{ list, call.this });
+    _ = try function.call(rt, callback, call.this, &.{ list, call.this });
     return undefined_value;
 }
 
@@ -3517,10 +3530,11 @@ pub fn queue_observer_delivery(rt: *Runtime, state: Value, instance: Value) Thro
 
 //
 // Delivers every queued observer's records in the order they queued: calls
-// each callback with a PerformanceObserverEntryList of its records, sorted
-// by start time, and the observer itself, where records are queued. The
-// records are taken before each call, so entries a callback adds queue for
-// a later delivery.
+// each callback, with the observer as `this`, with a
+// PerformanceObserverEntryList of its records, sorted by start time, and the
+// observer itself, as node's kDispatch does, also where takeRecords has
+// emptied the records since they queued. The records are taken before each
+// call, so entries a callback adds queue for a later delivery.
 //
 pub fn deliver_observers_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
@@ -3534,15 +3548,11 @@ pub fn deliver_observers_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
         const instance = try node_shared.array_at(rt, queued, index);
         const held = try held_state(rt, state, "observersState", instance, "PerformanceObserver");
         const records = try field(rt, held, "records");
-        const record_count = try node_shared.array_length(rt, records);
-        if (record_count == 0) {
-            continue;
-        }
         set_field(rt, held, "records", node_shared.make_array(rt));
         const list = try create_entry_list(rt, state, records);
         const callback = try field(rt, held, "callback");
         assert(object.is_callable(callback));
-        _ = try function.call(rt, callback, undefined_value, &.{ list, instance });
+        _ = try function.call(rt, callback, instance, &.{ list, instance });
     }
     assert(index == count);
     return undefined_value;
@@ -3802,10 +3812,9 @@ pub fn timing_number(rt: *Runtime, timing: Value, name: []const u8) Thrown!f64 {
 // milliseconds. With two readings it gives the first minus the second, as
 // node gives it, with no clamping and NaN where a reading holds no number.
 // With one reading, or none, the current reading minus that reading, or
-// minus zero, is given. jsn's event loop keeps no idle accounting, so the
-// current reading has zero idle time and its active time is the milliseconds
-// since the runtime started, where node counts the loop's idle and active
-// time and gives zero for both before its loop starts.
+// minus zero, is given. The current reading is the time the event loop has
+// spent waiting and the rest of the time since it started, and before the
+// loop starts every reading is zero, as node's are.
 //
 pub fn event_loop_utilization_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
@@ -3856,8 +3865,13 @@ pub fn event_loop_utilization_value(
             two_readings = true;
         }
     }
-    var later_idle: f64 = 0;
-    var later_active = now_milliseconds(rt);
+    // The current reading, as node's eventLoopUtilization takes it: the idle
+    // time, and the time since the loop started less the idle time.
+    const node_timing = try node_shared.state_get(rt, state, "nodeTiming");
+    const timing = try held_state(rt, state, "entriesState", node_timing, "PerformanceNodeTiming");
+    const loop_start = try number_field(rt, timing, "loopStart");
+    var later_idle = loop_idle_milliseconds(rt);
+    var later_active = now_milliseconds(rt) - loop_start - later_idle;
     var earlier_idle: f64 = 0;
     var earlier_active: f64 = 0;
     if (two_readings) {
@@ -3888,6 +3902,14 @@ pub fn event_loop_utilization_value(
     );
     assert(value_module.is_object(made));
     return made;
+}
+
+//
+// Returns the milliseconds the event loop has spent waiting, as node's
+// loopIdleTime gives them.
+//
+pub fn loop_idle_milliseconds(rt: *Runtime) f64 {
+    return @as(f64, @floatFromInt(rt.milestones.loop_idle_nanoseconds)) / 1_000_000.0;
 }
 
 //
@@ -4489,6 +4511,7 @@ pub fn make_histogram_state(
     set_field(rt, held, "lastTick", number_value(0));
     set_field(rt, held, "halfLife", number_value(0));
     set_field(rt, held, "threshold", number_value(0));
+    clear_ewma(rt, held);
     set_field(rt, held, "samplePerIteration", boolean_value(false));
     set_field(rt, held, "chunkData", node_shared.make_array(rt));
     set_field(rt, held, "chunkStart", number_value(now_milliseconds(rt)));
@@ -4791,64 +4814,143 @@ pub const HistogramStats = struct {
     // The excess kurtosis of the values, or zero where it is not defined.
     //
     kurtosis: f64,
+
+    //
+    // The smallest value as the 64-bit integer node keeps it, for minBigInt.
+    //
+    min_integer: i64,
+
+    //
+    // The largest value as the 64-bit integer node keeps it, for maxBigInt.
+    //
+    max_integer: i64,
 };
 
 //
-// Works out the statistics of a histogram's values from the values
-// themselves, which this module keeps in full where node's histogram keeps
-// counts per bucket, so the readings agree with node's to the precision its
-// buckets hold.
+// A histogram's values counted in node's buckets: the bucket layout of the
+// histogram's lowest, highest and figures, and the counts, in memory
+// free_bucketed frees. jsn keeps each value a histogram records, and the
+// readings node takes from its buckets are taken from this copy, so they are
+// node's to the last digit.
 //
-pub fn histogram_stats(rt: *Runtime, held: Value) Thrown!HistogramStats {
+pub const Bucketed = struct {
+    header: hdr.Header,
+    counts: []i64,
+
+    pub fn view(self: *Bucketed) hdr.View {
+        return .{ .header = &self.header, .counts = self.counts };
+    }
+};
+
+//
+// Counts a histogram's values in node's buckets, as hdr_record_value counts
+// each value node records.
+//
+pub fn bucketed_values(rt: *Runtime, held: Value) Thrown!Bucketed {
     assert(value_module.is_object(held));
+    const lowest = hdr.to_int64(try number_field(rt, held, "lowest"));
+    const highest = hdr.to_int64(try number_field(rt, held, "highest"));
+    const figures: i32 = @intFromFloat(try number_field(rt, held, "figures"));
+    const header = hdr.calculate_bucket_config(lowest, highest, figures) orelse
+        hdr.calculate_bucket_config(1, hdr.int64_max, 3).?;
+    const gpa = runtime_state.system_allocator(rt);
+    const counts = gpa.alloc(i64, @intCast(header.counts_len)) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    var made = Bucketed{ .header = header, .counts = counts };
+    hdr.reset(made.view());
     const values = try histogram_values(rt, held);
     const count = try node_shared.array_length(rt, values);
-    var stats = HistogramStats{
-        .count = @floatFromInt(count),
-        .min = 9223372036854776000.0,
-        .max = 0,
-        .mean = std.math.nan(f64),
-        .stddev = std.math.nan(f64),
-        .skewness = 0,
-        .kurtosis = 0,
-    };
-    if (count == 0) {
-        return stats;
-    }
-    var sum: f64 = 0;
     var index: u64 = 0;
     while (index < count) : (index += 1) {
         const item = try node_shared.array_at(rt, values, index);
-        const number = value_module.to_number_unchecked(item);
-        sum += number;
-        if (number < stats.min) {
-            stats.min = number;
+        _ = hdr.record_value(made.view(), hdr.to_int64(value_module.to_number_unchecked(item)));
+    }
+    assert(made.header.total_count <= count);
+    return made;
+}
+
+//
+// Frees the counts bucketed_values made.
+//
+pub fn free_bucketed(rt: *Runtime, bucketed: *Bucketed) void {
+    const gpa = runtime_state.system_allocator(rt);
+    gpa.free(bucketed.counts);
+}
+
+//
+// Works out the statistics of a histogram's values from node's buckets, as
+// node's Histogram reads them: the smallest value's bucket's lowest value,
+// the largest value's bucket's highest value, and the mean, standard
+// deviation, skewness and kurtosis of each bucket's middle value. An empty
+// histogram gives the largest 64-bit integer as its smallest value and NaN
+// as its mean and standard deviation.
+//
+pub fn histogram_stats(rt: *Runtime, held: Value) Thrown!HistogramStats {
+    assert(value_module.is_object(held));
+    var bucketed = try bucketed_values(rt, held);
+    defer free_bucketed(rt, &bucketed);
+    const h = bucketed.view();
+    const total = h.header.total_count;
+    const min_integer = hdr.min(h);
+    const max_integer = hdr.max(h);
+    var stats = HistogramStats{
+        .count = @floatFromInt(total),
+        .min = @floatFromInt(min_integer),
+        .max = @floatFromInt(max_integer),
+        .mean = hdr.mean(h),
+        .stddev = hdr.stddev(h),
+        .skewness = 0,
+        .kurtosis = 0,
+        .min_integer = min_integer,
+        .max_integer = max_integer,
+    };
+    if (total >= 3) {
+        const third = bucket_moments(h, 3);
+        if (third.variance != 0.0) {
+            stats.skewness = third.moment / (third.variance * @sqrt(third.variance));
         }
-        if (number > stats.max) {
-            stats.max = number;
+    }
+    if (total >= 4) {
+        const fourth = bucket_moments(h, 4);
+        if (fourth.variance != 0.0) {
+            stats.kurtosis = fourth.moment / (fourth.variance * fourth.variance) - 3.0;
         }
     }
-    stats.mean = sum / stats.count;
-    var second: f64 = 0;
-    var third: f64 = 0;
-    var fourth: f64 = 0;
-    index = 0;
-    while (index < count) : (index += 1) {
-        const item = try node_shared.array_at(rt, values, index);
-        const difference = value_module.to_number_unchecked(item) - stats.mean;
-        second += difference * difference;
-        third += difference * difference * difference;
-        fourth += difference * difference * difference * difference;
-    }
-    const variance = second / stats.count;
-    stats.stddev = @sqrt(variance);
-    if (variance > 0) {
-        stats.skewness = (third / stats.count) / (variance * @sqrt(variance));
-        stats.kurtosis = (fourth / stats.count) / (variance * variance) - 3;
-    }
-    assert(stats.count > 0);
-    assert(stats.min <= stats.max);
     return stats;
+}
+
+//
+// The second and the `power`th central moments of a histogram's values, each
+// taken as the middle of its bucket, divided by the count, as node's Skewness
+// and Kurtosis sum them.
+//
+pub fn bucket_moments(h: hdr.View, power: u32) struct { variance: f64, moment: f64 } {
+    assert(power == 3 or power == 4);
+    const mean = hdr.mean(h);
+    var second: f64 = 0;
+    var moment: f64 = 0;
+    var iter = hdr.Iter.init_recorded(h);
+    while (iter.next()) {
+        const value: f64 = @floatFromInt(hdr.median_equivalent_value(h.header, iter.value));
+        const deviation = value - mean;
+        const squared = deviation * deviation;
+        const count: f64 = @floatFromInt(iter.count);
+        second += count * squared;
+        moment += count * (if (power == 3) squared * deviation else squared * squared);
+    }
+    const total: f64 = @floatFromInt(h.header.total_count);
+    return .{ .variance = second / total, .moment = moment / total };
+}
+
+//
+// The value at a percentile above zero of a histogram's values, as node's
+// percentile gives it from its buckets.
+//
+pub fn bucketed_percentile(rt: *Runtime, held: Value, percentile: f64) Thrown!i64 {
+    var bucketed = try bucketed_values(rt, held);
+    defer free_bucketed(rt, &bucketed);
+    return hdr.value_at_percentile(bucketed.view(), percentile);
 }
 
 //
@@ -4915,8 +5017,8 @@ pub fn free_values_slice(rt: *Runtime, values: []f64) void {
 // A getter of a histogram reading, named in its second slot: count, min, max,
 // mean, exceeds, stddev, skewness, kurtosis and resetCount as numbers, the
 // BigInt forms as bigints, the percentiles as a Map, and the exponentially
-// weighted readings as zero, which jsn does not keep. Each read works the
-// reading out from the values the histogram holds.
+// weighted readings. Each read works the reading out from the values the
+// histogram holds, counted in node's buckets.
 //
 pub fn histogram_getter_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
@@ -4934,13 +5036,13 @@ pub fn histogram_getter_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
         return number_value(stats.min);
     }
     if (std.mem.eql(u8, name, "minBigInt")) {
-        return bigint.from_number(rt, stats.min);
+        return bigint.from_integer(rt, stats.min_integer);
     }
     if (std.mem.eql(u8, name, "max")) {
         return number_value(stats.max);
     }
     if (std.mem.eql(u8, name, "maxBigInt")) {
-        return bigint.from_number(rt, stats.max);
+        return bigint.from_integer(rt, stats.max_integer);
     }
     if (std.mem.eql(u8, name, "mean")) {
         return number_value(stats.mean);
@@ -4970,21 +5072,24 @@ pub fn histogram_getter_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
     if (std.mem.eql(u8, name, "percentilesBigInt")) {
         return percentiles_map(rt, state, held, true);
     }
-    const ewma_names = [_][]const u8{ "ewmaMean", "ewmaStddev", "ewmaErrorRate" };
-    for (ewma_names) |ewma_name| {
-        if (std.mem.eql(u8, name, ewma_name)) {
-            return number_value(0);
-        }
+    if (std.mem.eql(u8, name, "ewmaMean")) {
+        return field(rt, held, "ewmaMean");
+    }
+    if (std.mem.eql(u8, name, "ewmaStddev")) {
+        return number_value(@sqrt(try number_field(rt, held, "ewmaVariance")));
+    }
+    if (std.mem.eql(u8, name, "ewmaErrorRate")) {
+        return field(rt, held, "ewmaErrorRate");
     }
     return errors.throw_type_error(rt, "The histogram reading has no implementation.");
 }
 
 //
-// Makes the percentiles Map of a histogram: percentile zero, then fifty,
-// seventy-five, and each next halfway to one hundred, stopping where the
-// value reaches the largest value, then one hundred, as node's Map holds
-// them. An empty histogram holds only one hundred mapped to zero. The values
-// are bigints where `bigint_values` is set.
+// Makes the percentiles Map of a histogram as node's Histogram::Percentiles
+// walks its buckets: each percentile the walk reaches, halving the distance to
+// one hundred, mapped to its bucket's highest value, as numbers or, where
+// `bigint_values` is set, bigints. An empty histogram holds one hundred
+// mapped to zero.
 //
 pub fn percentiles_map(
     rt: *Runtime,
@@ -4993,41 +5098,18 @@ pub fn percentiles_map(
     bigint_values: bool,
 ) Thrown!Value {
     assert(value_module.is_object(state));
-    const sorted = try sorted_values_slice(rt, held);
-    defer free_values_slice(rt, sorted);
+    var bucketed = try bucketed_values(rt, held);
+    defer free_bucketed(rt, &bucketed);
     const made = try node_shared.make_map(rt);
-    if (sorted.len == 0) {
-        var zero = number_value(0);
+    var iter = hdr.Iter.init_percentiles(bucketed.view(), 1);
+    while (iter.next()) {
+        const key = number_value(iter.percentile);
+        var shown = number_value(@floatFromInt(iter.value));
         if (bigint_values) {
-            zero = bigint.from_integer(rt, 0);
+            shown = bigint.from_integer(rt, iter.value);
         }
-        _ = try node_shared.call_map(rt, made, "set", &.{ number_value(100), zero });
-        return made;
+        _ = try node_shared.call_map(rt, made, "set", &.{ key, shown });
     }
-    const largest = sorted[sorted.len - 1];
-    var percentile: f64 = 0;
-    var steps: u64 = 0;
-    while (steps < 64) : (steps += 1) {
-        const value = percentile_of_sorted(sorted, percentile);
-        var shown = number_value(value);
-        if (bigint_values) {
-            shown = bigint.from_number(rt, value);
-        }
-        _ = try node_shared.call_map(rt, made, "set", &.{ number_value(percentile), shown });
-        if (value >= largest) {
-            break;
-        }
-        if (percentile == 0) {
-            percentile = 50;
-        } else {
-            percentile = percentile + (100 - percentile) / 2;
-        }
-    }
-    var shown_largest = number_value(largest);
-    if (bigint_values) {
-        shown_largest = bigint.from_number(rt, largest);
-    }
-    _ = try node_shared.call_map(rt, made, "set", &.{ number_value(100), shown_largest });
     assert(value_module.is_object(made));
     return made;
 }
@@ -5087,15 +5169,11 @@ pub fn histogram_method_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
     }
     if (std.mem.eql(u8, name, "percentile")) {
         const percentile = try validate_percentile(rt, state, argument(call, 0));
-        const sorted = try sorted_values_slice(rt, held);
-        defer free_values_slice(rt, sorted);
-        return number_value(percentile_of_sorted(sorted, percentile));
+        return number_value(@floatFromInt(try bucketed_percentile(rt, held, percentile)));
     }
     if (std.mem.eql(u8, name, "percentileBigInt")) {
         const percentile = try validate_percentile(rt, state, argument(call, 0));
-        const sorted = try sorted_values_slice(rt, held);
-        defer free_values_slice(rt, sorted);
-        return bigint.from_number(rt, percentile_of_sorted(sorted, percentile));
+        return bigint.from_integer(rt, try bucketed_percentile(rt, held, percentile));
     }
     if (std.mem.eql(u8, name, "percentilesAt")) {
         return percentiles_at(rt, state, held, argument(call, 0));
@@ -5211,6 +5289,24 @@ pub fn record_histogram_value(
     instance: Value,
     value: f64,
 ) Thrown!void {
+    if (try keep_histogram_value(rt, state, instance, value)) {
+        const held = histogram_state_of(rt, state, instance);
+        try update_ewma(rt, held, @floor(value));
+    }
+}
+
+//
+// Keeps a value in a histogram as record_histogram_value does, without
+// folding it into the exponentially weighted readings, as the values
+// recordCorrected fills in are kept. Gives whether the value was kept rather
+// than counted as exceeding.
+//
+pub fn keep_histogram_value(
+    rt: *Runtime,
+    state: Value,
+    instance: Value,
+    value: f64,
+) Thrown!bool {
     assert(value >= 0);
     assert(value_module.is_object(instance));
     const held = histogram_state_of(rt, state, instance);
@@ -5219,18 +5315,66 @@ pub fn record_histogram_value(
     if (value > highest) {
         const exceeds = try number_field(rt, held, "exceeds");
         set_field(rt, held, "exceeds", number_value(exceeds + 1));
-        return;
+        return false;
     }
     const kind = try field(rt, held, "kind");
     if (string.equals_latin1(rt, kind, "sliding")) {
         try record_sliding_value(rt, held, value);
-        return;
+        return true;
     }
     const values = try histogram_values(rt, held);
     _ = try node_shared.array_push(rt, values, number_value(@floor(value)));
     const times = try field(rt, held, "times");
     _ = try node_shared.array_push(rt, times, number_value(now_milliseconds(rt)));
     assert(try node_shared.array_length(rt, values) > 0);
+    return true;
+}
+
+//
+// Empties a histogram's exponentially weighted readings, as a new or reset
+// histogram has them.
+//
+pub fn clear_ewma(rt: *Runtime, held: Value) void {
+    assert(value_module.is_object(held));
+    set_field(rt, held, "ewmaMean", number_value(0));
+    set_field(rt, held, "ewmaVariance", number_value(0));
+    set_field(rt, held, "ewmaErrorRate", number_value(0));
+    set_field(rt, held, "ewmaInitialized", boolean_value(false));
+}
+
+//
+// Folds a kept value into a histogram's exponentially weighted mean,
+// variance and error rate, as node's Histogram::UpdateEwma does, with the
+// weight 1 - 2^(-1/halfLife). A histogram with no half-life keeps none.
+//
+pub fn update_ewma(rt: *Runtime, held: Value, value: f64) Thrown!void {
+    assert(value_module.is_object(held));
+    const half_life = try number_field(rt, held, "halfLife");
+    if (!(half_life > 0)) {
+        return;
+    }
+    const alpha = 1.0 - node_histogram.exp_rounded(-@log(@as(f64, 2.0)) / half_life);
+    const threshold = try number_field(rt, held, "threshold");
+    const exceeded: f64 = if (value > threshold) 1.0 else 0.0;
+    if (!try boolean_field(rt, held, "ewmaInitialized")) {
+        set_field(rt, held, "ewmaMean", number_value(value));
+        set_field(rt, held, "ewmaVariance", number_value(0));
+        set_field(rt, held, "ewmaInitialized", boolean_value(true));
+        if (threshold > 0) {
+            set_field(rt, held, "ewmaErrorRate", number_value(exceeded));
+        }
+        return;
+    }
+    const mean = try number_field(rt, held, "ewmaMean");
+    const variance = try number_field(rt, held, "ewmaVariance");
+    const difference = value - mean;
+    set_field(rt, held, "ewmaMean", number_value(mean + alpha * difference));
+    const spread = (1.0 - alpha) * (variance + alpha * difference * difference);
+    set_field(rt, held, "ewmaVariance", number_value(spread));
+    if (threshold > 0) {
+        const rate = try number_field(rt, held, "ewmaErrorRate");
+        set_field(rt, held, "ewmaErrorRate", number_value(rate + alpha * (exceeded - rate)));
+    }
 }
 
 //
@@ -5440,7 +5584,7 @@ pub fn record_corrected(
     var missing = value - interval;
     var steps: u64 = 0;
     while (missing >= interval and steps < 1000000) : (steps += 1) {
-        try record_histogram_value(rt, state, instance, missing);
+        _ = try keep_histogram_value(rt, state, instance, missing);
         missing -= interval;
     }
     assert(steps <= 1000000);
@@ -5556,6 +5700,7 @@ pub fn reset_histogram(rt: *Runtime, state: Value, held: Value) Thrown!Value {
     set_field(rt, held, "values", node_shared.make_array(rt));
     set_field(rt, held, "times", node_shared.make_array(rt));
     set_field(rt, held, "exceeds", number_value(0));
+    clear_ewma(rt, held);
     const resets = try number_field(rt, held, "resetCount");
     set_field(rt, held, "resetCount", number_value(resets + 1));
     set_field(rt, held, "lastDelta", number_value(std.math.nan(f64)));
@@ -5671,15 +5816,15 @@ pub fn percentiles_at(
         _ = try node_shared.array_push(rt, checked, item);
     }
     const sorted_percentiles = try sorted_number_array(rt, checked);
-    const sorted = try sorted_values_slice(rt, held);
-    defer free_values_slice(rt, sorted);
+    var bucketed = try bucketed_values(rt, held);
+    defer free_bucketed(rt, &bucketed);
     const made = try node_shared.make_map(rt);
     index = 0;
     while (index < count) : (index += 1) {
         const item = try node_shared.array_at(rt, sorted_percentiles, index);
         const percentile = value_module.to_number_unchecked(item);
-        const value = percentile_of_sorted(sorted, percentile);
-        _ = try node_shared.call_map(rt, made, "set", &.{ item, number_value(value) });
+        const value = hdr.value_at_percentile(bucketed.view(), percentile);
+        _ = try node_shared.call_map(rt, made, "set", &.{ item, number_value(@floatFromInt(value)) });
     }
     assert(value_module.is_object(made));
     return made;
@@ -5726,24 +5871,10 @@ pub fn histogram_cdf(
     if (!value_module.is_number(value)) {
         return throw_invalid_arg_type(rt, state, "value", "number", value);
     }
-    const number = value_module.to_number_unchecked(value);
-    const values = try histogram_values(rt, held);
-    const count = try node_shared.array_length(rt, values);
-    if (count == 0) {
-        if (complementary) {
-            return number_value(1);
-        }
-        return number_value(0);
-    }
-    var at_or_below: f64 = 0;
-    var index: u64 = 0;
-    while (index < count) : (index += 1) {
-        const item = try node_shared.array_at(rt, values, index);
-        if (value_module.to_number_unchecked(item) <= number) {
-            at_or_below += 1;
-        }
-    }
-    var fraction = at_or_below / @as(f64, @floatFromInt(count));
+    const number = node_histogram.number_to_int64(value_module.to_number_unchecked(value));
+    var bucketed = try bucketed_values(rt, held);
+    defer free_bucketed(rt, &bucketed);
+    var fraction = bucketed_cdf(bucketed.view(), number);
     if (complementary) {
         fraction = 1 - fraction;
     }
@@ -5753,8 +5884,8 @@ pub fn histogram_cdf(
 }
 
 //
-// countAt(value): how many of the histogram's values equal the value. The
-// value must be a number.
+// countAt(value): how many of the histogram's values fall in the value's
+// bucket, as node counts them. The value must be a number.
 //
 pub fn histogram_count_at(
     rt: *Runtime,
@@ -5766,19 +5897,33 @@ pub fn histogram_count_at(
     if (!value_module.is_number(value)) {
         return throw_invalid_arg_type(rt, state, "value", "number", value);
     }
-    const number = value_module.to_number_unchecked(value);
-    const values = try histogram_values(rt, held);
-    const count = try node_shared.array_length(rt, values);
-    var found: f64 = 0;
-    var index: u64 = 0;
-    while (index < count) : (index += 1) {
-        const item = try node_shared.array_at(rt, values, index);
-        if (value_module.to_number_unchecked(item) == number) {
-            found += 1;
+    const number = node_histogram.number_to_int64(value_module.to_number_unchecked(value));
+    var bucketed = try bucketed_values(rt, held);
+    defer free_bucketed(rt, &bucketed);
+    return number_value(@floatFromInt(hdr.count_at_value(bucketed.view(), number)));
+}
+
+//
+// The share of a histogram's values at or below `value`, as node's
+// Histogram::Cdf gives it: the cumulative count of the first bucket that
+// reaches the value, over the count, or zero for an empty histogram.
+//
+pub fn bucketed_cdf(h: hdr.View, value: i64) f64 {
+    const total = h.header.total_count;
+    if (total == 0) {
+        return 0.0;
+    }
+    var iter = hdr.Iter.init(h);
+    while (iter.next()) {
+        if (iter.highest_equivalent_value >= value) {
+            const reached: f64 = @floatFromInt(iter.cumulative_count);
+            return reached / @as(f64, @floatFromInt(total));
+        }
+        if (iter.cumulative_count >= total) {
+            break;
         }
     }
-    assert(found <= @as(f64, @floatFromInt(count)));
-    return number_value(found);
+    return 1.0;
 }
 
 //
@@ -7180,6 +7325,16 @@ pub const HistogramSettings = struct {
     // The figures of precision.
     //
     figures: f64,
+
+    //
+    // The lowest value as the 64-bit integer node keeps it.
+    //
+    lowest_integer: i64,
+
+    //
+    // The highest value as the 64-bit integer node keeps it.
+    //
+    highest_integer: i64,
 };
 
 //
@@ -7201,51 +7356,16 @@ pub fn histogram_settings(
     const given_lowest = try node_shared.property(rt, options, "lowest");
     const given_highest = try node_shared.property(rt, options, "highest");
     const given_figures = try node_shared.property(rt, options, "figures");
-    var lowest = default_lowest;
-    if (given_lowest != undefined_value) {
-        const range = ">= 1 && <= 9007199254740991";
-        lowest = try validate_integer(
-            rt,
-            state,
-            given_lowest,
-            "options.lowest",
-            1,
-            9007199254740991.0,
-            range,
-        );
-    }
-    var highest = default_highest;
-    if (given_highest != undefined_value) {
-        const range = try lowest_range_text(rt, lowest);
-        highest = try validate_integer(
-            rt,
-            state,
-            given_highest,
-            "options.highest",
-            2 * lowest,
-            9007199254740991.0,
-            range,
-        );
-    }
-    var figures = default_figures;
-    if (given_figures != undefined_value) {
-        figures = try validate_integer(
-            rt,
-            state,
-            given_figures,
-            "options.figures",
-            1,
-            5,
-            ">= 1 && <= 5",
-        );
-    }
-    assert(lowest >= 1);
-    assert(highest >= 2 * lowest);
-    return .{
-        .lowest = lowest,
-        .highest = highest,
-        .figures = figures,
-    };
+    return histogram_settings_values(
+        rt,
+        state,
+        given_lowest,
+        given_highest,
+        given_figures,
+        default_lowest,
+        default_highest,
+        default_figures,
+    );
 }
 
 //
@@ -7253,8 +7373,7 @@ pub fn histogram_settings(
 // highest values it records, the figures of precision, and the half-life
 // and threshold of its exponentially weighted readings, destructured and
 // checked as node checks them. jsn keeps the values themselves where node
-// keeps bucket counts, and does not keep the exponentially weighted
-// readings, which read as zero.
+// keeps bucket counts, and counts them in node's buckets for each reading.
 //
 pub fn create_histogram_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
@@ -7304,6 +7423,7 @@ pub fn create_histogram_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
             );
         }
     }
+    try check_bucket_layout(rt, settings);
     const held = make_histogram_state(
         rt,
         "recordable",
@@ -7334,66 +7454,83 @@ pub fn histogram_settings_values(
     default_figures: f64,
 ) Thrown!HistogramSettings {
     assert(value_module.is_object(state));
-    var lowest = default_lowest;
+    const lowest_value = if (given_lowest == undefined_value) number_value(default_lowest) else given_lowest;
+    const highest_value = if (given_highest == undefined_value) number_value(default_highest) else given_highest;
+    const figures_value = if (given_figures == undefined_value) number_value(default_figures) else given_figures;
+    // A default is node's own and needs no check; the largest 64-bit integer
+    // some histograms default to is past the largest safe integer a given
+    // number may be.
     if (given_lowest != undefined_value) {
-        const range = ">= 1 && <= 9007199254740991";
-        lowest = try validate_integer(
-            rt,
-            state,
-            given_lowest,
-            "options.lowest",
-            1,
-            9007199254740991.0,
-            range,
-        );
+        try validate_histogram_bound(rt, state, lowest_value, "options.lowest");
     }
-    var highest = default_highest;
     if (given_highest != undefined_value) {
-        const range = try lowest_range_text(rt, lowest);
-        highest = try validate_integer(
-            rt,
-            state,
-            given_highest,
-            "options.highest",
-            2 * lowest,
-            9007199254740991.0,
-            range,
-        );
+        try validate_histogram_bound(rt, state, highest_value, "options.highest");
     }
-    var figures = default_figures;
-    if (given_figures != undefined_value) {
-        figures = try validate_integer(
-            rt,
-            state,
-            given_figures,
-            "options.figures",
-            1,
-            5,
-            ">= 1 && <= 5",
-        );
+    const lowest = histogram_bound(lowest_value);
+    const highest = histogram_bound(highest_value);
+    const minimum_highest: i128 = 2 * @as(i128, lowest);
+    if (@as(i128, highest) < minimum_highest) {
+        var buffer: [80]u8 = undefined;
+        const range = std.fmt.bufPrint(&buffer, ">= 2 * options.lowest ({d}n)", .{minimum_highest}) catch unreachable;
+        return throw_out_of_range(rt, state, "options.highest", range, highest_value);
     }
+    const figures = try validate_integer(
+        rt,
+        state,
+        figures_value,
+        "options.figures",
+        1,
+        5,
+        ">= 1 && <= 5",
+    );
     assert(lowest >= 1);
     assert(highest >= 2 * lowest);
     return .{
-        .lowest = lowest,
-        .highest = highest,
+        .lowest = @floatFromInt(lowest),
+        .highest = @floatFromInt(highest),
         .figures = figures,
+        .lowest_integer = lowest,
+        .highest_integer = highest,
     };
 }
 
 //
-// Returns the text of the range a highest option must be in, naming twice
-// the lowest value as a bigint, as node's error names it. The text is read
-// from a string this module made, which lives in the error message the
-// caller builds from it at once.
+// Checks a lowest or highest option as node's validateHistogramOptions does:
+// a number must be an integer from one to the largest safe integer, and a
+// bigint from 1n to the largest 64-bit integer.
 //
-pub fn lowest_range_text(rt: *Runtime, lowest: f64) Thrown![]const u8 {
-    assert(lowest >= 1);
-    const twice = try conversions.to_string(rt, number_value(2 * lowest));
-    const prefix = try string.concat(rt, text(rt, ">= 2 * options.lowest ("), twice);
-    const full = try string.concat(rt, prefix, text(rt, "n)"));
-    assert(value_module.is_string(full));
-    return latin1_bytes(rt, full);
+pub fn validate_histogram_bound(rt: *Runtime, state: Value, given: Value, name: []const u8) Thrown!void {
+    if (!value_module.is_bigint(given)) {
+        _ = try validate_integer(rt, state, given, name, 1, 9007199254740991.0, ">= 1 && <= 9007199254740991");
+        return;
+    }
+    const integer = node_histogram.bigint_to_int64(given);
+    if (integer == null or integer.? < 1) {
+        return throw_out_of_range(rt, state, name, ">= 1n && <= 9223372036854775807n", given);
+    }
+}
+
+//
+// Returns a lowest or highest option validate_histogram_bound passed as a
+// 64-bit integer.
+//
+pub fn histogram_bound(given: Value) i64 {
+    if (value_module.is_bigint(given)) {
+        return node_histogram.bigint_to_int64(given).?;
+    }
+    return hdr.to_int64(value_module.to_number_unchecked(given));
+}
+
+//
+// Throws node's ERR_INVALID_ARG_VALUE where its native histogram turns the
+// settings down, as hdr_init does for a lowest, highest and figures that
+// leave no bucket layout.
+//
+pub fn check_bucket_layout(rt: *Runtime, settings: HistogramSettings) Thrown!void {
+    const figures: i32 = @intFromFloat(settings.figures);
+    if (hdr.calculate_bucket_config(settings.lowest_integer, settings.highest_integer, figures) == null) {
+        return node_crypto.throw_coded_error(rt, "TypeError", "ERR_INVALID_ARG_VALUE", "Invalid histogram options");
+    }
 }
 
 //
