@@ -4646,7 +4646,10 @@ pub fn __child_close_unless_target(descriptor: i64, stdio_count: u64, keep: u32)
 // entries are copied because the packed form child_spawn builds copies them again, and
 // the overlay has no table of its own to point into. The text area holds four
 // mebibytes of entries, past the size of an environment a program starts with in
-// practice; an environment past it is E2BIG.
+// practice; an environment past it is E2BIG. The entries come in the order
+// environment_at gives, but the starting environment is walked once, so a large one
+// takes time in proportion to the square of its size at most, not to its fourth power
+// as reading it with environment_at index by index would.
 //
 pub fn __child_inherited_environment(
     environment: u64,
@@ -4656,28 +4659,104 @@ pub fn __child_inherited_environment(
 ) ?i32 {
     assert(out_memory.* == null);
     assert(out_length.* == 0);
-    const count = environment_count(environment);
+    var source = EnvironmentSource{ .table = environment, .text = "" };
+    const scratch_length: u64 = 256 * 1024;
+    var scratch: ?[*]u8 = null;
+    defer if (scratch) |held| unmap(held, scratch_length);
+    if (environment == 0) {
+        scratch = map_scratch(scratch_length);
+        if (scratch) |held| {
+            source.text = read_file("/proc/self/environ", held[0..scratch_length]) orelse "";
+        }
+    }
+    const source_count = environment_source_count(source);
+    const entries_max: u64 = @as(u64, source_count) + environment_overlay_count;
     const text_capacity: u64 = 4 * 1024 * 1024;
-    const length = std.mem.alignForward(u64, @as(u64, count) * 16 + text_capacity, 64 * 1024);
+    const slices_length = (@as(u64, source_count) + entries_max) * @sizeOf([]const u8);
+    const length = std.mem.alignForward(u64, slices_length + text_capacity, 64 * 1024);
     const memory = map(length) orelse return error_no_memory;
-    const entries: [*][]const u8 = @ptrCast(@alignCast(memory));
-    var text_offset: u64 = @as(u64, count) * 16;
+    const raw: [*][]const u8 = @ptrCast(@alignCast(memory));
+    const entries: [*][]const u8 = raw + source_count;
+    var raw_count: u32 = 0;
+    if (source.table != 0) {
+        const table: [*]const u64 = @ptrFromInt(source.table);
+        while (raw_count < source_count) {
+            const text: [*:0]const u8 = @ptrFromInt(table[raw_count]);
+            raw[raw_count] = std.mem.span(text);
+            raw_count += 1;
+        }
+    } else {
+        var start: usize = 0;
+        while (start < source.text.len and raw_count < source_count) {
+            var end = start;
+            while (end < source.text.len and source.text[end] != 0) {
+                end += 1;
+            }
+            if (end > start) {
+                raw[raw_count] = source.text[start..end];
+                raw_count += 1;
+            }
+            start = end + 1;
+        }
+    }
+    var text_offset: u64 = slices_length;
+    var count: u32 = 0;
     var index: u32 = 0;
-    while (index < count) {
-        const remaining = memory[text_offset..length];
-        const entry = environment_at(environment, index, remaining) orelse {
+    while (index < raw_count) : (index += 1) {
+        const name = environment_entry_name(raw[index]);
+        if (__raw_names_hold(raw[0..index], name)) {
+            continue;
+        }
+        const room = memory[text_offset..length];
+        const written = switch (environment_overlay_lookup(name)) {
+            .removed => continue,
+            .value => |value| __copy_environment_name_value(name, value, room),
+            .unchanged => __copy_environment_text(raw[index], room),
+        } orelse {
             unmap(memory, length);
             return error_too_big;
         };
-        entries[index] = entry;
-        text_offset += entry.len;
-        index += 1;
+        entries[count] = written;
+        text_offset += written.len;
+        count += 1;
     }
+    var overlay_index: u32 = 0;
+    while (overlay_index < environment_overlay_count) : (overlay_index += 1) {
+        const entry = environment_overlay_entries[overlay_index];
+        if (!entry.present) {
+            continue;
+        }
+        const name = environment_overlay_name(overlay_index);
+        if (__raw_names_hold(raw[0..raw_count], name)) {
+            continue;
+        }
+        const value = environment_overlay_arena[entry.value_offset..][0..entry.value_length];
+        const room = memory[text_offset..length];
+        const written = __copy_environment_name_value(name, value, room) orelse {
+            unmap(memory, length);
+            return error_too_big;
+        };
+        entries[count] = written;
+        text_offset += written.len;
+        count += 1;
+    }
+    assert(count <= entries_max);
     out_entries.* = entries[0..count];
     out_memory.* = memory;
     out_length.* = length;
-    assert(out_entries.len == count);
     return null;
+}
+
+//
+// Returns whether any of the "NAME=value" entries `entries` is named `name`.
+//
+pub fn __raw_names_hold(entries: []const []const u8, name: []const u8) bool {
+    for (entries) |entry| {
+        if (std.mem.eql(u8, environment_entry_name(entry), name)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 //

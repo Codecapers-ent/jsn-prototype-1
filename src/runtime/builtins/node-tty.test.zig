@@ -1058,8 +1058,9 @@ test "a read stream holds isRaw and rawMode" {
     try expect_text(rt, try property(rt, no_tty_thrown, "code"), "ERR_TTY_INIT_FAILED");
     try expect_text(rt, try property(rt, no_tty_thrown, "name"), "SystemError");
     const info = try property(rt, no_tty_thrown, "info");
-    try expect_text(rt, try property(rt, info, "code"), "EINVAL");
-    try expect_number(try property(rt, info, "errno"), -22);
+    const init_failure = node_tty.tty_init_failure(rt.platform.os);
+    try expect_text(rt, try property(rt, info, "code"), init_failure.code);
+    try expect_number(try property(rt, info, "errno"), @floatFromInt(init_failure.errno));
     try expect_text(rt, try property(rt, info, "syscall"), "uv_tty_init");
 }
 
@@ -1369,7 +1370,11 @@ test "a stream holds a tty handle" {
     );
     try testing.expectError(error.Thrown, refused);
     try expect_thrown_code(rt, "ERR_TTY_INIT_FAILED");
-    try expect_text(rt, try property(rt, context, "code"), "EINVAL");
+    try expect_text(
+        rt,
+        try property(rt, context, "code"),
+        node_tty.tty_init_failure(rt.platform.os).code,
+    );
     const get_size = try property(rt, handle_prototype, "getWindowSize");
     const plain = object.create_plain_object(rt);
     const illegal = function.call(rt, get_size, plain, &.{win_size});

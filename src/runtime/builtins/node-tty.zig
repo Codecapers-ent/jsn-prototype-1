@@ -1477,10 +1477,12 @@ pub fn tty_handle_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown
         const context = argument(call, 1);
         if (value_module.is_object(context)) {
             const data = attribute.default_data;
-            node_shared.define_data(rt, context, "errno", value_module.from_number(-22), data);
-            const code = node_shared.text_value(rt, "EINVAL");
+            const failure = tty_init_failure(rt.platform.os);
+            const errno_value = value_module.from_number(@floatFromInt(failure.errno));
+            node_shared.define_data(rt, context, "errno", errno_value, data);
+            const code = node_shared.text_value(rt, failure.code);
             node_shared.define_data(rt, context, "code", code, data);
-            const message = node_shared.text_value(rt, "invalid argument");
+            const message = node_shared.text_value(rt, failure.message);
             node_shared.define_data(rt, context, "message", message, data);
             const syscall = node_shared.text_value(rt, "uv_tty_init");
             node_shared.define_data(rt, context, "syscall", syscall, data);
@@ -1668,14 +1670,40 @@ pub fn handle_write_queue_body(rt: *Runtime, call: *const NativeCall) Thrown!Val
 }
 
 //
+// The error uv_tty_init gives for a descriptor that cannot be a tty handle: EINVAL on
+// POSIX, and EBADF on Windows, where libuv refuses any handle that is no console.
+//
+pub const TtyInitFailure = struct {
+    errno: i32,
+    code: []const u8,
+    message: []const u8,
+};
+
+//
+// Returns the error uv_tty_init gives on `os` for a descriptor that cannot be a tty handle.
+//
+pub fn tty_init_failure(os: platform_module.Os) TtyInitFailure {
+    return switch (os) {
+        .windows => .{ .errno = -4083, .code = "EBADF", .message = "bad file descriptor" },
+        .linux, .macos => .{ .errno = -22, .code = "EINVAL", .message = "invalid argument" },
+    };
+}
+
+//
 // Throws node's ERR_TTY_INIT_FAILED error, a SystemError holding the info
 // node's tty handle creation gives where the descriptor cannot be a tty
 // handle: errno -22, code EINVAL, message invalid argument and syscall
-// uv_tty_init, with errno and syscall also on the error itself.
+// uv_tty_init (EBADF on Windows), with errno and syscall also on the error itself.
 //
 pub fn throw_tty_init_failed(rt: *Runtime) Thrown {
-    const message = "TTY initialization failed: uv_tty_init returned " ++
-        "EINVAL (invalid argument)";
+    const failure = tty_init_failure(rt.platform.os);
+    var message_buffer: [128]u8 = undefined;
+    const message = std.fmt.bufPrint(
+        &message_buffer,
+        "TTY initialization failed: uv_tty_init returned {s} ({s})",
+        .{ failure.code, failure.message },
+    ) catch unreachable;
+    const errno_value = value_module.from_number(@floatFromInt(failure.errno));
     const made = try make_coded_error(rt, "Error", "ERR_TTY_INIT_FAILED", message);
     const data = attribute.default_data;
     node_shared.define_data(
@@ -1686,13 +1714,13 @@ pub fn throw_tty_init_failed(rt: *Runtime) Thrown {
         attribute.writable | attribute.configurable,
     );
     const info = object.create_plain_object(rt);
-    node_shared.define_data(rt, info, "errno", value_module.from_number(-22), data);
-    node_shared.define_data(rt, info, "code", node_shared.text_value(rt, "EINVAL"), data);
-    const info_message = node_shared.text_value(rt, "invalid argument");
+    node_shared.define_data(rt, info, "errno", errno_value, data);
+    node_shared.define_data(rt, info, "code", node_shared.text_value(rt, failure.code), data);
+    const info_message = node_shared.text_value(rt, failure.message);
     node_shared.define_data(rt, info, "message", info_message, data);
     node_shared.define_data(rt, info, "syscall", node_shared.text_value(rt, "uv_tty_init"), data);
     node_shared.define_data(rt, made, "info", info, attribute.enumerable | attribute.configurable);
-    node_shared.define_data(rt, made, "errno", value_module.from_number(-22), data);
+    node_shared.define_data(rt, made, "errno", errno_value, data);
     node_shared.define_data(rt, made, "syscall", node_shared.text_value(rt, "uv_tty_init"), data);
     assert(value_module.is_object(made));
     return runtime_state.throw_value(rt, made);
