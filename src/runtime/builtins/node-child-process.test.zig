@@ -760,3 +760,308 @@ test "stdio, env, cwd and input options" {
     try testing.expect(echoed == .value);
     try expect_text(rt, try prop(rt, echoed.value, "stdout"), "through");
 }
+
+//
+// Checks the module helpers directly: signal number and name reading in
+// both directions, shell quoting of each kind of argument, errno names,
+// clean text reading, text bytes, coded errors and the default shell.
+//
+test "module helpers cover signals quoting errno and text" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const signal_cases = [_]struct { name: []const u8, number: u32 }{
+        .{ .name = "SIGHUP", .number = 1 },
+        .{ .name = "SIGINT", .number = 2 },
+        .{ .name = "SIGQUIT", .number = 3 },
+        .{ .name = "SIGILL", .number = 4 },
+        .{ .name = "SIGABRT", .number = 6 },
+        .{ .name = "SIGFPE", .number = 8 },
+        .{ .name = "SIGKILL", .number = 9 },
+        .{ .name = "SIGSEGV", .number = 11 },
+        .{ .name = "SIGPIPE", .number = 13 },
+        .{ .name = "SIGALRM", .number = 14 },
+        .{ .name = "SIGTERM", .number = 15 },
+    };
+    for (signal_cases) |case| {
+        try testing.expectEqual(
+            @as(?u32, case.number),
+            child_process.signal_number(rt, case.name),
+        );
+        try testing.expectEqualStrings(
+            case.name,
+            child_process.signal_name(rt, case.number).?,
+        );
+    }
+    try testing.expectEqual(
+        @as(?u32, null),
+        child_process.signal_number(rt, "SIGXXX"),
+    );
+    try testing.expectEqual(
+        @as(?u32, null),
+        child_process.signal_number(rt, "sigterm"),
+    );
+    try testing.expectEqual(
+        @as(?u32, null),
+        child_process.signal_number(rt, "TERM"),
+    );
+    try testing.expectEqual(
+        @as(?[]const u8, null),
+        child_process.signal_name(rt, 999),
+    );
+    const quote_cases = [_][2][]const u8{
+        .{ "echo", "echo" },
+        .{ "a-b_c.txt", "a-b_c.txt" },
+        .{ "/usr/bin/echo", "/usr/bin/echo" },
+        .{ "a:b=c,d", "a:b=c,d" },
+        .{ "", "''" },
+        .{ "a b", "'a b'" },
+        .{ "a;b", "'a;b'" },
+        .{ "a|b", "'a|b'" },
+        .{ "a$b", "'a$b'" },
+        .{ "a\"b", "'a\"b'" },
+        .{ "it's", "'it'\\''s'" },
+        .{ "'", "''\\'''" },
+        .{ "a\\b", "'a\\b'" },
+        .{ "*", "'*'" },
+        .{ "~", "'~'" },
+    };
+    for (quote_cases) |case| {
+        var command: std.ArrayList(u8) = .empty;
+        defer command.deinit(runtime_state.system_allocator(rt));
+        child_process.append_shell_quoted(rt, &command, case[0]);
+        try testing.expectEqualStrings(case[1], command.items);
+    }
+    var prefixed: std.ArrayList(u8) = .empty;
+    defer prefixed.deinit(runtime_state.system_allocator(rt));
+    try prefixed.appendSlice(runtime_state.system_allocator(rt), "echo ");
+    child_process.append_shell_quoted(rt, &prefixed, "a b");
+    try testing.expectEqualStrings("echo 'a b'", prefixed.items);
+    try testing.expectEqualStrings("ENOENT", child_process.errno_name(rt, 2));
+    try testing.expectEqualStrings("EACCES", child_process.errno_name(rt, 13));
+    try testing.expectEqualStrings("EINVAL", child_process.errno_name(rt, 22));
+    try testing.expectEqualStrings("UNKNOWN", child_process.errno_name(rt, 9999));
+    try testing.expect(child_process.is_clean_text(rt, text(rt, "echo")));
+    try testing.expect(child_process.is_clean_text(rt, text(rt, "")));
+    try testing.expect(!child_process.is_clean_text(rt, text(rt, "a\x00b")));
+    try testing.expect(!child_process.is_clean_text(rt, number(1)));
+    try testing.expect(!child_process.is_clean_text(rt, undefined_value));
+    try testing.expect(!child_process.is_clean_text(rt, null_value));
+    var bytes = try child_process.text_bytes(rt, text(rt, "hello"));
+    defer bytes.deinit(runtime_state.system_allocator(rt));
+    try testing.expectEqualStrings("hello", bytes.items);
+    var empty_bytes = try child_process.text_bytes(rt, text(rt, ""));
+    defer empty_bytes.deinit(runtime_state.system_allocator(rt));
+    try testing.expectEqual(@as(usize, 0), empty_bytes.items.len);
+    const coded = try child_process.make_coded_error(
+        rt,
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+        "bad value",
+    );
+    try expect_text(rt, try prop(rt, coded, "code"), "ERR_INVALID_ARG_VALUE");
+    try expect_text(rt, try prop(rt, coded, "message"), "bad value");
+    try expect_text(rt, try prop(rt, coded, "name"), "TypeError");
+    const uncoded = try child_process.make_coded_error(rt, "Error", "", "failed");
+    try testing.expectEqual(undefined_value, try prop(rt, uncoded, "code"));
+    try expect_text(rt, try prop(rt, uncoded, "message"), "failed");
+    try testing.expect(child_process.default_shell(rt).len > 0);
+    try testing.expectEqual(
+        @as(?[]const []const u8, null),
+        child_process.environment_items(null),
+    );
+    var pairs: std.ArrayList([]const u8) = .empty;
+    defer pairs.deinit(std.testing.allocator);
+    try pairs.append(std.testing.allocator, "A=1");
+    try pairs.append(std.testing.allocator, "B=2");
+    const items = child_process.environment_items(pairs).?;
+    try testing.expectEqual(@as(usize, 2), items.len);
+    try testing.expectEqualStrings("A=1", items[0]);
+    try testing.expectEqualStrings("B=2", items[1]);
+    const held_record = child_process.make_record(rt);
+    child_process.set_field(rt, held_record, "name", text(rt, "held"));
+    child_process.set_field_number(rt, held_record, "count", 3);
+    child_process.set_field_bool(rt, held_record, "ready", true);
+    try expect_text(rt, child_process.field(rt, held_record, "name"), "held");
+    try testing.expectEqual(@as(f64, 3), child_process.field_number(rt, held_record, "count"));
+    try testing.expect(child_process.field_bool(rt, held_record, "ready"));
+    child_process.set_field_bool(rt, held_record, "ready", false);
+    try testing.expect(!child_process.field_bool(rt, held_record, "ready"));
+    try testing.expectEqual(undefined_value, child_process.field(rt, held_record, "missing"));
+}
+
+//
+// Checks spawnSync and execSync variants: encodings, argument quoting
+// through a shell, stderr and exit status, stdio forms, input, a timeout
+// with its error, and validation errors for the sync forms.
+//
+test "sync forms cover encodings quoting stdio and timeout" {
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const utf8_options = object.create_plain_object(rt);
+    try set_prop(rt, utf8_options, "encoding", text(rt, "utf8"));
+    const echoed = harness.call("spawnSync", &.{
+        text(rt, "echo"),
+        try array_of(rt, &.{ text(rt, "hello"), text(rt, "world") }),
+        utf8_options,
+    });
+    try testing.expect(echoed == .value);
+    try expect_text(rt, try prop(rt, echoed.value, "stdout"), "hello world\n");
+    try expect_text(rt, try prop(rt, echoed.value, "stderr"), "");
+    try expect_number(try prop(rt, echoed.value, "status"), 0);
+    const hex_options = object.create_plain_object(rt);
+    try set_prop(rt, hex_options, "encoding", text(rt, "hex"));
+    const hexed = harness.call("spawnSync", &.{
+        text(rt, "echo"),
+        try array_of(rt, &.{text(rt, "hi")}),
+        hex_options,
+    });
+    try testing.expect(hexed == .value);
+    try expect_text(rt, try prop(rt, hexed.value, "stdout"), "68690a");
+    const base64_options = object.create_plain_object(rt);
+    try set_prop(rt, base64_options, "encoding", text(rt, "base64"));
+    const based = harness.call("spawnSync", &.{
+        text(rt, "echo"),
+        try array_of(rt, &.{text(rt, "hi")}),
+        base64_options,
+    });
+    try testing.expect(based == .value);
+    try expect_text(rt, try prop(rt, based.value, "stdout"), "aGkK");
+    const buffered = harness.call("spawnSync", &.{
+        text(rt, "echo"),
+        try array_of(rt, &.{text(rt, "hi")}),
+    });
+    try testing.expect(buffered == .value);
+    const stdout_buffer = try prop(rt, buffered.value, "stdout");
+    try testing.expect(value_module.is_object(stdout_buffer));
+    try expect_number(try prop(rt, stdout_buffer, "length"), 3);
+    const shell_options = object.create_plain_object(rt);
+    try set_prop(rt, shell_options, "shell", true_value);
+    try set_prop(rt, shell_options, "encoding", text(rt, "utf8"));
+    const quoted = harness.call("spawnSync", &.{
+        text(rt, "echo"),
+        try array_of(rt, &.{ text(rt, "a b"), text(rt, "it's"), text(rt, "$HOME") }),
+        shell_options,
+    });
+    try testing.expect(quoted == .value);
+    try expect_text(rt, try prop(rt, quoted.value, "stdout"), "a b it's $HOME\n");
+    const failing = harness.call("spawnSync", &.{
+        text(rt, "sh"),
+        try array_of(rt, &.{ text(rt, "-c"), text(rt, "echo out; echo err >&2; exit 3") }),
+        utf8_options,
+    });
+    try testing.expect(failing == .value);
+    try expect_number(try prop(rt, failing.value, "status"), 3);
+    try expect_text(rt, try prop(rt, failing.value, "stdout"), "out\n");
+    try expect_text(rt, try prop(rt, failing.value, "stderr"), "err\n");
+    try testing.expectEqual(null_value, try prop(rt, failing.value, "signal"));
+    const inherit_options = object.create_plain_object(rt);
+    try set_prop(rt, inherit_options, "stdio", text(rt, "inherit"));
+    const inherited = harness.call("spawnSync", &.{
+        text(rt, "true"),
+        try array_of(rt, &.{}),
+        inherit_options,
+    });
+    try testing.expect(inherited == .value);
+    try expect_number(try prop(rt, inherited.value, "status"), 0);
+    try testing.expectEqual(null_value, try prop(rt, inherited.value, "stdout"));
+    const stdio_options = object.create_plain_object(rt);
+    try set_prop(
+        rt,
+        stdio_options,
+        "stdio",
+        try array_of(rt, &.{ text(rt, "pipe"), text(rt, "pipe"), text(rt, "ignore") }),
+    );
+    try set_prop(rt, stdio_options, "encoding", text(rt, "utf8"));
+    try set_prop(rt, stdio_options, "input", text(rt, "through"));
+    const piped = harness.call("spawnSync", &.{
+        text(rt, "cat"),
+        try array_of(rt, &.{}),
+        stdio_options,
+    });
+    try testing.expect(piped == .value);
+    try expect_text(rt, try prop(rt, piped.value, "stdout"), "through");
+    try testing.expectEqual(null_value, try prop(rt, piped.value, "stderr"));
+    const timeout_options = object.create_plain_object(rt);
+    try set_prop(rt, timeout_options, "timeout", number(50));
+    try set_prop(rt, timeout_options, "killSignal", text(rt, "SIGTERM"));
+    try set_prop(rt, timeout_options, "encoding", text(rt, "utf8"));
+    const timed = harness.call("spawnSync", &.{
+        text(rt, "sleep"),
+        try array_of(rt, &.{text(rt, "5")}),
+        timeout_options,
+    });
+    try testing.expect(timed == .value);
+    try testing.expectEqual(null_value, try prop(rt, timed.value, "status"));
+    try expect_text(rt, try prop(rt, timed.value, "signal"), "SIGTERM");
+    const timeout_error = try prop(rt, timed.value, "error");
+    try expect_text(rt, try prop(rt, timeout_error, "code"), "ETIMEDOUT");
+    const exec_out = harness.call("execSync", &.{
+        text(rt, "printf 'no newline'"),
+        utf8_options,
+    });
+    try testing.expect(exec_out == .value);
+    try expect_text(rt, exec_out.value, "no newline");
+    const exec_failed = harness.call("execSync", &.{
+        text(rt, "echo out; echo err >&2; exit 4"),
+        utf8_options,
+    });
+    try testing.expect(exec_failed == .thrown);
+    try expect_number(try prop(rt, exec_failed.thrown, "status"), 4);
+    try expect_text(rt, try prop(rt, exec_failed.thrown, "stdout"), "out\n");
+    try expect_text(rt, try prop(rt, exec_failed.thrown, "stderr"), "err\n");
+    const file_failed = harness.call("execFileSync", &.{
+        text(rt, "definitely-not-a-command-xyz"),
+        try array_of(rt, &.{}),
+        utf8_options,
+    });
+    try testing.expect(file_failed == .thrown);
+    try expect_text(rt, try prop(rt, file_failed.thrown, "code"), "ENOENT");
+    const bad_cases = [_]struct { name: []const u8, value: Value, code: []const u8 }{
+        .{ .name = "timeout", .value = number(-1), .code = "ERR_OUT_OF_RANGE" },
+        .{ .name = "killSignal", .value = text(rt, "SIGXXX"), .code = "ERR_UNKNOWN_SIGNAL" },
+        .{ .name = "killSignal", .value = number(999), .code = "ERR_UNKNOWN_SIGNAL" },
+        .{ .name = "encoding", .value = text(rt, "bogus"), .code = "ERR_UNKNOWN_ENCODING" },
+        .{ .name = "stdio", .value = text(rt, "bogus"), .code = "ERR_INVALID_ARG_VALUE" },
+        .{ .name = "cwd", .value = number(1), .code = "ERR_INVALID_ARG_TYPE" },
+        .{ .name = "shell", .value = number(1), .code = "ERR_INVALID_ARG_TYPE" },
+        .{ .name = "detached", .value = number(1), .code = "ERR_INVALID_ARG_TYPE" },
+        .{ .name = "uid", .value = number(2147483648), .code = "ERR_OUT_OF_RANGE" },
+        .{ .name = "gid", .value = number(1.5), .code = "ERR_OUT_OF_RANGE" },
+        .{ .name = "maxBuffer", .value = number(-1), .code = "ERR_OUT_OF_RANGE" },
+        .{ .name = "input", .value = number(1), .code = "ERR_INVALID_ARG_TYPE" },
+    };
+    for (bad_cases) |case| {
+        const options = object.create_plain_object(rt);
+        try set_prop(rt, options, case.name, case.value);
+        const outcome = harness.call("spawnSync", &.{
+            text(rt, "echo"),
+            try array_of(rt, &.{}),
+            options,
+        });
+        try expect_thrown_code(rt, outcome, case.code);
+    }
+    try expect_thrown_code(
+        rt,
+        harness.call("spawnSync", &.{number(123)}),
+        "ERR_INVALID_ARG_TYPE",
+    );
+    try expect_thrown_code(
+        rt,
+        harness.call("spawnSync", &.{text(rt, "")}),
+        "ERR_INVALID_ARG_VALUE",
+    );
+    try expect_thrown_code(
+        rt,
+        harness.call("execSync", &.{number(123)}),
+        "ERR_INVALID_ARG_TYPE",
+    );
+    try expect_thrown_code(
+        rt,
+        harness.call("execFileSync", &.{ text(rt, "echo"), text(rt, "x") }),
+        "ERR_INVALID_ARG_TYPE",
+    );
+}

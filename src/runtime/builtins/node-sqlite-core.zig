@@ -1506,7 +1506,7 @@ pub const StmtKind = union(enum) {
     release: []u8,
     vacuum,
     analyze,
-    reindex,
+    reindex: ?[]u8,
     explain: struct {
         query_plan: bool,
         inner: *ParsedStatement,
@@ -3626,7 +3626,12 @@ pub fn stmt_kind_deinit(allocator: std.mem.Allocator, kind: *StmtKind) void {
     assert(@sizeOf(StmtKind) > 0);
     assert(@alignOf(StmtKind) >= 1);
     switch (kind.*) {
-        .empty, .begin, .commit, .vacuum, .analyze, .reindex, .attach, .detach => {},
+        .empty, .begin, .commit, .vacuum, .analyze, .attach, .detach => {},
+        .reindex => |name| {
+            if (name) |owned| {
+                allocator.free(owned);
+            }
+        },
         .create_trigger => {},
         .select => |select| select_deinit(allocator, select),
         .insert => |*insert| {
@@ -7775,12 +7780,12 @@ pub fn parse_statement(parser: *Parser) Error!StmtKind {
     if (parser_eat_keyword(parser, "REINDEX")) {
         if (parser_at_name(parser)) {
             const qualified = try parse_qualified_name(parser);
-            allocator.free(qualified.name);
             if (qualified.schema) |schema| {
                 allocator.free(schema);
             }
+            return .{ .reindex = qualified.name };
         }
-        return .reindex;
+        return .{ .reindex = null };
     }
     if (parser_eat_keyword(parser, "EXPLAIN")) {
         var query_plan = false;
@@ -21368,8 +21373,8 @@ pub fn execute_statement_kind(
             try execute_analyze(env);
             return relation_with_columns(allocator, "", &.{});
         },
-        .reindex => {
-            try execute_reindex(env, null);
+        .reindex => |name| {
+            try execute_reindex(env, name);
             return relation_with_columns(allocator, "", &.{});
         },
         .explain => |explain| {

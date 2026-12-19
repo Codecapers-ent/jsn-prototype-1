@@ -1741,3 +1741,451 @@ test "run validates more options" {
     try testing.expect(value_module.is_object(stream));
     _ = call_method(rt, stream, "destroy", &.{}).value;
 }
+
+//
+// Checks the text helpers directly: xml escaping of each character and of
+// text with none, line indenting with empty and trailing lines, indent
+// and tab text at several depths, number text, string length and the
+// stack frame tail reading.
+//
+test "text helpers cover escaping indenting and stack tails" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const escape_cases = [_][2][]const u8{
+        .{ "", "" },
+        .{ "some text", "some text" },
+        .{ "&", "&amp;" },
+        .{ "<", "&lt;" },
+        .{ ">", "&gt;" },
+        .{ "\"", "&quot;" },
+        .{ "'", "&apos;" },
+        .{ "a & b < c", "a &amp; b &lt; c" },
+        .{ "&amp;", "&amp;amp;" },
+        .{ "<tag a=\"b\">'c'</tag>", "&lt;tag a=&quot;b&quot;&gt;&apos;c&apos;&lt;/tag&gt;" },
+    };
+    for (escape_cases) |case| {
+        const escaped = try node_test.escape_xml(rt, case[0]);
+        defer node_test.free_bytes(rt, escaped);
+        try testing.expectEqualStrings(case[1], escaped);
+    }
+    const indent_cases = [_]struct {
+        bytes: []const u8,
+        prefix: []const u8,
+        expected: []const u8,
+    }{
+        .{ .bytes = "", .prefix = "  ", .expected = "  " },
+        .{ .bytes = "one", .prefix = "  ", .expected = "  one" },
+        .{ .bytes = "one\ntwo", .prefix = "> ", .expected = "> one\n> two" },
+        .{ .bytes = "one\n", .prefix = "  ", .expected = "  one\n  " },
+        .{ .bytes = "\n", .prefix = "x", .expected = "x\nx" },
+        .{ .bytes = "one\n\nthree", .prefix = "-", .expected = "-one\n-\n-three" },
+    };
+    for (indent_cases) |case| {
+        const indented = try node_test.indent_lines(rt, case.bytes, case.prefix);
+        defer node_test.free_bytes(rt, indented);
+        try testing.expectEqualStrings(case.expected, indented);
+    }
+    const depth_cases = [_]struct { depth: u64, spaces: []const u8, tabs: []const u8 }{
+        .{ .depth = 0, .spaces = "", .tabs = "" },
+        .{ .depth = 1, .spaces = "  ", .tabs = "\t" },
+        .{ .depth = 2, .spaces = "    ", .tabs = "\t\t" },
+        .{ .depth = 5, .spaces = "          ", .tabs = "\t\t\t\t\t" },
+    };
+    for (depth_cases) |case| {
+        const indent = try node_test.indent_text(rt, case.depth);
+        defer node_test.free_bytes(rt, indent);
+        try testing.expectEqualStrings(case.spaces, indent);
+        const tabs = try node_test.tab_text(rt, case.depth);
+        defer node_test.free_bytes(rt, tabs);
+        try testing.expectEqualStrings(case.tabs, tabs);
+    }
+    try testing.expectEqualStrings("0", try text_of(rt, try node_test.number_text(rt, 0)));
+    try testing.expectEqualStrings(
+        "42",
+        try text_of(rt, try node_test.number_text(rt, 42)),
+    );
+    try testing.expectEqualStrings(
+        "-1.5",
+        try text_of(rt, try node_test.number_text(rt, -1.5)),
+    );
+    try testing.expectEqualStrings(
+        "Infinity",
+        try text_of(rt, try node_test.number_text(rt, std.math.inf(f64))),
+    );
+    try testing.expectEqual(
+        @as(u64, 0),
+        try node_test.string_length(rt, node_test.text(rt, "")),
+    );
+    try testing.expectEqual(
+        @as(u64, 5),
+        try node_test.string_length(rt, node_test.text(rt, "hello")),
+    );
+    try testing.expectEqualStrings("", node_test.stack_frames(""));
+    try testing.expectEqualStrings("", node_test.stack_frames("no newline"));
+    try testing.expectEqualStrings("at f", node_test.stack_frames("Error: x\nat f"));
+    try testing.expectEqualStrings("at f", node_test.stack_frames("Error: x\n    at f"));
+    try testing.expectEqualStrings(
+        "at f\n    at g",
+        node_test.stack_frames("Error: x\n  at f\n    at g"),
+    );
+    try testing.expectEqualStrings("", node_test.stack_frames("Error: x\n"));
+    try testing.expect(node_test.now_ms(rt) >= 0);
+}
+
+//
+// Checks record helpers over a small tree: field reading and writing,
+// status reading, full names, notes and marks for each outcome, failure
+// types, printed children, subtree only reading, concurrency limits and
+// counting every outcome, with filtered records left out.
+//
+test "record helpers cover names notes marks and counting" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = node_shared.make_state(rt);
+    node_shared.state_set(rt, state, "nextId", value_module.from_number(1));
+    const root = try node_test.make_record(
+        rt,
+        state,
+        "suite",
+        node_test.text(rt, ""),
+        undefined_value,
+    );
+    const suite = try node_test.make_record(
+        rt,
+        state,
+        "suite",
+        node_test.text(rt, "outer"),
+        root,
+    );
+    const inner = try node_test.make_record(
+        rt,
+        state,
+        "test",
+        node_test.text(rt, "inner"),
+        suite,
+    );
+    try testing.expectEqualStrings(
+        "outer > inner",
+        try text_of(rt, try node_test.full_name(rt, inner)),
+    );
+    try testing.expectEqualStrings(
+        "outer",
+        try text_of(rt, try node_test.full_name(rt, suite)),
+    );
+    try testing.expectEqualStrings("", try text_of(rt, try node_test.full_name(rt, root)));
+    try testing.expect(try node_test.field_equals(rt, inner, "kind", "test"));
+    try testing.expect(!try node_test.field_equals(rt, inner, "kind", "suite"));
+    try testing.expect(!try node_test.field_equals(rt, inner, "attempt", "0"));
+    try testing.expect(!try node_test.field_is_true(rt, inner, "only"));
+    try node_test.set_field(rt, inner, "only", value_module.true_value);
+    try testing.expect(try node_test.field_is_true(rt, inner, "only"));
+    try testing.expect(!try node_test.subtree_has_only(rt, root));
+    const root_children = try node_test.field(rt, root, "children");
+    _ = try node_shared.array_push(rt, root_children, suite);
+    const suite_children = try node_test.field(rt, suite, "children");
+    _ = try node_shared.array_push(rt, suite_children, inner);
+    try testing.expect(try node_test.subtree_has_only(rt, root));
+    try testing.expect(try node_test.subtree_has_only(rt, suite));
+    try testing.expect(try node_test.subtree_has_only(rt, inner));
+    try node_test.set_status(rt, inner, "passed");
+    const status = try node_test.status_bytes(rt, inner);
+    defer node_test.free_bytes(rt, status);
+    try testing.expectEqualStrings("passed", status);
+    try testing.expectEqualStrings("✔ ", try node_test.record_mark(rt, inner));
+    try testing.expectEqualStrings(
+        "",
+        try text_of(rt, try node_test.record_note(rt, inner)),
+    );
+    try testing.expectEqualStrings(
+        "",
+        try text_of(rt, try node_test.tap_note(rt, inner)),
+    );
+    const mark_cases = [_]struct { status: []const u8, mark: []const u8 }{
+        .{ .status = "failed", .mark = "✖ " },
+        .{ .status = "cancelled", .mark = "✖ " },
+        .{ .status = "skipped", .mark = "﹣ " },
+        .{ .status = "todo", .mark = "✔ " },
+        .{ .status = "pending", .mark = "✔ " },
+    };
+    for (mark_cases) |case| {
+        try node_test.set_status(rt, inner, case.status);
+        try testing.expectEqualStrings(case.mark, try node_test.record_mark(rt, inner));
+    }
+    try node_test.set_field(rt, inner, "todoFailed", value_module.true_value);
+    try node_test.set_status(rt, inner, "todo");
+    try testing.expectEqualStrings("⚠ ", try node_test.record_mark(rt, inner));
+    try node_test.set_field(rt, inner, "todoFailed", value_module.false_value);
+    try node_test.set_field(rt, inner, "isSkip", value_module.true_value);
+    try testing.expectEqualStrings(
+        " # SKIP",
+        try text_of(rt, try node_test.record_note(rt, inner)),
+    );
+    try testing.expectEqualStrings(
+        " # SKIP",
+        try text_of(rt, try node_test.tap_note(rt, inner)),
+    );
+    try node_test.set_field(rt, inner, "skipMessage", node_test.text(rt, "later"));
+    try testing.expectEqualStrings(
+        " # later",
+        try text_of(rt, try node_test.record_note(rt, inner)),
+    );
+    try testing.expectEqualStrings(
+        " # SKIP later",
+        try text_of(rt, try node_test.tap_note(rt, inner)),
+    );
+    try node_test.set_field(rt, inner, "isSkip", value_module.false_value);
+    try node_test.set_field(rt, inner, "isTodo", value_module.true_value);
+    try testing.expectEqualStrings(
+        " # TODO",
+        try text_of(rt, try node_test.record_note(rt, inner)),
+    );
+    try node_test.set_field(rt, inner, "todoMessage", node_test.text(rt, "soon"));
+    try testing.expectEqualStrings(
+        " # soon",
+        try text_of(rt, try node_test.record_note(rt, inner)),
+    );
+    try testing.expectEqualStrings(
+        " # TODO soon",
+        try text_of(rt, try node_test.tap_note(rt, inner)),
+    );
+    try node_test.set_field(rt, inner, "isTodo", value_module.false_value);
+    try node_test.set_field(rt, inner, "expectFailure", value_module.true_value);
+    try testing.expectEqualStrings(
+        " # EXPECTED FAILURE",
+        try text_of(rt, try node_test.record_note(rt, inner)),
+    );
+    try testing.expectEqualStrings(
+        " # EXPECTED FAILURE",
+        try text_of(rt, try node_test.tap_note(rt, inner)),
+    );
+    try node_test.set_field(rt, inner, "expectFailure", value_module.false_value);
+    const failure_types = [_][]const u8{
+        "testCodeFailure", "subtestsFailed", "cancelledByParent",
+        "expectedFailure", "hookFailed",     "testTimeoutFailure",
+        "testAborted",
+    };
+    for (failure_types) |name| {
+        try node_test.set_field(rt, inner, "failureType", node_test.text(rt, name));
+        try testing.expectEqualStrings(name, try node_test.record_failure_type(rt, inner));
+    }
+    try node_test.set_field(rt, inner, "failureType", node_test.text(rt, "bogus"));
+    try testing.expectEqualStrings(
+        "testCodeFailure",
+        try node_test.record_failure_type(rt, inner),
+    );
+    try node_test.set_field(rt, inner, "childFailed", value_module.true_value);
+    try testing.expectEqualStrings(
+        "subtestsFailed",
+        try node_test.record_failure_type(rt, inner),
+    );
+    try testing.expect(try node_test.has_printed_children(rt, suite));
+    try testing.expect(!try node_test.has_printed_children(rt, inner));
+    try node_test.set_status(rt, inner, "filtered");
+    try testing.expect(!try node_test.has_printed_children(rt, suite));
+    try testing.expectEqual(@as(f64, 1), try node_test.concurrency_limit(rt, suite));
+    try node_test.set_field(rt, suite, "concurrency", value_module.true_value);
+    try testing.expectEqual(
+        std.math.inf(f64),
+        try node_test.concurrency_limit(rt, suite),
+    );
+    try node_test.set_field(rt, suite, "concurrency", value_module.false_value);
+    try testing.expectEqual(@as(f64, 1), try node_test.concurrency_limit(rt, suite));
+    try node_test.set_field(
+        rt,
+        suite,
+        "concurrency",
+        value_module.from_number(4),
+    );
+    try testing.expectEqual(@as(f64, 4), try node_test.concurrency_limit(rt, suite));
+    const outcomes = [_][]const u8{
+        "passed", "failed", "cancelled", "skipped", "todo", "filtered",
+    };
+    for (outcomes) |outcome| {
+        const record = try node_test.make_record(
+            rt,
+            state,
+            "test",
+            node_test.text(rt, outcome),
+            root,
+        );
+        try node_test.set_status(rt, record, outcome);
+        _ = try node_shared.array_push(rt, root_children, record);
+    }
+    const counts = try node_test.count_records(rt, root);
+    const count_cases = [_]struct { name: []const u8, value: f64 }{
+        .{ .name = "tests", .value = 5 },
+        .{ .name = "suites", .value = 1 },
+        .{ .name = "pass", .value = 1 },
+        .{ .name = "fail", .value = 1 },
+        .{ .name = "cancelled", .value = 1 },
+        .{ .name = "skipped", .value = 1 },
+        .{ .name = "todo", .value = 1 },
+    };
+    for (count_cases) |case| {
+        const held = try node_test.field(rt, counts, case.name);
+        try testing.expectEqual(case.value, value_module.to_number_unchecked(held));
+    }
+    try testing.expect(!try node_test.is_thenable(rt, undefined_value));
+    try testing.expect(!try node_test.is_thenable(rt, value_module.from_number(1)));
+    try testing.expect(!try node_test.is_thenable(rt, object.create_plain_object(rt)));
+    const thenable = object.create_plain_object(rt);
+    const then_function = node_shared.make_plain_function(
+        rt,
+        nothing_for_test,
+        "then",
+        2,
+        state,
+    );
+    try node_test.set_field(rt, thenable, "then", then_function);
+    try testing.expect(try node_test.is_thenable(rt, thenable));
+    const not_thenable = object.create_plain_object(rt);
+    try node_test.set_field(rt, not_thenable, "then", value_module.from_number(1));
+    try testing.expect(!try node_test.is_thenable(rt, not_thenable));
+}
+
+//
+// Checks option validation directly over its edges: timeout bounds and
+// kinds, concurrency bounds, fractions and kinds, tags of each kind, and
+// whole options objects for tests and hooks.
+//
+test "option validation covers timeout concurrency and tags edges" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const state = try make_module_state(rt, &modules);
+    node_shared.state_set(rt, state, "tagsWarned", value_module.true_value);
+    const good_timeouts = [_]f64{ 0, 1, 1000, 2147483647, std.math.inf(f64) };
+    for (good_timeouts) |timeout| {
+        try node_test.validate_timeout(
+            rt,
+            state,
+            "options.timeout",
+            value_module.from_number(timeout),
+        );
+    }
+    const bad_timeouts = [_]f64{ -1, 2147483648, -std.math.inf(f64) };
+    for (bad_timeouts) |timeout| {
+        try testing.expectError(
+            error.Thrown,
+            node_test.validate_timeout(
+                rt,
+                state,
+                "options.timeout",
+                value_module.from_number(timeout),
+            ),
+        );
+        rt.pending_exception = undefined_value;
+    }
+    try testing.expectError(
+        error.Thrown,
+        node_test.validate_timeout(rt, state, "options.timeout", txt(rt, "1")),
+    );
+    rt.pending_exception = undefined_value;
+    try testing.expectError(
+        error.Thrown,
+        node_test.validate_timeout(rt, state, "options.timeout", undefined_value),
+    );
+    rt.pending_exception = undefined_value;
+    try node_test.validate_concurrency(
+        rt,
+        state,
+        "options.concurrency",
+        value_module.true_value,
+    );
+    try node_test.validate_concurrency(
+        rt,
+        state,
+        "options.concurrency",
+        value_module.false_value,
+    );
+    const good_concurrency = [_]f64{ 1, 2, 4294967295 };
+    for (good_concurrency) |concurrency| {
+        try node_test.validate_concurrency(
+            rt,
+            state,
+            "options.concurrency",
+            value_module.from_number(concurrency),
+        );
+    }
+    const bad_concurrency = [_]f64{ 0, -1, 1.5, 4294967296 };
+    for (bad_concurrency) |concurrency| {
+        try testing.expectError(
+            error.Thrown,
+            node_test.validate_concurrency(
+                rt,
+                state,
+                "options.concurrency",
+                value_module.from_number(concurrency),
+            ),
+        );
+        rt.pending_exception = undefined_value;
+    }
+    try testing.expectError(
+        error.Thrown,
+        node_test.validate_concurrency(rt, state, "options.concurrency", txt(rt, "2")),
+    );
+    rt.pending_exception = undefined_value;
+    const empty_tags = node_shared.make_array(rt);
+    try node_test.validate_tags(rt, state, empty_tags);
+    const tags = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, tags, txt(rt, "fast"));
+    _ = try node_shared.array_push(rt, tags, txt(rt, "slow"));
+    try node_test.validate_tags(rt, state, tags);
+    try testing.expectError(
+        error.Thrown,
+        node_test.validate_tags(rt, state, txt(rt, "fast")),
+    );
+    rt.pending_exception = undefined_value;
+    const mixed_tags = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, mixed_tags, txt(rt, "fast"));
+    _ = try node_shared.array_push(rt, mixed_tags, value_module.from_number(1));
+    try testing.expectError(error.Thrown, node_test.validate_tags(rt, state, mixed_tags));
+    rt.pending_exception = undefined_value;
+    const options = object.create_plain_object(rt);
+    try node_test.validate_options(rt, state, options, false);
+    try node_test.validate_options(rt, state, options, true);
+    try node_shared.set_property(
+        rt,
+        options,
+        "timeout",
+        value_module.from_number(100),
+    );
+    try node_shared.set_property(
+        rt,
+        options,
+        "concurrency",
+        value_module.from_number(2),
+    );
+    try node_shared.set_property(rt, options, "tags", tags);
+    try node_test.validate_options(rt, state, options, false);
+    try node_test.validate_options(rt, state, options, true);
+    const bad_options = object.create_plain_object(rt);
+    try node_shared.set_property(
+        rt,
+        bad_options,
+        "concurrency",
+        value_module.from_number(0),
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_test.validate_options(rt, state, bad_options, false),
+    );
+    rt.pending_exception = undefined_value;
+    try node_test.validate_options(rt, state, bad_options, true);
+    const bad_tag_options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, bad_tag_options, "tags", mixed_tags);
+    try testing.expectError(
+        error.Thrown,
+        node_test.validate_options(rt, state, bad_tag_options, false),
+    );
+    rt.pending_exception = undefined_value;
+    try node_test.validate_options(rt, state, bad_tag_options, true);
+}
