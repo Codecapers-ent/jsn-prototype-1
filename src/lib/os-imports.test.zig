@@ -42,12 +42,13 @@ test "group_libraries splits the imports into runs of one library" {
 // Windows kernel32 functions added for the command line and environment sit in the
 // second kernel32 run. The file functions added after the iphlpapi.dll entry form a
 // third kernel32 run, the ws2_32.dll socket functions a run after it and the
-// child process kernel32 functions a fourth kernel32 run after that, so the
-// libraries are ten runs, the last the ws2_32.dll
-// socket functions node:net needs, and each table ends with if_nametoindex.
+// child process kernel32 functions a fourth kernel32 run after that, then the
+// ws2_32.dll socket functions node:net needs, and each table ends with
+// if_nametoindex, which Windows exports from iphlpapi.dll, so the libraries are
+// eleven runs.
 //
 test "process, dns, child process and net imports are in the tables" {
-    try testing.expectEqual(@as(usize, 10), os_imports.windows_libraries.len);
+    try testing.expectEqual(@as(usize, 11), os_imports.windows_libraries.len);
     const macos = os_imports.macos_imports;
     try testing.expectEqualStrings("statfs$INODE64", macos[78].name);
     try testing.expectEqualStrings("statfs", macos[84].name);
@@ -102,10 +103,11 @@ test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqualStrings("ws2_32.dll", windows[83].library);
     try testing.expectEqualStrings("GetAddrInfoW", windows[98].name);
     try testing.expectEqualStrings("if_nametoindex", windows[windows.len - 1].name);
-    try testing.expectEqualStrings("ws2_32.dll", windows[windows.len - 1].library);
+    try testing.expectEqualStrings("iphlpapi.dll", windows[windows.len - 1].library);
+    try testing.expectEqualStrings("iphlpapi.dll", os_imports.windows_libraries[10].name);
     try testing.expectEqualStrings("ws2_32.dll", os_imports.windows_libraries[9].name);
     try testing.expectEqual(@as(u32, 83), os_imports.windows_libraries[9].first);
-    try testing.expectEqual(@as(u32, 18), os_imports.windows_libraries[9].count);
+    try testing.expectEqual(@as(u32, 17), os_imports.windows_libraries[9].count);
     try testing.expectEqualStrings("ws2_32.dll", os_imports.windows_libraries[7].name);
     try testing.expectEqualStrings("kernel32.dll", os_imports.windows_libraries[8].name);
     try testing.expectEqual(@as(u32, 70), os_imports.windows_libraries[7].first);

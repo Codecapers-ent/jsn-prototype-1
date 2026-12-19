@@ -922,7 +922,7 @@ pub const windows_imports = [_]ImportedFunction{
         .name = "FreeAddrInfoW",
     },
     .{
-        .library = "ws2_32.dll",
+        .library = "iphlpapi.dll",
         .name = "if_nametoindex",
     },
 };
@@ -958,8 +958,8 @@ pub fn group_libraries(comptime imports: []const ImportedFunction) []const Impor
 }
 
 comptime {
-    assert(windows_libraries.len == 10);
-    assert(windows_libraries[9].first + windows_libraries[9].count == windows_imports.len);
+    assert(windows_libraries.len == 11);
+    assert(windows_libraries[10].first + windows_libraries[10].count == windows_imports.len);
 }
 
 test {
