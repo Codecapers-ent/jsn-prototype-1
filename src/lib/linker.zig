@@ -1243,7 +1243,8 @@ pub fn write_program(writer: *LinkWriter) Allocator.Error!void {
 
 //
 // Adds the runtime image's segments: the segments that are not writable, and the writable ones
-// with no relocated slot, borrowed from the image, and a patched copy of each other one.
+// with no relocated slot, borrowed from the image, and a patched copy of each other one. Where
+// the image has a source, its machine code is copied from the source as the file is written.
 //
 pub fn __write_program_runtime(writer: *LinkWriter) Allocator.Error!void {
     const runtime = writer.options.runtime;
@@ -1255,7 +1256,17 @@ pub fn __write_program_runtime(writer: *LinkWriter) Allocator.Error!void {
         const offset = layout.runtime_offset + segment.address;
         if (runtime_image.segment_relocations(runtime, segment).len == 0) {
             const bytes = runtime_image.segment_file_bytes(runtime, segment);
-            try executable_module.add_part(writer.gpa, writer.executable, offset, bytes);
+            if (runtime.source != null and segment.is_executable) {
+                try executable_module.add_source_part(
+                    writer.gpa,
+                    writer.executable,
+                    offset,
+                    bytes,
+                    runtime.source.?,
+                );
+            } else {
+                try executable_module.add_part(writer.gpa, writer.executable, offset, bytes);
+            }
         } else {
             const copy = try runtime_image.relocate_segment(
                 writer.gpa,

@@ -10,6 +10,7 @@
 //
 
 const std = @import("std");
+const executable_module = @import("executable.zig");
 const builtin = @import("builtin");
 const target_module = @import("target.zig");
 
@@ -106,9 +107,16 @@ pub const Relocation = struct {
 //
 pub const RuntimeImage = struct {
     //
-    // The ELF file, borrowed.
+    // The ELF file, borrowed. Where `source` is set, the bytes of the machine code segments
+    // were left unread, and the linker copies them from the source as it writes.
     //
     bytes: []const u8,
+
+    //
+    // The file the machine code segments are read from as the executable is written, or null
+    // when `bytes` holds the whole file. The caller sets it after read_runtime_image.
+    //
+    source: ?*executable_module.Source = null,
 
     //
     // The processor the image's code runs on.

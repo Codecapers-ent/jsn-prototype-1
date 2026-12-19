@@ -21,10 +21,47 @@ pub const Part = struct {
     offset: u64,
 
     //
-    // The bytes, borrowed or owned by the executable.
+    // The bytes, borrowed or owned by the executable. For a part with a source they are the
+    // unread span of the source's buffer that the file bytes belong in, so they give the part's
+    // length and position but not its bytes.
     //
     bytes: []const u8,
+
+    //
+    // The file the part's bytes are read from as they are written, or null for a part whose
+    // bytes are in memory.
+    //
+    source: ?*Source = null,
 };
+
+//
+// A file that parts of an executable are copied from as the executable is written, so the
+// compiler need not hold them in memory: the runtime library's machine code, which is most of
+// every executable. `base` is the buffer whose index is the file offset, read_at fills `buffer`
+// from a file offset and gives false when it cannot, and `failed` notes such a failure, which
+// write_executable reports.
+//
+pub const Source = struct {
+    base: [*]const u8,
+    context: *anyopaque,
+    read_at: *const fn (context: *anyopaque, offset: u64, buffer: []u8) bool,
+    failed: bool = false,
+};
+
+//
+// Gives the part's bytes from `start` for `buffer.len` bytes: a slice of the part's own bytes, or
+// `buffer` filled from its source, zeros where the source cannot be read.
+//
+pub fn part_bytes(part: *const Part, start: usize, buffer: []u8) []const u8 {
+    assert(start + buffer.len <= part.bytes.len);
+    const source = part.source orelse return part.bytes[start..][0..buffer.len];
+    const offset = @intFromPtr(part.bytes.ptr) - @intFromPtr(source.base) + start;
+    if (!source.read_at(source.context, offset, buffer)) {
+        source.failed = true;
+        @memset(buffer, 0);
+    }
+    return buffer;
+}
 
 //
 // A run of the file the loader maps into memory with one protection.
@@ -125,6 +162,31 @@ pub fn add_part(
 }
 
 //
+// Adds a part at `offset` whose bytes are the span `bytes` of the source's buffer, read from the
+// source's file as the executable is written, after every part already added.
+//
+pub fn add_source_part(
+    gpa: Allocator,
+    executable: *Executable,
+    offset: u64,
+    bytes: []const u8,
+    source: *Source,
+) Allocator.Error!void {
+    assert(offset >= executable.size);
+    assert(@intFromPtr(bytes.ptr) >= @intFromPtr(source.base));
+
+    if (bytes.len == 0) {
+        return;
+    }
+    try executable.parts.append(gpa, .{
+        .offset = offset,
+        .bytes = bytes,
+        .source = source,
+    });
+    executable.size = offset + bytes.len;
+}
+
+//
 // Hands `buffer`, allocated with `gpa`, to the executable, which frees it with the executable.
 // It frees `buffer` at once when it cannot keep it.
 //
@@ -186,8 +248,11 @@ pub fn read_range(
         const part = parts[scan];
         const start = @max(part.offset, offset);
         const stop = @min(part.offset + part.bytes.len, end);
-        const source = part.bytes[start - part.offset .. stop - part.offset];
-        @memcpy(buffer[start - offset .. stop - offset], source);
+        const target = buffer[start - offset .. stop - offset];
+        const bytes = part_bytes(&part, start - part.offset, target);
+        if (bytes.ptr != target.ptr) {
+            @memcpy(target, bytes);
+        }
     }
     assert(index <= parts.len);
     return index;
@@ -202,6 +267,12 @@ pub fn read_range(
 pub const write_chunk_length: usize = 8 * 1024 * 1024;
 
 //
+// Is the most bytes of a part with a source that write_executable reads and writes at once, so
+// the copy holds little memory.
+//
+pub const source_chunk_length: usize = 256 * 1024;
+
+//
 // Writes the whole file to `writer`: each part in turn, with zeros in the gaps and after the last
 // part.
 //
@@ -212,13 +283,23 @@ pub fn write_executable(
     assert(executable.size > 0);
 
     var offset: u64 = 0;
-    for (executable.parts.items) |part| {
+    var source_buffer: [source_chunk_length]u8 = undefined;
+    for (executable.parts.items) |*part| {
         assert(part.offset >= offset);
         try writer.splatByteAll(0, @intCast(part.offset - offset));
         var written: usize = 0;
+        const chunk_length: usize = if (part.source == null) write_chunk_length else source_chunk_length;
         while (written < part.bytes.len) {
-            const chunk_end = @min(written + write_chunk_length, part.bytes.len);
-            try writer.writeAll(part.bytes[written..chunk_end]);
+            const chunk_end = @min(written + chunk_length, part.bytes.len);
+            if (part.source) |source| {
+                const chunk = part_bytes(part, written, source_buffer[0 .. chunk_end - written]);
+                if (source.failed) {
+                    return error.WriteFailed;
+                }
+                try writer.writeAll(chunk);
+            } else {
+                try writer.writeAll(part.bytes[written..chunk_end]);
+            }
             written = chunk_end;
         }
         offset = part.offset + part.bytes.len;

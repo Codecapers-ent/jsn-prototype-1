@@ -867,6 +867,49 @@ test "__run_read_runtime_library reads the file and reports a missing one" {
 }
 
 //
+// Checks __run_read_runtime_library leaves an ELF image's machine code unread and reads the rest:
+// a header, one program header for a code segment at 128 to 160, and bytes around it.
+//
+test "__run_read_runtime_library leaves the machine code to be copied from the file" {
+    var file_bytes: [192]u8 = @splat(0x11);
+    var header = std.mem.zeroes(std.elf.Elf64.Ehdr);
+    @memcpy(header.ident[0..4], std.elf.MAGIC);
+    header.ident[std.elf.EI.CLASS] = std.elf.ELFCLASS64;
+    header.phoff = 64;
+    header.phentsize = @sizeOf(std.elf.Elf64.Phdr);
+    header.phnum = 1;
+    @memcpy(file_bytes[0..64], std.mem.asBytes(&header));
+    var program = std.mem.zeroes(std.elf.Elf64.Phdr);
+    program.type = .LOAD;
+    program.flags.X = true;
+    program.offset = 128;
+    program.filesz = 32;
+    @memcpy(file_bytes[64..][0..@sizeOf(std.elf.Elf64.Phdr)], std.mem.asBytes(&program));
+    @memset(file_bytes[128..160], 0x22);
+
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(std.testing.io, .{ .sub_path = "jsn-runtime-x86_64", .data = &file_bytes });
+    const path = try temporary_file_path(temporary.dir, "jsn-runtime-x86_64");
+    defer std.testing.allocator.free(path);
+    const bytes = try main_module.__run_read_runtime_library(std.testing.allocator, std.testing.io, path);
+    defer std.testing.allocator.free(bytes);
+    try expectEqual(@as(usize, 192), bytes.len);
+    try expectEqualSlices(u8, file_bytes[0..128], bytes[0..128]);
+    try expectEqualSlices(u8, file_bytes[160..], bytes[160..]);
+    try expect(std.mem.indexOfScalar(u8, bytes[128..160], 0x22) == null or bytes[128] != 0x22);
+
+    // The source reads the code from the file, and a read past its end fails.
+    const file = try std.Io.Dir.cwd().openFile(std.testing.io, path, .{});
+    defer file.close(std.testing.io);
+    var library: main_module.RuntimeLibrarySource = .{ .io = std.testing.io, .file = file };
+    var code: [32]u8 = undefined;
+    try expect(main_module.__run_read_library_at(&library, 128, &code));
+    try expectEqualSlices(u8, file_bytes[128..160], &code);
+    try expect(!main_module.__run_read_library_at(&library, 180, &code));
+}
+
+//
 // Calls __run_read_runtime_library on the file at `path` with the allocator
 // checkAllAllocationFailures gives.
 //
