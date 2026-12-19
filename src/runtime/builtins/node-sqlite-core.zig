@@ -1286,6 +1286,9 @@ pub const Column = struct {
     autoincrement: bool,
     default_expr: ?*Expr,
     default_text: ?[]u8,
+    // Whether the default stood in parentheses, which table_info leaves out, as SQLite
+    // keeps the text inside them as the column's default value.
+    default_parenthesized: bool = false,
     collation: []u8,
     generated_expr: ?*Expr,
     generated_stored: bool,
@@ -2915,6 +2918,7 @@ pub fn column_clone(allocator: std.mem.Allocator, column: *const Column) Error!C
         .autoincrement = column.autoincrement,
         .default_expr = default_expr,
         .default_text = default_text,
+        .default_parenthesized = column.default_parenthesized,
         .collation = collation,
         .generated_expr = generated_expr,
         .generated_stored = column.generated_stored,
@@ -6940,6 +6944,21 @@ pub fn parse_default_tail(parser: *Parser, column: *Column) Error!void {
     }
     column.default_expr = expr;
     column.default_text = try allocator.dupe(u8, parser.sql[start..end]);
+    column.default_parenthesized = parser.sql[start] == '(';
+}
+
+//
+// Returns a column's default text as table_info gives it: the text inside the parentheses
+// of a parenthesised default, as SQLite keeps it, and the whole text otherwise.
+//
+pub fn table_info_default_text(column: *const Column) ?[]const u8 {
+    const text = column.default_text orelse return null;
+    if (column.default_parenthesized and text.len >= 2 and text[0] == '(' and
+        text[text.len - 1] == ')')
+    {
+        return std.mem.trim(u8, text[1 .. text.len - 1], " \t\n\r");
+    }
+    return text;
 }
 
 //
@@ -8099,6 +8118,9 @@ pub const RelCol = struct {
     affinity: Affinity,
     collation: []u8,
     hidden: bool,
+    // Whether only a qualified name finds the column, as an upsert's excluded columns are
+    // found only as excluded.name in SQLite, so a bare name means the target table's.
+    qualified_only: bool = false,
 };
 
 //
@@ -8353,6 +8375,9 @@ pub fn resolve_column(
         if (column.hidden) {
             continue;
         }
+        if (column.qualified_only and qualifier == null) {
+            continue;
+        }
         if (qualifier) |qualifier_name| {
             if (!std.ascii.eqlIgnoreCase(column.qualifier, qualifier_name)) {
                 continue;
@@ -8371,6 +8396,9 @@ pub fn resolve_column(
     if (is_rowid_name(name)) {
         for (cols, 0..) |column, index| {
             if (!column.hidden) {
+                continue;
+            }
+            if (column.qualified_only and qualifier == null) {
                 continue;
             }
             if (qualifier) |qualifier_name| {
@@ -9264,6 +9292,9 @@ pub fn resolve_column_quiet(
         if (column.hidden) {
             continue;
         }
+        if (column.qualified_only and qualifier == null) {
+            continue;
+        }
         if (qualifier) |qualifier_name| {
             if (!std.ascii.eqlIgnoreCase(column.qualifier, qualifier_name)) {
                 continue;
@@ -9283,6 +9314,9 @@ pub fn resolve_column_quiet(
     if (is_rowid_name(name)) {
         for (cols, 0..) |column, index| {
             if (!column.hidden) {
+                continue;
+            }
+            if (column.qualified_only and qualifier == null) {
                 continue;
             }
             if (qualifier) |qualifier_name| {
@@ -9418,8 +9452,10 @@ pub fn validate_expr(
                     }
                 }
             }
+            // An aggregate's arguments hold no aggregate, while a scalar function's may
+            // wherever the call itself may stand, as coalesce(min(x), 0) in a grouped select.
             for (call.args) |arg| {
-                try validate_expr(env, cols, outer, arg, false);
+                try validate_expr(env, cols, outer, arg, allow_aggregates and !aggregate);
             }
             if (call.filter) |filter| {
                 if (!aggregate) {
@@ -11238,6 +11274,10 @@ pub const PrintfSpec = struct {
     width: i64,
     precision: i64,
     conversion: u8,
+    // The ',' flag, which groups a decimal integer's digits in threes.
+    comma: bool = false,
+    // The '!' flag, which keeps a ".0" where a g conversion's point would go.
+    altform2: bool = false,
 };
 
 //
@@ -11294,7 +11334,11 @@ pub fn printf_format(
                             if (flag == '#') {
                                 spec.alternate = true;
                             } else {
-                                if (flag == '\'') {
+                                if (flag == ',') {
+                                    spec.comma = true;
+                                } else if (flag == '!') {
+                                    spec.altform2 = true;
+                                } else if (flag == '\'') {
                                     // Thousands grouping is accepted and not applied.
                                 } else {
                                     break;
@@ -11398,7 +11442,8 @@ pub fn append_printf_piece(
         try out.appendNTimes(allocator, ' ', padding);
         return;
     }
-    if (spec.zero_pad and numeric and spec.precision < 0) {
+    // SQLite pads with zeros after the sign whatever the precision, as %08.3f gives -003.142.
+    if (spec.zero_pad and numeric) {
         var sign_length: usize = 0;
         if (piece.len > 0 and (piece[0] == '-' or piece[0] == '+' or piece[0] == ' ')) {
             sign_length = 1;
@@ -11470,6 +11515,22 @@ pub fn printf_piece(env: *const EvalEnv, spec: PrintfSpec, value: Value) Error![
                 }
                 try body.appendSlice(allocator, digits);
             }
+            const decimal = spec.conversion == 'd' or spec.conversion == 'i' or
+                spec.conversion == 'u';
+            if (spec.comma and decimal and body.items.len > 3) {
+                // SQLite puts a comma before each group of three digits from the right.
+                var grouped: std.ArrayList(u8) = .empty;
+                errdefer grouped.deinit(allocator);
+                for (body.items, 0..) |digit, position| {
+                    const left = body.items.len - position;
+                    if (position > 0 and left % 3 == 0) {
+                        try grouped.append(allocator, ',');
+                    }
+                    try grouped.append(allocator, digit);
+                }
+                body.deinit(allocator);
+                body = grouped;
+            }
             var prefix: []const u8 = "";
             if (negative) {
                 prefix = "-";
@@ -11511,7 +11572,8 @@ pub fn printf_piece(env: *const EvalEnv, spec: PrintfSpec, value: Value) Error![
             }
             return printf_float_piece(allocator, spec, number);
         },
-        's' => {
+        // %z is %s in SQL, where SQLite's C callers use it for text the printf frees.
+        's', 'z' => {
             if (value == .null) {
                 return allocator.dupe(u8, "");
             }
@@ -11787,12 +11849,17 @@ pub fn printf_g_piece(
     const exponent = std.fmt.parseInt(i32, scientific[split + 1 ..], 10) catch 0;
     if (exponent < -4 or exponent >= precision) {
         var mantissa: []const u8 = scientific[0..split];
+        var point_zero: []const u8 = "";
         if (!spec.alternate) {
             mantissa = std.mem.trimEnd(u8, mantissa, "0");
             mantissa = std.mem.trimEnd(u8, mantissa, ".");
+            if (spec.altform2 and std.mem.indexOfScalar(u8, mantissa, '.') == null) {
+                point_zero = ".0";
+            }
         }
-        const with_exponent = try std.fmt.allocPrint(allocator, "{s}e{d}", .{
+        const with_exponent = try std.fmt.allocPrint(allocator, "{s}{s}e{d}", .{
             mantissa,
+            point_zero,
             exponent,
         });
         defer allocator.free(with_exponent);
@@ -11808,6 +11875,9 @@ pub fn printf_g_piece(
     if (std.mem.indexOfScalar(u8, trimmed, '.') != null) {
         trimmed = std.mem.trimEnd(u8, trimmed, "0");
         trimmed = std.mem.trimEnd(u8, trimmed, ".");
+    }
+    if (spec.altform2 and std.mem.indexOfScalar(u8, trimmed, '.') == null) {
+        return std.fmt.allocPrint(allocator, "{s}.0", .{trimmed});
     }
     return allocator.dupe(u8, trimmed);
 }
@@ -12134,6 +12204,51 @@ pub const ModifiedTime = struct {
 };
 
 //
+// Reads HH:MM, HH:MM:SS or HH:MM:SS.FFF, each field two digits, with nothing after it but
+// spaces, into milliseconds, as SQLite's parseHhMmSs reads a time modifier. Null means
+// the text has another form.
+//
+pub fn parse_hh_mm_ss_ms(text: []const u8) ?i64 {
+    const trimmed = std.mem.trimEnd(u8, text, " \t");
+    if (trimmed.len < 5 or trimmed[2] != ':') {
+        return null;
+    }
+    const hours = std.fmt.parseInt(i64, trimmed[0..2], 10) catch return null;
+    const minutes = std.fmt.parseInt(i64, trimmed[3..5], 10) catch return null;
+    if (!std.ascii.isDigit(trimmed[0]) or !std.ascii.isDigit(trimmed[3])) {
+        return null;
+    }
+    if (hours > 24 or minutes > 59) {
+        return null;
+    }
+    var milliseconds: f64 = 0;
+    if (trimmed.len > 5) {
+        if (trimmed[5] != ':' or trimmed.len < 8) {
+            return null;
+        }
+        if (!std.ascii.isDigit(trimmed[6]) or !std.ascii.isDigit(trimmed[7])) {
+            return null;
+        }
+        const seconds_text = trimmed[6..];
+        for (seconds_text, 0..) |byte, index| {
+            if (!std.ascii.isDigit(byte) and !(byte == '.' and index == 2)) {
+                return null;
+            }
+        }
+        if (seconds_text.len > 2 and seconds_text.len == 3) {
+            return null;
+        }
+        const seconds = std.fmt.parseFloat(f64, seconds_text) catch return null;
+        if (seconds >= 60) {
+            return null;
+        }
+        milliseconds = seconds * 1000;
+    }
+    const whole: f64 = @floatFromInt((hours * 60 + minutes) * 60000);
+    return @intFromFloat(@round(whole + milliseconds));
+}
+
+//
 // Applies one date modifier text to epoch milliseconds and returns the new time, or null
 // when the modifier is one SQLite does not recognise. The localtime and utc modifiers leave
 // the time unchanged here, since the engine holds no time zone database; times read as UTC.
@@ -12228,32 +12343,17 @@ pub fn apply_date_modifier(epoch_ms: i64, modifier: []const u8, subsec: *bool) ?
             sign = -1;
         }
         const signed = sign * amount;
-        if (unit.len == 0 or std.mem.startsWith(u8, unit, ":")) {
-            var rest = unit;
-            var minutes: f64 = 0;
-            var seconds: f64 = 0;
-            if (rest.len > 0) {
-                if (rest[0] != ':') {
-                    return null;
-                }
-                rest = rest[1..];
-                var minute_position: usize = 0;
-                minutes = read_number_amount(rest, &minute_position) orelse return null;
-                rest = rest[minute_position..];
-                if (rest.len > 0) {
-                    if (rest[0] != ':') {
-                        return null;
-                    }
-                    rest = rest[1..];
-                    var second_position: usize = 0;
-                    seconds = read_number_amount(rest, &second_position) orelse return null;
-                    if (second_position != rest.len) {
-                        return null;
-                    }
-                }
+        if (std.mem.startsWith(u8, unit, ":")) {
+            // SQLite reads (+|-)HH:MM[:SS[.FFF]] with two digits to each of the hour,
+            // minute and second fields, as its time values, and refuses any other form.
+            const offset_ms = parse_hh_mm_ss_ms(body) orelse return null;
+            if (text[0] == '-') {
+                return epoch_ms - offset_ms;
             }
-            const total_seconds = signed * 3600 + sign * minutes * 60 + sign * seconds;
-            return epoch_ms + @as(i64, @intFromFloat(@round(total_seconds * 1000)));
+            return epoch_ms + offset_ms;
+        }
+        if (unit.len == 0) {
+            return null;
         }
         if (std.ascii.eqlIgnoreCase(unit, "day") or std.ascii.eqlIgnoreCase(unit, "days")) {
             return epoch_ms + @as(i64, @intFromFloat(@round(signed * 86400000)));
@@ -12643,9 +12743,21 @@ pub fn strftime_format(
                 try append_padded_number(allocator, &out, days - year_start + 1, 3);
             },
             'J' => {
-                const julian = @as(f64, @floatFromInt(modified.epoch_ms)) / 86400000.0 +
-                    2440587.5;
-                const text = try std.fmt.allocPrint(allocator, "{d:.6}", .{julian});
+                // SQLite prints the julian day number with %.16g, from its milliseconds
+                // since the julian epoch.
+                const julian_ms = modified.epoch_ms + 210866760000000;
+                const julian = @as(f64, @floatFromInt(julian_ms)) / 86400000.0;
+                const spec = PrintfSpec{
+                    .left_align = false,
+                    .zero_pad = false,
+                    .plus_sign = false,
+                    .space_sign = false,
+                    .alternate = false,
+                    .width = 0,
+                    .precision = 16,
+                    .conversion = 'g',
+                };
+                const text = try printf_g_piece(allocator, spec, julian, 16);
                 defer allocator.free(text);
                 try out.appendSlice(allocator, text);
             },
@@ -12690,26 +12802,43 @@ pub fn strftime_format(
                 try append_padded_number(allocator, &out, weekday, 1);
             },
             'W' => {
-                const year_start = days_from_civil(moment.year, 1, 1);
-                const day_of_year = days - year_start;
-                const first_weekday = weekday_of_days(year_start);
-                var monday_offset = first_weekday - 1;
-                if (monday_offset < 0) {
-                    monday_offset += 7;
-                }
-                const week = @divFloor(day_of_year + monday_offset, 7);
+                // SQLite's (days after January 1 - days after Monday + 7) / 7, so week 01
+                // starts on the year's first Monday.
+                const day_of_year = days - days_from_civil(moment.year, 1, 1);
+                const after_monday = @mod(weekday_of_days(days) + 6, 7);
+                const week = @divFloor(day_of_year - after_monday + 7, 7);
                 try append_padded_number(allocator, &out, week, 2);
             },
             'U' => {
-                const year_start = days_from_civil(moment.year, 1, 1);
-                const day_of_year = days - year_start;
-                const first_weekday = weekday_of_days(year_start);
-                const week = @divFloor(day_of_year + first_weekday, 7);
+                // SQLite's (days after January 1 - days after Sunday + 7) / 7, so week 01
+                // starts on the year's first Sunday.
+                const day_of_year = days - days_from_civil(moment.year, 1, 1);
+                const after_sunday = weekday_of_days(days);
+                const week = @divFloor(day_of_year - after_sunday + 7, 7);
                 try append_padded_number(allocator, &out, week, 2);
             },
             'Y' => try append_padded_number(allocator, &out, moment.year, 4),
-            'y' => try append_padded_number(allocator, &out, @mod(moment.year, 100), 2),
-            'C' => try append_padded_number(allocator, &out, @divFloor(moment.year, 100), 2),
+            'G', 'g', 'V' => {
+                // The ISO 8601 week-numbering year and week, as SQLite reads them from the
+                // Thursday of the date's Monday-based week.
+                const after_monday = @mod(weekday_of_days(days) + 6, 7);
+                const thursday_days = days + 3 - after_monday;
+                const thursday = civil_from_days(thursday_days);
+                if (conversion == 'V') {
+                    const thursday_of_year =
+                        thursday_days - days_from_civil(thursday.year, 1, 1);
+                    try append_padded_number(
+                        allocator,
+                        &out,
+                        @divFloor(thursday_of_year, 7) + 1,
+                        2,
+                    );
+                } else if (conversion == 'g') {
+                    try append_padded_number(allocator, &out, @mod(thursday.year, 100), 2);
+                } else {
+                    try append_padded_number(allocator, &out, thursday.year, 4);
+                }
+            },
             'F' => {
                 const text = try format_date_text(allocator, moment);
                 defer allocator.free(text);
@@ -12724,13 +12853,6 @@ pub fn strftime_format(
                 const text = try format_time_text(allocator, moment, false);
                 defer allocator.free(text);
                 try out.appendSlice(allocator, text);
-            },
-            'h' => {
-                const month_names = [_][]const u8{
-                    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-                };
-                try out.appendSlice(allocator, month_names[@intCast(moment.month - 1)]);
             },
             else => {
                 out.deinit(allocator);
@@ -13778,14 +13900,17 @@ pub fn describe_select_core(
     if (core.where_expr) |where_expr| {
         try validate_expr(env, input.cols, outer, where_expr, false);
     }
-    for (core.group_by) |group_expr| {
-        try validate_expr(env, input.cols, outer, group_expr, false);
-    }
     if (core.having) |having| {
         try validate_expr(env, input.cols, outer, having, true);
     }
     const expanded = try expand_result_items(env, input.cols, core.items);
     defer allocator.free(expanded);
+    for (core.group_by, 0..) |group_expr, position| {
+        switch (try group_term(env, expanded, group_expr, position)) {
+            .expr => |expr| try validate_expr(env, input.cols, outer, expr, false),
+            .column => {},
+        }
+    }
     for (expanded) |item| {
         if (item.expr) |expr| {
             try validate_expr(env, input.cols, outer, expr, true);
@@ -14509,8 +14634,11 @@ pub fn execute_single_core(
             try validate_expr(env, input.cols, outer, expr, true);
         }
     }
-    for (core.group_by) |group_expr| {
-        try validate_expr(env, input.cols, outer, group_expr, false);
+    for (core.group_by, 0..) |group_expr, position| {
+        switch (try group_term(env, expanded, group_expr, position)) {
+            .expr => |expr| try validate_expr(env, input.cols, outer, expr, false),
+            .column => {},
+        }
     }
     if (core.having) |having| {
         try validate_expr(env, input.cols, outer, having, true);
@@ -14701,6 +14829,43 @@ pub fn eval_order_keys(
 }
 
 //
+// What one GROUP BY term groups by: an expression, or for a whole-number term, which SQLite
+// reads as a result column's position, that result column, as an expression or as the input
+// column a star gave it.
+//
+pub const GroupTerm = union(enum) {
+    expr: *const Expr,
+    column: usize,
+};
+
+//
+// Returns what a GROUP BY term groups by over the expanded result columns, failing with
+// SQLite's message for a position past them.
+//
+pub fn group_term(
+    env: *const EvalEnv,
+    expanded: []const ExpandedItem,
+    group_expr: *const Expr,
+    position: usize,
+) Error!GroupTerm {
+    assert(position < 1000);
+    const ordinal = order_term_ordinal(group_expr) orelse return .{ .expr = group_expr };
+    if (ordinal < 1 or ordinal > expanded.len) {
+        return fail(
+            env.database,
+            1,
+            "{s} GROUP BY term out of range - should be between 1 and {d}",
+            .{ ordinal_word(position + 1), expanded.len },
+        );
+    }
+    const item = expanded[@intCast(ordinal - 1)];
+    if (item.expr) |expr| {
+        return .{ .expr = expr };
+    }
+    return .{ .column = item.column_index.? };
+}
+
+//
 // One group of input rows sharing group-by key values, with the row indexes it holds.
 //
 pub const RowGroup = struct {
@@ -14746,11 +14911,15 @@ pub fn project_grouped_rows(
     } else {
         var group_collations: std.ArrayList([]const u8) = .empty;
         defer group_collations.deinit(allocator);
-        for (core.group_by) |group_expr| {
-            try group_collations.append(
-                allocator,
-                expr_collation(input.cols, outer, group_expr),
-            );
+        const terms = try allocator.alloc(GroupTerm, core.group_by.len);
+        defer allocator.free(terms);
+        for (core.group_by, 0..) |group_expr, position| {
+            terms[position] = try group_term(env, expanded, group_expr, position);
+            const collation = switch (terms[position]) {
+                .expr => |expr| expr_collation(input.cols, outer, expr),
+                .column => |column| input.cols[column].collation,
+            };
+            try group_collations.append(allocator, collation);
         }
         var seen = std.StringHashMap(usize).init(allocator);
         defer seen.deinit();
@@ -14775,23 +14944,11 @@ pub fn project_grouped_rows(
                 }
                 allocator.free(key_values);
             }
-            for (core.group_by) |group_expr| {
-                var value = try eval_expr(env, &context, group_expr);
-                if (group_expr.* == .column) {
-                    var ambiguous = false;
-                    if (resolve_column_quiet(
-                        input.cols,
-                        group_expr.column.table,
-                        group_expr.column.name,
-                        &ambiguous,
-                    ) == null and ambiguous == false)
-                    {
-                        // An output alias in GROUP BY reads the output value; the column
-                        // evaluation above already failed in that case, so this path stands
-                        // for a resolved column alone.
-                    }
-                }
-                value = value;
+            for (terms) |term| {
+                const value = switch (term) {
+                    .expr => |expr| try eval_expr(env, &context, expr),
+                    .column => |column| try value_clone(allocator, row[column]),
+                };
                 key_values[filled] = value;
                 filled += 1;
             }
@@ -15989,7 +16146,7 @@ pub fn pragma_table_info(
             column.name,
             column.type_name orelse "",
             column.not_null,
-            column.default_text,
+            table_info_default_text(&column),
             column.primary_key,
             hidden,
             extended,
@@ -18465,6 +18622,7 @@ pub fn handle_upsert_conflict(
             .affinity = column.affinity,
             .collation = try allocator.dupe(u8, column.collation),
             .hidden = false,
+            .qualified_only = true,
         });
     }
     if (!table.without_rowid) {
@@ -18478,6 +18636,7 @@ pub fn handle_upsert_conflict(
             .affinity = .integer,
             .collation = try allocator.dupe(u8, "BINARY"),
             .hidden = true,
+            .qualified_only = true,
         });
     }
     const combined_values = try allocator.alloc(Value, combined_cols.items.len);
@@ -20517,7 +20676,12 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                     &table.columns[table.columns.len - 1],
                 );
                 defer allocator.free(definition);
-                const updated = try insert_column_into_sql(allocator, sql, definition);
+                const updated = try insert_column_into_sql(
+                    database,
+                    sql,
+                    table.columns.len - 1,
+                    definition,
+                );
                 allocator.free(sql);
                 table.sql = updated;
             }
@@ -20728,6 +20892,16 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                     }
                 }
             }
+            var edited_sql: ?[]u8 = null;
+            errdefer if (edited_sql) |held| allocator.free(held);
+            if (table.sql) |sql| {
+                edited_sql = try remove_column_from_sql(
+                    database,
+                    sql,
+                    table.columns.len,
+                    column_index,
+                );
+            }
             var removed_column = table.columns[column_index];
             const new_columns = try allocator.alloc(Column, table.columns.len - 1);
             @memcpy(new_columns[0..column_index], table.columns[0..column_index]);
@@ -20746,11 +20920,38 @@ pub fn execute_alter(env: *const EvalEnv, alter: *const AlterStmt) Error!void {
                 allocator.free(row.values);
                 row.values = new_values;
             }
-            const rebuilt = try build_create_table_sql(allocator, table);
-            if (table.sql) |sql| {
-                allocator.free(sql);
+            if (edited_sql) |edited| {
+                // The column's own CHECK constraints go with it, as SQLite's reparse of the
+                // edited text drops them, so the checks are read again from the new text.
+                const parsed = try parse_schema_sql(database, edited);
+                defer parsed_statement_deinit(allocator, parsed);
+                switch (parsed.kind) {
+                    .create_table => |*create| {
+                        for (table.checks) |check| {
+                            if (check.name) |check_name| {
+                                allocator.free(check_name);
+                            }
+                            expr_deinit(allocator, check.expr);
+                            allocator.free(check.text);
+                        }
+                        allocator.free(table.checks);
+                        table.checks = create.table.checks;
+                        create.table.checks = try allocator.alloc(Check, 0);
+                    },
+                    else => {},
+                }
+                edited_sql = null;
+                if (table.sql) |sql| {
+                    allocator.free(sql);
+                }
+                table.sql = edited;
+            } else {
+                const rebuilt = try build_create_table_sql(allocator, table);
+                if (table.sql) |sql| {
+                    allocator.free(sql);
+                }
+                table.sql = rebuilt;
             }
-            table.sql = rebuilt;
         },
     }
     database.schema_cookie += 1;
@@ -20778,38 +20979,137 @@ pub fn expr_is_constant(expr: *const Expr) bool {
 }
 
 //
-// Inserts a column definition into CREATE TABLE text before the closing parenthesis of the
-// column list. The caller frees the result.
+// Where the column definitions of CREATE TABLE text stand, as SQLite's ALTER TABLE reads
+// them: the offset each of the first `column_count` definitions starts at, and the offset a
+// new column goes at, which is the comma before the table constraints, or the closing
+// parenthesis of the list when there are none. Null means the text has no column list. The
+// caller frees starts.
+//
+pub const ColumnListLayout = struct {
+    starts: []usize,
+    add_offset: usize,
+};
+
+//
+// Reads the layout of CREATE TABLE text's column list from its tokens, so a parenthesis or
+// comma inside a string, a quoted name or a nested expression is not taken for the list's.
+//
+pub fn column_list_layout(
+    database: *Database,
+    sql: []const u8,
+    column_count: usize,
+) Error!?ColumnListLayout {
+    assert(sql.len > 0);
+    assert(column_count < 1000000);
+    const allocator = database.allocator;
+    const tokens = try tokenize(database, sql);
+    defer tokens_deinit(allocator, tokens);
+    var starts: std.ArrayList(usize) = .empty;
+    errdefer starts.deinit(allocator);
+    var depth: usize = 0;
+    var item_starts_next = false;
+    var constraint_comma: ?usize = null;
+    var items: usize = 0;
+    for (tokens) |token| {
+        if (token.kind == .end) {
+            break;
+        }
+        const is_symbol = token.kind == .symbol;
+        if (is_symbol and std.mem.eql(u8, token.text, "(")) {
+            depth += 1;
+            if (depth == 1) {
+                item_starts_next = true;
+                continue;
+            }
+        }
+        if (is_symbol and std.mem.eql(u8, token.text, ")")) {
+            if (depth == 1) {
+                const add_offset = constraint_comma orelse token.start;
+                if (starts.items.len < column_count) {
+                    starts.deinit(allocator);
+                    return null;
+                }
+                return .{ .starts = try starts.toOwnedSlice(allocator), .add_offset = add_offset };
+            }
+            depth -|= 1;
+            continue;
+        }
+        if (depth != 1) {
+            continue;
+        }
+        if (is_symbol and std.mem.eql(u8, token.text, ",")) {
+            if (items == column_count and constraint_comma == null) {
+                constraint_comma = token.start;
+            }
+            item_starts_next = true;
+            continue;
+        }
+        if (item_starts_next) {
+            item_starts_next = false;
+            if (items < column_count) {
+                try starts.append(allocator, token.start);
+            }
+            items += 1;
+        }
+    }
+    starts.deinit(allocator);
+    return null;
+}
+
+//
+// Inserts a column definition into CREATE TABLE text where SQLite's ADD COLUMN puts it:
+// after the last of the table's `column_count` columns, before any table constraint. The
+// caller frees the result.
 //
 pub fn insert_column_into_sql(
-    allocator: std.mem.Allocator,
+    database: *Database,
     sql: []const u8,
+    column_count: usize,
     definition: []const u8,
 ) Error![]u8 {
     assert(sql.len > 0);
     assert(definition.len > 0);
-    var depth: usize = 0;
-    var index: usize = 0;
-    var close_at: ?usize = null;
-    while (index < sql.len) : (index += 1) {
-        if (sql[index] == '(') {
-            depth += 1;
-        }
-        if (sql[index] == ')') {
-            depth -= 1;
-            if (depth == 0) {
-                close_at = index;
-                break;
-            }
-        }
-    }
-    if (close_at == null) {
+    const allocator = database.allocator;
+    const layout = (try column_list_layout(database, sql, column_count)) orelse {
         return allocator.dupe(u8, sql);
-    }
+    };
+    defer allocator.free(layout.starts);
     return std.fmt.allocPrint(allocator, "{s}, {s}{s}", .{
-        sql[0..close_at.?],
+        sql[0..layout.add_offset],
         definition,
-        sql[close_at.?..],
+        sql[layout.add_offset..],
+    });
+}
+
+//
+// Removes column `column_index` of `column_count` from CREATE TABLE text as SQLite's DROP
+// COLUMN does: a column before the last goes up to where the next one starts, and the last
+// goes from the comma before it up to where a new column would go, so the table constraints
+// stay. Null means the text has no column list to edit. The caller frees the result.
+//
+pub fn remove_column_from_sql(
+    database: *Database,
+    sql: []const u8,
+    column_count: usize,
+    column_index: usize,
+) Error!?[]u8 {
+    assert(column_index < column_count);
+    const allocator = database.allocator;
+    const layout = (try column_list_layout(database, sql, column_count)) orelse return null;
+    defer allocator.free(layout.starts);
+    if (column_index + 1 < column_count) {
+        return try std.fmt.allocPrint(allocator, "{s}{s}", .{
+            sql[0..layout.starts[column_index]],
+            sql[layout.starts[column_index + 1]..],
+        });
+    }
+    var start = layout.starts[column_index];
+    while (start > 0 and sql[start] != ',') {
+        start -= 1;
+    }
+    return try std.fmt.allocPrint(allocator, "{s}{s}", .{
+        sql[0..start],
+        sql[layout.add_offset..],
     });
 }
 
