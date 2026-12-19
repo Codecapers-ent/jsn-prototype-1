@@ -26,6 +26,7 @@ const function = @import("../function.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
+const net_core = @import("node-net-core.zig");
 const platform_module = @import("../platform.zig");
 const promise = @import("../promise.zig");
 const property_table = @import("../property-table.zig");
@@ -1631,6 +1632,45 @@ pub fn lookup_family(
 }
 
 //
+// Resolves a hostname with the system's getaddrinfo, GetAddrInfoW on Windows, where the
+// system answers names such as localhost and the computer's own name that no hosts file
+// or name server holds, as node's lookup does. Adds each address to `results` in the
+// order the system gives, then the order `order` asks for, and gives node's error code
+// where the system finds none: ENOTFOUND for a name it does not know or one with no
+// address of the family, EAI_AGAIN for a failure that may pass, and EAI_FAIL otherwise.
+//
+pub fn lookup_with_system(
+    rt: *Runtime,
+    results: Value,
+    hostname: []const u8,
+    family: u32,
+    order: []const u8,
+) Thrown!struct { results: Value, code: []const u8 } {
+    var endpoints: [32]platform_module.SocketEndpoint = undefined;
+    var count: u32 = 0;
+    const code = platform_module.socket_resolve(&rt.platform, hostname, 0, family, &endpoints, &count);
+    if (code != 0 or count == 0) {
+        const name: []const u8 = switch (code) {
+            0, -2, -5 => "ENOTFOUND",
+            -3 => "EAI_AGAIN",
+            else => "EAI_FAIL",
+        };
+        return .{ .results = results, .code = name };
+    }
+    for (endpoints[0..count]) |endpoint| {
+        const address = net_core.Address{
+            .family = if (endpoint.family == 6) .ipv6 else .ipv4,
+            .bytes = endpoint.bytes,
+        };
+        var buffer: [64]u8 = undefined;
+        const text = net_core.format_address(address, &buffer);
+        _ = try node_shared.array_push(rt, results, make_address_record(rt, text, endpoint.family));
+    }
+    try sort_addresses(rt, results, order);
+    return .{ .results = results, .code = "" };
+}
+
+//
 // Resolves a hostname the way getaddrinfo does for lookup: the hosts file
 // first, then A and AAAA queries to the system nameservers, in the order
 // the result order asks for. Returns the addresses array and the error
@@ -1647,6 +1687,10 @@ pub fn lookup_addresses(
 ) Thrown!struct { results: Value, code: []const u8 } {
     assert(hostname.len > 0);
     const results = node_shared.make_array(rt);
+    if (rt.platform.os == .windows) {
+        const found = try lookup_with_system(rt, results, hostname, family, order);
+        return .{ .results = found.results, .code = found.code };
+    }
     var hosts_text = read_system_file(rt, hosts_path(rt));
     defer hosts_text.deinit(runtime_state.system_allocator(rt));
     var entries: [64]core.AddressText = [_]core.AddressText{.{}} ** 64;
@@ -1965,7 +2009,18 @@ pub fn run_lookup_service_task(rt: *Runtime, state: Value, task: Value) Thrown!v
     var address = text_bytes(rt, address_value);
     defer address.deinit(runtime_state.system_allocator(rt));
     const port: u16 = @intFromFloat(field_number(rt, task, "port"));
-    var hostname = try reverse_hostname(rt, state, address.items);
+    var hostname = undefined_value;
+    if (platform_module.__socket_parse_numeric(address.items, port)) |numeric| {
+        // Windows' getnameinfo answers, as node's lookupService asks it, with names such
+        // as the computer's own name for a loopback address.
+        var name_buffer: [1025 * 3]u8 = undefined;
+        if (platform_module.socket_name_info(&rt.platform, &numeric.endpoint, &name_buffer)) |name| {
+            hostname = text_from_bytes(rt, name);
+        }
+    }
+    if (hostname == undefined_value) {
+        hostname = try reverse_hostname(rt, state, address.items);
+    }
     if (hostname == undefined_value) {
         hostname = address_value;
     }

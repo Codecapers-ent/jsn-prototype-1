@@ -7107,6 +7107,20 @@ pub const GetAddrInfoFunction = *const fn (
 pub const FreeAddrInfoFunction = *const fn (*Addrinfo) callconv(windows_call) void;
 
 //
+// The signature of GetNameInfoW: the address and its length, the host name buffer and its
+// length in UTF-16 units, the service buffer and its length, and the flags.
+//
+pub const GetNameInfoFunction = *const fn (
+    [*]const u8,
+    i32,
+    ?[*]u16,
+    u32,
+    ?[*]u16,
+    u32,
+    i32,
+) callconv(windows_call) i32;
+
+//
 // The signature of if_nametoindex, which returns the interface index of a name as an
 // ASCII string, or zero when no interface has that name.
 //
@@ -8309,6 +8323,30 @@ pub fn __socket_resolve_error(code: i32) i32 {
             return -11;
         },
     }
+}
+
+//
+// Writes the host name GetNameInfoW gives for `endpoint`'s address into `buffer` as WTF-8 and
+// returns it, as platform.socket_name_info describes, or returns null where the address is
+// not one GetNameInfoW takes or it fails.
+//
+pub fn socket_name_info(imports: [*]const u64, endpoint: *const platform.SocketEndpoint, buffer: []u8) ?[]u8 {
+    assert(buffer.len > 0);
+    if (__socket_start(imports) != 0) {
+        return null;
+    }
+    var address: [socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    if (__socket_address(endpoint, &address, &length) != 0) {
+        return null;
+    }
+    var wide: [1025]u16 = std.mem.zeroes([1025]u16);
+    const function = imported(GetNameInfoFunction, imports, windows_index.GetNameInfoW);
+    if (function(&address, @intCast(length), &wide, wide.len, null, 0, 0) != 0) {
+        return null;
+    }
+    const text_length = std.mem.indexOfScalar(u16, &wide, 0) orelse return null;
+    return wide_to_wtf8(wide[0..text_length], buffer);
 }
 
 //
