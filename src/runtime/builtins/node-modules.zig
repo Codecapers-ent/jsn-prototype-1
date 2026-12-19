@@ -414,7 +414,8 @@ pub fn colors_refresh(rt: *Runtime, call: *const define.NativeCall) Thrown!Value
 // export and a named one, with builtinModules, createRequire and isBuiltin, and the Module,
 // createRequire and isBuiltin properties node puts on the class itself. The source map
 // settings functions come from the process global, which keeps the settings that
-// process.sourceMapsEnabled reads, and are on the class and exported by name too.
+// process.sourceMapsEnabled reads, and are on the class and exported by name too, as
+// syncBuiltinESMExports is.
 //
 pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     const module_class = try dependency_export(rt, index, 0, "Module");
@@ -437,6 +438,69 @@ pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     try set_property_of(rt, module_class, "setSourceMapsSupport", set_support);
     try set_export(rt, index, "getSourceMapsSupport", get_support);
     try set_export(rt, index, "setSourceMapsSupport", set_support);
+    const sync = define.create_function(
+        rt,
+        sync_builtin_esm_exports,
+        define.key_of(rt, "syncBuiltinESMExports"),
+        0,
+    );
+    try set_property_of(rt, module_class, "syncBuiltinESMExports", sync);
+    try set_export(rt, index, "syncBuiltinESMExports", sync);
+}
+
+//
+// module.syncBuiltinESMExports(): sets each named export of every built-in module a program
+// can import, other than its default, to the default export's own property of that name, or
+// undefined where it holds none, as node's BuiltinModule.syncExports does, so a change a
+// program made to a module's default object reaches its named imports. The default export
+// itself is left as it is, and a module that has not evaluated has nothing to bring up to
+// date.
+//
+pub fn sync_builtin_esm_exports(rt: *Runtime, call: *const define.NativeCall) Thrown!Value {
+    _ = call;
+    const program = rt.program orelse return undefined_value;
+    const cells = program_info.globals_of(program);
+    var index: u64 = 0;
+    while (index < program.module_count) : (index += 1) {
+        const info = module_records.info_of(rt, index);
+        const path = program_info.path_of(info);
+        if (!std.mem.startsWith(u8, path, "node:") or std.mem.startsWith(u8, path, "node:internal/")) {
+            continue;
+        }
+        const exports = program_info.exports_of(info);
+        var default_value: Value = value_module.empty_value;
+        for (exports) |*record| {
+            if (std.mem.eql(u8, program_info.export_name_of(record), "default")) {
+                if (record.kind == program_info.export_kind_global) {
+                    default_value = cells[record.slot];
+                }
+            }
+        }
+        if (!value_module.is_object(default_value)) {
+            continue;
+        }
+        for (exports) |*record| {
+            const name = program_info.export_name_of(record);
+            if (std.mem.eql(u8, name, "default")) {
+                continue;
+            }
+            if (record.kind != program_info.export_kind_global) {
+                continue;
+            }
+            assert(record.slot < cells.len);
+            if (cells[record.slot] == value_module.empty_value) {
+                continue;
+            }
+            const key = define.key_of(rt, name);
+            var descriptor: object.PropertyDescriptor = .{};
+            var value: Value = undefined_value;
+            if (try object.get_own_property(rt, default_value, key, &descriptor)) {
+                value = try object.get_property(rt, default_value, key);
+            }
+            cells[record.slot] = value;
+        }
+    }
+    return undefined_value;
 }
 
 //

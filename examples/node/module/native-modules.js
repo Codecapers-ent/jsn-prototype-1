@@ -41,3 +41,18 @@ setSourceMapsSupport(true, { nodeModules: true });
 console.log(getSourceMapsSupport(), process.sourceMapsEnabled, Object.isFrozen(getSourceMapsSupport()));
 process.setSourceMapsEnabled(false);
 console.log(getSourceMapsSupport(), process.sourceMapsEnabled);
+
+// syncBuiltinESMExports brings each built-in module's named exports up to date with its
+// default object: a replaced property reaches the named import, and a deleted one leaves
+// it undefined.
+const querystring = await import("node:querystring");
+const { escape, unescape } = querystring.default;
+querystring.default.escape = "replaced";
+delete querystring.default.unescape;
+console.log(querystring.escape === escape, typeof querystring.unescape);
+Module.syncBuiltinESMExports();
+console.log(querystring.escape, typeof querystring.unescape, Module.syncBuiltinESMExports.length);
+querystring.default.escape = escape;
+querystring.default.unescape = unescape;
+Module.syncBuiltinESMExports();
+console.log(querystring.escape === escape, querystring.unescape === unescape);

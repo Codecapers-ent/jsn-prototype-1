@@ -947,6 +947,7 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
         export_record("isBuiltin", 12),
         export_record("getSourceMapsSupport", 13),
         export_record("setSourceMapsSupport", 14),
+        export_record("syncBuiltinESMExports", 17),
     };
     const process_exports = [_]ExportInfo{
         export_record("getSourceMapsSupport", 15),
@@ -973,7 +974,7 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
     const get_support = object.create_plain_object(rt);
     const set_support = object.create_plain_object(rt);
     var globals = [_]u64{path} ++ [_]u64{value_module.empty_value} ** 14 ++
-        [_]u64{ get_support, set_support };
+        [_]u64{ get_support, set_support, value_module.empty_value };
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
 
@@ -1041,6 +1042,7 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
         &.{
             "_cache",       "builtinModules",       "Module",               "createRequire",
             "isBuiltin",    "getSourceMapsSupport", "setSourceMapsSupport",
+            "syncBuiltinESMExports",
         },
     );
 }
