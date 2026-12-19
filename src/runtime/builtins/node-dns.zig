@@ -178,11 +178,25 @@ pub const query_kinds = [_]QueryKind{
 
 //
 // The getaddrinfo hint flags node exports and validateHints accepts, with
-// the values the c-ares binding gives them on every system jsn runs on.
+// the values the system's AI_ constants give them on Linux.
 //
 pub const ai_addrconfig: u32 = 32;
 pub const ai_all: u32 = 16;
 pub const ai_v4mapped: u32 = 8;
+
+//
+// The getaddrinfo hint flags on an operating system, as node exports them
+// from the system's AI_ constants: Linux's above, and 0x400, 0x100 and
+// 0x800 on macOS and Windows.
+//
+pub const HintFlags = struct { addrconfig: u32, all: u32, v4mapped: u32 };
+
+pub fn hint_flags(os: platform_module.Os) HintFlags {
+    return switch (os) {
+        .linux => .{ .addrconfig = ai_addrconfig, .all = ai_all, .v4mapped = ai_v4mapped },
+        .macos, .windows => .{ .addrconfig = 0x400, .all = 0x100, .v4mapped = 0x800 },
+    };
+}
 
 //
 // The shared state both modules use, made by whichever evaluates first and
@@ -819,7 +833,8 @@ pub fn describe_received(rt: *Runtime, state: Value, value: Value) Thrown!Value 
 //
 pub fn validate_hints(rt: *Runtime, state: Value, hints: u32) Thrown!void {
     assert(value_module.is_object(state));
-    const allowed = ai_addrconfig | ai_all | ai_v4mapped;
+    const flags = hint_flags(rt.platform.os);
+    const allowed = flags.addrconfig | flags.all | flags.v4mapped;
     if (hints & ~allowed == 0) {
         return;
     }
@@ -1668,7 +1683,7 @@ pub fn lookup_addresses(
     }
     if (try node_shared.array_length(rt, results) == 0) {
         if (family == 6) {
-            if (hints & ai_v4mapped != 0) {
+            if (hints & hint_flags(rt.platform.os).v4mapped != 0) {
                 const mapped = try lookup_family(
                     rt,
                     state,
@@ -3452,9 +3467,10 @@ pub fn build_module(rt: *Runtime, state: Value, promises: bool) Thrown!Value {
     );
     define_export(rt, made, "setServers", set_servers_fn);
     if (!promises) {
-        define_export(rt, made, "ADDRCONFIG", value_module.from_number(ai_addrconfig));
-        define_export(rt, made, "ALL", value_module.from_number(ai_all));
-        define_export(rt, made, "V4MAPPED", value_module.from_number(ai_v4mapped));
+        const flags = hint_flags(rt.platform.os);
+        define_export(rt, made, "ADDRCONFIG", value_module.from_number(@floatFromInt(flags.addrconfig)));
+        define_export(rt, made, "ALL", value_module.from_number(@floatFromInt(flags.all)));
+        define_export(rt, made, "V4MAPPED", value_module.from_number(@floatFromInt(flags.v4mapped)));
     }
     for (error_code_names, error_code_values) |name, code| {
         define_export(rt, made, name, node_shared.text_value(rt, code));
