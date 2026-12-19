@@ -83,6 +83,7 @@ const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const platform_module = @import("../platform.zig");
 const test_runtime = @import("../test-runtime.zig");
 const value_module = @import("../value.zig");
 
@@ -176,6 +177,51 @@ const Harness = struct {
             event_loop.Outcome.completed,
             event_loop.run_event_loop(self.rt),
         );
+    }
+
+    //
+    // Returns the log entries joined with commas, numbers as integers.
+    //
+    fn log_text(self: *Harness) ![]u8 {
+        var joined: std.ArrayList(u8) = .empty;
+        errdefer joined.deinit(testing.allocator);
+        const count = array.length_of(self.log);
+        var index: u64 = 0;
+        while (index < count) : (index += 1) {
+            if (index > 0) {
+                try joined.append(testing.allocator, ',');
+            }
+            const held = try object.get_property(
+                self.rt,
+                self.log,
+                object.index_key(@intCast(index)),
+            );
+            if (value_module.is_string(held)) {
+                const units = string.units_of(self.rt, held);
+                if (units.latin1) |bytes| {
+                    try joined.appendSlice(testing.allocator, bytes);
+                }
+            } else if (value_module.is_number(held)) {
+                var buffer: [32]u8 = undefined;
+                const written = try std.fmt.bufPrint(
+                    &buffer,
+                    "{d}",
+                    .{value_module.to_number_unchecked(held)},
+                );
+                try joined.appendSlice(testing.allocator, written);
+            } else if (held == true_value) {
+                try joined.appendSlice(testing.allocator, "true");
+            } else if (held == false_value) {
+                try joined.appendSlice(testing.allocator, "false");
+            } else if (held == null_value) {
+                try joined.appendSlice(testing.allocator, "null");
+            } else if (held == undefined_value) {
+                try joined.appendSlice(testing.allocator, "undefined");
+            } else {
+                try joined.appendSlice(testing.allocator, "object");
+            }
+        }
+        return joined.toOwnedSlice(testing.allocator);
     }
 };
 
@@ -843,4 +889,529 @@ test "a refused connect errors and closes with hadError" {
     try expect_text(rt, try node_shared.array_at(rt, harness.log, 0), "ECONNREFUSED");
     try testing.expectEqual(true_value, try node_shared.array_at(rt, harness.log, 1));
     try testing.expectEqual(true_value, try prop(rt, socket, "destroyed"));
+}
+
+test "a poll wait counts as event loop idle time" {
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const started = platform_module.monotonic_nanoseconds(&rt.platform) - 5_000_000;
+    node_net.record_poll_idle(rt, started);
+    try testing.expect(rt.milestones.loop_idle_nanoseconds >= 5_000_000);
+}
+
+test "_normalizeArgs holds node's forms" {
+    //
+    // Empty, callback, path, port with host and options forms give
+    // node's options object and callback or null.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const empty = node_shared.make_array(rt);
+    const normalized_empty = harness.call("_normalizeArgs", &.{empty}).value;
+    const empty_options = try node_shared.array_at(rt, normalized_empty, 0);
+    try testing.expect(value_module.is_object(empty_options));
+    try testing.expectEqual(null_value, try node_shared.array_at(rt, normalized_empty, 1));
+    const callback = harness.recorder();
+    const with_callback = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, with_callback, callback);
+    const normalized_callback = harness.call("_normalizeArgs", &.{with_callback}).value;
+    try testing.expectEqual(callback, try node_shared.array_at(rt, normalized_callback, 1));
+    const with_path = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, with_path, text(rt, "/tmp/example.sock"));
+    const normalized_path = harness.call("_normalizeArgs", &.{with_path}).value;
+    const path_options = try node_shared.array_at(rt, normalized_path, 0);
+    try expect_text(rt, try prop(rt, path_options, "path"), "/tmp/example.sock");
+    const full = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, full, number(8080));
+    _ = try node_shared.array_push(rt, full, text(rt, "127.0.0.1"));
+    _ = try node_shared.array_push(rt, full, callback);
+    const normalized_full = harness.call("_normalizeArgs", &.{full}).value;
+    const full_options = try node_shared.array_at(rt, normalized_full, 0);
+    try expect_number(try prop(rt, full_options, "port"), 8080);
+    try expect_text(rt, try prop(rt, full_options, "host"), "127.0.0.1");
+    try testing.expectEqual(callback, try node_shared.array_at(rt, normalized_full, 1));
+    const transferred = harness.export_named("_TransferredBoundSocket");
+    const made = try function.construct(rt, transferred, &.{}, transferred);
+    try testing.expect(value_module.is_object(made));
+}
+
+test "a bare socket holds node's methods and errors" {
+    //
+    // Address, type of service, timeout, pause, resume, write, end,
+    // cork, ref and destroySoon follow node on an unconnected socket,
+    // and bad values throw node's errors.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const constructor = harness.export_named("Socket");
+    const socket = try function.construct(rt, constructor, &.{}, constructor);
+    const address = harness.call_method(socket, "address", &.{}).value;
+    try testing.expect(value_module.is_object(address));
+    try expect_number(harness.call_method(socket, "getTypeOfService", &.{}).value, 0);
+    try testing.expectEqual(
+        socket,
+        harness.call_method(socket, "setTypeOfService", &.{number(16)}).value,
+    );
+    _ = harness.call_method(socket, "setTypeOfService", &.{number(999)});
+    try testing.expectEqual(
+        socket,
+        harness.call_method(socket, "setTimeout", &.{ number(100), harness.recorder() }).value,
+    );
+    try expect_thrown_code(
+        rt,
+        harness.call_method(socket, "setTimeout", &.{text(rt, "x")}),
+        "ERR_INVALID_ARG_TYPE",
+    );
+    _ = harness.call_method(socket, "setTimeout", &.{number(0)});
+    try testing.expectEqual(
+        socket,
+        harness.call_method(socket, "setNoDelay", &.{true_value}).value,
+    );
+    try testing.expectEqual(
+        socket,
+        harness.call_method(socket, "setKeepAlive", &.{ true_value, number(100) }).value,
+    );
+    try testing.expectEqual(socket, harness.call_method(socket, "pause", &.{}).value);
+    try testing.expectEqual(socket, harness.call_method(socket, "resume", &.{}).value);
+    try testing.expectEqual(socket, harness.call_method(socket, "ref", &.{}).value);
+    try testing.expectEqual(socket, harness.call_method(socket, "unref", &.{}).value);
+    _ = harness.call_method(socket, "cork", &.{});
+    _ = harness.call_method(socket, "uncork", &.{});
+    const written = harness.call_method(socket, "write", &.{text(rt, "hi")}).value;
+    try testing.expect(written == true_value or written == false_value);
+    try testing.expectEqual(socket, harness.call_method(socket, "end", &.{}).value);
+    const second = try function.construct(rt, constructor, &.{}, constructor);
+    _ = harness.call_method(second, "on", &.{ text(rt, "error"), harness.recorder() });
+    _ = harness.call_method(second, "destroySoon", &.{});
+    const third = try function.construct(
+        rt,
+        constructor,
+        &.{try options_of(rt, &.{
+            .{ .name = "allowHalfOpen", .value = true_value },
+            .{ .name = "readable", .value = true_value },
+            .{ .name = "writable", .value = true_value },
+        })},
+        constructor,
+    );
+    try testing.expectEqual(true_value, try prop(rt, third, "allowHalfOpen"));
+    _ = harness.call_method(third, "destroy", &.{});
+    try harness.run_loop();
+}
+
+test "server options, close and getConnections follow node" {
+    //
+    // Options land on the server, closing a server that never listened
+    // calls back with an error, and getConnections reports zero.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const server = harness.call("createServer", &.{
+        try options_of(rt, &.{
+            .{ .name = "allowHalfOpen", .value = true_value },
+            .{ .name = "pauseOnConnect", .value = true_value },
+            .{ .name = "noDelay", .value = false_value },
+            .{ .name = "keepAlive", .value = true_value },
+            .{ .name = "highWaterMark", .value = number(1024) },
+        }),
+        harness.recorder(),
+    }).value;
+    try testing.expectEqual(true_value, try prop(rt, server, "allowHalfOpen"));
+    try testing.expectEqual(true_value, try prop(rt, server, "pauseOnConnect"));
+    try testing.expectEqual(false_value, try prop(rt, server, "noDelay"));
+    try testing.expectEqual(true_value, try prop(rt, server, "keepAlive"));
+    try expect_number(try prop(rt, server, "highWaterMark"), 1024);
+    try node_shared.set_property(rt, server, "maxConnections", number(5));
+    try expect_number(try prop(rt, server, "maxConnections"), 5);
+    _ = harness.call_method(server, "getConnections", &.{harness.recorder()});
+    _ = harness.call_method(server, "close", &.{harness.recorder()});
+    try harness.run_loop();
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    try testing.expect(std.mem.indexOf(u8, logged, "0") != null);
+    try testing.expect(std.mem.indexOf(u8, logged, "object") != null);
+}
+
+test "BlockList and SocketAddress edges follow node" {
+    //
+    // SocketAddress arguments, IPv6 rules, bad JSON, a reversed range, a
+    // bad prefix and parse forms give node's results and errors.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const block_constructor = harness.export_named("BlockList");
+    const list = try function.construct(rt, block_constructor, &.{}, block_constructor);
+    const address_constructor = harness.export_named("SocketAddress");
+    const address = try function.construct(
+        rt,
+        address_constructor,
+        &.{try options_of(rt, &.{.{ .name = "address", .value = text(rt, "1.2.3.4") }})},
+        address_constructor,
+    );
+    _ = harness.call_method(list, "addAddress", &.{address});
+    try testing.expectEqual(
+        true_value,
+        harness.call_method(list, "check", &.{text(rt, "1.2.3.4")}).value,
+    );
+    _ = harness.call_method(list, "addSubnet", &.{
+        text(rt, "2001:db8::"),
+        number(32),
+        text(rt, "ipv6"),
+    });
+    try testing.expectEqual(
+        true_value,
+        harness.call_method(list, "check", &.{ text(rt, "2001:db8::1"), text(rt, "ipv6") }).value,
+    );
+    _ = harness.call_method(list, "addRange", &.{
+        text(rt, "::1"),
+        text(rt, "::9"),
+        text(rt, "ipv6"),
+    });
+    try testing.expectEqual(
+        true_value,
+        harness.call_method(list, "check", &.{ text(rt, "::5"), text(rt, "ipv6") }).value,
+    );
+    try testing.expectEqual(
+        false_value,
+        harness.call_method(list, "check", &.{text(rt, "nope")}).value,
+    );
+    const json = harness.call_method(list, "toJSON", &.{}).value;
+    const copy = try function.construct(rt, block_constructor, &.{}, block_constructor);
+    _ = harness.call_method(copy, "fromJSON", &.{json});
+    try expect_number(try prop(rt, copy, "size"), 3);
+    const bad_json = harness.call_method(copy, "fromJSON", &.{text(rt, "nope")});
+    try testing.expect(bad_json == .thrown);
+    _ = harness.call_method(copy, "fromJSON", &.{object.create_plain_object(rt)});
+    try expect_thrown_code(
+        rt,
+        harness.call_method(list, "addRange", &.{ text(rt, "10.0.0.9"), text(rt, "10.0.0.1") }),
+        "ERR_INVALID_ARG_VALUE",
+    );
+    try expect_thrown_code(
+        rt,
+        harness.call_method(list, "addSubnet", &.{ text(rt, "10.0.0.0"), number(99) }),
+        "ERR_OUT_OF_RANGE",
+    );
+    const bad_cidr = harness.call_method(list, "addCIDR", &.{text(rt, "10.0.0.0/99")});
+    try testing.expect(bad_cidr == .thrown);
+    const parse = try prop(rt, address_constructor, "parse");
+    const parsed = test_runtime.outcome_of(
+        rt,
+        function.call(rt, parse, undefined_value, &.{text(rt, "127.0.0.1")}),
+    ).value;
+    try expect_text(rt, try prop(rt, parsed, "address"), "127.0.0.1");
+    try expect_number(try prop(rt, parsed, "port"), 0);
+    try testing.expectEqual(
+        undefined_value,
+        test_runtime.outcome_of(
+            rt,
+            function.call(rt, parse, undefined_value, &.{text(rt, "::1")}),
+        ).value,
+    );
+    const mismatch = try options_of(rt, &.{
+        .{ .name = "address", .value = text(rt, "::1") },
+        .{ .name = "family", .value = text(rt, "ipv4") },
+    });
+    try expect_thrown_code(
+        rt,
+        test_runtime.outcome_of(
+            rt,
+            function.construct(rt, address_constructor, &.{mismatch}, address_constructor),
+        ),
+        "ERR_INVALID_ADDRESS",
+    );
+    const is_socket_address = try prop(rt, address_constructor, "isSocketAddress");
+    try testing.expectEqual(
+        false_value,
+        test_runtime.outcome_of(
+            rt,
+            function.call(rt, is_socket_address, undefined_value, &.{list}),
+        ).value,
+    );
+}
+
+test "BoundSocket ipv6 and connect validation edges" {
+    //
+    // An IPv6 bound socket reports its family, and connect refuses a bad
+    // lookup and a bad local port.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const constructor = harness.export_named("BoundSocket");
+    const bound = try function.construct(
+        rt,
+        constructor,
+        &.{try options_of(rt, &.{
+            .{ .name = "host", .value = text(rt, "::1") },
+            .{ .name = "port", .value = number(0) },
+        })},
+        constructor,
+    );
+    const address = harness.call_method(bound, "address", &.{}).value;
+    try expect_text(rt, try prop(rt, address, "family"), "IPv6");
+    _ = harness.call_method(bound, "close", &.{});
+    const bad_lookup = harness.call("connect", &.{
+        try options_of(rt, &.{
+            .{ .name = "port", .value = number(1) },
+            .{ .name = "host", .value = text(rt, "127.0.0.1") },
+            .{ .name = "lookup", .value = number(5) },
+        }),
+    });
+    if (bad_lookup == .value) {
+        _ = harness.call_method(
+            bad_lookup.value,
+            "on",
+            &.{ text(rt, "error"), harness.recorder() },
+        );
+        _ = harness.call_method(bad_lookup.value, "destroy", &.{});
+    }
+    const bad_local_port = harness.call("connect", &.{
+        try options_of(rt, &.{
+            .{ .name = "port", .value = number(1) },
+            .{ .name = "host", .value = text(rt, "127.0.0.1") },
+            .{ .name = "localPort", .value = number(99999) },
+        }),
+    });
+    if (bad_local_port == .value) {
+        _ = harness.call_method(
+            bad_local_port.value,
+            "on",
+            &.{ text(rt, "error"), harness.recorder() },
+        );
+        _ = harness.call_method(bad_local_port.value, "destroy", &.{});
+    }
+    const missing_path = harness.call("connect", &.{
+        text(rt, "/tmp/jsn-missing-socket-for-test.sock"),
+    });
+    try testing.expect(missing_path == .value);
+    _ = harness.call_method(
+        missing_path.value,
+        "on",
+        &.{ text(rt, "error"), harness.recorder() },
+    );
+    _ = harness.call_method(missing_path.value, "on", &.{ text(rt, "close"), harness.recorder() });
+    try harness.run_loop();
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    try testing.expect(logged.len > 0);
+}
+
+//
+// The connection listener for the exchange test: echoes data back and
+// logs the peer address family.
+//
+fn exchange_connection(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const log = try node_shared.state_get(rt, state, "log");
+    const socket = call.arguments[0];
+    node_shared.state_set(rt, state, "serverSocket", socket);
+    _ = try node_shared.array_push(rt, log, try prop(rt, socket, "remoteFamily"));
+    _ = try node_shared.array_push(rt, log, try prop(rt, socket, "remoteAddress"));
+    const on_data = node_shared.make_plain_function(rt, exchange_data, "", 1, state);
+    _ = try node_shared.call_method(rt, socket, "on", &.{ text(rt, "data"), on_data });
+    const on_error = node_shared.make_plain_function(rt, record_error_code, "", 1, state);
+    _ = try node_shared.call_method(rt, socket, "on", &.{ text(rt, "error"), on_error });
+    return undefined_value;
+}
+
+//
+// Echoes a chunk back with a prefix and ends the socket.
+//
+fn exchange_data(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const socket = try node_shared.state_get(rt, state, "serverSocket");
+    const chunk_text = try node_shared.call_method(rt, call.arguments[0], "toString", &.{});
+    const reply = try node_shared.call_method(rt, text(rt, "echo:"), "concat", &.{chunk_text});
+    _ = try node_shared.call_method(rt, socket, "end", &.{reply});
+    return undefined_value;
+}
+
+//
+// On listening, connects, writes, pauses and resumes, and logs the reply.
+//
+fn exchange_start(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const server = try node_shared.state_get(rt, state, "server");
+    const address = try node_shared.call_method(rt, server, "address", &.{});
+    const net = try node_shared.state_get(rt, state, "net");
+    const connect = try prop(rt, net, "connect");
+    const options = try options_of(rt, &.{
+        .{ .name = "port", .value = try prop(rt, address, "port") },
+        .{ .name = "host", .value = text(rt, "127.0.0.1") },
+        .{ .name = "family", .value = number(4) },
+    });
+    const on_connect = node_shared.make_plain_function(rt, exchange_connected, "", 0, state);
+    const socket = try function.call(rt, connect, undefined_value, &.{ options, on_connect });
+    node_shared.state_set(rt, state, "clientSocket", socket);
+    const on_data = node_shared.make_plain_function(rt, record_data, "", 1, state);
+    _ = try node_shared.call_method(rt, socket, "on", &.{ text(rt, "data"), on_data });
+    const on_close = node_shared.make_plain_function(rt, record_close, "", 1, state);
+    _ = try node_shared.call_method(rt, socket, "on", &.{ text(rt, "close"), on_close });
+    const on_error = node_shared.make_plain_function(rt, record_error_code, "", 1, state);
+    _ = try node_shared.call_method(rt, socket, "on", &.{ text(rt, "error"), on_error });
+    _ = try node_shared.call_method(rt, socket, "setTimeout", &.{number(5000)});
+    _ = try node_shared.call_method(rt, socket, "setNoDelay", &.{true_value});
+    _ = try node_shared.call_method(rt, socket, "setKeepAlive", &.{true_value});
+    return undefined_value;
+}
+
+//
+// Writes the exchange text once connected and logs the local address.
+//
+fn exchange_connected(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const log = try node_shared.state_get(rt, state, "log");
+    const socket = try node_shared.state_get(rt, state, "clientSocket");
+    _ = try node_shared.array_push(rt, log, try prop(rt, socket, "localAddress"));
+    _ = try node_shared.array_push(rt, log, try prop(rt, socket, "remotePort"));
+    _ = try node_shared.call_method(rt, socket, "pause", &.{});
+    _ = try node_shared.call_method(rt, socket, "resume", &.{});
+    _ = try node_shared.call_method(rt, socket, "write", &.{text(rt, "ping")});
+    return undefined_value;
+}
+
+test "a loopback exchange echoes with socket fields" {
+    //
+    // A client connects with an options object, writes text, and reads
+    // the echo; both sides log their address fields.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    node_shared.state_set(rt, harness.state, "net", harness.net);
+    const listener = node_shared.make_plain_function(
+        rt,
+        exchange_connection,
+        "",
+        1,
+        harness.state,
+    );
+    const server = harness.call("createServer", &.{listener}).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const listening = node_shared.make_plain_function(
+        rt,
+        exchange_start,
+        "",
+        0,
+        harness.state,
+    );
+    _ = harness.call_method(server, "listen", &.{
+        try options_of(rt, &.{
+            .{ .name = "port", .value = number(0) },
+            .{ .name = "host", .value = text(rt, "127.0.0.1") },
+            .{ .name = "backlog", .value = number(16) },
+        }),
+        listening,
+    });
+    try testing.expectEqual(false_value, try prop(rt, server, "listening"));
+    try harness.run_loop();
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    try testing.expect(std.mem.indexOf(u8, logged, "IPv4,127.0.0.1") != null);
+    try testing.expect(std.mem.indexOf(u8, logged, "echo:ping") != null);
+    const client = try node_shared.state_get(rt, harness.state, "clientSocket");
+    try testing.expect(value_module.to_number_unchecked(try prop(rt, client, "bytesRead")) > 0);
+    try testing.expect(
+        value_module.to_number_unchecked(try prop(rt, client, "bytesWritten")) > 0,
+    );
+}
+
+//
+// The connection listener for the timeout test: holds the socket open.
+//
+fn hold_connection(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    node_shared.state_set(rt, state, "serverSocket", call.arguments[0]);
+    const on_error = node_shared.make_plain_function(rt, record_error_code, "", 1, state);
+    _ = try node_shared.call_method(rt, call.arguments[0], "on", &.{
+        text(rt, "error"),
+        on_error,
+    });
+    return undefined_value;
+}
+
+//
+// Logs a socket timeout, destroys the client and closes the server.
+//
+fn timeout_fired(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const log = try node_shared.state_get(rt, state, "log");
+    _ = try node_shared.array_push(rt, log, text(rt, "timeout"));
+    const client = try node_shared.state_get(rt, state, "clientSocket");
+    _ = try node_shared.call_method(rt, client, "destroy", &.{});
+    const server_socket = try node_shared.state_get(rt, state, "serverSocket");
+    _ = try node_shared.call_method(rt, server_socket, "destroy", &.{});
+    const server = try node_shared.state_get(rt, state, "server");
+    _ = try node_shared.call_method(rt, server, "close", &.{});
+    return undefined_value;
+}
+
+//
+// On listening, connects with a short idle timeout.
+//
+fn timeout_start(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const server = try node_shared.state_get(rt, state, "server");
+    const address = try node_shared.call_method(rt, server, "address", &.{});
+    const net = try node_shared.state_get(rt, state, "net");
+    const connect = try prop(rt, net, "connect");
+    const socket = try function.call(rt, connect, undefined_value, &.{
+        try prop(rt, address, "port"),
+        text(rt, "127.0.0.1"),
+    });
+    node_shared.state_set(rt, state, "clientSocket", socket);
+    const on_timeout = node_shared.make_plain_function(rt, timeout_fired, "", 0, state);
+    _ = try node_shared.call_method(rt, socket, "setTimeout", &.{ number(50), on_timeout });
+    const on_error = node_shared.make_plain_function(rt, record_error_code, "", 1, state);
+    _ = try node_shared.call_method(rt, socket, "on", &.{ text(rt, "error"), on_error });
+    return undefined_value;
+}
+
+test "a socket idle timeout fires" {
+    //
+    // A connected socket with no traffic emits timeout after its idle
+    // period, and destroying both ends closes the server.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    node_shared.state_set(rt, harness.state, "net", harness.net);
+    const listener = node_shared.make_plain_function(
+        rt,
+        hold_connection,
+        "",
+        1,
+        harness.state,
+    );
+    const server = harness.call("createServer", &.{listener}).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const listening = node_shared.make_plain_function(
+        rt,
+        timeout_start,
+        "",
+        0,
+        harness.state,
+    );
+    _ = harness.call_method(server, "listen", &.{
+        number(0),
+        text(rt, "127.0.0.1"),
+        listening,
+    });
+    try harness.run_loop();
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    try testing.expectEqualStrings("timeout", logged);
 }

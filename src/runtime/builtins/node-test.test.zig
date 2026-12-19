@@ -262,6 +262,9 @@ fn expect_coded_throw(
     code: []const u8,
     part: []const u8,
 ) !void {
+    if (outcome == .value) {
+        return error.TestExpectedThrow;
+    }
     try testing.expect(outcome.thrown != undefined_value);
     const thrown_code = try prop(rt, outcome.thrown, "code");
     try testing.expectEqualStrings(code, try text_of(rt, thrown_code));
@@ -1178,4 +1181,563 @@ test "record helpers settle, count and note as node does" {
     try testing.expectEqualStrings("skips", try text_of(rt, full));
     try testing.expect(try node_test.is_failing(rt, expected));
     try testing.expect(!try node_test.is_failing(rt, skipped));
+}
+
+//
+// Records a written chunk in the lines array the function's state holds.
+//
+fn capture_write(
+    rt: *Runtime,
+    call: *const define.NativeCall,
+) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const lines = try node_shared.state_get(rt, state, "lines");
+    _ = try node_shared.array_push(rt, lines, define.argument(call, 0));
+    return value_module.true_value;
+}
+
+//
+// Makes a fake process for reporter tests: an env naming the reporter
+// and a stdout recording each written line in `lines`.
+//
+fn fake_process(rt: *Runtime, reporter: []const u8, lines: Value) !Value {
+    const capture_state = node_shared.make_state(rt);
+    node_shared.state_set(rt, capture_state, "lines", lines);
+    const process = object.create_plain_object(rt);
+    const env = object.create_plain_object(rt);
+    try node_shared.set_property(rt, env, "NODE_TEST_REPORTER", txt(rt, reporter));
+    try node_shared.set_property(rt, process, "env", env);
+    const stdout = object.create_plain_object(rt);
+    const write = node_shared.make_plain_function(
+        rt,
+        capture_write,
+        "write",
+        1,
+        capture_state,
+    );
+    try node_shared.set_property(rt, stdout, "write", write);
+    try node_shared.set_property(rt, process, "stdout", stdout);
+    return process;
+}
+
+//
+// Adds a record of `kind` and `status` under `parent` and returns it.
+//
+fn add_record(
+    rt: *Runtime,
+    state: Value,
+    parent: Value,
+    kind: []const u8,
+    name: []const u8,
+    status: []const u8,
+) !Value {
+    const record = try node_test.make_record(rt, state, kind, txt(rt, name), parent);
+    try node_test.set_field(rt, record, "status", txt(rt, status));
+    try node_test.set_field(
+        rt,
+        record,
+        "durationMs",
+        value_module.from_number(1.5),
+    );
+    const children = try node_test.field(rt, parent, "children");
+    _ = try node_shared.array_push(rt, children, record);
+    return record;
+}
+
+//
+// Builds a record tree holding every outcome a reporter prints.
+//
+fn reporter_tree(rt: *Runtime, state: Value, root: Value) !void {
+    const suite = try add_record(rt, state, root, "suite", "group <one>", "failed");
+    _ = try add_record(rt, state, suite, "test", "passes", "passed");
+    const failed = try add_record(rt, state, suite, "test", "fails & breaks", "failed");
+    const error_global = test_runtime.lookup(rt, "Error");
+    const failure = try function.construct(
+        rt,
+        error_global,
+        &.{txt(rt, "boom")},
+        error_global,
+    );
+    try node_test.set_field(rt, failed, "error", failure);
+    const diagnostics = try node_test.field(rt, failed, "diagnostics");
+    _ = try node_shared.array_push(rt, diagnostics, txt(rt, "a note"));
+    const skipped = try add_record(rt, state, root, "test", "skips", "skipped");
+    try node_test.set_field(rt, skipped, "isSkip", value_module.true_value);
+    try node_test.set_field(rt, skipped, "skipMessage", txt(rt, "not now"));
+    const todo = try add_record(rt, state, root, "test", "later", "todo");
+    try node_test.set_field(rt, todo, "isTodo", value_module.true_value);
+    try node_test.set_field(rt, todo, "todoMessage", txt(rt, "write it"));
+    const todo_failed = try add_record(rt, state, root, "test", "todo fails", "todo");
+    try node_test.set_field(rt, todo_failed, "isTodo", value_module.true_value);
+    try node_test.set_field(rt, todo_failed, "todoFailed", value_module.true_value);
+    try node_test.set_field(rt, todo_failed, "error", txt(rt, "not yet"));
+    _ = try add_record(rt, state, root, "test", "cancelled one", "cancelled");
+    _ = try add_record(rt, state, root, "test", "filtered one", "filtered");
+    const expected = try add_record(rt, state, root, "test", "expected", "passed");
+    try node_test.set_field(rt, expected, "expectFailure", value_module.true_value);
+}
+
+test "reporters print every outcome in their form" {
+    //
+    // Spec, tap, dot and junit each print the same record tree and
+    // summary to the fake stdout, a log event prints in each form, and
+    // an unknown reporter name falls back to spec.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const reporters = [_][]const u8{ "spec", "tap", "dot", "junit", "bogus" };
+    for (reporters) |reporter| {
+        const state = try make_module_state(rt, &modules);
+        const lines = node_shared.make_array(rt);
+        node_shared.state_set(rt, state, "process", try fake_process(rt, reporter, lines));
+        const root = try node_shared.state_get(rt, state, "root");
+        try reporter_tree(rt, state, root);
+        const children = try node_test.field(rt, root, "children");
+        const count = try node_shared.array_length(rt, children);
+        var index: u64 = 0;
+        while (index < count) : (index += 1) {
+            const child = try node_shared.array_at(rt, children, index);
+            try node_test.queue_report(rt, state, child);
+        }
+        try node_test.queue_log(rt, state, root, txt(rt, "hello log"));
+        try node_test.flush_reporter(rt, state);
+        const counts = try node_test.count_records(rt, root);
+        try node_test.print_summary(rt, state, root, counts);
+        const written = try node_shared.array_length(rt, lines);
+        try testing.expect(written > 3);
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(testing.allocator);
+        var line_index: u64 = 0;
+        while (line_index < written) : (line_index += 1) {
+            const line = try node_shared.array_at(rt, lines, line_index);
+            const bytes = try node_test.string_bytes(rt, line);
+            defer node_test.free_bytes(rt, bytes);
+            try joined.appendSlice(testing.allocator, bytes);
+        }
+        if (std.mem.eql(u8, reporter, "tap")) {
+            try testing.expect(std.mem.indexOf(u8, joined.items, "TAP version 13") != null);
+            try testing.expect(std.mem.indexOf(u8, joined.items, "not ok") != null);
+            try testing.expect(std.mem.indexOf(u8, joined.items, "# SKIP") != null);
+        } else if (std.mem.eql(u8, reporter, "junit")) {
+            try testing.expect(std.mem.indexOf(u8, joined.items, "<testsuites") != null);
+            try testing.expect(std.mem.indexOf(u8, joined.items, "</testsuites>") != null);
+            try testing.expect(std.mem.indexOf(u8, joined.items, "&lt;one&gt;") != null);
+        } else if (std.mem.eql(u8, reporter, "dot")) {
+            try testing.expect(std.mem.indexOf(u8, joined.items, "Failed tests:") != null);
+            try testing.expect(std.mem.indexOf(u8, joined.items, "X") != null);
+        } else {
+            try testing.expect(std.mem.indexOf(u8, joined.items, "passes") != null);
+            try testing.expect(std.mem.indexOf(u8, joined.items, "hello log") != null);
+            try testing.expect(std.mem.indexOf(u8, joined.items, "failing tests") != null);
+        }
+    }
+}
+
+test "context methods follow node's edges" {
+    //
+    // Skip, todo, runOnly, log, signal, filePath and the mock getter
+    // work on a test context, plan validates its count, and waitFor
+    // resolves when its function stops throwing.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const state = try make_module_state(rt, &modules);
+    const lines = node_shared.make_array(rt);
+    node_shared.state_set(rt, state, "process", try fake_process(rt, "spec", lines));
+    const root = try node_shared.state_get(rt, state, "root");
+    const record = try node_test.make_record(rt, state, "test", txt(rt, "example"), root);
+    const context = try node_test.make_context(rt, state, record);
+    const signal = try prop(rt, context, "signal");
+    try testing.expect(value_module.is_object(signal));
+    const file_path = try prop(rt, context, "filePath");
+    try testing.expect(
+        value_module.is_string(file_path) or file_path == undefined_value,
+    );
+    const mock = try prop(rt, context, "mock");
+    try testing.expect(value_module.is_object(mock));
+    _ = call_method(rt, context, "log", &.{txt(rt, "a log line")}).value;
+    _ = call_method(rt, context, "diagnostic", &.{txt(rt, "a diagnostic")}).value;
+    try expect_coded_throw(
+        rt,
+        call_method(rt, context, "plan", &.{value_module.from_number(-1)}),
+        "ERR_OUT_OF_RANGE",
+        "count",
+    );
+    try expect_coded_throw(
+        rt,
+        call_method(rt, context, "plan", &.{txt(rt, "x")}),
+        "ERR_INVALID_ARG_TYPE",
+        "count",
+    );
+    try expect_coded_throw(
+        rt,
+        call_method(rt, context, "plan", &.{value_module.from_number(1.5)}),
+        "ERR_OUT_OF_RANGE",
+        "an integer",
+    );
+    try expect_coded_throw(
+        rt,
+        call_method(rt, context, "plan", &.{value_module.from_number(4294967296)}),
+        "ERR_OUT_OF_RANGE",
+        "4294967295",
+    );
+    const planned = call_method(rt, context, "plan", &.{value_module.from_number(0)});
+    try testing.expect(planned == .value);
+    try expect_coded_throw(
+        rt,
+        call_method(rt, context, "plan", &.{txt(rt, "x")}),
+        "ERR_TEST_FAILURE",
+        "cannot set plan more than once",
+    );
+    const waiting = call_method(
+        rt,
+        context,
+        "waitFor",
+        &.{node_shared.make_plain_function(
+            rt,
+            nothing_for_test,
+            "ready",
+            0,
+            node_shared.make_state(rt),
+        )},
+    ).value;
+    try testing.expect(value_module.is_object(waiting));
+    const skipped = try node_test.make_record(rt, state, "test", txt(rt, "skip me"), root);
+    const skip_context = try node_test.make_context(rt, state, skipped);
+    _ = call_method(rt, skip_context, "skip", &.{txt(rt, "because")}).value;
+    try testing.expect(try node_test.field_is_true(rt, skipped, "isSkip"));
+    const todo_record = try node_test.make_record(rt, state, "test", txt(rt, "todo me"), root);
+    const todo_context = try node_test.make_context(rt, state, todo_record);
+    _ = call_method(rt, todo_context, "todo", &.{txt(rt, "later")}).value;
+    try testing.expect(try node_test.field_is_true(rt, todo_record, "isTodo"));
+    _ = call_method(rt, context, "runOnly", &.{value_module.true_value}).value;
+    try testing.expect(try node_test.field_is_true(rt, record, "runOnly"));
+    const hooks = [_][]const u8{ "before", "after", "beforeEach", "afterEach" };
+    for (hooks) |name| {
+        const hook = try prop(rt, context, name);
+        try testing.expect(object.is_callable(hook));
+    }
+    const suite = try node_test.make_record(rt, state, "suite", txt(rt, "group"), root);
+    const suite_context = try node_test.make_context(rt, state, suite);
+    try testing.expectEqual(undefined_value, try prop(rt, suite_context, "runOnly"));
+    for (hooks) |name| {
+        try testing.expectEqual(undefined_value, try prop(rt, suite_context, name));
+    }
+}
+
+test "assert object registration and call assertions" {
+    //
+    // A registered assertion joins the assert object, the call
+    // assertions pass and fail as node's do, and bad targets throw.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const state = try make_module_state(rt, &modules);
+    const root = try node_shared.state_get(rt, state, "root");
+    const record = try node_test.make_record(rt, state, "test", txt(rt, "example"), root);
+    const context = try node_test.make_context(rt, state, record);
+    const custom = node_shared.make_plain_function(
+        rt,
+        nothing_for_test,
+        "isFine",
+        1,
+        node_shared.make_state(rt),
+    );
+    const global_assert = try node_shared.state_get(rt, state, "assertObject");
+    _ = call_method(rt, global_assert, "register", &.{ txt(rt, "isFine"), custom }).value;
+    try testing.expectEqual(undefined_value, try prop(rt, global_assert, "isFine"));
+    const assert_object = try prop(rt, context, "assert");
+    const registered = try prop(rt, assert_object, "isFine");
+    try testing.expect(object.is_callable(registered));
+    const mock = modules.export_of("node:test", "mock");
+    const spy = call_method(rt, mock, "fn", &.{}).value;
+    _ = call_value(rt, spy, &.{txt(rt, "a")}).value;
+    _ = call_value(rt, spy, &.{txt(rt, "b")}).value;
+    _ = call_method(rt, assert_object, "called", &.{spy}).value;
+    _ = call_method(
+        rt,
+        assert_object,
+        "callCount",
+        &.{ spy, value_module.from_number(2) },
+    ).value;
+    _ = call_method(
+        rt,
+        assert_object,
+        "nthCalledWith",
+        &.{ spy, value_module.from_number(1), txt(rt, "a") },
+    ).value;
+    _ = call_method(rt, assert_object, "lastCalledWith", &.{ spy, txt(rt, "b") }).value;
+    const wrong_nth = call_method(
+        rt,
+        assert_object,
+        "nthCalledWith",
+        &.{ spy, value_module.from_number(1), txt(rt, "z") },
+    );
+    try expect_coded_throw(rt, wrong_nth, "ERR_ASSERTION", "Expected call 1");
+    const wrong_last = call_method(
+        rt,
+        assert_object,
+        "lastCalledWith",
+        &.{ spy, txt(rt, "a") },
+    );
+    try expect_coded_throw(rt, wrong_last, "ERR_ASSERTION", "Expected call 2");
+    const not_mock = call_method(rt, assert_object, "called", &.{txt(rt, "x")});
+    try expect_coded_throw(rt, not_mock, "ERR_INVALID_ARG_TYPE", "fn");
+    const uncalled = call_method(rt, mock, "fn", &.{}).value;
+    const never = call_method(rt, assert_object, "called", &.{uncalled});
+    try expect_coded_throw(rt, never, "ERR_ASSERTION", "to have been called");
+}
+
+test "mock return forms, getter, setter and reset" {
+    //
+    // Resolved, rejected and thrown return forms, a mocked getter and
+    // setter, and reset clearing calls and implementations.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const mock = modules.export_of("node:test", "mock");
+    const made = call_method(rt, mock, "fn", &.{}).value;
+    const mock_object = try prop(rt, made, "mock");
+    _ = call_method(
+        rt,
+        mock_object,
+        "mockResolvedValue",
+        &.{value_module.from_number(7)},
+    ).value;
+    const resolved = call_value(rt, made, &.{}).value;
+    try testing.expect(value_module.is_object(resolved));
+    _ = call_method(
+        rt,
+        mock_object,
+        "mockRejectedValue",
+        &.{txt(rt, "no")},
+    ).value;
+    const rejected = call_value(rt, made, &.{}).value;
+    try testing.expect(value_module.is_object(rejected));
+    _ = call_method(rt, mock_object, "mockThrownValue", &.{txt(rt, "bang")}).value;
+    const thrown = call_value(rt, made, &.{});
+    try testing.expect(thrown.thrown != undefined_value);
+    const implementation = node_shared.make_plain_function(
+        rt,
+        greet_for_test,
+        "impl",
+        0,
+        node_shared.make_state(rt),
+    );
+    _ = call_method(rt, mock_object, "mockImplementation", &.{implementation}).value;
+    try testing.expectEqualStrings(
+        "hello",
+        try text_of(rt, call_value(rt, made, &.{}).value),
+    );
+    _ = call_method(rt, mock, "reset", &.{}).value;
+    const calls = try prop(rt, mock_object, "calls");
+    try testing.expectEqual(@as(u64, 4), try node_shared.array_length(rt, calls));
+    try testing.expectEqual(undefined_value, call_value(rt, made, &.{}).value);
+    _ = call_method(rt, mock_object, "resetCalls", &.{}).value;
+    try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, calls));
+    const target = object.create_plain_object(rt);
+    const getter = node_shared.make_plain_function(
+        rt,
+        greet_for_test,
+        "get label",
+        0,
+        node_shared.make_state(rt),
+    );
+    const setter = node_shared.make_plain_function(
+        rt,
+        nothing_for_test,
+        "set label",
+        1,
+        node_shared.make_state(rt),
+    );
+    const object_global = test_runtime.lookup(rt, "Object");
+    const descriptor = object.create_plain_object(rt);
+    try node_shared.set_property(rt, descriptor, "get", getter);
+    try node_shared.set_property(rt, descriptor, "set", setter);
+    try node_shared.set_property(rt, descriptor, "configurable", value_module.true_value);
+    _ = call_method(
+        rt,
+        object_global,
+        "defineProperty",
+        &.{ target, txt(rt, "label"), descriptor },
+    ).value;
+    const replacement = node_shared.make_plain_function(
+        rt,
+        mocked_for_test,
+        "replacement",
+        0,
+        node_shared.make_state(rt),
+    );
+    const getter_mock = call_method(
+        rt,
+        mock,
+        "getter",
+        &.{ target, txt(rt, "label"), replacement },
+    ).value;
+    try testing.expect(object.is_callable(getter_mock));
+    try testing.expectEqualStrings(
+        "mocked",
+        try text_of(rt, try prop(rt, target, "label")),
+    );
+    _ = call_method(rt, mock, "restoreAll", &.{}).value;
+    try testing.expectEqualStrings(
+        "hello",
+        try text_of(rt, try prop(rt, target, "label")),
+    );
+    const setter_mock = call_method(
+        rt,
+        mock,
+        "setter",
+        &.{ target, txt(rt, "label"), replacement },
+    ).value;
+    try testing.expect(object.is_callable(setter_mock));
+    try node_shared.set_property(rt, target, "label", txt(rt, "x"));
+    const setter_calls = try prop(rt, try prop(rt, setter_mock, "mock"), "calls");
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, setter_calls));
+    _ = call_method(rt, mock, "restoreAll", &.{}).value;
+}
+
+test "mock timers interval, runAll and fake Date" {
+    //
+    // An interval fires on tick and runAll, clearTimeout stops a timer,
+    // and the fake Date gives the faked time.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const mock = modules.export_of("node:test", "mock");
+    const timers = try prop(rt, mock, "timers");
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "now", value_module.from_number(10000));
+    _ = call_method(rt, timers, "enable", &.{options}).value;
+    defer _ = call_method(rt, timers, "reset", &.{}).value;
+    const log = node_shared.make_array(rt);
+    const state = node_shared.make_state(rt);
+    node_shared.state_set(rt, state, "log", log);
+    const callback = node_shared.make_plain_function(
+        rt,
+        record_for_test,
+        "callback",
+        0,
+        state,
+    );
+    const set_interval = test_runtime.lookup(rt, "setInterval");
+    const interval = call_value(
+        rt,
+        set_interval,
+        &.{ callback, value_module.from_number(100) },
+    ).value;
+    _ = call_method(rt, timers, "tick", &.{value_module.from_number(250)}).value;
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, log));
+    const clear_interval = test_runtime.lookup(rt, "clearInterval");
+    _ = call_value(rt, clear_interval, &.{interval}).value;
+    _ = call_method(rt, timers, "tick", &.{value_module.from_number(500)}).value;
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, log));
+    const set_timeout = test_runtime.lookup(rt, "setTimeout");
+    const handle = call_value(
+        rt,
+        set_timeout,
+        &.{ callback, value_module.from_number(1000) },
+    ).value;
+    _ = call_method(rt, handle, "unref", &.{}).value;
+    try testing.expectEqual(
+        value_module.true_value,
+        call_method(rt, handle, "hasRef", &.{}).value,
+    );
+    _ = call_method(rt, handle, "ref", &.{}).value;
+    _ = call_method(rt, timers, "runAll", &.{}).value;
+    try testing.expectEqual(@as(u64, 3), try node_shared.array_length(rt, log));
+    const date_global = test_runtime.lookup(rt, "Date");
+    const made = try function.construct(rt, date_global, &.{}, date_global);
+    const time = call_method(rt, made, "getTime", &.{}).value;
+    try testing.expect(value_module.to_number_unchecked(time) >= 10000);
+    const cleared = call_value(
+        rt,
+        set_timeout,
+        &.{ callback, value_module.from_number(10) },
+    ).value;
+    const clear_timeout = test_runtime.lookup(rt, "clearTimeout");
+    _ = call_value(rt, clear_timeout, &.{cleared}).value;
+    _ = call_method(rt, timers, "tick", &.{value_module.from_number(100)}).value;
+    try testing.expectEqual(@as(u64, 3), try node_shared.array_length(rt, log));
+    _ = call_method(rt, timers, "reset", &.{}).value;
+}
+
+test "run validates more options" {
+    //
+    // Glob patterns, execArgv, concurrency, cwd, env and shard options
+    // validate as node's do, and a valid set gives a TestsStream.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const run_function = modules.export_of("node:test", "run");
+    const cases = [_]struct { name: []const u8, value: Value, code: []const u8 }{
+        .{ .name = "globPatterns", .value = txt(rt, "x"), .code = "ERR_INVALID_ARG_TYPE" },
+        .{ .name = "execArgv", .value = txt(rt, "x"), .code = "ERR_INVALID_ARG_TYPE" },
+        .{
+            .name = "concurrency",
+            .value = txt(rt, "x"),
+            .code = "ERR_INVALID_ARG_TYPE",
+        },
+        .{ .name = "cwd", .value = value_module.from_number(1), .code = "ERR_INVALID_ARG_TYPE" },
+        .{ .name = "env", .value = txt(rt, "x"), .code = "ERR_INVALID_ARG_TYPE" },
+    };
+    for (cases) |case| {
+        const options = object.create_plain_object(rt);
+        try node_shared.set_property(rt, options, case.name, case.value);
+        try expect_coded_throw(
+            rt,
+            call_value(rt, run_function, &.{options}),
+            case.code,
+            case.name,
+        );
+    }
+    const shard = object.create_plain_object(rt);
+    try node_shared.set_property(rt, shard, "index", value_module.from_number(5));
+    try node_shared.set_property(rt, shard, "total", value_module.from_number(2));
+    const shard_options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, shard_options, "shard", shard);
+    const shard_outcome = call_value(rt, run_function, &.{shard_options});
+    try expect_coded_throw(
+        rt,
+        shard_outcome,
+        "ERR_OUT_OF_RANGE",
+        "options.shard.index",
+    );
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "files", node_shared.make_array(rt));
+    try node_shared.set_property(rt, options, "concurrency", value_module.true_value);
+    try node_shared.set_property(rt, options, "isolation", txt(rt, "none"));
+    const stream = call_value(rt, run_function, &.{options}).value;
+    try testing.expect(value_module.is_object(stream));
+    _ = call_method(rt, stream, "destroy", &.{}).value;
 }

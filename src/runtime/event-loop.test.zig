@@ -403,3 +403,21 @@ test "queued destroy hooks keep the loop alive until drained" {
         event_loop.drain_destroy_hooks(rt),
     );
 }
+
+test "the loop records its start and counts timer waits as idle" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    reset();
+    const a = native(rt, callback_a);
+    try testing.expectEqual(@as(u64, 0), rt.milestones.loop_start);
+    _ = event_loop.start_timer(rt, a, 20, undefined_value, false);
+    try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_event_loop(rt));
+    try testing.expectEqual(@as(u32, 1), calls);
+    try testing.expect(rt.milestones.loop_start > 0);
+    try testing.expect(rt.milestones.loop_idle_nanoseconds >= 5_000_000);
+    const started = rt.milestones.loop_start;
+    try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_event_loop(rt));
+    try testing.expectEqual(started, rt.milestones.loop_start);
+}

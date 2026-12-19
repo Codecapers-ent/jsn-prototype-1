@@ -1864,6 +1864,21 @@ pub fn begin_listen(rt: *Runtime, holder: Value) Thrown!void {
 }
 
 //
+// Adds the nanoseconds since `started`, read before a poll wait, to the
+// event loop idle time nodeTiming.idleTime and eventLoopUtilization read,
+// as node's loop counts its poll wait as idle. The work servicing what
+// became ready runs after the wait and is not counted.
+//
+pub fn record_poll_idle(rt: *Runtime, started: u64) void {
+    const now = platform_module.monotonic_nanoseconds(&rt.platform);
+    assert(started > 0);
+    if (now > started) {
+        rt.milestones.loop_idle_nanoseconds += now - started;
+    }
+    assert(rt.milestones.loop_idle_nanoseconds >= 0);
+}
+
+//
 // The poll hook the event loop calls once a turn with the longest it may
 // wait, in milliseconds, or -1 to wait until a socket is ready. It starts
 // pending listens and connects, polls the open sockets and servers, and
@@ -1925,18 +1940,24 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (polls.items.len == 0) {
         if (wait_milliseconds > 0) {
             const nanoseconds = @as(u64, @intCast(wait_milliseconds)) * std.time.ns_per_ms;
+            const wait_started = platform_module.monotonic_nanoseconds(&rt.platform);
             platform_module.sleep_nanoseconds(&rt.platform, nanoseconds);
+            record_poll_idle(rt, wait_started);
         } else if (wait_milliseconds < 0) {
             // Referenced sockets keep the loop alive but none wants
             // reading or writing, as a paused socket does not: wait a
             // turn instead of spinning, until a timer or signal the loop
             // also waits for changes what is wanted.
+            const wait_started = platform_module.monotonic_nanoseconds(&rt.platform);
             platform_module.sleep_nanoseconds(&rt.platform, 10 * std.time.ns_per_ms);
+            record_poll_idle(rt, wait_started);
         }
         return undefined_value;
     }
     const wait = poll_wait_milliseconds(rt, state, wait_milliseconds);
+    const poll_started = platform_module.monotonic_nanoseconds(&rt.platform);
     _ = platform_module.socket_poll(&rt.platform, polls.items, wait);
+    record_poll_idle(rt, poll_started);
     for (polls.items, owners.items) |poll, holder| {
         if (poll.ready == 0) {
             continue;

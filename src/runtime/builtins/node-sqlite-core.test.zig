@@ -1479,3 +1479,1220 @@ test "deserialize reads a Node produced image" {
     try reloaded.deserialize(image);
     try expect_scalar(reloaded, "SELECT count(*) FROM t", "4");
 }
+
+//
+// Checks the built-in scalar functions over text, blob, numeric and null inputs, the
+// printf conversions and flags, and the date and time functions with their modifiers.
+// Each row of the table is one query and the text of its one result cell.
+//
+test "scalar printf and date functions cover their inputs" {
+    const database = try open_database();
+    defer database.destroy();
+    const cases = [_][2][]const u8{
+        .{ "SELECT abs(-3)", "3" },
+        .{ "SELECT abs(-3.5)", "3.5" },
+        .{ "SELECT abs(NULL)", "NULL" },
+        .{ "SELECT coalesce(NULL,NULL,3)", "3" },
+        .{ "SELECT ifnull(NULL,'a')", "a" },
+        .{ "SELECT nullif(1,1)", "NULL" },
+        .{ "SELECT nullif(1,2)", "1" },
+        .{ "SELECT iif(1,'y','n')", "y" },
+        .{ "SELECT iif(0,'y')", "NULL" },
+        .{ "SELECT iif(NULL,'y','n')", "n" },
+        .{ "SELECT length('héllo')", "5" },
+        .{ "SELECT length(x'00ff01')", "3" },
+        .{ "SELECT length(12345)", "5" },
+        .{ "SELECT octet_length('héllo')", "6" },
+        .{ "SELECT lower('AbCÉ')", "abcÉ" },
+        .{ "SELECT upper('aBc')", "ABC" },
+        .{ "SELECT trim('  x  ')", "x" },
+        .{ "SELECT trim('xxhixx','x')", "hi" },
+        .{ "SELECT ltrim('aabaa','a')", "baa" },
+        .{ "SELECT rtrim('aabaa','a')", "aab" },
+        .{ "SELECT trim(NULL)", "NULL" },
+        .{ "SELECT substr('hello',2,3)", "ell" },
+        .{ "SELECT substr('hello',-2)", "lo" },
+        .{ "SELECT substr('hello',2,-1)", "h" },
+        .{ "SELECT substr('hello',0,3)", "he" },
+        .{ "SELECT substr('héllo',2,2)", "él" },
+        .{ "SELECT substring('hello',4)", "lo" },
+        .{ "SELECT substr(x'01020304',2,2)", "blob:0203" },
+        .{ "SELECT replace('aaa','a','bb')", "bbbbbb" },
+        .{ "SELECT replace('abc','','x')", "abc" },
+        .{ "SELECT instr('hello','ll')", "3" },
+        .{ "SELECT instr('hello','z')", "0" },
+        .{ "SELECT instr(x'0102',x'02')", "2" },
+        .{ "SELECT round(2.5)", "3.0" },
+        .{ "SELECT round(-2.5)", "-3.0" },
+        .{ "SELECT round(2.567,2)", "2.57" },
+        .{ "SELECT round('x')", "0.0" },
+        .{ "SELECT typeof(1)", "integer" },
+        .{ "SELECT typeof(1.5)", "real" },
+        .{ "SELECT typeof('x')", "text" },
+        .{ "SELECT typeof(x'01')", "blob" },
+        .{ "SELECT typeof(NULL)", "null" },
+        .{ "SELECT hex('AB')", "4142" },
+        .{ "SELECT hex(255)", "323535" },
+        .{ "SELECT hex(1.5)", "312E35" },
+        .{ "SELECT unhex('4142')", "blob:4142" },
+        .{ "SELECT unhex('41 42',' ')", "blob:4142" },
+        .{ "SELECT unhex('zz')", "NULL" },
+        .{ "SELECT unhex('414')", "NULL" },
+        .{ "SELECT quote('it''s')", "'it''s'" },
+        .{ "SELECT quote(1.5)", "1.5" },
+        .{ "SELECT quote(NULL)", "NULL" },
+        .{ "SELECT quote(1)", "1" },
+        .{ "SELECT length(randomblob(10))", "10" },
+        .{ "SELECT hex(zeroblob(3))", "000000" },
+        .{ "SELECT zeroblob(0)=''", "0" },
+        .{ "SELECT sign(-2.5)", "-1" },
+        .{ "SELECT sign(0)", "0" },
+        .{ "SELECT sign('x')", "NULL" },
+        .{ "SELECT char(72,105)", "Hi" },
+        .{ "SELECT char()=''", "1" },
+        .{ "SELECT char(233)", "é" },
+        .{ "SELECT unicode('éx')", "233" },
+        .{ "SELECT unicode('')", "NULL" },
+        .{ "SELECT likely(5)", "5" },
+        .{ "SELECT unlikely(6)", "6" },
+        .{ "SELECT likelihood(7,0.5)", "7" },
+        .{ "SELECT glob('a*','abc')", "1" },
+        .{ "SELECT glob('a*','Abc')", "0" },
+        .{ "SELECT like('a%','ABC')", "1" },
+        .{ "SELECT like('a\\%','a%','\\')", "1" },
+        .{ "SELECT sqlite_version() LIKE '3.%'", "1" },
+        .{ "SELECT length(sqlite_source_id())>0", "1" },
+        .{ "SELECT changes()", "0" },
+        .{ "SELECT total_changes()", "0" },
+        .{ "SELECT last_insert_rowid()", "0" },
+        .{ "SELECT max(1,5,3)", "5" },
+        .{ "SELECT min(1,5,3)", "1" },
+        .{ "SELECT max(1,NULL,3)", "NULL" },
+        .{ "SELECT min('b','a')", "a" },
+        .{ "SELECT max(1.5,2)", "2" },
+        .{ "SELECT printf('%d-%s-%f',42,'hi',1.5)", "42-hi-1.500000" },
+        .{ "SELECT printf('%05d|%-5d|%+d|% d',42,42,42,42)", "00042|42   |+42| 42" },
+        .{ "SELECT printf('%x %X %o',255,255,8)", "ff FF 10" },
+        .{
+            "SELECT printf('%e %E %g %G',12345.678,12345.678,0.0000123,1234567.0)",
+            "1.234568e+04 1.234568E+04 1.23e-05 1.23457E+06",
+        },
+        .{ "SELECT printf('%.2f %.0f %5.1f',3.14159,2.5,3.14)", "3.14 3   3.1" },
+        .{ "SELECT printf('%q','it''s')", "it''s" },
+        .{ "SELECT printf('%Q','it''s')", "'it''s'" },
+        .{ "SELECT printf('%w','a\"b')", "a\"\"b" },
+        .{ "SELECT printf('%%')", "%" },
+        .{ "SELECT printf('%s','x')", "x" },
+        .{ "SELECT printf('%s',NULL)", "" },
+        .{ "SELECT printf('%d','42x')", "42" },
+        .{ "SELECT printf('%i',-7)", "-7" },
+        .{ "SELECT printf('%u',-1)", "18446744073709551615" },
+        .{ "SELECT printf('%.*f',2,3.14159)", "3.14" },
+        .{ "SELECT printf('%*d',5,42)", "   42" },
+        .{ "SELECT printf('%s-%s','a')", "a-" },
+        .{ "SELECT printf('%10.3s|','hello')", "       hel|" },
+        .{ "SELECT printf('%-10.3s|','hello')", "hel       |" },
+        .{ "SELECT format('%d',9)", "9" },
+        .{ "SELECT printf('%#x %#o',255,8)", "0xff 010" },
+        .{ "SELECT date('2024-02-29')", "2024-02-29" },
+        .{ "SELECT date('2024-02-29','+1 day')", "2024-03-01" },
+        .{ "SELECT date('2024-01-31','+1 month')", "2024-03-02" },
+        .{ "SELECT date('2024-03-31','-1 month')", "2024-03-02" },
+        .{ "SELECT date('2024-01-15','+2 years','-3 days')", "2026-01-12" },
+        .{ "SELECT date('2024-01-15','start of month')", "2024-01-01" },
+        .{ "SELECT date('2024-01-15','start of year')", "2024-01-01" },
+        .{ "SELECT date('2024-01-17','weekday 0')", "2024-01-21" },
+        .{ "SELECT time('12:34:56')", "12:34:56" },
+        .{ "SELECT time('12:34:56','+90 minutes')", "14:04:56" },
+        .{ "SELECT time('23:30:00','+1 hour')", "00:30:00" },
+        .{ "SELECT datetime('2024-01-15 12:00:00','+1.5 hours')", "2024-01-15 13:30:00" },
+        .{ "SELECT datetime(0,'unixepoch')", "1970-01-01 00:00:00" },
+        .{ "SELECT datetime(1700000000,'unixepoch')", "2023-11-14 22:13:20" },
+        .{ "SELECT unixepoch('2024-01-15 00:00:00')", "1705276800" },
+        .{ "SELECT unixepoch('2024-01-15','+1 day')", "1705363200" },
+        .{ "SELECT julianday('2024-01-15')-julianday('2024-01-01')", "14.0" },
+        .{ "SELECT date(julianday('2024-06-15'))", "2024-06-15" },
+        .{ "SELECT strftime('%Y-%m-%d %H:%M:%S','2024-06-15 13:14:15')", "2024-06-15 13:14:15" },
+        .{ "SELECT strftime('%s','1970-01-02')", "86400" },
+        .{ "SELECT strftime('%f','2024-01-15 00:00:00.500')", "00.500" },
+        .{ "SELECT strftime('%%Y','2024-01-15')", "%Y" },
+        .{ "SELECT date('now') IS NOT NULL", "1" },
+        .{ "SELECT date('bogus')", "NULL" },
+        .{ "SELECT date('2024-13-01')", "NULL" },
+        .{ "SELECT time('25:00:00')", "NULL" },
+        .{ "SELECT datetime('2024-01-15T10:00:00')", "2024-01-15 10:00:00" },
+        .{
+            "SELECT timediff('2024-01-02 03:04:05','2024-01-01 00:00:00')",
+            "+0000-00-01 03:04:05.000",
+        },
+        .{ "SELECT date('2024-01-15','localtime') IS NOT NULL", "1" },
+        .{ "SELECT date('2024-01-15','utc')", "2024-01-15" },
+        .{ "SELECT unixepoch() > 1700000000", "1" },
+        .{ "SELECT julianday('now') > 2460000", "1" },
+        .{ "SELECT strftime('%Y','now') >= '2024'", "1" },
+    };
+    for (cases) |case| {
+        try expect_scalar(database, case[0], case[1]);
+    }
+}
+
+//
+// Checks expression evaluation: arithmetic, comparison, logic, case, cast, pattern
+// matching, collations, subqueries, compound selects, common table expressions and
+// aggregates with distinct and filter clauses. Each row of the table is one query and
+// the text of its one result cell.
+//
+test "expressions and select forms cover their branches" {
+    const database = try open_database();
+    defer database.destroy();
+    const cases = [_][2][]const u8{
+        .{ "SELECT 1+2*3", "7" },
+        .{ "SELECT (1+2)*3", "9" },
+        .{ "SELECT 7/2", "3" },
+        .{ "SELECT 7.0/2", "3.5" },
+        .{ "SELECT 7%3", "1" },
+        .{ "SELECT -7%3", "-1" },
+        .{ "SELECT 1<<4", "16" },
+        .{ "SELECT 256>>4", "16" },
+        .{ "SELECT 5&3", "1" },
+        .{ "SELECT 5|3", "7" },
+        .{ "SELECT ~5", "-6" },
+        .{ "SELECT 1=1.0", "1" },
+        .{ "SELECT 1='1'", "0" },
+        .{ "SELECT 'a'<'b'", "1" },
+        .{ "SELECT NULL=NULL", "NULL" },
+        .{ "SELECT NULL IS NULL", "1" },
+        .{ "SELECT 1 IS NOT NULL", "1" },
+        .{ "SELECT 1 IS 1.0", "1" },
+        .{ "SELECT NULL ISNULL", "1" },
+        .{ "SELECT 1 NOTNULL", "1" },
+        .{ "SELECT NOT 0", "1" },
+        .{ "SELECT NOT NULL", "NULL" },
+        .{ "SELECT 1 AND NULL", "NULL" },
+        .{ "SELECT 0 AND NULL", "0" },
+        .{ "SELECT 1 OR NULL", "1" },
+        .{ "SELECT 0 OR NULL", "NULL" },
+        .{ "SELECT 'a'||'b'||1", "ab1" },
+        .{ "SELECT 'a'||NULL", "NULL" },
+        .{ "SELECT hex(x'01'||x'02')", "0102" },
+        .{ "SELECT + '3'", "3" },
+        .{ "SELECT -'3.5'", "-3.5" },
+        .{ "SELECT +'x'", "x" },
+        .{ "SELECT CASE WHEN 1>2 THEN 'a' WHEN 2>1 THEN 'b' ELSE 'c' END", "b" },
+        .{ "SELECT CASE 2 WHEN 1 THEN 'a' WHEN 2 THEN 'b' END", "b" },
+        .{ "SELECT CASE 9 WHEN 1 THEN 'a' END", "NULL" },
+        .{ "SELECT CAST('123' AS INTEGER)", "123" },
+        .{ "SELECT CAST('1.9' AS INTEGER)", "1" },
+        .{ "SELECT CAST(1.9 AS TEXT)", "1.9" },
+        .{ "SELECT CAST('x' AS INTEGER)", "0" },
+        .{ "SELECT CAST(x'3132' AS TEXT)", "12" },
+        .{ "SELECT CAST('2024' AS REAL)", "2024.0" },
+        .{ "SELECT CAST(1 AS BLOB)", "blob:31" },
+        .{ "SELECT CAST('1e3' AS NUMERIC)", "1000" },
+        .{ "SELECT CAST(NULL AS INTEGER)", "NULL" },
+        .{ "SELECT CAST(' 42 ' AS INTEGER)", "42" },
+        .{ "SELECT CAST(9223372036854775807 AS TEXT)", "9223372036854775807" },
+        .{ "SELECT 0x10", "16" },
+        .{ "SELECT 1e3", "1000.0" },
+        .{ "SELECT .5", "0.5" },
+        .{ "SELECT 5.", "5.0" },
+        .{ "SELECT 1_000", "1000" },
+        .{ "SELECT TRUE", "1" },
+        .{ "SELECT FALSE", "0" },
+        .{ "SELECT 'it''s'", "it's" },
+        .{ "SELECT x''=''", "0" },
+        .{ "SELECT 2 BETWEEN 1 AND 3", "1" },
+        .{ "SELECT 2 NOT BETWEEN 1 AND 3", "0" },
+        .{ "SELECT NULL BETWEEN 1 AND 3", "NULL" },
+        .{ "SELECT 'b' BETWEEN 'a' AND 'c'", "1" },
+        .{ "SELECT 2 IN (1,2,3)", "1" },
+        .{ "SELECT 5 NOT IN (1,2)", "1" },
+        .{ "SELECT NULL IN (1,2)", "NULL" },
+        .{ "SELECT 1 IN (NULL)", "NULL" },
+        .{ "SELECT 1 IN ()", "0" },
+        .{ "SELECT 'abc' LIKE 'a%'", "1" },
+        .{ "SELECT 'abc' NOT LIKE 'a%'", "0" },
+        .{ "SELECT 'a_c' LIKE 'a\\_c' ESCAPE '\\'", "1" },
+        .{ "SELECT 'abc' GLOB 'a?c'", "1" },
+        .{ "SELECT 'abc' NOT GLOB 'a?c'", "0" },
+        .{ "SELECT 'a1' GLOB 'a[0-9]'", "1" },
+        .{ "SELECT 'a1' GLOB 'a[^0-9]'", "0" },
+        .{ "SELECT 'A'='a' COLLATE NOCASE", "1" },
+        .{ "SELECT 'a ' = 'a' COLLATE RTRIM", "1" },
+        .{ "SELECT 'a' < 'B' COLLATE NOCASE", "1" },
+        .{ "SELECT 'é' > 'e'", "1" },
+        .{ "SELECT EXISTS (SELECT 1)", "1" },
+        .{ "SELECT EXISTS (SELECT 1 WHERE 0)", "0" },
+        .{ "SELECT (SELECT 42)", "42" },
+        .{ "SELECT 1 IN (SELECT 1 UNION SELECT 2)", "1" },
+        .{ "SELECT 1/0", "NULL" },
+        .{ "SELECT 1%0", "NULL" },
+        .{ "SELECT CURRENT_DATE IS NOT NULL", "1" },
+        .{ "SELECT length(CURRENT_TIME)", "8" },
+        .{ "SELECT length(CURRENT_TIMESTAMP)", "19" },
+        .{ "SELECT DISTINCT 1", "1" },
+        .{ "SELECT count(*) FROM (VALUES (1),(2),(3))", "3" },
+        .{ "SELECT sum(column1) FROM (VALUES (1),(2))", "3" },
+        .{ "SELECT group_concat(column1,'-') FROM (VALUES ('a'),('b'))", "a-b" },
+        .{ "SELECT * FROM (VALUES (1,'a'),(2,'b')) ORDER BY 1 DESC LIMIT 1", "2|b" },
+        .{ "SELECT column2 FROM (VALUES (1,'a'))", "a" },
+        .{ "SELECT 1 UNION SELECT 1", "1" },
+        .{ "SELECT count(*) FROM (SELECT 1 UNION ALL SELECT 1)", "2" },
+        .{ "SELECT 1 INTERSECT SELECT 1", "1" },
+        .{ "SELECT count(*) FROM (SELECT 1 EXCEPT SELECT 1)", "0" },
+        .{ "WITH x AS (SELECT 5 AS v) SELECT v FROM x", "5" },
+        .{
+            "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 " ++
+                "FROM c WHERE n<5) SELECT sum(n) FROM c",
+            "15",
+        },
+        .{ "WITH x(a,b) AS (VALUES (1,2)) SELECT a+b FROM x", "3" },
+        .{ "WITH x AS MATERIALIZED (SELECT 3 AS v) SELECT v FROM x", "3" },
+        .{ "WITH x AS NOT MATERIALIZED (SELECT 4 AS v) SELECT v FROM x", "4" },
+        .{
+            "SELECT sum(x) FILTER (WHERE x>1) FROM (SELECT 1 AS x " ++
+                "UNION ALL SELECT 2 UNION ALL SELECT 3)",
+            "5",
+        },
+        .{
+            "SELECT count(DISTINCT x) FROM (SELECT 1 AS x UNION ALL SELECT 1 UNION ALL SELECT 2)",
+            "2",
+        },
+        .{ "SELECT avg(x) FROM (SELECT 1 AS x UNION ALL SELECT 2)", "1.5" },
+        .{ "SELECT total(x) FROM (SELECT NULL AS x)", "0.0" },
+        .{ "SELECT sum(x) FROM (SELECT NULL AS x)", "NULL" },
+        .{ "SELECT count(x) FROM (SELECT NULL AS x)", "0" },
+        .{ "SELECT min(x),max(x) FROM (SELECT 3 AS x UNION ALL SELECT 1)", "1|3" },
+        .{ "SELECT group_concat(x) FROM (SELECT 'a' AS x UNION ALL SELECT 'b')", "a,b" },
+        .{ "SELECT string_agg(x,',') FROM (SELECT 'a' AS x UNION ALL SELECT 'b')", "a,b" },
+        .{
+            "SELECT x FROM (SELECT NULL AS x UNION ALL SELECT 1 UNION ALL " ++
+                "SELECT 2) ORDER BY x NULLS LAST LIMIT 1 OFFSET 2",
+            "NULL",
+        },
+        .{
+            "SELECT x FROM (SELECT NULL AS x UNION ALL SELECT 1) " ++
+                "ORDER BY x DESC NULLS FIRST LIMIT 1",
+            "NULL",
+        },
+        .{ "SELECT count(*) FROM (SELECT 1 LIMIT -1)", "1" },
+    };
+    for (cases) |case| {
+        try expect_scalar(database, case[0], case[1]);
+    }
+}
+
+//
+// Checks joins of every kind, grouping with having, ordering terms and limits over
+// two small tables whose rows are known.
+//
+test "joins grouping and ordering cover their forms" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE dept(id INTEGER PRIMARY KEY, name TEXT);" ++
+            "CREATE TABLE emp(id INTEGER PRIMARY KEY, dept_id INT, name TEXT, pay INT);" ++
+            "INSERT INTO dept VALUES (1, 'eng'), (2, 'ops'), (3, 'empty');" ++
+            "INSERT INTO emp VALUES (1, 1, 'amy', 10), (2, 1, 'bob', 20)," ++
+            " (3, 2, 'cat', 30), (4, NULL, 'dan', 40)",
+    );
+    try expect_rows(
+        database,
+        "SELECT emp.name, dept.name FROM emp JOIN dept ON dept.id = emp.dept_id" ++
+            " ORDER BY emp.id",
+        &.{ "amy|eng", "bob|eng", "cat|ops" },
+    );
+    try expect_rows(
+        database,
+        "SELECT emp.name, dept.name FROM emp LEFT JOIN dept ON dept.id = emp.dept_id" ++
+            " ORDER BY emp.id",
+        &.{ "amy|eng", "bob|eng", "cat|ops", "dan|NULL" },
+    );
+    try expect_rows(
+        database,
+        "SELECT dept.name, emp.name FROM emp RIGHT JOIN dept ON dept.id = emp.dept_id" ++
+            " ORDER BY dept.id, emp.id",
+        &.{ "eng|amy", "eng|bob", "ops|cat", "empty|NULL" },
+    );
+    try expect_rows(
+        database,
+        "SELECT count(*) FROM emp FULL JOIN dept ON dept.id = emp.dept_id",
+        &.{"5"},
+    );
+    try expect_rows(
+        database,
+        "SELECT count(*) FROM emp CROSS JOIN dept",
+        &.{"12"},
+    );
+    try expect_rows(
+        database,
+        "SELECT a.name, b.name FROM emp a JOIN emp b ON a.dept_id = b.dept_id" ++
+            " AND a.id < b.id ORDER BY a.id",
+        &.{"amy|bob"},
+    );
+    try database.exec(
+        "CREATE TABLE pair(dept_id INT, tag TEXT); INSERT INTO pair VALUES (1, 'x')",
+    );
+    try expect_rows(
+        database,
+        "SELECT emp.name, pair.tag FROM emp JOIN pair USING (dept_id) ORDER BY emp.id",
+        &.{ "amy|x", "bob|x" },
+    );
+    try expect_rows(
+        database,
+        "SELECT count(*) FROM emp NATURAL JOIN pair",
+        &.{"2"},
+    );
+    try expect_rows(
+        database,
+        "SELECT dept_id, count(*), sum(pay) FROM emp GROUP BY dept_id" ++
+            " HAVING count(*) > 1 ORDER BY dept_id",
+        &.{"1|2|30"},
+    );
+    try expect_rows(
+        database,
+        "SELECT dept_id, count(*) AS n FROM emp GROUP BY dept_id ORDER BY n DESC, dept_id",
+        &.{ "1|2", "NULL|1", "2|1" },
+    );
+    try expect_rows(
+        database,
+        "SELECT DISTINCT dept_id FROM emp ORDER BY dept_id",
+        &.{ "NULL", "1", "2" },
+    );
+    try expect_rows(
+        database,
+        "SELECT name FROM emp ORDER BY pay DESC LIMIT 2 OFFSET 1",
+        &.{ "cat", "bob" },
+    );
+    try expect_rows(
+        database,
+        "SELECT name FROM emp WHERE dept_id IN (SELECT id FROM dept WHERE name = 'eng')" ++
+            " ORDER BY id",
+        &.{ "amy", "bob" },
+    );
+    try expect_rows(
+        database,
+        "SELECT name, (SELECT name FROM dept WHERE dept.id = emp.dept_id) FROM emp" ++
+            " ORDER BY id",
+        &.{ "amy|eng", "bob|eng", "cat|ops", "dan|NULL" },
+    );
+    try expect_rows(
+        database,
+        "SELECT * FROM (SELECT name, pay FROM emp WHERE pay >= 30) ORDER BY pay",
+        &.{ "cat|30", "dan|40" },
+    );
+    try expect_rows(
+        database,
+        "SELECT name FROM emp WHERE EXISTS (SELECT 1 FROM dept WHERE dept.id = emp.dept_id)" ++
+            " ORDER BY id",
+        &.{ "amy", "bob", "cat" },
+    );
+    try expect_rows(
+        database,
+        "SELECT pay, count(*) FROM emp GROUP BY pay ORDER BY 1 DESC LIMIT 1 + 1",
+        &.{ "40|1", "30|1" },
+    );
+}
+
+//
+// Checks insert, update and delete in their conflict, returning, upsert and
+// from-clause forms, with the row counts each statement records.
+//
+test "data statements cover conflict and returning forms" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT UNIQUE, n INT DEFAULT 7);" ++
+            "INSERT INTO t(id, name) VALUES (1, 'one')",
+    );
+    try expect_scalar(database, "SELECT n FROM t WHERE id = 1", "7");
+    try database.exec("INSERT OR IGNORE INTO t VALUES (1, 'uno', 1), (2, 'two', 2)");
+    try expect_scalar(database, "SELECT count(*) FROM t", "2");
+    try database.exec("INSERT OR REPLACE INTO t VALUES (1, 'uno', 11)");
+    try expect_rows(database, "SELECT id, name, n FROM t ORDER BY id", &.{
+        "1|uno|11",
+        "2|two|2",
+    });
+    try database.exec("REPLACE INTO t(id, name, n) VALUES (2, 'dos', 22)");
+    try expect_scalar(database, "SELECT name FROM t WHERE id = 2", "dos");
+    try database.exec(
+        "INSERT INTO t VALUES (3, 'tres', 3) ON CONFLICT(id) DO NOTHING",
+    );
+    try database.exec(
+        "INSERT INTO t VALUES (3, 'three', 33)" ++
+            " ON CONFLICT(id) DO UPDATE SET name = excluded.name, n = excluded.n" ++
+            " WHERE excluded.n > t.n",
+    );
+    try expect_rows(database, "SELECT name, n FROM t WHERE id = 3", &.{"three|33"});
+    try database.exec(
+        "INSERT INTO t VALUES (3, 'x', 1) ON CONFLICT(id) DO UPDATE SET n = 99" ++
+            " WHERE excluded.n > t.n",
+    );
+    try expect_scalar(database, "SELECT n FROM t WHERE id = 3", "33");
+    try expect_rows(
+        database,
+        "INSERT INTO t(id, name) VALUES (4, 'four') RETURNING id, name, n",
+        &.{"4|four|7"},
+    );
+    try expect_rows(
+        database,
+        "UPDATE t SET n = n + 1 WHERE id IN (1, 2) RETURNING id, n",
+        &.{ "1|12", "2|23" },
+    );
+    try database.exec("CREATE TABLE bump(id INT, add INT); INSERT INTO bump VALUES (1, 100)");
+    try database.exec(
+        "UPDATE t SET n = n + bump.add FROM bump WHERE bump.id = t.id",
+    );
+    try expect_scalar(database, "SELECT n FROM t WHERE id = 1", "112");
+    try expect_rows(
+        database,
+        "DELETE FROM t WHERE id = 4 RETURNING id, name",
+        &.{"4|four"},
+    );
+    try database.exec("INSERT INTO t(id, name) SELECT id + 10, name || 'x' FROM t WHERE id = 1");
+    try expect_scalar(database, "SELECT name FROM t WHERE id = 11", "unox");
+    try database.exec("CREATE TABLE d(a INT DEFAULT 5, b TEXT DEFAULT 'hi')");
+    try database.exec("INSERT INTO d DEFAULT VALUES");
+    try expect_rows(database, "SELECT a, b FROM d", &.{"5|hi"});
+    try expect_scalar(database, "SELECT changes()", "1");
+    try database.exec("UPDATE OR IGNORE t SET name = 'dos' WHERE id = 1");
+    try expect_scalar(database, "SELECT name FROM t WHERE id = 1", "uno");
+    try database.exec("DELETE FROM t WHERE id = 11");
+    try expect_scalar(database, "SELECT total_changes() > 0", "1");
+}
+
+//
+// Checks schema statements: index forms, views, temporary objects, alter table in
+// each form, drop with if exists, and the sqlite_master rows they leave.
+//
+test "schema statements cover index view and alter forms" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b INT, c TEXT);" ++
+            "INSERT INTO t VALUES (1, 'x', 10, 'p'), (2, 'y', 20, 'q'), (3, 'x', 30, 'r')",
+    );
+    try database.exec("CREATE INDEX i_a ON t(a)");
+    try database.exec("CREATE UNIQUE INDEX i_b ON t(b) WHERE b > 0");
+    try database.exec("CREATE INDEX i_expr ON t(lower(a), b DESC)");
+    try database.exec("CREATE INDEX i_collate ON t(a COLLATE NOCASE)");
+    try expect_rows(
+        database,
+        "SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name",
+        &.{ "i_a", "i_b", "i_collate", "i_expr" },
+    );
+    try database.exec("DROP INDEX i_a");
+    try database.exec("DROP INDEX IF EXISTS i_a");
+    try database.exec("CREATE VIEW v AS SELECT id, a FROM t WHERE b >= 20");
+    try expect_rows(database, "SELECT id, a FROM v ORDER BY id", &.{ "2|y", "3|x" });
+    try database.exec("CREATE TEMP TABLE tmp_t(x INT); INSERT INTO tmp_t VALUES (9)");
+    try expect_scalar(database, "SELECT x FROM tmp_t", "9");
+    try database.exec("CREATE TEMP VIEW tmp_v AS SELECT x + 1 AS y FROM tmp_t");
+    try expect_scalar(database, "SELECT y FROM tmp_v", "10");
+    try database.exec("ALTER TABLE t ADD COLUMN d INT DEFAULT 42");
+    try expect_scalar(database, "SELECT d FROM t WHERE id = 1", "42");
+    try database.exec("ALTER TABLE t RENAME COLUMN c TO label");
+    try expect_scalar(database, "SELECT label FROM t WHERE id = 2", "q");
+    try database.exec("ALTER TABLE t DROP COLUMN d");
+    try database.exec("ALTER TABLE t RENAME TO t2");
+    try expect_scalar(database, "SELECT count(*) FROM t2", "3");
+    try expect_rows(
+        database,
+        "SELECT name FROM sqlite_master WHERE name IN ('t', 't2') ORDER BY name",
+        &.{"t2"},
+    );
+    try database.exec("DROP VIEW v");
+    try database.exec("DROP TABLE IF EXISTS nope");
+    try database.exec("CREATE TABLE IF NOT EXISTS t2(a)");
+    try database.exec("DROP TABLE t2");
+    try expect_scalar(
+        database,
+        "SELECT count(*) FROM sqlite_master WHERE name = 't2'",
+        "0",
+    );
+}
+
+//
+// Checks foreign key actions, check and generated columns, strict and without-rowid
+// tables, autoincrement and table-level conflict clauses.
+//
+test "constraints cover foreign key actions and table options" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("PRAGMA foreign_keys = ON");
+    try database.exec(
+        "CREATE TABLE parent(id INTEGER PRIMARY KEY, code TEXT UNIQUE);" ++
+            "CREATE TABLE child(id INTEGER PRIMARY KEY," ++
+            " parent_id INT REFERENCES parent(id) ON DELETE CASCADE ON UPDATE CASCADE," ++
+            " code TEXT REFERENCES parent(code) ON DELETE SET NULL);" ++
+            "INSERT INTO parent VALUES (1, 'a'), (2, 'b');" ++
+            "INSERT INTO child VALUES (1, 1, 'a'), (2, 2, 'b')",
+    );
+    try database.exec("UPDATE parent SET id = 10 WHERE id = 1");
+    try expect_scalar(database, "SELECT parent_id FROM child WHERE id = 1", "10");
+    try database.exec("DELETE FROM parent WHERE id = 10");
+    try expect_scalar(database, "SELECT count(*) FROM child", "1");
+    try database.exec(
+        "CREATE TABLE note(id INTEGER PRIMARY KEY," ++
+            " code TEXT REFERENCES parent(code) ON DELETE SET NULL);" ++
+            "INSERT INTO note VALUES (1, 'b')",
+    );
+    try database.exec("DELETE FROM parent WHERE code = 'b'");
+    try expect_rows(database, "SELECT code FROM note", &.{"NULL"});
+    try expect_scalar(database, "SELECT count(*) FROM child", "0");
+    try database.exec(
+        "CREATE TABLE gen(a INT, b INT GENERATED ALWAYS AS (a * 2) STORED," ++
+            " c INT GENERATED ALWAYS AS (a + 1) VIRTUAL);" ++
+            "INSERT INTO gen(a) VALUES (21)",
+    );
+    try expect_rows(database, "SELECT a, b, c FROM gen", &.{"21|42|22"});
+    try database.exec("UPDATE gen SET a = 10");
+    try expect_rows(database, "SELECT b, c FROM gen", &.{"20|11"});
+    try database.exec(
+        "CREATE TABLE wr(a TEXT, b INT, val TEXT, PRIMARY KEY (a, b)) WITHOUT ROWID;" ++
+            "INSERT INTO wr VALUES ('x', 2, 'two'), ('x', 1, 'one'), ('a', 9, 'nine')",
+    );
+    try expect_rows(database, "SELECT a, b FROM wr", &.{ "a|9", "x|1", "x|2" });
+    try database.exec(
+        "CREATE TABLE st(a INT, b TEXT, c REAL, d BLOB, e ANY) STRICT",
+    );
+    try database.exec("INSERT INTO st VALUES (1, 'x', 1.5, x'01', 'any')");
+    try expect_exec_error(
+        database,
+        "INSERT INTO st(a) VALUES ('text')",
+        3091,
+        "cannot store TEXT value in INT column st.a",
+    );
+    try database.exec(
+        "CREATE TABLE auto(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT);" ++
+            "INSERT INTO auto(v) VALUES ('a'), ('b'); DELETE FROM auto WHERE id = 2;" ++
+            "INSERT INTO auto(v) VALUES ('c')",
+    );
+    try expect_scalar(database, "SELECT id FROM auto WHERE v = 'c'", "3");
+    try expect_scalar(database, "SELECT seq FROM sqlite_sequence WHERE name = 'auto'", "3");
+    try database.exec(
+        "CREATE TABLE oc(a INT UNIQUE ON CONFLICT IGNORE, b TEXT);" ++
+            "INSERT INTO oc VALUES (1, 'one')",
+    );
+    try expect_rows(database, "SELECT a, b FROM oc", &.{"1|one"});
+    try database.exec(
+        "CREATE TABLE ck(a INT CHECK (a > 0), b INT, CHECK (b < a));" ++
+            "INSERT INTO ck VALUES (5, 3)",
+    );
+    try expect_exec_error(
+        database,
+        "INSERT INTO ck VALUES (5, 9)",
+        275,
+        "CHECK constraint failed: b < a",
+    );
+}
+
+//
+// Checks error codes and messages for name, constraint, syntax and argument
+// failures across prepare and exec.
+//
+test "errors cover name constraint and syntax failures" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT UNIQUE," ++
+            " c INT NOT NULL CHECK (c > 0));" ++
+            "INSERT INTO t VALUES (1, 'x', 1);" ++
+            "CREATE TABLE u(a INT REFERENCES t(a));" ++
+            "PRAGMA foreign_keys = ON",
+    );
+    const prepare_cases = [_][3][]const u8{
+        .{ "SELECT nope FROM t", "1", "no such column: nope" },
+        .{ "SELECT t.nope FROM t", "1", "no such column: t.nope" },
+        .{ "SELECT a FROM t JOIN u ON 1 = 1", "1", "ambiguous column name: a" },
+        .{ "SELECT nosuchfn(1)", "1", "no such function: nosuchfn" },
+        .{ "SELECT abs(1, 2)", "1", "wrong number of arguments to function abs()" },
+        .{ "SELECT count(1, 2)", "1", "wrong number of arguments to function count()" },
+        .{ "WITH x AS (SELECT 1) SELECT * FROM y", "1", "no such table: y" },
+        .{
+            "SELECT * FROM t ORDER BY 9",
+            "1",
+            "1st ORDER BY term out of range - should be between 1 and 3",
+        },
+        .{ "VALUES (1), (1, 2)", "1", "all VALUES must have the same number of terms" },
+        .{ "SELECT sum(*) FROM t", "1", "wrong number of arguments to function sum()" },
+    };
+    for (prepare_cases) |case| {
+        const code = try std.fmt.parseInt(i32, case[1], 10);
+        try expect_prepare_error(database, case[0], code, case[2]);
+    }
+    const exec_cases = [_][3][]const u8{
+        .{ "INSERT INTO t VALUES (1, 'y', 2)", "1555", "UNIQUE constraint failed: t.a" },
+        .{ "INSERT INTO t VALUES (2, 'x', 2)", "2067", "UNIQUE constraint failed: t.b" },
+        .{ "INSERT INTO t VALUES (2, 'y', NULL)", "1299", "NOT NULL constraint failed: t.c" },
+        .{ "INSERT INTO t VALUES (2, 'y', -1)", "275", "CHECK constraint failed: c > 0" },
+        .{ "INSERT INTO t VALUES (2)", "1", "table t has 3 columns but 1 values were supplied" },
+        .{ "INSERT INTO t(nope) VALUES (1)", "1", "table t has no column named nope" },
+        .{ "INSERT INTO nope VALUES (1)", "1", "no such table: nope" },
+        .{ "CREATE TABLE t(a)", "1", "table t already exists" },
+        .{ "CREATE TABLE w(a, a)", "1", "duplicate column name: a" },
+        .{ "CREATE INDEX i ON t(nope)", "1", "no such column: nope" },
+        .{ "DROP TABLE nope", "1", "no such table: nope" },
+        .{ "DROP INDEX nope", "1", "no such index: nope" },
+        .{ "DROP VIEW t", "1", "use DROP TABLE to delete table t" },
+        .{ "INSERT INTO u VALUES (99)", "787", "FOREIGN KEY constraint failed" },
+        .{ "CREATE TABLE w3(a) WITHOUT ROWID", "1", "PRIMARY KEY missing on table w3" },
+        .{
+            "ALTER TABLE t ADD COLUMN d INT NOT NULL",
+            "1",
+            "Cannot add a NOT NULL column with default value NULL",
+        },
+        .{ "ALTER TABLE t ADD COLUMN d INT UNIQUE", "1", "Cannot add a UNIQUE column" },
+    };
+    for (exec_cases) |case| {
+        const code = try std.fmt.parseInt(i32, case[1], 10);
+        try expect_exec_error(database, case[0], code, case[2]);
+    }
+}
+
+//
+// Checks pragma reads and writes in sequence, so a stored value is read back after
+// each write, and the list pragmas name their entries.
+//
+test "pragmas store and read back their values" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE t(a INT PRIMARY KEY, b TEXT); CREATE INDEX i ON t(b);" ++
+            "CREATE VIEW v AS SELECT a FROM t",
+    );
+    const cases = [_][2][]const u8{
+        .{ "PRAGMA application_id", "0" },
+        .{ "PRAGMA auto_vacuum", "0" },
+        .{ "PRAGMA automatic_index", "1" },
+        .{ "PRAGMA busy_timeout", "0" },
+        .{ "PRAGMA cache_size", "-2000" },
+        .{ "PRAGMA cell_size_check", "0" },
+        .{ "PRAGMA checkpoint_fullfsync", "0" },
+        .{ "PRAGMA data_version", "1" },
+        .{ "PRAGMA defer_foreign_keys", "0" },
+        .{ "PRAGMA encoding", "UTF-8" },
+        .{ "PRAGMA foreign_keys", "1" },
+        .{ "PRAGMA freelist_count", "0" },
+        .{ "PRAGMA fullfsync", "0" },
+        .{ "PRAGMA ignore_check_constraints", "0" },
+        .{ "PRAGMA journal_size_limit", "-1" },
+        .{ "PRAGMA locking_mode", "normal" },
+        .{ "PRAGMA max_page_count", "4294967294" },
+        .{ "PRAGMA page_size", "4096" },
+        .{ "PRAGMA query_only", "0" },
+        .{ "PRAGMA read_uncommitted", "0" },
+        .{ "PRAGMA recursive_triggers", "0" },
+        .{ "PRAGMA reverse_unordered_selects", "0" },
+        .{ "PRAGMA secure_delete", "0" },
+        .{ "PRAGMA synchronous", "2" },
+        .{ "PRAGMA temp_store", "0" },
+        .{ "PRAGMA trusted_schema", "1" },
+        .{ "PRAGMA user_version", "0" },
+        .{ "PRAGMA wal_autocheckpoint", "1000" },
+        .{ "PRAGMA cache_size = -500", "" },
+        .{ "PRAGMA cache_size", "-500" },
+        .{ "PRAGMA busy_timeout = 5000", "" },
+        .{ "PRAGMA busy_timeout", "5000" },
+        .{ "PRAGMA synchronous = OFF", "" },
+        .{ "PRAGMA synchronous = NORMAL", "" },
+        .{ "PRAGMA synchronous = EXTRA", "" },
+        .{ "PRAGMA temp_store = MEMORY", "" },
+        .{ "PRAGMA temp_store = FILE", "" },
+        .{ "PRAGMA locking_mode = EXCLUSIVE", "exclusive" },
+        .{ "PRAGMA locking_mode", "exclusive" },
+        .{ "PRAGMA locking_mode = NORMAL", "normal" },
+        .{ "PRAGMA journal_mode = MEMORY", "memory" },
+        .{ "PRAGMA journal_mode", "memory" },
+        .{ "PRAGMA journal_mode = TRUNCATE", "truncate" },
+        .{ "PRAGMA journal_mode = PERSIST", "persist" },
+        .{ "PRAGMA journal_mode = OFF", "off" },
+        .{ "PRAGMA journal_mode = DELETE", "delete" },
+        .{ "PRAGMA max_page_count = 100", "" },
+        .{ "PRAGMA max_page_count", "100" },
+        .{ "PRAGMA query_only = ON", "" },
+        .{ "PRAGMA query_only = OFF", "" },
+        .{ "PRAGMA defer_foreign_keys = ON", "" },
+        .{ "PRAGMA ignore_check_constraints = ON", "" },
+        .{ "PRAGMA user_version = -3", "" },
+        .{ "PRAGMA user_version", "-3" },
+        .{ "PRAGMA application_id = 12345", "" },
+        .{ "PRAGMA application_id", "12345" },
+        .{ "PRAGMA foreign_keys = OFF", "" },
+        .{ "PRAGMA foreign_keys", "0" },
+        .{ "PRAGMA foreign_keys = ON", "" },
+        .{ "PRAGMA main.foreign_keys", "1" },
+        .{ "PRAGMA integrity_check(1)", "ok" },
+        .{ "PRAGMA quick_check(t)", "ok" },
+        .{ "SELECT count(*) FROM pragma_collation_list", "3" },
+        .{ "SELECT count(*) FROM pragma_pragma_list", "53" },
+        .{ "SELECT count(*) FROM pragma_function_list", "55" },
+        .{ "SELECT count(*) FROM pragma_module_list", "0" },
+        .{ "SELECT type FROM pragma_table_list WHERE name = 'v'", "view" },
+        .{ "SELECT count(*) FROM pragma_index_xinfo('i')", "2" },
+        .{ "SELECT count(*) FROM pragma_table_info('nope')", "0" },
+        .{ "SELECT count(*) FROM pragma_foreign_key_check('t')", "0" },
+    };
+    for (cases) |case| {
+        if (case[1].len == 0) {
+            try expect_rows(database, case[0], &.{});
+        } else {
+            try expect_scalar(database, case[0], case[1]);
+        }
+    }
+    try database.exec("PRAGMA incremental_vacuum");
+    try database.exec("PRAGMA shrink_memory");
+    try database.exec("PRAGMA optimize");
+    try database.exec("PRAGMA case_sensitive_like = ON");
+    try database.exec("PRAGMA case_sensitive_like = OFF");
+    try database.exec("PRAGMA mmap_size = 0");
+}
+
+//
+// Checks the statement surface directly: binding each value kind, reset and clear
+// bindings, expanded SQL for each kind, column metadata and readonly answers.
+//
+test "statement binding reset and metadata cover each value kind" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("CREATE TABLE t(a, b, c, d, e)");
+    const insert = try database.prepare("INSERT INTO t VALUES (?, ?, ?, ?, ?)");
+    defer insert.destroy();
+    try std.testing.expectEqual(@as(usize, 5), insert.parameter_count());
+    try std.testing.expect(insert.parameter_name(1) == null);
+    try std.testing.expect(!insert.is_readonly());
+    try insert.bind(1, .null);
+    try insert.bind(2, .{ .integer = -42 });
+    try insert.bind(3, .{ .real = 2.5 });
+    try insert.bind(4, .{ .text = try allocator.dupe(u8, "it's") });
+    try insert.bind(5, .{ .blob = try allocator.dupe(u8, "\x01\x02") });
+    const expanded = try insert.expanded_sql(allocator);
+    defer allocator.free(expanded);
+    try std.testing.expectEqualStrings(
+        "INSERT INTO t VALUES (NULL, -42, 2.5, 'it''s', X'0102')",
+        expanded,
+    );
+    try std.testing.expect(!try insert.step());
+    try std.testing.expectEqual(@as(i64, 1), database.changes());
+    insert.reset();
+    try insert.bind(1, .{ .integer = 9 });
+    try std.testing.expect(!try insert.step());
+    try expect_rows(database, "SELECT a, b FROM t ORDER BY rowid", &.{
+        "NULL|-42",
+        "9|-42",
+    });
+    insert.clear_bindings();
+    insert.reset();
+    try std.testing.expect(!try insert.step());
+    try expect_rows(database, "SELECT a, b, c, d, e FROM t WHERE rowid = 3", &.{
+        "NULL|NULL|NULL|NULL|NULL",
+    });
+    const query = try database.prepare("SELECT a AS alpha, count(*) FROM t");
+    defer query.destroy();
+    try std.testing.expect(query.is_readonly());
+    try std.testing.expectEqual(@as(usize, 2), query.column_count());
+    try std.testing.expectEqualStrings("alpha", query.columns()[0].name);
+    try std.testing.expectEqualStrings("a", query.columns()[0].column.?);
+    try std.testing.expect(query.columns()[1].column == null);
+    try std.testing.expect(try query.step());
+    try std.testing.expect(!try query.step());
+    query.reset();
+    try std.testing.expect(try query.step());
+    const pragma = try database.prepare("PRAGMA user_version");
+    defer pragma.destroy();
+    try std.testing.expect(pragma.is_readonly());
+    const update = try database.prepare("UPDATE t SET a = 1");
+    defer update.destroy();
+    try std.testing.expect(!update.is_readonly());
+}
+
+//
+// Checks the value helpers directly over each value kind and the text conversion
+// helpers over well formed and malformed numbers.
+//
+test "value helpers cover each kind and malformed numbers" {
+    try std.testing.expect(core.contains_ignore_case("Hello World", "o w"));
+    try std.testing.expect(!core.contains_ignore_case("Hello", "z"));
+    try std.testing.expectEqual(@as(u32, 0), core.value_rank(.null));
+    try std.testing.expectEqual(@as(u32, 1), core.value_rank(.{ .integer = 1 }));
+    try std.testing.expectEqual(@as(u32, 1), core.value_rank(.{ .real = 1 }));
+    try std.testing.expectEqualStrings("null", core.value_type_name(.null));
+    try std.testing.expectEqualStrings("integer", core.value_type_name(.{ .integer = 1 }));
+    try std.testing.expectEqualStrings("real", core.value_type_name(.{ .real = 1 }));
+    const word = core.Value{ .text = @constCast("x") };
+    const bytes = core.Value{ .blob = @constCast("x") };
+    try std.testing.expectEqualStrings("text", core.value_type_name(word));
+    try std.testing.expectEqualStrings("blob", core.value_type_name(bytes));
+    try std.testing.expect(core.compare_text("a", "B", "NOCASE") < 0);
+    try std.testing.expect(core.compare_text("a ", "a", "RTRIM") == 0);
+    try std.testing.expect(core.compare_text("b", "a", "BINARY") > 0);
+    try std.testing.expectEqual(@as(i32, 0), core.compare_integer_real(2, 2.0));
+    try std.testing.expect(core.compare_integer_real(2, 2.5) < 0);
+    try std.testing.expect(core.compare_integer_real(3, 2.5) > 0);
+    try std.testing.expect(core.is_space_byte(' '));
+    try std.testing.expect(core.is_space_byte('\t'));
+    try std.testing.expect(!core.is_space_byte('x'));
+    try std.testing.expect(core.is_well_formed_number(" -12.5e3 "));
+    try std.testing.expect(!core.is_well_formed_number("12x"));
+    try std.testing.expect(!core.is_well_formed_number(""));
+    try std.testing.expectEqual(@as(i64, 3), core.real_to_integer(3.9));
+    try std.testing.expectEqual(@as(i64, -3), core.real_to_integer(-3.9));
+    try std.testing.expectEqual(@as(i64, 42), core.text_to_integer("42x"));
+    try std.testing.expectEqual(@as(i64, 0), core.text_to_integer("x"));
+    try std.testing.expectEqual(@as(f64, 2.5), core.text_to_real("2.5x"));
+    try std.testing.expectEqual(@as(f64, 0), core.text_to_real("x"));
+    try std.testing.expectEqual(@as(?bool, true), core.value_truth(.{ .integer = 2 }));
+    try std.testing.expectEqual(@as(?bool, false), core.value_truth(.{ .real = 0 }));
+    try std.testing.expectEqual(@as(?bool, null), core.value_truth(.null));
+    try std.testing.expectEqual(@as(?bool, false), core.value_truth(word));
+    const numeric_word = core.Value{ .text = @constCast("2x") };
+    try std.testing.expectEqual(@as(?bool, true), core.value_truth(numeric_word));
+    const rendered = (try core.value_to_text(allocator, .{ .integer = 42 })).?;
+    defer allocator.free(rendered);
+    try std.testing.expectEqualStrings("42", rendered);
+    try std.testing.expect((try core.value_to_text(allocator, .null)) == null);
+    try std.testing.expect(core.real_maybe_integer(2.0) == .integer);
+    try std.testing.expect(core.real_maybe_integer(2.5) == .real);
+    try std.testing.expectEqual(@as(i64, 1), core.cast_text_to_integer("1e3"));
+    try std.testing.expectEqual(@as(?u8, 15), core.hex_digit_value('F'));
+    try std.testing.expectEqual(@as(?u8, null), core.hex_digit_value('g'));
+    const decoded = try core.hex_decode(allocator, "00ff");
+    defer allocator.free(decoded);
+    try std.testing.expectEqualSlices(u8, "\x00\xff", decoded);
+    try std.testing.expect(core.is_name_byte('_'));
+    try std.testing.expect(core.is_name_byte('9'));
+    try std.testing.expect(!core.is_name_byte('-'));
+    try std.testing.expect(core.is_name_start_byte('a'));
+    try std.testing.expect(!core.is_name_start_byte('9'));
+    try std.testing.expect(core.is_reserved_word("select"));
+    try std.testing.expect(!core.is_reserved_word("banana"));
+    try std.testing.expect(core.is_bare_identifier("abc_1"));
+    try std.testing.expect(!core.is_bare_identifier("1abc"));
+    const quoted = try core.quote_identifier(allocator, "a\"b");
+    defer allocator.free(quoted);
+    try std.testing.expectEqualStrings("\"a\"\"b\"", quoted);
+    try std.testing.expectEqualStrings("CASCADE", core.foreign_action_name(.cascade));
+    try std.testing.expectEqualStrings("SET NULL", core.foreign_action_name(.set_null));
+    try std.testing.expectEqualStrings("1st", core.ordinal_word(1));
+    try std.testing.expectEqualStrings("2nd", core.ordinal_word(2));
+    try std.testing.expectEqualStrings("3rd", core.ordinal_word(3));
+    try std.testing.expectEqualStrings("4th", core.ordinal_word(4));
+    try std.testing.expectEqualStrings("11th", core.ordinal_word(11));
+}
+
+//
+// Checks affinity conversion and comparison ordering across value kinds, including
+// the numeric affinity of text that reads as a number.
+//
+test "affinity and comparison cover mixed kinds" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE t(a INT, b TEXT, c BLOB, d REAL, e NUMERIC, f);" ++
+            "INSERT INTO t VALUES ('42', 42, '42', '42', '42.0', '42')",
+    );
+    try expect_rows(
+        database,
+        "SELECT typeof(a), typeof(b), typeof(c), typeof(d), typeof(e), typeof(f) FROM t",
+        &.{"integer|text|text|real|integer|text"},
+    );
+    try database.exec("INSERT INTO t VALUES (42.0, 42.0, 42, 42, 42.5, 42)");
+    try expect_rows(
+        database,
+        "SELECT typeof(a), typeof(b), typeof(d), typeof(e) FROM t WHERE rowid = 2",
+        &.{"integer|text|real|real"},
+    );
+    try expect_scalar(database, "SELECT 1 < 'a'", "1");
+    try expect_scalar(database, "SELECT 'a' < x'61'", "1");
+    try expect_scalar(database, "SELECT NULL < 1", "NULL");
+    try expect_scalar(database, "SELECT 2 = 2.0", "1");
+    try expect_scalar(database, "SELECT '10' < '9'", "1");
+    try expect_scalar(database, "SELECT CAST('10' AS INT) < CAST('9' AS INT)", "0");
+    const casted = try core.cast_value(
+        allocator,
+        .{ .real = 1.9 },
+        "TEXT",
+    );
+    defer core.value_deinit(allocator, casted);
+    try std.testing.expectEqualStrings("1.9", casted.text);
+    const blob_cast = try core.cast_value(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "ab") },
+        "BLOB",
+    );
+    defer core.value_deinit(allocator, blob_cast);
+    try std.testing.expectEqualSlices(u8, "ab", blob_cast.blob);
+    const numeric = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "3.0") },
+        .numeric,
+    );
+    defer core.value_deinit(allocator, numeric);
+    try std.testing.expectEqual(@as(i64, 3), numeric.integer);
+    const kept = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "3x") },
+        .numeric,
+    );
+    defer core.value_deinit(allocator, kept);
+    try std.testing.expectEqualStrings("3x", kept.text);
+}
+
+//
+// Checks deserialize over damaged images: a short image, a wrong header, a bad page
+// size, a truncated page and a wal or utf16 header each refuse and leave the
+// standing content in place.
+//
+test "deserialize refuses damaged images" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("CREATE TABLE t(a); INSERT INTO t VALUES (1)");
+    const image = try database.serialize(allocator);
+    defer allocator.free(image);
+    try std.testing.expect(image.len >= 512);
+    try std.testing.expectEqualStrings("SQLite format 3\x00", image[0..16]);
+    const damaged = [_][]const u8{ "short", "not a database image at all........" };
+    for (damaged) |bytes| {
+        if (database.deserialize(bytes)) {
+            return error.TestExpectedError;
+        } else |err| {
+            try std.testing.expectEqual(error.SqliteError, err);
+        }
+        const info = database.take_error().?;
+        defer allocator.free(info.message);
+        try std.testing.expect(info.code != 0);
+    }
+    const truncated = image[0 .. image.len - 10];
+    if (database.deserialize(truncated)) {
+        return error.TestExpectedError;
+    } else |_| {
+        const info = database.take_error().?;
+        defer allocator.free(info.message);
+    }
+    const wal = try allocator.dupe(u8, image);
+    defer allocator.free(wal);
+    wal[18] = 2;
+    wal[19] = 2;
+    if (database.deserialize(wal)) {
+        return error.TestExpectedError;
+    } else |_| {
+        const info = database.take_error().?;
+        defer allocator.free(info.message);
+        try std.testing.expectEqualStrings(
+            "WAL-mode database images are not supported",
+            info.message,
+        );
+    }
+    const utf16 = try allocator.dupe(u8, image);
+    defer allocator.free(utf16);
+    utf16[56] = 0;
+    utf16[57] = 0;
+    utf16[58] = 0;
+    utf16[59] = 2;
+    if (database.deserialize(utf16)) {
+        return error.TestExpectedError;
+    } else |_| {
+        const info = database.take_error().?;
+        defer allocator.free(info.message);
+        try std.testing.expectEqualStrings(
+            "UTF-16 database encoding is not supported",
+            info.message,
+        );
+    }
+    const bad_page = try allocator.dupe(u8, image);
+    defer allocator.free(bad_page);
+    bad_page[16] = 0;
+    bad_page[17] = 3;
+    if (database.deserialize(bad_page)) {
+        return error.TestExpectedError;
+    } else |_| {
+        const info = database.take_error().?;
+        defer allocator.free(info.message);
+    }
+    try expect_scalar(database, "SELECT a FROM t", "1");
+    const reloaded = try open_database();
+    defer reloaded.destroy();
+    try reloaded.deserialize(image);
+    try expect_scalar(reloaded, "SELECT a FROM t", "1");
+    database.set_user_version(9);
+    try std.testing.expectEqual(@as(i32, 9), database.user_version());
+    database.set_application_id(-1);
+    try std.testing.expectEqual(@as(i32, -1), database.application_id());
+}
+
+//
+// Checks identifier forms: double-quoted, bracketed and backtick names,
+// schema-qualified names, keyword names where SQLite allows them, and
+// comments between tokens.
+//
+test "identifier forms and comments parse" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE \"my table\" (\"select\" INT, [from] TEXT, `where` INT);" ++
+            "INSERT INTO \"my table\" VALUES (1, 'x', 2)",
+    );
+    try expect_rows(
+        database,
+        "SELECT \"select\", [from], `where` FROM \"my table\"",
+        &.{"1|x|2"},
+    );
+    try expect_rows(
+        database,
+        "SELECT main.\"my table\".\"select\" FROM main.\"my table\"",
+        &.{"1"},
+    );
+    try database.exec("CREATE TABLE t(a INT, b TEXT); INSERT INTO t VALUES (1, 'one')");
+    try expect_rows(
+        database,
+        "SELECT /* mid */ a -- trailing\n, b FROM t WHERE a = 1",
+        &.{"1|one"},
+    );
+    try expect_rows(database, "SELECT a AS \"A B\" FROM t", &.{"1"});
+    try expect_rows(database, "SELECT t.* FROM t", &.{"1|one"});
+    try database.exec("CREATE INDEX idx_t_a ON t(a)");
+    try expect_rows(
+        database,
+        "SELECT a FROM t WHERE a = (SELECT max(a) FROM t)",
+        &.{"1"},
+    );
+}
+
+//
+// Checks create table as select, vacuum, analyze and reindex over a table
+// with an index, and explain query plan over a join and a grouped query.
+//
+test "create as vacuum analyze reindex and explain forms" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, val INT);" ++
+            "INSERT INTO t VALUES (1, 'a', 10), (2, 'a', 20), (3, 'b', 30);" ++
+            "CREATE INDEX idx_grp ON t(grp)",
+    );
+    try database.exec("CREATE TABLE summary AS SELECT grp, sum(val) AS total FROM t GROUP BY grp");
+    try expect_rows(database, "SELECT grp, total FROM summary ORDER BY grp", &.{
+        "a|30",
+        "b|30",
+    });
+    try database.exec("CREATE TEMP TABLE tmp_summary AS SELECT * FROM summary");
+    try expect_scalar(database, "SELECT count(*) FROM tmp_summary", "2");
+    try database.exec("ANALYZE");
+    try database.exec("ANALYZE t");
+    try database.exec("REINDEX");
+    try database.exec("REINDEX idx_grp");
+    try database.exec("REINDEX t");
+    try database.exec("VACUUM");
+    try expect_scalar(database, "SELECT count(*) FROM t", "3");
+    const plan = try database.prepare(
+        "EXPLAIN QUERY PLAN SELECT grp, sum(val) FROM t GROUP BY grp",
+    );
+    defer plan.destroy();
+    try std.testing.expectEqual(@as(usize, 4), plan.column_count());
+    var plan_rows: usize = 0;
+    while (try plan.step()) {
+        plan_rows += 1;
+        try std.testing.expect(plan.column_value(3) == .text);
+    }
+    try std.testing.expect(plan_rows >= 1);
+    const explain_insert = try database.prepare("EXPLAIN INSERT INTO t VALUES (9, 'c', 1)");
+    defer explain_insert.destroy();
+    try std.testing.expectEqual(@as(usize, 8), explain_insert.column_count());
+    try std.testing.expect(try explain_insert.step());
+}
+
+//
+// Checks nested savepoints with a repeated name, a deferred foreign key
+// checked at commit, and schema changes rolled back with a transaction.
+//
+test "savepoints deferred keys and rollback of schema" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("CREATE TABLE t(a INT); INSERT INTO t VALUES (1)");
+    try database.exec("BEGIN");
+    try database.exec("SAVEPOINT s");
+    try database.exec("INSERT INTO t VALUES (2)");
+    try database.exec("SAVEPOINT s");
+    try database.exec("INSERT INTO t VALUES (3)");
+    try database.exec("ROLLBACK TO s");
+    try expect_scalar(database, "SELECT count(*) FROM t", "2");
+    try database.exec("RELEASE s");
+    try database.exec("COMMIT");
+    try expect_rows(database, "SELECT a FROM t ORDER BY a", &.{ "1", "2" });
+    try database.exec("PRAGMA foreign_keys = ON");
+    try database.exec(
+        "CREATE TABLE parent(id INTEGER PRIMARY KEY);" ++
+            "CREATE TABLE child(pid INT REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)",
+    );
+    try database.exec("BEGIN");
+    try database.exec("INSERT INTO parent VALUES (99)");
+    try database.exec("INSERT INTO child VALUES (99)");
+    try database.exec("COMMIT");
+    try expect_scalar(database, "SELECT pid FROM child", "99");
+    try database.exec("BEGIN");
+    try database.exec("CREATE TABLE rolled_back(a INT)");
+    try database.exec("INSERT INTO t VALUES (100)");
+    try database.exec("ROLLBACK");
+    try expect_scalar(
+        database,
+        "SELECT count(*) FROM sqlite_master WHERE name = 'rolled_back'",
+        "0",
+    );
+    try expect_scalar(database, "SELECT count(*) FROM t WHERE a = 100", "0");
+    try database.exec("BEGIN DEFERRED");
+    try database.exec("END TRANSACTION");
+}
+
+//
+// Checks a serialize and deserialize round trip over many rows, a large
+// text value, indexes, a view and a without-rowid table, so interior pages
+// and overflow pages are read back.
+//
+test "serialize round trip over many rows and large values" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE big(id INTEGER PRIMARY KEY, body TEXT, n INT);" ++
+            "CREATE INDEX idx_big_n ON big(n);" ++
+            "CREATE VIEW big_view AS SELECT id, n FROM big WHERE n > 100;" ++
+            "CREATE TABLE wr(a TEXT, b INT, PRIMARY KEY (a, b)) WITHOUT ROWID",
+    );
+    try database.exec("BEGIN");
+    const insert = try database.prepare("INSERT INTO big(body, n) VALUES (?, ?)");
+    defer insert.destroy();
+    const body = try allocator.alloc(u8, 5000);
+    defer allocator.free(body);
+    @memset(body, 'x');
+    for (0..300) |index| {
+        insert.reset();
+        insert.clear_bindings();
+        try insert.bind(1, .{ .text = try allocator.dupe(u8, body) });
+        try insert.bind(2, .{ .integer = @intCast(index) });
+        try std.testing.expect(!try insert.step());
+    }
+    try database.exec("COMMIT");
+    try database.exec("INSERT INTO wr VALUES ('a', 1), ('b', 2)");
+    const image = try database.serialize(allocator);
+    defer allocator.free(image);
+    try std.testing.expect(image.len > 4096);
+    const reloaded = try open_database();
+    defer reloaded.destroy();
+    try reloaded.deserialize(image);
+    try expect_scalar(reloaded, "SELECT count(*) FROM big", "300");
+    try expect_scalar(reloaded, "SELECT sum(n) FROM big", "44850");
+    try expect_scalar(reloaded, "SELECT length(body) FROM big WHERE id = 150", "5000");
+    try expect_scalar(reloaded, "SELECT count(*) FROM big_view", "199");
+    try expect_rows(reloaded, "SELECT a, b FROM wr ORDER BY a", &.{ "a|1", "b|2" });
+    try expect_scalar(
+        reloaded,
+        "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_big_n'",
+        "1",
+    );
+    try reloaded.exec("DELETE FROM big WHERE id > 10");
+    const smaller = try reloaded.serialize(allocator);
+    defer allocator.free(smaller);
+    const again = try open_database();
+    defer again.destroy();
+    try again.deserialize(smaller);
+    try expect_scalar(again, "SELECT count(*) FROM big", "10");
+}

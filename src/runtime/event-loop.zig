@@ -678,8 +678,38 @@ pub fn run_immediates(rt: *Runtime) Outcome {
 pub const signal_wait_cap_nanoseconds: u64 = 10 * std.time.ns_per_ms;
 
 //
+// Adds the nanoseconds since `started`, a monotonic clock reading taken
+// before a wait, to the event loop idle time nodeTiming.idleTime and
+// eventLoopUtilization read. A wait that ended before it started, which a
+// clock that never goes backwards does not give, adds no idle time.
+//
+pub fn record_idle_wait(rt: *Runtime, started: u64) void {
+    const now = platform_module.monotonic_nanoseconds(&rt.platform);
+    assert(started > 0);
+    if (now > started) {
+        rt.milestones.loop_idle_nanoseconds += now - started;
+    }
+    assert(rt.milestones.loop_idle_nanoseconds >= 0);
+}
+
+//
+// Sleeps for `nanoseconds` as an event loop wait, counting the sleep in
+// the loop idle time record_idle_wait keeps.
+//
+pub fn sleep_idle(rt: *Runtime, nanoseconds: u64) void {
+    assert(nanoseconds > 0);
+    const started = platform_module.monotonic_nanoseconds(&rt.platform);
+    const idle_before = rt.milestones.loop_idle_nanoseconds;
+    platform_module.sleep_nanoseconds(&rt.platform, nanoseconds);
+    record_idle_wait(rt, started);
+    assert(rt.milestones.loop_idle_nanoseconds >= idle_before);
+}
+
+//
 // Waits until the earliest timer list is due, on the monotonic clock, or for
 // signal_wait_cap_nanoseconds when signal listeners exist and that is sooner.
+// The wait is event loop idle time, as node's loop counts its wait for the
+// next timer.
 //
 pub fn wait_for_timers(rt: *Runtime) void {
     assert(rt.timer_queue.items.len > 0);
@@ -695,17 +725,6 @@ pub fn wait_for_timers(rt: *Runtime) void {
     if (due > now) {
         sleep_idle(rt, due - now);
     }
-}
-
-//
-// Sleeps for `nanoseconds` and adds the time slept to the loop's idle time, which
-// performance.nodeTiming.idleTime and performance.eventLoopUtilization read.
-//
-pub fn sleep_idle(rt: *Runtime, nanoseconds: u64) void {
-    const before = platform_module.monotonic_nanoseconds(&rt.platform);
-    platform_module.sleep_nanoseconds(&rt.platform, nanoseconds);
-    const after = platform_module.monotonic_nanoseconds(&rt.platform);
-    rt.milestones.loop_idle_nanoseconds += after -| before;
 }
 
 //
@@ -764,13 +783,12 @@ pub fn poll_io(rt: *Runtime) Outcome {
 // and immediates, until nothing keeps the loop alive or a callback throws.
 //
 pub fn run_event_loop(rt: *Runtime) Outcome {
+    if (rt.milestones.loop_start == 0) {
+        rt.milestones.loop_start = platform_module.monotonic_nanoseconds(&rt.platform);
+    }
     var outcome = drain_microtasks_after_ticks(rt);
     if (outcome != .completed) {
         return outcome;
-    }
-    if (rt.milestones.loop_start == 0) {
-        // The entry module and its microtasks ran: the loop starts, nodeTiming's loopStart.
-        rt.milestones.loop_start = platform_module.monotonic_nanoseconds(&rt.platform);
     }
     outcome = run_timers(rt, update_loop_time(rt));
     while (outcome == .completed and is_alive(rt)) {

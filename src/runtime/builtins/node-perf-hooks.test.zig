@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const array = @import("../array.zig");
+const bigint_module = @import("../bigint.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
@@ -1411,4 +1412,219 @@ test "secondary resource buffer and histogram statistics follow node" {
         value_module.to_number_unchecked(upper),
         0.000000001,
     );
+}
+
+//
+// The observer callback the delivery test gives: records in the array in its
+// first slot whether this is the observer argument and how many entries the
+// list holds.
+//
+fn observer_delivery_callback(
+    rt: *Runtime,
+    native_call: *const define.NativeCall,
+) runtime_state.Thrown!Value {
+    const received = define.slots_of(native_call.callee)[0];
+    const list = define.argument(native_call, 0);
+    const observer = define.argument(native_call, 1);
+    const same = value_module.from_boolean(native_call.this == observer);
+    _ = try node_shared.array_push(rt, received, same);
+    const entries = try node_shared.call_method(rt, list, "getEntries", &.{});
+    const count = try node_shared.array_length(rt, entries);
+    _ = try node_shared.array_push(rt, received, number(@floatFromInt(count)));
+    return undefined_value;
+}
+
+//
+// Checks observer delivery: the callback runs with this set to the observer,
+// and an observer whose records were taken, and a buffered observer with no
+// buffered entries, still receive a callback with an empty entry list.
+//
+test "observer callback this is the observer and empty delivery fires" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    const performance = try module_value(rt, state, "performance");
+    const observer_class = try module_value(rt, state, "PerformanceObserver");
+    const received = node_shared.make_array(rt);
+    const callback = node_shared.make_plain_function(
+        rt,
+        observer_delivery_callback,
+        "callback",
+        2,
+        received,
+    );
+    const taker = try function.construct(rt, observer_class, &.{callback}, observer_class);
+    const mark_options = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        mark_options,
+        "type",
+        text(rt, "mark"),
+        property_table.attribute.default_data,
+    );
+    _ = try call_method(rt, taker, "observe", &.{mark_options});
+    _ = try call_method(rt, performance, "mark", &.{text(rt, "taken")});
+    const taken = try call_method(rt, taker, "takeRecords", &.{});
+    try testing.expectEqual(@as(u64, 1), array.length_of(taken));
+    const buffered = try function.construct(rt, observer_class, &.{callback}, observer_class);
+    const buffered_options = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        buffered_options,
+        "type",
+        text(rt, "measure"),
+        property_table.attribute.default_data,
+    );
+    node_shared.define_data(
+        rt,
+        buffered_options,
+        "buffered",
+        value_module.true_value,
+        property_table.attribute.default_data,
+    );
+    _ = try call_method(rt, buffered, "observe", &.{buffered_options});
+    const deliver = node_shared.make_plain_function(
+        rt,
+        node_perf_hooks.deliver_observers_body,
+        "deliver",
+        0,
+        state,
+    );
+    _ = try call(rt, deliver, undefined_value, &.{});
+    try testing.expectEqual(@as(u64, 4), try node_shared.array_length(rt, received));
+    try testing.expectEqual(
+        value_module.true_value,
+        try node_shared.array_at(rt, received, 0),
+    );
+    try expect_number(try node_shared.array_at(rt, received, 1), 0);
+    try testing.expectEqual(
+        value_module.true_value,
+        try node_shared.array_at(rt, received, 2),
+    );
+    try expect_number(try node_shared.array_at(rt, received, 3), 0);
+}
+
+//
+// Checks nodeTiming and event loop utilization read the runtime milestones:
+// the loop start, loop exit and idle milliseconds recorded there.
+//
+test "nodeTiming and utilization read the runtime milestones" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    rt.milestones.loop_start = rt.loop_start_nanoseconds + 5_000_000;
+    rt.milestones.loop_exit = rt.loop_start_nanoseconds + 50_000_000;
+    rt.milestones.loop_idle_nanoseconds = 30_000_000;
+    const performance = try module_value(rt, state, "performance");
+    const timing = try property(rt, performance, "nodeTiming");
+    try expect_number(try property(rt, timing, "loopStart"), 5);
+    try expect_number(try property(rt, timing, "loopExit"), 50);
+    try expect_number(try property(rt, timing, "idleTime"), 30);
+    const utilization_function = try module_value(rt, state, "eventLoopUtilization");
+    const reading = try call(rt, utilization_function, undefined_value, &.{});
+    try expect_number(try property(rt, reading, "idle"), 30);
+    const active = try property(rt, reading, "active");
+    try testing.expect(value_module.to_number_unchecked(active) >= 0);
+}
+
+//
+// Checks a histogram counts recorded values in buckets as node counts them:
+// the empty bigint readings, the bucket readings of large values, the
+// percentiles, and the count and distribution at a value.
+//
+test "histogram readings come from bucket counts" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    const create_histogram = try module_value(rt, state, "createHistogram");
+    const histogram = try call(rt, create_histogram, undefined_value, &.{});
+    const empty_min = try property(rt, histogram, "minBigInt");
+    const largest = bigint_module.from_integer(rt, 9223372036854775807);
+    try testing.expect(bigint_module.const_of(empty_min).eql(bigint_module.const_of(largest)));
+    const values = [_]f64{ 1, 2, 3, 1000, 2047, 2048, 2049, 123456, 1000000000000 };
+    for (values) |value| {
+        _ = try call_method(rt, histogram, "record", &.{number(value)});
+    }
+    _ = try call_method(rt, histogram, "record", &.{bigint_module.from_integer(rt, 5)});
+    try expect_number(try property(rt, histogram, "count"), 10);
+    try expect_number(try property(rt, histogram, "max"), 1000190509055);
+    try expect_number(try property(rt, histogram, "mean"), 99992220424.4);
+    const stddev = try property(rt, histogram, "stddev");
+    try testing.expectApproxEqAbs(
+        @as(f64, 299976617725.2022),
+        value_module.to_number_unchecked(stddev),
+        0.001,
+    );
+    try expect_number(try call_method(rt, histogram, "countAt", &.{number(2049)}), 2);
+    try expect_number(try call_method(rt, histogram, "cdf", &.{number(2048)}), 0.8);
+    try expect_number(try call_method(rt, histogram, "percentile", &.{number(75)}), 2049);
+    const percentiles = try property(rt, histogram, "percentiles");
+    const at_75 = try call_method(rt, percentiles, "get", &.{number(75)});
+    try expect_number(at_75, 2048);
+    const at_100 = try call_method(rt, percentiles, "get", &.{number(100)});
+    try expect_number(at_100, 999653638144);
+}
+
+//
+// Checks the exponentially weighted readings of a limited histogram and the
+// burn rate read from them, and that bigint options are checked as node
+// checks them.
+//
+test "histogram weighted readings and bigint options" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    const create_histogram = try module_value(rt, state, "createHistogram");
+    const options = object.create_plain_object(rt);
+    const fields = [_]struct { []const u8, f64 }{
+        .{ "lowest", 1 }, .{ "highest", 100 }, .{ "figures", 2 },
+        .{ "halfLife", 2 }, .{ "threshold", 10 },
+    };
+    for (fields) |entry| {
+        node_shared.define_data(
+            rt,
+            options,
+            entry[0],
+            number(entry[1]),
+            property_table.attribute.default_data,
+        );
+    }
+    const histogram = try call(rt, create_histogram, undefined_value, &.{options});
+    const values = [_]f64{ 5, 50, 101 };
+    for (values) |value| {
+        _ = try call_method(rt, histogram, "record", &.{number(value)});
+    }
+    _ = try call_method(rt, histogram, "record", &.{bigint_module.from_integer(rt, 200)});
+    _ = try call_method(rt, histogram, "record", &.{number(7)});
+    _ = try call_method(rt, histogram, "record", &.{number(99)});
+    const ewma_mean = try property(rt, histogram, "ewmaMean");
+    try testing.expectApproxEqAbs(
+        @as(f64, 39.53627355414031),
+        value_module.to_number_unchecked(ewma_mean),
+        0.000000001,
+    );
+    const burn = try call_method(rt, histogram, "burnRate", &.{number(0.99)});
+    try testing.expectApproxEqAbs(
+        @as(f64, 43.93398282201783),
+        value_module.to_number_unchecked(burn),
+        0.000000001,
+    );
+    const bigint_options = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        bigint_options,
+        "lowest",
+        bigint_module.from_integer(rt, 0),
+        property_table.attribute.default_data,
+    );
+    const thrown = try thrown_of(rt, create_histogram, undefined_value, &.{bigint_options});
+    try expect_code(rt, thrown, "ERR_OUT_OF_RANGE");
 }
