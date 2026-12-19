@@ -135,7 +135,13 @@ fn try_bad_calls(rt: *Runtime, callee: Value, this: Value, argument_sets: []cons
 // Calls every function property of `target`, and every method of the prototype of each
 // function that has one, with each set of bad arguments.
 //
-fn check_functions(rt: *Runtime, target: Value, argument_sets: []const []const Value, depth: u32) !void {
+fn check_functions(
+    rt: *Runtime,
+    target: Value,
+    argument_sets: []const []const Value,
+    depth: u32,
+    instance: Value,
+) !void {
     const names = own_names(rt, target);
     const length: u64 = @intFromFloat(value_module.to_number_unchecked(
         try object.get_property(rt, names, object.key_from_bytes(rt, "length")),
@@ -150,13 +156,25 @@ fn check_functions(rt: *Runtime, target: Value, argument_sets: []const []const V
         if (!object.is_callable(member)) {
             continue;
         }
+        if (instance != undefined_value) {
+            try_bad_calls(rt, member, instance, argument_sets);
+            continue;
+        }
         try_bad_calls(rt, member, target, argument_sets);
         const plain = object.create_plain_object(rt);
         try_bad_calls(rt, member, plain, argument_sets);
         if (depth == 0) {
             const prototype = data_property(rt, member, object.key_from_bytes(rt, "prototype"));
             if (value_module.is_object(prototype)) {
-                try check_functions(rt, prototype, argument_sets, depth + 1);
+                try check_functions(rt, prototype, argument_sets, depth + 1, undefined_value);
+                // An instance made with no arguments, where the class allows that, takes
+                // the bad arguments through each method too, past its receiver checks.
+                if (object.is_constructor(member)) {
+                    const made = test_runtime.outcome_of(rt, function.construct(rt, member, &.{}, member));
+                    if (made == .value and value_module.is_object(made.value)) {
+                        try check_functions(rt, prototype, argument_sets, depth + 1, made.value);
+                    }
+                }
             }
         }
     }
@@ -186,12 +204,12 @@ test "the built-in modules refuse bad arguments with a thrown value, never a cra
         if (!value_module.is_object(module)) {
             continue;
         }
-        try check_functions(rt, module, &argument_sets, 0);
+        try check_functions(rt, module, &argument_sets, 0, undefined_value);
     }
     const holder = object.create_plain_object(rt);
     for (checked_exports) |entry| {
         const value = modules.export_of(entry[0], entry[1]);
         try object.set_property(rt, holder, object.key_from_bytes(rt, entry[1]), value);
     }
-    try check_functions(rt, holder, &argument_sets, 0);
+    try check_functions(rt, holder, &argument_sets, 0, undefined_value);
 }

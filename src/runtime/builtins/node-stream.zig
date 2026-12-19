@@ -175,7 +175,26 @@ pub fn call_method(
     arguments: []const Value,
 ) Thrown!Value {
     assert(name.len > 0);
-    assert(value_module.is_object(target));
+    if (!value_module.is_object(target)) {
+        // Node's code reads the method off what it was given, which throws for anything
+        // but an object, as stream.on(...) does on undefined.
+        var message_buffer: [160]u8 = undefined;
+        const kind = if (target == value_module.null_value) "null" else "undefined";
+        const message = std.fmt.bufPrint(
+            &message_buffer,
+            "Cannot read properties of {s} (reading '{s}')",
+            .{ kind, name },
+        ) catch "Cannot read properties of undefined";
+        if (target == value_module.null_value or target == value_module.undefined_value) {
+            return errors.throw_type_error(rt, message);
+        }
+        const not_function = std.fmt.bufPrint(
+            &message_buffer,
+            "stream.{s} is not a function",
+            .{name},
+        ) catch "stream method is not a function";
+        return errors.throw_type_error(rt, not_function);
+    }
     return node_shared.call_method(rt, target, name, arguments);
 }
 
