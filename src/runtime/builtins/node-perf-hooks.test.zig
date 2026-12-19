@@ -17,6 +17,7 @@ const inspect_module = @import("../inspect.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
 const node_errors = @import("node-errors.zig");
 const node_event_target = @import("node-event-target.zig");
+const node_histogram = @import("node-histogram.zig");
 const node_perf_hooks = @import("node-perf-hooks.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
@@ -2133,6 +2134,9 @@ test "histogram analysis methods give node's results and errors" {
     defer host.deinit();
     const rt = host.rt;
     const state = try make_module(rt);
+    // The expected readings are x86_64 node's, which rounds each multiply and add twice.
+    node_histogram.fuses_multiply_add = false;
+    defer node_histogram.note_platform(rt);
     const histogram = try histogram_of(rt, state, &.{ 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233 });
     const small = try histogram_of(rt, state, &.{ 2, 3, 5, 8 });
     const other = try histogram_of(rt, state, &.{ 2, 3, 4, 6, 9 });
