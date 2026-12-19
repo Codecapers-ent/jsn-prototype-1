@@ -1628,3 +1628,461 @@ test "histogram weighted readings and bigint options" {
     const thrown = try thrown_of(rt, create_histogram, undefined_value, &.{bigint_options});
     try expect_code(rt, thrown, "ERR_OUT_OF_RANGE");
 }
+
+//
+// Checks the module helpers directly: value makers, field readers and
+// writers, name bytes, the read only mark names, timestamp validation,
+// entry type support, list membership and measure time resolution for
+// every combination of start, end and duration.
+//
+test "module helpers cover values fields names and measure times" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    try expect_number(node_perf_hooks.number_value(-2.5), -2.5);
+    try expect_number(node_perf_hooks.number_value(0), 0);
+    try testing.expectEqual(
+        value_module.true_value,
+        node_perf_hooks.boolean_value(true),
+    );
+    try testing.expectEqual(
+        value_module.false_value,
+        node_perf_hooks.boolean_value(false),
+    );
+    const held = object.create_plain_object(rt);
+    node_perf_hooks.set_field(rt, held, "count", number(3));
+    node_perf_hooks.set_field(rt, held, "ready", value_module.true_value);
+    node_perf_hooks.set_field(rt, held, "label", text(rt, "held"));
+    try expect_number(try node_perf_hooks.field(rt, held, "count"), 3);
+    try testing.expectEqual(@as(f64, 3), try node_perf_hooks.number_field(rt, held, "count"));
+    try testing.expect(try node_perf_hooks.boolean_field(rt, held, "ready"));
+    node_perf_hooks.set_field(rt, held, "ready", value_module.false_value);
+    try testing.expect(!try node_perf_hooks.boolean_field(rt, held, "ready"));
+    try expect_text(rt, try node_perf_hooks.field(rt, held, "label"), "held");
+    try testing.expectEqual(
+        undefined_value,
+        try node_perf_hooks.field(rt, held, "missing"),
+    );
+    try testing.expectEqualStrings("mark", node_perf_hooks.name_bytes(rt, text(rt, "mark")));
+    try testing.expectEqualStrings("", node_perf_hooks.name_bytes(rt, text(rt, "")));
+    try testing.expectEqualStrings(
+        "measure",
+        node_perf_hooks.latin1_bytes(rt, text(rt, "measure")),
+    );
+    const readonly_names = [_][]const u8{
+        "nodeStart", "v8Start", "environment", "loopStart", "loopExit",
+        "bootstrapComplete",
+    };
+    for (readonly_names) |name| {
+        try testing.expect(node_perf_hooks.is_readonly_mark(rt, text(rt, name)));
+    }
+    try testing.expect(!node_perf_hooks.is_readonly_mark(rt, text(rt, "mine")));
+    try testing.expect(!node_perf_hooks.is_readonly_mark(rt, text(rt, "")));
+    try testing.expect(!node_perf_hooks.is_readonly_mark(rt, text(rt, "nodeStartx")));
+    try testing.expectEqual(
+        @as(f64, 0),
+        try node_perf_hooks.validate_timestamp(rt, state, "startTime", number(0)),
+    );
+    try testing.expectEqual(
+        @as(f64, 12.5),
+        try node_perf_hooks.validate_timestamp(rt, state, "startTime", number(12.5)),
+    );
+    try testing.expectError(
+        error.Thrown,
+        node_perf_hooks.validate_timestamp(rt, state, "startTime", number(-1)),
+    );
+    rt.pending_exception = undefined_value;
+    try testing.expectError(
+        error.Thrown,
+        node_perf_hooks.validate_timestamp(rt, state, "startTime", text(rt, "1")),
+    );
+    rt.pending_exception = undefined_value;
+    try testing.expectError(
+        error.Thrown,
+        node_perf_hooks.validate_timestamp(rt, state, "startTime", undefined_value),
+    );
+    rt.pending_exception = undefined_value;
+    for (node_perf_hooks.supported_entry_types) |name| {
+        try testing.expect(node_perf_hooks.is_supported_entry_type(rt, text(rt, name)));
+    }
+    try testing.expect(!node_perf_hooks.is_supported_entry_type(rt, text(rt, "bogus")));
+    try testing.expect(!node_perf_hooks.is_supported_entry_type(rt, number(1)));
+    try testing.expect(!node_perf_hooks.is_supported_entry_type(rt, undefined_value));
+    const list = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, list, text(rt, "mark"));
+    _ = try node_shared.array_push(rt, list, number(7));
+    _ = try node_shared.array_push(rt, list, text(rt, "measure"));
+    try testing.expect(try node_perf_hooks.array_holds(rt, list, text(rt, "mark")));
+    try testing.expect(try node_perf_hooks.array_holds(rt, list, text(rt, "measure")));
+    try testing.expect(!try node_perf_hooks.array_holds(rt, list, text(rt, "resource")));
+    try testing.expect(!try node_perf_hooks.array_holds(rt, list, number(7)));
+    try testing.expect(try node_perf_hooks.array_holds_value(rt, list, number(7)));
+    try testing.expect(!try node_perf_hooks.array_holds_value(rt, list, number(8)));
+    try testing.expect(!try node_perf_hooks.array_holds_value(rt, list, held));
+    const joined = try node_perf_hooks.join_text_number(rt, 12.5, " units");
+    try expect_text(rt, joined, "12.5 units");
+    const detail = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        detail,
+        "x",
+        number(9),
+        property_table.attribute.default_data,
+    );
+    const cloned = try node_perf_hooks.clone_detail(rt, state, detail);
+    try testing.expect(cloned != detail);
+    try expect_number(try property(rt, cloned, "x"), 9);
+    try expect_number(try node_perf_hooks.clone_detail(rt, state, number(4)), 4);
+    try testing.expectEqual(@as(f64, -1), node_perf_hooks.milestone_milliseconds(rt, 0));
+    try testing.expect(node_perf_hooks.now_milliseconds(rt) >= 0);
+    try testing.expect(node_perf_hooks.loop_idle_milliseconds(rt) >= 0);
+    try testing.expect(node_perf_hooks.time_origin(rt) > 0);
+    const reading = node_perf_hooks.current_utilization_reading(rt, 0);
+    try testing.expect(reading.idle >= 0);
+    try testing.expect(reading.active >= 0);
+    const later = node_perf_hooks.current_utilization_reading(
+        rt,
+        node_perf_hooks.now_milliseconds(rt) + 100000,
+    );
+    try testing.expectEqual(@as(f64, 0), later.active);
+    const resolved_cases = [_]struct {
+        start: ?f64,
+        end: ?f64,
+        duration: ?f64,
+        want_start: f64,
+        want_end: f64,
+    }{
+        .{ .start = null, .end = null, .duration = null, .want_start = 0, .want_end = 100 },
+        .{ .start = 10, .end = null, .duration = null, .want_start = 10, .want_end = 100 },
+        .{ .start = 10, .end = 40, .duration = null, .want_start = 10, .want_end = 40 },
+        .{ .start = 10, .end = null, .duration = 5, .want_start = 10, .want_end = 15 },
+        .{ .start = null, .end = 40, .duration = null, .want_start = 0, .want_end = 40 },
+        .{ .start = null, .end = 40, .duration = 5, .want_start = 35, .want_end = 40 },
+        .{ .start = null, .end = null, .duration = 5, .want_start = 0, .want_end = 100 },
+        .{ .start = 0, .end = 0, .duration = null, .want_start = 0, .want_end = 0 },
+    };
+    for (resolved_cases) |case| {
+        const resolved = node_perf_hooks.resolve_measure_times(
+            case.start,
+            case.end,
+            case.duration,
+            100,
+        );
+        try testing.expectEqual(case.want_start, resolved.start);
+        try testing.expectEqual(case.want_end, resolved.end);
+        try testing.expectEqual(undefined_value, resolved.detail);
+    }
+    const valid_types = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, valid_types, text(rt, "mark"));
+    _ = try node_shared.array_push(rt, valid_types, text(rt, "bogus"));
+    _ = try node_shared.array_push(rt, valid_types, text(rt, "mark"));
+    _ = try node_shared.array_push(rt, valid_types, number(3));
+    _ = try node_shared.array_push(rt, valid_types, text(rt, "measure"));
+    const kept_types = try node_perf_hooks.validate_entry_types(rt, state, valid_types);
+    try testing.expectEqual(@as(u64, 2), array.length_of(kept_types));
+    const first_type = try object.get_property(rt, kept_types, object.index_key(0));
+    try expect_text(rt, first_type, "mark");
+    const second_type = try object.get_property(rt, kept_types, object.index_key(1));
+    try expect_text(rt, second_type, "measure");
+    try testing.expectError(
+        error.Thrown,
+        node_perf_hooks.validate_entry_types(rt, state, text(rt, "mark")),
+    );
+    rt.pending_exception = undefined_value;
+}
+
+//
+// Checks mark and measure validation beyond the recorded forms: read only
+// names, bad options, bad timestamps, missing marks at either end, the
+// options and end mark combination, and entry reading and clearing by
+// name and type, including names with no entries.
+//
+test "marks measures and entry reading cover validation edges" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    const performance = try module_value(rt, state, "performance");
+    const mark_method = try property(rt, performance, "mark");
+    const measure_method = try property(rt, performance, "measure");
+    const readonly_names = [_][]const u8{
+        "nodeStart", "v8Start", "environment", "loopStart", "loopExit",
+        "bootstrapComplete",
+    };
+    for (readonly_names) |name| {
+        const thrown = try thrown_of(rt, mark_method, performance, &.{text(rt, name)});
+        try expect_code(rt, thrown, "ERR_INVALID_ARG_VALUE");
+    }
+    const bad_options = try thrown_of(
+        rt,
+        mark_method,
+        performance,
+        &.{ text(rt, "mine"), number(3) },
+    );
+    try expect_code(rt, bad_options, "ERR_INVALID_ARG_TYPE");
+    const array_options = node_shared.make_array(rt);
+    const array_thrown = try thrown_of(
+        rt,
+        mark_method,
+        performance,
+        &.{ text(rt, "mine"), array_options },
+    );
+    try expect_code(rt, array_thrown, "ERR_INVALID_ARG_TYPE");
+    const text_start = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        text_start,
+        "startTime",
+        text(rt, "soon"),
+        property_table.attribute.default_data,
+    );
+    const text_thrown = try thrown_of(
+        rt,
+        mark_method,
+        performance,
+        &.{ text(rt, "mine"), text_start },
+    );
+    try expect_code(rt, text_thrown, "ERR_INVALID_ARG_TYPE");
+    const negative_start = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        negative_start,
+        "startTime",
+        number(-5),
+        property_table.attribute.default_data,
+    );
+    const negative_thrown = try thrown_of(
+        rt,
+        mark_method,
+        performance,
+        &.{ text(rt, "mine"), negative_start },
+    );
+    try expect_code(rt, negative_thrown, "ERR_PERFORMANCE_INVALID_TIMESTAMP");
+    const null_options = try call_method(
+        rt,
+        performance,
+        "mark",
+        &.{ text(rt, "at-null"), value_module.null_value },
+    );
+    try expect_text(rt, try property(rt, null_options, "name"), "at-null");
+    const numbered = try call_method(rt, performance, "mark", &.{number(42)});
+    try expect_text(rt, try property(rt, numbered, "name"), "42");
+    const no_measure_name = try thrown_of(rt, measure_method, performance, &.{});
+    try expect_code(rt, no_measure_name, "ERR_MISSING_ARGS");
+    const numbered_measure = try thrown_of(
+        rt,
+        measure_method,
+        performance,
+        &.{number(42)},
+    );
+    try expect_code(rt, numbered_measure, "ERR_INVALID_ARG_TYPE");
+    const missing_start = try thrown_of(
+        rt,
+        measure_method,
+        performance,
+        &.{ text(rt, "m"), text(rt, "missing-start") },
+    );
+    try expect_text(rt, try property(rt, missing_start, "name"), "SyntaxError");
+    const start_options = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        start_options,
+        "startTime",
+        number(20),
+        property_table.attribute.default_data,
+    );
+    _ = try call_method(rt, performance, "mark", &.{ text(rt, "begin"), start_options });
+    const missing_end = try thrown_of(
+        rt,
+        measure_method,
+        performance,
+        &.{ text(rt, "m"), text(rt, "begin"), text(rt, "missing-end") },
+    );
+    try expect_text(rt, try property(rt, missing_end, "name"), "SyntaxError");
+    const numeric_end = try call_method(
+        rt,
+        performance,
+        "measure",
+        &.{ text(rt, "to-number"), text(rt, "begin"), number(35) },
+    );
+    try expect_number(try property(rt, numeric_end, "startTime"), 20);
+    try expect_number(try property(rt, numeric_end, "duration"), 15);
+    const negative_end = try thrown_of(
+        rt,
+        measure_method,
+        performance,
+        &.{ text(rt, "m"), text(rt, "begin"), number(-1) },
+    );
+    try expect_code(rt, negative_end, "ERR_PERFORMANCE_INVALID_TIMESTAMP");
+    const options_and_end = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        options_and_end,
+        "start",
+        number(1),
+        property_table.attribute.default_data,
+    );
+    const both_thrown = try thrown_of(
+        rt,
+        measure_method,
+        performance,
+        &.{ text(rt, "m"), options_and_end, text(rt, "begin") },
+    );
+    try expect_code(rt, both_thrown, "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS");
+    const end_duration = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        end_duration,
+        "end",
+        number(50),
+        property_table.attribute.default_data,
+    );
+    node_shared.define_data(
+        rt,
+        end_duration,
+        "duration",
+        number(10),
+        property_table.attribute.default_data,
+    );
+    const from_end = try call_method(
+        rt,
+        performance,
+        "measure",
+        &.{ text(rt, "from-end"), end_duration },
+    );
+    try expect_number(try property(rt, from_end, "startTime"), 40);
+    try expect_number(try property(rt, from_end, "duration"), 10);
+    const mark_start = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        mark_start,
+        "start",
+        text(rt, "begin"),
+        property_table.attribute.default_data,
+    );
+    node_shared.define_data(
+        rt,
+        mark_start,
+        "duration",
+        number(5),
+        property_table.attribute.default_data,
+    );
+    const from_mark = try call_method(
+        rt,
+        performance,
+        "measure",
+        &.{ text(rt, "from-mark"), mark_start },
+    );
+    try expect_number(try property(rt, from_mark, "startTime"), 20);
+    try expect_number(try property(rt, from_mark, "duration"), 5);
+    const detail_options = object.create_plain_object(rt);
+    node_shared.define_data(
+        rt,
+        detail_options,
+        "start",
+        number(1),
+        property_table.attribute.default_data,
+    );
+    node_shared.define_data(
+        rt,
+        detail_options,
+        "end",
+        number(2),
+        property_table.attribute.default_data,
+    );
+    node_shared.define_data(
+        rt,
+        detail_options,
+        "detail",
+        text(rt, "note"),
+        property_table.attribute.default_data,
+    );
+    const with_detail = try call_method(
+        rt,
+        performance,
+        "measure",
+        &.{ text(rt, "noted"), detail_options },
+    );
+    try expect_text(rt, try property(rt, with_detail, "detail"), "note");
+    const by_missing_name = try call_method(
+        rt,
+        performance,
+        "getEntriesByName",
+        &.{text(rt, "missing-name")},
+    );
+    try testing.expectEqual(@as(u64, 0), array.length_of(by_missing_name));
+    const by_wrong_type = try call_method(
+        rt,
+        performance,
+        "getEntriesByName",
+        &.{ text(rt, "begin"), text(rt, "measure") },
+    );
+    try testing.expectEqual(@as(u64, 0), array.length_of(by_wrong_type));
+    const by_right_type = try call_method(
+        rt,
+        performance,
+        "getEntriesByName",
+        &.{ text(rt, "begin"), text(rt, "mark") },
+    );
+    try testing.expectEqual(@as(u64, 1), array.length_of(by_right_type));
+    const by_unknown_type = try call_method(
+        rt,
+        performance,
+        "getEntriesByType",
+        &.{text(rt, "bogus")},
+    );
+    try testing.expectEqual(@as(u64, 0), array.length_of(by_unknown_type));
+    const no_by_name = try thrown_of(
+        rt,
+        try property(rt, performance, "getEntriesByName"),
+        performance,
+        &.{},
+    );
+    try expect_code(rt, no_by_name, "ERR_MISSING_ARGS");
+    const no_by_type = try thrown_of(
+        rt,
+        try property(rt, performance, "getEntriesByType"),
+        performance,
+        &.{},
+    );
+    try expect_code(rt, no_by_type, "ERR_MISSING_ARGS");
+    _ = try call_method(rt, performance, "clearMarks", &.{text(rt, "missing-name")});
+    _ = try call_method(rt, performance, "clearMeasures", &.{text(rt, "missing-name")});
+    const readonly_clear = try thrown_of(
+        rt,
+        try property(rt, performance, "clearMarks"),
+        performance,
+        &.{text(rt, "nodeStart")},
+    );
+    try expect_code(rt, readonly_clear, "ERR_INVALID_ARG_VALUE");
+    _ = try call_method(rt, performance, "clearMeasures", &.{text(rt, "noted")});
+    const noted_left = try call_method(
+        rt,
+        performance,
+        "getEntriesByName",
+        &.{text(rt, "noted")},
+    );
+    try testing.expectEqual(@as(u64, 0), array.length_of(noted_left));
+    const buffer_method = try property(rt, performance, "setResourceTimingBufferSize");
+    const no_size = try thrown_of(rt, buffer_method, performance, &.{});
+    try expect_code(rt, no_size, "ERR_MISSING_ARGS");
+    _ = try call_method(rt, performance, "setResourceTimingBufferSize", &.{number(2)});
+    _ = try call_method(rt, performance, "setResourceTimingBufferSize", &.{number(-1)});
+    _ = try call_method(
+        rt,
+        performance,
+        "setResourceTimingBufferSize",
+        &.{number(std.math.inf(f64))},
+    );
+    const now_value = try call_method(rt, performance, "now", &.{});
+    try testing.expect(value_module.to_number_unchecked(now_value) >= 0);
+    const json = try call_method(rt, performance, "toJSON", &.{});
+    try expect_keys(
+        rt,
+        json,
+        &.{ "nodeTiming", "timeOrigin", "eventLoopUtilization" },
+    );
+}

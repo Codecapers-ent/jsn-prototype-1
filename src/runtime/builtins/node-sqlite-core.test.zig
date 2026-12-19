@@ -2696,3 +2696,734 @@ test "serialize round trip over many rows and large values" {
     try again.deserialize(smaller);
     try expect_scalar(again, "SELECT count(*) FROM big", "10");
 }
+
+//
+// Checks the value kind helpers over every kind: the ordering rank, the
+// type name, the truth reading and the integer, real and text conversions,
+// including text and blob values that hold numbers and values that hold
+// no number at all.
+//
+test "value kind helpers cover every kind and conversion" {
+    try std.testing.expectEqual(@as(u32, 0), core.value_rank(.null));
+    try std.testing.expectEqual(@as(u32, 1), core.value_rank(.{ .integer = -5 }));
+    try std.testing.expectEqual(@as(u32, 1), core.value_rank(.{ .real = 0.5 }));
+    const word = core.Value{ .text = @constCast("word") };
+    const bytes = core.Value{ .blob = @constCast("word") };
+    try std.testing.expectEqual(@as(u32, 2), core.value_rank(word));
+    try std.testing.expectEqual(@as(u32, 3), core.value_rank(bytes));
+    try std.testing.expectEqualStrings("null", core.value_type_name(.null));
+    try std.testing.expectEqualStrings(
+        "integer",
+        core.value_type_name(.{ .integer = 1 }),
+    );
+    try std.testing.expectEqualStrings("real", core.value_type_name(.{ .real = 1 }));
+    try std.testing.expectEqualStrings("text", core.value_type_name(word));
+    try std.testing.expectEqualStrings("blob", core.value_type_name(bytes));
+    try std.testing.expectEqual(@as(?bool, null), core.value_truth(.null));
+    try std.testing.expectEqual(@as(?bool, false), core.value_truth(.{ .integer = 0 }));
+    try std.testing.expectEqual(@as(?bool, true), core.value_truth(.{ .integer = -1 }));
+    try std.testing.expectEqual(@as(?bool, false), core.value_truth(.{ .real = 0 }));
+    try std.testing.expectEqual(@as(?bool, true), core.value_truth(.{ .real = -0.25 }));
+    const zero_text = core.Value{ .text = @constCast("0.0") };
+    const one_text = core.Value{ .text = @constCast(" 2x") };
+    const word_blob = core.Value{ .blob = @constCast("word") };
+    const one_blob = core.Value{ .blob = @constCast("1") };
+    try std.testing.expectEqual(@as(?bool, false), core.value_truth(zero_text));
+    try std.testing.expectEqual(@as(?bool, true), core.value_truth(one_text));
+    try std.testing.expectEqual(@as(?bool, false), core.value_truth(word_blob));
+    try std.testing.expectEqual(@as(?bool, true), core.value_truth(one_blob));
+    try std.testing.expectEqual(@as(?i64, null), core.value_to_integer(.null));
+    try std.testing.expectEqual(
+        @as(?i64, -9),
+        core.value_to_integer(.{ .integer = -9 }),
+    );
+    try std.testing.expectEqual(@as(?i64, -9), core.value_to_integer(.{ .real = -9.9 }));
+    const int_text = core.Value{ .text = @constCast("42x") };
+    const real_text = core.Value{ .text = @constCast("4.9") };
+    const int_blob = core.Value{ .blob = @constCast("-3") };
+    try std.testing.expectEqual(@as(?i64, 42), core.value_to_integer(int_text));
+    try std.testing.expectEqual(@as(?i64, 4), core.value_to_integer(real_text));
+    try std.testing.expectEqual(@as(?i64, -3), core.value_to_integer(int_blob));
+    try std.testing.expectEqual(@as(?i64, 0), core.value_to_integer(word));
+    try std.testing.expectEqual(@as(?f64, null), core.value_to_real(.null));
+    try std.testing.expectEqual(@as(?f64, 3), core.value_to_real(.{ .integer = 3 }));
+    try std.testing.expectEqual(@as(?f64, 3.5), core.value_to_real(.{ .real = 3.5 }));
+    const exp_text = core.Value{ .text = @constCast("1.5e2x") };
+    const exp_blob = core.Value{ .blob = @constCast(".5") };
+    try std.testing.expectEqual(@as(?f64, 150), core.value_to_real(exp_text));
+    try std.testing.expectEqual(@as(?f64, 0.5), core.value_to_real(exp_blob));
+    try std.testing.expectEqual(@as(?f64, 0), core.value_to_real(word));
+    const null_text = try core.value_to_text(allocator, .null);
+    try std.testing.expectEqual(@as(?[]u8, null), null_text);
+    const made_int = (try core.value_to_text(allocator, .{ .integer = -12 })).?;
+    defer allocator.free(made_int);
+    try std.testing.expectEqualStrings("-12", made_int);
+    const made_real = (try core.value_to_text(allocator, .{ .real = 2.5 })).?;
+    defer allocator.free(made_real);
+    try std.testing.expectEqualStrings("2.5", made_real);
+    const made_word = (try core.value_to_text(allocator, word)).?;
+    defer allocator.free(made_word);
+    try std.testing.expectEqualStrings("word", made_word);
+    try std.testing.expect(made_word.ptr != word.text.ptr);
+    const made_bytes = (try core.value_to_text(allocator, bytes)).?;
+    defer allocator.free(made_bytes);
+    try std.testing.expectEqualStrings("word", made_bytes);
+    try std.testing.expect(made_bytes.ptr != bytes.blob.ptr);
+}
+
+//
+// Checks text comparison under each collation, integer against real
+// comparison at the edges of the integer range, and value comparison
+// across kinds in both directions.
+//
+test "comparison helpers cover collations kinds and range edges" {
+    try std.testing.expectEqual(@as(i32, 0), core.compare_text("abc", "abc", "BINARY"));
+    try std.testing.expectEqual(@as(i32, -1), core.compare_text("abc", "abd", "BINARY"));
+    try std.testing.expectEqual(@as(i32, 1), core.compare_text("abd", "abc", "BINARY"));
+    try std.testing.expectEqual(@as(i32, -1), core.compare_text("ab", "abc", "BINARY"));
+    try std.testing.expectEqual(@as(i32, 1), core.compare_text("abc", "ab", "BINARY"));
+    try std.testing.expectEqual(@as(i32, 0), core.compare_text("", "", "BINARY"));
+    try std.testing.expectEqual(@as(i32, -1), core.compare_text("", "a", "BINARY"));
+    try std.testing.expectEqual(@as(i32, 1), core.compare_text("a", "", "BINARY"));
+    try std.testing.expectEqual(@as(i32, 0), core.compare_text("AbC", "aBc", "NOCASE"));
+    try std.testing.expectEqual(@as(i32, -1), core.compare_text("a", "B", "nocase"));
+    try std.testing.expectEqual(@as(i32, 1), core.compare_text("B", "a", "NOCASE"));
+    try std.testing.expectEqual(@as(i32, 0), core.compare_text("a  ", "a", "RTRIM"));
+    try std.testing.expectEqual(@as(i32, 0), core.compare_text("a", "a ", "rtrim"));
+    try std.testing.expectEqual(@as(i32, -1), core.compare_text("a ", "b", "RTRIM"));
+    try std.testing.expectEqual(@as(i32, 1), core.compare_text("a  b", "a", "RTRIM"));
+    try std.testing.expectEqual(@as(i32, 0), core.compare_integer_real(5, 5.0));
+    try std.testing.expectEqual(@as(i32, -1), core.compare_integer_real(5, 5.5));
+    try std.testing.expectEqual(@as(i32, 1), core.compare_integer_real(5, 4.5));
+    try std.testing.expectEqual(@as(i32, -1), core.compare_integer_real(5, 6.0));
+    try std.testing.expectEqual(@as(i32, 1), core.compare_integer_real(5, 4.0));
+    try std.testing.expectEqual(@as(i32, 1), core.compare_integer_real(-5, -5.5));
+    try std.testing.expectEqual(@as(i32, -1), core.compare_integer_real(-5, -4.5));
+    try std.testing.expectEqual(
+        @as(i32, -1),
+        core.compare_integer_real(std.math.maxInt(i64), 9223372036854775808.0),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 1),
+        core.compare_integer_real(std.math.minInt(i64), -9223372036854777856.0),
+    );
+    try std.testing.expectEqual(
+        @as(i32, -1),
+        core.compare_integer_real(0, std.math.inf(f64)),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 1),
+        core.compare_integer_real(0, -std.math.inf(f64)),
+    );
+    try std.testing.expectEqual(@as(i32, 0), core.compare_values(.null, .null, "BINARY"));
+    try std.testing.expectEqual(
+        @as(i32, -1),
+        core.compare_values(.null, .{ .integer = -100 }, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 1),
+        core.compare_values(.{ .integer = -100 }, .null, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 0),
+        core.compare_values(.{ .integer = 3 }, .{ .integer = 3 }, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, -1),
+        core.compare_values(.{ .integer = 3 }, .{ .integer = 4 }, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 1),
+        core.compare_values(.{ .integer = 4 }, .{ .integer = 3 }, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 0),
+        core.compare_values(.{ .real = 3 }, .{ .integer = 3 }, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 1),
+        core.compare_values(.{ .real = 3.5 }, .{ .integer = 3 }, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, -1),
+        core.compare_values(.{ .real = 2.5 }, .{ .integer = 3 }, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 0),
+        core.compare_values(.{ .real = 3.5 }, .{ .real = 3.5 }, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, -1),
+        core.compare_values(.{ .real = 3.5 }, .{ .real = 4.5 }, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 1),
+        core.compare_values(.{ .real = 4.5 }, .{ .real = 3.5 }, "BINARY"),
+    );
+    const word = core.Value{ .text = @constCast("word") };
+    const upper = core.Value{ .text = @constCast("WORD") };
+    const bytes = core.Value{ .blob = @constCast("word") };
+    const other_bytes = core.Value{ .blob = @constCast("xord") };
+    try std.testing.expectEqual(@as(i32, 0), core.compare_values(word, upper, "NOCASE"));
+    try std.testing.expectEqual(@as(i32, -1), core.compare_values(word, bytes, "BINARY"));
+    try std.testing.expectEqual(@as(i32, 1), core.compare_values(bytes, word, "BINARY"));
+    try std.testing.expectEqual(
+        @as(i32, -1),
+        core.compare_values(bytes, other_bytes, "NOCASE"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 1),
+        core.compare_values(other_bytes, bytes, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, -1),
+        core.compare_values(.{ .integer = 999 }, word, "BINARY"),
+    );
+    try std.testing.expectEqual(
+        @as(i32, 1),
+        core.compare_values(bytes, .{ .real = 999 }, "BINARY"),
+    );
+}
+
+//
+// Checks number prefix parsing over signs, fractions, exponents, leading
+// space, trailing text and text with no digits, and the well formed check
+// and text conversions built on it.
+//
+test "number prefix parsing covers signs fractions and exponents" {
+    const plain = core.parse_number_prefix("42").?;
+    try std.testing.expectEqual(@as(?i64, 42), plain.integer);
+    try std.testing.expectEqual(@as(f64, 42), plain.real);
+    try std.testing.expectEqual(@as(usize, 2), plain.consumed);
+    const signed = core.parse_number_prefix("  +42x").?;
+    try std.testing.expectEqual(@as(?i64, 42), signed.integer);
+    try std.testing.expectEqual(@as(usize, 5), signed.consumed);
+    const negative = core.parse_number_prefix("\t-7").?;
+    try std.testing.expectEqual(@as(?i64, -7), negative.integer);
+    try std.testing.expectEqual(@as(usize, 3), negative.consumed);
+    const fraction = core.parse_number_prefix("1.25").?;
+    try std.testing.expectEqual(@as(?i64, null), fraction.integer);
+    try std.testing.expectEqual(@as(f64, 1.25), fraction.real);
+    try std.testing.expectEqual(@as(usize, 4), fraction.consumed);
+    const leading_dot = core.parse_number_prefix(".5x").?;
+    try std.testing.expectEqual(@as(f64, 0.5), leading_dot.real);
+    try std.testing.expectEqual(@as(usize, 2), leading_dot.consumed);
+    const trailing_dot = core.parse_number_prefix("5.").?;
+    try std.testing.expectEqual(@as(f64, 5), trailing_dot.real);
+    try std.testing.expectEqual(@as(?i64, null), trailing_dot.integer);
+    const exponent = core.parse_number_prefix("1e3").?;
+    try std.testing.expectEqual(@as(f64, 1000), exponent.real);
+    try std.testing.expectEqual(@as(?i64, null), exponent.integer);
+    const signed_exponent = core.parse_number_prefix("1.5E-2").?;
+    try std.testing.expectEqual(@as(f64, 0.015), signed_exponent.real);
+    const bare_exponent = core.parse_number_prefix("1e").?;
+    try std.testing.expectEqual(@as(?i64, 1), bare_exponent.integer);
+    try std.testing.expectEqual(@as(usize, 1), bare_exponent.consumed);
+    const bare_signed_exponent = core.parse_number_prefix("1e+x").?;
+    try std.testing.expectEqual(@as(?i64, 1), bare_signed_exponent.integer);
+    try std.testing.expectEqual(@as(usize, 1), bare_signed_exponent.consumed);
+    const huge = core.parse_number_prefix("99999999999999999999").?;
+    try std.testing.expectEqual(@as(?i64, null), huge.integer);
+    try std.testing.expect(huge.real > 9e19);
+    try std.testing.expect(core.parse_number_prefix("") == null);
+    try std.testing.expect(core.parse_number_prefix("   ") == null);
+    try std.testing.expect(core.parse_number_prefix("x1") == null);
+    try std.testing.expect(core.parse_number_prefix("+") == null);
+    try std.testing.expect(core.parse_number_prefix("-x") == null);
+    try std.testing.expect(core.parse_number_prefix(".") == null);
+    try std.testing.expect(core.parse_number_prefix(".x") == null);
+    try std.testing.expect(core.is_well_formed_number("42"));
+    try std.testing.expect(core.is_well_formed_number(" 42 "));
+    try std.testing.expect(core.is_well_formed_number("-1.5e2"));
+    try std.testing.expect(core.is_well_formed_number(".5"));
+    try std.testing.expect(!core.is_well_formed_number("42x"));
+    try std.testing.expect(!core.is_well_formed_number("4 2"));
+    try std.testing.expect(!core.is_well_formed_number(""));
+    try std.testing.expect(!core.is_well_formed_number("word"));
+    try std.testing.expect(core.is_space_byte(' '));
+    try std.testing.expect(core.is_space_byte('\t'));
+    try std.testing.expect(core.is_space_byte('\n'));
+    try std.testing.expect(core.is_space_byte('\r'));
+    try std.testing.expect(core.is_space_byte(0x0b));
+    try std.testing.expect(core.is_space_byte(0x0c));
+    try std.testing.expect(!core.is_space_byte('a'));
+    try std.testing.expect(!core.is_space_byte(0));
+    try std.testing.expectEqual(@as(i64, 42), core.text_to_integer("42x"));
+    try std.testing.expectEqual(@as(i64, 4), core.text_to_integer("4.9"));
+    try std.testing.expectEqual(@as(i64, -4), core.text_to_integer("-4.9"));
+    try std.testing.expectEqual(@as(i64, 0), core.text_to_integer("word"));
+    try std.testing.expectEqual(@as(i64, 0), core.text_to_integer(""));
+    try std.testing.expectEqual(@as(f64, 2.5), core.text_to_real("2.5x"));
+    try std.testing.expectEqual(@as(f64, 0), core.text_to_real("word"));
+    try std.testing.expectEqual(@as(f64, 0), core.text_to_real(""));
+    try std.testing.expectEqual(@as(i64, 0), core.real_to_integer(0));
+    try std.testing.expectEqual(@as(i64, 9), core.real_to_integer(9.99));
+    try std.testing.expectEqual(@as(i64, -9), core.real_to_integer(-9.99));
+    try std.testing.expectEqual(
+        std.math.maxInt(i64),
+        core.real_to_integer(9223372036854775808.0),
+    );
+    try std.testing.expectEqual(
+        std.math.maxInt(i64),
+        core.real_to_integer(std.math.inf(f64)),
+    );
+    try std.testing.expectEqual(
+        std.math.minInt(i64),
+        core.real_to_integer(-9223372036854777856.0),
+    );
+    try std.testing.expectEqual(
+        std.math.minInt(i64),
+        core.real_to_integer(-std.math.inf(f64)),
+    );
+    try std.testing.expect(core.real_to_integer_zero_is_zero());
+}
+
+//
+// Checks affinity reading from type names, affinity applied to each value
+// kind, and casting each kind to each affinity, including values that keep
+// their kind and numbers at the integer range edges.
+//
+test "affinity and cast helpers cover each kind and type name" {
+    const type_cases = [_]struct { name: ?[]const u8, affinity: core.Affinity }{
+        .{ .name = "INT", .affinity = .integer },
+        .{ .name = "integer", .affinity = .integer },
+        .{ .name = "UNSIGNED BIG INT", .affinity = .integer },
+        .{ .name = "INT2", .affinity = .integer },
+        .{ .name = "CHARACTER(20)", .affinity = .text },
+        .{ .name = "VARYING CHARACTER(9)", .affinity = .text },
+        .{ .name = "NATIVE CHARACTER", .affinity = .text },
+        .{ .name = "CLOB", .affinity = .text },
+        .{ .name = "TEXT", .affinity = .text },
+        .{ .name = "", .affinity = .blob },
+        .{ .name = null, .affinity = .blob },
+        .{ .name = "BLOB", .affinity = .blob },
+        .{ .name = "REAL", .affinity = .real },
+        .{ .name = "FLOAT", .affinity = .real },
+        .{ .name = "DOUBLE PRECISION", .affinity = .real },
+        .{ .name = "NUMERIC", .affinity = .numeric },
+        .{ .name = "DECIMAL(10,5)", .affinity = .numeric },
+        .{ .name = "BOOLEAN", .affinity = .numeric },
+        .{ .name = "DATETIME", .affinity = .numeric },
+    };
+    for (type_cases) |case| {
+        try std.testing.expectEqual(case.affinity, core.affinity_of_type(case.name));
+    }
+    try std.testing.expect(core.contains_ignore_case("VARCHAR", "char"));
+    try std.testing.expect(core.contains_ignore_case("abc", "ABC"));
+    try std.testing.expect(core.contains_ignore_case("abc", "b"));
+    try std.testing.expect(!core.contains_ignore_case("abc", "d"));
+    try std.testing.expect(!core.contains_ignore_case("ab", "abc"));
+    try std.testing.expect(!core.contains_ignore_case("", "a"));
+    const blob_kept = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "42") },
+        .blob,
+    );
+    defer core.value_deinit(allocator, blob_kept);
+    try std.testing.expectEqualStrings("42", blob_kept.text);
+    const text_from_int = try core.apply_affinity(allocator, .{ .integer = 42 }, .text);
+    defer core.value_deinit(allocator, text_from_int);
+    try std.testing.expectEqualStrings("42", text_from_int.text);
+    const text_from_real = try core.apply_affinity(allocator, .{ .real = 2.5 }, .text);
+    defer core.value_deinit(allocator, text_from_real);
+    try std.testing.expectEqualStrings("2.5", text_from_real.text);
+    const text_kept = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "word") },
+        .text,
+    );
+    defer core.value_deinit(allocator, text_kept);
+    try std.testing.expectEqualStrings("word", text_kept.text);
+    const null_kept = try core.apply_affinity(allocator, .null, .text);
+    try std.testing.expect(null_kept == .null);
+    const real_from_int = try core.apply_affinity(allocator, .{ .integer = 7 }, .real);
+    try std.testing.expectEqual(@as(f64, 7), real_from_int.real);
+    const real_from_text = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "7.5") },
+        .real,
+    );
+    try std.testing.expectEqual(@as(f64, 7.5), real_from_text.real);
+    const real_word_kept = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "word") },
+        .real,
+    );
+    defer core.value_deinit(allocator, real_word_kept);
+    try std.testing.expectEqualStrings("word", real_word_kept.text);
+    const real_kept = try core.apply_affinity(allocator, .{ .real = 7.5 }, .real);
+    try std.testing.expectEqual(@as(f64, 7.5), real_kept.real);
+    const numeric_int = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "42") },
+        .numeric,
+    );
+    try std.testing.expectEqual(@as(i64, 42), numeric_int.integer);
+    const numeric_real = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "42.5") },
+        .numeric,
+    );
+    try std.testing.expectEqual(@as(f64, 42.5), numeric_real.real);
+    const numeric_whole = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "42.0") },
+        .integer,
+    );
+    try std.testing.expectEqual(@as(i64, 42), numeric_whole.integer);
+    const numeric_word = try core.apply_affinity(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "42x") },
+        .numeric,
+    );
+    defer core.value_deinit(allocator, numeric_word);
+    try std.testing.expectEqualStrings("42x", numeric_word.text);
+    const numeric_from_real = try core.apply_affinity(
+        allocator,
+        .{ .real = 42 },
+        .numeric,
+    );
+    try std.testing.expectEqual(@as(i64, 42), numeric_from_real.integer);
+    const numeric_fraction = try core.apply_affinity(
+        allocator,
+        .{ .real = 42.5 },
+        .integer,
+    );
+    try std.testing.expectEqual(@as(f64, 42.5), numeric_fraction.real);
+    const numeric_blob = try core.apply_affinity(
+        allocator,
+        .{ .blob = try allocator.dupe(u8, "42") },
+        .numeric,
+    );
+    defer core.value_deinit(allocator, numeric_blob);
+    try std.testing.expectEqualStrings("42", numeric_blob.blob);
+    try std.testing.expectEqual(@as(i64, 5), core.real_maybe_integer(5).integer);
+    try std.testing.expectEqual(@as(i64, -5), core.real_maybe_integer(-5).integer);
+    try std.testing.expectEqual(@as(f64, 5.5), core.real_maybe_integer(5.5).real);
+    try std.testing.expectEqual(
+        @as(f64, 9223372036854775808.0),
+        core.real_maybe_integer(9223372036854775808.0).real,
+    );
+    try std.testing.expectEqual(
+        std.math.minInt(i64),
+        core.real_maybe_integer(-9223372036854775808.0).integer,
+    );
+    try std.testing.expectEqual(@as(i64, 123), core.cast_text_to_integer("123abc"));
+    try std.testing.expectEqual(@as(i64, -123), core.cast_text_to_integer(" -123.9"));
+    try std.testing.expectEqual(@as(i64, 123), core.cast_text_to_integer("+123"));
+    try std.testing.expectEqual(@as(i64, 0), core.cast_text_to_integer("word"));
+    try std.testing.expectEqual(@as(i64, 0), core.cast_text_to_integer(""));
+    try std.testing.expectEqual(
+        std.math.maxInt(i64),
+        core.cast_text_to_integer("99999999999999999999"),
+    );
+    try std.testing.expectEqual(
+        std.math.minInt(i64),
+        core.cast_text_to_integer("-99999999999999999999"),
+    );
+    try std.testing.expectEqual(
+        std.math.maxInt(i64),
+        core.cast_text_to_integer("9223372036854775808"),
+    );
+    try std.testing.expectEqual(
+        std.math.minInt(i64),
+        core.cast_text_to_integer("-9223372036854775808"),
+    );
+    const cast_null = try core.cast_value(allocator, .null, "INTEGER");
+    try std.testing.expect(cast_null == .null);
+    const cast_blob_text = try core.cast_value(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "word") },
+        "BLOB",
+    );
+    defer core.value_deinit(allocator, cast_blob_text);
+    try std.testing.expectEqualStrings("word", cast_blob_text.blob);
+    const cast_blob_int = try core.cast_value(allocator, .{ .integer = 42 }, "BLOB");
+    defer core.value_deinit(allocator, cast_blob_int);
+    try std.testing.expectEqualStrings("42", cast_blob_int.blob);
+    const cast_blob_real = try core.cast_value(allocator, .{ .real = 2.5 }, "BLOB");
+    defer core.value_deinit(allocator, cast_blob_real);
+    try std.testing.expectEqualStrings("2.5", cast_blob_real.blob);
+    const cast_blob_kept = try core.cast_value(
+        allocator,
+        .{ .blob = try allocator.dupe(u8, "word") },
+        "BLOB",
+    );
+    defer core.value_deinit(allocator, cast_blob_kept);
+    try std.testing.expectEqualStrings("word", cast_blob_kept.blob);
+    const cast_text_blob = try core.cast_value(
+        allocator,
+        .{ .blob = try allocator.dupe(u8, "word") },
+        "TEXT",
+    );
+    defer core.value_deinit(allocator, cast_text_blob);
+    try std.testing.expectEqualStrings("word", cast_text_blob.text);
+    const cast_text_int = try core.cast_value(allocator, .{ .integer = -42 }, "TEXT");
+    defer core.value_deinit(allocator, cast_text_int);
+    try std.testing.expectEqualStrings("-42", cast_text_int.text);
+    const cast_text_real = try core.cast_value(allocator, .{ .real = 2.5 }, "TEXT");
+    defer core.value_deinit(allocator, cast_text_real);
+    try std.testing.expectEqualStrings("2.5", cast_text_real.text);
+    const cast_int_text = try core.cast_value(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "42.9") },
+        "INTEGER",
+    );
+    try std.testing.expectEqual(@as(i64, 42), cast_int_text.integer);
+    const cast_int_blob = try core.cast_value(
+        allocator,
+        .{ .blob = try allocator.dupe(u8, "-42x") },
+        "INTEGER",
+    );
+    try std.testing.expectEqual(@as(i64, -42), cast_int_blob.integer);
+    const cast_int_real = try core.cast_value(allocator, .{ .real = 42.9 }, "INTEGER");
+    try std.testing.expectEqual(@as(i64, 42), cast_int_real.integer);
+    const cast_real_text = try core.cast_value(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "42.5x") },
+        "REAL",
+    );
+    try std.testing.expectEqual(@as(f64, 42.5), cast_real_text.real);
+    const cast_real_int = try core.cast_value(allocator, .{ .integer = 42 }, "REAL");
+    try std.testing.expectEqual(@as(f64, 42), cast_real_int.real);
+    const cast_numeric_text = try core.cast_value(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "42x") },
+        "NUMERIC",
+    );
+    try std.testing.expectEqual(@as(i64, 42), cast_numeric_text.integer);
+    const cast_numeric_word = try core.cast_value(
+        allocator,
+        .{ .text = try allocator.dupe(u8, "word") },
+        "NUMERIC",
+    );
+    try std.testing.expectEqual(@as(i64, 0), cast_numeric_word.integer);
+    const cast_numeric_blob = try core.cast_value(
+        allocator,
+        .{ .blob = try allocator.dupe(u8, "4.5") },
+        "NUMERIC",
+    );
+    try std.testing.expectEqual(@as(f64, 4.5), cast_numeric_blob.real);
+    const cast_numeric_blob_word = try core.cast_value(
+        allocator,
+        .{ .blob = try allocator.dupe(u8, "word") },
+        "NUMERIC",
+    );
+    try std.testing.expectEqual(@as(i64, 0), cast_numeric_blob_word.integer);
+    const cast_numeric_real = try core.cast_value(
+        allocator,
+        .{ .real = 42 },
+        "NUMERIC",
+    );
+    try std.testing.expectEqual(@as(i64, 42), cast_numeric_real.integer);
+    const cast_numeric_int = try core.cast_value(
+        allocator,
+        .{ .integer = 42 },
+        "NUMERIC",
+    );
+    try std.testing.expectEqual(@as(i64, 42), cast_numeric_int.integer);
+}
+
+//
+// Checks error statements across the schema and data forms: wrong argument
+// counts, unknown names, transaction state errors, view and index errors
+// and unsupported statement forms, each with its code and message.
+//
+test "error statements cover schema data and transaction forms" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT); CREATE VIEW v AS SELECT a FROM t",
+    );
+    const cases = [_][2][]const u8{
+        .{ "SELECT length()", "wrong number of arguments to function length()" },
+        .{ "SELECT length('a', 'b')", "wrong number of arguments to function length()" },
+        .{ "SELECT coalesce(1)", "wrong number of arguments to function coalesce()" },
+        .{ "SELECT ifnull(1)", "wrong number of arguments to function ifnull()" },
+        .{ "SELECT nullif(1)", "wrong number of arguments to function nullif()" },
+        .{ "SELECT iif(1)", "wrong number of arguments to function iif()" },
+        .{ "SELECT substr('abc')", "wrong number of arguments to function substr()" },
+        .{ "SELECT replace('a', 'b')", "wrong number of arguments to function replace()" },
+        .{ "SELECT instr('a')", "wrong number of arguments to function instr()" },
+        .{ "SELECT round()", "wrong number of arguments to function round()" },
+        .{ "SELECT round(1, 2, 3)", "wrong number of arguments to function round()" },
+        .{ "SELECT random(1)", "wrong number of arguments to function random()" },
+        .{ "SELECT changes(1)", "wrong number of arguments to function changes()" },
+        .{ "SELECT sum()", "wrong number of arguments to function sum()" },
+        .{ "SELECT avg(1, 2)", "wrong number of arguments to function avg()" },
+        .{ "SELECT group_concat()", "wrong number of arguments to function group_concat()" },
+        .{ "SELECT string_agg('a')", "wrong number of arguments to function string_agg()" },
+        .{ "SELECT * FROM missing", "no such table: missing" },
+        .{ "SELECT missing FROM t", "no such column: missing" },
+        .{ "SELECT t.missing FROM t", "no such column: t.missing" },
+        .{ "INSERT INTO missing VALUES (1)", "no such table: missing" },
+        .{ "UPDATE missing SET a = 1", "no such table: missing" },
+        .{ "DELETE FROM missing", "no such table: missing" },
+        .{ "DROP TABLE missing", "no such table: missing" },
+        .{ "DROP INDEX missing", "no such index: missing" },
+        .{ "DROP VIEW missing", "no such view: missing" },
+        .{ "CREATE TABLE t(a)", "table t already exists" },
+        .{ "CREATE VIEW v AS SELECT 1", "table v already exists" },
+        .{ "CREATE TABLE w(a, a)", "duplicate column name: a" },
+        .{ "CREATE INDEX i ON missing(a)", "no such table: missing" },
+        .{ "CREATE INDEX i ON t(missing)", "no such column: missing" },
+        .{ "CREATE INDEX i ON v(a)", "cannot index view v" },
+        .{ "INSERT INTO v VALUES (1)", "cannot modify v because it is a view" },
+        .{ "UPDATE v SET a = 1", "cannot modify v because it is a view" },
+        .{ "DELETE FROM v", "cannot modify v because it is a view" },
+        .{ "ALTER TABLE v ADD COLUMN c INT", "cannot alter view v" },
+        .{ "COMMIT", "cannot commit - no transaction is active" },
+        .{ "ROLLBACK", "cannot rollback - no transaction is active" },
+        .{ "RELEASE missing", "no such savepoint: missing" },
+        .{ "ROLLBACK TO missing", "no such savepoint: missing" },
+        .{
+            "CREATE TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1; END",
+            "triggers are not supported",
+        },
+        .{ "ATTACH 'x.db' AS x", "attached databases are not supported" },
+        .{ "CREATE TABLE sqlite_x(a)", "object name reserved for internal use: sqlite_x" },
+        .{ "ALTER TABLE t ADD COLUMN c INT PRIMARY KEY", "Cannot add a PRIMARY KEY column" },
+        .{ "ALTER TABLE missing ADD COLUMN c INT", "no such table: missing" },
+        .{ "REINDEX missing", "unable to identify the object to be reindexed" },
+    };
+    for (cases) |case| {
+        try expect_exec_error(database, case[0], 1, case[1]);
+    }
+    try database.exec("BEGIN");
+    try expect_exec_error(
+        database,
+        "BEGIN",
+        1,
+        "cannot start a transaction within a transaction",
+    );
+    try expect_exec_error(database, "VACUUM", 1, "cannot VACUUM from within a transaction");
+    try database.exec("ROLLBACK");
+    try expect_scalar(database, "SELECT count(*) FROM t", "0");
+}
+
+//
+// Checks select and data edge forms over small tables: compound column
+// counts, aggregate misuse, pattern escape errors, join column errors,
+// generated column writes, null handling in unique columns and ordering
+// with limits and offsets.
+//
+test "select and data edge forms cover their error branches" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "CREATE TABLE t(a INT, b TEXT, c INT GENERATED ALWAYS AS (a + 1) VIRTUAL);" ++
+            "INSERT INTO t(a, b) VALUES (1, 'one'), (2, 'two'), (NULL, 'none')," ++
+            " (2, 'also two')",
+    );
+    const error_cases = [_][2][]const u8{
+        .{
+            "SELECT a FROM t UNION SELECT a, b FROM t",
+            "all SELECTs to the left and right of UNION do not have the same " ++
+                "number of result columns",
+        },
+        .{
+            "SELECT a FROM t INTERSECT SELECT a, b FROM t",
+            "all SELECTs to the left and right of INTERSECT do not have the same " ++
+                "number of result columns",
+        },
+        .{
+            "SELECT a FROM t EXCEPT SELECT a, b FROM t",
+            "all SELECTs to the left and right of EXCEPT do not have the same " ++
+                "number of result columns",
+        },
+        .{
+            "SELECT count(DISTINCT a, b) FROM t",
+            "DISTINCT aggregates must have exactly one argument",
+        },
+        .{
+            "SELECT abs(a) FILTER (WHERE a > 0) FROM t",
+            "FILTER clause on non-aggregate abs()",
+        },
+        .{ "SELECT b FROM t WHERE sum(a) > 0", "misuse of aggregate: sum()" },
+        .{
+            "SELECT b FROM t WHERE b LIKE 'o%' ESCAPE 'xy'",
+            "ESCAPE expression must be a single character",
+        },
+        .{
+            "SELECT * FROM t JOIN t AS other USING (missing)",
+            "cannot join using column missing - column not present in both tables",
+        },
+        .{
+            "INSERT INTO t(a, c) VALUES (5, 6)",
+            "cannot INSERT into generated column \"c\"",
+        },
+        .{ "UPDATE t SET c = 6", "cannot UPDATE generated column \"c\"" },
+    };
+    for (error_cases) |case| {
+        try expect_exec_error(database, case[0], 1, case[1]);
+    }
+    try expect_scalar(database, "SELECT count(*) FROM t", "4");
+    try expect_scalar(database, "SELECT count(a) FROM t", "3");
+    try expect_scalar(database, "SELECT count(DISTINCT a) FROM t", "2");
+    try expect_scalar(database, "SELECT sum(DISTINCT a) FROM t", "3");
+    try expect_scalar(database, "SELECT count(*) FILTER (WHERE a = 2) FROM t", "2");
+    try expect_scalar(database, "SELECT sum(a) FILTER (WHERE a > 1) FROM t", "4");
+    try expect_rows(
+        database,
+        "SELECT a FROM t ORDER BY a ASC NULLS FIRST",
+        &.{ "NULL", "1", "2", "2" },
+    );
+    try expect_rows(
+        database,
+        "SELECT a FROM t ORDER BY a DESC NULLS LAST",
+        &.{ "2", "2", "1", "NULL" },
+    );
+    try expect_rows(
+        database,
+        "SELECT b FROM t ORDER BY a, b LIMIT 2 OFFSET 1",
+        &.{ "one", "also two" },
+    );
+    try expect_rows(database, "SELECT b FROM t ORDER BY b LIMIT -1 OFFSET 3", &.{"two"});
+    try expect_rows(database, "SELECT b FROM t ORDER BY b LIMIT 0", &.{});
+    try expect_rows(
+        database,
+        "SELECT DISTINCT a FROM t ORDER BY a",
+        &.{ "NULL", "1", "2" },
+    );
+    try expect_rows(
+        database,
+        "SELECT a, count(*) FROM t GROUP BY a ORDER BY a",
+        &.{ "NULL|1", "1|1", "2|2" },
+    );
+    try expect_rows(
+        database,
+        "SELECT a FROM t GROUP BY a HAVING count(*) > 1",
+        &.{"2"},
+    );
+    try database.exec("CREATE TABLE u(x TEXT UNIQUE)");
+    try database.exec("INSERT INTO u VALUES (NULL), (NULL), ('a')");
+    try expect_scalar(database, "SELECT count(*) FROM u", "3");
+    try expect_exec_error(
+        database,
+        "INSERT INTO u VALUES ('a')",
+        2067,
+        "UNIQUE constraint failed: u.x",
+    );
+    try database.exec("CREATE TABLE p(a INT, b INT, UNIQUE(a, b))");
+    try database.exec("INSERT INTO p VALUES (1, NULL), (1, NULL), (1, 2)");
+    try expect_scalar(database, "SELECT count(*) FROM p", "3");
+    try database.exec("CREATE INDEX partial_i ON t(a) WHERE a > 1");
+    try database.exec("CREATE INDEX expr_i ON t(lower(b))");
+    try expect_scalar(
+        database,
+        "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 't'",
+        "2",
+    );
+    try expect_rows(
+        database,
+        "SELECT b FROM t WHERE lower(b) = 'one'",
+        &.{"one"},
+    );
+    try database.exec("DROP INDEX partial_i");
+    try database.exec("DROP INDEX expr_i");
+    try expect_scalar(
+        database,
+        "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 't'",
+        "0",
+    );
+}
