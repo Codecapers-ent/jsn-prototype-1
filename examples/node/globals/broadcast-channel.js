@@ -1,6 +1,8 @@
 // BroadcastChannel: channels of one name get each other's messages, never their own or
 // another name's, as MessageEvents; the name getter, close, ref and unref, and the errors
-// for wrong arguments and a closed channel.
+// for wrong arguments and a closed channel. Which channel gets a message first depends on
+// how the platform's event loop orders its handles, in node as in jsn, so the lines of the
+// messages are printed sorted once all four have arrived.
 
 function attempt(run) {
   try {
@@ -23,12 +25,14 @@ console.log(first.name, other.name, Object.prototype.toString.call(first), first
 attempt(() => first.postMessage());
 attempt(() => first.postMessage(Symbol("no")));
 
-let received = 0;
+const lines = [];
 function listen(channel, label) {
   channel.onmessage = (event) => {
-    console.log(label, "got", JSON.stringify(event.data), event.constructor.name, event.target === channel);
-    received += 1;
-    if (received === 4) {
+    lines.push([label, "got", JSON.stringify(event.data), event.constructor.name, event.target === channel].join(" "));
+    if (lines.length === 4) {
+      for (const line of lines.sort()) {
+        console.log(line);
+      }
       first.close();
       second.close();
       third.close();
