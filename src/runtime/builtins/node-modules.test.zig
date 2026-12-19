@@ -314,6 +314,7 @@ test "evaluate_native_module fills module and util/types exports" {
         export_record("isBuiltin", 8),
         export_record("getSourceMapsSupport", 12),
         export_record("setSourceMapsSupport", 13),
+        export_record("syncBuiltinESMExports", 16),
     };
     const types_exports = [_]ExportInfo{export_record("default", 9)};
     const util_types_exports = [_]ExportInfo{
@@ -349,6 +350,7 @@ test "evaluate_native_module fills module and util/types exports" {
         value_module.empty_value, value_module.empty_value, types,
         value_module.empty_value, value_module.empty_value,
         value_module.empty_value, value_module.empty_value, get_support, set_support,
+        value_module.empty_value,
     };
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
@@ -370,6 +372,16 @@ test "evaluate_native_module fills module and util/types exports" {
     try testing.expectEqual(is_map, globals[11]);
     try testing.expectEqual(is_map, try property(rt, globals[10], "isMap"));
     try testing.expect(globals[10] != types);
+
+    // syncBuiltinESMExports sets each named export from the default object's own property:
+    // the class holds Module but no builtinModules, util/types keeps isMap, and the
+    // internal module is left alone.
+    const sync = try property(rt, module_class, "syncBuiltinESMExports");
+    _ = try function.call(rt, sync, value_module.undefined_value, &.{});
+    try testing.expectEqual(module_class, globals[5]);
+    try testing.expectEqual(value_module.undefined_value, globals[6]);
+    try testing.expectEqual(is_map, globals[11]);
+    try testing.expectEqual(builtin_modules, globals[1]);
 }
 
 //
@@ -719,7 +731,8 @@ const table_modules = [_]struct {
         "writeFile", "appendFile", "readFile", "watch", "constants" }, .dependencies = &.{ "node:fs"
         } },
     .{ .path = "node:module", .exports = &.{ "default", "Module", "builtinModules", "createRequire",
-        "isBuiltin", "getSourceMapsSupport", "setSourceMapsSupport" }, .dependencies = &.{
+        "isBuiltin", "getSourceMapsSupport", "setSourceMapsSupport", "syncBuiltinESMExports" },
+        .dependencies = &.{
         "node:internal/commonjs", "node:internal/globals/process" } },
     .{ .path = "node:net", .exports = &.{ "default", "_createServerHandle", "_normalizeArgs",
         "_TransferredBoundSocket", "BlockList", "SocketAddress", "BoundSocket", "connect",
