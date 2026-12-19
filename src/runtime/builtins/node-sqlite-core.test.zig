@@ -3437,3 +3437,210 @@ test "select and data edge forms cover their error branches" {
         "0",
     );
 }
+
+//
+// Runs a statement that node's SQLite refuses, at prepare or at its first step, and fails
+// the test when it runs through.
+//
+pub fn expect_prepare_or_exec_error(database: *core.Database, sql: []const u8) !void {
+    const statement = database.prepare(sql) catch {
+        if (database.take_error()) |info| allocator.free(info.message);
+        return;
+    };
+    defer statement.destroy();
+    _ = statement.step() catch {
+        if (database.take_error()) |info| allocator.free(info.message);
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "sqlite schema text, alters, indexes, pragmas, foreign keys and upserts follow node's SQLite" {
+    //
+    // Each expectation is what node's SQLite gives for the same statements: the schema text
+    // of generated columns, defaults and checks through drops and renames, partial and
+    // expression indexes, the index and table pragmas, cascading foreign keys and upserts.
+    //
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("CREATE TABLE g(a INTEGER, b TEXT, c AS (a * 2 + length(b)) STORED, d AS (CASE WHEN a > 1 THEN upper(b) ELSE lower(b) END), e INTEGER DEFAULT (abs(-3) + 1), f TEXT CHECK (f IS NULL OR f IN ('x', 'y')))");
+    try database.exec("INSERT INTO g(a, b) VALUES (1, 'Ab'), (2, 'Cd')");
+    try expect_rows(database, "SELECT a, b, c, d, e, f FROM g ORDER BY a", &.{
+        "1|Ab|4|ab|4|NULL",
+        "2|Cd|6|CD|4|NULL",
+    });
+    try database.exec("ALTER TABLE g DROP COLUMN f");
+    try expect_rows(database, "SELECT sql FROM sqlite_schema WHERE name = 'g'", &.{"CREATE TABLE g(a INTEGER, b TEXT, c AS (a * 2 + length(b)) STORED, d AS (CASE WHEN a > 1 THEN upper(b) ELSE lower(b) END), e INTEGER DEFAULT (abs(-3) + 1))"});
+    try database.exec("ALTER TABLE g ADD COLUMN h TEXT DEFAULT 'none'");
+    try expect_rows(database, "SELECT a, h FROM g ORDER BY a", &.{
+        "1|none",
+        "2|none",
+    });
+    try database.exec("ALTER TABLE g RENAME COLUMN b TO bee");
+    try expect_rows(database, "SELECT sql FROM sqlite_schema WHERE name = 'g'", &.{"CREATE TABLE g(a INTEGER, bee TEXT, c AS (a * 2 + length(bee)) STORED, d AS (CASE WHEN a > 1 THEN upper(bee) ELSE lower(bee) END), e INTEGER DEFAULT (abs(-3) + 1), h TEXT DEFAULT 'none')"});
+    try database.exec("ALTER TABLE g RENAME TO g2");
+    try expect_rows(database, "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name", &.{"g2"});
+    try database.exec("CREATE TABLE p(x INTEGER PRIMARY KEY, y TEXT UNIQUE, z REAL CHECK (z >= 0) DEFAULT 1.5, w BLOB, v NUMERIC NOT NULL DEFAULT 0 COLLATE NOCASE)");
+    try database.exec("CREATE INDEX p_yz ON p(y DESC, z) WHERE x > 1 AND y NOT LIKE 'q%'");
+    try database.exec("CREATE UNIQUE INDEX p_expr ON p(lower(y), x + 1)");
+    try database.exec("INSERT INTO p(x, y, z, w) VALUES (1, 'one', 2, x'0102'), (2, 'two', 3, NULL), (3, 'three', 4.5, x'ff')");
+    try expect_rows(database, "SELECT name, sql FROM sqlite_schema WHERE tbl_name = 'p' ORDER BY name", &.{
+        "p|CREATE TABLE p(x INTEGER PRIMARY KEY, y TEXT UNIQUE, z REAL CHECK (z >= 0) DEFAULT 1.5, w BLOB, v NUMERIC NOT NULL DEFAULT 0 COLLATE NOCASE)",
+        "p_expr|CREATE UNIQUE INDEX p_expr ON p(lower(y), x + 1)",
+        "p_yz|CREATE INDEX p_yz ON p(y DESC, z) WHERE x > 1 AND y NOT LIKE 'q%'",
+        "sqlite_autoindex_p_1|NULL",
+    });
+    try expect_rows(database, "PRAGMA index_info(p_yz)", &.{
+        "0|1|y",
+        "1|2|z",
+    });
+    try expect_rows(database, "PRAGMA index_xinfo(p_yz)", &.{
+        "0|1|y|1|BINARY|1",
+        "1|2|z|0|BINARY|1",
+        "2|-1|NULL|0|BINARY|0",
+    });
+    try expect_rows(database, "PRAGMA index_list(p)", &.{
+        "0|p_expr|1|c|0",
+        "1|p_yz|0|c|1",
+        "2|sqlite_autoindex_p_1|1|u|0",
+    });
+    try expect_rows(database, "PRAGMA table_xinfo(g2)", &.{
+        "0|a|INTEGER|0|NULL|0|0",
+        "1|bee|TEXT|0|NULL|0|0",
+        "2|c||0|NULL|0|3",
+        "3|d||0|NULL|0|2",
+        "4|e|INTEGER|0|abs(-3) + 1|0|0",
+        "5|h|TEXT|0|'none'|0|0",
+    });
+    try expect_rows(database, "PRAGMA integrity_check", &.{"ok"});
+    try expect_rows(database, "PRAGMA quick_check", &.{"ok"});
+    try database.exec("CREATE TABLE parent(id INTEGER PRIMARY KEY, name TEXT)");
+    try database.exec("CREATE TABLE child(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) ON DELETE CASCADE ON UPDATE CASCADE, note TEXT)");
+    try database.exec("PRAGMA foreign_keys = ON");
+    try database.exec("INSERT INTO parent VALUES (1, 'a'), (2, 'b')");
+    try database.exec("INSERT INTO child VALUES (10, 1, 'x'), (11, 2, 'y'), (12, 2, 'z')");
+    try database.exec("UPDATE parent SET id = 5 WHERE id = 2");
+    try expect_rows(database, "SELECT id, parent_id, note FROM child ORDER BY id", &.{
+        "10|1|x",
+        "11|5|y",
+        "12|5|z",
+    });
+    try database.exec("DELETE FROM parent WHERE id = 1");
+    try expect_rows(database, "SELECT count(*) FROM child", &.{"2"});
+    try expect_rows(database, "PRAGMA foreign_key_list(child)", &.{"0|0|parent|parent_id|id|CASCADE|CASCADE|NONE"});
+    try expect_rows(database, "PRAGMA foreign_key_check", &.{});
+    try database.exec("CREATE TABLE u(k TEXT PRIMARY KEY, n INTEGER, m TEXT)");
+    try database.exec("INSERT INTO u VALUES ('a', 1, 'first'), ('b', 2, 'second')");
+    try database.exec("INSERT INTO u VALUES ('a', 10, 'again'), ('c', 3, 'third') ON CONFLICT(k) DO UPDATE SET n = n + excluded.n, m = m || '+' || excluded.m WHERE excluded.n > 5");
+    try database.exec("INSERT INTO u VALUES ('b', 1, 'skip') ON CONFLICT DO NOTHING");
+    try database.exec("INSERT OR REPLACE INTO u VALUES ('c', 30, 'replaced')");
+    try expect_rows(database, "SELECT k, n, m FROM u ORDER BY k", &.{
+        "a|11|first+again",
+        "b|2|second",
+        "c|30|replaced",
+    });
+    try expect_rows(database, "UPDATE u SET n = n * 2 WHERE k IN (SELECT k FROM u WHERE n > 2) RETURNING k, n", &.{
+        "a|22",
+        "c|60",
+    });
+    try expect_rows(database, "DELETE FROM u WHERE n > 40 RETURNING k", &.{"c"});
+    try expect_rows(database, "SELECT k, n, m FROM u ORDER BY k", &.{
+        "a|22|first+again",
+        "b|2|second",
+    });
+}
+
+test "sqlite aggregates, views, savepoints, common table expressions, dates and printf follow node's SQLite" {
+    //
+    // Each expectation is what node's SQLite gives for the same statements: grouped
+    // aggregates in expressions and HAVING, a view over a common table expression, nested
+    // savepoints rolled back and released, recursive and materialized CTEs, and the date,
+    // strftime and printf formats.
+    //
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("CREATE TABLE s(id INTEGER PRIMARY KEY, grp TEXT, amount INTEGER, label TEXT)");
+    try database.exec("INSERT INTO s VALUES (1, 'a', 5, 'x'), (2, 'a', 7, NULL), (3, 'b', 2, 'y'), (4, 'b', 9, 'z'), (5, 'c', 4, NULL)");
+    try expect_rows(database, "SELECT grp, sum(amount) * 2 + count(*), CASE WHEN max(amount) > 6 THEN 'big' ELSE 'small' END, coalesce(min(label), '-'), count(label), group_concat(id, ';') FROM s GROUP BY grp HAVING avg(amount) > 3 ORDER BY sum(amount) DESC", &.{
+        "a|26|big|x|1|1;2",
+        "b|24|big|y|2|3;4",
+        "c|9|small|-|0|5",
+    });
+    try expect_rows(database, "SELECT grp, total(amount) > 10, max(amount) - min(amount), sum(amount) FILTER (WHERE amount > 4) FROM s GROUP BY 1 ORDER BY 1", &.{
+        "a|1|2|12",
+        "b|1|7|9",
+        "c|0|0|NULL",
+    });
+    try expect_rows(database, "SELECT count(DISTINCT grp), sum(DISTINCT amount % 3), max(length(label)) FROM s", &.{"3|3|1"});
+    try expect_rows(database, "SELECT grp, (SELECT count(*) FROM s AS t WHERE t.grp = s.grp AND t.amount > s.amount) FROM s ORDER BY id", &.{
+        "a|1",
+        "a|0",
+        "b|1",
+        "b|0",
+        "c|0",
+    });
+    try database.exec("CREATE VIEW v AS WITH big(id, amount) AS (SELECT id, amount FROM s WHERE amount > 3) SELECT s.grp AS g, big.amount AS amt, CASE s.grp WHEN 'a' THEN 1 WHEN 'b' THEN 2 ELSE 3 END AS rank, s.label IS NOT NULL AS has_label FROM s JOIN big ON big.id = s.id WHERE s.grp IN (SELECT grp FROM s WHERE amount BETWEEN 4 AND 9) AND EXISTS (SELECT 1 FROM s AS t WHERE t.grp = s.grp) ORDER BY big.amount DESC LIMIT 4 OFFSET 0");
+    try expect_rows(database, "SELECT g, amt, rank, has_label FROM v", &.{
+        "b|9|2|1",
+        "a|7|1|0",
+        "a|5|1|1",
+        "c|4|3|0",
+    });
+    try expect_rows(database, "SELECT sql FROM sqlite_schema WHERE name = 'v'", &.{"CREATE VIEW v AS WITH big(id, amount) AS (SELECT id, amount FROM s WHERE amount > 3) SELECT s.grp AS g, big.amount AS amt, CASE s.grp WHEN 'a' THEN 1 WHEN 'b' THEN 2 ELSE 3 END AS rank, s.label IS NOT NULL AS has_label FROM s JOIN big ON big.id = s.id WHERE s.grp IN (SELECT grp FROM s WHERE amount BETWEEN 4 AND 9) AND EXISTS (SELECT 1 FROM s AS t WHERE t.grp = s.grp) ORDER BY big.amount DESC LIMIT 4 OFFSET 0"});
+    try database.exec("BEGIN");
+    try database.exec("CREATE TABLE tx(a INTEGER)");
+    try database.exec("CREATE INDEX tx_a ON tx(a)");
+    try database.exec("INSERT INTO tx VALUES (1), (2)");
+    try database.exec("SAVEPOINT one");
+    try database.exec("INSERT INTO tx VALUES (3)");
+    try database.exec("CREATE VIEW tv AS SELECT a * 10 AS b FROM tx WHERE a > 1");
+    try database.exec("SAVEPOINT two");
+    try database.exec("DELETE FROM tx");
+    try database.exec("ROLLBACK TO two");
+    try database.exec("RELEASE two");
+    try expect_rows(database, "SELECT b FROM tv ORDER BY b", &.{
+        "20",
+        "30",
+    });
+    try database.exec("ROLLBACK TO one");
+    try expect_rows(database, "SELECT count(*) FROM sqlite_schema WHERE name = 'tv'", &.{"0"});
+    try database.exec("COMMIT");
+    try expect_rows(database, "SELECT a FROM tx ORDER BY a", &.{
+        "1",
+        "2",
+    });
+    try database.exec("BEGIN");
+    try database.exec("DROP TABLE tx");
+    try database.exec("ROLLBACK");
+    try expect_rows(database, "SELECT count(*) FROM tx", &.{"2"});
+    try expect_rows(database, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6), sq AS MATERIALIZED (SELECT i, i * i AS q FROM n), od(i) AS NOT MATERIALIZED (SELECT i FROM n WHERE i % 2 = 1) SELECT sq.i, q FROM sq JOIN od ON od.i = sq.i ORDER BY sq.i DESC", &.{
+        "5|25",
+        "3|9",
+        "1|1",
+    });
+    try expect_rows(database, "SELECT a.grp, b.grp FROM (SELECT DISTINCT grp FROM s) AS a LEFT JOIN (SELECT grp FROM s WHERE amount > 8) AS b ON a.grp = b.grp ORDER BY a.grp", &.{
+        "a|NULL",
+        "b|b",
+        "c|NULL",
+    });
+    try expect_rows(database, "SELECT id FROM s WHERE label LIKE 'x' ESCAPE '!' OR label GLOB '[yz]' ORDER BY id", &.{
+        "1",
+        "3",
+        "4",
+    });
+    try expect_rows(database, "SELECT id FROM s WHERE id NOT IN (1, 2) AND amount NOT BETWEEN 3 AND 4 ORDER BY id", &.{
+        "3",
+        "4",
+    });
+    try expect_rows(database, "SELECT CAST(amount AS TEXT) || '!', CAST('12abc' AS INTEGER), typeof(CAST(3 AS REAL)), label COLLATE NOCASE = 'X' FROM s WHERE id = 1", &.{"5!|12|real|1"});
+    try expect_rows(database, "SELECT strftime('%d', '2024-03-07 15:04:05'), strftime('%e', '2024-03-07 15:04:05'), strftime('%H', '2024-03-07 15:04:05'), strftime('%I', '2024-03-07 15:04:05'), strftime('%j', '2024-03-07 15:04:05'), strftime('%k', '2024-03-07 15:04:05'), strftime('%l', '2024-03-07 15:04:05'), strftime('%m', '2024-03-07 15:04:05'), strftime('%M', '2024-03-07 15:04:05'), strftime('%p', '2024-03-07 15:04:05'), strftime('%P', '2024-03-07 15:04:05'), strftime('%S', '2024-03-07 15:04:05'), strftime('%s', '2024-03-07 15:04:05'), strftime('%u', '2024-03-07 15:04:05'), strftime('%w', '2024-03-07 15:04:05'), strftime('%W', '2024-03-07 15:04:05'), strftime('%U', '2024-03-07 15:04:05'), strftime('%y', '2024-03-07 15:04:05'), strftime('%Y', '2024-03-07 15:04:05'), strftime('%%', '2024-03-07 15:04:05'), strftime('%C', '2024-03-07 15:04:05'), strftime('%D', '2024-03-07 15:04:05'), strftime('%h', '2024-03-07 15:04:05'), strftime('%n', '2024-03-07 15:04:05'), strftime('%r', '2024-03-07 15:04:05'), strftime('%t', '2024-03-07 15:04:05'), strftime('%x', '2024-03-07 15:04:05'), strftime('%X', '2024-03-07 15:04:05'), strftime('%Z', '2024-03-07 15:04:05'), strftime('%z', '2024-03-07 15:04:05'), strftime('%a', '2024-03-07 15:04:05'), strftime('%A', '2024-03-07 15:04:05'), strftime('%b', '2024-03-07 15:04:05'), strftime('%B', '2024-03-07 15:04:05'), strftime('%c', '2024-03-07 15:04:05')", &.{"07| 7|15|03|067|15| 3|03|04|PM|pm|05|1709823845|4|4|10|09|NULL|2024|%|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL"});
+    try expect_rows(database, "SELECT strftime('%F %T %R %G %g %V %J', '2021-01-03 06:07:08')", &.{"2021-01-03 06:07:08 06:07 2020 20 53 2459217.754953704"});
+    try expect_rows(database, "SELECT strftime('%f %H:%M', '2024-03-07 23:59:59.987', '+1 seconds')", &.{"00.987 00:00"});
+    try expect_rows(database, "SELECT date('2024-03-07', 'start of day', '+1 month', '-1 day', 'weekday 3'), datetime('2024-03-07 10:00', '+3 hours', '-15 minutes', '+30 seconds'), date('2024-03-07', '-2 years', 'start of year'), unixepoch('2024-03-07', 'auto'), date(19785, 'unixepoch')", &.{"2024-04-10|2024-03-07 12:45:30|2022-01-01|1709769600|1970-01-01"});
+    try expect_rows(database, "SELECT datetime('2024-03-07T10:00:00Z'), datetime('2024-03-07 10:00:00+02:00'), datetime('2024-03-07 10:00:00-01:30'), time('10:00', '+1:30'), date('2024-03-07', '+1.5 days')", &.{"2024-03-07 10:00:00|2024-03-07 08:00:00|2024-03-07 11:30:00|NULL|2024-03-08"});
+    try expect_rows(database, "SELECT printf('%5.2e|%E|%g|%G|%c|%q|%Q|%w|%i|%u|%%', 12345.678, 0.000123, 1e20, 0.5, 'hello', 'it''s', NULL, 'a\"b', 42, 7)", &.{"1.23e+04|1.230000E-04|1e+20|0.5|h|it''s|NULL|a\"\"b|42|7|%"});
+    try expect_rows(database, "SELECT printf('%+d|% d|%05d|%-5d|%,d|%x|%X|%o|%.3s|%!.3g', 42, 42, 42, 42, 1234567, 255, 255, 8, 'abcdef', 2.5)", &.{"+42| 42|00042|42   |1,234,567|ff|FF|10|abc|2.5"});
+    try expect_rows(database, "SELECT printf('%z|%#x|%-8.3f|%08.3f|%.0f|%10s', 'zz', 16, 3.14159, -3.14159, 2.5, 'right')", &.{"zz|0x10|3.142   |-003.142|3|     right"});
+    try expect_rows(database, "SELECT strftime('%I', '2023-12-31 00:30:00'), strftime('%l', '2023-12-31 00:30:00'), strftime('%p', '2023-12-31 00:30:00'), strftime('%P', '2023-12-31 00:30:00'), strftime('%j', '2023-12-31 00:30:00'), strftime('%u', '2023-12-31 00:30:00'), strftime('%w', '2023-12-31 00:30:00'), strftime('%W', '2023-12-31 00:30:00'), strftime('%U', '2023-12-31 00:30:00'), strftime('%V', '2023-12-31 00:30:00'), strftime('%G', '2023-12-31 00:30:00'), strftime('%g', '2023-12-31 00:30:00')", &.{"12|12|AM|am|365|7|0|52|53|52|2023|23"});
+}
+
