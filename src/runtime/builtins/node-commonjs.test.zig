@@ -921,7 +921,8 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
     // default export, isBuiltin and createRequire, each the value the loader state
     // holds, and node:module then takes Module, builtinModules, createRequire and
     // isBuiltin from them and assigns Module, createRequire and isBuiltin on the
-    // Module constructor after _cache and builtinModules.
+    // Module constructor after _cache and builtinModules, then the source map settings
+    // functions it takes from the process global.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -944,12 +945,18 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
         export_record("builtinModules", 10),
         export_record("createRequire", 11),
         export_record("isBuiltin", 12),
+        export_record("getSourceMapsSupport", 13),
+        export_record("setSourceMapsSupport", 14),
+    };
+    const process_exports = [_]ExportInfo{
+        export_record("getSourceMapsSupport", 15),
+        export_record("setSourceMapsSupport", 16),
     };
     const requested_path = [_]u64{0};
-    const requested_commonjs = [_]u64{1};
-    var program: Program(3) = .{
+    const requested_commonjs = [_]u64{ 1, 3 };
+    var program: Program(4) = .{
         .program = .{
-            .module_count = 3,
+            .module_count = 4,
             .globals_address = 0,
             .globals_count = 0,
             .relocations_address = 0,
@@ -960,9 +967,13 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
             module_info("node:path", &path_exports, &.{}),
             module_info("node:internal/commonjs", &commonjs_exports, &requested_path),
             module_info("node:module", &module_exports, &requested_commonjs),
+            module_info("node:internal/globals/process", &process_exports, &.{}),
         },
     };
-    var globals = [_]u64{path} ++ [_]u64{value_module.empty_value} ** 12;
+    const get_support = object.create_plain_object(rt);
+    const set_support = object.create_plain_object(rt);
+    var globals = [_]u64{path} ++ [_]u64{value_module.empty_value} ** 14 ++
+        [_]u64{ get_support, set_support };
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
 
@@ -1027,7 +1038,10 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
     try expect_own_keys(
         rt,
         module_constructor,
-        &.{ "_cache", "builtinModules", "Module", "createRequire", "isBuiltin" },
+        &.{
+            "_cache",       "builtinModules",       "Module",               "createRequire",
+            "isBuiltin",    "getSourceMapsSupport", "setSourceMapsSupport",
+        },
     );
 }
 

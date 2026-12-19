@@ -412,7 +412,9 @@ pub fn colors_refresh(rt: *Runtime, call: *const define.NativeCall) Thrown!Value
 //
 // Fills node:module's exports from the CommonJS loader's: the Module class as the default
 // export and a named one, with builtinModules, createRequire and isBuiltin, and the Module,
-// createRequire and isBuiltin properties node puts on the class itself.
+// createRequire and isBuiltin properties node puts on the class itself. The source map
+// settings functions come from the process global, which keeps the settings that
+// process.sourceMapsEnabled reads, and are on the class and exported by name too.
 //
 pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     const module_class = try dependency_export(rt, index, 0, "Module");
@@ -429,6 +431,12 @@ pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     try set_export(rt, index, "builtinModules", builtin_modules);
     try set_export(rt, index, "createRequire", create_require);
     try set_export(rt, index, "isBuiltin", is_builtin);
+    const get_support = try dependency_export(rt, index, 1, "getSourceMapsSupport");
+    const set_support = try dependency_export(rt, index, 1, "setSourceMapsSupport");
+    try set_property_of(rt, module_class, "getSourceMapsSupport", get_support);
+    try set_property_of(rt, module_class, "setSourceMapsSupport", set_support);
+    try set_export(rt, index, "getSourceMapsSupport", get_support);
+    try set_export(rt, index, "setSourceMapsSupport", set_support);
 }
 
 //

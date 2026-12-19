@@ -25,3 +25,19 @@ const required = createRequire(import.meta.url)("node:path/posix");
 console.log(required === posix, required.sep);
 const loaded = await import("node:util/types");
 console.log(loaded.default === types, loaded.isMap === isMap);
+
+// The source map settings: node:module keeps them as a frozen object, which
+// process.sourceMapsEnabled and process.setSourceMapsEnabled read and set too.
+const { getSourceMapsSupport, setSourceMapsSupport } = await import("node:module");
+console.log(Module.getSourceMapsSupport === getSourceMapsSupport, getSourceMapsSupport());
+for (const settings of [[1], [true, 5], [true, { nodeModules: 1 }]]) {
+  try {
+    setSourceMapsSupport(...settings);
+  } catch (error) {
+    console.log(error.code, error.message);
+  }
+}
+setSourceMapsSupport(true, { nodeModules: true });
+console.log(getSourceMapsSupport(), process.sourceMapsEnabled, Object.isFrozen(getSourceMapsSupport()));
+process.setSourceMapsEnabled(false);
+console.log(getSourceMapsSupport(), process.sourceMapsEnabled);

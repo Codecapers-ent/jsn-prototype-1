@@ -79,6 +79,22 @@ pub fn evaluate_process(rt: *Runtime, index: u64) Thrown!void {
     );
     node_shared.define_global(rt, "process", process, false);
     try node_modules.set_export(rt, index, "default", process);
+    const get_support = node_shared.make_plain_function(
+        rt,
+        get_source_maps_support_body,
+        "getSourceMapsSupport",
+        0,
+        state,
+    );
+    try node_modules.set_export(rt, index, "getSourceMapsSupport", get_support);
+    const set_support = node_shared.make_plain_function(
+        rt,
+        set_source_maps_support_body,
+        "setSourceMapsSupport",
+        1,
+        state,
+    );
+    try node_modules.set_export(rt, index, "setSourceMapsSupport", set_support);
     assert(value_module.is_object(process));
 }
 
@@ -96,7 +112,8 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "finalizationCallbacks", node_shared.make_array(rt));
     const before_exit_callbacks = node_shared.make_array(rt);
     node_shared.state_set(rt, state, "finalizationBeforeExitCallbacks", before_exit_callbacks);
-    node_shared.state_set(rt, state, "sourceMapsEnabled", value_module.false_value);
+    const support = try make_source_maps_support(rt, false, false, false);
+    node_shared.state_set(rt, state, "sourceMapsSupport", support);
     node_shared.state_set(rt, state, "execveWarned", value_module.false_value);
     node_shared.state_set(rt, state, "captureFn", value_module.null_value);
     node_shared.state_set(rt, state, "auxiliaryCallbacks", node_shared.make_array(rt));
@@ -119,7 +136,7 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
         "ERR_INVALID_ARG_TYPE",  "ERR_INVALID_ARG_VALUE", "ERR_OUT_OF_RANGE",
         "ERR_UNKNOWN_ENCODING",  "validateFunction",      "validateInteger",
         "validateNumber",        "validateString",        "validateArray",
-        "validateObject",
+        "validateObject",        "validateBoolean",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 1, name);
@@ -2110,26 +2127,128 @@ pub fn finalization_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// The sourceMapsEnabled getter: whether source maps are on, held in the shared
-// state. jsn keeps no source maps, so the flag changes no other behaviour.
+// The sourceMapsEnabled getter: whether source maps are on, the enabled setting of the
+// source map support held in the shared state. jsn keeps no source maps, so the flag
+// changes no other behaviour.
 //
 pub fn source_maps_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
-    const enabled = try node_shared.state_get(rt, state, "sourceMapsEnabled");
+    const support = try node_shared.state_get(rt, state, "sourceMapsSupport");
+    const enabled = try node_shared.property(rt, support, "enabled");
     assert(enabled == value_module.true_value or enabled == value_module.false_value);
     return enabled;
 }
 
 //
-// setSourceMapsEnabled(enabled): stores the flag sourceMapsEnabled gives.
+// setSourceMapsEnabled(val): sets the source map support through setSourceMapsSupport
+// with val for its node_modules and generated code settings too, as node's does, so a
+// value that is not a boolean throws node's error for its enabled argument.
 //
 pub fn process_set_source_maps(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
     const state = node_shared.state_of(call);
-    const enabled = value_module.from_boolean(conversions.to_boolean(argument(call, 0)));
-    try node_shared.set_property(rt, state, "sourceMapsEnabled", enabled);
-    assert(enabled == value_module.true_value or enabled == value_module.false_value);
+    const enabled = argument(call, 0);
+    const options = object.create_object(rt, value_module.null_value);
+    try node_shared.set_property(rt, options, "nodeModules", enabled);
+    try node_shared.set_property(rt, options, "generatedCode", enabled);
+    try set_source_maps_support(rt, state, enabled, options);
     return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// module.getSourceMapsSupport(): the frozen null-prototype object of the source map
+// settings, as node's source_map_cache.js keeps it. jsn keeps no source maps, so the
+// settings change nothing else.
+//
+pub fn get_source_maps_support_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const support = try node_shared.state_get(rt, state, "sourceMapsSupport");
+    return node_shared.finish_construct(made, support);
+}
+
+//
+// module.setSourceMapsSupport(enabled, options): validates enabled as a boolean, options
+// as an object and its nodeModules and generatedCode settings as booleans, with node's
+// errors, and keeps them as a new frozen settings object.
+//
+pub fn set_source_maps_support_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    var options = argument(call, 1);
+    if (options == undefined_value) {
+        options = object.create_object(rt, value_module.null_value);
+    }
+    try set_source_maps_support(rt, state, argument(call, 0), options);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Validates and keeps the source map settings, as node's setSourceMapsSupport does.
+//
+pub fn set_source_maps_support(
+    rt: *Runtime,
+    state: Value,
+    enabled: Value,
+    options: Value,
+) Thrown!void {
+    const validate_boolean = try node_shared.state_get(rt, state, "validateBoolean");
+    _ = try function.call(rt, validate_boolean, undefined_value, &.{
+        enabled,
+        node_shared.text_value(rt, "enabled"),
+    });
+    const validate_object = try node_shared.state_get(rt, state, "validateObject");
+    _ = try function.call(rt, validate_object, undefined_value, &.{
+        options,
+        node_shared.text_value(rt, "options"),
+    });
+    var node_modules_setting = try node_shared.property(rt, options, "nodeModules");
+    if (node_modules_setting == undefined_value) {
+        node_modules_setting = value_module.false_value;
+    }
+    var generated_code = try node_shared.property(rt, options, "generatedCode");
+    if (generated_code == undefined_value) {
+        generated_code = value_module.false_value;
+    }
+    _ = try function.call(rt, validate_boolean, undefined_value, &.{
+        node_modules_setting,
+        node_shared.text_value(rt, "options.nodeModules"),
+    });
+    _ = try function.call(rt, validate_boolean, undefined_value, &.{
+        generated_code,
+        node_shared.text_value(rt, "options.generatedCode"),
+    });
+    const support = try make_source_maps_support(
+        rt,
+        enabled == value_module.true_value,
+        node_modules_setting == value_module.true_value,
+        generated_code == value_module.true_value,
+    );
+    node_shared.state_set(rt, state, "sourceMapsSupport", support);
+}
+
+//
+// Makes a frozen null-prototype source map settings object with enabled, nodeModules and
+// generatedCode, in node's order.
+//
+pub fn make_source_maps_support(
+    rt: *Runtime,
+    enabled: bool,
+    node_modules_setting: bool,
+    generated_code: bool,
+) Thrown!Value {
+    const support = object.create_object(rt, value_module.null_value);
+    const fields = [_]struct { name: []const u8, value: bool }{
+        .{ .name = "enabled", .value = enabled },
+        .{ .name = "nodeModules", .value = node_modules_setting },
+        .{ .name = "generatedCode", .value = generated_code },
+    };
+    for (fields) |field_entry| {
+        const value = value_module.from_boolean(field_entry.value);
+        node_shared.define_data(rt, support, field_entry.name, value, attribute.default_data);
+    }
+    _ = try object.set_integrity_level(rt, support, true);
+    return support;
 }
 
 //

@@ -283,7 +283,8 @@ test "evaluate_native_module fills timers exports from the globals" {
 test "evaluate_native_module fills module and util/types exports" {
     //
     // node:module takes its values from the CommonJS loader and puts Module, createRequire and
-    // isBuiltin on the Module class; node:util/types takes each check from the checks object
+    // isBuiltin on the Module class, with the source map settings functions the process
+    // global gives; node:util/types takes each check from the checks object
     // and makes a default object holding the same checks.
     //
     var host: test_runtime.TestRuntime = undefined;
@@ -297,6 +298,8 @@ test "evaluate_native_module fills module and util/types exports" {
     const types = object.create_plain_object(rt);
     const is_map = object.create_plain_object(rt);
     define.define_value(rt, types, "isMap", is_map, 7);
+    const get_support = object.create_plain_object(rt);
+    const set_support = object.create_plain_object(rt);
     const commonjs_exports = [_]ExportInfo{
         export_record("Module", 0),
         export_record("builtinModules", 1),
@@ -309,17 +312,23 @@ test "evaluate_native_module fills module and util/types exports" {
         export_record("builtinModules", 6),
         export_record("createRequire", 7),
         export_record("isBuiltin", 8),
+        export_record("getSourceMapsSupport", 12),
+        export_record("setSourceMapsSupport", 13),
     };
     const types_exports = [_]ExportInfo{export_record("default", 9)};
     const util_types_exports = [_]ExportInfo{
         export_record("default", 10),
         export_record("isMap", 11),
     };
-    const requested_commonjs = [_]u64{0};
+    const process_exports = [_]ExportInfo{
+        export_record("getSourceMapsSupport", 14),
+        export_record("setSourceMapsSupport", 15),
+    };
+    const requested_commonjs = [_]u64{ 0, 4 };
     const requested_types = [_]u64{2};
-    var program: Program(4) = .{
+    var program: Program(5) = .{
         .program = .{
-            .module_count = 4,
+            .module_count = 5,
             .globals_address = 0,
             .globals_count = 0,
             .relocations_address = 0,
@@ -331,6 +340,7 @@ test "evaluate_native_module fills module and util/types exports" {
             module_info("node:module", &module_exports, &requested_commonjs),
             module_info("node:internal/util/types", &types_exports, &.{}),
             module_info("node:util/types", &util_types_exports, &requested_types),
+            module_info("node:internal/globals/process", &process_exports, &.{}),
         },
     };
     var globals = [_]u64{
@@ -338,6 +348,7 @@ test "evaluate_native_module fills module and util/types exports" {
         value_module.empty_value, value_module.empty_value, value_module.empty_value,
         value_module.empty_value, value_module.empty_value, types,
         value_module.empty_value, value_module.empty_value,
+        value_module.empty_value, value_module.empty_value, get_support, set_support,
     };
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
@@ -351,6 +362,9 @@ test "evaluate_native_module fills module and util/types exports" {
     try testing.expectEqual(module_class, try property(rt, module_class, "Module"));
     try testing.expectEqual(create_require, try property(rt, module_class, "createRequire"));
     try testing.expectEqual(is_builtin, try property(rt, module_class, "isBuiltin"));
+    try testing.expectEqual(get_support, globals[12]);
+    try testing.expectEqual(set_support, globals[13]);
+    try testing.expectEqual(get_support, try property(rt, module_class, "getSourceMapsSupport"));
 
     _ = try node_modules.evaluate_native_module(rt, 3);
     try testing.expectEqual(is_map, globals[11]);
@@ -628,7 +642,8 @@ const table_modules = [_]struct {
         "importHistogram", "performance", "constants" }, .dependencies = &.{
         "node:internal/errors", "node:internal/globals/event-target",
         "node:internal/globals/dom-exception", "node:internal/globals/clone" } },
-    .{ .path = "node:internal/globals/process", .exports = &.{ "default" }, .dependencies = &.{
+    .{ .path = "node:internal/globals/process", .exports = &.{ "default", "getSourceMapsSupport",
+        "setSourceMapsSupport" }, .dependencies = &.{
         "node:events", "node:internal/errors", "node:internal/warnings" } },
     .{ .path = "node:internal/globals/url", .exports = &.{ "URL", "URLPattern", "URLSearchParams" },
         .dependencies = &.{ "node:internal/errors", "node:internal/globals/web-streams" } },
@@ -704,7 +719,8 @@ const table_modules = [_]struct {
         "writeFile", "appendFile", "readFile", "watch", "constants" }, .dependencies = &.{ "node:fs"
         } },
     .{ .path = "node:module", .exports = &.{ "default", "Module", "builtinModules", "createRequire",
-        "isBuiltin" }, .dependencies = &.{ "node:internal/commonjs" } },
+        "isBuiltin", "getSourceMapsSupport", "setSourceMapsSupport" }, .dependencies = &.{
+        "node:internal/commonjs", "node:internal/globals/process" } },
     .{ .path = "node:net", .exports = &.{ "default", "_createServerHandle", "_normalizeArgs",
         "_TransferredBoundSocket", "BlockList", "SocketAddress", "BoundSocket", "connect",
         "createConnection", "createServer", "isIP", "isIPv4", "isIPv6", "Server", "Socket",
@@ -744,11 +760,11 @@ const table_modules = [_]struct {
         "node:internal/globals/performance" } },
     .{ .path = "node:process", .exports = &.{ "default", "abort", "allowedNodeEnvironmentFlags",
         "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
-        "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "exit",
+        "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "execve", "exit",
         "exitCode", "features", "finalization", "getActiveResourcesInfo", "getegid", "geteuid",
-        "getgid", "getgroups", "getuid", "hrtime", "kill", "memoryUsage", "nextTick", "openStdin",
+        "getgid", "getgroups", "getuid", "hasUncaughtExceptionCaptureCallback", "hrtime", "kill", "loadEnvFile", "memoryUsage", "nextTick", "openStdin",
         "pid", "platform", "ppid", "ref", "release", "report", "resourceUsage",
-        "setSourceMapsEnabled", "setegid", "seteuid", "setgid", "setuid", "sourceMapsEnabled",
+        "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback", "setegid", "seteuid", "setgid", "setuid", "sourceMapsEnabled",
         "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask", "unref", "uptime",
         "version", "versions", "addListener", "emit", "eventNames", "getMaxListeners",
         "listenerCount", "listeners", "off", "on", "once", "prependListener", "prependOnceListener",

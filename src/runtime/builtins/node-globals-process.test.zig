@@ -1534,3 +1534,50 @@ test "uncaught exceptions and rejections reach the capture callbacks and process
     try testing.expectEqual(@as(?u8, 7), runtime.settle_uncaught(rt, boom, null, false));
     try testing.expectEqual(value_module.undefined_value, rt.exit_hook);
 }
+
+test "node:module keeps the source map settings process.sourceMapsEnabled reads" {
+    //
+    // getSourceMapsSupport gives frozen settings, setSourceMapsSupport validates and
+    // replaces them, process.setSourceMapsEnabled sets all three and validates its value.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const module_class = modules.export_of("node:module", "default");
+    const first = mod_call(rt, module_class, "getSourceMapsSupport", &.{});
+    try testing.expectEqual(value_module.false_value, try mod_prop(rt, first.value, "enabled"));
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, module_class, "setSourceMapsSupport", &.{test_runtime.number(1)}),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+    const options = object.create_plain_object(rt);
+    try object.set_property(rt, options, define.key_of(rt, "generatedCode"), test_runtime.number(1));
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, module_class, "setSourceMapsSupport", &.{ value_module.true_value, options }),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+    try object.set_property(rt, options, define.key_of(rt, "generatedCode"), value_module.true_value);
+    const set = mod_call(rt, module_class, "setSourceMapsSupport", &.{ value_module.true_value, options });
+    try testing.expect(set == .value);
+    const now = mod_call(rt, module_class, "getSourceMapsSupport", &.{});
+    try testing.expectEqual(value_module.true_value, try mod_prop(rt, now.value, "generatedCode"));
+    try testing.expectEqual(value_module.false_value, try mod_prop(rt, now.value, "nodeModules"));
+    try testing.expectEqual(value_module.true_value, try mod_prop(rt, process, "sourceMapsEnabled"));
+    _ = mod_call(rt, module_class, "setSourceMapsSupport", &.{value_module.false_value});
+    try testing.expectEqual(value_module.false_value, try mod_prop(rt, process, "sourceMapsEnabled"));
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "setSourceMapsEnabled", &.{test_runtime.number(1)}),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+}
