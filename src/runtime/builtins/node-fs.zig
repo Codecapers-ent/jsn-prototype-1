@@ -4919,6 +4919,71 @@ pub fn op_opendir(rt: *Runtime, state: Value, args: []const Value) Thrown!Value 
 }
 
 //
+// How many arguments each operation reads without checking they were given, so a call
+// with fewer, as a JavaScript call with arguments left out, gets them as undefined and
+// meets the operation's own argument checks with node's errors.
+//
+const operation_minimum_arguments = [_]struct { []const u8, usize }{
+    .{ "openHandle", 1 },
+    .{ "open", 1 },
+    .{ "close", 1 },
+    .{ "read", 1 },
+    .{ "write", 2 },
+    .{ "readv", 2 },
+    .{ "writev", 2 },
+    .{ "stat", 1 },
+    .{ "lstat", 1 },
+    .{ "fstat", 1 },
+    .{ "access", 1 },
+    .{ "fsync", 1 },
+    .{ "fdatasync", 1 },
+    .{ "ftruncate", 1 },
+    .{ "futimes", 3 },
+    .{ "fchmod", 2 },
+    .{ "fchown", 3 },
+    .{ "readFile", 1 },
+    .{ "writeFile", 2 },
+    .{ "appendFile", 2 },
+    .{ "truncate", 1 },
+    .{ "mkdir", 1 },
+    .{ "rmdir", 1 },
+    .{ "rm", 1 },
+    .{ "unlink", 1 },
+    .{ "readdir", 1 },
+    .{ "opendir", 1 },
+    .{ "rename", 2 },
+    .{ "link", 2 },
+    .{ "symlink", 2 },
+    .{ "readlink", 1 },
+    .{ "realpath", 1 },
+    .{ "chmod", 2 },
+    .{ "lchmod", 2 },
+    .{ "chown", 3 },
+    .{ "lchown", 3 },
+    .{ "utimes", 3 },
+    .{ "lutimes", 3 },
+    .{ "copyFile", 2 },
+    .{ "cp", 2 },
+    .{ "mkdtemp", 1 },
+    .{ "mkstemp", 1 },
+    .{ "statfs", 1 },
+    .{ "glob", 1 },
+    .{ "openAsBlob", 1 },
+};
+
+//
+// Returns how many arguments operation `op` reads without checking they were given.
+//
+pub fn operation_minimum(op: []const u8) usize {
+    for (operation_minimum_arguments) |entry| {
+        if (std.mem.eql(u8, entry[0], op)) {
+            return entry[1];
+        }
+    }
+    return 0;
+}
+
+//
 // Runs operation `op` with arguments `args` and gives its result record, as the
 // synchronous, callback and promise forms all run the one operation. An op name
 // with no operation here is a disagreement inside this module, so it throws.
@@ -4931,6 +4996,13 @@ pub fn run_operation(
 ) Thrown!Value {
     assert(op.len > 0);
     assert(value_module.is_object(state));
+    const minimum = operation_minimum(op);
+    var padded: [8]Value = undefined;
+    if (args.len < minimum) {
+        @memcpy(padded[0..args.len], args);
+        @memset(padded[args.len..minimum], undefined_value);
+        return run_operation(rt, state, op, padded[0..minimum]);
+    }
     if (std.mem.eql(u8, op, "openHandle")) {
         const opened = try op_open(rt, state, args);
         const fd: i64 = @intFromFloat(value_module.to_number_unchecked(
@@ -5890,7 +5962,9 @@ pub fn mkdtemp_disposable_sync_body(rt: *Runtime, call: *const NativeCall) Throw
     const state = state_of(call);
     const made = try node_shared.begin_construct(rt, call);
     var held: [2]Value = undefined;
-    const count = @min(call.arguments.len, held.len);
+    // The prefix is read even where the call left it out, as undefined, so node's check
+    // of it throws.
+    const count = @max(@min(call.arguments.len, held.len), 1);
     for (0..count) |index| {
         held[index] = argument(call, index);
     }
@@ -7657,7 +7731,7 @@ pub fn promises_glob_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(call);
     const made = try node_shared.begin_construct(rt, call);
     var held: [2]Value = undefined;
-    const count = @min(call.arguments.len, held.len);
+    const count = @max(@min(call.arguments.len, held.len), 1);
     for (0..count) |index| {
         held[index] = argument(call, index);
     }
