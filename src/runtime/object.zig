@@ -22,6 +22,7 @@ const number_format = @import("number-format.zig");
 const object_layout = @import("object-layout.zig");
 const property_table = @import("property-table.zig");
 const proxy = @import("proxy.zig");
+const node_webstorage = @import("builtins/node-webstorage.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
 const symbol = @import("symbol.zig");
@@ -340,6 +341,10 @@ pub fn prevent_extensions(rt: *Runtime, object: Value) Thrown!bool {
     if (object_layout.class_of(object) == .proxy) {
         return proxy.prevent_extensions(rt, object);
     }
+    // A Storage has V8's property interceptors, which refuse to make it non-extensible.
+    if (object_layout.class_of(object) == .web_storage) {
+        return false;
+    }
     // A TypedArray whose length can change can't be made non-extensible, so freeze throws.
     if (object_layout.class_of(object) == .typed_array and !typed_array_object.is_fixed_length(typed_array_object.typed_array_of(object))) {
         return false;
@@ -374,6 +379,9 @@ pub fn get_own_property(rt: *Runtime, object: Value, key: Value, descriptor: *Pr
         },
         .proxy => {
             return proxy.get_own_property(rt, object, key, descriptor);
+        },
+        .web_storage => {
+            return node_webstorage.get_own_property(rt, object, key, descriptor);
         },
         else => {},
     }
@@ -432,6 +440,9 @@ pub fn define_own_property(rt: *Runtime, object: Value, key: Value, descriptor: 
         },
         .proxy => {
             return proxy.define_own_property(rt, object, key, descriptor);
+        },
+        .web_storage => {
+            return node_webstorage.define_own_property(rt, object, key, descriptor);
         },
         else => {},
     }
@@ -595,6 +606,9 @@ pub fn has_property(rt: *Runtime, object: Value, key: Value) Thrown!bool {
         if (object_layout.class_of(current) == .proxy) {
             return proxy.has_property(rt, current, key);
         }
+        if (object_layout.class_of(current) == .web_storage) {
+            return node_webstorage.has_property(rt, current, key);
+        }
         if (object_layout.class_of(current) == .typed_array) {
             if (typed_array_object.has_property(rt, current, key)) |found| {
                 return found;
@@ -640,6 +654,9 @@ pub fn get(rt: *Runtime, object: Value, key: Value, receiver: Value) Thrown!Valu
             }
             if (class == .proxy) {
                 return proxy.get(rt, current, key, receiver);
+            }
+            if (class == .web_storage) {
+                return node_webstorage.get(rt, current, key, receiver);
             }
             if (class == .typed_array) {
                 if (typed_array_object.get(rt, current, key)) |element| {
@@ -699,6 +716,18 @@ pub fn set(rt: *Runtime, object: Value, key: Value, value: Value, receiver: Valu
         }
         if (object_layout.class_of(current) == .proxy) {
             return proxy.set(rt, current, key, value, receiver);
+        }
+        if (object_layout.class_of(current) == .web_storage) {
+            if (try node_webstorage.set(rt, current, key, value, receiver)) |done| {
+                return done;
+            }
+            const parent = try get_prototype_of(rt, current);
+            if (parent == value_module.null_value) {
+                const default_descriptor = data_descriptor(value_module.undefined_value, attribute.default_data);
+                return set_with_own_descriptor(rt, key, value, receiver, &default_descriptor);
+            }
+            current = parent;
+            continue;
         }
         if (object_layout.class_of(current) == .typed_array) {
             if (try typed_array_object.set(rt, current, key, value, receiver)) |done| {
@@ -803,6 +832,9 @@ pub fn delete(rt: *Runtime, object: Value, key: Value) Thrown!bool {
         .proxy => {
             return proxy.delete(rt, object, key);
         },
+        .web_storage => {
+            return node_webstorage.delete(rt, object, key);
+        },
         else => {},
     }
     return ordinary_delete(rt, object, key);
@@ -884,6 +916,9 @@ pub fn own_property_keys(rt: *Runtime, object: Value) Thrown!KeyList {
         },
         .proxy => {
             return proxy.own_property_keys(rt, object);
+        },
+        .web_storage => {
+            return node_webstorage.own_property_keys(rt, object);
         },
         else => {},
     }

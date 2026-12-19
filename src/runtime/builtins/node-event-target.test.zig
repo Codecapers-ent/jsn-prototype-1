@@ -267,3 +267,72 @@ test "whole_number_of wraps into its range and gives zero for NaN" {
         65536,
     ));
 }
+
+//
+// A native listener that counts its calls in the number in its second slot's `count`.
+//
+fn count_body(rt: *Runtime, native_call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const counter = define.slots_of(native_call.callee)[1];
+    const held = try node_shared.property(rt, counter, "count");
+    const next = value_module.from_number(value_module.to_number_unchecked(held) + 1);
+    try node_shared.set_property(rt, counter, "count", next);
+    return value_module.undefined_value;
+}
+
+fn counting(rt: *Runtime, counter: Value) Value {
+    const made = define.create_function(rt, count_body, string.string_from_latin1(rt, "count"), 1);
+    define.slots_of(made)[1] = counter;
+    return made;
+}
+
+test "defineEventHandler's accessor keeps its wrapper as the handler changes" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: @import("node-modules.test.zig").NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const path = "node:internal/globals/event-target";
+    const target_class = modules.export_of(path, "EventTarget");
+    const define_handler = modules.export_of(path, "defineEventHandler");
+    const event_class = modules.export_of(path, "Event");
+    const target = try function.construct(rt, target_class, &.{}, target_class);
+    const ping = string.string_from_latin1(rt, "ping");
+    _ = try function.call(rt, define_handler, value_module.undefined_value, &.{ target, ping });
+    const key = define.key_of(rt, "onping");
+
+    // Before any set the handler is null.
+    try testing.expectEqual(value_module.null_value, try object.get_property(rt, target, key));
+
+    // A function handler reads back; replacing it with another function keeps one listener.
+    const counter = object.create_plain_object(rt);
+    node_shared.define_data(rt, counter, "count", value_module.from_number(0), @import("../property-table.zig").attribute.default_data);
+    const first = counting(rt, counter);
+    const second = counting(rt, counter);
+    try object.set_property(rt, target, key, first);
+    try testing.expectEqual(first, try object.get_property(rt, target, key));
+    try object.set_property(rt, target, key, second);
+    try testing.expectEqual(second, try object.get_property(rt, target, key));
+    const event = try function.construct(rt, event_class, &.{ping}, event_class);
+    _ = try node_shared.call_method(rt, target, "dispatchEvent", &.{event});
+    try testing.expectEqual(value_module.from_number(1), try node_shared.property(rt, counter, "count"));
+
+    // An object handler is kept, but the wrapper calls only a function.
+    const holder = object.create_plain_object(rt);
+    try object.set_property(rt, target, key, holder);
+    try testing.expectEqual(holder, try object.get_property(rt, target, key));
+    const again = try function.construct(rt, event_class, &.{ping}, event_class);
+    _ = try node_shared.call_method(rt, target, "dispatchEvent", &.{again});
+    try testing.expectEqual(value_module.from_number(1), try node_shared.property(rt, counter, "count"));
+
+    // A wrapper something removed is added again when a function is set.
+    try object.set_property(rt, target, key, second);
+    const listeners = try function.call(rt, modules.export_of(path, "targetListeners"), value_module.undefined_value, &.{ target, ping });
+    const wrapper = try node_shared.array_at(rt, listeners, 0);
+    _ = try node_shared.call_method(rt, target, "removeEventListener", &.{ ping, wrapper });
+    try object.set_property(rt, target, key, first);
+    const third = try function.construct(rt, event_class, &.{ping}, event_class);
+    _ = try node_shared.call_method(rt, target, "dispatchEvent", &.{third});
+    try testing.expectEqual(value_module.from_number(2), try node_shared.property(rt, counter, "count"));
+}

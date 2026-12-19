@@ -86,7 +86,7 @@ A BigInt cell holds its sign and its magnitude as little-endian 64-bit limbs, th
 
 ## Objects
 
-Every object starts with four words: a header, its prototype, its property table and its elements. `object-layout.zig` gives each object class a layout struct that adds words after them, and `ObjectClass` names the 45 classes, from `ordinary`, `array`, `function` and `error` to `promise`, `generator`, `proxy`, `map`, `date`, `typed_array`, `timeout`, `disposable_stack` and the iterators.
+Every object starts with four words: a header, its prototype, its property table and its elements. `object-layout.zig` gives each object class a layout struct that adds words after them, and `ObjectClass` names the 65 classes, from `ordinary`, `array`, `function` and `error` to `promise`, `generator`, `proxy`, `map`, `date`, `typed_array`, `timeout`, `disposable_stack` and the iterators.
 
 The header holds the class and the flags:
 

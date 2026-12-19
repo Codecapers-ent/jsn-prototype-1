@@ -760,6 +760,28 @@ pub const Runtime = struct {
     io_referenced: u32 = 0,
 
     //
+    // The message port hook, set by node:internal/globals/messaging once it has
+    // loaded and undefined before: the event loop calls it with 0 to start a pass
+    // over the ports with messages waiting and 1 to deliver the next message of the
+    // pass, then with 2 and 3 to do the same for the ports closing, and drains the
+    // ticks and microtasks after each call that returned true, as node runs each
+    // message and close callback through MakeCallback. It has a default so the
+    // Runtime literal in realm.zig need not name it.
+    //
+    message_hook: Value = value_module.undefined_value,
+
+    //
+    // How many open message ports have messages to look at (node's uv_async_send),
+    // how many open ones are referenced and keep the loop alive, and how many are
+    // closing, which keep it alive until their close callbacks ran, as libuv's
+    // closing handles do. node:internal/globals/messaging keeps them up to date.
+    // They have defaults so the Runtime literal in realm.zig need not name them.
+    //
+    message_pending: u32 = 0,
+    message_referenced: u32 = 0,
+    message_closing: u32 = 0,
+
+    //
     // The async context running now: a Map from AsyncLocalStorage instances to their
     // stores, or undefined for the empty context. async-context.zig captures and
     // restores it around timers, immediates, ticks, microtasks and promise reactions.

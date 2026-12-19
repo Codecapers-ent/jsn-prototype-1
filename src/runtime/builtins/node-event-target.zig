@@ -20,6 +20,8 @@ const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
+const string = @import("../string.zig");
+const symbol = @import("../symbol.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -85,8 +87,186 @@ pub fn evaluate_event_target(rt: *Runtime, index: u64) Thrown!void {
     try node_modules.set_export(rt, index, "ErrorEvent", error_constructor);
     try node_modules.set_export(rt, index, "MessageEvent", message_constructor);
     try node_modules.set_export(rt, index, "CloseEvent", close_constructor);
+    try set_function_export(rt, index, state, "defineEventHandler", define_event_handler, 2);
+    try set_function_export(rt, index, state, "initEventTarget", init_event_target, 1);
+    try set_function_export(rt, index, state, "eventsMap", events_map, 1);
+    const symbol_names = [_][]const u8{
+        "kCreateEvent", "kNewListener", "kRemoveListener", "kIsNodeStyleListener",
+    };
+    for (symbol_names) |name| {
+        try node_modules.set_export(rt, index, name, try node_shared.state_get(rt, state, name));
+    }
     assert(value_module.is_object(event_constructor));
     assert(value_module.is_object(target_constructor));
+}
+
+//
+// Sets export `name` of the module to a native function with the module state in its
+// first slot.
+//
+pub fn set_function_export(
+    rt: *Runtime,
+    index: u64,
+    state: Value,
+    name: []const u8,
+    comptime body: define.NativeBody,
+    length: u32,
+) Thrown!void {
+    assert(name.len > 0);
+    const made = define.create_function(rt, body, node_shared.text_value(rt, name), length);
+    define.slots_of(made)[0] = state;
+    try node_modules.set_export(rt, index, name, made);
+}
+
+//
+// initEventTarget(self): makes `self` an EventTarget with no listeners, for an object
+// the runtime makes without the constructor, as node's MessagePort does.
+//
+pub fn init_event_target(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const target = argument(call, 0);
+    assert(value_module.is_object(target));
+    const targets = try node_shared.state_get(rt, state, "targets");
+    _ = try node_shared.call_weak_map(rt, targets, "set", &.{ target, try node_shared.make_map(rt) });
+    return undefined_value;
+}
+
+//
+// eventsMap(target): the Map from event type to the listeners root of the EventTarget
+// `target`, node's target[kEvents], which NodeEventTarget reads for eventNames,
+// listenerCount and removeAllListeners. Each root holds `size` and `list`.
+//
+pub fn events_map(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    return listeners_map_of(rt, state, argument(call, 0));
+}
+
+//
+// defineEventHandler(emitter, name): defines the on<name> accessor on `emitter`,
+// enumerable and configurable, whose setter adds a wrapper listener the first time
+// and later changes the handler the wrapper calls, keeping the wrapper's place in the
+// order, as node's event handler attributes do.
+//
+pub fn define_event_handler(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const emitter = argument(call, 0);
+    assert(value_module.is_object(emitter));
+    const name = try node_shared.to_string_value(rt, argument(call, 1));
+    const property_name = try string.concat(rt, node_shared.text_value(rt, "on"), name);
+    const key = try conversions.to_property_key(rt, property_name);
+    const getter = define.create_function(rt, event_handler_getter, node_shared.text_value(rt, ""), 0);
+    try function.set_function_name(rt, getter, key, 1);
+    const setter = define.create_function(rt, event_handler_setter, node_shared.text_value(rt, ""), 1);
+    try function.set_function_name(rt, setter, key, 2);
+    for ([_]Value{ getter, setter }) |made| {
+        define.slots_of(made)[0] = state;
+        define.slots_of(made)[1] = name;
+    }
+    object.define_accessor_with_attributes(
+        rt,
+        emitter,
+        key,
+        getter,
+        setter,
+        attribute.configurable | attribute.enumerable,
+    );
+    return undefined_value;
+}
+
+//
+// Returns the Map of on<event> wrappers of the EventTarget `target`, made the first
+// time, after checking `target` is an EventTarget.
+//
+pub fn handlers_of(rt: *Runtime, state: Value, target: Value) Thrown!Value {
+    _ = try listeners_map_of(rt, state, target);
+    const handlers = try node_shared.state_get(rt, state, "handlers");
+    var found = try node_shared.call_weak_map(rt, handlers, "get", &.{target});
+    if (found == undefined_value) {
+        found = try node_shared.make_map(rt);
+        _ = try node_shared.call_weak_map(rt, handlers, "set", &.{ target, found });
+    }
+    return found;
+}
+
+//
+// The on<event> getter: the handler the wrapper calls, or null.
+//
+pub fn event_handler_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const name = define.slots_of(call.callee)[1];
+    const handlers = try handlers_of(rt, state, call.this);
+    const wrapper = try node_shared.call_map(rt, handlers, "get", &.{name});
+    if (wrapper == undefined_value) {
+        return value_module.null_value;
+    }
+    const handler = try node_shared.property(rt, wrapper, "handler");
+    if (value_module.is_nullish(handler)) {
+        return value_module.null_value;
+    }
+    return handler;
+}
+
+//
+// The on<event> setter: a value that is neither a function nor an object turns the
+// handler off. The first set adds a wrapper listener; a later one changes the handler
+// the wrapper calls, taking one off the type's size for a function it replaces and
+// adding one for a new function, with the kRemoveListener and kNewListener calls,
+// and adds the wrapper again when something removed it.
+//
+pub fn event_handler_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const name = define.slots_of(call.callee)[1];
+    const handlers = try handlers_of(rt, state, call.this);
+    var value = argument(call, 0);
+    if (!node_shared.is_function_value(rt, value) and !node_shared.has_object_type(value)) {
+        value = value_module.null_value;
+    }
+    var wrapper = try node_shared.call_map(rt, handlers, "get", &.{name});
+    if (wrapper == undefined_value) {
+        wrapper = define.create_function(rt, event_handler_wrapper, node_shared.text_value(rt, "eventHandler"), 0);
+        node_shared.define_data(rt, wrapper, "handler", value, attribute.default_data);
+        _ = try node_shared.call_method(rt, call.this, "addEventListener", &.{ name, wrapper });
+        _ = try node_shared.call_map(rt, handlers, "set", &.{ name, wrapper });
+        return undefined_value;
+    }
+    const listeners = try listeners_map_of(rt, state, call.this);
+    const old = try node_shared.property(rt, wrapper, "handler");
+    if (node_shared.is_function_value(rt, old)) {
+        const root = try node_shared.call_map(rt, listeners, "get", &.{name});
+        if (root != undefined_value) {
+            const size = try change_root_size(rt, root, -1);
+            try call_listener_hook(rt, state, call.this, "kRemoveListener", &.{
+                size, name, old, value_module.false_value,
+            });
+        }
+    }
+    try node_shared.set_property(rt, wrapper, "handler", value);
+    if (node_shared.is_function_value(rt, value)) {
+        const root = try node_shared.call_map(rt, listeners, "get", &.{name});
+        if (root != undefined_value) {
+            const size = try change_root_size(rt, root, 1);
+            const no = value_module.false_value;
+            try call_listener_hook(rt, state, call.this, "kNewListener", &.{
+                size, name, value, no, no, no, no,
+            });
+        } else {
+            _ = try node_shared.call_method(rt, call.this, "addEventListener", &.{ name, wrapper });
+        }
+    }
+    _ = try node_shared.call_map(rt, handlers, "set", &.{ name, wrapper });
+    return undefined_value;
+}
+
+//
+// The wrapper listener an on<event> setter adds: calls the handler it holds, when that
+// is a function, with the wrapper's `this` and arguments.
+//
+pub fn event_handler_wrapper(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const handler = try node_shared.property(rt, call.callee, "handler");
+    if (!node_shared.is_function_value(rt, handler)) {
+        return undefined_value;
+    }
+    return function.call(rt, handler, call.this, call.arguments);
 }
 
 //
@@ -632,6 +812,8 @@ pub fn frozen_ports(rt: *Runtime, given: Value) Thrown!Value {
 //
 pub fn create_event_target_class(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
+    try make_hook_symbols(rt, state);
+    node_shared.state_set(rt, state, "handlers", try node_shared.make_weak_map(rt));
     const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
     const prototype = object.create_object(rt, object_prototype);
     const constructor = node_shared.create_class(
@@ -643,6 +825,8 @@ pub fn create_event_target_class(rt: *Runtime, state: Value) Thrown!Value {
         0,
         state,
     );
+    try define_symbol_method(rt, prototype, state, "kNewListener", new_listener_hook, 7);
+    try define_symbol_method(rt, prototype, state, "kRemoveListener", remove_listener_hook, 4);
     _ = node_shared.define_method_on(
         rt,
         prototype,
@@ -670,9 +854,125 @@ pub fn create_event_target_class(rt: *Runtime, state: Value) Thrown!Value {
         state,
         true,
     );
+    try define_symbol_method(rt, prototype, state, "kHybridDispatch", hybrid_dispatch_method, 3);
+    try define_symbol_method(rt, prototype, state, "kCreateEvent", create_event_method, 2);
     node_shared.define_tag(rt, prototype, "EventTarget");
     assert(value_module.is_object(constructor));
     return constructor;
+}
+
+//
+// Makes the symbols the EventTarget methods node keys by symbol are under, and the one
+// node:events-style listeners are flagged with, and keeps them in the state:
+// kNewListener, kRemoveListener, kCreateEvent and kIsNodeStyleListener are private
+// symbols, as node's are, and kHybridDispatch is Symbol.for('nodejs.internal.
+// kHybridDispatch'), which node's per-context emitMessage reads.
+//
+pub fn make_hook_symbols(rt: *Runtime, state: Value) Thrown!void {
+    assert(value_module.is_object(state));
+    const names = [_][]const u8{
+        "kNewListener", "kRemoveListener", "kCreateEvent", "kIsNodeStyleListener",
+    };
+    for (names) |name| {
+        const made = symbol.create_symbol(rt, node_shared.text_value(rt, name));
+        node_shared.state_set(rt, state, name, made);
+    }
+    const symbol_global = try node_shared.read_global(rt, "Symbol");
+    const description = node_shared.text_value(rt, "nodejs.internal.kHybridDispatch");
+    const shared = try node_shared.call_method(rt, symbol_global, "for", &.{description});
+    assert(value_module.is_symbol(shared));
+    node_shared.state_set(rt, state, "kHybridDispatch", shared);
+}
+
+//
+// Defines a method keyed by the state's symbol `name` on `prototype`, writable, not
+// enumerable and configurable as a class method is, named "[description]".
+//
+pub fn define_symbol_method(
+    rt: *Runtime,
+    prototype: Value,
+    state: Value,
+    name: []const u8,
+    comptime body: define.NativeBody,
+    length: u32,
+) Thrown!void {
+    assert(name.len > 0);
+    const key = try node_shared.state_get(rt, state, name);
+    assert(value_module.is_symbol(key));
+    const made = define.create_function(rt, body, node_shared.text_value(rt, ""), length);
+    try function.set_function_name(rt, made, key, 0);
+    define.slots_of(made)[0] = state;
+    object.define_property_with_attributes(
+        rt,
+        prototype,
+        key,
+        made,
+        attribute.writable | attribute.configurable,
+    );
+}
+
+//
+// EventTarget.prototype[kNewListener](size, type, listener, once, capture, passive, weak):
+// called after a listener is added, with how many the type now has. Node warns here
+// when a target passes its maximum listeners; jsn does not warn yet, so the method does
+// nothing, which docs/node-modules.md notes. MessagePort replaces it per port.
+//
+pub fn new_listener_hook(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    assert(value_module.is_object(call.callee));
+    return undefined_value;
+}
+
+//
+// EventTarget.prototype[kRemoveListener](size, type, listener, capture): called after a
+// listener is taken off; it does nothing, as node's does.
+//
+pub fn remove_listener_hook(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    assert(value_module.is_object(call.callee));
+    return undefined_value;
+}
+
+//
+// EventTarget.prototype[kHybridDispatch](nodeValue, type, event): runs the listeners of
+// `type`, giving node-style listeners `nodeValue` and the others `event`, made through
+// this[kCreateEvent] the first time one needs it when `event` is undefined.
+//
+pub fn hybrid_dispatch_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const type_text = try node_shared.to_string_value(rt, argument(call, 1));
+    try hybrid_dispatch(rt, state, call.this, argument(call, 0), type_text, argument(call, 2));
+    return undefined_value;
+}
+
+//
+// EventTarget.prototype[kCreateEvent](nodeValue, type): makes the event a dispatch with
+// no event gives its listeners, new CustomEvent(type, { detail: nodeValue }), as node's
+// does.
+//
+pub fn create_event_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const custom = try node_shared.state_get(rt, state, "CustomEvent");
+    const options = object.create_plain_object(rt);
+    node_shared.define_data(rt, options, "detail", argument(call, 0), attribute.default_data);
+    return function.construct(rt, custom, &.{ argument(call, 1), options }, custom);
+}
+
+//
+// Calls this[kNewListener] or this[kRemoveListener], named by `hook`, on `target` with
+// `arguments`, as addEventListener, removeEventListener and the on<event> setters do.
+//
+pub fn call_listener_hook(
+    rt: *Runtime,
+    state: Value,
+    target: Value,
+    hook: []const u8,
+    arguments: []const Value,
+) Thrown!void {
+    assert(arguments.len >= 4);
+    const key = try node_shared.state_get(rt, state, hook);
+    const method = try object.get_property(rt, target, key);
+    _ = try function.call(rt, method, target, arguments);
 }
 
 //
@@ -1092,11 +1392,12 @@ pub fn target_listeners(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return value_module.null_value;
     }
     const type_text = try node_shared.to_string_value(rt, argument(call, 1));
-    const records = try node_shared.call_map(rt, listeners, "get", &.{type_text});
+    const root = try node_shared.call_map(rt, listeners, "get", &.{type_text});
     const found = node_shared.make_array(rt);
-    if (records == undefined_value) {
+    if (root == undefined_value) {
         return found;
     }
+    const records = try node_shared.property(rt, root, "list");
     const length = try node_shared.array_length(rt, records);
     var index: u64 = 0;
     while (index < length) : (index += 1) {
@@ -1167,8 +1468,13 @@ pub fn add_event_listener(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const once = try option_flag(rt, options, "once");
     const passive = try option_flag(rt, options, "passive");
     var signal = undefined_value;
+    var node_style = false;
+    var weak = value_module.false_value;
     if (node_shared.has_object_type(options)) {
         signal = try node_shared.property(rt, options, "signal");
+        const flag = try node_shared.state_get(rt, state, "kIsNodeStyleListener");
+        node_style = conversions.to_boolean(try object.get_property(rt, options, flag));
+        weak = undefined_value;
     }
     if (signal != undefined_value and signal != value_module.null_value) {
         const aborted = try node_shared.property(rt, signal, "aborted");
@@ -1177,11 +1483,12 @@ pub fn add_event_listener(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         }
     }
     const name = try node_shared.to_string_value(rt, argument(call, 0));
-    var records = try node_shared.call_map(rt, listeners, "get", &.{name});
-    if (records == undefined_value) {
-        records = node_shared.make_array(rt);
-        _ = try node_shared.call_map(rt, listeners, "set", &.{ name, records });
+    var root = try node_shared.call_map(rt, listeners, "get", &.{name});
+    if (root == undefined_value) {
+        root = make_root(rt);
+        _ = try node_shared.call_map(rt, listeners, "set", &.{ name, root });
     }
+    const records = try node_shared.property(rt, root, "list");
     const length = try node_shared.array_length(rt, records);
     var index: u64 = 0;
     while (index < length) : (index += 1) {
@@ -1198,20 +1505,12 @@ pub fn add_event_listener(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     node_shared.define_data(rt, record, "listener", listener, attribute.default_data);
     const capture_value = value_module.from_boolean(capture);
     node_shared.define_data(rt, record, "capture", capture_value, attribute.default_data);
-    node_shared.define_data(
-        rt,
-        record,
-        "once",
-        value_module.from_boolean(once),
-        attribute.default_data,
-    );
-    node_shared.define_data(
-        rt,
-        record,
-        "passive",
-        value_module.from_boolean(passive),
-        attribute.default_data,
-    );
+    const once_value = value_module.from_boolean(once);
+    node_shared.define_data(rt, record, "once", once_value, attribute.default_data);
+    const passive_value = value_module.from_boolean(passive);
+    node_shared.define_data(rt, record, "passive", passive_value, attribute.default_data);
+    const node_style_value = value_module.from_boolean(node_style);
+    node_shared.define_data(rt, record, "nodeStyle", node_style_value, attribute.default_data);
     node_shared.define_data(
         rt,
         record,
@@ -1220,10 +1519,38 @@ pub fn add_event_listener(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         attribute.default_data,
     );
     _ = try node_shared.array_push(rt, records, record);
+    const size = try change_root_size(rt, root, 1);
     if (signal != undefined_value) {
         try watch_signal(rt, state, call.this, name, listener, capture, signal);
     }
+    try call_listener_hook(rt, state, call.this, "kNewListener", &.{
+        size, name, listener, once_value, capture_value, passive_value, weak,
+    });
     return undefined_value;
+}
+
+//
+// Makes the root of the listeners of one type: how many count, which the on<event>
+// setters change without adding or removing their wrapper, as node's root.size, and
+// the list of listener records in the order they were added.
+//
+pub fn make_root(rt: *Runtime) Value {
+    const root = object.create_plain_object(rt);
+    node_shared.define_data(rt, root, "size", value_module.from_number(0), attribute.default_data);
+    node_shared.define_data(rt, root, "list", node_shared.make_array(rt), attribute.default_data);
+    assert(value_module.is_object(root));
+    return root;
+}
+
+//
+// Adds `change` to the size of a listeners root and returns the new size.
+//
+pub fn change_root_size(rt: *Runtime, root: Value, change: f64) Thrown!Value {
+    assert(value_module.is_object(root));
+    const held = try node_shared.property(rt, root, "size");
+    const size = value_module.from_number(value_module.to_number_unchecked(held) + change);
+    try node_shared.set_property(rt, root, "size", size);
+    return size;
 }
 
 //
@@ -1305,10 +1632,11 @@ pub fn remove_event_listener(rt: *Runtime, call: *const NativeCall) Thrown!Value
     }
     const listeners = try listeners_map_of(rt, state, call.this);
     const name = try node_shared.to_string_value(rt, argument(call, 0));
-    const records = try node_shared.call_map(rt, listeners, "get", &.{name});
-    if (records == undefined_value) {
+    const root = try node_shared.call_map(rt, listeners, "get", &.{name});
+    if (root == undefined_value) {
         return undefined_value;
     }
+    const records = try node_shared.property(rt, root, "list");
     const capture = try capture_of(rt, argument(call, 2));
     const listener = argument(call, 1);
     const length = try node_shared.array_length(rt, records);
@@ -1325,9 +1653,14 @@ pub fn remove_event_listener(rt: *Runtime, call: *const NativeCall) Thrown!Value
         }
         try node_shared.set_property(rt, record, "removed", value_module.true_value);
         _ = try node_shared.array_remove_at(rt, records, index);
-        if (try node_shared.array_length(rt, records) == 0) {
+        const size = try change_root_size(rt, root, -1);
+        if (value_module.to_number_unchecked(size) == 0) {
             _ = try node_shared.call_map(rt, listeners, "delete", &.{name});
         }
+        const capture_value = value_module.from_boolean(capture);
+        try call_listener_hook(rt, state, call.this, "kRemoveListener", &.{
+            size, name, listener, capture_value,
+        });
         return undefined_value;
     }
     return undefined_value;
@@ -1341,7 +1674,7 @@ pub fn remove_event_listener(rt: *Runtime, call: *const NativeCall) Thrown!Value
 //
 pub fn dispatch_event(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
-    const listeners = try listeners_map_of(rt, state, call.this);
+    _ = try listeners_map_of(rt, state, call.this);
     const event = argument(call, 0);
     const events = try node_shared.state_get(rt, state, "events");
     var known = value_module.false_value;
@@ -1362,85 +1695,132 @@ pub fn dispatch_event(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const name = node_shared.text_value(rt, "InvalidStateError");
         return node_shared.throw_node_error(rt, dom_exception, &.{ message, name });
     }
-    try node_shared.set_property(rt, held, "dispatching", value_module.true_value);
-    try node_shared.set_property(rt, held, "target", call.this);
-    try node_shared.set_property(rt, held, "currentTarget", call.this);
-    try node_shared.set_property(rt, held, "eventPhase", value_module.from_number(2));
     const type_text = try node_shared.property(rt, held, "type");
-    const records = try node_shared.call_map(rt, listeners, "get", &.{type_text});
-    if (records != undefined_value) {
-        try run_listeners(rt, state, call.this, event, held, records);
-    }
-    try node_shared.set_property(rt, held, "dispatching", value_module.false_value);
-    try node_shared.set_property(rt, held, "currentTarget", value_module.null_value);
-    try node_shared.set_property(rt, held, "eventPhase", value_module.from_number(0));
+    try hybrid_dispatch(rt, state, call.this, event, type_text, event);
     const prevented = try node_shared.property(rt, event, "defaultPrevented");
     return value_module.from_boolean(!conversions.to_boolean(prevented));
 }
 
 //
-// Runs each listener record of a dispatch from a copy of the list, so a listener added or
-// removed during the dispatch takes effect as the JavaScript copy made it: a removed one
-// is skipped, a once one comes off before it runs, and stopImmediatePropagation ends the
-// run after the current listener.
+// Marks an event as being dispatched at `target`, with `target` as its target and
+// current target and phase AT_TARGET, as a dispatch starts.
 //
-pub fn run_listeners(
+pub fn begin_dispatch(rt: *Runtime, state: Value, target: Value, event: Value) Thrown!Value {
+    assert(value_module.is_object(target));
+    const held = try event_state_of(rt, state, event, "Event");
+    try node_shared.set_property(rt, held, "dispatching", value_module.true_value);
+    try node_shared.set_property(rt, held, "target", target);
+    try node_shared.set_property(rt, held, "currentTarget", target);
+    try node_shared.set_property(rt, held, "eventPhase", value_module.from_number(2));
+    return held;
+}
+
+//
+// Marks an event as no longer being dispatched, with no current target and phase NONE.
+//
+pub fn end_dispatch(rt: *Runtime, held: Value) Thrown!void {
+    assert(value_module.is_object(held));
+    try node_shared.set_property(rt, held, "dispatching", value_module.false_value);
+    try node_shared.set_property(rt, held, "currentTarget", value_module.null_value);
+    try node_shared.set_property(rt, held, "eventPhase", value_module.from_number(0));
+}
+
+//
+// Runs the listeners of `type_text` on `target`, as node's kHybridDispatch: node-style
+// listeners get `node_value` and the others an event, `given_event` or, when that is
+// undefined, the one target[kCreateEvent](node_value, type) makes the first time a
+// listener needs it. The listeners run from a copy of the list, so a listener added or
+// removed during the dispatch takes effect as node's linked list makes it: a removed
+// one is skipped, a once one comes off before it runs, and stopImmediatePropagation
+// ends the run after the current listener.
+//
+pub fn hybrid_dispatch(
     rt: *Runtime,
     state: Value,
     target: Value,
-    event: Value,
-    held: Value,
-    records: Value,
+    node_value: Value,
+    type_text: Value,
+    given_event: Value,
 ) Thrown!void {
-    assert(value_module.is_object(target));
-    assert(value_module.is_object(event));
-    const copy = try node_shared.array_copy(rt, records);
-    const length = try node_shared.array_length(rt, copy);
-    var index: u64 = 0;
-    while (index < length) : (index += 1) {
-        const record = try node_shared.array_at(rt, copy, index);
-        const removed = try node_shared.property(rt, record, "removed");
-        if (conversions.to_boolean(removed)) {
-            continue;
+    assert(value_module.is_string(type_text));
+    const listeners = try listeners_map_of(rt, state, target);
+    var event = given_event;
+    var held = undefined_value;
+    if (event != undefined_value) {
+        held = try begin_dispatch(rt, state, target, event);
+    }
+    const root = try node_shared.call_map(rt, listeners, "get", &.{type_text});
+    if (root != undefined_value) {
+        const records = try node_shared.property(rt, root, "list");
+        const copy = try node_shared.array_copy(rt, records);
+        const length = try node_shared.array_length(rt, copy);
+        var index: u64 = 0;
+        while (index < length) : (index += 1) {
+            const record = try node_shared.array_at(rt, copy, index);
+            const removed = try node_shared.property(rt, record, "removed");
+            if (conversions.to_boolean(removed)) {
+                continue;
+            }
+            const once = try node_shared.property(rt, record, "once");
+            if (conversions.to_boolean(once)) {
+                try remove_once_listener(rt, state, target, type_text, root, record);
+            }
+            const node_style = try node_shared.property(rt, record, "nodeStyle");
+            if (conversions.to_boolean(node_style)) {
+                try run_listener(rt, state, target, node_value, record);
+                continue;
+            }
+            if (event == undefined_value) {
+                const key = try node_shared.state_get(rt, state, "kCreateEvent");
+                const create = try object.get_property(rt, target, key);
+                event = try function.call(rt, create, target, &.{ node_value, type_text });
+                held = try begin_dispatch(rt, state, target, event);
+            }
+            const passive = try node_shared.property(rt, record, "passive");
+            try node_shared.set_property(rt, held, "inPassiveListener", passive);
+            try run_listener(rt, state, target, event, record);
+            try node_shared.set_property(rt, held, "inPassiveListener", value_module.false_value);
+            const stopped = try node_shared.property(rt, held, "stopImmediatePropagation");
+            if (conversions.to_boolean(stopped)) {
+                break;
+            }
         }
-        const once = try node_shared.property(rt, record, "once");
-        if (conversions.to_boolean(once)) {
-            try remove_once_listener(rt, target, held, record);
-        }
-        const passive = try node_shared.property(rt, record, "passive");
-        try node_shared.set_property(rt, held, "inPassiveListener", passive);
-        try run_listener(rt, state, target, event, record);
-        try node_shared.set_property(rt, held, "inPassiveListener", value_module.false_value);
-        const stopped = try node_shared.property(rt, held, "stopImmediatePropagation");
-        if (conversions.to_boolean(stopped)) {
-            break;
-        }
+    }
+    if (held != undefined_value) {
+        try end_dispatch(rt, held);
     }
 }
 
 //
-// Takes a once listener off its target before it runs, through the target's own
-// removeEventListener, as the JavaScript called it.
+// Takes a once listener off its target before it runs, as node's dispatch does: the
+// record is marked removed and leaves the list, the type's size goes down and
+// target[kRemoveListener] is called, while the type stays in the target's map even when
+// no listener is left.
 //
 pub fn remove_once_listener(
     rt: *Runtime,
+    state: Value,
     target: Value,
-    held: Value,
+    type_text: Value,
+    root: Value,
     record: Value,
 ) Thrown!void {
     assert(value_module.is_object(target));
     assert(value_module.is_object(record));
-    const type_text = try node_shared.property(rt, held, "type");
+    try node_shared.set_property(rt, record, "removed", value_module.true_value);
+    const records = try node_shared.property(rt, root, "list");
+    const length = try node_shared.array_length(rt, records);
+    var index: u64 = 0;
+    while (index < length) : (index += 1) {
+        if (try node_shared.array_at(rt, records, index) == record) {
+            _ = try node_shared.array_remove_at(rt, records, index);
+            break;
+        }
+    }
+    const size = try change_root_size(rt, root, -1);
     const listener = try node_shared.property(rt, record, "listener");
     const capture = try node_shared.property(rt, record, "capture");
-    const options = object.create_plain_object(rt);
-    node_shared.define_data(rt, options, "capture", capture, attribute.default_data);
-    _ = try node_shared.call_method(
-        rt,
-        target,
-        "removeEventListener",
-        &.{ type_text, listener, options },
-    );
+    try call_listener_hook(rt, state, target, "kRemoveListener", &.{ size, type_text, listener, capture });
 }
 
 //
@@ -1479,7 +1859,6 @@ pub fn call_listener(
     listener: Value,
 ) Thrown!Value {
     assert(value_module.is_object(target));
-    assert(value_module.is_object(event));
     if (node_shared.is_function_value(rt, listener)) {
         return function.call(rt, listener, target, &.{event});
     }
