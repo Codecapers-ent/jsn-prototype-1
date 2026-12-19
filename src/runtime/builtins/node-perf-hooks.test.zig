@@ -13,12 +13,14 @@ const array = @import("../array.zig");
 const bigint_module = @import("../bigint.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
+const inspect_module = @import("../inspect.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
 const node_errors = @import("node-errors.zig");
 const node_event_target = @import("node-event-target.zig");
 const node_perf_hooks = @import("node-perf-hooks.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
+const promise_module = @import("../promise.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
@@ -2085,4 +2087,189 @@ test "marks measures and entry reading cover validation edges" {
         json,
         &.{ "nodeTiming", "timeOrigin", "eventLoopUtilization" },
     );
+}
+
+//
+// Inspects a value as util.inspect does and compares the text.
+//
+fn expect_inspected(rt: *Runtime, value: Value, expected: []const u8) !void {
+    var shown: inspect_module.Text = .empty;
+    defer shown.deinit(runtime_state.system_allocator(rt));
+    try inspect_module.inspect(rt, &shown, value);
+    try testing.expectEqualStrings(expected, shown.items);
+}
+
+//
+// Makes a histogram from createHistogram and records the values into it.
+//
+fn histogram_of(rt: *Runtime, state: Value, values: []const f64) !Value {
+    const create = try module_value(rt, state, "createHistogram");
+    const histogram = try call(rt, create, undefined_value, &.{});
+    for (values) |value| {
+        _ = try call_method(rt, histogram, "record", &.{number(value)});
+    }
+    return histogram;
+}
+
+//
+// Makes an array of numbers.
+//
+fn number_array(rt: *Runtime, values: []const f64) !Value {
+    var held: [16]Value = undefined;
+    for (values, 0..) |value, index| {
+        held[index] = number(value);
+    }
+    return array.create_array_from(rt, held[0..values.len]);
+}
+
+//
+// Checks node v26's histogram analysis methods against what node gives for the same
+// values: welchTest, logBuckets, linearBuckets, percentileCI, percentilesAt and diff, each
+// shown through inspect, and the errors each throws for a bad argument.
+//
+test "histogram analysis methods give node's results and errors" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    const histogram = try histogram_of(rt, state, &.{ 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233 });
+    const small = try histogram_of(rt, state, &.{ 2, 3, 5, 8 });
+    const other = try histogram_of(rt, state, &.{ 2, 3, 4, 6, 9 });
+    // The p-value and interval rest on the log gamma function, whose last digits differ
+    // between C libraries, so they are compared to twelve significant digits.
+    const welch = try call_method(rt, histogram, "welchTest", &.{other});
+    const welch_interval = try property(rt, welch, "confidenceInterval");
+    const welch_expected = [_]struct { Value, []const u8, f64 }{
+        .{ welch, "tStatistic", 2.202632900564079 },
+        .{ welch, "degreesOfFreedom", 11.078163992422168 },
+        .{ welch, "pValue", 0.04969101053228786 },
+        .{ welch_interval, "lower", 0.07373513589751468 },
+        .{ welch_interval, "upper", 91.65959819743583 },
+    };
+    for (welch_expected) |entry| {
+        const found = value_module.to_number_unchecked(try property(rt, entry[0], entry[1]));
+        try testing.expectApproxEqRel(entry[2], found, 1e-12);
+    }
+    try expect_inspected(rt, try call_method(rt, histogram, "logBuckets", &.{ number(1), number(2) }),
+        "Map(9) {\n  1 => 1,\n  2 => 1,\n  4 => 1,\n  8 => 2,\n  16 => 1,\n  32 => 1,\n  64 => 2,\n  128 => 1,\n  256 => 2\n}");
+    try expect_inspected(rt, try call_method(rt, histogram, "logBuckets", &.{ number(10), number(10) }),
+        "Map(3) { 10 => 5, 100 => 5, 1000 => 2 }");
+    const sparse = try histogram_of(rt, state, &.{ 3, 7 });
+    try expect_inspected(rt, try call_method(rt, sparse, "logBuckets", &.{ number(2), number(3) }),
+        "Map(3) { 2 => 0, 6 => 1, 18 => 1 }");
+    try expect_inspected(rt, try call_method(rt, sparse, "linearBuckets", &.{number(2)}),
+        "Map(4) { 2 => 0, 4 => 1, 6 => 0, 8 => 1 }");
+    try expect_inspected(rt, try call_method(rt, histogram, "linearBuckets", &.{number(50)}),
+        "Map(5) { 50 => 8, 100 => 2, 150 => 1, 200 => 0, 250 => 1 }");
+    try expect_inspected(rt, try call_method(rt, histogram, "percentileCI", &.{number(50)}),
+        "[Object: null prototype] { value: 13, lower: 3, upper: 89 }");
+    const confidence = object.create_plain_object(rt);
+    node_shared.define_data(rt, confidence, "confidence", number(0.9), property_table.attribute.default_data);
+    try expect_inspected(rt, try call_method(rt, histogram, "percentileCI", &.{ number(90), confidence }),
+        "[Object: null prototype] { value: 144, lower: 55, upper: 233 }");
+    try expect_inspected(rt, try call_method(rt, histogram, "percentilesAt", &.{try number_array(rt, &.{ 99, 10, 50 })}),
+        "Map(3) { 10 => 1, 50 => 13, 99 => 233 }");
+    try expect_inspected(rt, try call_method(rt, histogram, "diff", &.{small}),
+        "Histogram {\n  min: 1,\n  max: 233,\n  mean: 73.75,\n  exceeds: 0,\n  stddev: 74.35178209027676,\n  skewness: 1.0837056037574944,\n  kurtosis: -0.056850476131570904,\n  count: 8,\n  percentiles: Map(6) {\n    0 => 1,\n    50 => 34,\n    75 => 89,\n    87.5 => 144,\n    93.75 => 233,\n    100 => 233\n  }\n}");
+    try expect_inspected(rt, histogram,
+        "Histogram {\n  min: 1,\n  max: 233,\n  mean: 50.666666666666664,\n  exceeds: 0,\n  stddev: 68.9411987775734,\n  skewness: 1.6093503270759475,\n  kurtosis: 1.466172260555977,\n  count: 12,\n  percentiles: Map(6) {\n    0 => 1,\n    50 => 13,\n    75 => 55,\n    87.5 => 144,\n    93.75 => 233,\n    100 => 233\n  }\n}");
+    const plain = object.create_plain_object(rt);
+    const bad_confidence = object.create_plain_object(rt);
+    node_shared.define_data(rt, bad_confidence, "confidence", number(2), property_table.attribute.default_data);
+    const bad_calls = [_]struct { []const u8, []const Value, []const u8 }{
+        .{ "diff", &.{other}, "ERR_INVALID_ARG_VALUE" },
+        .{ "diff", &.{plain}, "ERR_INVALID_ARG_TYPE" },
+        .{ "welchTest", &.{number(1)}, "ERR_INVALID_ARG_TYPE" },
+        .{ "logBuckets", &.{ number(0), number(2) }, "ERR_OUT_OF_RANGE" },
+        .{ "logBuckets", &.{ number(1), number(1) }, "ERR_OUT_OF_RANGE" },
+        .{ "logBuckets", &.{}, "ERR_INVALID_ARG_TYPE" },
+        .{ "linearBuckets", &.{number(0)}, "ERR_OUT_OF_RANGE" },
+        .{ "percentileCI", &.{number(101)}, "ERR_OUT_OF_RANGE" },
+        .{ "percentileCI", &.{ number(50), bad_confidence }, "ERR_OUT_OF_RANGE" },
+        .{ "percentileCI", &.{ number(50), number(0.99) }, "ERR_INVALID_ARG_TYPE" },
+        .{ "percentilesAt", &.{number(5)}, "ERR_INVALID_ARG_TYPE" },
+        .{ "percentilesAt", &.{try number_array(rt, &.{200})}, "ERR_OUT_OF_RANGE" },
+    };
+    for (bad_calls) |case| {
+        const method = try property(rt, histogram, case[0]);
+        const thrown = try thrown_of(rt, method, histogram, case[1]);
+        try expect_code(rt, thrown, case[2]);
+    }
+}
+
+//
+// Calls qrde with options and returns the settled promise's state and result, after the
+// queued jobs run, or the thrown value as a rejection where the call throws at once.
+//
+fn qrde_outcome(rt: *Runtime, histogram: Value, options: Value) !struct { u64, Value } {
+    const method = try property(rt, histogram, "qrde");
+    const result = function.call(rt, method, histogram, &.{options}) catch {
+        const thrown = rt.pending_exception;
+        rt.pending_exception = undefined_value;
+        return .{ 2, thrown };
+    };
+    _ = promise_module.run_jobs(rt);
+    const layout = promise_module.promise_of(result);
+    return .{ layout.state, layout.result };
+}
+
+//
+// Checks qrde's representation and option checks as node's: the probabilities a bins
+// option or the default hundred bins give, the quantile ends at the smallest and largest
+// values, the counts and dequantize form, and the rejections for bad options.
+//
+test "histogram qrde gives node's representation and rejects bad options" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    const histogram = try histogram_of(rt, state, &.{ 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233 });
+    const default_outcome = try qrde_outcome(rt, histogram, undefined_value);
+    try testing.expectEqual(@as(u64, 1), default_outcome[0]);
+    const result = default_outcome[1];
+    try expect_number(try property(rt, try property(rt, result, "probabilities"), "length"), 101);
+    try expect_number(try property(rt, try property(rt, result, "densities"), "length"), 100);
+    try expect_number(try property(rt, result, "bucketCount"), 12);
+    try expect_number(try property(rt, result, "corrections"), 0);
+    try expect_text(rt, try property(rt, result, "dequantize"), "hdr");
+    try expect_inspected(rt, try property(rt, result, "count"), "12n");
+    const bins = object.create_plain_object(rt);
+    node_shared.define_data(rt, bins, "bins", number(4), property_table.attribute.default_data);
+    const binned = try qrde_outcome(rt, histogram, bins);
+    try testing.expectEqual(@as(u64, 1), binned[0]);
+    try expect_inspected(rt, try property(rt, binned[1], "probabilities"),
+        "Float64Array(5) [ 0, 0.25, 0.5, 0.75, 1 ]");
+    const quantiles = try property(rt, binned[1], "quantiles");
+    try expect_number(try property(rt, quantiles, "0"), 1);
+    try expect_number(try property(rt, quantiles, "4"), 233);
+    const chosen = object.create_plain_object(rt);
+    node_shared.define_data(rt, chosen, "probabilities", try number_array(rt, &.{ 0, 0.5, 1 }), property_table.attribute.default_data);
+    node_shared.define_data(rt, chosen, "dequantize", text(rt, "all"), property_table.attribute.default_data);
+    node_shared.define_data(rt, chosen, "cache", value_module.true_value, property_table.attribute.default_data);
+    const picked = try qrde_outcome(rt, histogram, chosen);
+    try testing.expectEqual(@as(u64, 1), picked[0]);
+    try expect_text(rt, try property(rt, picked[1], "dequantize"), "all");
+    try expect_inspected(rt, try property(rt, picked[1], "probabilities"), "Float64Array(3) [ 0, 0.5, 1 ]");
+    const bad = [_]struct { []const u8, Value, []const u8 }{
+        .{ "probabilities", try number_array(rt, &.{ 0.25, 0.75 }), "ERR_INVALID_ARG_VALUE" },
+        .{ "probabilities", try number_array(rt, &.{ 0, 0.5, 0.2, 1 }), "ERR_INVALID_ARG_VALUE" },
+        .{ "dequantize", text(rt, "x"), "ERR_INVALID_ARG_VALUE" },
+        .{ "cache", number(1), "ERR_INVALID_ARG_TYPE" },
+        .{ "bins", number(0), "ERR_OUT_OF_RANGE" },
+    };
+    for (bad) |case| {
+        const options = object.create_plain_object(rt);
+        node_shared.define_data(rt, options, case[0], case[1], property_table.attribute.default_data);
+        const outcome = try qrde_outcome(rt, histogram, options);
+        try testing.expectEqual(@as(u64, 2), outcome[0]);
+        try expect_code(rt, outcome[1], case[2]);
+    }
+    const both = object.create_plain_object(rt);
+    node_shared.define_data(rt, both, "bins", number(2), property_table.attribute.default_data);
+    node_shared.define_data(rt, both, "probabilities", try number_array(rt, &.{ 0, 1 }), property_table.attribute.default_data);
+    const mixed = try qrde_outcome(rt, histogram, both);
+    try testing.expectEqual(@as(u64, 2), mixed[0]);
+    try expect_code(rt, mixed[1], "ERR_INVALID_ARG_VALUE");
 }
