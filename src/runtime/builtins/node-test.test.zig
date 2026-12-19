@@ -188,8 +188,10 @@ test "settle_status fails a plan mismatch and passes a clean test" {
 }
 
 const define = @import("define.zig");
+const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
 const node_modules_test = @import("node-modules.test.zig");
+const promise_module = @import("../promise.zig");
 const object = @import("../object.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
@@ -2188,4 +2190,193 @@ test "option validation covers timeout concurrency and tags edges" {
     );
     rt.pending_exception = undefined_value;
     try node_test.validate_options(rt, state, bad_tag_options, true);
+}
+
+//
+// The module state the runner bodies below register through, set by the test that runs
+// them, since a native body reaches no other state but its own slot.
+//
+var runner_state: Value = undefined_value;
+
+//
+// Reads a function of the test module: test itself, or one of its properties.
+//
+fn runner_function(rt: *Runtime, name: []const u8) !Value {
+    const test_function = try node_shared.state_get(rt, runner_state, "test");
+    if (std.mem.eql(u8, name, "test")) {
+        return test_function;
+    }
+    return prop(rt, test_function, name);
+}
+
+//
+// Registers one item through the test module's function `name`, with a native body.
+//
+fn register_runner(
+    rt: *Runtime,
+    name: []const u8,
+    label: []const u8,
+    options: ?Value,
+    comptime body: define.NativeBody,
+) runtime_state.Thrown!void {
+    const registrar = runner_function(rt, name) catch unreachable;
+    const callback = node_shared.make_plain_function(rt, body, "body", 0, runner_state);
+    if (options) |given| {
+        _ = try function.call(rt, registrar, undefined_value, &.{ txt(rt, label), given, callback });
+    } else if (label.len > 0) {
+        _ = try function.call(rt, registrar, undefined_value, &.{ txt(rt, label), callback });
+    } else {
+        _ = try function.call(rt, registrar, undefined_value, &.{callback});
+    }
+}
+
+//
+// A suite body: two tests, one failing, and every kind of hook.
+//
+fn runner_suite_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = call;
+    try register_runner(rt, "before", "", null, nothing_for_test);
+    try register_runner(rt, "beforeEach", "", null, nothing_for_test);
+    try register_runner(rt, "afterEach", "", null, nothing_for_test);
+    try register_runner(rt, "after", "", null, nothing_for_test);
+    try register_runner(rt, "it", "inner passes", null, nothing_for_test);
+    try register_runner(rt, "it", "inner throws", null, throw_for_test);
+    const nested = node_shared.make_plain_function(rt, runner_nested_suite_body, "nested", 0, runner_state);
+    const describe = runner_function(rt, "describe") catch unreachable;
+    _ = try function.call(rt, describe, undefined_value, &.{ txt(rt, "nested suite"), nested });
+    return undefined_value;
+}
+
+//
+// A nested suite body with a skipped and a todo test.
+//
+fn runner_nested_suite_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = call;
+    try register_runner(rt, "skip", "skipped inner", null, nothing_for_test);
+    try register_runner(rt, "todo", "todo inner", null, throw_for_test);
+    return undefined_value;
+}
+
+//
+// A test body that runs two subtests through its context, one of them failing, and
+// writes a diagnostic.
+//
+fn runner_subtests_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const context = define.argument(call, 0);
+    const subtest = try prop(rt, context, "test");
+    const pass = node_shared.make_plain_function(rt, nothing_for_test, "pass", 0, runner_state);
+    const fail = node_shared.make_plain_function(rt, throw_for_test, "fail", 0, runner_state);
+    _ = try function.call(rt, subtest, context, &.{ txt(rt, "sub passes"), pass });
+    _ = try function.call(rt, subtest, context, &.{ txt(rt, "sub throws"), fail });
+    const diagnostic = try prop(rt, context, "diagnostic");
+    _ = try function.call(rt, diagnostic, context, &.{txt(rt, "a diagnostic")});
+    return undefined_value;
+}
+
+//
+// A test body that takes a done callback and calls it with no error.
+//
+fn runner_done_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const done = define.argument(call, 1);
+    _ = try function.call(rt, done, undefined_value, &.{});
+    return undefined_value;
+}
+
+//
+// A test body that returns a promise that never settles, which its timeout cancels.
+//
+fn runner_pending_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = call;
+    return promise_module.create_promise(rt, runtime_state.intrinsic(rt, .promise_prototype));
+}
+
+//
+// The on method of the runner's fake process: keeps the beforeExit listener in the
+// runner state, for the test to call once the event loop drains, as a program's process
+// emits beforeExit.
+//
+fn runner_process_on(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    node_shared.state_set(rt, runner_state, "fakeBeforeExit", define.argument(call, 1));
+    return call.this;
+}
+
+//
+// Runs a whole program's tests through the runner and the event loop: a suite with hooks,
+// a nested suite with skip and todo, subtests, a done callback, a timeout and an
+// expected failure, reported by the tap reporter to a fake stdout, and checks the lines
+// and the exit code the failures set.
+//
+test "the runner runs suites, hooks, subtests, callbacks and timeouts to the end" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    for ([_][]const u8{ "tap", "spec", "dot", "junit" }) |reporter| {
+        const state = try make_module_state(rt, &modules);
+        runner_state = state;
+        const lines = node_shared.make_array(rt);
+        const process = try fake_process(rt, reporter, lines);
+        const on = node_shared.make_plain_function(rt, runner_process_on, "on", 2, state);
+        try node_shared.set_property(rt, process, "on", on);
+        node_shared.state_set(rt, state, "process", process);
+        const suite = node_shared.make_plain_function(rt, runner_suite_body, "suite", 0, state);
+        const describe = try runner_function(rt, "describe");
+        _ = try function.call(rt, describe, undefined_value, &.{ txt(rt, "outer suite"), suite });
+        try register_runner(rt, "test", "top passes", null, nothing_for_test);
+        try register_runner(rt, "test", "with subtests", null, runner_subtests_body);
+        const done = node_shared.make_plain_function(rt, runner_done_body, "done", 2, state);
+        const test_function = try runner_function(rt, "test");
+        _ = try function.call(rt, test_function, undefined_value, &.{ txt(rt, "done callback"), done });
+        const timeout = object.create_plain_object(rt);
+        try node_shared.set_property(rt, timeout, "timeout", value_module.from_number(5));
+        try register_runner(rt, "test", "times out", timeout, runner_pending_body);
+        try register_runner(rt, "expectFailure", "expected to fail", null, throw_for_test);
+        _ = event_loop.run_event_loop(rt);
+        const before_exit = try node_shared.state_get(rt, state, "fakeBeforeExit");
+        try testing.expect(value_module.is_object(before_exit));
+        _ = try function.call(rt, before_exit, process, &.{});
+        _ = event_loop.run_event_loop(rt);
+        const written = try node_shared.array_length(rt, lines);
+        try testing.expect(written > 3);
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(testing.allocator);
+        var line_index: u64 = 0;
+        while (line_index < written) : (line_index += 1) {
+            const line = try node_shared.array_at(rt, lines, line_index);
+            const bytes = try node_test.string_bytes(rt, line);
+            defer node_test.free_bytes(rt, bytes);
+            try joined.appendSlice(testing.allocator, bytes);
+        }
+        if (std.mem.eql(u8, reporter, "tap")) {
+            const expected = [_][]const u8{
+                "TAP version 13",
+                "# Subtest: outer suite",
+                "ok 1 - inner passes",
+                "not ok 2 - inner throws",
+                "# SKIP",
+                "# TODO",
+                "ok 2 - top passes",
+                "ok 1 - sub passes",
+                "'1 subtest failed'",
+                "# a diagnostic",
+                "done callback",
+                "'test timed out after 5ms'",
+                "expected to fail",
+                "# pass 5",
+                "# fail 3",
+                "# cancelled 1",
+                "# skipped 1",
+            };
+            for (expected) |piece| {
+                if (std.mem.indexOf(u8, joined.items, piece) == null) {
+                    std.debug.print("missing {s} in\n{s}\n", .{ piece, joined.items });
+                    return error.TestExpectedText;
+                }
+            }
+        }
+        try testing.expectEqual(@as(f64, 1), value_module.to_number_unchecked(try prop(rt, process, "exitCode")));
+    }
 }
