@@ -59,7 +59,9 @@ console.log("triggered", triggered.triggerAsyncId());
 resource.emitDestroy();
 resource.emitDestroy();
 Promise.resolve().then(() => console.log("promise callback"));
-setTimeout(() => {
+// The events print from an immediate after the timer, once the destroy hooks
+// have run, so a slow start that makes the timer due at once changes nothing.
+setTimeout(() => setImmediate(() => {
   console.log(events.join(","));
   console.log("disable returns hook", hook.disable() === hook);
-}, 5);
+}), 5);

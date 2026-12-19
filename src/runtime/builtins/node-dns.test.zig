@@ -112,6 +112,10 @@ test "the export tables hold node's names in node's order" {
     try testing.expectEqual(@as(u32, 32), node_dns.ai_addrconfig);
     try testing.expectEqual(@as(u32, 16), node_dns.ai_all);
     try testing.expectEqual(@as(u32, 8), node_dns.ai_v4mapped);
+    try testing.expectEqual(@as(u32, 8), node_dns.hint_flags(.linux).v4mapped);
+    try testing.expectEqual(@as(u32, 0x400), node_dns.hint_flags(.macos).addrconfig);
+    try testing.expectEqual(@as(u32, 0x100), node_dns.hint_flags(.windows).all);
+    try testing.expectEqual(@as(u32, 0x800), node_dns.hint_flags(.windows).v4mapped);
 }
 
 test "the query kinds follow createResolverClass order" {
@@ -371,7 +375,8 @@ test "the validation helpers throw node's errors" {
             &.{ "verbatim", "ipv4first" },
         ),
     );
-    try node_dns.validate_hints(rt, state, node_dns.ai_all | node_dns.ai_v4mapped);
+    const flags = node_dns.hint_flags(rt.platform.os);
+    try node_dns.validate_hints(rt, state, flags.all | flags.v4mapped);
     try testing.expectError(error.Thrown, node_dns.validate_hints(rt, state, 999));
     try testing.expectEqual(
         @as(f64, 80),
@@ -453,12 +458,12 @@ test "lookup options parse as node's do" {
     try testing.expect(!by_number.all);
     const options = object.create_plain_object(rt);
     node_dns.set_field_number(rt, options, "family", 4);
-    node_dns.set_field_number(rt, options, "hints", node_dns.ai_all);
+    node_dns.set_field_number(rt, options, "hints", @floatFromInt(node_dns.hint_flags(rt.platform.os).all));
     node_dns.set_field(rt, options, "all", value_module.true_value);
     node_dns.set_field(rt, options, "order", node_shared.text_value(rt, "ipv6first"));
     const parsed = try node_dns.parse_lookup_options(rt, state, options, &order_buffer);
     try testing.expectEqual(@as(u32, 4), parsed.family);
-    try testing.expectEqual(node_dns.ai_all, parsed.hints);
+    try testing.expectEqual(node_dns.hint_flags(rt.platform.os).all, parsed.hints);
     try testing.expect(parsed.all);
     try testing.expectEqualStrings("ipv6first", parsed.order);
     const string_family = object.create_plain_object(rt);
