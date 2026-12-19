@@ -6159,6 +6159,135 @@ pub fn incomplete_beta_fraction(x: f64, a: f64, b: f64) f64 {
 }
 
 //
+// Node's continued fraction of the regularized incomplete beta function, by Lentz's
+// modified method with its limits: values below 1e-30 lifted to it, at most 200 steps,
+// and a step within 3e-12 of one ending it.
+//
+pub fn beta_continued_fraction(a: f64, b: f64, x: f64) f64 {
+    const tiny = 1e-30;
+    const qab = a + b;
+    const qap = a + 1;
+    const qam = a - 1;
+    var c: f64 = 1;
+    var d = 1 - qab * x / qap;
+    if (@abs(d) < tiny) {
+        d = tiny;
+    }
+    d = 1 / d;
+    var h = d;
+    var m: f64 = 1;
+    while (m <= 200) : (m += 1) {
+        const m2 = 2 * m;
+        var aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+        d = 1 + aa * d;
+        if (@abs(d) < tiny) {
+            d = tiny;
+        }
+        c = 1 + aa / c;
+        if (@abs(c) < tiny) {
+            c = tiny;
+        }
+        d = 1 / d;
+        h *= d * c;
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+        d = 1 + aa * d;
+        if (@abs(d) < tiny) {
+            d = tiny;
+        }
+        c = 1 + aa / c;
+        if (@abs(c) < tiny) {
+            c = tiny;
+        }
+        d = 1 / d;
+        const change = d * c;
+        h *= change;
+        if (@abs(change - 1) <= 3e-12) {
+            break;
+        }
+    }
+    return h;
+}
+
+//
+// Node's regularized incomplete beta function I_x(a, b) for shapes it works out
+// exactly: the front factor from the log gamma function and the continued fraction on
+// the side of the symmetry point (a + 1) / (a + b + 2) where it converges.
+//
+pub fn regularized_incomplete_beta(a: f64, b: f64, x: f64) f64 {
+    if (x <= 0) {
+        return 0;
+    }
+    if (x >= 1) {
+        return 1;
+    }
+    const sum = a + b;
+    const log_normalization = std.math.lgamma(f64, sum) - std.math.lgamma(f64, a) -
+        std.math.lgamma(f64, b);
+    const front = @exp(log_normalization + a * @log(x) + b * @log(1 - x));
+    if (x < (a + 1) / (sum + 2)) {
+        return front * beta_continued_fraction(a, b, x) / a;
+    }
+    return 1 - front * beta_continued_fraction(b, a, 1 - x) / b;
+}
+
+//
+// Node's binomial distribution function P(X <= k) for X ~ Binomial(n, p), through
+// I_{1-p}(n - k, k + 1).
+//
+pub fn binomial_cdf(k: i64, n: i64, p: f64) f64 {
+    if (k < 0) {
+        return 0;
+    }
+    if (k >= n) {
+        return 1;
+    }
+    return regularized_incomplete_beta(@floatFromInt(n - k), @floatFromInt(k + 1), 1 - p);
+}
+
+//
+// Node's Student's t distribution function P(T <= t) for `degrees` degrees of freedom,
+// through I_x(1/2, df/2) where t squared is below df and I_x(df/2, 1/2) elsewhere.
+//
+pub fn student_t_cdf(t: f64, degrees: f64) f64 {
+    const squared = t * t;
+    const denominator = degrees + squared;
+    if (squared < degrees) {
+        const ibeta = regularized_incomplete_beta(0.5, degrees / 2, squared / denominator);
+        if (t >= 0) {
+            return 0.5 + 0.5 * ibeta;
+        }
+        return 0.5 - 0.5 * ibeta;
+    }
+    const ibeta = regularized_incomplete_beta(degrees / 2, 0.5, degrees / denominator);
+    if (t >= 0) {
+        return 1 - 0.5 * ibeta;
+    }
+    return 0.5 * ibeta;
+}
+
+//
+// Node's positive t quantile for an upper-tail probability `p`: a bound doubled from one
+// until the lower tail at its negative falls to p, then 100 bisection steps.
+//
+pub fn student_t_upper_quantile(p: f64, degrees: f64) f64 {
+    var low: f64 = 0;
+    var high: f64 = 1;
+    while (student_t_cdf(-high, degrees) > p) {
+        high *= 2;
+    }
+    var step: u32 = 0;
+    while (step < 100) : (step += 1) {
+        const middle = (low + high) / 2;
+        if (student_t_cdf(-middle, degrees) > p) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    return (low + high) / 2;
+}
+
+//
 // Returns the natural logarithm of the gamma function at `value`, above
 // zero, by the Lanczos approximation with the reflection formula below one
 // half.
@@ -6189,51 +6318,6 @@ pub fn log_gamma(value: f64) f64 {
 }
 
 //
-// Returns the normal distribution quantile of a probability, by the
-// rational approximation of the inverse error function.
-//
-pub fn normal_quantile(probability: f64) f64 {
-    assert(probability > 0);
-    assert(probability < 1);
-    const a = [_]f64{
-        -3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
-        1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00,
-    };
-    const b = [_]f64{
-        -5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
-        6.680131188771972e+01, -1.328068155288572e+01,
-    };
-    const c = [_]f64{
-        -7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
-        -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00,
-    };
-    const d = [_]f64{
-        7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00,
-        3.754408661907416e+00,
-    };
-    const low = 0.02425;
-    if (probability < low) {
-        const q = @sqrt(-2 * @log(probability));
-        const numerator = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]);
-        const denominator = ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
-        return numerator / denominator;
-    }
-    if (probability > 1 - low) {
-        const q = @sqrt(-2 * @log(1 - probability));
-        const numerator = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]);
-        const denominator = ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
-        return -numerator / denominator;
-    }
-    const q = probability - 0.5;
-    const r = q * q;
-    const numerator = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q;
-    const denominator = (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
-    const result = numerator / denominator;
-    assert(result == result);
-    return result;
-}
-
-//
 // percentileCI(percentile, options): an object with no prototype of the
 // value at the percentile and the lower and upper values of its confidence
 // interval at the confidence options.confidence gives, taken from the order
@@ -6254,13 +6338,37 @@ pub fn histogram_percentile_ci(
     const at: f64 = @floatFromInt(hdr.value_at_percentile(view, percentile));
     var lower = at;
     var upper = at;
-    if (store.header.total_count > 0) {
-        const count: f64 = @floatFromInt(store.header.total_count);
-        const z = normal_quantile((1 + confidence) / 2);
-        const spread = z * @sqrt(count * percentile / 100.0 * (1 - percentile / 100.0));
-        const rank = percentile / 100.0 * count;
-        const lower_percentile = @max((rank - spread) / count * 100.0, 0.0001);
-        const upper_percentile = @min((rank + spread) / count * 100.0, 100);
+    const n = store.header.total_count;
+    if (n >= 2) {
+        // Node's order statistics: the lower rank is the largest j whose binomial
+        // probability of fewer than j values below the percentile is at most alpha / 2,
+        // and the upper rank the smallest k whose is at least 1 - alpha / 2, each found
+        // by binary search over [0, n].
+        const p = percentile / 100.0;
+        const alpha = 1 - confidence;
+        var low: i64 = 0;
+        var high: i64 = n;
+        while (low < high) {
+            const middle = low + @divTrunc(high - low + 1, 2);
+            if (binomial_cdf(middle - 1, n, p) <= alpha / 2) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        const count: f64 = @floatFromInt(n);
+        const lower_percentile = @as(f64, @floatFromInt(low)) / count * 100.0;
+        low = 0;
+        high = n;
+        while (low < high) {
+            const middle = low + @divTrunc(high - low, 2);
+            if (binomial_cdf(middle - 1, n, p) >= 1 - alpha / 2) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        const upper_percentile = @as(f64, @floatFromInt(low)) / count * 100.0;
         lower = @floatFromInt(hdr.value_at_percentile(view, lower_percentile));
         upper = @floatFromInt(hdr.value_at_percentile(view, upper_percentile));
     }
@@ -6322,19 +6430,19 @@ pub fn histogram_linear_buckets(
     const sorted = try sorted_values_slice(rt, held);
     defer free_values_slice(rt, sorted);
     const made = try node_shared.make_map(rt);
+    // HdrHistogram's linear iterator, which node walks, reports every step from the first
+    // up to the one holding the largest value, the empty ones with a count of zero.
     var index: usize = 0;
+    var bucket = step_size;
     while (index < sorted.len) {
-        const bucket = @ceil(sorted[index] / step_size) * step_size;
         var count: f64 = 0;
-        while (index < sorted.len) {
-            if (@ceil(sorted[index] / step_size) * step_size != bucket) {
-                break;
-            }
+        while (index < sorted.len and sorted[index] <= bucket) {
             count += 1;
             index += 1;
         }
         const pair = &.{ number_value(bucket), number_value(count) };
         _ = try node_shared.call_map(rt, made, "set", pair);
+        bucket += step_size;
     }
     assert(value_module.is_object(made));
     return made;
@@ -6366,10 +6474,10 @@ pub fn histogram_log_buckets(
     const made = try node_shared.make_map(rt);
     var bucket = first;
     var index: usize = 0;
+    // As the linear buckets, every bucket from the first up to the one holding the largest
+    // value is reported, the empty ones with a count of zero, as HdrHistogram's log
+    // iterator gives them.
     while (index < sorted.len) {
-        while (sorted[index] > bucket) {
-            bucket *= base;
-        }
         var count: f64 = 0;
         while (index < sorted.len) {
             if (sorted[index] > bucket) {
@@ -6611,6 +6719,7 @@ pub fn welch_test(
     var degrees: f64 = 0;
     var difference: f64 = 0;
     var half_width: f64 = 0;
+    var p_value: f64 = 1;
     if (mine.count > 1 and theirs.count > 1) {
         const my_variance = mine.stddev * mine.stddev * mine.count / (mine.count - 1);
         const their_variance = theirs.stddev * theirs.stddev * theirs.count / (theirs.count - 1);
@@ -6619,11 +6728,12 @@ pub fn welch_test(
         const spread = @sqrt(my_term + their_term);
         difference = mine.mean - theirs.mean;
         if (spread > 0) {
-            t_statistic = @abs(difference) / spread;
+            t_statistic = difference / spread;
             degrees = (my_term + their_term) * (my_term + their_term) /
                 (my_term * my_term / (mine.count - 1) +
                     their_term * their_term / (theirs.count - 1));
-            half_width = t_value_confidence(@max(@floor(degrees), 1), confidence) * spread;
+            p_value = 2 * student_t_cdf(-@abs(t_statistic), degrees);
+            half_width = student_t_upper_quantile((1 - confidence) / 2, degrees) * spread;
         }
     }
     const made = object.create_object(rt, null_value);
@@ -6645,7 +6755,7 @@ pub fn welch_test(
         rt,
         made,
         "pValue",
-        number_value(normal_p_value(t_statistic)),
+        number_value(p_value),
         attribute.default_data,
     );
     const interval = object.create_object(rt, null_value);
