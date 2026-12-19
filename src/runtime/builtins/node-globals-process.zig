@@ -23,6 +23,11 @@ const node_native = @import("node-native.zig");
 const node_os = @import("node-os.zig");
 const node_process = @import("node-process.zig");
 const node_shared = @import("node-shared.zig");
+const node_buffer = @import("node-buffer.zig");
+const node_url = @import("node-url.zig");
+const node_util = @import("node-util.zig");
+const object_layout = @import("../object-layout.zig");
+const typed_array_object = @import("../typed-array-object.zig");
 const object = @import("../object.zig");
 const operators = @import("../operators.zig");
 const platform_module = @import("../platform.zig");
@@ -91,6 +96,7 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     const before_exit_callbacks = node_shared.make_array(rt);
     node_shared.state_set(rt, state, "finalizationBeforeExitCallbacks", before_exit_callbacks);
     node_shared.state_set(rt, state, "sourceMapsEnabled", value_module.false_value);
+    node_shared.state_set(rt, state, "execveWarned", value_module.false_value);
     const allowed = try make_empty_set(rt);
     node_shared.state_set(rt, state, "allowedNodeEnvironmentFlags", allowed);
     const finalization = try make_finalization(rt, state);
@@ -108,7 +114,8 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     const error_names = [_][]const u8{
         "ERR_INVALID_ARG_TYPE",  "ERR_INVALID_ARG_VALUE", "ERR_OUT_OF_RANGE",
         "ERR_UNKNOWN_ENCODING",  "validateFunction",      "validateInteger",
-        "validateNumber",        "validateString",
+        "validateNumber",        "validateString",        "validateArray",
+        "validateObject",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 1, name);
@@ -706,6 +713,16 @@ pub fn define_process_properties(rt: *Runtime, state: Value, process: Value) Thr
         read_only,
     );
     _ = define_process_function(rt, state, process, "abort", process_abort, "abort", 0);
+    _ = define_process_function(rt, state, process, "execve", process_execve, "execve", 1);
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "loadEnvFile",
+        process_load_env_file,
+        "loadEnvFile",
+        0,
+    );
     _ = define_process_function(rt, state, process, "umask", process_umask, "wrappedUmask", 1);
     _ = define_process_function(rt, state, process, "chdir", process_chdir, "", 1);
     _ = define_process_function(rt, state, process, "cwd", process_cwd, "wrappedCwd", 0);
@@ -2472,6 +2489,430 @@ pub fn process_chdir(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return throw_chdir_error(rt, call, code, directory);
     }
     return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// process.loadEnvFile(path = '.env'): reads the file at path, a string, Buffer,
+// Uint8Array or file URL validated as node's getValidatedPath validates it, and sets
+// each variable it names that the environment does not already hold, as node's
+// LoadEnvFile and Dotenv::SetEnvironment do. A file that cannot be opened is node's
+// ENOENT open error whatever stopped it, and one that cannot be read is node's
+// "Contents of '...' should be a valid string." error.
+//
+pub fn process_load_env_file(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const gpa = runtime_state.system_allocator(rt);
+    var path: std.ArrayList(u8) = .empty;
+    defer path.deinit(gpa);
+    const given = argument(call, 0);
+    if (given == undefined_value or given == value_module.null_value) {
+        path.appendSlice(gpa, ".env") catch return throw_out_of_memory(rt);
+    } else {
+        try validated_path_bytes(rt, state, given, &path);
+    }
+    var fd: i64 = 0;
+    const opened = platform_module.file_open(
+        &rt.platform,
+        path.items,
+        platform_module.file_open_read,
+        0o666,
+        &fd,
+    );
+    if (opened != 0) {
+        return throw_env_file_missing(rt, path.items);
+    }
+    var content: std.ArrayList(u8) = .empty;
+    defer content.deinit(gpa);
+    var buffer: [8192]u8 = undefined;
+    var read_failed = false;
+    while (true) {
+        var count: u32 = 0;
+        const result = platform_module.file_read(&rt.platform, fd, &buffer, -1, &count);
+        if (result != 0) {
+            read_failed = true;
+            break;
+        }
+        if (count == 0) {
+            break;
+        }
+        content.appendSlice(gpa, buffer[0..count]) catch return throw_out_of_memory(rt);
+    }
+    _ = platform_module.file_close(&rt.platform, fd);
+    if (read_failed) {
+        var message: errors.MessageText = .empty;
+        defer message.deinit(gpa);
+        errors.append_text(rt, &message, "Contents of '");
+        errors.append_text(rt, &message, path.items);
+        errors.append_text(rt, &message, "' should be a valid string.");
+        return throw_coded_error(rt, .type_error, "ERR_INVALID_ARG_TYPE", message.items);
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var store: node_util.DotenvStore = .{ .arena = arena_state.allocator() };
+    node_util.parse_dotenv_content(&store, content.items) catch return throw_out_of_memory(rt);
+    std.mem.sort(node_util.DotenvEntry, store.entries.items, {}, node_util.dotenv_entry_less);
+    for (store.entries.items) |entry| {
+        if (!node_process.is_environment_name(entry.key)) {
+            continue;
+        }
+        if (environment_is_set(rt, entry.key)) {
+            continue;
+        }
+        _ = platform_module.set_environment(&rt.platform, entry.key, entry.value);
+    }
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Returns whether the environment holds a variable named `name`, whatever the length
+// of its value.
+//
+pub fn environment_is_set(rt: *Runtime, name: []const u8) bool {
+    assert(name.len > 0);
+    const gpa = runtime_state.system_allocator(rt);
+    const buffer = gpa.alloc(u8, 1048576) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    defer gpa.free(buffer);
+    return platform_module.environment_variable(&rt.platform, name, buffer) != null;
+}
+
+//
+// Writes the bytes of path argument `value` to `out`, as node's getValidatedPath takes
+// a path: a file URL becomes its file path, through fileURLToPath's rules and errors,
+// and then a string or Uint8Array is taken, with node's errors for another value and
+// for a path holding a null byte.
+//
+pub fn validated_path_bytes(
+    rt: *Runtime,
+    state: Value,
+    value: Value,
+    out: *std.ArrayList(u8),
+) Thrown!void {
+    assert(value_module.is_object(state));
+    const gpa = runtime_state.system_allocator(rt);
+    var path = value;
+    if (try is_url_like(rt, value)) {
+        const allocator = node_url.allocator_of(rt);
+        var url = try node_url.file_url_argument(rt, state, value, "path");
+        defer url.deinit(allocator);
+        const converted = try node_url.path_of_file_url(rt, &url, rt.platform.os == .windows);
+        defer allocator.free(converted);
+        path = node_url.value_of_utf8(rt, converted);
+    }
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(gpa);
+    if (value_module.is_string(path)) {
+        bytes = try text_bytes(rt, path);
+    } else if (is_uint8_array_value(path)) {
+        const held = try node_buffer.bytes_argument(rt, path);
+        bytes.appendSlice(gpa, held) catch return throw_out_of_memory(rt);
+    } else {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+        const expected = node_shared.make_array(rt);
+        for ([_][]const u8{ "string", "Buffer", "URL" }) |name| {
+            _ = try node_shared.array_push(rt, expected, node_shared.text_value(rt, name));
+        }
+        const name = node_shared.text_value(rt, "path");
+        return node_shared.throw_node_error(rt, constructor, &.{ name, expected, path });
+    }
+    if (std.mem.indexOfScalar(u8, bytes.items, 0) != null) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
+        return node_shared.throw_node_error(rt, constructor, &.{
+            node_shared.text_value(rt, "path"),
+            path,
+            node_shared.text_value(rt, "must be a string, Uint8Array, or URL without null bytes"),
+        });
+    }
+    out.appendSlice(gpa, bytes.items) catch return throw_out_of_memory(rt);
+}
+
+//
+// Returns whether `value` reads as a URL to node's isURL: an href and a protocol that
+// are truthy, and no auth or path property, as a URL instance has.
+//
+pub fn is_url_like(rt: *Runtime, value: Value) Thrown!bool {
+    if (!value_module.is_object(value)) {
+        return false;
+    }
+    const href = try node_shared.property(rt, value, "href");
+    if (!conversions.to_boolean(href)) {
+        return false;
+    }
+    const protocol = try node_shared.property(rt, value, "protocol");
+    if (!conversions.to_boolean(protocol)) {
+        return false;
+    }
+    if (try node_shared.property(rt, value, "auth") != undefined_value) {
+        return false;
+    }
+    return try node_shared.property(rt, value, "path") == undefined_value;
+}
+
+//
+// Returns whether `value` is a Uint8Array, a Buffer included.
+//
+pub fn is_uint8_array_value(value: Value) bool {
+    if (!value_module.is_object(value)) {
+        return false;
+    }
+    if (object_layout.class_of(value) != .typed_array) {
+        return false;
+    }
+    const typed_array = typed_array_object.typed_array_of(value);
+    return typed_array_object.element_type_of(typed_array) == .uint8;
+}
+
+//
+// Throws the error node's LoadEnvFile gives for a file it cannot open, a UVException
+// for ENOENT with syscall open and the path, whatever error stopped the open.
+//
+pub fn throw_env_file_missing(rt: *Runtime, path: []const u8) Thrown {
+    const gpa = runtime_state.system_allocator(rt);
+    var message: errors.MessageText = .empty;
+    defer message.deinit(gpa);
+    errors.append_text(rt, &message, "ENOENT: no such file or directory, open '");
+    errors.append_text(rt, &message, path);
+    errors.append_text(rt, &message, "'");
+    const made = errors.create_error(rt, .@"error", message.items);
+    var uv_code: f64 = -2;
+    if (rt.platform.os == .windows) {
+        uv_code = -4058;
+    }
+    node_shared.define_data(rt, made, "errno", value_module.from_number(uv_code), attribute.default_data);
+    const code = node_shared.text_value(rt, "ENOENT");
+    node_shared.define_data(rt, made, "code", code, attribute.default_data);
+    const syscall = node_shared.text_value(rt, "open");
+    node_shared.define_data(rt, made, "syscall", syscall, attribute.default_data);
+    const path_value = text_from_platform(rt, path);
+    node_shared.define_data(rt, made, "path", path_value, attribute.default_data);
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// process.execve(execPath, args = [], env = process.env): replaces the running program
+// with the one at execPath, as node's execve in lib/internal/process/per_thread.js and
+// node_process_methods.cc do. It warns once that the feature is experimental, refuses
+// on Windows, validates its arguments with node's errors and builds the environment
+// from env's own enumerable string entries. It returns only by throwing: node's
+// ErrnoException, `CODE, description 'execPath'`, when the system refuses the program.
+// Exit handlers and 'exit' listeners do not run, as in node.
+//
+pub fn process_execve(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    try warn_execve_experimental(rt, state);
+    if (rt.platform.os == .windows) {
+        return throw_coded_error(
+            rt,
+            .type_error,
+            "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM",
+            "The feature process.execve is unavailable on the current platform, " ++
+                "which is being used to run Node.js",
+        );
+    }
+    const exec_path = argument(call, 0);
+    var args = argument(call, 1);
+    if (args == undefined_value) {
+        args = node_shared.make_array(rt);
+    }
+    var env = argument(call, 2);
+    if (env == undefined_value) {
+        env = try node_shared.state_get(rt, state, "env");
+    }
+    try validate_string(rt, state, exec_path, "execPath");
+    const validate_array = try node_shared.state_get(rt, state, "validateArray");
+    _ = try function.call(rt, validate_array, undefined_value, &.{
+        args,
+        node_shared.text_value(rt, "args"),
+    });
+    const gpa = runtime_state.system_allocator(rt);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var argument_list: std.ArrayList(?[*:0]const u8) = .empty;
+    const count = try node_shared.array_length(rt, args);
+    var index: u64 = 0;
+    while (index < count) : (index += 1) {
+        const entry = try node_shared.array_at(rt, args, index);
+        const text = try execve_text(rt, arena, entry);
+        if (text == null) {
+            var name: errors.MessageText = .empty;
+            defer name.deinit(gpa);
+            errors.append_text(rt, &name, "args[");
+            var digits: [24]u8 = undefined;
+            const printed = std.fmt.bufPrint(&digits, "{d}", .{index}) catch unreachable;
+            errors.append_text(rt, &name, printed);
+            errors.append_text(rt, &name, "]");
+            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
+            return node_shared.throw_node_error(rt, constructor, &.{
+                string.string_from_wtf8(rt, name.items),
+                entry,
+                node_shared.text_value(rt, "must be a string without null bytes"),
+            });
+        }
+        argument_list.append(arena, text.?) catch return throw_out_of_memory(rt);
+    }
+    argument_list.append(arena, null) catch return throw_out_of_memory(rt);
+    const validate_object = try node_shared.state_get(rt, state, "validateObject");
+    _ = try function.call(rt, validate_object, undefined_value, &.{
+        env,
+        node_shared.text_value(rt, "env"),
+    });
+    var environment_list: std.ArrayList(?[*:0]const u8) = .empty;
+    const object_constructor = try node_shared.read_global(rt, "Object");
+    const entries = try node_shared.call_method(rt, object_constructor, "entries", &.{env});
+    const entry_count = try node_shared.array_length(rt, entries);
+    index = 0;
+    while (index < entry_count) : (index += 1) {
+        const pair = try node_shared.array_at(rt, entries, index);
+        const key = try node_shared.array_at(rt, pair, 0);
+        const value = try node_shared.array_at(rt, pair, 1);
+        const key_text = try execve_text(rt, arena, key);
+        const value_text = try execve_text(rt, arena, value);
+        if (key_text == null or value_text == null) {
+            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
+            return node_shared.throw_node_error(rt, constructor, &.{
+                node_shared.text_value(rt, "env"),
+                env,
+                node_shared.text_value(
+                    rt,
+                    "must be an object with string keys and values without null bytes",
+                ),
+            });
+        }
+        const joined = std.fmt.allocPrintSentinel(
+            arena,
+            "{s}={s}",
+            .{ std.mem.span(key_text.?), std.mem.span(value_text.?) },
+            0,
+        ) catch return throw_out_of_memory(rt);
+        environment_list.append(arena, joined.ptr) catch return throw_out_of_memory(rt);
+    }
+    environment_list.append(arena, null) catch return throw_out_of_memory(rt);
+    const path = (try execve_text(rt, arena, exec_path)) orelse {
+        return throw_execve_error(rt, 2, exec_path);
+    };
+    const arguments_pointer: [*:null]const ?[*:0]const u8 = @ptrCast(argument_list.items.ptr);
+    const environment_pointer: [*:null]const ?[*:0]const u8 =
+        @ptrCast(environment_list.items.ptr);
+    const code = platform_module.replace_program(
+        &rt.platform,
+        path,
+        arguments_pointer,
+        environment_pointer,
+    );
+    return throw_execve_error(rt, code, exec_path);
+}
+
+//
+// Emits node's ExperimentalWarning for process.execve, once, as emitExperimentalWarning
+// does on the first call.
+//
+pub fn warn_execve_experimental(rt: *Runtime, state: Value) Thrown!void {
+    assert(value_module.is_object(state));
+    const warned = try node_shared.state_get(rt, state, "execveWarned");
+    if (warned == value_module.true_value) {
+        return;
+    }
+    node_shared.state_set(rt, state, "execveWarned", value_module.true_value);
+    const process = try node_shared.state_get(rt, state, "process");
+    _ = try node_shared.call_method(rt, process, "emitWarning", &.{
+        node_shared.text_value(
+            rt,
+            "process.execve is an experimental feature and might change at any time",
+        ),
+        node_shared.text_value(rt, "ExperimentalWarning"),
+    });
+}
+
+//
+// Returns `value` as a null-terminated UTF-8 string in `arena` when it is a string
+// without a null character, and null for any other value, as process.execve accepts
+// its program, arguments and environment entries.
+//
+pub fn execve_text(rt: *Runtime, arena: std.mem.Allocator, value: Value) Thrown!?[*:0]const u8 {
+    if (!value_module.is_string(value)) {
+        return null;
+    }
+    var bytes = try text_bytes(rt, value);
+    defer bytes.deinit(runtime_state.system_allocator(rt));
+    if (std.mem.indexOfScalar(u8, bytes.items, 0) != null) {
+        return null;
+    }
+    const copy = arena.dupeZ(u8, bytes.items) catch return throw_out_of_memory(rt);
+    return copy.ptr;
+}
+
+//
+// Throws node's ErrnoException for a refused execve: the message `CODE, description
+// 'path'` with the system's description of the error, and the errno, code, path and
+// syscall properties in node's order.
+//
+pub fn throw_execve_error(rt: *Runtime, code: i32, path: Value) Thrown {
+    assert(code > 0);
+    assert(value_module.is_string(path));
+    const name = error_name_of(rt, code);
+    var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
+    errors.append_text(rt, &message, name);
+    errors.append_text(rt, &message, ", ");
+    var unknown: [40]u8 = undefined;
+    errors.append_text(rt, &message, system_error_description(rt, name, code, &unknown));
+    errors.append_text(rt, &message, " '");
+    errors.append_string(rt, &message, path);
+    errors.append_text(rt, &message, "'");
+    const made = errors.create_error(rt, .@"error", message.items);
+    const errno_value = value_module.from_number(@floatFromInt(code));
+    node_shared.define_data(rt, made, "errno", errno_value, attribute.default_data);
+    const code_value = node_shared.text_value(rt, name);
+    node_shared.define_data(rt, made, "code", code_value, attribute.default_data);
+    node_shared.define_data(rt, made, "path", path, attribute.default_data);
+    const syscall = node_shared.text_value(rt, "execve");
+    node_shared.define_data(rt, made, "syscall", syscall, attribute.default_data);
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// The C library's strerror text for the error named `name`, as node's ErrnoException
+// takes it, for the errors execve gives; glibc and macOS word these the same. Another
+// error reads as the C library's unknown error text, written into `buffer`.
+//
+pub fn system_error_description(
+    rt: *Runtime,
+    name: []const u8,
+    code: i32,
+    buffer: *[40]u8,
+) []const u8 {
+    assert(code > 0);
+    const known = [_]struct { name: []const u8, text: []const u8 }{
+        .{ .name = "EPERM", .text = "Operation not permitted" },
+        .{ .name = "ENOENT", .text = "No such file or directory" },
+        .{ .name = "EIO", .text = "Input/output error" },
+        .{ .name = "E2BIG", .text = "Argument list too long" },
+        .{ .name = "ENOEXEC", .text = "Exec format error" },
+        .{ .name = "ENOMEM", .text = "Cannot allocate memory" },
+        .{ .name = "EACCES", .text = "Permission denied" },
+        .{ .name = "EFAULT", .text = "Bad address" },
+        .{ .name = "ENOTDIR", .text = "Not a directory" },
+        .{ .name = "EISDIR", .text = "Is a directory" },
+        .{ .name = "EINVAL", .text = "Invalid argument" },
+        .{ .name = "ENFILE", .text = "Too many open files in system" },
+        .{ .name = "EMFILE", .text = "Too many open files" },
+        .{ .name = "ETXTBSY", .text = "Text file busy" },
+        .{ .name = "ENAMETOOLONG", .text = "File name too long" },
+        .{ .name = "ELOOP", .text = "Too many levels of symbolic links" },
+    };
+    for (known) |entry| {
+        if (std.mem.eql(u8, entry.name, name)) {
+            return entry.text;
+        }
+    }
+    if (rt.platform.os == .macos) {
+        return std.fmt.bufPrint(buffer, "Unknown error: {d}", .{code}) catch unreachable;
+    }
+    return std.fmt.bufPrint(buffer, "Unknown error {d}", .{code}) catch unreachable;
 }
 
 //

@@ -2187,6 +2187,29 @@ pub fn change_directory(path: []const u8) ?i32 {
 }
 
 //
+// Replaces the running program with the one at `path` through execve, with the
+// null-terminated argument and environment lists, for process.execve. Returns only when
+// the kernel refused, with the errno that stopped it.
+//
+pub fn replace_program(
+    path: [*:0]const u8,
+    arguments: [*:null]const ?[*:0]const u8,
+    environment: [*:null]const ?[*:0]const u8,
+) i32 {
+    const result = system_call(
+        numbers.execve,
+        @intFromPtr(path),
+        @intFromPtr(arguments),
+        @intFromPtr(environment),
+        0,
+        0,
+        0,
+    );
+    assert(is_error(result));
+    return error_number(result);
+}
+
+//
 // Sets the file mode creation mask to the low nine bits of `mask` with umask and returns
 // the mask it replaced, which cannot fail.
 //

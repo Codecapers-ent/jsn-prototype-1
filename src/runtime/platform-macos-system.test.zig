@@ -636,3 +636,20 @@ test "standard input, terminals and signal handlers" {
     macos.__signal_handler(0);
     try testing.expectEqual(@as(u64, 1 << 15), platform.take_pending_signals(undefined));
 }
+
+test "replacing the program reports the errno execve gives" {
+    var imports = macos_table();
+    fakes.handlers[platform.macos_index.execve] = struct {
+        fn refuse(arguments: *const fakes.Arguments) u64 {
+            _ = arguments;
+            errno_value = 2;
+            return minus_one;
+        }
+    }.refuse;
+    const arguments = [_:null]?[*:0]const u8{"tool"};
+    const environment = [_:null]?[*:0]const u8{};
+    try testing.expectEqual(
+        @as(i32, 2),
+        macos.replace_program(&imports, "/no/tool", &arguments, &environment),
+    );
+}

@@ -1236,6 +1236,23 @@ pub fn change_directory(imports: [*]const u64, path: []const u8) ?i32 {
 }
 
 //
+// Replaces the running program with the one at `path` through execve, with the
+// null-terminated argument and environment lists, for process.execve. Returns only when
+// the system refused, with the errno that stopped it.
+//
+pub fn replace_program(
+    imports: [*]const u64,
+    path: [*:0]const u8,
+    arguments: [*:null]const ?[*:0]const u8,
+    environment: [*:null]const ?[*:0]const u8,
+) i32 {
+    const function = imported(ExecveFunction, imports, macos_index.execve);
+    const result = function(path, arguments, environment);
+    assert(result < 0);
+    return read_errno(imports);
+}
+
+//
 // Sets the file mode creation mask to the low nine bits of `mask` with umask and returns
 // the mask it replaced, which cannot fail.
 //
