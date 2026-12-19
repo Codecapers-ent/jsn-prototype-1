@@ -2236,7 +2236,7 @@ test "pragmas store and read back their values" {
         .{ "PRAGMA quick_check(t)", "ok" },
         .{ "SELECT count(*) FROM pragma_collation_list", "3" },
         .{ "SELECT count(*) FROM pragma_pragma_list", "53" },
-        .{ "SELECT count(*) FROM pragma_function_list", "55" },
+        .{ "SELECT count(*) FROM pragma_function_list", "88" },
         .{ "SELECT count(*) FROM pragma_module_list", "0" },
         .{ "SELECT type FROM pragma_table_list WHERE name = 'v'", "view" },
         .{ "SELECT count(*) FROM pragma_index_xinfo('i')", "2" },
@@ -3644,3 +3644,220 @@ test "sqlite aggregates, views, savepoints, common table expressions, dates and 
     try expect_rows(database, "SELECT strftime('%I', '2023-12-31 00:30:00'), strftime('%l', '2023-12-31 00:30:00'), strftime('%p', '2023-12-31 00:30:00'), strftime('%P', '2023-12-31 00:30:00'), strftime('%j', '2023-12-31 00:30:00'), strftime('%u', '2023-12-31 00:30:00'), strftime('%w', '2023-12-31 00:30:00'), strftime('%W', '2023-12-31 00:30:00'), strftime('%U', '2023-12-31 00:30:00'), strftime('%V', '2023-12-31 00:30:00'), strftime('%G', '2023-12-31 00:30:00'), strftime('%g', '2023-12-31 00:30:00')", &.{"12|12|AM|am|365|7|0|52|53|52|2023|23"});
 }
 
+
+// Runs built-in functions, compound selects, conflict clauses and pragmas, each case
+// checked against node:sqlite.
+test "sqlite functions, compound selects, conflicts and pragmas follow node's SQLite" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("CREATE TABLE a(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, score REAL, tag TEXT COLLATE NOCASE)");
+    try database.exec("INSERT INTO a(name, score, tag) VALUES ('x', 1.5, 'Red'), ('y', NULL, 'blue'), ('z', 3, 'RED'), ('w', 2, NULL)");
+    try expect_rows(database, "SELECT name, seq FROM sqlite_sequence", &.{"a|4"});
+    try database.exec("DELETE FROM a WHERE id = 4");
+    try database.exec("INSERT INTO a(name, score, tag) VALUES ('v', 9, 'green')");
+    try expect_rows(database, "SELECT id, name FROM a ORDER BY id", &.{
+        "1|x",
+        "2|y",
+        "3|z",
+        "5|v",
+    });
+    try expect_rows(database, "SELECT tag, count(*) FROM a GROUP BY tag ORDER BY tag", &.{
+        "blue|1",
+        "green|1",
+        "Red|2",
+    });
+    try expect_rows(database, "SELECT name FROM a WHERE tag = 'red' ORDER BY name", &.{
+        "x",
+        "z",
+    });
+    try expect_rows(database, "SELECT name FROM a ORDER BY score DESC NULLS LAST, name", &.{
+        "v",
+        "z",
+        "x",
+        "y",
+    });
+    try expect_rows(database, "SELECT name FROM a ORDER BY score ASC NULLS LAST LIMIT 2 OFFSET 1", &.{
+        "z",
+        "v",
+    });
+    try expect_rows(database, "SELECT id FROM a UNION SELECT 10 UNION ALL SELECT 2 ORDER BY 1", &.{
+        "1",
+        "2",
+        "2",
+        "3",
+        "5",
+        "10",
+    });
+    try expect_rows(database, "SELECT id FROM a INTERSECT SELECT 3 UNION SELECT 7 EXCEPT SELECT 1 ORDER BY 1 DESC", &.{
+        "7",
+        "3",
+    });
+    try database.exec("CREATE TABLE b(k TEXT PRIMARY KEY, v INTEGER) WITHOUT ROWID");
+    try database.exec("INSERT INTO b VALUES ('m', 1), ('a', 2), ('z', 3)");
+    try expect_rows(database, "SELECT k, v FROM b", &.{
+        "a|2",
+        "m|1",
+        "z|3",
+    });
+    try database.exec("INSERT OR IGNORE INTO b VALUES ('a', 20)");
+    try database.exec("INSERT OR REPLACE INTO b VALUES ('z', 30)");
+    try expect_rows(database, "SELECT k, v FROM b ORDER BY v", &.{
+        "m|1",
+        "a|2",
+        "z|30",
+    });
+    try expect_rows(database, "UPDATE b SET v = v + a.id FROM a WHERE a.name = 'x' RETURNING k, v", &.{
+        "a|3",
+        "m|2",
+        "z|31",
+    });
+    try database.exec("INSERT OR REPLACE INTO b SELECT name, id * 100 FROM a WHERE id > 2");
+    try expect_rows(database, "SELECT count(*), sum(v) FROM b", &.{"4|805"});
+    try expect_rows(database, "DELETE FROM b WHERE k IN (SELECT name FROM a WHERE score > 2) RETURNING k", &.{
+        "v",
+        "z",
+    });
+    try expect_rows(database, "SELECT x.k, (SELECT max(id) FROM a WHERE a.name < x.k) FROM b AS x ORDER BY x.k", &.{
+        "a|NULL",
+        "m|NULL",
+    });
+    try expect_rows(database, "SELECT * FROM (SELECT name, score * 2 AS d FROM a WHERE score IS NOT NULL) AS t WHERE d > 3 ORDER BY d", &.{
+        "z|6.0",
+        "v|18.0",
+    });
+    try expect_rows(database, "SELECT abs(-5), sign(-3), round(2.567, 2) || '', ceil(2.1), floor(-2.1), trunc(3.9), mod(7, 3), pow(2, 10), sqrt(16), exp(0), ln(1), log10(100), log(2, 8), pi() > 3", &.{"5|-1|2.57|3.0|-3.0|3.0|1.0|1024.0|4.0|1.0|0.0|2.0|3.0|1"});
+    // node: no such function: soundex
+    try expect_prepare_or_exec_error(database, "SELECT upper('abc'), lower('ABC'), length('héllo'), substr('abcdef', 2, 3), substr('abcdef', -2), replace('aXbX', 'X', '-'), instr('hello', 'll'), trim('  x  '), ltrim('xxa', 'x'), rtrim('ayy', 'y'), hex('ab'), unhex('6162'), quote('it''s'), quote(x'ff'), char(72, 105), unicode('A'), concat('a', NULL, 'b'), concat_ws('-', 'a', 'b', NULL, 'c'), format('%d-%s', 3, 'x'), soundex('Robert')");
+    try expect_rows(database, "SELECT coalesce(NULL, NULL, 3), ifnull(NULL, 'x'), nullif(2, 2), iif(1 > 2, 'a', 'b'), typeof(1), typeof(1.5), typeof('x'), typeof(x'00'), typeof(NULL), likely(5), unlikely(6), min(3, 1, 2), max('a', 'c', 'b')", &.{"3|x|NULL|b|integer|real|text|blob|null|5|6|1|c"});
+    // node: near "IS": syntax error
+    try expect_prepare_or_exec_error(database, "SELECT 'abc' LIKE 'A%', 'abc' GLOB 'a*', 'a_c' LIKE 'a\\_c' ESCAPE '\\', 'abc' NOT LIKE '%z%', 'ABC' REGEXP_FREE IS NULL");
+    // skipped, reals: SELECT 5 BETWEEN 1 AND 10, 3 IN (1, 2, 3), NULL IN (1), 1 IS NOT DISTINCT FROM 1, NULL IS DISTINCT FROM 1, ~5, 5 & 3, 5 | 3, 1 << 4, -16 >> 2, 7 / 2, 7 % 3, -7 / 2, 7.0 / 2 || ''
+    try expect_rows(database, "SELECT CAST('3.7abc' AS REAL) || '', CAST(4.9 AS INTEGER), CAST(x'414243' AS TEXT), CAST('12' AS NUMERIC) + 1, CAST(NULL AS TEXT) IS NULL, CAST('-0' AS INTEGER)", &.{"3.7|4|ABC|13|1|0"});
+    try expect_rows(database, "SELECT total_changes() > 0, changes() >= 0, last_insert_rowid() > 0, sqlite_version() IS NOT NULL, random() IS NOT NULL, length(randomblob(4)), zeroblob(3), typeof(zeroblob(2))", &.{"1|1|1|1|1|4|blob:000000|blob"});
+    try expect_rows(database, "SELECT * FROM pragma_table_list ORDER BY schema, name", &.{
+        "main|a|table|4|0|0",
+        "main|b|table|2|1|0",
+        "main|sqlite_schema|table|5|0|0",
+        "main|sqlite_sequence|table|2|0|0",
+        "temp|sqlite_temp_schema|table|5|0|0",
+    });
+    try database.exec("PRAGMA user_version = 7");
+    try expect_rows(database, "PRAGMA user_version", &.{"7"});
+    try database.exec("PRAGMA application_id = 42");
+    try expect_rows(database, "PRAGMA application_id", &.{"42"});
+    try expect_rows(database, "PRAGMA table_info(b)", &.{
+        "0|k|TEXT|1|NULL|1",
+        "1|v|INTEGER|0|NULL|0",
+    });
+    try database.exec("CREATE TABLE gv(a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 3) VIRTUAL, c TEXT AS (printf('%03d', a)))");
+    try database.exec("INSERT INTO gv(a) VALUES (1), (12)");
+    try expect_rows(database, "SELECT a, b, c FROM gv ORDER BY a", &.{
+        "1|3|001",
+        "12|36|012",
+    });
+    try database.exec("CREATE TABLE ta AS SELECT name, score FROM a WHERE score IS NOT NULL");
+    try expect_rows(database, "SELECT sql FROM sqlite_schema WHERE name = 'ta'", &.{"CREATE TABLE ta(name TEXT,score REAL)"});
+    // skipped, reals: SELECT name, score FROM ta ORDER BY name
+    try database.exec("CREATE TEMP TABLE tt(x)");
+    try database.exec("INSERT INTO tt VALUES (1), (2)");
+    try expect_rows(database, "SELECT sum(x) FROM temp.tt", &.{"3"});
+    try expect_rows(database, "UPDATE a SET score = -1 WHERE name = 'q'", &.{});
+    try expect_rows(database, "SELECT group_concat(name ORDER BY name DESC) FROM a", &.{"z,y,x,v"});
+    try expect_rows(database, "SELECT string_agg(name, ',') FROM (SELECT name FROM a ORDER BY id)", &.{"x,y,z,v"});
+    try expect_rows(database, "SELECT avg(score) IS NOT NULL, count(score), median(score) IS NULL FROM a", &.{"1|3|0"});
+}
+
+// Runs the math functions over numbers, number text, nulls and the arguments that give
+// null, the tables CREATE TABLE AS makes, aggregates over ordered rows and the percentile
+// aggregates, each case checked against node:sqlite.
+test "sqlite math functions, CREATE TABLE AS and ordered aggregates follow node's SQLite" {
+    const database = try open_database();
+    defer database.destroy();
+    try expect_rows(database, "SELECT ceil(-2.5), ceiling('3.2'), floor(4), trunc(-3.7), ceil('x'), floor(NULL), trunc(x'01')", &.{"-2.0|4.0|4|-3.0|NULL|NULL|NULL"});
+    try expect_rows(database, "SELECT log(0), log(-1), ln(0), log(1, 8), log(0.5, 8), log('a'), log2(8), log10(1000), log(2, 0), log(10, 100)", &.{"NULL|NULL|NULL|NULL|NULL|NULL|3.0|3.0|NULL|2.0"});
+    try expect_rows(database, "SELECT mod(7, 0) || '', mod(-7, 3) || '', mod(7.5, 2) || '', pow(2, -1) || '', power(0, 0) || '', atan2(0, -1) > 3, sqrt(-1) || '', acos(2) || '', degrees(pi()) || '', radians(180) > 3, mod('a', 2) || ''", &.{"NULL|-1.0|1.5|0.5|1.0|1|NULL|NULL|180.0|1|NULL"});
+    try expect_rows(database, "SELECT round(sin(0), 6) || '', round(cos(0), 6) || '', round(tan(0), 6) || '', round(asin(1), 6) || '', round(atan(1), 6) || '', round(sinh(0), 6) || '', round(cosh(0), 6) || '', round(tanh(0), 6) || '', round(asinh(0), 6) || '', round(acosh(1), 6) || '', round(atanh(0), 6) || '', round(exp(1), 6) || ''", &.{"0.0|1.0|0.0|1.570796|0.785398|0.0|1.0|0.0|0.0|0.0|0.0|2.718282"});
+    try expect_rows(database, "SELECT typeof(pi()), typeof(ceil(1)), typeof(ceil(1.5)), typeof(mod(4, 2)), typeof(sqrt('4')), sqrt(' 9 ')", &.{"real|integer|real|real|real|3.0"});
+    try database.exec("CREATE TABLE src(n VARCHAR(10), s REAL, i INTEGER, b BLOB, x, d DECIMAL)");
+    try database.exec("CREATE TABLE t AS SELECT n, s, i, b, x, d, s * 2 AS e, 1 AS one, 'q' AS q, n || 1 AS c, CAST(1 AS TEXT) AS ct, CAST(1 AS NUMERIC) AS cn FROM src");
+    try database.exec("CREATE TABLE \"select\" AS SELECT 1 AS \"a b\", 2 AS short");
+    try database.exec("CREATE TABLE wide AS SELECT 1 AS aVeryLongColumnNameNumberOne, 2 AS anotherQuiteLongColumnName");
+    try expect_rows(database, "SELECT name, sql FROM sqlite_schema WHERE name IN ('t', 'select', 'wide') ORDER BY name", &.{
+        "select|CREATE TABLE \"select\"(\"a b\",short)",
+        "t|CREATE TABLE t(\n  n TEXT,\n  s REAL,\n  i INT,\n  b,\n  x,\n  d NUM,\n  e,\n  one,\n  q,\n  c,\n  ct TEXT,\n  cn NUM\n)",
+        "wide|CREATE TABLE wide(\n  aVeryLongColumnNameNumberOne,\n  anotherQuiteLongColumnName\n)",
+    });
+    // node: table src already exists
+    try expect_prepare_or_exec_error(database, "CREATE TABLE src(n VARCHAR(10), s REAL, i INTEGER, b BLOB, x, d DECIMAL)");
+    // node: table t already exists
+    try expect_prepare_or_exec_error(database, "CREATE TABLE t AS SELECT n, s, i, b, x, d, s * 2 AS e, CAST(1 AS TEXT) AS ct FROM src");
+    try expect_rows(database, "SELECT name, type FROM pragma_table_info('t')", &.{
+        "n|TEXT",
+        "s|REAL",
+        "i|INT",
+        "b|",
+        "x|",
+        "d|NUM",
+        "e|",
+        "one|",
+        "q|",
+        "c|",
+        "ct|TEXT",
+        "cn|NUM",
+    });
+    try database.exec("CREATE TABLE g(k, v, w)");
+    try database.exec("INSERT INTO g VALUES (1, 'b', 2), (1, 'a', 3), (2, 'c', 1), (1, 'c', 1), (2, NULL, 5)");
+    try expect_rows(database, "SELECT k, group_concat(v ORDER BY v DESC), group_concat(v, '-' ORDER BY w), string_agg(v, '/' ORDER BY w DESC, v) FROM g GROUP BY k", &.{
+        "1|c,b,a|c-b-a|a/b/c",
+        "2|c|c|c",
+    });
+    // node: table g already exists
+    try expect_prepare_or_exec_error(database, "CREATE TABLE g(k, v, w)");
+    // node: ORDER BY may not be used with non-aggregate abs()
+    try expect_prepare_or_exec_error(database, "SELECT abs(k ORDER BY k) FROM g");
+    // node: table g already exists
+    try expect_prepare_or_exec_error(database, "CREATE TABLE g(k, v, w)");
+    // node: no such column: nope
+    try expect_prepare_or_exec_error(database, "SELECT group_concat(v ORDER BY nope) FROM g");
+    // node: table g already exists
+    try expect_prepare_or_exec_error(database, "CREATE TABLE g(k, v, w)");
+    // node: misuse of aggregate function count()
+    try expect_prepare_or_exec_error(database, "SELECT group_concat(v ORDER BY count(*)) FROM g");
+    // node: table g already exists
+    try expect_prepare_or_exec_error(database, "CREATE TABLE g(k, v, w)");
+    try database.exec("INSERT INTO g VALUES (1, 'b', 2), (1, 'a', 3)");
+    try database.exec("CREATE VIEW gv AS SELECT group_concat(v ORDER BY w DESC) AS s FROM g");
+    try expect_rows(database, "SELECT s FROM gv", &.{"a,a,b,b,c,c"});
+    try database.exec("CREATE TABLE pa(x, p)");
+    try database.exec("INSERT INTO pa VALUES (1, 50), (2, 50), (4, 50), (10, 50), (NULL, 50)");
+    try expect_rows(database, "SELECT median(x) || '', percentile(x, 25) || '', percentile_cont(x, 0.25) || '', percentile_disc(x, 0.3) || '', percentile(x, p) || '', typeof(median(x)), percentile(1, '50') || '' FROM pa", &.{"3.0|1.75|1.75|1.0|3.0|real|1.0"});
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    try expect_rows(database, "SELECT median(x) FROM pa WHERE x > 100", &.{"NULL"});
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    // node: the fraction argument to percentile() is not between 0.0 and 100.0
+    try expect_prepare_or_exec_error(database, "SELECT percentile(x, 101) FROM pa");
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    // node: input to median() is not numeric
+    try expect_prepare_or_exec_error(database, "SELECT median('a')");
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    // node: the fraction argument to percentile() is not the same for all input rows
+    try expect_prepare_or_exec_error(database, "SELECT percentile(x, x) FROM pa");
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    // node: the fraction argument to percentile_cont() is not between 0.0 and 1.0
+    try expect_prepare_or_exec_error(database, "SELECT percentile_cont(x, 2) FROM pa");
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    // node: wrong number of arguments to function median()
+    try expect_prepare_or_exec_error(database, "SELECT median(x, 1) FROM pa");
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    // node: the fraction argument to percentile() is not between 0.0 and 100.0
+    try expect_prepare_or_exec_error(database, "SELECT percentile(1, NULL)");
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    // node: Inf input to median()
+    try expect_prepare_or_exec_error(database, "SELECT median(1e999)");
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    // node: input to median() is not numeric
+    try expect_prepare_or_exec_error(database, "SELECT median(x'01')");
+    try database.exec("CREATE TABLE IF NOT EXISTS pa(x, p)");
+    // node: the fraction argument to percentile() is not between 0.0 and 100.0
+    try expect_prepare_or_exec_error(database, "SELECT percentile(1, 'x')");
+}

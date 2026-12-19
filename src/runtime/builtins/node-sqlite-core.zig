@@ -949,12 +949,14 @@ pub const ColumnRef = struct {
 
 //
 // A function call in an expression: the name, argument expressions, whether the arguments
-// carry DISTINCT or a star, an optional FILTER condition and whether an OVER clause stood
-// after the call, which execution rejects as an unsupported window function.
+// carry DISTINCT or a star, the ORDER BY terms an aggregate takes its rows in, an optional
+// FILTER condition and whether an OVER clause stood after the call, which execution rejects
+// as an unsupported window function.
 //
 pub const FunctionCall = struct {
     name: []u8,
     args: []*Expr,
+    order_by: []OrderTerm,
     distinct: bool,
     star: bool,
     filter: ?*Expr,
@@ -2207,6 +2209,7 @@ pub fn expr_deinit(allocator: std.mem.Allocator, expr: *Expr) void {
         .function => |call| {
             allocator.free(call.name);
             expr_list_deinit(allocator, call.args);
+            order_terms_deinit(allocator, call.order_by);
             if (call.filter) |filter| {
                 expr_deinit(allocator, filter);
             }
@@ -2316,6 +2319,8 @@ pub fn expr_clone(allocator: std.mem.Allocator, expr: *const Expr) Error!*Expr {
             errdefer allocator.free(name);
             const args = try expr_list_clone(allocator, call.args);
             errdefer expr_list_deinit(allocator, args);
+            const order_by = try order_terms_clone(allocator, call.order_by);
+            errdefer order_terms_deinit(allocator, order_by);
             var filter: ?*Expr = null;
             if (call.filter) |filter_expr| {
                 filter = try expr_clone(allocator, filter_expr);
@@ -2324,6 +2329,7 @@ pub fn expr_clone(allocator: std.mem.Allocator, expr: *const Expr) Error!*Expr {
                 .function = .{
                     .name = name,
                     .args = args,
+                    .order_by = order_by,
                     .distinct = call.distinct,
                     .star = call.star,
                     .filter = filter,
@@ -4385,9 +4391,9 @@ pub fn is_reserved_word(text: []const u8) bool {
 }
 
 //
-// Returns whether the token the parser stands on can stand as a name: a quoted identifier,
-// or a bare word outside the reserved list. A string token also names a column in SQLite in
-// a few places, which the alias reader allows separately.
+// Returns whether the token the parser stands on can stand as a name: the temp schema before
+// a dot, a quoted identifier, or a bare word outside the reserved list. A string token also
+// names a column in SQLite in a few places, which the alias reader allows separately.
 //
 pub fn parser_at_name(parser: *Parser) bool {
     assert(parser.position < parser.tokens.len);
@@ -4398,6 +4404,12 @@ pub fn parser_at_name(parser: *Parser) bool {
     }
     if (token.quoted) {
         return true;
+    }
+    if (std.ascii.eqlIgnoreCase(token.text, "temp") and parser.position + 1 < parser.tokens.len) {
+        const next = parser.tokens[parser.position + 1];
+        if (next.kind == .symbol and std.mem.eql(u8, next.text, ".")) {
+            return true;
+        }
     }
     return !is_reserved_word(token.text);
 }
@@ -5255,6 +5267,7 @@ pub fn parse_primary_expr(parser: *Parser) Error!*Expr {
                         .function = .{
                             .name = name,
                             .args = try allocator.alloc(*Expr, 0),
+                            .order_by = try allocator.alloc(OrderTerm, 0),
                             .distinct = false,
                             .star = false,
                             .filter = null,
@@ -5454,10 +5467,12 @@ pub fn parse_function_call(parser: *Parser) Error!*Expr {
             }
         }
     }
+    var order_by = try allocator.alloc(OrderTerm, 0);
+    errdefer order_terms_deinit(allocator, order_by);
     if (parser_eat_keyword(parser, "ORDER")) {
         try parser_expect_keyword(parser, "BY");
-        const terms = try parse_order_terms(parser);
-        order_terms_deinit(allocator, terms);
+        allocator.free(order_by);
+        order_by = try parse_order_terms(parser);
     }
     try parser_expect_symbol(parser, ")");
     var filter: ?*Expr = null;
@@ -5493,6 +5508,7 @@ pub fn parse_function_call(parser: *Parser) Error!*Expr {
         .function = .{
             .name = name,
             .args = try args.toOwnedSlice(allocator),
+            .order_by = order_by,
             .distinct = distinct,
             .star = star,
             .filter = filter,
@@ -8773,6 +8789,31 @@ pub fn compute_generated_columns(
 }
 
 //
+// Returns the stored row indexes of a table in the order a scan visits them: stored order
+// for a rowid table and primary key order for a WITHOUT ROWID table. The caller frees the
+// list.
+//
+pub fn table_row_order(allocator: std.mem.Allocator, table: *const Table) Error![]usize {
+    assert(table.name.len > 0);
+    assert(table.rows.items.len < std.math.maxInt(u32));
+    const order = try allocator.alloc(usize, table.rows.items.len);
+    errdefer allocator.free(order);
+    for (order, 0..) |*slot, index| {
+        slot.* = index;
+    }
+    if (table.without_rowid) {
+        const pk_indexes = try table_pk_indexes(allocator, table);
+        defer allocator.free(pk_indexes);
+        const context = RowSortContext{
+            .table = table,
+            .pk_indexes = pk_indexes,
+        };
+        std.sort.block(usize, order, context, row_order_less);
+    }
+    return order;
+}
+
+//
 // Builds a relation over a table: its columns under the qualifier and, when rows are wanted,
 // a copy of every row with generated values computed and the rowid appended for a rowid
 // table. The caller frees the relation with relation_deinit.
@@ -8796,20 +8837,8 @@ pub fn build_table_relation(
         return relation;
     }
     try relation.rows.ensureTotalCapacity(allocator, table.rows.items.len);
-    const order = try allocator.alloc(usize, table.rows.items.len);
+    const order = try table_row_order(allocator, table);
     defer allocator.free(order);
-    for (order, 0..) |*slot, index| {
-        slot.* = index;
-    }
-    if (table.without_rowid) {
-        const pk_indexes = try table_pk_indexes(allocator, table);
-        defer allocator.free(pk_indexes);
-        const context = RowSortContext{
-            .table = table,
-            .pk_indexes = pk_indexes,
-        };
-        std.sort.block(usize, order, context, row_order_less);
-    }
     for (order) |row_index| {
         const row = table.rows.items[row_index];
         const values = try allocator.alloc(Value, cols.len);
@@ -9025,6 +9054,140 @@ pub fn schema_table_schema(
 }
 
 //
+// Reads a value as a number for SQLite's math functions, which take integers and reals and
+// text that reads whole as a number, and give null for anything else.
+//
+pub fn math_operand(value: Value) ?NumericOperand {
+    assert(@sizeOf(NumericOperand) > 0);
+    assert(@sizeOf(Value) > 0);
+    switch (value) {
+        .integer, .real => return numeric_operand(value),
+        .text => |bytes| {
+            if (!is_well_formed_number(bytes)) {
+                return null;
+            }
+            return numeric_operand(value);
+        },
+        else => return null,
+    }
+}
+
+//
+// Gives a real result as SQLite does, where a result that is not a number reads as null.
+//
+pub fn math_real(number: f64) Value {
+    assert(@sizeOf(Value) > 0);
+    assert(@sizeOf(f64) == 8);
+    if (std.math.isNan(number)) {
+        return .null;
+    }
+    return .{ .real = number };
+}
+
+//
+// Evaluates one of SQLite's math functions, or returns null when the name is none of them.
+// The rounding functions keep an integer argument as it is, the logarithms give null for
+// arguments at or below zero and for a base at or below one, and every other result is a
+// real, with null where the argument is no number or the result is not a number.
+//
+pub fn eval_math_function(name: []const u8, args: []const Value) ?Value {
+    assert(name.len > 0);
+    assert(args.len < 1000);
+    if (std.ascii.eqlIgnoreCase(name, "pi")) {
+        return .{ .real = std.math.pi };
+    }
+    const rounding = [_][]const u8{ "ceil", "ceiling", "floor", "trunc" };
+    for (rounding) |rounding_name| {
+        if (!std.ascii.eqlIgnoreCase(name, rounding_name)) {
+            continue;
+        }
+        const operand = math_operand(args[0]) orelse return Value.null;
+        if (operand.integer) |integer| {
+            return .{ .integer = integer };
+        }
+        if (rounding_name[0] == 'c') {
+            return .{ .real = @ceil(operand.real) };
+        }
+        if (rounding_name[0] == 'f') {
+            return .{ .real = @floor(operand.real) };
+        }
+        return .{ .real = @trunc(operand.real) };
+    }
+    if (std.ascii.eqlIgnoreCase(name, "log") or std.ascii.eqlIgnoreCase(name, "ln") or
+        std.ascii.eqlIgnoreCase(name, "log10") or std.ascii.eqlIgnoreCase(name, "log2"))
+    {
+        const first = math_operand(args[0]) orelse return Value.null;
+        if (first.real <= 0) {
+            return Value.null;
+        }
+        if (args.len == 2) {
+            const base = @log(first.real);
+            if (base <= 0) {
+                return Value.null;
+            }
+            const second = math_operand(args[1]) orelse return Value.null;
+            if (second.real <= 0) {
+                return Value.null;
+            }
+            return math_real(@log(second.real) / base);
+        }
+        if (std.ascii.eqlIgnoreCase(name, "ln")) {
+            return math_real(@log(first.real));
+        }
+        if (std.ascii.eqlIgnoreCase(name, "log2")) {
+            return math_real(@log2(first.real));
+        }
+        return math_real(@log10(first.real));
+    }
+    const binary = [_][]const u8{ "mod", "pow", "power", "atan2" };
+    for (binary) |binary_name| {
+        if (!std.ascii.eqlIgnoreCase(name, binary_name)) {
+            continue;
+        }
+        const left = math_operand(args[0]) orelse return Value.null;
+        const right = math_operand(args[1]) orelse return Value.null;
+        if (binary_name[0] == 'm') {
+            return math_real(@rem(left.real, right.real));
+        }
+        if (binary_name[0] == 'a') {
+            return math_real(std.math.atan2(left.real, right.real));
+        }
+        return math_real(std.math.pow(f64, left.real, right.real));
+    }
+    const unary = [_][]const u8{
+        "acos", "acosh", "asin", "asinh", "atan", "atanh", "cos",     "cosh",
+        "sin",  "sinh",  "tan",  "tanh",  "exp",  "sqrt",  "degrees", "radians",
+    };
+    for (unary, 0..) |unary_name, index| {
+        if (!std.ascii.eqlIgnoreCase(name, unary_name)) {
+            continue;
+        }
+        const operand = math_operand(args[0]) orelse return Value.null;
+        const x = operand.real;
+        const result: f64 = switch (index) {
+            0 => std.math.acos(x),
+            1 => std.math.acosh(x),
+            2 => std.math.asin(x),
+            3 => std.math.asinh(x),
+            4 => std.math.atan(x),
+            5 => std.math.atanh(x),
+            6 => @cos(x),
+            7 => std.math.cosh(x),
+            8 => @sin(x),
+            9 => std.math.sinh(x),
+            10 => @tan(x),
+            11 => std.math.tanh(x),
+            12 => @exp(x),
+            13 => @sqrt(x),
+            14 => x * (180.0 / std.math.pi),
+            else => x * (std.math.pi / 180.0),
+        };
+        return math_real(result);
+    }
+    return null;
+}
+
+//
 // Returns the argument count range of a built-in scalar function as a minimum and maximum
 // pair with -1 for no maximum, or null when the name is no built-in scalar function.
 //
@@ -9085,6 +9248,35 @@ pub fn builtin_scalar_range(name: []const u8) ?[2]i32 {
         .{ .name = "current_date", .minimum = 0, .maximum = 0 },
         .{ .name = "current_time", .minimum = 0, .maximum = 0 },
         .{ .name = "current_timestamp", .minimum = 0, .maximum = 0 },
+        .{ .name = "acos", .minimum = 1, .maximum = 1 },
+        .{ .name = "acosh", .minimum = 1, .maximum = 1 },
+        .{ .name = "asin", .minimum = 1, .maximum = 1 },
+        .{ .name = "asinh", .minimum = 1, .maximum = 1 },
+        .{ .name = "atan", .minimum = 1, .maximum = 1 },
+        .{ .name = "atanh", .minimum = 1, .maximum = 1 },
+        .{ .name = "cos", .minimum = 1, .maximum = 1 },
+        .{ .name = "cosh", .minimum = 1, .maximum = 1 },
+        .{ .name = "sin", .minimum = 1, .maximum = 1 },
+        .{ .name = "sinh", .minimum = 1, .maximum = 1 },
+        .{ .name = "tan", .minimum = 1, .maximum = 1 },
+        .{ .name = "tanh", .minimum = 1, .maximum = 1 },
+        .{ .name = "exp", .minimum = 1, .maximum = 1 },
+        .{ .name = "ln", .minimum = 1, .maximum = 1 },
+        .{ .name = "log10", .minimum = 1, .maximum = 1 },
+        .{ .name = "log2", .minimum = 1, .maximum = 1 },
+        .{ .name = "sqrt", .minimum = 1, .maximum = 1 },
+        .{ .name = "degrees", .minimum = 1, .maximum = 1 },
+        .{ .name = "radians", .minimum = 1, .maximum = 1 },
+        .{ .name = "ceil", .minimum = 1, .maximum = 1 },
+        .{ .name = "ceiling", .minimum = 1, .maximum = 1 },
+        .{ .name = "floor", .minimum = 1, .maximum = 1 },
+        .{ .name = "trunc", .minimum = 1, .maximum = 1 },
+        .{ .name = "log", .minimum = 1, .maximum = 2 },
+        .{ .name = "mod", .minimum = 2, .maximum = 2 },
+        .{ .name = "pow", .minimum = 2, .maximum = 2 },
+        .{ .name = "power", .minimum = 2, .maximum = 2 },
+        .{ .name = "atan2", .minimum = 2, .maximum = 2 },
+        .{ .name = "pi", .minimum = 0, .maximum = 0 },
     };
     for (entries) |entry| {
         if (std.ascii.eqlIgnoreCase(name, entry.name)) {
@@ -9115,6 +9307,10 @@ pub fn builtin_aggregate_range(name: []const u8) ?[2]i32 {
         .{ .name = "max", .minimum = 1, .maximum = 1 },
         .{ .name = "group_concat", .minimum = 1, .maximum = 2 },
         .{ .name = "string_agg", .minimum = 2, .maximum = 2 },
+        .{ .name = "median", .minimum = 1, .maximum = 1 },
+        .{ .name = "percentile", .minimum = 2, .maximum = 2 },
+        .{ .name = "percentile_cont", .minimum = 2, .maximum = 2 },
+        .{ .name = "percentile_disc", .minimum = 2, .maximum = 2 },
     };
     for (entries) |entry| {
         if (std.ascii.eqlIgnoreCase(name, entry.name)) {
@@ -9462,6 +9658,17 @@ pub fn validate_expr(
                     return fail(database, 1, "FILTER clause on non-aggregate {s}()", .{call.name});
                 }
                 try validate_expr(env, cols, outer, filter, false);
+            }
+            if (call.order_by.len > 0 and !aggregate) {
+                return fail(
+                    database,
+                    1,
+                    "ORDER BY may not be used with non-aggregate {s}()",
+                    .{call.name},
+                );
+            }
+            for (call.order_by) |term| {
+                try validate_expr(env, cols, outer, term.expr, false);
             }
         },
         .case_expr => |case_node| {
@@ -10760,6 +10967,9 @@ pub fn eval_builtin_scalar(
     }
     if (is_date_function_name(name)) {
         return eval_date_function(env, name, args);
+    }
+    if (eval_math_function(name, args)) |result| {
+        return result;
     }
     if (std.ascii.eqlIgnoreCase(name, "abs")) {
         if (args[0] == .null) {
@@ -15275,8 +15485,8 @@ pub fn substitute_aggregates(
 
 //
 // Evaluates one aggregate call over a group of rows and returns an owned value. FILTER
-// narrows the rows first and DISTINCT drops repeated argument tuples before the aggregate
-// itself runs, built-in or registered.
+// narrows the rows first, ORDER BY sorts them and DISTINCT drops repeated argument tuples
+// before the aggregate itself runs, built-in or registered.
 //
 pub fn eval_aggregate(
     env: *const EvalEnv,
@@ -15294,6 +15504,13 @@ pub fn eval_aggregate(
             values_deinit(allocator, row);
         }
         arg_rows.deinit(allocator);
+    }
+    var ordered: std.ArrayList(ProjectedRow) = .empty;
+    defer {
+        for (ordered.items) |row| {
+            values_deinit(allocator, row.keys);
+        }
+        ordered.deinit(allocator);
     }
     for (group_rows) |row| {
         const context = RowContext{
@@ -15322,6 +15539,32 @@ pub fn eval_aggregate(
             filled += 1;
         }
         try arg_rows.append(allocator, values);
+        if (call.order_by.len > 0) {
+            const keys = try allocator.alloc(Value, call.order_by.len);
+            var keys_filled: usize = 0;
+            errdefer {
+                for (keys[0..keys_filled]) |value| {
+                    value_deinit(allocator, value);
+                }
+                allocator.free(keys);
+            }
+            for (call.order_by) |term| {
+                keys[keys_filled] = try eval_expr(env, &context, term.expr);
+                keys_filled += 1;
+            }
+            try ordered.append(allocator, .{
+                .values = values,
+                .keys = keys,
+            });
+        }
+    }
+    if (call.order_by.len > 0) {
+        const collations = try order_term_collations(allocator, cols, outer, call.order_by);
+        defer allocator.free(collations);
+        sort_projected_rows(ordered.items, call.order_by, collations);
+        for (ordered.items, 0..) |row, index| {
+            arg_rows.items[index] = row.values;
+        }
     }
     if (call.distinct) {
         var seen = std.StringHashMap(void).init(allocator);
@@ -15392,6 +15635,88 @@ pub fn user_function_error(database: *Database, err: anyerror) Error {
 }
 
 //
+// Evaluates median, percentile, percentile_cont or percentile_disc over the argument rows as
+// SQLite's percentile functions do: the fraction must be a number in range and the same on
+// every row, null inputs drop out, other inputs must be finite numbers, and the result is
+// a real, interpolated between neighbours except for percentile_disc, or null for no input.
+//
+pub fn eval_percentile_aggregate(
+    env: *const EvalEnv,
+    name: []const u8,
+    arg_rows: []const []Value,
+) Error!Value {
+    assert(name.len > 0);
+    assert(env.database.page_size >= 512);
+    const allocator = env.database.allocator;
+    const median = std.ascii.eqlIgnoreCase(name, "median");
+    const discrete = std.ascii.eqlIgnoreCase(name, "percentile_disc");
+    var most: f64 = 1;
+    if (std.ascii.eqlIgnoreCase(name, "percentile")) {
+        most = 100;
+    }
+    var fraction: ?f64 = null;
+    var inputs: std.ArrayList(f64) = .empty;
+    defer inputs.deinit(allocator);
+    for (arg_rows) |row| {
+        var row_fraction: f64 = 0.5;
+        if (!median) {
+            const operand = math_operand(row[1]);
+            var in_range = false;
+            if (operand) |number| {
+                row_fraction = number.real / most;
+                in_range = row_fraction >= 0 and row_fraction <= 1;
+            }
+            if (!in_range) {
+                return fail(
+                    env.database,
+                    1,
+                    "the fraction argument to {s}() is not between 0.0 and {d:.1}",
+                    .{ name, most },
+                );
+            }
+        }
+        if (fraction) |first| {
+            if (first - row_fraction > 0.001 or row_fraction - first > 0.001) {
+                return fail(
+                    env.database,
+                    1,
+                    "the fraction argument to {s}() is not the same for all input rows",
+                    .{name},
+                );
+            }
+        } else {
+            fraction = row_fraction;
+        }
+        const input = switch (row[0]) {
+            .null => continue,
+            .integer => |integer| @as(f64, @floatFromInt(integer)),
+            .real => |real| real,
+            else => return fail(env.database, 1, "input to {s}() is not numeric", .{name}),
+        };
+        if (std.math.isInf(input)) {
+            return fail(env.database, 1, "Inf input to {s}()", .{name});
+        }
+        try inputs.append(allocator, input);
+    }
+    if (inputs.items.len == 0) {
+        return .null;
+    }
+    std.sort.block(f64, inputs.items, {}, std.sort.asc(f64));
+    const position = fraction.? * @as(f64, @floatFromInt(inputs.items.len - 1));
+    const lower: usize = @intFromFloat(position);
+    if (discrete) {
+        return .{ .real = inputs.items[lower] };
+    }
+    var upper = lower + 1;
+    if (position == @as(f64, @floatFromInt(lower)) or lower == inputs.items.len - 1) {
+        upper = lower;
+    }
+    const low = inputs.items[lower];
+    const high = inputs.items[upper];
+    return .{ .real = low + (high - low) * (position - @as(f64, @floatFromInt(lower))) };
+}
+
+//
 // Evaluates a built-in aggregate over evaluated argument rows and returns an owned value.
 //
 pub fn eval_builtin_aggregate(
@@ -15404,6 +15729,13 @@ pub fn eval_builtin_aggregate(
     assert(call.name.len > 0);
     assert(env.database.page_size >= 512);
     const allocator = env.database.allocator;
+    if (std.ascii.eqlIgnoreCase(call.name, "median") or
+        std.ascii.eqlIgnoreCase(call.name, "percentile") or
+        std.ascii.eqlIgnoreCase(call.name, "percentile_cont") or
+        std.ascii.eqlIgnoreCase(call.name, "percentile_disc"))
+    {
+        return eval_percentile_aggregate(env, call.name, arg_rows);
+    }
     if (std.ascii.eqlIgnoreCase(call.name, "count")) {
         if (call.star or call.args.len == 0) {
             return .{ .integer = @intCast(arg_rows.len) };
@@ -16145,7 +16477,7 @@ pub fn pragma_table_info(
             index,
             column.name,
             column.type_name orelse "",
-            column.not_null,
+            column.not_null or (table.without_rowid and column.primary_key > 0),
             table_info_default_text(&column),
             column.primary_key,
             hidden,
@@ -16586,37 +16918,46 @@ pub fn pragma_table_list(
     errdefer relation_deinit(allocator, &relation);
     const wanted = try pragma_argument_text(allocator, argument);
     defer if (wanted) |text| allocator.free(text);
-    if (wanted == null or std.ascii.eqlIgnoreCase(wanted.?, "sqlite_schema")) {
-        try append_table_list_row(allocator, &relation, "main", "sqlite_schema", "table", 5, 0, 0);
-    }
-    for (env.database.tables.items) |*table| {
-        if (wanted) |name| {
-            if (!std.ascii.eqlIgnoreCase(table.name, name)) {
+    const schemas = [_][2][]const u8{
+        .{ "main", "sqlite_schema" },
+        .{ "temp", "sqlite_temp_schema" },
+    };
+    for (schemas) |schema| {
+        for (env.database.tables.items) |*table| {
+            if (!std.ascii.eqlIgnoreCase(table.schema_name, schema[0])) {
                 continue;
             }
+            if (wanted) |name| {
+                if (!std.ascii.eqlIgnoreCase(table.name, name)) {
+                    continue;
+                }
+            }
+            var kind: []const u8 = "table";
+            if (table.is_view) {
+                kind = "view";
+            }
+            var without_rowid: i64 = 0;
+            if (table.without_rowid) {
+                without_rowid = 1;
+            }
+            var strict: i64 = 0;
+            if (table.strict) {
+                strict = 1;
+            }
+            try append_table_list_row(
+                allocator,
+                &relation,
+                table.schema_name,
+                table.name,
+                kind,
+                @intCast(table.columns.len),
+                without_rowid,
+                strict,
+            );
         }
-        var kind: []const u8 = "table";
-        if (table.is_view) {
-            kind = "view";
+        if (wanted == null or std.ascii.eqlIgnoreCase(wanted.?, schema[1])) {
+            try append_table_list_row(allocator, &relation, schema[0], schema[1], "table", 5, 0, 0);
         }
-        var without_rowid: i64 = 0;
-        if (table.without_rowid) {
-            without_rowid = 1;
-        }
-        var strict: i64 = 0;
-        if (table.strict) {
-            strict = 1;
-        }
-        try append_table_list_row(
-            allocator,
-            &relation,
-            table.schema_name,
-            table.name,
-            kind,
-            @intCast(table.columns.len),
-            without_rowid,
-            strict,
-        );
     }
     return relation;
 }
@@ -16681,7 +17022,10 @@ pub fn pragma_function_list(env: *const EvalEnv, qualifier: []const u8) Error!Re
         "date", "time", "datetime", "julianday", "unixepoch", "strftime",
         "likely", "unlikely", "likelihood", "glob", "like", "random",
         "sqlite_version", "sqlite_source_id", "changes", "total_changes",
-        "last_insert_rowid", "min", "max",
+        "last_insert_rowid", "min", "max", "acos", "acosh", "asin", "asinh",
+        "atan", "atanh", "atan2", "ceil", "ceiling", "cos", "cosh", "degrees",
+        "exp", "floor", "ln", "log", "log10", "log2", "mod", "pi", "pow",
+        "power", "radians", "sin", "sinh", "sqrt", "tan", "tanh", "trunc",
     };
     for (scalar_names) |name| {
         var arg_count: i64 = -1;
@@ -16695,6 +17039,7 @@ pub fn pragma_function_list(env: *const EvalEnv, qualifier: []const u8) Error!Re
     }
     const aggregate_names = [_][]const u8{
         "count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg",
+        "median", "percentile", "percentile_cont", "percentile_disc",
     };
     for (aggregate_names) |name| {
         var arg_count: i64 = 1;
@@ -18921,7 +19266,9 @@ pub fn execute_update(env: *const EvalEnv, update: *const UpdateStmt) Error!DmlO
         }
         candidates.deinit(allocator);
     }
-    for (input.rows.items, 0..) |row, row_index| {
+    const stored_order = try table_row_order(allocator, table);
+    defer allocator.free(stored_order);
+    for (input.rows.items, stored_order) |row, row_index| {
         if (from_relation) |relation| {
             for (relation.rows.items) |from_row| {
                 const combined = try allocator.alloc(Value, combined_cols.items.len);
@@ -19399,7 +19746,9 @@ pub fn execute_delete(env: *const EvalEnv, delete: *const DeleteStmt) Error!DmlO
         }
         candidates.deinit(allocator);
     }
-    for (input.rows.items, 0..) |row, row_index| {
+    const stored_order = try table_row_order(allocator, table);
+    defer allocator.free(stored_order);
+    for (input.rows.items, stored_order) |row, row_index| {
         const combined = try values_clone(allocator, row);
         try append_dml_candidate(
             env,
@@ -19683,7 +20032,7 @@ pub fn execute_create_table(env: *const EvalEnv, create: *const CreateTableStmt)
         for (relation.cols) |column| {
             columns[filled] = .{
                 .name = try allocator.dupe(u8, column.name),
-                .type_name = try dupe_optional(allocator, column.type_name),
+                .type_name = try dupe_optional(allocator, affinity_type_word(column.affinity)),
                 .affinity = column.affinity,
                 .not_null = false,
                 .unique = false,
@@ -19700,6 +20049,11 @@ pub fn execute_create_table(env: *const EvalEnv, create: *const CreateTableStmt)
         }
         allocator.free(table.columns);
         table.columns = columns;
+        const sql = try create_table_as_sql(allocator, table.name, table.columns);
+        if (table.sql) |old_sql| {
+            allocator.free(old_sql);
+        }
+        table.sql = sql;
         for (relation.rows.items) |row| {
             const values = try values_clone(allocator, row);
             errdefer values_deinit(allocator, values);
@@ -20074,6 +20428,84 @@ pub fn quote_identifier(allocator: std.mem.Allocator, name: []const u8) Error![]
 }
 
 //
+// Returns the type word SQLite gives a column made by CREATE TABLE AS for its affinity, or
+// null for a column with no affinity.
+//
+pub fn affinity_type_word(affinity: Affinity) ?[]const u8 {
+    assert(@sizeOf(Affinity) > 0);
+    assert(@typeInfo(Affinity).@"enum".fields.len == 5);
+    return switch (affinity) {
+        .blob => null,
+        .text => "TEXT",
+        .numeric => "NUM",
+        .integer => "INT",
+        .real => "REAL",
+    };
+}
+
+//
+// Builds the CREATE TABLE text SQLite records for a table made by CREATE TABLE AS: each
+// column with the type word of its affinity, on one line when the names are short and one
+// column a line otherwise. The caller frees the result.
+//
+pub fn create_table_as_sql(
+    allocator: std.mem.Allocator,
+    name: []const u8,
+    columns: []const Column,
+) Error![]u8 {
+    assert(name.len > 0);
+    assert(columns.len < 100000);
+    var length: usize = identifier_length(name);
+    for (columns) |column| {
+        length += identifier_length(column.name) + 5;
+    }
+    var separator: []const u8 = "";
+    var between: []const u8 = ",";
+    var ending: []const u8 = ")";
+    if (length >= 50) {
+        separator = "\n  ";
+        between = ",\n  ";
+        ending = "\n)";
+    }
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, "CREATE TABLE ");
+    const quoted_name = try quote_identifier(allocator, name);
+    defer allocator.free(quoted_name);
+    try out.appendSlice(allocator, quoted_name);
+    try out.append(allocator, '(');
+    for (columns) |column| {
+        try out.appendSlice(allocator, separator);
+        separator = between;
+        const quoted_column = try quote_identifier(allocator, column.name);
+        defer allocator.free(quoted_column);
+        try out.appendSlice(allocator, quoted_column);
+        if (column.type_name) |type_name| {
+            try out.append(allocator, ' ');
+            try out.appendSlice(allocator, type_name);
+        }
+    }
+    try out.appendSlice(allocator, ending);
+    return out.toOwnedSlice(allocator);
+}
+
+//
+// Returns the length SQLite counts for a name when it sizes CREATE TABLE AS text: its bytes,
+// one more for each double quote and two for the quotes around it.
+//
+pub fn identifier_length(name: []const u8) usize {
+    assert(name.len < 1000000);
+    assert(@sizeOf(usize) >= 4);
+    var length: usize = name.len + 2;
+    for (name) |byte| {
+        if (byte == '"') {
+            length += 1;
+        }
+    }
+    return length;
+}
+
+//
 // Rebuilds the CREATE TABLE text of a table from its definition, for the schema record after
 // a change the stored text cannot follow, such as dropping a column. The caller frees the
 // result.
@@ -20304,6 +20736,19 @@ pub fn expr_to_sql(allocator: std.mem.Allocator, expr: *const Expr) Error![]u8 {
                 const arg_text = try expr_to_sql(allocator, arg);
                 defer allocator.free(arg_text);
                 try out.appendSlice(allocator, arg_text);
+            }
+            for (call.order_by, 0..) |term, index| {
+                if (index == 0) {
+                    try out.appendSlice(allocator, " ORDER BY ");
+                } else {
+                    try out.appendSlice(allocator, ", ");
+                }
+                const term_text = try expr_to_sql(allocator, term.expr);
+                defer allocator.free(term_text);
+                try out.appendSlice(allocator, term_text);
+                if (term.descending) {
+                    try out.appendSlice(allocator, " DESC");
+                }
             }
             try out.append(allocator, ')');
             return out.toOwnedSlice(allocator);
