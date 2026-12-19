@@ -371,10 +371,10 @@ pub fn exp_rounded(y: f64) f64 {
 
 //
 // Whether the native histogram node runs here rounds a multiply and the add after it
-// once: GCC builds node for Linux on aarch64 with floating-point contraction, which
-// turns each a * b + c of the statistics and moving averages into one fused
-// multiply-add, so the last digits differ from the x86_64 and macOS builds, which
-// round twice. note_platform sets it when a histogram module is made.
+// once: node's aarch64 builds, GCC's for Linux and clang's for macOS, compile with
+// floating-point contraction, which turns each a * b + c of the statistics and moving
+// averages into one fused multiply-add, so the last digits differ from the x86_64
+// builds, which round twice. note_platform sets it when a histogram module is made.
 //
 pub var fuses_multiply_add: bool = false;
 
@@ -382,7 +382,7 @@ pub var fuses_multiply_add: bool = false;
 // Notes whether this platform's node fuses a multiply and an add, for multiply_add.
 //
 pub fn note_platform(rt: *Runtime) void {
-    fuses_multiply_add = builtin.cpu.arch == .aarch64 and rt.platform.os == .linux;
+    fuses_multiply_add = builtin.cpu.arch == .aarch64 and rt.platform.os != .windows;
 }
 
 //
