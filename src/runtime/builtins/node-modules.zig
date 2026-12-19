@@ -17,9 +17,11 @@ const node_diff = @import("node-diff.zig");
 const console_builtins = @import("console.zig");
 const node_commonjs = @import("node-commonjs.zig");
 const node_comparisons = @import("node-comparisons.zig");
+const node_compile_cache = @import("node-compile-cache.zig");
 const node_debounce = @import("node-debounce.zig");
 const node_errors = @import("node-errors.zig");
 const node_mime = @import("node-mime.zig");
+const node_module_hooks = @import("node-module-hooks.zig");
 const node_navigator = @import("node-navigator.zig");
 const node_sea = @import("node-sea.zig");
 const node_trace_events = @import("node-trace-events.zig");
@@ -62,6 +64,8 @@ const node_tty = @import("node-tty.zig");
 const node_timers_promises = @import("node-timers-promises.zig");
 const node_url = @import("node-url.zig");
 const node_web_streams = @import("node-web-streams.zig");
+const node_webstorage = @import("node-webstorage.zig");
+const node_messaging = @import("node-messaging.zig");
 const node_util = @import("node-util.zig");
 const node_util_types = @import("node-util-types.zig");
 const node_warnings = @import("node-warnings.zig");
@@ -222,6 +226,10 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_sea.evaluate_sea(rt, index);
     } else if (std.mem.eql(u8, path, "node:trace_events")) {
         try node_trace_events.evaluate_trace_events(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/messaging")) {
+        try node_messaging.evaluate_messaging(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/webstorage")) {
+        try node_webstorage.evaluate_webstorage(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/navigator")) {
         try node_navigator.evaluate_navigator(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/performance")) {
@@ -425,7 +433,10 @@ pub fn colors_refresh(rt: *Runtime, call: *const define.NativeCall) Thrown!Value
 // createRequire and isBuiltin properties node puts on the class itself. The source map
 // settings functions come from the process global, which keeps the settings that
 // process.sourceMapsEnabled reads, and are on the class and exported by name too, as
-// SourceMap, findSourceMap and syncBuiltinESMExports are.
+// SourceMap, findSourceMap, syncBuiltinESMExports, the compile cache functions and their
+// constants (node-compile-cache.zig) and registerHooks (node-module-hooks.zig) are. The
+// compile cache reads process.env from the process global, node:os' tmpdir and node:path's
+// join, as node's helpers did.
 //
 pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     const module_class = try dependency_export(rt, index, 0, "Module");
@@ -468,6 +479,22 @@ pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     );
     try set_property_of(rt, module_class, "syncBuiltinESMExports", sync);
     try set_export(rt, index, "syncBuiltinESMExports", sync);
+    const process = try dependency_export(rt, index, 1, "default");
+    const tmpdir = try dependency_export(rt, index, 3, "tmpdir");
+    const join = try dependency_export(rt, index, 4, "join");
+    const cache = try node_compile_cache.make_compile_cache(rt, process, tmpdir, join);
+    try set_property_of(rt, module_class, "constants", cache.constants);
+    try set_property_of(rt, module_class, "enableCompileCache", cache.enable);
+    try set_property_of(rt, module_class, "flushCompileCache", cache.flush);
+    try set_property_of(rt, module_class, "getCompileCacheDir", cache.get_directory);
+    try set_export(rt, index, "constants", cache.constants);
+    try set_export(rt, index, "enableCompileCache", cache.enable);
+    try set_export(rt, index, "flushCompileCache", cache.flush);
+    try set_export(rt, index, "getCompileCacheDir", cache.get_directory);
+    const validate_function = try dependency_export(rt, index, 2, "validateFunction");
+    const register_hooks = try node_module_hooks.make_register_hooks(rt, validate_function);
+    try set_property_of(rt, module_class, "registerHooks", register_hooks);
+    try set_export(rt, index, "registerHooks", register_hooks);
 }
 
 //

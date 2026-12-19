@@ -110,9 +110,11 @@ flowchart TB
     drain0 --> timers0["Run the due timers"]
     timers0 --> alive{"A referenced timer<br>or an immediate left?"}
     alive -- no --> done([Return to run_program])
-    alive -- yes --> wait["Sleep until the next timer is due,<br>unless an immediate waits"]
-    wait --> immediates["Run the immediates queued before this turn"]
-    immediates --> timers["Run the due timers"]
+    alive -- yes --> wait["Sleep until the next timer is due,<br>unless an immediate or a port message waits"]
+    wait --> ports["Deliver the waiting MessagePort messages"]
+    ports --> immediates["Run the immediates queued before this turn"]
+    immediates --> closes["Run the close callbacks of closing ports"]
+    closes --> timers["Run the due timers"]
     timers --> alive
 ```
 
@@ -121,6 +123,7 @@ Every timer and immediate callback is followed by a drain of the microtasks, and
 - **The clock.** `update_loop_time` reads whole milliseconds of the monotonic clock since the runtime started, each time before the loop runs the timers. Timers started until the next reading start at this one.
 - **Timers.** `setTimeout` and `setInterval` take a delay from 1 ms to 2^31 - 1 ms, and anything else becomes 1, as node's `Timeout` does. Timers live in reusable slots. Timers of the same duration wait in one list in the order they started, and the lists wait in a binary min-heap ordered by expiry, then by list id. `run_timer_list` runs a list's due timers in order and, at the first that isn't due, puts the list back with a new id. A repeating timer starts again from the loop time when its callback was called.
 - **Immediates.** `setImmediate` callbacks wait in a queue. `run_immediates` runs the ones queued before it started, so callbacks queued during the run wait for the next turn.
+- **Message ports.** In the poll phase, after the wait, `run_port_messages` calls the `message_hook` `node:internal/globals/messaging` set, which delivers the messages waiting on each `MessagePort` that was sent one, the ports in the order they were made, one callback at a time with the ticks and microtasks drained after each, as node's `uv_async_t` callbacks run. After the immediates, `run_port_closes` runs the close callbacks of the ports closing, last closed first, as libuv runs its closing handles. A referenced open port, and a closing one, keep the loop alive, and the loop does not sleep while a port has messages or a close waiting.
 - **ref and unref.** A timer counts toward keeping the loop alive until `unref()`. The loop ends when no referenced timer and no immediate is left.
 - **Exit.** `run_program` then reports an uncaught exception or rejection with exit code 1, warns and exits with code 13 if the entry module's top-level `await` never settled, and otherwise exits with code 0. [runtime-abi.md](runtime-abi.md#evaluation) explains the warning.
 

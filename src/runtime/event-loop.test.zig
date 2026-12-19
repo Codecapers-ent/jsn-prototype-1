@@ -421,3 +421,39 @@ test "the loop records its start and counts timer waits as idle" {
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_event_loop(rt));
     try testing.expectEqual(started, rt.milestones.loop_start);
 }
+
+// A message hook: phase 3 rejects a fresh promise nothing handles and says it ran.
+fn hook_rejects(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = .{ callee, this, new_target };
+    if (argument_count > 0 and arguments[0] == value_module.from_number(3)) {
+        record('r');
+        const made = promise.create_intrinsic_promise(rt);
+        promise.reject_promise(rt, made, value_module.from_number(9));
+        return value_module.true_value;
+    }
+    return value_module.false_value;
+}
+
+test "a message port pass ends with the error its hook or a drain gives" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    reset();
+    // A hook that throws when the pass starts ends it with the error.
+    rt.message_hook = native(rt, callback_throws);
+    rt.message_pending = 1;
+    try testing.expect(event_loop.has_port_work(rt));
+    const thrown = event_loop.run_port_messages(rt);
+    try test_runtime.expect_number(.{ .value = thrown.uncaught }, 7);
+    // A delivery whose drain finds an unhandled rejection ends the pass with it.
+    rt.message_hook = native(rt, hook_rejects);
+    rt.message_pending = 0;
+    rt.message_closing = 1;
+    const rejected = event_loop.run_port_closes(rt);
+    try testing.expect(rejected == .unhandled_rejection);
+    try testing.expectEqualStrings("tr", order[0..order_length]);
+    rt.message_closing = 0;
+    rt.unhandled_rejections.clearRetainingCapacity();
+    rt.message_hook = undefined_value;
+}

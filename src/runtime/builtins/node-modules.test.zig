@@ -317,6 +317,11 @@ test "evaluate_native_module fills module and util/types exports" {
         export_record("syncBuiltinESMExports", 16),
         export_record("SourceMap", 17),
         export_record("findSourceMap", 18),
+        export_record("constants", 24),
+        export_record("enableCompileCache", 25),
+        export_record("flushCompileCache", 26),
+        export_record("getCompileCacheDir", 27),
+        export_record("registerHooks", 28),
     };
     const types_exports = [_]ExportInfo{export_record("default", 9)};
     const util_types_exports = [_]ExportInfo{
@@ -326,13 +331,19 @@ test "evaluate_native_module fills module and util/types exports" {
     const process_exports = [_]ExportInfo{
         export_record("getSourceMapsSupport", 14),
         export_record("setSourceMapsSupport", 15),
+        export_record("default", 20),
     };
-    const errors_exports = [_]ExportInfo{export_record("validateObject", 19)};
-    const requested_commonjs = [_]u64{ 0, 4, 5 };
+    const errors_exports = [_]ExportInfo{
+        export_record("validateObject", 19),
+        export_record("validateFunction", 21),
+    };
+    const os_exports = [_]ExportInfo{export_record("tmpdir", 22)};
+    const path_exports = [_]ExportInfo{export_record("join", 23)};
+    const requested_commonjs = [_]u64{ 0, 4, 5, 6, 7 };
     const requested_types = [_]u64{2};
-    var program: Program(6) = .{
+    var program: Program(8) = .{
         .program = .{
-            .module_count = 6,
+            .module_count = 8,
             .globals_address = 0,
             .globals_count = 0,
             .relocations_address = 0,
@@ -346,6 +357,8 @@ test "evaluate_native_module fills module and util/types exports" {
             module_info("node:util/types", &util_types_exports, &requested_types),
             module_info("node:internal/globals/process", &process_exports, &.{}),
             module_info("node:internal/errors", &errors_exports, &.{}),
+            module_info("node:os", &os_exports, &.{}),
+            module_info("node:path", &path_exports, &.{}),
         },
     };
     var globals = [_]u64{
@@ -355,7 +368,10 @@ test "evaluate_native_module fills module and util/types exports" {
         value_module.empty_value, value_module.empty_value,
         value_module.empty_value, value_module.empty_value, get_support, set_support,
         value_module.empty_value, value_module.empty_value, value_module.empty_value,
-        object.create_plain_object(rt),
+        object.create_plain_object(rt), object.create_plain_object(rt),
+        object.create_plain_object(rt), object.create_plain_object(rt),
+        object.create_plain_object(rt), value_module.empty_value, value_module.empty_value,
+        value_module.empty_value, value_module.empty_value, value_module.empty_value,
     };
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
@@ -397,7 +413,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(66),
+    program: Program(68),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -410,7 +426,7 @@ pub const NativeModules = struct {
     //
     pub fn init(self: *NativeModules, rt: *Runtime) !void {
         const allocator = testing.allocator;
-        comptime std.debug.assert(table_modules.len == 66);
+        comptime std.debug.assert(table_modules.len == 68);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -645,14 +661,20 @@ const table_modules = [_]struct {
         "node:internal/globals/dom-exception" } },
     .{ .path = "node:internal/globals/clone", .exports = &.{ "structuredClone" }, .dependencies =
         &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
-    .{ .path = "node:internal/globals/dom-exception", .exports = &.{ "default", "DOMException" },
+    .{ .path = "node:internal/globals/dom-exception", .exports = &.{ "default", "DOMException",
+        "QuotaExceededError" },
         .dependencies = &.{  } },
     .{ .path = "node:internal/globals/encoding", .exports = &.{ "TextEncoder", "TextDecoder",
         "btoa", "atob" }, .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/errors" } },
     .{ .path = "node:internal/globals/event-target", .exports = &.{ "Event", "trustEvent",
-        "CustomEvent", "targetListeners", "EventTarget", "ErrorEvent", "MessageEvent", "CloseEvent"
-        }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
+        "CustomEvent", "targetListeners", "EventTarget", "ErrorEvent", "MessageEvent", "CloseEvent",
+        "defineEventHandler", "initEventTarget", "eventsMap", "kCreateEvent", "kNewListener",
+        "kRemoveListener", "kIsNodeStyleListener" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
+    .{ .path = "node:internal/globals/messaging", .exports = &.{ "MessageChannel", "MessagePort",
+        "BroadcastChannel", "NodeEventTarget" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/globals/event-target", "node:internal/globals/dom-exception",
+        "node:internal/globals/clone", "node:events" } },
     .{ .path = "node:internal/globals/navigator", .exports = &.{ "Navigator", "navigator",
         "Lock", "LockManager", "locks" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/globals/dom-exception", "node:diagnostics_channel" } },
@@ -677,6 +699,8 @@ const table_modules = [_]struct {
         "DecompressionStream", "createObjectURL", "revokeObjectURL", "resolveObjectURL" },
         .dependencies = &.{ "node:internal/errors", "node:internal/globals/encoding",
         "node:internal/globals/abort" } },
+    .{ .path = "node:internal/globals/webstorage", .exports = &.{"Storage"}, .dependencies = &.{
+        "node:internal/globals/dom-exception", "node:internal/warnings" } },
     .{ .path = "node:internal/histogram", .exports = &.{ "Histogram", "RecordableHistogram",
         "createHistogram", "isHistogram" }, .dependencies = &.{ "node:internal/errors" } },
     .{ .path = "node:internal/mime", .exports = &.{ "MIMEParams", "MIMEType" }, .dependencies = &.{
@@ -741,8 +765,9 @@ const table_modules = [_]struct {
         } },
     .{ .path = "node:module", .exports = &.{ "default", "Module", "builtinModules", "createRequire",
         "isBuiltin", "getSourceMapsSupport", "setSourceMapsSupport", "syncBuiltinESMExports",
-        "SourceMap", "findSourceMap" }, .dependencies = &.{ "node:internal/commonjs",
-        "node:internal/globals/process", "node:internal/errors" } },
+        "SourceMap", "findSourceMap", "constants", "enableCompileCache", "flushCompileCache",
+        "getCompileCacheDir", "registerHooks" }, .dependencies = &.{ "node:internal/commonjs",
+        "node:internal/globals/process", "node:internal/errors", "node:os", "node:path" } },
     .{ .path = "node:net", .exports = &.{ "default", "_createServerHandle", "_normalizeArgs",
         "_TransferredBoundSocket", "BlockList", "SocketAddress", "BoundSocket", "connect",
         "createConnection", "createServer", "isIP", "isIPv4", "isIPv6", "Server", "Socket",

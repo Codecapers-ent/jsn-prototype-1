@@ -732,7 +732,8 @@ pub fn wait_for_timers(rt: *Runtime) void {
 
 //
 // Returns whether the loop has more to do: a referenced timer, a queued immediate, a
-// signal listener or a referenced socket or server.
+// signal listener, a referenced socket or server, or a referenced or closing message
+// port.
 //
 pub fn is_alive(rt: *const Runtime) bool {
     if (async_context.destroy_queued(rt)) {
@@ -747,7 +748,69 @@ pub fn is_alive(rt: *const Runtime) bool {
     if (rt.io_referenced > 0) {
         return true;
     }
+    if (rt.message_referenced > 0 or rt.message_closing > 0) {
+        return true;
+    }
     return has_pending_immediates(rt);
+}
+
+//
+// Returns whether a message port has messages to look at or a close callback to run,
+// so the poll phase must not wait, as libuv does not block with an async handle sent
+// or a handle closing.
+//
+pub fn has_port_work(rt: *const Runtime) bool {
+    return rt.message_pending > 0 or rt.message_closing > 0;
+}
+
+//
+// Calls the message port hook with `start`, then with `start + 1` again and again,
+// draining the ticks and microtasks after each call that ran a callback, until it
+// returns false: the poll phase's message delivery for start 0 and the close phase's
+// close callbacks for start 2.
+//
+pub fn run_port_pass(rt: *Runtime, start: u32) Outcome {
+    assert(start == 0 or start == 2);
+    assert(rt.message_hook != undefined_value);
+    const first = value_module.from_number(@floatFromInt(start));
+    _ = function.call(rt, rt.message_hook, undefined_value, &.{first}) catch {
+        return .{ .uncaught = promise.take_exception(rt) };
+    };
+    const step = value_module.from_number(@floatFromInt(start + 1));
+    while (true) {
+        const ran = function.call(rt, rt.message_hook, undefined_value, &.{step}) catch {
+            return .{ .uncaught = promise.take_exception(rt) };
+        };
+        if (ran != value_module.true_value) {
+            return .completed;
+        }
+        const outcome = drain_microtasks(rt);
+        if (outcome != .completed) {
+            return outcome;
+        }
+    }
+}
+
+//
+// The poll phase's message delivery: the messages waiting on message ports, as node's
+// uv_async_t callbacks deliver them, when any port has some.
+//
+pub fn run_port_messages(rt: *Runtime) Outcome {
+    if (rt.message_hook == undefined_value or rt.message_pending == 0) {
+        return .completed;
+    }
+    return run_port_pass(rt, 0);
+}
+
+//
+// The close phase: the close callbacks of the message ports closing, as libuv runs
+// its closing handles' callbacks at the end of a turn.
+//
+pub fn run_port_closes(rt: *Runtime) Outcome {
+    if (rt.message_hook == undefined_value or rt.message_closing == 0) {
+        return .completed;
+    }
+    return run_port_pass(rt, 2);
 }
 
 //
@@ -762,7 +825,7 @@ pub fn poll_io(rt: *Runtime) Outcome {
         return .completed;
     }
     var wait_milliseconds: f64 = -1;
-    if (has_pending_immediates(rt)) {
+    if (has_pending_immediates(rt) or has_port_work(rt)) {
         wait_milliseconds = 0;
     } else if (rt.timer_queue.items.len > 0) {
         const expiry = rt.timer_lists.items[rt.timer_queue.items[0]].expiry_milliseconds;
@@ -782,8 +845,9 @@ pub fn poll_io(rt: *Runtime) Outcome {
 }
 
 //
-// Runs the event loop after the module graph evaluated: microtasks, then turns of timers, a wait
-// and immediates, until nothing keeps the loop alive or a callback throws.
+// Runs the event loop after the module graph evaluated: microtasks, then turns of timers, a
+// wait, message port deliveries, immediates and port close callbacks, until nothing keeps
+// the loop alive or a callback throws.
 //
 pub fn run_event_loop(rt: *Runtime) Outcome {
     if (rt.milestones.loop_start == 0) {
@@ -811,16 +875,28 @@ pub fn run_event_loop(rt: *Runtime) Outcome {
             if (outcome != .completed) {
                 break;
             }
+        } else if (has_port_work(rt)) {
+            // A message port has messages or a close callback waiting: no wait.
         } else if (!has_pending_immediates(rt) and rt.timer_queue.items.len > 0) {
             wait_for_timers(rt);
         } else {
-            if (!has_pending_immediates(rt) and rt.signal_listeners > 0) {
-                // No timer is due and only signal listeners keep the loop alive: wait
-                // for a signal, capped as wait_for_timers caps its wait.
+            const idle = rt.signal_listeners > 0 or rt.message_referenced > 0;
+            if (!has_pending_immediates(rt) and idle) {
+                // No timer is due and only signal listeners or referenced message
+                // ports keep the loop alive: wait, capped as wait_for_timers caps
+                // its wait. A port no message can reach keeps node waiting too.
                 sleep_idle(rt, signal_wait_cap_nanoseconds);
             }
         }
+        outcome = run_port_messages(rt);
+        if (outcome != .completed) {
+            break;
+        }
         outcome = run_immediates(rt);
+        if (outcome != .completed) {
+            break;
+        }
+        outcome = run_port_closes(rt);
         if (outcome != .completed) {
             break;
         }

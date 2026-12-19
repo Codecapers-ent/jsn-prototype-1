@@ -80,14 +80,16 @@ const constants = [_][]const u8{
 };
 
 //
-// Defines the DOMException global, writable, not enumerable and configurable, as node gives
-// it. The module exports the constructor as its default export and as a named one, as the
-// JavaScript module did, for the modules that import it.
+// Defines the DOMException and QuotaExceededError globals, writable, not enumerable and
+// configurable, as node gives them. The module exports DOMException as its default export and
+// as a named one, as the JavaScript module did, for the modules that import it, and
+// QuotaExceededError by name.
 //
 pub fn evaluate_dom_exception(rt: *Runtime, index: u64) Thrown!void {
     const node_modules = @import("node-modules.zig");
     const constructor = try create_dom_exception(rt);
     assert(value_module.is_object(constructor));
+    const quota = try create_quota_exceeded_error(rt, constructor);
     const global = runtime_state.intrinsic(rt, .global_object);
     assert(value_module.is_object(global));
     define.define_value(
@@ -97,8 +99,16 @@ pub fn evaluate_dom_exception(rt: *Runtime, index: u64) Thrown!void {
         constructor,
         attribute.writable | attribute.configurable,
     );
+    define.define_value(
+        rt,
+        global,
+        "QuotaExceededError",
+        quota,
+        attribute.writable | attribute.configurable,
+    );
     try node_modules.set_export(rt, index, "default", constructor);
     try node_modules.set_export(rt, index, "DOMException", constructor);
+    try node_modules.set_export(rt, index, "QuotaExceededError", quota);
 }
 
 //
@@ -296,10 +306,19 @@ pub fn internals_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // Throws the TypeError a DOMException getter throws on another object, with node's code.
 //
 pub fn throw_invalid_this(rt: *Runtime) Thrown {
+    return throw_invalid_this_of(rt, "Value of \"this\" must be of DOMException");
+}
+
+//
+// Throws the TypeError node's throwInvalidThisError throws, with `message` and the code
+// ERR_INVALID_THIS, for a getter of DOMException or QuotaExceededError on another object.
+//
+pub fn throw_invalid_this_of(rt: *Runtime, message: []const u8) Thrown {
+    assert(message.len > 0);
     const error_value = errors.create_error(
         rt,
         .type_error,
-        "Value of \"this\" must be of DOMException",
+        message,
     );
     assert(value_module.is_object(error_value));
     define.define_value(
@@ -373,6 +392,156 @@ pub fn legacy_code_of(rt: *Runtime, name: Value) u32 {
         }
     }
     return 0;
+}
+
+//
+// Makes the QuotaExceededError class, which extends DOMException as node's
+// lib/internal/per_context/domexception.js declares it: its constructor's own prototype is
+// DOMException and its prototype's is DOMException.prototype, with the enumerable quota and
+// requested getters and its Symbol.toStringTag. Each error's quota and requested, node's
+// private fields, are kept in a WeakMap only this file reaches, through the slots of the
+// constructor and the getters.
+//
+pub fn create_quota_exceeded_error(rt: *Runtime, dom_exception: Value) Thrown!Value {
+    assert(value_module.is_object(dom_exception));
+    const weak_map_constructor = runtime_state.intrinsic(rt, .weak_map_constructor);
+    const fields = try function.construct(rt, weak_map_constructor, &.{}, weak_map_constructor);
+    assert(value_module.is_object(fields));
+    const parent_prototype = try object.get_property(
+        rt,
+        dom_exception,
+        runtime_state.name_value(rt, .prototype),
+    );
+    const prototype = object.create_object(rt, parent_prototype);
+    const constructor = define.create_constructor(
+        rt,
+        quota_exceeded_error_constructor,
+        "QuotaExceededError",
+        0,
+        prototype,
+        dom_exception,
+    );
+    define.slots_of(constructor)[0] = fields;
+    define.slots_of(constructor)[1] = dom_exception;
+    define_getter(rt, prototype, "quota", quota_getter, fields);
+    define_getter(rt, prototype, "requested", requested_getter, fields);
+    define.define_string_tag(rt, prototype, "QuotaExceededError");
+    return constructor;
+}
+
+//
+// new QuotaExceededError(message, options): a DOMException named QuotaExceededError, made
+// through DOMException's constructor with new.target kept, as super() makes it, whose quota
+// and requested are read from options when it holds them. Each must convert to a finite
+// number that is not negative, and requested must not be less than quota when both are
+// given; anything else throws node's TypeError or RangeError. Called without new it throws,
+// as a class constructor does.
+//
+pub fn quota_exceeded_error_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (call.new_target == undefined_value) {
+        return errors.throw_type_error(
+            rt,
+            "Class constructor QuotaExceededError cannot be invoked without 'new'",
+        );
+    }
+    const fields = define.slots_of(call.callee)[0];
+    const dom_exception = define.slots_of(call.callee)[1];
+    assert(value_module.is_object(fields));
+    const name = string.string_from_latin1(rt, "QuotaExceededError");
+    const made = try function.construct(
+        rt,
+        dom_exception,
+        &.{ argument(call, 0), name },
+        call.new_target,
+    );
+    var quota = value_module.null_value;
+    var requested = value_module.null_value;
+    const options = argument(call, 1);
+    if (!value_module.is_nullish(options)) {
+        quota = try read_quota_option(rt, options, "quota");
+        requested = try read_quota_option(rt, options, "requested");
+    }
+    if (quota != value_module.null_value and requested != value_module.null_value) {
+        if (value_module.to_number_unchecked(requested) < value_module.to_number_unchecked(quota)) {
+            return errors.throw_range_error(
+                rt,
+                "options.requested must not be less than options.quota",
+            );
+        }
+    }
+    const held = object.create_plain_object(rt);
+    define.define_value(rt, held, "quota", quota, attribute.default_data);
+    define.define_value(rt, held, "requested", requested, attribute.default_data);
+    _ = try call_weak_map(rt, fields, "set", &.{ made, held });
+    return made;
+}
+
+//
+// Reads option `name` of a QuotaExceededError's options as the JavaScript did: null when
+// `name` in options is false, and otherwise the option converted to a number with unary
+// plus, which must be finite and not negative.
+//
+pub fn read_quota_option(rt: *Runtime, options: Value, name: []const u8) Thrown!Value {
+    const operators = @import("../operators.zig");
+    assert(name.len > 0);
+    const key = define.key_of(rt, name);
+    if (!try operators.has_property_operator(rt, key, options)) {
+        return value_module.null_value;
+    }
+    const given = try object.get_property(rt, options, key);
+    const number = try conversions.to_number(rt, given);
+    if (!std.math.isFinite(number)) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Cannot convert options.");
+        errors.append_text(rt, &message, name);
+        errors.append_text(rt, &message, " to a double: the value is ");
+        if (std.math.isNan(number)) {
+            errors.append_text(rt, &message, "NaN");
+        } else {
+            errors.append_text(rt, &message, "Infinity");
+        }
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    if (number < 0) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "options.");
+        errors.append_text(rt, &message, name);
+        errors.append_text(rt, &message, " must not be negative");
+        return errors.throw_built(rt, .range_error, &message);
+    }
+    return value_module.from_number(number);
+}
+
+//
+// Returns the fields object of the QuotaExceededError `this` of a getter call, or throws
+// node's ERR_INVALID_THIS TypeError when `this` is not one, as the private field checks did.
+//
+pub fn quota_fields_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const fields = define.slots_of(call.callee)[0];
+    assert(value_module.is_object(fields));
+    if (value_module.is_object(call.this)) {
+        const held = try call_weak_map(rt, fields, "get", &.{call.this});
+        if (held != undefined_value) {
+            return held;
+        }
+    }
+    return throw_invalid_this_of(rt, "Value of \"this\" must be of QuotaExceededError");
+}
+
+//
+// Returns the quota of the QuotaExceededError `this` is: a number, or null.
+//
+pub fn quota_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const held = try quota_fields_of(rt, call);
+    return object.get_property(rt, held, define.key_of(rt, "quota"));
+}
+
+//
+// Returns the requested amount of the QuotaExceededError `this` is: a number, or null.
+//
+pub fn requested_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const held = try quota_fields_of(rt, call);
+    return object.get_property(rt, held, define.key_of(rt, "requested"));
 }
 
 test {

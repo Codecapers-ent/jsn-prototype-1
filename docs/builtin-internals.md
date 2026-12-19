@@ -94,6 +94,10 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-abort.zig` | `node:internal/globals/abort`: the `AbortController` and `AbortSignal` globals. |
 | `node-navigator.zig` | `node:internal/globals/navigator`: the `navigator` and `Navigator` globals and the Web Locks API of `navigator.locks`. |
 | `node-clone.zig` | `node:internal/globals/clone`: the `structuredClone` global. |
+| `node-messaging.zig` | `node:internal/globals/messaging`: the `MessageChannel`, `MessagePort` and `BroadcastChannel` globals, `NodeEventTarget`, and the message hook the event loop calls to deliver port messages and close events. |
+| `node-webstorage.zig` | `node:internal/globals/webstorage`: the `Storage` class, the exotic object class `object.zig` dispatches a `Storage`'s internal methods to, and the `sessionStorage` and `localStorage` globals. |
+| `node-compile-cache.zig` | `node:module`'s `constants`, `enableCompileCache`, `flushCompileCache` and `getCompileCacheDir`, which report the compile cache as disabled. |
+| `node-module-hooks.zig` | `node:module`'s `registerHooks` and its `ModuleHooks` handle; the hooks are kept but never called. |
 | `node-encoding.zig` | `node:internal/globals/encoding`: the `TextEncoder`, `TextDecoder`, `atob` and `btoa` globals. |
 | `node-globals-process.zig` | `node:internal/globals/process`: the `process` global, its tick queue, streams and exit events. |
 | `node-assert.zig` | `node:assert` and `node:assert/strict`: the `assert` and `strict` functions, every method, `AssertionError` and the `Assert` class. |
