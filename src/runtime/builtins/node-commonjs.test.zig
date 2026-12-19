@@ -948,16 +948,19 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
         export_record("getSourceMapsSupport", 13),
         export_record("setSourceMapsSupport", 14),
         export_record("syncBuiltinESMExports", 17),
+        export_record("SourceMap", 18),
+        export_record("findSourceMap", 19),
     };
+    const errors_exports = [_]ExportInfo{export_record("validateObject", 20)};
     const process_exports = [_]ExportInfo{
         export_record("getSourceMapsSupport", 15),
         export_record("setSourceMapsSupport", 16),
     };
     const requested_path = [_]u64{0};
-    const requested_commonjs = [_]u64{ 1, 3 };
-    var program: Program(4) = .{
+    const requested_commonjs = [_]u64{ 1, 3, 4 };
+    var program: Program(5) = .{
         .program = .{
-            .module_count = 4,
+            .module_count = 5,
             .globals_address = 0,
             .globals_count = 0,
             .relocations_address = 0,
@@ -969,12 +972,14 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
             module_info("node:internal/commonjs", &commonjs_exports, &requested_path),
             module_info("node:module", &module_exports, &requested_commonjs),
             module_info("node:internal/globals/process", &process_exports, &.{}),
+            module_info("node:internal/errors", &errors_exports, &.{}),
         },
     };
     const get_support = object.create_plain_object(rt);
     const set_support = object.create_plain_object(rt);
     var globals = [_]u64{path} ++ [_]u64{value_module.empty_value} ** 14 ++
-        [_]u64{ get_support, set_support, value_module.empty_value };
+        [_]u64{ get_support, set_support } ++ [_]u64{value_module.empty_value} ** 3 ++
+        [_]u64{object.create_plain_object(rt)};
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
 
@@ -1042,7 +1047,7 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
         &.{
             "_cache",       "builtinModules",       "Module",               "createRequire",
             "isBuiltin",    "getSourceMapsSupport", "setSourceMapsSupport",
-            "syncBuiltinESMExports",
+            "SourceMap",    "findSourceMap",        "syncBuiltinESMExports",
         },
     );
 }

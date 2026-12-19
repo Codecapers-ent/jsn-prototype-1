@@ -56,3 +56,25 @@ querystring.default.escape = escape;
 querystring.default.unescape = unescape;
 Module.syncBuiltinESMExports();
 console.log(querystring.escape === escape, querystring.unescape === unescape);
+
+// SourceMap decodes a source map's mappings and finds the original position of a
+// generated one; findSourceMap finds no map for a module that has none.
+const { SourceMap, findSourceMap } = await import("node:module");
+const map = new SourceMap(
+  {
+    version: 3,
+    sources: ["a.js", "b.js"],
+    names: ["foo", "bar"],
+    mappings: "AAAA,SAASA;;IACC,CAAC,EAAE;ACAH,GAAGC",
+  },
+  { lineLengths: [10, 0, 20] },
+);
+console.log(map.payload.sources, map.lineLengths);
+console.log(map.findEntry(0, 9), map.findEntry(3, 3), map.findEntry(-1, 0));
+console.log(map.findOrigin(1, 10), map.findOrigin(4, 1), map.findOrigin(0, 0));
+console.log(findSourceMap(import.meta.filename), Module.SourceMap === SourceMap);
+try {
+  new SourceMap(5);
+} catch (error) {
+  console.log(error.code, error.message);
+}

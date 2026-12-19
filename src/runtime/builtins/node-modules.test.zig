@@ -315,6 +315,8 @@ test "evaluate_native_module fills module and util/types exports" {
         export_record("getSourceMapsSupport", 12),
         export_record("setSourceMapsSupport", 13),
         export_record("syncBuiltinESMExports", 16),
+        export_record("SourceMap", 17),
+        export_record("findSourceMap", 18),
     };
     const types_exports = [_]ExportInfo{export_record("default", 9)};
     const util_types_exports = [_]ExportInfo{
@@ -325,11 +327,12 @@ test "evaluate_native_module fills module and util/types exports" {
         export_record("getSourceMapsSupport", 14),
         export_record("setSourceMapsSupport", 15),
     };
-    const requested_commonjs = [_]u64{ 0, 4 };
+    const errors_exports = [_]ExportInfo{export_record("validateObject", 19)};
+    const requested_commonjs = [_]u64{ 0, 4, 5 };
     const requested_types = [_]u64{2};
-    var program: Program(5) = .{
+    var program: Program(6) = .{
         .program = .{
-            .module_count = 5,
+            .module_count = 6,
             .globals_address = 0,
             .globals_count = 0,
             .relocations_address = 0,
@@ -342,6 +345,7 @@ test "evaluate_native_module fills module and util/types exports" {
             module_info("node:internal/util/types", &types_exports, &.{}),
             module_info("node:util/types", &util_types_exports, &requested_types),
             module_info("node:internal/globals/process", &process_exports, &.{}),
+            module_info("node:internal/errors", &errors_exports, &.{}),
         },
     };
     var globals = [_]u64{
@@ -350,7 +354,8 @@ test "evaluate_native_module fills module and util/types exports" {
         value_module.empty_value, value_module.empty_value, types,
         value_module.empty_value, value_module.empty_value,
         value_module.empty_value, value_module.empty_value, get_support, set_support,
-        value_module.empty_value,
+        value_module.empty_value, value_module.empty_value, value_module.empty_value,
+        object.create_plain_object(rt),
     };
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
@@ -731,9 +736,9 @@ const table_modules = [_]struct {
         "writeFile", "appendFile", "readFile", "watch", "constants" }, .dependencies = &.{ "node:fs"
         } },
     .{ .path = "node:module", .exports = &.{ "default", "Module", "builtinModules", "createRequire",
-        "isBuiltin", "getSourceMapsSupport", "setSourceMapsSupport", "syncBuiltinESMExports" },
-        .dependencies = &.{
-        "node:internal/commonjs", "node:internal/globals/process" } },
+        "isBuiltin", "getSourceMapsSupport", "setSourceMapsSupport", "syncBuiltinESMExports",
+        "SourceMap", "findSourceMap" }, .dependencies = &.{ "node:internal/commonjs",
+        "node:internal/globals/process", "node:internal/errors" } },
     .{ .path = "node:net", .exports = &.{ "default", "_createServerHandle", "_normalizeArgs",
         "_TransferredBoundSocket", "BlockList", "SocketAddress", "BoundSocket", "connect",
         "createConnection", "createServer", "isIP", "isIPv4", "isIPv6", "Server", "Socket",
