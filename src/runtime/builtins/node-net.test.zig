@@ -52,6 +52,26 @@ test "endpoint of a unix path" {
     try testing.expect(node_net.endpoint_of_path(&long_path) == null);
 }
 
+test "Windows pipe names and the socket file they map to" {
+    try testing.expect(node_net.is_windows_pipe_name("\\\\.\\pipe\\example"));
+    try testing.expect(node_net.is_windows_pipe_name("\\\\?\\PIPE\\example"));
+    try testing.expect(!node_net.is_windows_pipe_name("\\\\.\\pipe\\"));
+    try testing.expect(!node_net.is_windows_pipe_name("/tmp/example.sock"));
+    try testing.expect(!node_net.is_windows_pipe_name("\\\\.\\pipes\\example"));
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    var buffer: [512]u8 = undefined;
+    const mapped = node_net.socket_path_for(harness.rt, "\\\\.\\pipe\\a:b", &buffer);
+    if (builtin.os.tag == .windows) {
+        try testing.expect(std.mem.endsWith(u8, mapped, "\\jsn-pipe-a_b"));
+    } else {
+        try testing.expectEqualStrings("\\\\.\\pipe\\a:b", mapped);
+    }
+    const plain = node_net.socket_path_for(harness.rt, "/tmp/example.sock", &buffer);
+    try testing.expectEqualStrings("/tmp/example.sock", plain);
+}
+
 test "error table is sorted and complete" {
     var index: usize = 1;
     while (index < node_net.error_names.len) {
