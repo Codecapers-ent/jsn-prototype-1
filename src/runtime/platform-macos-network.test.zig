@@ -1,8 +1,8 @@
 //
 // Tests the child process, DNS and socket functions of platform-macos.zig through a stand-in
 // imports table, so each wrapper's handling of the C library's answers runs without macOS.
-// The child side of a spawn, which runs after fork returns zero, is left out: it ends the
-// process.
+// The child side of a spawn, which runs after fork returns zero and ends the process, runs
+// on Linux in a real forked copy of the test process, which reports through its exit code.
 //
 
 const std = @import("std");
@@ -53,6 +53,8 @@ fn socketpair(arguments: *const fakes.Arguments) u64 {
 // fcntl_fails is set.
 //
 var fcntl_fails = false;
+var stage_fails = false;
+var next_staged: u64 = 40;
 
 fn fcntl(arguments: *const fakes.Arguments) u64 {
     const descriptor: i32 = @truncate(@as(i64, @bitCast(arguments[0])));
@@ -61,6 +63,13 @@ fn fcntl(arguments: *const fakes.Arguments) u64 {
     }
     if (arguments[1] == @as(u64, @intCast(macos.fcntl_get_status_flags))) {
         return 2;
+    }
+    if (arguments[1] == @as(u64, @intCast(macos.fcntl_duplicate_close_on_exec))) {
+        if (stage_fails) {
+            return fail_with(9);
+        }
+        next_staged += 1;
+        return next_staged;
     }
     return 0;
 }
@@ -98,6 +107,8 @@ fn child_table() [platform.macos_imports.len]u64 {
     next_pair = 20;
     pair_fails = false;
     fcntl_fails = false;
+    stage_fails = false;
+    next_staged = 40;
     child_error = null;
     report_fails = false;
     report_given = false;
@@ -670,4 +681,166 @@ test "resolving names and numeric hosts" {
     for (pairs) |pair| {
         try testing.expectEqual(pair[1], macos.__socket_resolve_error(pair[0]));
     }
+}
+
+//
+// What the child side meets in a forked copy: which step fails, and how execve and the
+// error pipe's write answer. The stand-in _exit ends the copy with the errno the child
+// wrote to its error pipe, or 200 when it wrote none.
+//
+const ChildScenario = struct {
+    chdir_fails: bool = false,
+    setgid_fails: bool = false,
+    setuid_fails: bool = false,
+    stage_fails: bool = false,
+    dup2_fails: bool = false,
+    exec_errnos: []const i32 = &.{2},
+    shell_errno: i32 = 7,
+    write_mode: enum { whole, interrupted_then_short, fails } = .whole,
+};
+
+var child_scenario: ChildScenario = .{};
+var exec_calls: usize = 0;
+var reported: [4]u8 = .{ 0, 0, 0, 0 };
+var reported_length: usize = 0;
+var write_calls: usize = 0;
+
+fn child_execve(arguments: *const fakes.Arguments) u64 {
+    _ = arguments;
+    const errnos = child_scenario.exec_errnos;
+    if (exec_calls < errnos.len) {
+        const code = errnos[exec_calls];
+        exec_calls += 1;
+        return fail_with(code);
+    }
+    exec_calls += 1;
+    return fail_with(child_scenario.shell_errno);
+}
+
+fn child_write(arguments: *const fakes.Arguments) u64 {
+    write_calls += 1;
+    const bytes = fakes.many(u8, arguments[1]);
+    var length: usize = @intCast(arguments[2]);
+    switch (child_scenario.write_mode) {
+        .whole => {},
+        .interrupted_then_short => {
+            if (write_calls == 1) {
+                return fail_with(4);
+            }
+            if (write_calls == 2) {
+                length = 1;
+            }
+        },
+        .fails => return fail_with(5),
+    }
+    for (bytes[0..length]) |byte| {
+        reported[reported_length] = byte;
+        reported_length += 1;
+    }
+    return length;
+}
+
+fn child_exit(arguments: *const fakes.Arguments) u64 {
+    _ = arguments;
+    var code: i32 = 200;
+    if (reported_length == 4) {
+        code = std.mem.readInt(i32, &reported, .little);
+    }
+    std.os.linux.exit_group(code);
+}
+
+fn fail_when(condition: bool, code: i32) u64 {
+    if (condition) {
+        return fail_with(code);
+    }
+    return 0;
+}
+
+//
+// Forks the test process; the copy runs child_spawn with fork answering zero, so the
+// child side runs, and the parent returns the copy's exit code.
+//
+fn run_child_side(scenario: ChildScenario, request: *const platform.ChildRequest) !u32 {
+    const linux = std.os.linux;
+    const pid_word = linux.fork();
+    if (linux.errno(pid_word) != .SUCCESS) {
+        return error.SkipZigTest;
+    }
+    const pid: i32 = @intCast(pid_word);
+    if (pid == 0) {
+        var imports = child_table();
+        child_scenario = scenario;
+        stage_fails = scenario.stage_fails;
+        fakes.results[index.fork] = 0;
+        fakes.handlers[index.execve] = child_execve;
+        fakes.handlers[index.write] = child_write;
+        fakes.handlers[index._exit] = child_exit;
+        fakes.handlers[index.chdir] = struct {
+            fn answer(arguments: *const fakes.Arguments) u64 {
+                _ = arguments;
+                return fail_when(child_scenario.chdir_fails, 20);
+            }
+        }.answer;
+        fakes.handlers[index.setgid] = struct {
+            fn answer(arguments: *const fakes.Arguments) u64 {
+                _ = arguments;
+                return fail_when(child_scenario.setgid_fails, 1);
+            }
+        }.answer;
+        fakes.handlers[index.setuid] = struct {
+            fn answer(arguments: *const fakes.Arguments) u64 {
+                _ = arguments;
+                return fail_when(child_scenario.setuid_fails, 3);
+            }
+        }.answer;
+        fakes.handlers[index.dup2] = struct {
+            fn answer(arguments: *const fakes.Arguments) u64 {
+                _ = arguments;
+                return fail_when(child_scenario.dup2_fails, 24);
+            }
+        }.answer;
+        var spawned: platform.ChildSpawned = undefined;
+        _ = macos.child_spawn(&imports, request, &spawned);
+        linux.exit_group(250);
+    }
+    var status: u32 = 0;
+    while (true) {
+        const waited = linux.waitpid(pid, &status, 0);
+        if (linux.errno(waited) != .INTR) {
+            break;
+        }
+    }
+    try testing.expect(linux.W.IFEXITED(status));
+    return linux.W.EXITSTATUS(status);
+}
+
+test "the child side reports each failure through the error pipe" {
+    if (@import("builtin").os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    const stdio = [_]platform.ChildStdio{ .{ .kind = .pipe }, .{ .kind = .ignore }, .{ .kind = .descriptor, .descriptor = 7 } };
+    const full = platform.ChildRequest{
+        .file = "tool",
+        .arguments = &.{"tool"},
+        .environment = &.{"PATH=/a:/b:/c"},
+        .cwd = "/tmp",
+        .stdio = &stdio,
+        .detached = true,
+        .uid = 501,
+        .gid = 20,
+    };
+    try testing.expectEqual(@as(u32, 2), try run_child_side(.{ .exec_errnos = &.{ 2, 2, 2 } }, &full));
+    try testing.expectEqual(@as(u32, 13), try run_child_side(.{ .exec_errnos = &.{ 13, 20, 2 } }, &full));
+    try testing.expectEqual(@as(u32, 62), try run_child_side(.{ .exec_errnos = &.{ 13, 63, 62 } }, &full));
+    try testing.expectEqual(@as(u32, 14), try run_child_side(.{ .exec_errnos = &.{ 2, 14 } }, &full));
+    try testing.expectEqual(@as(u32, 7), try run_child_side(.{ .exec_errnos = &.{8}, .shell_errno = 7 }, &full));
+    try testing.expectEqual(@as(u32, 20), try run_child_side(.{ .chdir_fails = true }, &full));
+    try testing.expectEqual(@as(u32, 1), try run_child_side(.{ .setgid_fails = true }, &full));
+    try testing.expectEqual(@as(u32, 3), try run_child_side(.{ .setuid_fails = true }, &full));
+    try testing.expectEqual(@as(u32, 9), try run_child_side(.{ .stage_fails = true }, &full));
+    try testing.expectEqual(@as(u32, 24), try run_child_side(.{ .dup2_fails = true }, &full));
+    try testing.expectEqual(@as(u32, 2), try run_child_side(.{ .exec_errnos = &.{ 2, 2, 2 }, .write_mode = .interrupted_then_short }, &full));
+    try testing.expectEqual(@as(u32, 200), try run_child_side(.{ .write_mode = .fails }, &full));
+    const plain = platform.ChildRequest{ .file = "/bin/tool", .arguments = &.{}, .environment = &.{}, .cwd = null, .stdio = &.{} };
+    try testing.expectEqual(@as(u32, 2), try run_child_side(.{}, &plain));
 }
