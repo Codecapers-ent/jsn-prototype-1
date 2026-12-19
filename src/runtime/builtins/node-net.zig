@@ -1291,7 +1291,7 @@ pub fn begin_connect(
             &rt.platform,
             handle,
             &local_endpoint,
-            true,
+            reuse_address(rt, true),
             false,
         );
         if (bind_code != 0) {
@@ -1825,7 +1825,7 @@ pub fn begin_listen(rt: *Runtime, holder: Value) Thrown!void {
             }
         }
     }
-    const reuse = !field_bool(rt, holder, "exclusive");
+    const reuse = reuse_address(rt, !field_bool(rt, holder, "exclusive"));
     var code = platform_module.socket_bind(
         &rt.platform,
         handle,
@@ -3121,7 +3121,9 @@ pub fn init_server(
     set_field_bool(rt, holder, "keepAlive", keep_alive);
     set_field_number(rt, holder, "keepAliveInitialDelay", keep_alive_delay);
     if (high_water == undefined_value) {
-        high_water = value_module.from_number(65536);
+        // node's default byte high water mark: 16 KiB on Windows, 64 KiB elsewhere.
+        const default_mark: f64 = if (rt.platform.os == .windows) 16384 else 65536;
+        high_water = value_module.from_number(default_mark);
     }
     set_field(rt, holder, "highWaterMark", high_water);
     set_field(rt, holder, "server", server);
@@ -4663,7 +4665,7 @@ pub fn bind_bound_socket(
         &rt.platform,
         handle,
         &endpoint,
-        !exclusive,
+        reuse_address(rt, !exclusive),
         ipv6_only,
     );
     if (code != 0) {
@@ -4701,6 +4703,15 @@ pub fn bind_bound_socket(
 // Returns the holder of a bound socket, throwing node's adopted error when
 // a server has adopted it or it has closed, as every BoundSocket method
 // does then.
+//
+// Whether a TCP bind sets SO_REUSEADDR, as libuv binds: where `wanted` on Linux and macOS,
+// and never on Windows, where the option lets a second socket take an address already in
+// use, so a listen there gives EADDRINUSE as node's does.
+//
+pub fn reuse_address(rt: *Runtime, wanted: bool) bool {
+    return wanted and rt.platform.os != .windows;
+}
+
 //
 pub fn bound_socket_holder(rt: *Runtime, state: Value, target: Value) Thrown!Value {
     assert(value_module.is_object(state));
@@ -4745,7 +4756,7 @@ pub fn bound_socket_address_body(rt: *Runtime, call: *const NativeCall) Thrown!V
 
 //
 // BoundSocket.prototype.fd: the descriptor of the bound socket, as a
-// method, as node gives it.
+// method, as node gives it: -1 on Windows, where a socket has none.
 //
 pub fn bound_socket_fd_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(call.callee));
@@ -4753,6 +4764,10 @@ pub fn bound_socket_fd_body(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     const holder = try bound_socket_holder(rt, state, call.this);
     const handle = field_number(rt, holder, "handle");
     assert(handle >= 0);
+    if (rt.platform.os == .windows) {
+        // A Windows socket is a handle and no file descriptor, and libuv gives -1.
+        return value_module.from_number(-1);
+    }
     return value_module.from_number(handle);
 }
 
@@ -4902,7 +4917,7 @@ pub fn server_handle_bind_body(rt: *Runtime, call: *const NativeCall) Thrown!Val
     if (handle < 0) {
         return value_module.from_number(@floatFromInt(handle));
     }
-    const code = platform_module.socket_bind(&rt.platform, handle, &endpoint, true, false);
+    const code = platform_module.socket_bind(&rt.platform, handle, &endpoint, reuse_address(rt, true), false);
     if (code != 0) {
         _ = platform_module.socket_close(&rt.platform, handle);
         return value_module.from_number(@floatFromInt(code));
