@@ -7,13 +7,23 @@
 
 const std = @import("std");
 const core = @import("node-sqlite-core.zig");
+const platform_module = @import("../platform.zig");
+const test_runtime = @import("../test-runtime.zig");
 
 const allocator = std.testing.allocator;
 
 //
-// Opens an empty database on the testing allocator.
+// The host platform the date functions read the wall clock through, as the runtime's is.
+//
+var host_platform: platform_module.Platform = undefined;
+
+//
+// Opens an empty database on the testing allocator, with the date functions reading the
+// host's wall clock.
 //
 pub fn open_database() !*core.Database {
+    test_runtime.init_host_platform(&host_platform);
+    core.clock_platform = host_platform;
     return core.Database.create(allocator);
 }
 

@@ -837,13 +837,18 @@ test "colour depth follows the environment" {
         "Cannot read properties of null (reading 'FORCE_COLOR')",
     );
     const primitive_env = function.call(rt, get_depth, receiver, &.{text(rt, "x")});
-    try testing.expectError(error.Thrown, primitive_env);
-    const primitive_thrown = take_thrown(rt);
-    try expect_text(
-        rt,
-        try property(rt, primitive_thrown, "message"),
-        "Cannot use 'in' operator to search for 'TEAMCITY_VERSION' in x",
-    );
+    if (builtin.os.tag == .windows) {
+        // Windows gives its depth before the TeamCity check, as node's does there.
+        try expect_number(try primitive_env, 24);
+    } else {
+        try testing.expectError(error.Thrown, primitive_env);
+        const primitive_thrown = take_thrown(rt);
+        try expect_text(
+            rt,
+            try property(rt, primitive_thrown, "message"),
+            "Cannot use 'in' operator to search for 'TEAMCITY_VERSION' in x",
+        );
+    }
     const warned = make_env(rt, &.{
         .{ .name = "FORCE_COLOR", .value = text(rt, "3") },
         .{ .name = "NO_COLOR", .value = text(rt, "1") },

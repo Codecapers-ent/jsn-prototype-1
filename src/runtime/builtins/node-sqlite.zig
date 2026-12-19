@@ -1197,6 +1197,7 @@ pub fn open_database(rt: *Runtime, holder: Value) Thrown!void {
     const gpa = allocator_of(rt);
     const db = native_of_holder(DbNative, rt, holder);
     assert(db.core_db == null);
+    core.clock_platform = rt.platform;
     const core_db = core.Database.create(gpa) catch out_of_memory(rt);
     errdefer core_db.destroy();
     if (db.path_kind == .file) {

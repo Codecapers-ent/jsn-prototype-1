@@ -222,7 +222,7 @@ test "the module objects hold node's keys, names and lengths" {
     const set_servers = try property(rt, made, "setServers");
     try expect_text(rt, try property(rt, set_servers, "name"), "defaultResolverSetServers");
     try testing.expectEqual(
-        @as(f64, 32),
+        @as(f64, @floatFromInt(node_dns.hint_flags(rt.platform.os).addrconfig)),
         value_module.to_number_unchecked(try property(rt, made, "ADDRCONFIG")),
     );
     try expect_text(rt, try property(rt, made, "NOTFOUND"), "ENOTFOUND");
