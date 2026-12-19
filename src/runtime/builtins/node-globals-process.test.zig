@@ -11,6 +11,7 @@ const function = @import("../function.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const process_module = @import("node-globals-process.zig");
+const runtime = @import("../runtime.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const test_runtime = @import("../test-runtime.zig");
@@ -1414,4 +1415,122 @@ test "process loadEnvFile reads a file's variables and execve validates and repo
     );
     const other = process_module.system_error_description(rt, "EXYZ", 999, &unknown);
     try testing.expect(std.mem.startsWith(u8, other, "Unknown error"));
+}
+
+//
+// A capture callback that gives true, so an auxiliary callback takes what it is given.
+//
+fn mod_take(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = rt;
+    _ = call;
+    return value_module.true_value;
+}
+
+//
+// A listener that throws, for the uncaught hook's failure.
+//
+fn mod_throw(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    _ = call;
+    return runtime_state.throw_value(rt, mod_text(rt, "listener failed"));
+}
+
+test "uncaught exceptions and rejections reach the capture callbacks and process listeners" {
+    //
+    // With nothing listening an exception is reported with status 1. A listener for
+    // 'uncaughtException' takes an exception and a rejection, wrapped in node's
+    // UnhandledPromiseRejection when its reason is not error-like, an 'unhandledRejection'
+    // listener takes a rejection first, the entry module's rejection skips that event, the
+    // primary capture callback takes everything, an auxiliary one that gives true takes
+    // what it is given, and a listener that throws ends the program with status 7.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    rt.platform.standard_error = 999_999;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const boom = test_runtime.construct(rt, "Error", &.{mod_text(rt, "boom")}).value;
+    try testing.expectEqual(@as(?u8, 1), runtime.settle_uncaught(rt, boom, null, false));
+
+    const has = mod_call(rt, process, "hasUncaughtExceptionCaptureCallback", &.{});
+    try testing.expectEqual(value_module.false_value, has.value);
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "setUncaughtExceptionCaptureCallback", &.{test_runtime.number(5)}),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "addUncaughtExceptionCaptureCallback", &.{test_runtime.number(5)}),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+
+    const heard = mod_recorder(rt);
+    const exception_name = mod_text(rt, "uncaughtException");
+    _ = mod_call(rt, process, "on", &.{ exception_name, heard.function });
+    const monitor = mod_recorder(rt);
+    _ = mod_call(rt, process, "on", &.{ mod_text(rt, "uncaughtExceptionMonitor"), monitor.function });
+    try testing.expectEqual(@as(?u8, null), runtime.settle_uncaught(rt, boom, null, false));
+    const reasons = [_]Value{
+        test_runtime.number(5),
+        mod_text(rt, "text"),
+        value_module.null_value,
+        object.create_plain_object(rt),
+        node_shared.make_array(rt),
+        try node_shared.read_global(rt, "Error"),
+        try function.call(rt, try node_shared.read_global(rt, "Symbol"), value_module.undefined_value, &.{mod_text(rt, "s")}),
+    };
+    for (reasons) |reason| {
+        const rejected = object.create_plain_object(rt);
+        try testing.expectEqual(@as(?u8, null), runtime.settle_uncaught(rt, reason, rejected, false));
+    }
+    try testing.expectEqual(@as(u64, 1 + reasons.len), try node_shared.array_length(rt, heard.seen));
+    try testing.expectEqual(@as(u64, 1 + reasons.len), try node_shared.array_length(rt, monitor.seen));
+    const wrapped = try node_shared.array_at(rt, heard.seen, 1);
+    try mod_expect_text(rt, try mod_prop(rt, wrapped, "code"), "ERR_UNHANDLED_REJECTION");
+    try mod_expect_text(rt, try mod_prop(rt, wrapped, "name"), "UnhandledPromiseRejection");
+    const plain = try node_shared.array_at(rt, heard.seen, 4);
+    const plain_message = try mod_prop(rt, plain, "message");
+    var plain_bytes = try process_module.text_bytes(rt, plain_message);
+    defer plain_bytes.deinit(runtime_state.system_allocator(rt));
+    try testing.expect(std.mem.endsWith(u8, plain_bytes.items, "reason \"#<Object>\"."));
+    try testing.expectEqual(@as(?u8, null), runtime.settle_uncaught(rt, boom, object.create_plain_object(rt), true));
+
+    const rejections = mod_recorder(rt);
+    _ = mod_call(rt, process, "on", &.{ mod_text(rt, "unhandledRejection"), rejections.function });
+    try testing.expectEqual(@as(?u8, null), runtime.settle_uncaught(rt, boom, object.create_plain_object(rt), false));
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, rejections.seen));
+
+    const captured = mod_recorder(rt);
+    _ = mod_call(rt, process, "setUncaughtExceptionCaptureCallback", &.{captured.function});
+    try testing.expectEqual(value_module.true_value, mod_call(rt, process, "hasUncaughtExceptionCaptureCallback", &.{}).value);
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "setUncaughtExceptionCaptureCallback", &.{captured.function}),
+        "Error",
+        "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET",
+    );
+    try testing.expectEqual(@as(?u8, null), runtime.settle_uncaught(rt, boom, null, false));
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, captured.seen));
+    _ = mod_call(rt, process, "setUncaughtExceptionCaptureCallback", &.{value_module.null_value});
+    const take = node_shared.make_plain_function(rt, mod_take, "take", 1, node_shared.make_state(rt));
+    const passing = mod_recorder(rt);
+    _ = mod_call(rt, process, "addUncaughtExceptionCaptureCallback", &.{take});
+    _ = mod_call(rt, process, "addUncaughtExceptionCaptureCallback", &.{passing.function});
+    _ = mod_call(rt, process, "setUncaughtExceptionCaptureCallback", &.{captured.function});
+    _ = mod_call(rt, process, "setUncaughtExceptionCaptureCallback", &.{value_module.null_value});
+    const listened = try node_shared.array_length(rt, heard.seen);
+    try testing.expectEqual(@as(?u8, null), runtime.settle_uncaught(rt, boom, null, false));
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, passing.seen));
+    try testing.expectEqual(listened, try node_shared.array_length(rt, heard.seen));
+
+    const thrower = node_shared.make_plain_function(rt, mod_throw, "thrower", 0, node_shared.make_state(rt));
+    _ = mod_call(rt, process, "prependListener", &.{ mod_text(rt, "uncaughtExceptionMonitor"), thrower });
+    try testing.expectEqual(@as(?u8, 7), runtime.settle_uncaught(rt, boom, null, false));
+    try testing.expectEqual(value_module.undefined_value, rt.exit_hook);
 }

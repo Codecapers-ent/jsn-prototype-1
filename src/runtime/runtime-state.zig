@@ -717,6 +717,16 @@ pub const Runtime = struct {
     signal_hook: Value = value_module.undefined_value,
 
     //
+    // The process global's uncaught hook, set by its module once it has loaded and undefined
+    // before: the runtime calls it with an exception nothing caught, or the reason of a
+    // rejection nothing handled, whether it came from a promise and that promise, and it
+    // gives true when a listener or a capture callback took it, as node's
+    // process._fatalException does. It has a default so the Runtime literal in realm.zig
+    // need not name it.
+    //
+    uncaught_hook: Value = value_module.undefined_value,
+
+    //
     // How many signal listeners the process global has, which it keeps up to date. The
     // event loop stays alive while this is above zero, as node's loop stays alive for a
     // signal handler, and caps its wait so a signal is delivered promptly. It has a

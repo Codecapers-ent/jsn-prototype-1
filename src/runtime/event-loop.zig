@@ -547,9 +547,9 @@ pub fn run_timer_list(rt: *Runtime, list_index: u32, now: f64) Outcome {
         const call_result = call_callback(rt, callback, this, arguments);
         async_context.notify_after(rt, async_id);
         async_context.restore(rt, previous);
-        call_result catch {
-            return .{ .uncaught = promise.take_exception(rt) };
-        };
+        // The timer starts again or is released whether or not its callback threw, as
+        // node's listOnTimeout does in a finally block, so a program that takes the
+        // exception keeps its interval.
         const after = &rt.timer_slots.items[slot];
         if (after.callback != empty_value and after.object == this and after.list == no_index) {
             if (after.repeat == 1) {
@@ -559,6 +559,9 @@ pub fn run_timer_list(rt: *Runtime, list_index: u32, now: f64) Outcome {
                 async_context.queue_destroy(rt, async_id);
             }
         }
+        call_result catch {
+            return .{ .uncaught = promise.take_exception(rt) };
+        };
         const outcome = drain_microtasks(rt);
         if (outcome != .completed) {
             return outcome;
