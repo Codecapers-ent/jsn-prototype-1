@@ -3955,3 +3955,57 @@ test "sqlite constraints, renames, statement CTEs and string functions follow no
     try expect_rows(database, "SELECT typeof(replace(5, '', 'x')), typeof(replace(x'01', '', 'x')), replace('abc', '', NULL), typeof(replace(5, '5', '6'))", &.{"text|text|abc|text"});
     try expect_rows(database, "SELECT typeof(trim(x'61')), hex(trim('éa', 'è')), trim('éaé', 'é'), hex(trim(x'20610020')), typeof(ltrim(5)), rtrim('abcab', 'ba')", &.{"text|C3A961|a|6100|text|abc"});
 }
+
+test "sqlite views, checks and indexes keep every expression kind across a rollback" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("CREATE TABLE t(a INTEGER, b TEXT COLLATE NOCASE DEFAULT ('x' || 'y'), c REAL DEFAULT (-1.5), d DEFAULT (CAST('7' AS INTEGER)), CHECK (a IS NOT NULL AND a BETWEEN -100 AND 100), CHECK (b NOT LIKE '%!%%' ESCAPE '!'), CHECK (CASE WHEN a > 50 THEN c > 0 ELSE 1 END), CHECK (a NOT IN (13, 66)), CHECK (coalesce(c, 0) >= -10), CHECK (+a = a AND ~a = -a - 1), CHECK (b GLOB '*' OR b IS NULL), CHECK (typeof(d) IN ('integer','null','text','real')))");
+    try database.exec("CREATE TABLE u(k INTEGER PRIMARY KEY, v)");
+    try database.exec("INSERT INTO u VALUES (1, 'one'), (2, 'two'), (3, 'three')");
+    try database.exec("INSERT INTO t(a, b, c) VALUES (1, 'p', 2.5), (2, 'Q', NULL), (60, 'r', 1)");
+    try database.exec("CREATE VIEW v1 AS SELECT t.a, u.v, (SELECT count(*) FROM u WHERE u.k <= t.a) AS n, EXISTS (SELECT 1 FROM u WHERE u.k = t.a) AS e FROM t LEFT JOIN u ON u.k = t.a WHERE t.a IN (SELECT k FROM u UNION SELECT 60) ORDER BY t.a DESC LIMIT 5 OFFSET 0");
+    try database.exec("CREATE VIEW v2 AS WITH w(x) AS (SELECT k * 2 FROM u) SELECT x, CASE x WHEN 2 THEN 'two' ELSE 'other' END AS label FROM w UNION ALL SELECT * FROM (VALUES (100, 'hundred'))");
+    try database.exec("CREATE VIEW v3 AS SELECT d, group_concat(DISTINCT b ORDER BY b) AS bs, sum(a) FILTER (WHERE a > 1) AS s, count(*) FROM t GROUP BY d HAVING count(*) > 0");
+    try database.exec("CREATE VIEW v4 AS SELECT a FROM t INTERSECT SELECT k FROM u EXCEPT SELECT 3");
+    try database.exec("CREATE VIEW v5 AS SELECT x.k, y.v FROM u AS x JOIN u AS y USING (k) NATURAL JOIN (SELECT k, v FROM u) AS z WHERE x.k IS NOT 2 AND y.v COLLATE NOCASE <> 'ONE'");
+    try database.exec("CREATE INDEX ti ON t(b COLLATE NOCASE DESC, a) WHERE a > 0");
+    try database.exec("CREATE INDEX te ON t(a + 1, lower(b))");
+    try database.exec("BEGIN");
+    try database.exec("INSERT INTO t(a, b, c) VALUES (5, 'z', 1)");
+    try database.exec("SAVEPOINT s1");
+    try database.exec("DELETE FROM u WHERE k = 1");
+    try database.exec("ROLLBACK TO s1");
+    try database.exec("RELEASE s1");
+    try database.exec("ROLLBACK");
+    try expect_rows(database, "SELECT (SELECT group_concat(a || ':' || v || ':' || n || ':' || e, ',') FROM v1) || '|' || (SELECT group_concat(x || label, ',') FROM v2) || '|' || (SELECT group_concat(coalesce(d,'n') || bs || coalesce(s,'n'), ',') FROM v3) || '|' || (SELECT group_concat(a, ',') FROM v4) || '|' || (SELECT group_concat(k || v, ',') FROM v5) || '|' || (SELECT count(*) FROM t)", &.{"2:two:2:1,1:one:1:1|2two,4other,6other,100hundred|7p,Q,r62|1,2|3three|3"});
+    try database.exec("CREATE TABLE t2(a INTEGER CHECK (a > 0), b)");
+    try database.exec("CREATE VIEW w2 AS SELECT a, b, a % 3 AS m, a / 2 AS h, a << 1 AS s, a & 1 AS n, a | 4 AS o, -a AS neg, NOT a AS na, a IS NULL AS isn, a NOTNULL AS nn, b ISNULL AS bn, substr(b, 2) AS sb FROM t2");
+    try database.exec("INSERT INTO t2 VALUES (5, 'hello'), (8, NULL)");
+    try database.exec("BEGIN");
+    try database.exec("UPDATE t2 SET a = a + 1");
+    try database.exec("ROLLBACK");
+    try expect_rows(database, "SELECT group_concat(a || m || h || s || n || o || neg || na || isn || nn || bn || coalesce(sb, '-'), ',') FROM w2", &.{"5221015-50010ello,82416012-80011-"});
+    try database.exec("CREATE TABLE p(id INTEGER PRIMARY KEY)");
+    try database.exec("CREATE TABLE c(pid REFERENCES p(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED, note TEXT DEFAULT CURRENT_DATE, CHECK (pid > 0))");
+    try database.exec("PRAGMA foreign_keys = ON");
+    try database.exec("INSERT INTO p VALUES (1), (2)");
+    try database.exec("INSERT INTO c(pid) VALUES (1), (2)");
+    try database.exec("SAVEPOINT a");
+    try database.exec("DELETE FROM p WHERE id = 1");
+    try database.exec("SAVEPOINT b");
+    try database.exec("DELETE FROM p WHERE id = 2");
+    try database.exec("ROLLBACK TO a");
+    try database.exec("RELEASE a");
+    try expect_rows(database, "SELECT (SELECT count(*) FROM c) || ',' || (SELECT count(*) FROM p)", &.{"2,2"});
+    try database.exec("CREATE TABLE xa(k,v)");
+    try database.exec("CREATE TABLE ya(k,v)");
+    try database.exec("CREATE TABLE za(k,v)");
+    try database.exec("INSERT INTO xa VALUES (1,'a')");
+    try database.exec("INSERT INTO ya VALUES (1,'b')");
+    try database.exec("INSERT INTO za VALUES (1,'a'),(1,'b')");
+    // node: ambiguous column name: v
+    try expect_prepare_or_exec_error(database, "SELECT k || v FROM xa JOIN ya USING (k) NATURAL JOIN za");
+    // node: ambiguous column name: v
+    try expect_prepare_or_exec_error(database, "SELECT xa.v || ya.v || v FROM xa, ya JOIN za USING (v)");
+    try expect_rows(database, "SELECT count(*) FROM xa JOIN ya ON 1 JOIN za USING (v)", &.{"1"});
+}
