@@ -397,7 +397,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(64),
+    program: Program(66),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -410,7 +410,7 @@ pub const NativeModules = struct {
     //
     pub fn init(self: *NativeModules, rt: *Runtime) !void {
         const allocator = testing.allocator;
-        comptime std.debug.assert(table_modules.len == 64);
+        comptime std.debug.assert(table_modules.len == 66);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -633,7 +633,8 @@ const table_modules = [_]struct {
         "kValidateObjectAllowObjects", "validateObject", "validateAbortSignal",
         "ERR_INVALID_RETURN_VALUE", "ERR_CONSTRUCT_CALL_REQUIRED", "ERR_AMBIGUOUS_ARGUMENT",
         "ERR_PERFORMANCE_INVALID_TIMESTAMP", "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
-        "inspect" }, .dependencies = &.{  } },
+        "inspect", "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION",
+        "ERR_TRACE_EVENTS_CATEGORY_REQUIRED" }, .dependencies = &.{  } },
     .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
         .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/errors" } },
@@ -849,6 +850,11 @@ const table_modules = [_]struct {
         "isInt8Array", "isInt16Array", "isInt32Array", "isFloat16Array", "isFloat32Array",
         "isFloat64Array", "isBigInt64Array", "isBigUint64Array", "isKeyObject", "isCryptoKey" },
         .dependencies = &.{ "node:internal/util/types" } },
+    .{ .path = "node:sea", .exports = &.{ "default", "isSea", "getAsset", "getRawAsset",
+        "getAssetAsBlob", "getAssetKeys" }, .dependencies = &.{ "node:internal/errors" } },
+    .{ .path = "node:trace_events", .exports = &.{ "default", "createTracing",
+        "getEnabledCategories" }, .dependencies = &.{ "node:internal/errors",
+        "node:internal/globals/process" } },
     .{ .path = "node:zlib", .exports = &.{ "default", "crc32", "crc32c", "Deflate", "Inflate",
         "Gzip", "Gunzip", "DeflateRaw", "InflateRaw", "Unzip", "BrotliCompress", "BrotliDecompress",
         "ZstdCompress", "ZstdDecompress", "deflate", "deflateSync", "gzip", "gzipSync",

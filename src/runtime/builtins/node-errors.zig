@@ -89,6 +89,8 @@ pub const export_names = [_][]const u8{
     "ERR_PERFORMANCE_INVALID_TIMESTAMP",
     "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
     "inspect",
+    "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION",
+    "ERR_TRACE_EVENTS_CATEGORY_REQUIRED",
 };
 
 //
@@ -121,6 +123,8 @@ pub const Format = enum(u8) {
     ambiguous_argument,
     performance_invalid_timestamp,
     performance_measure_invalid_options,
+    not_in_single_executable_application,
+    trace_events_category_required,
 };
 
 //
@@ -131,7 +135,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 46);
+    assert(export_names.len == 48);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -424,6 +428,22 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
         .performance_measure_invalid_options,
     );
     node_shared.state_set(rt, state, "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS", invalid_measure);
+    const not_in_sea = try make_node_error(
+        rt,
+        state,
+        "Error",
+        "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION",
+        .not_in_single_executable_application,
+    );
+    node_shared.state_set(rt, state, "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION", not_in_sea);
+    const category_required = try make_node_error(
+        rt,
+        state,
+        "TypeError",
+        "ERR_TRACE_EVENTS_CATEGORY_REQUIRED",
+        .trace_events_category_required,
+    );
+    node_shared.state_set(rt, state, "ERR_TRACE_EVENTS_CATEGORY_REQUIRED", category_required);
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
     assert(!object.is_constructor(inspect_fn));
@@ -576,7 +596,7 @@ pub fn format_of(rt: *Runtime, class_state: Value) Thrown!Format {
     assert(value_module.is_number(held));
     const number = value_module.to_number_unchecked(held);
     assert(number >= 0);
-    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.performance_measure_invalid_options))));
+    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.trace_events_category_required))));
     return @enumFromInt(@as(u8, @intFromFloat(number)));
 }
 
@@ -1263,6 +1283,12 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
         },
         .performance_measure_invalid_options => {
             return try to_text(rt, first);
+        },
+        .not_in_single_executable_application => {
+            return text(rt, "Operation cannot be invoked when not in a single-executable application");
+        },
+        .trace_events_category_required => {
+            return text(rt, "At least one category is required");
         },
     }
 }

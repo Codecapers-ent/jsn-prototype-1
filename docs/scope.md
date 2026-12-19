@@ -87,11 +87,13 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:process`, the `process` global as a module.
 - ✅ `node:querystring`.
+- ✅ `node:sea`, as a program that is not a single executable application sees it: `isSea` gives false and the asset functions throw `ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION`.
 - ✅ `node:stream`, `node:stream/promises` and `node:stream/consumers`, with `Stream`, `Readable`, `Writable`, `Duplex`, `Transform` and `PassThrough`, `pipeline`, `finished`, `compose`, `duplexPair`, `addAbortSignal`, the iterator helpers and the state checks, as [streams.md](streams.md) explains. The `fromWeb` and `toWeb` functions convert between node streams and web streams, and `node:stream/web` exports the web classes. The process standard streams are not `node:stream` streams yet.
 - ✅ `node:sqlite`, with `DatabaseSync`, `StatementSync`, `Session`, `constants` and `backup`, as [sqlite.md](sqlite.md) explains. Native extensions and virtual table modules are refused with `ERR_NOT_IMPLEMENTED`.
 - ✅ `node:string_decoder`.
 - ✅ `node:test`, with `test`, `describe`, the hooks, `mock` and its timers, `snapshot`, the context assertions, `run` and the spec, tap, dot and junit reporters, as [test.md](test.md) explains. A compiled program holds no registration file or line, `run()` cannot run test files, and the reporter and snapshot switches are environment variables.
 - ✅ `node:timers` and `node:timers/promises`.
+- ✅ `node:trace_events`, with `createTracing` and `getEnabledCategories`. jsn has no trace agent, so enabled categories record no trace events.
 - ✅ `node:tty`, with `isatty`, `ReadStream` and `WriteStream`, `setRawMode`, `columns` and `rows`, `getWindowSize`, the cursor methods, `getColorDepth` and `hasColors`, as [tty.md](tty.md) explains. The streams sit over `node:stream`'s `Duplex` where node's sit over `net.Socket`, and the process standard streams are not tty streams yet.
 - ✅ `node:dns` and `node:dns/promises`, with `lookup`, `lookupService`, `resolve` and the typed queries, `reverse`, `getServers`, `setServers`, the `Resolver` class and the result order functions, as [dns.md](dns.md) explains. Queries run one at a time on the immediate queue, a truncated answer is not retried over TCP, and on Windows the default resolver starts with no servers until `setServers` names some.
 - ✅ `node:child_process`, with `spawn`, `exec`, `execFile`, `fork` and their synchronous forms and the `ChildProcess` class, as [child-process.md](child-process.md) explains. A forked jsn program has no `process.send`, and spawning `process.execPath` with `-e` runs the compiled program again.

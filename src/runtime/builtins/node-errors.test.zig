@@ -270,6 +270,7 @@ test "the exports are made in the JavaScript module's order with its names and l
         "ERR_INVALID_RETURN_VALUE",            "ERR_CONSTRUCT_CALL_REQUIRED",
         "ERR_AMBIGUOUS_ARGUMENT",              "ERR_PERFORMANCE_INVALID_TIMESTAMP",
         "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS", "inspect",
+        "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION", "ERR_TRACE_EVENTS_CATEGORY_REQUIRED",
     };
     try testing.expectEqual(expected_names.len, node_errors.export_names.len);
     for (expected_names, node_errors.export_names) |expected, actual| {
