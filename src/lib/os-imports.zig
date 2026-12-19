@@ -922,6 +922,10 @@ pub const windows_imports = [_]ImportedFunction{
         .name = "FreeAddrInfoW",
     },
     .{
+        .library = "ws2_32.dll",
+        .name = "GetNameInfoW",
+    },
+    .{
         .library = "iphlpapi.dll",
         .name = "if_nametoindex",
     },

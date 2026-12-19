@@ -107,7 +107,7 @@ test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqualStrings("iphlpapi.dll", os_imports.windows_libraries[10].name);
     try testing.expectEqualStrings("ws2_32.dll", os_imports.windows_libraries[9].name);
     try testing.expectEqual(@as(u32, 83), os_imports.windows_libraries[9].first);
-    try testing.expectEqual(@as(u32, 17), os_imports.windows_libraries[9].count);
+    try testing.expectEqual(@as(u32, 18), os_imports.windows_libraries[9].count);
     try testing.expectEqualStrings("ws2_32.dll", os_imports.windows_libraries[7].name);
     try testing.expectEqualStrings("kernel32.dll", os_imports.windows_libraries[8].name);
     try testing.expectEqual(@as(u32, 70), os_imports.windows_libraries[7].first);

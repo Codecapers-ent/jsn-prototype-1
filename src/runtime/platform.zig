@@ -1966,7 +1966,8 @@ pub const windows_index = struct {
     pub const WSAIoctl: u32 = 97;
     pub const GetAddrInfoW: u32 = 98;
     pub const FreeAddrInfoW: u32 = 99;
-    pub const if_nametoindex: u32 = 100;
+    pub const GetNameInfoW: u32 = 100;
+    pub const if_nametoindex: u32 = 101;
 };
 
 //
@@ -2372,6 +2373,10 @@ pub const windows_imports = [_]ImportedFunction{
     .{
         .library = "ws2_32.dll",
         .name = "FreeAddrInfoW",
+    },
+    .{
+        .library = "ws2_32.dll",
+        .name = "GetNameInfoW",
     },
     .{
         .library = "iphlpapi.dll",
@@ -6310,6 +6315,24 @@ pub fn socket_poll(platform: *const Platform, polls: []SocketPoll, timeout_milli
 // given to write an endpoint into or the host text holds a zero byte. On Linux a name
 // server that does not answer within the time /etc/resolv.conf allows is -3, and a name
 // the servers answer that they do not know is -2.
+//
+// Writes the host name the system gives for `endpoint`'s address into `buffer` and returns
+// it, as getnameinfo gives it for dns.lookupService, or returns null where the system gives
+// none or this layer does not ask it. Only Windows asks the system, through GetNameInfoW;
+// the other systems answer from the hosts file and the name servers, as node:dns does.
+//
+pub fn socket_name_info(platform: *const Platform, endpoint: *const SocketEndpoint, buffer: []u8) ?[]u8 {
+    assert(buffer.len > 0);
+    switch (platform.os) {
+        .windows => {
+            return platform_windows.socket_name_info(platform.imports, endpoint, buffer);
+        },
+        .linux, .macos => {
+            return null;
+        },
+    }
+}
+
 //
 pub fn socket_resolve(
     platform: *const Platform,
