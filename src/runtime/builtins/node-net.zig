@@ -481,8 +481,9 @@ pub fn error_name_of(number: i32) ?ErrorName {
 
 //
 // Translates an errno the platform layer gave into the Linux number the
-// error table holds: macOS numbers the socket errors from ENOTSOCK up
-// differently, and its EAGAIN is 35.
+// error table holds: macOS numbers the socket errors from EAGAIN, 35, to
+// EHOSTUNREACH, 65, differently, EINPROGRESS being 36 there and 115 on
+// Linux.
 //
 pub fn errno_number(rt: *Runtime, code: i32) i32 {
     assert(code > 0);
@@ -491,7 +492,10 @@ pub fn errno_number(rt: *Runtime, code: i32) i32 {
     }
     return switch (code) {
         35 => 11,
+        36 => 115,
+        37 => 114,
         38 => 88,
+        39 => 89,
         40 => 90,
         41 => 91,
         42 => 92,
@@ -514,11 +518,10 @@ pub fn errno_number(rt: *Runtime, code: i32) i32 {
         59 => 109,
         60 => 110,
         61 => 111,
-        62 => 112,
+        62 => 40,
         63 => 36,
-        64 => 113,
-        65 => 114,
-        66 => 115,
+        64 => 112,
+        65 => 113,
         else => code,
     };
 }
