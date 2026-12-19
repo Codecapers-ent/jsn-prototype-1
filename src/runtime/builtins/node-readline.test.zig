@@ -2373,3 +2373,127 @@ test "question and interface signals abort as node's do" {
         array.length_of(node_tty.field(rt, closes, "seen")),
     );
 }
+
+//
+// A completer for the tests: the words starting with the line, or every word where none
+// does, as node's completer callback returns [hits, line].
+//
+fn word_completer_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const line = define.argument(call, 0);
+    const words = [_][]const u8{ "alpha", "alpine", "beta" };
+    var line_bytes: [64]u8 = undefined;
+    var line_length: usize = 0;
+    const units = string.units_of(rt, line);
+    const count = string.units_length(units);
+    while (line_length < count and line_length < line_bytes.len) : (line_length += 1) {
+        line_bytes[line_length] = @truncate(string.unit_at(units, line_length));
+    }
+    const hits = node_shared.make_array(rt);
+    for (words) |word| {
+        if (std.mem.startsWith(u8, word, line_bytes[0..line_length])) {
+            _ = try node_shared.array_push(rt, hits, text(rt, word));
+        }
+    }
+    if (try node_shared.array_length(rt, hits) == 0) {
+        for (words) |word| {
+            _ = try node_shared.array_push(rt, hits, text(rt, word));
+        }
+    }
+    const result = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, result, hits);
+    _ = try node_shared.array_push(rt, result, line);
+    return result;
+}
+
+//
+// Checks a terminal interface's line editing against node's: each chunk of keys below
+// goes to an interface with a completer, a SIGINT listener, a history of five and an
+// output twenty columns wide, and the line and cursor after it are what node's
+// interface holds after the same keys. The keys cover the control and meta editing
+// keys, word moves, home and end in each of their forms, kills, transposes, tab
+// completion, history, function and paging keys and a line that wraps.
+//
+test "terminal editing keys leave node's line and cursor" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const made = try node_readline.create_readline_object(rt, state);
+    const input = try make_stream(rt, state, undefined_value, true);
+    const output = try make_stream(rt, state, value_module.from_number(20), true);
+    const options = try make_options(rt, input, output);
+    try node_shared.set_property(rt, options, "prompt", text(rt, "> "));
+    try node_shared.set_property(rt, options, "historySize", value_module.from_number(5));
+    const completer = node_tty.make_closure(rt, word_completer_body, "completer", 1, state, node_tty.make_record(rt));
+    try node_shared.set_property(rt, options, "completer", completer);
+    const interface = try create_interface(rt, made, options);
+    const lines = make_recorder(rt, state);
+    _ = try node_shared.call_method(rt, interface, "on", &.{ text(rt, "line"), node_tty.field(rt, lines, "recorder") });
+    const interrupts = make_recorder(rt, state);
+    _ = try node_shared.call_method(rt, interface, "on", &.{ text(rt, "SIGINT"), node_tty.field(rt, interrupts, "recorder") });
+    _ = try node_shared.call_method(rt, interface, "prompt", &.{});
+    const steps = [_]struct { []const u8, []const u8, f64 }{
+        .{ "hello world foo", "hello world foo", 15 },
+        .{ "\x01", "hello world foo", 0 },
+        .{ "\x05", "hello world foo", 15 },
+        .{ "\x02\x02", "hello world foo", 13 },
+        .{ "\x06", "hello world foo", 14 },
+        .{ "\x1bb", "hello world foo", 12 },
+        .{ "\x1bf", "hello world foo", 15 },
+        .{ "\x1b[1;5D", "hello world foo", 12 },
+        .{ "\x1b[1;5C", "hello world foo", 15 },
+        .{ "\x1b[H", "hello world foo", 0 },
+        .{ "\x1b[F", "hello world foo", 15 },
+        .{ "\x17", "hello world ", 12 },
+        .{ "\x1bd", "hello world ", 12 },
+        .{ "\x01\x1bd", "world ", 0 },
+        .{ "\x0b", "", 0 },
+        .{ "abc def", "abc def", 7 },
+        .{ "\x15", "", 0 },
+        .{ "al", "al", 2 },
+        .{ "\x09", "alp", 3 },
+        .{ "p", "alpp", 4 },
+        .{ "\x09", "alpp", 4 },
+        .{ "\x0d", "", 0 },
+        .{ "x\x03", "x", 1 },
+        .{ "be\x09\x0d", "", 0 },
+        .{ "\x1b[A", "xbe\x09", 4 },
+        .{ "\x1b[A", "alpp", 4 },
+        .{ "\x1b[B", "xbe\x09", 4 },
+        .{ "\x1b[B", "", 0 },
+        .{ "zz\x1b[D\x1b[3~", "z", 1 },
+        .{ "\x08", "", 0 },
+        .{ "\x14", "", 0 },
+        .{ "ab\x14", "ab", 2 },
+        .{ "\x0c", "ab", 2 },
+        .{ "\x1b[2~", "ab", 2 },
+        .{ "\x1b[5~", "ab", 2 },
+        .{ "\x1b[6~", "ab", 2 },
+        .{ "\x1b[15~", "ab", 2 },
+        .{ "\x1b[24~", "ab", 2 },
+        .{ "\x1b\x7f", "", 0 },
+        .{ "one two\x1b\x7f", "one ", 4 },
+        .{ "\x1b[3;5~", "one ", 4 },
+        .{ "\x1b[1;3D", "one ", 4 },
+        .{ "\x1b[1;2C", "one ", 4 },
+        .{ "\x1bOH", "one ", 0 },
+        .{ "\x1bOF", "one ", 4 },
+        .{ "\x1b[7~", "one ", 0 },
+        .{ "\x1b[8~", "one ", 4 },
+        .{ "\x1b[1~", "one ", 0 },
+        .{ "\x1b[4~", "one ", 4 },
+        .{ "a very long line that wraps past twenty columns", "one a very long line that wraps past twenty columns", 51 },
+        .{ "\x01", "one a very long line that wraps past twenty columns", 0 },
+        .{ "\x05", "one a very long line that wraps past twenty columns", 51 },
+    };
+    for (steps) |step| {
+        try emit_data(rt, input, step[0]);
+        try expect_text(rt, try property(rt, interface, "line"), step[1]);
+        try expect_number(try property(rt, interface, "cursor"), step[2]);
+    }
+    try expect_texts(rt, node_tty.field(rt, lines, "seen"), &.{ "alpp", "xbe\t" });
+    try testing.expectEqual(@as(u64, 1), array.length_of(node_tty.field(rt, interrupts, "seen")));
+    try expect_texts(rt, try property(rt, interface, "history"), &.{ "xbe\t", "alpp" });
+    _ = try node_shared.call_method(rt, interface, "close", &.{});
+}
