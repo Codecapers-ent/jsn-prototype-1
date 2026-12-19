@@ -12,7 +12,9 @@ const std = @import("std");
 const array = @import("../array.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
+const node_abort = @import("node-abort.zig");
 const node_errors = @import("node-errors.zig");
+const node_event_target = @import("node-event-target.zig");
 const node_readline = @import("node-readline.zig");
 const node_shared = @import("node-shared.zig");
 const node_tty = @import("node-tty.zig");
@@ -2056,4 +2058,318 @@ test "split keypress sequences follow node" {
     try testing.expectEqual(@as(u64, 2), array.length_of(seen));
     try expect_text(rt, try property(rt, try entry_at(rt, seen, 0), "name"), "up");
     try expect_text(rt, try property(rt, try entry_at(rt, seen, 1), "name"), "x");
+}
+
+test "a dumb terminal inserts and submits as node's does" {
+    //
+    // With TERM dumb, typed text and return submit a line, a delete
+    // character is inserted as it stands rather than deleting, and
+    // control-C emits SIGINT where a listener waits.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const process = install_process(rt, state);
+    const env = try property(rt, process, "env");
+    try node_shared.set_property(rt, env, "TERM", text(rt, "dumb"));
+    const made = try node_readline.create_readline_object(rt, state);
+    const input = try make_stream(rt, state, undefined_value, true);
+    const output = try make_stream(rt, state, value_module.from_number(80), true);
+    const options = try make_options(rt, input, output);
+    try node_shared.set_property(rt, options, "terminal", value_module.true_value);
+    const interface = try create_interface(rt, made, options);
+    const lines = make_recorder(rt, state);
+    _ = try node_shared.call_method(rt, interface, "on", &.{
+        text(rt, "line"),
+        node_tty.field(rt, lines, "recorder"),
+    });
+    const signals = make_recorder(rt, state);
+    _ = try node_shared.call_method(rt, interface, "on", &.{
+        text(rt, "SIGINT"),
+        node_tty.field(rt, signals, "recorder"),
+    });
+    try emit_data(rt, input, "abc\x7fd\r");
+    try expect_texts(rt, node_tty.field(rt, lines, "seen"), &.{"abc\x7fd"});
+    try emit_data(rt, input, "\x03");
+    try testing.expectEqual(
+        @as(u64, 1),
+        array.length_of(node_tty.field(rt, signals, "seen")),
+    );
+    _ = try node_shared.call_method(rt, interface, "close", &.{});
+}
+
+test "terminal control keys follow node" {
+    //
+    // Control-C emits SIGINT, control-L clears, home and end move,
+    // delete removes, control-P and control-N walk history, and write
+    // takes a key object.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    _ = install_process(rt, state);
+    const made = try node_readline.create_readline_object(rt, state);
+    const input = try make_stream(rt, state, undefined_value, true);
+    const output = try make_stream(rt, state, value_module.from_number(80), true);
+    const options = try make_options(rt, input, output);
+    try node_shared.set_property(rt, options, "terminal", value_module.true_value);
+    const interface = try create_interface(rt, made, options);
+    const signals = make_recorder(rt, state);
+    _ = try node_shared.call_method(rt, interface, "on", &.{
+        text(rt, "SIGINT"),
+        node_tty.field(rt, signals, "recorder"),
+    });
+    const lines = make_recorder(rt, state);
+    _ = try node_shared.call_method(rt, interface, "on", &.{
+        text(rt, "line"),
+        node_tty.field(rt, lines, "recorder"),
+    });
+    try emit_data(rt, input, "first\r");
+    try emit_data(rt, input, "second\r");
+    try expect_texts(rt, node_tty.field(rt, lines, "seen"), &.{ "first", "second" });
+    try emit_data(rt, input, "\x10");
+    try expect_text(rt, try property(rt, interface, "line"), "second");
+    try emit_data(rt, input, "\x10");
+    try expect_text(rt, try property(rt, interface, "line"), "first");
+    try emit_data(rt, input, "\x0e");
+    try expect_text(rt, try property(rt, interface, "line"), "second");
+    try emit_data(rt, input, "\x01");
+    try expect_number(try property(rt, interface, "cursor"), 0);
+    try emit_data(rt, input, "\x1b[3~");
+    try expect_text(rt, try property(rt, interface, "line"), "econd");
+    try emit_data(rt, input, "\x05");
+    try expect_number(try property(rt, interface, "cursor"), 5);
+    try emit_data(rt, input, "\x0c");
+    try expect_text(rt, try property(rt, interface, "line"), "econd");
+    try emit_data(rt, input, "\x03");
+    try testing.expectEqual(
+        @as(u64, 1),
+        array.length_of(node_tty.field(rt, signals, "seen")),
+    );
+    const key = object.create_plain_object(rt);
+    try node_shared.set_property(rt, key, "name", text(rt, "x"));
+    try node_shared.set_property(rt, key, "sequence", text(rt, "x"));
+    try expect_text(rt, try property(rt, interface, "line"), "econd");
+    _ = try node_shared.call_method(rt, interface, "write", &.{ text(rt, "x"), key });
+    try expect_text(rt, try property(rt, interface, "line"), "econdx");
+    _ = try node_shared.call_method(rt, interface, "close", &.{});
+}
+
+test "interface options hold history, duplicates and colorize" {
+    //
+    // An initial history array, removeHistoryDuplicates, historySize and
+    // a colorize function land on the interface, and bad option values
+    // throw node's errors.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    _ = install_process(rt, state);
+    const made = try node_readline.create_readline_object(rt, state);
+    const input = try make_stream(rt, state, undefined_value, false);
+    const output = try make_stream(rt, state, undefined_value, false);
+    const options = try make_options(rt, input, output);
+    const history = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, history, text(rt, "old one"));
+    _ = try node_shared.array_push(rt, history, text(rt, "old two"));
+    try node_shared.set_property(rt, options, "history", history);
+    try node_shared.set_property(
+        rt,
+        options,
+        "removeHistoryDuplicates",
+        value_module.true_value,
+    );
+    try node_shared.set_property(rt, options, "historySize", value_module.from_number(10));
+    const interface = try create_interface(rt, made, options);
+    const held_history = try property(rt, interface, "history");
+    try expect_texts(rt, held_history, &.{ "old one", "old two" });
+    const lines = make_recorder(rt, state);
+    _ = try node_shared.call_method(rt, interface, "on", &.{
+        text(rt, "line"),
+        node_tty.field(rt, lines, "recorder"),
+    });
+    try emit_data(rt, input, "old one\n");
+    try emit_data(rt, input, "new\n");
+    try expect_texts(rt, node_tty.field(rt, lines, "seen"), &.{ "old one", "new" });
+    _ = try node_shared.call_method(rt, interface, "close", &.{});
+    const bad_history = try make_options(rt, input, output);
+    try node_shared.set_property(rt, bad_history, "history", text(rt, "x"));
+    const bad = create_interface(rt, made, bad_history);
+    try testing.expectError(error.Thrown, bad);
+    _ = take_thrown(rt);
+    const bad_size = try make_options(rt, input, output);
+    try node_shared.set_property(rt, bad_size, "historySize", text(rt, "x"));
+    const bad_size_made = create_interface(rt, made, bad_size);
+    try testing.expectError(error.Thrown, bad_size_made);
+    _ = take_thrown(rt);
+}
+
+test "input end, error, pause and resume follow node" {
+    //
+    // Ending the input closes the interface, an input error reaches the
+    // interface, and pause and resume emit their events.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    _ = install_process(rt, state);
+    const made = try node_readline.create_readline_object(rt, state);
+    const input = try make_stream(rt, state, undefined_value, false);
+    const output = try make_stream(rt, state, value_module.from_number(40), false);
+    const options = try make_options(rt, input, output);
+    const interface = try create_interface(rt, made, options);
+    const events = make_recorder(rt, state);
+    const names = [_][]const u8{ "pause", "resume", "close" };
+    for (names) |name| {
+        _ = try node_shared.call_method(rt, interface, "on", &.{
+            text(rt, name),
+            node_tty.field(rt, events, "recorder"),
+        });
+    }
+    _ = try node_shared.call_method(rt, interface, "pause", &.{});
+    try testing.expectEqual(value_module.true_value, try property(rt, interface, "paused"));
+    _ = try node_shared.call_method(rt, interface, "resume", &.{});
+    try testing.expectEqual(value_module.false_value, try property(rt, interface, "paused"));
+    try expect_number(try property(rt, interface, "columns"), 40);
+    _ = try node_shared.call_method(rt, output, "emit", &.{text(rt, "resize")});
+    _ = try node_shared.call_method(rt, input, "emit", &.{text(rt, "end")});
+    try drain_ticks(rt, state);
+    try testing.expect(
+        array.length_of(node_tty.field(rt, events, "seen")) >= 2,
+    );
+    const second_input = try make_stream(rt, state, undefined_value, false);
+    const second_options = try make_options(rt, second_input, output);
+    const second = try create_interface(rt, made, second_options);
+    const errors = make_recorder(rt, state);
+    _ = try node_shared.call_method(rt, second, "on", &.{
+        text(rt, "error"),
+        node_tty.field(rt, errors, "recorder"),
+    });
+    const failure = object.create_plain_object(rt);
+    _ = try node_shared.call_method(rt, second_input, "emit", &.{
+        text(rt, "error"),
+        failure,
+    });
+    try drain_ticks(rt, state);
+    _ = try node_shared.call_method(rt, second, "close", &.{});
+}
+
+//
+// Makes an AbortController from the real abort and event-target classes,
+// the way node-abort.test.zig makes them, with the runtime's TypeError
+// giving the DOMException and error constructors, since a test
+// runtime gives the readline tests no AbortController global.
+//
+fn make_abort_controller(rt: *Runtime) !Value {
+    const event_state = node_shared.make_state(rt);
+    node_shared.state_set(rt, event_state, "events", try node_shared.make_weak_map(rt));
+    node_shared.state_set(rt, event_state, "targets", try node_shared.make_weak_map(rt));
+    node_shared.state_set(rt, event_state, "details", try node_shared.make_weak_map(rt));
+    node_shared.state_set(rt, event_state, "timeOrigin", value_module.from_number(0));
+    const type_error = runtime_state.intrinsic(rt, .type_error_constructor);
+    node_shared.state_set(rt, event_state, "DOMException", type_error);
+    node_shared.state_set(rt, event_state, "ERR_INVALID_ARG_TYPE", type_error);
+    node_shared.state_set(rt, event_state, "ERR_MISSING_ARGS", type_error);
+    node_shared.state_set(rt, event_state, "ERR_INVALID_THIS", type_error);
+    const event = try node_event_target.create_event_class(rt, event_state);
+    node_shared.state_set(rt, event_state, "Event", event);
+    const target = try node_event_target.create_event_target_class(rt, event_state);
+    node_shared.state_set(rt, event_state, "EventTarget", target);
+    const abort_state = node_shared.make_state(rt);
+    node_shared.state_set(rt, abort_state, "signals", try node_shared.make_weak_map(rt));
+    node_shared.state_set(rt, abort_state, "controllers", try node_shared.make_weak_map(rt));
+    const symbol_global = try node_shared.read_global(rt, "Symbol");
+    const token = try function.call(rt, symbol_global, undefined_value, &.{text(rt, "kCreate")});
+    node_shared.state_set(rt, abort_state, "kCreate", token);
+    node_shared.state_set(rt, abort_state, "DOMException", type_error);
+    node_shared.state_set(rt, abort_state, "Event", event);
+    node_shared.state_set(rt, abort_state, "EventTarget", target);
+    const trust = define.create_function(
+        rt,
+        node_event_target.trust_event,
+        text(rt, "trustEvent"),
+        1,
+    );
+    define.slots_of(trust)[0] = event_state;
+    node_shared.state_set(rt, abort_state, "trustEvent", trust);
+    node_shared.state_set(rt, abort_state, "ERR_ILLEGAL_CONSTRUCTOR", type_error);
+    node_shared.state_set(rt, abort_state, "ERR_INVALID_ARG_TYPE", type_error);
+    node_shared.state_set(rt, abort_state, "ERR_INVALID_THIS", type_error);
+    node_shared.state_set(rt, abort_state, "validateInteger", type_error);
+    const signal_class = try node_abort.create_abort_signal_class(rt, abort_state);
+    node_shared.state_set(rt, abort_state, "AbortSignal", signal_class);
+    const controller_class = try node_abort.create_abort_controller_class(rt, abort_state);
+    node_shared.state_set(rt, abort_state, "AbortController", controller_class);
+    return function.construct(rt, controller_class, &.{}, controller_class);
+}
+
+test "question and interface signals abort as node's do" {
+    //
+    // A question with an abort signal rejects with an AbortError when
+    // the signal aborts, and an interface signal aborts the interface
+    // closed, emitting close.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    _ = install_process(rt, state);
+    const made = try node_readline.create_readline_object(rt, state);
+    const promises = try property(rt, made, "promises");
+    const input = try make_stream(rt, state, undefined_value, false);
+    const output = try make_stream(rt, state, undefined_value, false);
+    const options = try make_options(rt, input, output);
+    const create = try property(rt, promises, "createInterface");
+    const interface = try function.call(rt, create, undefined_value, &.{options});
+    const controller = try make_abort_controller(rt);
+    const signal = try property(rt, controller, "signal");
+    const question_options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, question_options, "signal", signal);
+    const asked = try node_shared.call_method(rt, interface, "question", &.{
+        text(rt, "Q? "),
+        question_options,
+    });
+    const rejected = make_recorder(rt, state);
+    _ = try function.call(
+        rt,
+        try property(rt, asked, "then"),
+        asked,
+        &.{ undefined_value, node_tty.field(rt, rejected, "recorder") },
+    );
+    _ = try node_shared.call_method(rt, controller, "abort", &.{});
+    try run_jobs(rt);
+    try testing.expectEqual(
+        @as(u64, 1),
+        array.length_of(node_tty.field(rt, rejected, "seen")),
+    );
+    const rejection = try entry_at(rt, node_tty.field(rt, rejected, "seen"), 0);
+    try expect_text(rt, try property(rt, rejection, "name"), "AbortError");
+    try expect_text(rt, try property(rt, rejection, "code"), "ABORT_ERR");
+    _ = try node_shared.call_method(rt, interface, "close", &.{});
+    const closing = try make_abort_controller(rt);
+    const closing_signal = try property(rt, closing, "signal");
+    const second_input = try make_stream(rt, state, undefined_value, false);
+    const second_options = try make_options(rt, second_input, output);
+    try node_shared.set_property(rt, second_options, "signal", closing_signal);
+    const second = try function.call(rt, create, undefined_value, &.{second_options});
+    const closes = make_recorder(rt, state);
+    _ = try node_shared.call_method(rt, second, "on", &.{
+        text(rt, "close"),
+        node_tty.field(rt, closes, "recorder"),
+    });
+    _ = try node_shared.call_method(rt, closing, "abort", &.{});
+    try run_jobs(rt);
+    try testing.expectEqual(
+        @as(u64, 1),
+        array.length_of(node_tty.field(rt, closes, "seen")),
+    );
 }

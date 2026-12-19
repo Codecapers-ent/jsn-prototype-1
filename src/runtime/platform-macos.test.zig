@@ -469,26 +469,17 @@ fn fake_waitpid(pid: i32, status: *i32, options: i32) callconv(.c) i32 {
 //
 var fake_fcntl_flags: i32 = -1;
 
-//
-// Whether Zig allows @cVaStart on the target: not on Windows, and not on aarch64 away
-// from Apple's systems, where its LLVM backend turns it off.
-//
-const has_c_va_start = blk: {
-    const target = @import("builtin").target;
-    if (target.os.tag == .windows) break :blk false;
-    if (target.cpu.arch == .aarch64 and !target.os.tag.isDarwin()) break :blk false;
-    break :blk true;
-};
-
 fn fake_fcntl(descriptor: i32, command: i32, ...) callconv(.c) i32 {
     _ = descriptor;
     if (command == platform_macos.fcntl_get_status_flags) {
         return 0x0002;
     }
-    if (comptime !has_c_va_start) {
-        // Zig disables @cVaStart on Windows and on aarch64 away from Apple's
-        // systems, and there the variadic third argument arrives where a fixed
-        // third parameter reads it, so the fixed fake below is the one the test
+    if (comptime @import("builtin").os.tag == .windows or
+        (@import("builtin").os.tag == .linux and @import("builtin").cpu.arch == .aarch64))
+    {
+        // Zig disables @cVaStart on Windows and on aarch64-linux, and the
+        // variadic third argument arrives where a fixed third parameter
+        // reads it on both, so the fixed fake below is the one the test
         // installs there.
         unreachable;
     }
@@ -499,8 +490,7 @@ fn fake_fcntl(descriptor: i32, command: i32, ...) callconv(.c) i32 {
 }
 
 //
-// The form of fake_fcntl with the flags as a fixed third parameter, for the targets
-// where Zig has no @cVaStart.
+// The Windows form of fake_fcntl, with the flags as a fixed third parameter.
 //
 fn fake_fcntl_windows(descriptor: i32, command: i32, flags: i32) callconv(.c) i32 {
     _ = descriptor;
@@ -521,7 +511,9 @@ fn fake_fcntl_windows(descriptor: i32, command: i32, flags: i32) callconv(.c) i3
 test "child process functions call through the imports table" {
     var imports = std.mem.zeroes([platform.macos_imports.len]u64);
     imports[platform.macos_index.waitpid] = @intFromPtr(&fake_waitpid);
-    if (comptime !has_c_va_start) {
+    if (comptime @import("builtin").os.tag == .windows or
+        (@import("builtin").os.tag == .linux and @import("builtin").cpu.arch == .aarch64))
+    {
         imports[platform.macos_index.fcntl] = @intFromPtr(&fake_fcntl_windows);
     } else {
         imports[platform.macos_index.fcntl] = @intFromPtr(&fake_fcntl);

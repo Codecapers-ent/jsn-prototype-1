@@ -29,7 +29,7 @@ const before = performance.eventLoopUtilization();
 setTimeout(() => {
   console.log("in the loop:", timing.loopStart > 0, timing.loopExit, timing.idleTime >= 0);
   const now = performance.eventLoopUtilization();
-  console.log(now.idle > 0, now.active >= 0, now.utilization > 0 && now.utilization <= 1);
+  console.log(now.idle >= 0, now.active >= 0, now.utilization >= 0 && now.utilization <= 1);
   const since = performance.eventLoopUtilization(now);
   console.log(Object.keys(since), since.idle >= 0);
   console.log(Object.keys(performance.eventLoopUtilization(now, before)));

@@ -3,6 +3,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const storage = new AsyncLocalStorage({ name: "request", defaultValue: "none" });
 const other = new AsyncLocalStorage({ defaultValue: "other-none" });
 console.log(storage.name, storage.getStore(), other.getStore());
+let finishImmediate;
+const immediateDone = new Promise((resolve) => { finishImmediate = resolve; });
 storage.run("one", () => {
   console.log("run", storage.getStore());
   process.nextTick(() => console.log("tick", storage.getStore()));
@@ -10,7 +12,10 @@ storage.run("one", () => {
   Promise.resolve().then(() => console.log("promise", storage.getStore()));
   setTimeout(() => {
     console.log("timer", storage.getStore());
-    setImmediate(() => console.log("immediate", storage.getStore()));
+    setImmediate(() => {
+      console.log("immediate", storage.getStore());
+      finishImmediate();
+    });
   }, 1);
   storage.run("two", () => console.log("nested", storage.getStore()));
   console.log("back", storage.getStore());
@@ -46,6 +51,7 @@ async function work() {
   console.log("async after await", storage.getStore());
   return storage.getStore();
 }
+await immediateDone;
 await storage.run("async-store", work);
 console.log("after async", storage.getStore());
 storage.enterWith("entered");

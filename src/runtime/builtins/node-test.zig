@@ -1982,18 +1982,33 @@ pub fn context_log_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// t.plan(count): declares how many assertions the test will run.
+// t.plan(count): declares how many assertions the test will run. A plan
+// already set throws before the count is validated, as node's does; the
+// count itself must be an integer from 0 to 4294967295.
 //
 pub fn context_plan_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const record = try context_record(rt, call);
     const state = try context_state(rt, call);
+    const existing = try field(rt, record, "planExpected");
+    if (existing != undefined_value) {
+        return throw_test_failure(rt, "cannot set plan more than once");
+    }
     const count = argument(call, 0);
     if (!value_module.is_number(count)) {
         return throw_invalid_arg_type(rt, state, "count", "number", count);
     }
-    const existing = try field(rt, record, "planExpected");
-    if (existing != undefined_value) {
-        return throw_test_failure(rt, "cannot set plan more than once");
+    const number = value_module.to_number_unchecked(count);
+    if (number != @trunc(number) or std.math.isInf(number)) {
+        return throw_out_of_range(rt, state, "count", "an integer", count);
+    }
+    if (!(number >= 0 and number <= 4294967295)) {
+        return throw_out_of_range(
+            rt,
+            state,
+            "count",
+            ">= 0 && <= 4294967295",
+            count,
+        );
     }
     try set_field(rt, record, "planExpected", count);
     return undefined_value;
@@ -6250,6 +6265,7 @@ pub fn create_mock(rt: *Runtime, state: Value) Thrown!Value {
     const holder = object.create_plain_object(rt);
     try set_field(rt, holder, "state", state);
     try set_field(rt, holder, "restores", node_shared.make_array(rt));
+    try set_field(rt, holder, "mockFunctions", node_shared.make_array(rt));
     const timers = try create_mock_timers(rt, state);
     try set_field(rt, holder, "timersValue", timers);
     try register_mock_holder(rt, state, mock, holder);
@@ -6474,6 +6490,7 @@ pub fn function_name_length(
 pub fn make_mock_function(
     rt: *Runtime,
     state: Value,
+    tracker_holder: Value,
     original: Value,
     implementation: Value,
     restore: Value,
@@ -6516,6 +6533,8 @@ pub fn make_mock_function(
         proxy_global,
     );
     try set_field(rt, holder, "mockProxy", proxy);
+    const tracked = try field(rt, tracker_holder, "mockFunctions");
+    _ = try node_shared.array_push(rt, tracked, holder);
     assert(value_module.is_object(proxy));
     return proxy;
 }
@@ -6907,7 +6926,7 @@ pub fn mock_thrown_value_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
 //
 pub fn mock_fn_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
-    _ = try mock_holder(rt, state, call.this, "MockTracker");
+    const tracker_holder = try mock_holder(rt, state, call.this, "MockTracker");
     var original = argument(call, 0);
     if (original != undefined_value and
         !node_shared.is_function_value(rt, original))
@@ -6931,6 +6950,7 @@ pub fn mock_fn_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     return make_mock_function(
         rt,
         state,
+        tracker_holder,
         original,
         implementation,
         undefined_value,
@@ -7275,6 +7295,7 @@ pub fn mock_replace(rt: *Runtime, call: *const NativeCall, kind: []const u8) Thr
     const made = try make_mock_function(
         rt,
         state,
+        holder,
         original,
         implementation,
         restore,
@@ -7370,12 +7391,25 @@ pub fn mock_property_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// mock.reset(): restores everything and resets the timers, as node does.
+// mock.reset(): restores everything, puts each mock function's
+// implementation back to its original and clears any set return value,
+// keeping the recorded calls and one-time implementations, and resets
+// the timers, as node does.
 //
 pub fn mock_reset_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
     const holder = try mock_holder(rt, state, call.this, "MockTracker");
     try restore_mocks_of(rt, state, call.this);
+    const tracked = try field(rt, holder, "mockFunctions");
+    const length = try node_shared.array_length(rt, tracked);
+    var index: u64 = 0;
+    while (index < length) : (index += 1) {
+        const mock_holder_value = try node_shared.array_at(rt, tracked, index);
+        const original = try field(rt, mock_holder_value, "original");
+        try set_field(rt, mock_holder_value, "implementation", original);
+        try set_field(rt, mock_holder_value, "returnKind", undefined_value);
+        try set_field(rt, mock_holder_value, "returnValue", undefined_value);
+    }
     const timers = try field(rt, holder, "timersValue");
     const reset = try field(rt, timers, "reset");
     _ = try function.call_function(rt, reset, timers, &.{});
@@ -8252,6 +8286,56 @@ pub fn validate_run_array(
 }
 
 //
+// Validates one shard value, total or index, as node's run does: it must
+// be a number, an integer, and from 1 to `maximum`, which for the index
+// is the total. The number is given back. A null total reads as Infinity
+// and a null index as NaN in node's messages, so those values are
+// checked in their place.
+//
+pub fn validate_shard_value(
+    rt: *Runtime,
+    state: Value,
+    shard: Value,
+    name: []const u8,
+    maximum: f64,
+) Thrown!f64 {
+    assert(name.len > 0);
+    assert(maximum >= 1);
+    const printed = std.fmt.allocPrint(
+        runtime_state.system_allocator(rt),
+        "options.shard.{s}",
+        .{name},
+    ) catch unreachable;
+    defer runtime_state.system_allocator(rt).free(printed);
+    var value = try field(rt, shard, name);
+    if (value == value_module.null_value) {
+        if (std.mem.eql(u8, name, "total")) {
+            value = value_module.from_number(std.math.inf(f64));
+        } else {
+            value = value_module.from_number(std.math.nan(f64));
+        }
+    }
+    if (!value_module.is_number(value)) {
+        return throw_invalid_arg_type(rt, state, printed, "number", value);
+    }
+    const number = value_module.to_number_unchecked(value);
+    if (number != @trunc(number) or std.math.isInf(number)) {
+        return throw_out_of_range(rt, state, printed, "an integer", value);
+    }
+    if (!(number >= 1 and number <= maximum)) {
+        const range = std.fmt.allocPrint(
+            runtime_state.system_allocator(rt),
+            ">= 1 && <= {d}",
+            .{@as(i64, @intFromFloat(maximum))},
+        ) catch unreachable;
+        defer runtime_state.system_allocator(rt).free(range);
+        return throw_out_of_range(rt, state, printed, range, value);
+    }
+    assert(number >= 1);
+    return number;
+}
+
+//
 // run(options): node's programmatic runner, giving a TestsStream of
 // events. A compiled program holds no compiler and runs no code from a
 // string, so it cannot run test files the way node spawns them; the stream
@@ -8327,48 +8411,24 @@ pub fn run_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             }
         }
         const shard = try field(rt, options, "shard");
-        if (shard != undefined_value and node_shared.is_object_value(shard)) {
-            const shard_names = [_][]const u8{ "index", "total" };
-            for (shard_names) |shard_name| {
-                const shard_value = try field(rt, shard, shard_name);
-                if (shard_value != undefined_value) {
-                    const printed = std.fmt.allocPrint(
-                        runtime_state.system_allocator(rt),
-                        "options.shard.{s}",
-                        .{shard_name},
-                    ) catch unreachable;
-                    defer runtime_state.system_allocator(rt).free(printed);
-                    if (!value_module.is_number(shard_value)) {
-                        return throw_invalid_arg_type(
-                            rt,
-                            state,
-                            printed,
-                            "number",
-                            shard_value,
-                        );
-                    }
-                    const number = value_module.to_number_unchecked(shard_value);
-                    var minimum: f64 = 0;
-                    if (std.mem.eql(u8, shard_name, "total")) {
-                        minimum = 1;
-                    }
-                    if (!(number >= minimum and number <= 9007199254740991)) {
-                        const range = std.fmt.allocPrint(
-                            runtime_state.system_allocator(rt),
-                            ">= {d} && <= 9007199254740991",
-                            .{@as(i64, @intFromFloat(minimum))},
-                        ) catch unreachable;
-                        defer runtime_state.system_allocator(rt).free(range);
-                        return throw_out_of_range(
-                            rt,
-                            state,
-                            printed,
-                            range,
-                            shard_value,
-                        );
-                    }
-                }
+        if (shard != undefined_value and shard != value_module.null_value) {
+            if (!node_shared.is_object_value(shard)) {
+                return throw_invalid_arg_type(
+                    rt,
+                    state,
+                    "options.shard",
+                    "object",
+                    shard,
+                );
             }
+            const total = try validate_shard_value(
+                rt,
+                state,
+                shard,
+                "total",
+                9007199254740991,
+            );
+            _ = try validate_shard_value(rt, state, shard, "index", total);
         }
     }
     const readable_constructor = try node_shared.state_get(rt, state, "Readable");
