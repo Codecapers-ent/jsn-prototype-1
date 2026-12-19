@@ -18,6 +18,7 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const inspect = @import("../inspect.zig");
 const node_modules = @import("node-modules.zig");
 const node_native = @import("node-native.zig");
 const node_os = @import("node-os.zig");
@@ -97,6 +98,9 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "finalizationBeforeExitCallbacks", before_exit_callbacks);
     node_shared.state_set(rt, state, "sourceMapsEnabled", value_module.false_value);
     node_shared.state_set(rt, state, "execveWarned", value_module.false_value);
+    node_shared.state_set(rt, state, "captureFn", value_module.null_value);
+    node_shared.state_set(rt, state, "auxiliaryCallbacks", node_shared.make_array(rt));
+    node_shared.state_set(rt, state, "reportFlag", value_module.false_value);
     const allowed = try make_empty_set(rt);
     node_shared.state_set(rt, state, "allowedNodeEnvironmentFlags", allowed);
     const finalization = try make_finalization(rt, state);
@@ -723,6 +727,33 @@ pub fn define_process_properties(rt: *Runtime, state: Value, process: Value) Thr
         "loadEnvFile",
         0,
     );
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "setUncaughtExceptionCaptureCallback",
+        process_set_capture_callback,
+        "setUncaughtExceptionCaptureCallback",
+        1,
+    );
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "addUncaughtExceptionCaptureCallback",
+        process_add_capture_callback,
+        "addUncaughtExceptionCaptureCallback",
+        1,
+    );
+    _ = define_process_function(
+        rt,
+        state,
+        process,
+        "hasUncaughtExceptionCaptureCallback",
+        process_has_capture_callback,
+        "hasUncaughtExceptionCaptureCallback",
+        0,
+    );
     _ = define_process_function(rt, state, process, "umask", process_umask, "wrappedUmask", 1);
     _ = define_process_function(rt, state, process, "chdir", process_chdir, "", 1);
     _ = define_process_function(rt, state, process, "cwd", process_cwd, "wrappedCwd", 0);
@@ -843,6 +874,7 @@ pub fn install_process_hooks(rt: *Runtime, state: Value) Thrown!void {
     rt.write_failed_hook = write_failed;
     rt.signal_hook = signal_hook;
     rt.signal_listeners = 0;
+    rt.uncaught_hook = node_shared.make_plain_function(rt, uncaught_hook_body, "", 4, state);
 }
 
 //
@@ -2489,6 +2521,250 @@ pub fn process_chdir(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return throw_chdir_error(rt, call, code, directory);
     }
     return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// process.setUncaughtExceptionCaptureCallback(fn): sets the primary capture callback, which
+// takes every uncaught exception in place of the 'uncaughtException' event, or with null
+// takes it off, as node's in lib/internal/process/execution.js does. A function while one
+// is set throws ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET. Setting one turns
+// process.report.reportOnUncaughtException off and keeps its setting, which taking the last
+// callback off restores.
+//
+pub fn process_set_capture_callback(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const given = argument(call, 0);
+    if (given == value_module.null_value) {
+        node_shared.state_set(rt, state, "captureFn", value_module.null_value);
+        const auxiliary = try node_shared.state_get(rt, state, "auxiliaryCallbacks");
+        if (try node_shared.array_length(rt, auxiliary) == 0) {
+            const flag = try node_shared.state_get(rt, state, "reportFlag");
+            try set_report_on_uncaught(rt, state, flag);
+        }
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    if (!node_shared.is_function_value(rt, given)) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+        const expected = node_shared.make_array(rt);
+        _ = try node_shared.array_push(rt, expected, node_shared.text_value(rt, "Function"));
+        _ = try node_shared.array_push(rt, expected, node_shared.text_value(rt, "null"));
+        const name = node_shared.text_value(rt, "fn");
+        return node_shared.throw_node_error(rt, constructor, &.{ name, expected, given });
+    }
+    if (try node_shared.state_get(rt, state, "captureFn") != value_module.null_value) {
+        return throw_coded_error(
+            rt,
+            .@"error",
+            "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET",
+            "`process.setupUncaughtExceptionCapture()` was called while a capture " ++
+                "callback was already active",
+        );
+    }
+    node_shared.state_set(rt, state, "captureFn", given);
+    try keep_report_on_uncaught(rt, state);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// process.addUncaughtExceptionCaptureCallback(fn): adds an auxiliary capture callback,
+// which coexists with the primary one. Without a primary callback, the auxiliary ones are
+// called last added first, and the first to give true takes the exception. The first
+// callback of either kind turns process.report.reportOnUncaughtException off and keeps
+// its setting.
+//
+pub fn process_add_capture_callback(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const given = argument(call, 0);
+    const validate = try node_shared.state_get(rt, state, "validateFunction");
+    _ = try function.call(rt, validate, undefined_value, &.{ given, node_shared.text_value(rt, "fn") });
+    const auxiliary = try node_shared.state_get(rt, state, "auxiliaryCallbacks");
+    const primary = try node_shared.state_get(rt, state, "captureFn");
+    if (try node_shared.array_length(rt, auxiliary) == 0 and primary == value_module.null_value) {
+        try keep_report_on_uncaught(rt, state);
+    }
+    _ = try node_shared.array_push(rt, auxiliary, given);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// process.hasUncaughtExceptionCaptureCallback(): whether a primary capture callback is set.
+//
+pub fn process_has_capture_callback(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const primary = try node_shared.state_get(rt, state, "captureFn");
+    const result = value_module.from_boolean(primary != value_module.null_value);
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// Keeps whether process.report.reportOnUncaughtException is true and turns it off, as
+// node does when the first capture callback is set.
+//
+pub fn keep_report_on_uncaught(rt: *Runtime, state: Value) Thrown!void {
+    const process = try node_shared.state_get(rt, state, "process");
+    const report = try node_shared.property(rt, process, "report");
+    const current = try node_shared.property(rt, report, "reportOnUncaughtException");
+    const kept = value_module.from_boolean(current == value_module.true_value);
+    node_shared.state_set(rt, state, "reportFlag", kept);
+    try set_report_on_uncaught(rt, state, value_module.false_value);
+}
+
+//
+// Sets process.report.reportOnUncaughtException to `value`.
+//
+pub fn set_report_on_uncaught(rt: *Runtime, state: Value, value: Value) Thrown!void {
+    const process = try node_shared.state_get(rt, state, "process");
+    const report = try node_shared.property(rt, process, "report");
+    try node_shared.set_property(rt, report, "reportOnUncaughtException", value);
+}
+
+//
+// The runtime's uncaught hook, node's process._fatalException from
+// createOnGlobalUncaughtException: given an exception, whether it came from a promise, the
+// promise and whether it is the entry module's evaluation, gives whether the program
+// carries on. The entry module's rejection goes on as an exception from a promise, as
+// node's ESM loader hands it on. Another rejection is first offered to the
+// 'unhandledRejection' event, and with no listener goes on as an exception, its reason
+// wrapped in node's UnhandledPromiseRejection when it is not error-like. The exception is
+// emitted as 'uncaughtExceptionMonitor', then taken by the primary capture callback, or by
+// an auxiliary one that gives true, or by an 'uncaughtException' listener, each told whether
+// it came from an exception or a rejection.
+//
+pub fn uncaught_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const process = try node_shared.state_get(rt, state, "process");
+    var thrown = argument(call, 0);
+    const from_promise = argument(call, 1) == value_module.true_value;
+    var kind: []const u8 = "uncaughtException";
+    if (from_promise and argument(call, 3) == value_module.true_value) {
+        kind = "unhandledRejection";
+    } else if (from_promise) {
+        const rejection = try node_shared.call_method(rt, process, "emit", &.{
+            node_shared.text_value(rt, "unhandledRejection"),
+            thrown,
+            argument(call, 2),
+        });
+        if (rejection == value_module.true_value) {
+            return value_module.true_value;
+        }
+        if (!try is_error_like(rt, thrown)) {
+            thrown = try make_unhandled_rejection_error(rt, thrown);
+        }
+        kind = "unhandledRejection";
+    }
+    const kind_value = node_shared.text_value(rt, kind);
+    _ = try node_shared.call_method(rt, process, "emit", &.{
+        node_shared.text_value(rt, "uncaughtExceptionMonitor"),
+        thrown,
+        kind_value,
+    });
+    const primary = try node_shared.state_get(rt, state, "captureFn");
+    if (primary != value_module.null_value) {
+        _ = try function.call(rt, primary, undefined_value, &.{thrown});
+        return value_module.true_value;
+    }
+    const auxiliary = try node_shared.state_get(rt, state, "auxiliaryCallbacks");
+    var index = try node_shared.array_length(rt, auxiliary);
+    while (index > 0) {
+        index -= 1;
+        const callback = try node_shared.array_at(rt, auxiliary, index);
+        const answer = try function.call(rt, callback, undefined_value, &.{thrown});
+        if (answer == value_module.true_value) {
+            return value_module.true_value;
+        }
+    }
+    const listened = try node_shared.call_method(rt, process, "emit", &.{
+        node_shared.text_value(rt, "uncaughtException"),
+        thrown,
+        kind_value,
+    });
+    return value_module.from_boolean(listened == value_module.true_value);
+}
+
+//
+// node's isErrorLike: an object with an own stack property.
+//
+pub fn is_error_like(rt: *Runtime, value: Value) Thrown!bool {
+    if (!value_module.is_object(value)) {
+        return false;
+    }
+    const object_constructor = try node_shared.read_global(rt, "Object");
+    const has = try node_shared.call_method(rt, object_constructor, "hasOwn", &.{
+        value,
+        node_shared.text_value(rt, "stack"),
+    });
+    return has == value_module.true_value;
+}
+
+//
+// Makes node's UnhandledPromiseRejection for a rejection whose reason is not error-like:
+// an Error with own code ERR_UNHANDLED_REJECTION and name UnhandledPromiseRejection whose
+// message gives the reason as V8's NoSideEffectsToString writes it.
+//
+pub fn make_unhandled_rejection_error(rt: *Runtime, reason: Value) Thrown!Value {
+    const gpa = runtime_state.system_allocator(rt);
+    var message: errors.MessageText = .empty;
+    defer message.deinit(gpa);
+    errors.append_text(
+        rt,
+        &message,
+        "This error originated either by throwing inside of an async function without a " ++
+            "catch block, or by rejecting a promise which was not handled with .catch(). " ++
+            "The promise rejected with the reason \"",
+    );
+    try append_no_side_effects_text(rt, &message, reason);
+    errors.append_text(rt, &message, "\".");
+    const made = errors.create_error(rt, .@"error", message.items);
+    const code = node_shared.text_value(rt, "ERR_UNHANDLED_REJECTION");
+    node_shared.define_data(rt, made, "code", code, attribute.default_data);
+    const name = node_shared.text_value(rt, "UnhandledPromiseRejection");
+    node_shared.define_data(rt, made, "name", name, attribute.default_data);
+    return made;
+}
+
+//
+// Appends `value` as V8's NoSideEffectsToString writes it: a primitive as its string, a
+// symbol as Symbol(description), a function as its source text, an array as
+// [object Array] and another object as #<ConstructorName>.
+//
+pub fn append_no_side_effects_text(
+    rt: *Runtime,
+    message: *errors.MessageText,
+    value: Value,
+) Thrown!void {
+    if (value_module.is_symbol(value)) {
+        const symbol_prototype = try node_shared.read_global(rt, "Symbol");
+        const prototype = try node_shared.property(rt, symbol_prototype, "prototype");
+        const to_string = try node_shared.property(rt, prototype, "toString");
+        const text = try function.call(rt, to_string, value, &.{});
+        errors.append_string(rt, message, text);
+        return;
+    }
+    if (!value_module.is_object(value)) {
+        errors.append_string(rt, message, try node_shared.to_string_value(rt, value));
+        return;
+    }
+    if (node_shared.is_function_value(rt, value)) {
+        const function_global = try node_shared.read_global(rt, "Function");
+        const prototype = try node_shared.property(rt, function_global, "prototype");
+        const to_string = try node_shared.property(rt, prototype, "toString");
+        errors.append_string(rt, message, try function.call(rt, to_string, value, &.{}));
+        return;
+    }
+    if (try is_array_value(rt, value)) {
+        errors.append_text(rt, message, "[object Array]");
+        return;
+    }
+    errors.append_text(rt, message, "#<");
+    if (try inspect.constructor_name_of(rt, value)) |name| {
+        errors.append_string(rt, message, name);
+    } else {
+        errors.append_text(rt, message, "Object");
+    }
+    errors.append_text(rt, message, ">");
 }
 
 //

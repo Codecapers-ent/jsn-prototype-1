@@ -8,6 +8,7 @@ const std = @import("std");
 const console = @import("builtins/console.zig");
 const node_process = @import("builtins/node-process.zig");
 const event_loop = @import("event-loop.zig");
+const function = @import("function.zig");
 const inspect = @import("inspect.zig");
 const module_records = @import("module-records.zig");
 const platform_module = @import("platform.zig");
@@ -78,10 +79,13 @@ pub fn run_program(rt: *Runtime) u8 {
 
 //
 // Links and evaluates the module graph, then runs the event loop, emitting the process's
-// 'beforeExit' event each time it empties, until a listener leaves it empty. Returns the exit
-// status: 0, 1 after an uncaught exception or an unhandled rejection, which it reports, or 13
-// when the entry module's evaluation never settled, after node's warning about the awaits still
-// waiting.
+// 'beforeExit' event each time it empties, until a listener leaves it empty. An uncaught
+// exception or an unhandled rejection goes to the process global's uncaught hook, as node's
+// goes to process._fatalException, and the program carries on where a listener or a capture
+// callback took it. Returns the exit status: 0, 1 after an uncaught exception or an
+// unhandled rejection nothing took, which it reports, 7 when the hook itself threw, or 13
+// when the entry module's evaluation never settled, after node's warning about the awaits
+// still waiting.
 //
 pub fn run_program_status(rt: *Runtime) u8 {
     module_records.link_modules(rt) catch {
@@ -93,27 +97,53 @@ pub fn run_program_status(rt: *Runtime) u8 {
     // The globals are ready and the entry module is next: nodeTiming's bootstrapComplete.
     rt.milestones.bootstrap_complete = platform_module.monotonic_nanoseconds(&rt.platform);
     const evaluation = module_records.evaluate(rt, 0);
+    var entry_settled = false;
     // Node 26 evaluates an entry module whose graph has no top-level await synchronously, and
     // runs its tick queue before the microtasks; a graph with one is evaluated inside a promise
     // job, whose microtasks run first.
     if (promise.promise_of(evaluation).state != object_layout.promise_state.pending) {
+        const evaluated = promise.promise_of(evaluation);
+        if (evaluated.state == object_layout.promise_state.rejected) {
+            entry_settled = true;
+            promise.untrack_rejection(rt, evaluation);
+            if (settle_uncaught(rt, evaluated.result, null, false)) |status| {
+                return status;
+            }
+        }
         console.process_failed_writes(rt);
-        _ = node_process.run_ticks(rt) catch {
-            return report_uncaught(rt, promise.take_exception(rt));
-        };
+        while (true) {
+            _ = node_process.run_ticks(rt) catch {
+                if (settle_uncaught(rt, promise.take_exception(rt), null, false)) |status| {
+                    return status;
+                }
+                continue;
+            };
+            break;
+        }
     }
     while (true) {
-        if (report_outcome(rt, event_loop.run_event_loop(rt))) |status| {
-            return status;
+        const outcome = event_loop.run_event_loop(rt);
+        if (outcome != .completed) {
+            if (settle_outcome(rt, outcome, evaluation, &entry_settled)) |status| {
+                return status;
+            }
+            continue;
         }
         if (rt.before_exit_hook == value_module.undefined_value) {
             break;
         }
         node_process.run_before_exit(rt) catch {
-            return report_uncaught(rt, promise.take_exception(rt));
+            if (settle_uncaught(rt, promise.take_exception(rt), null, false)) |status| {
+                return status;
+            }
+            continue;
         };
-        if (report_outcome(rt, event_loop.drain_microtasks(rt))) |status| {
-            return status;
+        const drained = event_loop.drain_microtasks(rt);
+        if (drained != .completed) {
+            if (settle_outcome(rt, drained, evaluation, &entry_settled)) |status| {
+                return status;
+            }
+            continue;
         }
         if (!event_loop.is_alive(rt)) {
             break;
@@ -123,8 +153,11 @@ pub fn run_program_status(rt: *Runtime) u8 {
     // exception ends leaves it unset, as node's does.
     rt.milestones.loop_exit = platform_module.monotonic_nanoseconds(&rt.platform);
     const evaluated = promise.promise_of(evaluation);
-    if (evaluated.state == object_layout.promise_state.rejected) {
-        return report_uncaught(rt, evaluated.result);
+    if (evaluated.state == object_layout.promise_state.rejected and !entry_settled) {
+        if (settle_uncaught(rt, evaluated.result, evaluation, true)) |status| {
+            return status;
+        }
+        return 0;
     }
     // Nothing is left to run and the entry module still waits: node warns about each top-level
     // await that never settled and exits with code 13.
@@ -139,15 +172,63 @@ pub fn run_program_status(rt: *Runtime) u8 {
 }
 
 //
-// Reports an uncaught exception or unhandled rejection and returns exit status 1, or returns
-// null when the work completed.
+// Hands an outcome that did not complete to the uncaught hook: an uncaught exception as
+// one, and an unhandled rejection with its promise, which leaves the list of rejections
+// nothing handled once the hook took it. A rejection of the entry module's evaluation
+// `entry`, after a top-level await, goes straight to the exception handling, as node's
+// runEntryPointWithESMLoader hands it to triggerUncaughtException, and sets
+// `entry_settled`. Returns null when the program carries on, and the exit status otherwise.
 //
-pub fn report_outcome(rt: *Runtime, outcome: event_loop.Outcome) ?u8 {
-    return switch (outcome) {
-        .completed => null,
-        .uncaught => |thrown| report_uncaught(rt, thrown),
-        .unhandled_rejection => |reason| report_uncaught(rt, reason),
+pub fn settle_outcome(
+    rt: *Runtime,
+    outcome: event_loop.Outcome,
+    entry: Value,
+    entry_settled: *bool,
+) ?u8 {
+    switch (outcome) {
+        .completed => return null,
+        .uncaught => |thrown| return settle_uncaught(rt, thrown, null, false),
+        .unhandled_rejection => |reason| {
+            assert(rt.unhandled_rejections.items.len > 0);
+            const rejected = rt.unhandled_rejections.orderedRemove(0);
+            if (rejected == entry) {
+                entry_settled.* = true;
+                return settle_uncaught(rt, reason, rejected, true);
+            }
+            return settle_uncaught(rt, reason, rejected, false);
+        },
+    }
+}
+
+//
+// Calls the process global's uncaught hook with the thrown value, whether it came from a
+// promise, that promise and whether it is the entry module's evaluation, which skips the
+// 'unhandledRejection' event, as node calls process._fatalException. Returns null when the
+// hook took it, so the program carries on, and otherwise reports it and returns 1, or
+// reports what the hook threw and returns 7, as node ends when its exception handler fails.
+// Before the process global has set its hook, every exception is reported.
+//
+pub fn settle_uncaught(rt: *Runtime, thrown: Value, rejected: ?Value, entry: bool) ?u8 {
+    if (rt.uncaught_hook == value_module.undefined_value) {
+        return report_uncaught(rt, thrown);
+    }
+    const from_promise = value_module.from_boolean(rejected != null);
+    const promise_value = rejected orelse value_module.undefined_value;
+    const handled = function.call(
+        rt,
+        rt.uncaught_hook,
+        value_module.undefined_value,
+        &.{ thrown, from_promise, promise_value, value_module.from_boolean(entry) },
+    ) catch {
+        // node ends at once when its exception handler throws, without the 'exit' event.
+        rt.exit_hook = value_module.undefined_value;
+        _ = report_uncaught(rt, promise.take_exception(rt));
+        return 7;
     };
+    if (handled == value_module.true_value) {
+        return null;
+    }
+    return report_uncaught(rt, thrown);
 }
 
 //
