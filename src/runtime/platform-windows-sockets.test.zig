@@ -55,6 +55,11 @@ fn socket_name(arguments: *const fakes.Arguments) u64 {
     return 0;
 }
 
+//
+// Returns the table with the socket stand-ins set and Winsock marked as not started, so the
+// stand-in WSAStartup runs. Each test marks it not started again at its end, so a real socket
+// test that runs after it in the same process starts the real Winsock.
+//
 fn sockets_table() [platform.windows_imports.len]u64 {
     const imports = system.windows_table();
     fakes.handlers[index.WSAGetLastError] = wsa_get_last_error;
@@ -89,6 +94,7 @@ fn ipv6(port: u32) platform.SocketEndpoint {
 
 test "Winsock starts once and its errors translate" {
     var imports = sockets_table();
+    defer windows.socket_library_state.store(0, .seq_cst);
     fakes.results[index.WSAStartup] = 10091;
     try testing.expectEqual(@as(i64, -100), windows.socket_open(&imports, 4));
     fakes.results[index.WSAStartup] = 0;
@@ -136,6 +142,7 @@ test "Winsock starts once and its errors translate" {
 
 test "binding, listening, accepting and connecting" {
     var imports = sockets_table();
+    defer windows.socket_library_state.store(0, .seq_cst);
     var endpoint = ipv4(80);
     try testing.expectEqual(@as(i32, 0), windows.socket_bind(&imports, 300, &endpoint, true, false));
     try testing.expectEqual(@as(u32, 1), fakes.calls[index.setsockopt]);
@@ -226,6 +233,7 @@ fn transfer(arguments: *const fakes.Arguments) u64 {
 
 test "transfers, shutdown, close, endpoints and options" {
     var imports = sockets_table();
+    defer windows.socket_library_state.store(0, .seq_cst);
     fakes.handlers[index.recv] = transfer;
     fakes.handlers[index.send] = transfer;
     var buffer: [8]u8 = undefined;
@@ -333,6 +341,7 @@ fn wsa_poll(arguments: *const fakes.Arguments) u64 {
 
 test "polling sockets and sleeping without any" {
     var imports = sockets_table();
+    defer windows.socket_library_state.store(0, .seq_cst);
     fakes.handlers[index.WSAPoll] = wsa_poll;
     var polls = [_]platform.SocketPoll{
         .{ .handle = 300, .wanted = platform.socket_poll_read | platform.socket_poll_write, .ready = 0 },
@@ -401,6 +410,7 @@ fn get_addr_info(arguments: *const fakes.Arguments) u64 {
 
 test "resolving names and numeric hosts" {
     var imports = sockets_table();
+    defer windows.socket_library_state.store(0, .seq_cst);
     fakes.handlers[index.GetAddrInfoW] = get_addr_info;
     var out: [4]platform.SocketEndpoint = undefined;
     var count: u32 = 0;
