@@ -535,6 +535,12 @@ fn expect_name_length(rt: *Runtime, value: Value, name: []const u8, length: f64)
 // Writable as well as Readable, and the Stream constructor holds the helpers in
 // node's order.
 //
+//
+// node's default byte high water mark on the system the tests run on: 16 KiB on Windows,
+// 64 KiB elsewhere.
+//
+const default_byte_mark: f64 = if (@import("builtin").os.tag == .windows) 16384 else 65536;
+
 test "stream classes, chains and helpers" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -1527,7 +1533,7 @@ test "node:stream module surface through NativeModules" {
     try expect_name_length(rt, try property(rt, readable, "from"), "from", 2);
     const get_mark = try property(rt, stream, "getDefaultHighWaterMark");
     const byte_mark = try nm_call(rt, get_mark, &.{false_value});
-    try nm_expect_number(byte_mark, 65536);
+    try nm_expect_number(byte_mark, default_byte_mark);
     const object_mark = try nm_call(rt, get_mark, &.{true_value});
     try nm_expect_number(object_mark, 16);
     const set_mark = try property(rt, stream, "setDefaultHighWaterMark");
@@ -1578,7 +1584,7 @@ test "stream construction defaults and options" {
     });
     try testing.expectEqual(true_value, try property(rt, readable, "readable"));
     try testing.expectEqual(false_value, try property(rt, readable, "readableObjectMode"));
-    try nm_expect_prop_number(rt, readable, "readableHighWaterMark", 65536);
+    try nm_expect_prop_number(rt, readable, "readableHighWaterMark", default_byte_mark);
     try nm_expect_prop_number(rt, readable, "readableLength", 0);
     try testing.expectEqual(null_value, try property(rt, readable, "readableFlowing"));
     try testing.expectEqual(false_value, try property(rt, readable, "readableEnded"));
@@ -1600,7 +1606,7 @@ test "stream construction defaults and options" {
     });
     try testing.expectEqual(true_value, try property(rt, writable, "writable"));
     try testing.expectEqual(false_value, try property(rt, writable, "writableObjectMode"));
-    try nm_expect_prop_number(rt, writable, "writableHighWaterMark", 65536);
+    try nm_expect_prop_number(rt, writable, "writableHighWaterMark", default_byte_mark);
     try nm_expect_prop_number(rt, writable, "writableLength", 0);
     try nm_expect_prop_number(rt, writable, "writableCorked", 0);
     try testing.expectEqual(false_value, try property(rt, writable, "writableFinished"));

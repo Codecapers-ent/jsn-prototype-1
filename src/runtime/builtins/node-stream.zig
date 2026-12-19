@@ -9103,7 +9103,9 @@ pub fn evaluate_stream(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "WebWritableStream", web_writable);
     const holders = try node_shared.make_weak_map(rt);
     node_shared.state_set(rt, state, "holders", holders);
-    node_shared.state_set(rt, state, "defaultHighWaterMark", value_module.from_number(65536));
+    // node's default byte high water mark is 16 KiB on Windows and 64 KiB elsewhere.
+    const default_mark: f64 = if (rt.platform.os == .windows) 16384 else 65536;
+    node_shared.state_set(rt, state, "defaultHighWaterMark", value_module.from_number(default_mark));
     node_shared.state_set(rt, state, "defaultObjectHighWaterMark", value_module.from_number(16));
     const stream = try create_stream_classes(rt, state);
     try node_modules.set_export(rt, index, "default", stream);

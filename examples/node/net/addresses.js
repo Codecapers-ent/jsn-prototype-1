@@ -14,7 +14,9 @@ list.addSubnet("192.168.0.0", 16);
 list.addAddress("::1", "ipv6");
 console.log(list.size, list.check("127.0.0.1"), list.check("10.0.0.5"));
 console.log(list.check("192.168.1.2"), list.check("8.8.8.8"), list.check("::1", "ipv6"));
-for (const rule of list.rules) {
+// node keeps single addresses in a hash map, so their order differs between systems;
+// sorted, the rules read the same everywhere.
+for (const rule of [...list.rules].sort()) {
   console.log(rule);
 }
 console.log(net.getDefaultAutoSelectFamily(), net.getDefaultAutoSelectFamilyAttemptTimeout());
