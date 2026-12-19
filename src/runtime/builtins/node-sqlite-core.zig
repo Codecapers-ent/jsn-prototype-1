@@ -7,6 +7,7 @@
 //
 
 const std = @import("std");
+const platform_module = @import("../platform.zig");
 
 const assert = std.debug.assert;
 
@@ -11942,12 +11943,24 @@ pub fn epoch_ms_to_datetime(epoch_ms: i64) DateTime {
 }
 
 //
-// Returns the current time in epoch milliseconds from the standard library clock, which the
-// date functions read for now and the current date and time keywords.
+// The platform whose wall clock the date functions read, set when the runtime opens a
+// database, so now reads the clock on macOS and Windows as well as on Linux. It is a copy, so
+// it outlives the runtime that set it.
+//
+pub var clock_platform: ?platform_module.Platform = null;
+
+//
+// Returns the current time in epoch milliseconds from the platform's wall clock, which the
+// date functions read for now and the current date and time keywords. Without a platform it
+// reads Linux's clock directly and gives 0 elsewhere.
 //
 pub fn current_epoch_ms() i64 {
     assert(@sizeOf(i64) == 8);
     assert(@alignOf(i64) >= 1);
+    if (clock_platform) |platform| {
+        const nanoseconds = platform_module.wall_clock_nanoseconds(&platform);
+        return @intCast(nanoseconds / 1000000);
+    }
     const builtin = @import("builtin");
     if (builtin.os.tag == .linux) {
         var time: std.os.linux.timespec = undefined;
