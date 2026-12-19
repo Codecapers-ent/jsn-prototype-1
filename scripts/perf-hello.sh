@@ -18,7 +18,8 @@ perf_test_start hello
 time_target_seconds=0.05
 #
 # 12 MiB leaves room for the Windows runner, which counts about 5 MiB more than Linux for the same
-# compile of hello.js, the runtime library file the compiler holds included.
+# compile of hello.js. The compiler copies the runtime library's machine code from its file as it
+# writes the executable, so the library's size adds little.
 #
 memory_target_kib=$((12 * 1024))
 

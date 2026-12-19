@@ -268,6 +268,18 @@ pub fn run(
         try __run_report_runtime_library_invalid(stderr, library_path, processor);
         return 1;
     }
+    const library_file = std.Io.Dir.cwd().openFile(io, library_path, .{}) catch |err| {
+        try __run_report_runtime_library_unreadable(stderr, library_path, @errorName(err));
+        return 1;
+    };
+    defer library_file.close(io);
+    var library_source_context: RuntimeLibrarySource = .{ .io = io, .file = library_file };
+    var library_source: executable_module.Source = .{
+        .base = library_bytes.ptr,
+        .context = &library_source_context,
+        .read_at = __run_read_library_at,
+    };
+    image.source = &library_source;
 
     var base_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const base_directory = base_directory_of(io, directory, &base_buffer);
@@ -438,25 +450,132 @@ pub const runtime_library_size_max: u32 = 256 * 1024 * 1024;
 
 //
 // Reads the runtime library file at `path`, an absolute path or one relative to the working
-// directory, and returns its bytes, owned by the caller, who frees them with `gpa`. The image
-// read from the bytes borrows them, so they stay alive until the compile has linked the
-// library into the generated binary.
+// directory, and returns a buffer of its size, owned by the caller, who frees it with `gpa`. The
+// image read from the bytes borrows them, so they stay alive until the compile has linked the
+// library into the generated binary. The bytes of the machine code segments are left unread,
+// because the linker copies them from the file as it writes the executable, so the compiler's
+// memory does not grow with the runtime library's code; a file that is not an ELF image is read
+// whole.
 //
 pub fn __run_read_runtime_library(
     gpa: Allocator,
     io: std.Io,
     path: []const u8,
-) std.Io.Dir.ReadFileAllocError![]u8 {
+) (std.Io.File.OpenError || std.Io.File.ReadPositionalError || std.Io.File.LengthError || error{ OutOfMemory, FileTooBig, EndOfStream })![]u8 {
     assert(path.len > 0);
     assert(runtime_library_size_max > 0);
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        gpa,
-        .limited(runtime_library_size_max),
-    );
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    const size = try file.length(io);
+    if (size > runtime_library_size_max) {
+        return error.FileTooBig;
+    }
+    const bytes = try gpa.alloc(u8, @intCast(size));
+    errdefer gpa.free(bytes);
+    var skipped: [8]Range = undefined;
+    const skip_count = try __run_machine_code_ranges(io, file, bytes, &skipped);
+    var offset: u64 = 0;
+    for (skipped[0..skip_count]) |range| {
+        try __run_read_range(io, file, bytes, offset, range.start);
+        offset = @max(offset, range.end);
+    }
+    try __run_read_range(io, file, bytes, offset, bytes.len);
     assert(bytes.len <= runtime_library_size_max);
     return bytes;
+}
+
+//
+// A span of file offsets, from `start` up to `end`.
+//
+pub const Range = struct { start: u64, end: u64 };
+
+//
+// Reads the ELF header and program headers of the runtime library into `bytes` and lists the
+// file spans of its machine code segments in `ranges`, in file order, returning how many. A
+// file that is not a 64-bit ELF image, or holds more such segments than `ranges` holds, lists
+// none, so it is read whole.
+//
+pub fn __run_machine_code_ranges(
+    io: std.Io,
+    file: std.Io.File,
+    bytes: []u8,
+    ranges: []Range,
+) (std.Io.File.ReadPositionalError || error{EndOfStream})!usize {
+    const header_size = @sizeOf(std.elf.Elf64.Ehdr);
+    if (bytes.len < header_size) {
+        return 0;
+    }
+    try __run_read_range(io, file, bytes, 0, header_size);
+    if (!std.mem.eql(u8, bytes[0..4], std.elf.MAGIC) or bytes[std.elf.EI.CLASS] != std.elf.ELFCLASS64) {
+        return 0;
+    }
+    const header = std.mem.bytesToValue(std.elf.Elf64.Ehdr, bytes[0..header_size]);
+    const entry_size: u64 = @sizeOf(std.elf.Elf64.Phdr);
+    const table_end = header.phoff + entry_size * header.phnum;
+    if (header.phentsize != entry_size or table_end > bytes.len) {
+        return 0;
+    }
+    try __run_read_range(io, file, bytes, header.phoff, table_end);
+    var count: usize = 0;
+    var index: u64 = 0;
+    while (index < header.phnum) : (index += 1) {
+        const at = header.phoff + index * entry_size;
+        const program = std.mem.bytesToValue(std.elf.Elf64.Phdr, bytes[at..][0..entry_size]);
+        const is_code = program.type == .LOAD and program.flags.X;
+        if (!is_code or program.filesz == 0) {
+            continue;
+        }
+        const end = program.offset + program.filesz;
+        // Code that overlaps the headers, or a span out of order or out of the file, is read.
+        if (program.offset < table_end or end > bytes.len or count == ranges.len) {
+            return 0;
+        }
+        if (count > 0 and program.offset < ranges[count - 1].end) {
+            return 0;
+        }
+        ranges[count] = .{ .start = program.offset, .end = end };
+        count += 1;
+    }
+    return count;
+}
+
+//
+// Reads the file's bytes from `start` up to `end` into the same span of `bytes`.
+//
+pub fn __run_read_range(
+    io: std.Io,
+    file: std.Io.File,
+    bytes: []u8,
+    start: u64,
+    end: u64,
+) (std.Io.File.ReadPositionalError || error{EndOfStream})!void {
+    if (end <= start) {
+        return;
+    }
+    const target = bytes[@intCast(start)..@intCast(end)];
+    const read = try file.readPositionalAll(io, target, start);
+    if (read != target.len) {
+        return error.EndOfStream;
+    }
+}
+
+//
+// The runtime library file the linker copies machine code from as it writes the executable:
+// the file, open for reading, and the io it is read through.
+//
+pub const RuntimeLibrarySource = struct {
+    io: std.Io,
+    file: std.Io.File,
+};
+
+//
+// Reads `buffer.len` bytes of the runtime library from `offset`, for executable.Source; false
+// when the file gives fewer.
+//
+pub fn __run_read_library_at(context: *anyopaque, offset: u64, buffer: []u8) bool {
+    const library: *RuntimeLibrarySource = @ptrCast(@alignCast(context));
+    const read = library.file.readPositionalAll(library.io, buffer, offset) catch return false;
+    return read == buffer.len;
 }
 
 //

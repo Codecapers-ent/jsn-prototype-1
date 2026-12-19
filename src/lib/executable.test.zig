@@ -142,3 +142,58 @@ test "write_executable hands the writer a large part a chunk at a time" {
     try testing.expectEqual(executable.size, largest_write.total);
     try testing.expectEqual(executable_module.write_chunk_length, largest_write.largest);
 }
+
+//
+// A source that reads from `file`, a byte string standing for the runtime library file, and
+// fails for any read that reaches past `readable`.
+//
+const TestSource = struct {
+    file: []const u8,
+    readable: usize,
+
+    fn read_at(context: *anyopaque, offset: u64, buffer: []u8) bool {
+        const source: *TestSource = @ptrCast(@alignCast(context));
+        if (offset + buffer.len > source.readable) {
+            return false;
+        }
+        @memcpy(buffer, source.file[@intCast(offset)..][0..buffer.len]);
+        return true;
+    }
+};
+
+test "a part with a source is read from the source when read back and written" {
+    const gpa = testing.allocator;
+    var unread: [8]u8 = @splat(0xaa);
+    var context: TestSource = .{ .file = "01234567", .readable = 8 };
+    var source: executable_module.Source = .{
+        .base = &unread,
+        .context = &context,
+        .read_at = TestSource.read_at,
+    };
+    var executable: Executable = .{};
+    defer executable_module.free_executable(gpa, &executable);
+    try executable_module.add_part(gpa, &executable, 0, "ab");
+    try executable_module.add_source_part(gpa, &executable, 4, unread[3..7], &source);
+    try executable_module.add_source_part(gpa, &executable, 8, unread[0..0], &source);
+    executable_module.extend_executable(&executable, 10);
+    try testing.expectEqual(@as(usize, 2), executable.parts.items.len);
+
+    const bytes = try executable_module.executable_bytes(gpa, &executable);
+    defer gpa.free(bytes);
+    try testing.expectEqualSlices(u8, "ab\x00\x003456\x00\x00", bytes);
+
+    var written: [16]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&written);
+    try executable_module.write_executable(&executable, &writer);
+    try testing.expectEqualSlices(u8, "ab\x00\x003456\x00\x00", writer.buffered());
+    try testing.expect(!source.failed);
+
+    // A source that cannot be read gives zeros when read back, and writing reports it.
+    context.readable = 4;
+    var buffer: [4]u8 = undefined;
+    _ = executable_module.read_range(&executable, 0, 4, &buffer);
+    try testing.expectEqualSlices(u8, "\x00\x00\x00\x00", &buffer);
+    try testing.expect(source.failed);
+    var refused: std.Io.Writer = .fixed(&written);
+    try testing.expectError(error.WriteFailed, executable_module.write_executable(&executable, &refused));
+}

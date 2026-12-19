@@ -34,7 +34,7 @@ In `src/runtime`, the executable side:
 
 ## The runtime image
 
-The runtime is compiled once per processor, not once per target. `build.zig` builds `src/runtime/runtime.zig` for `freestanding` into a static, position-independent ELF executable, always with `ReleaseFast`, whatever `-Doptimize` says, because every compiled program runs it. That executable is the runtime library file: the compiler reads its bytes from disk at compile time and the linker places its segments in the generated binary, so the library is linked in as native code and the generated binary needs no library file beside it when it runs. The options keep the code free of anything an operating system would have to supply:
+The runtime is compiled once per processor, not once per target. `build.zig` builds `src/runtime/runtime.zig` for `freestanding` into a static, position-independent ELF executable, always with `ReleaseFast`, whatever `-Doptimize` says, because every compiled program runs it. That executable is the runtime library file: the compiler reads its headers, symbols, relocations and data from disk at compile time and the linker places its segments in the generated binary, copying the machine code segments from the file as it writes the binary rather than holding them in memory, so the compiler's memory does not grow with the runtime's code, so the library is linked in as native code and the generated binary needs no library file beside it when it runs. The options keep the code free of anything an operating system would have to supply:
 
 - `single_threaded`, so there is no thread-local storage.
 - No stack protector, because it reads its canary from thread-local storage.
