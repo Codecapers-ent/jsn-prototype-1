@@ -658,6 +658,12 @@ test "escape sequences match node's cursor functions" {
 // prototype method called with a plain receiver and an environment object.
 //
 //
+// The error number a handle gives for ENOTTY: libuv's Windows code there, and the
+// negated errno elsewhere.
+//
+const enotty: f64 = if (builtin.os.tag == .windows) -4029 else -25;
+
+//
 // Whether getColorDepth gives its depth from the environment pairs before
 // it checks the platform: where FORCE_COLOR is set, NODE_DISABLE_COLORS or
 // NO_COLOR is set and not empty, or TERM is dumb.
@@ -978,7 +984,7 @@ test "a read stream holds isRaw and rawMode" {
         "The argument 'mode' must be true, false, 'raw', or 'io'. Received 'x'",
     );
     const failing = make_handle(rt, state);
-    try node_shared.set_property(rt, failing, "errorValue", value_module.from_number(-25));
+    try node_shared.set_property(rt, failing, "errorValue", value_module.from_number(enotty));
     try node_shared.set_property(rt, stream, "_handle", failing);
     const raw = try node_shared.call_method(
         rt,
@@ -1133,7 +1139,7 @@ test "a write stream gives size, colour and cursor sequences" {
     var emitted = try property(rt, stream, "emitted");
     try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, emitted));
     try expect_text(rt, try entry_at(rt, try entry_at(rt, emitted, 0), 0), "resize");
-    try node_shared.set_property(rt, handle, "errorValue", value_module.from_number(-25));
+    try node_shared.set_property(rt, handle, "errorValue", value_module.from_number(enotty));
     _ = try node_shared.call_method(rt, stream, "_refreshSize", &.{});
     emitted = try property(rt, stream, "emitted");
     try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, emitted));

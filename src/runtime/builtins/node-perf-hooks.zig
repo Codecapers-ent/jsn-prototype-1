@@ -4302,6 +4302,7 @@ pub fn make_plain_function_named(
 // functions make the instances.
 //
 pub fn create_histogram_classes(rt: *Runtime, state: Value) Thrown!void {
+    node_histogram.note_platform(rt);
     assert(value_module.is_object(state));
     const histogram = create_histogram_class(rt, state);
     node_shared.state_set(rt, state, "Histogram", histogram);

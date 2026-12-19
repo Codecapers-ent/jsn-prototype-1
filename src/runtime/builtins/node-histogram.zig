@@ -17,6 +17,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const bigint = @import("../bigint.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
@@ -116,6 +117,7 @@ pub fn evaluate_histogram(rt: *Runtime, index: u64) Thrown!void {
 // error constructors and validators the module reads.
 //
 pub fn create_histogram_classes(rt: *Runtime, state: Value) Thrown!void {
+    note_platform(rt);
     node_shared.state_set(rt, state, "kHandle", symbol.create_symbol(rt, node_shared.text_value(rt, "kHandle")));
     node_shared.state_set(rt, state, "kRecordable", symbol.create_symbol(rt, node_shared.text_value(rt, "kRecordable")));
     node_shared.state_set(rt, state, "kStore", symbol.create_private_name(rt, node_shared.text_value(rt, "#store")));
@@ -368,6 +370,33 @@ pub fn exp_rounded(y: f64) f64 {
 }
 
 //
+// Whether the native histogram node runs here rounds a multiply and the add after it
+// once: GCC builds node for Linux on aarch64 with floating-point contraction, which
+// turns each a * b + c of the statistics and moving averages into one fused
+// multiply-add, so the last digits differ from the x86_64 and macOS builds, which
+// round twice. note_platform sets it when a histogram module is made.
+//
+pub var fuses_multiply_add: bool = false;
+
+//
+// Notes whether this platform's node fuses a multiply and an add, for multiply_add.
+//
+pub fn note_platform(rt: *Runtime) void {
+    fuses_multiply_add = builtin.cpu.arch == .aarch64 and rt.platform.os == .linux;
+}
+
+//
+// Returns a * b + c as node's native histogram works it out on this platform: rounded
+// once where its build fuses the two, and twice where it does not.
+//
+pub fn multiply_add(a: f64, b: f64, c: f64) f64 {
+    if (fuses_multiply_add) {
+        return @mulAdd(f64, a, b, c);
+    }
+    return a * b + c;
+}
+
+//
 // Folds a recorded value into the moving averages, Histogram::UpdateEwma.
 //
 pub fn update_ewma(store: *Store, value: f64) void {
@@ -386,11 +415,11 @@ pub fn update_ewma(store: *Store, value: f64) void {
     }
     const alpha = store.ewma_alpha;
     const diff = value - store.ewma_mean;
-    store.ewma_mean += alpha * diff;
-    store.ewma_variance = (1.0 - alpha) * (store.ewma_variance + alpha * diff * diff);
+    store.ewma_mean = multiply_add(alpha, diff, store.ewma_mean);
+    store.ewma_variance = (1.0 - alpha) * multiply_add(alpha * diff, diff, store.ewma_variance);
     if (store.threshold > 0) {
         const exceeded: f64 = if (value > threshold) 1.0 else 0.0;
-        store.ewma_error_rate += alpha * (exceeded - store.ewma_error_rate);
+        store.ewma_error_rate = multiply_add(alpha, exceeded - store.ewma_error_rate, store.ewma_error_rate);
     }
 }
 
@@ -588,8 +617,8 @@ pub fn moments(store: *Store, power: u32) struct { variance: f64, moment: f64 } 
         const dev = @as(f64, @floatFromInt(hdr.median_equivalent_value(h.header, iter.value))) - mean;
         const d2 = dev * dev;
         const count: f64 = @floatFromInt(iter.count);
-        m2 += count * d2;
-        mp += count * (if (power == 3) d2 * dev else d2 * d2);
+        m2 = multiply_add(count, d2, m2);
+        mp = multiply_add(count * d2, if (power == 3) dev else d2, mp);
     }
     const n: f64 = @floatFromInt(store.header.total_count);
     return .{ .variance = m2 / n, .moment = mp / n };

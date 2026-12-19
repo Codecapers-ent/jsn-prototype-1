@@ -257,6 +257,38 @@ test "a histogram's range, half-life and threshold give its exceeds and moving a
     try testing.expectEqual(@as(i64, 2), node_histogram.bigint_to_int64(exceeds).?);
 }
 
+test "a fused multiply-add gives the digits node's aarch64 Linux build gives" {
+    //
+    // GCC fuses each a * b + c of node's statistics and moving averages on aarch64
+    // Linux; with fuses_multiply_add set, the readings are node's there.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_module(rt);
+    node_histogram.fuses_multiply_add = true;
+    defer node_histogram.note_platform(rt);
+    const histogram = try value_of(create(rt, state, undefined_value));
+    for ([_]f64{ 1, 2, 3, 1000, 2047, 2048, 2049, 123456, 1e12, 5 }) |item| {
+        try record(rt, histogram, number(item));
+    }
+    try testing.expectEqual(@as(f64, 2.6666666666665924), try number_field(rt, histogram, "skewness"));
+    try testing.expectEqual(@as(f64, 5.111111111110878), try number_field(rt, histogram, "kurtosis"));
+    const options = try options_of(rt, &.{
+        .{ "highest", number(100) },
+        .{ "figures", number(2) },
+        .{ "halfLife", number(2) },
+        .{ "threshold", number(10) },
+    });
+    const limited = try value_of(create(rt, state, options));
+    for ([_]f64{ 5, 50, 101, 200, 7, 99 }) |item| {
+        try record(rt, limited, number(item));
+    }
+    try testing.expectEqual(@as(f64, 39.5362735541403), try number_field(rt, limited, "ewmaMean"));
+    try testing.expectEqual(@as(f64, 41.141622495990866), try number_field(rt, limited, "ewmaStddev"));
+}
+
 test "add, subtract, recordCorrected and recordDelta change the counts as node's do" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
