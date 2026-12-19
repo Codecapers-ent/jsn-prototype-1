@@ -1221,7 +1221,7 @@ pub const InsertSource = union(enum) {
 
 //
 // An insert or replace statement with its conflict mode, target table, optional column list,
-// row source, optional upsert clause and optional returning columns.
+// row source, upsert clauses in order and optional returning columns.
 //
 pub const InsertStmt = struct {
     ctes: []Cte,
@@ -1232,7 +1232,7 @@ pub const InsertStmt = struct {
     alias: ?[]u8,
     columns: ?[][]u8,
     source: InsertSource,
-    upsert: ?Upsert,
+    upserts: []Upsert,
     returning: ?[]ResultColumn,
 };
 
@@ -3663,9 +3663,10 @@ pub fn stmt_kind_deinit(allocator: std.mem.Allocator, kind: *StmtKind) void {
                 .select => |select| select_deinit(allocator, select),
                 .default_values => {},
             }
-            if (insert.upsert) |*upsert| {
+            for (insert.upserts) |*upsert| {
                 upsert_deinit(allocator, upsert);
             }
+            allocator.free(insert.upserts);
             if (insert.returning) |returning| {
                 result_columns_deinit(allocator, returning);
             }
@@ -6278,8 +6279,12 @@ pub fn parse_set_clauses(parser: *Parser) Error![]SetClause {
         sets.deinit(allocator);
     }
     while (true) {
-        if (parser_at_symbol(parser, "(")) {
-            return fail(parser.database, 1, "row value misused", .{});
+        if (parser_eat_symbol(parser, "(")) {
+            try parse_set_row_value(parser, &sets);
+            if (!parser_eat_symbol(parser, ",")) {
+                break;
+            }
+            continue;
         }
         const column = try parser_parse_name(parser);
         errdefer allocator.free(column);
@@ -6295,6 +6300,89 @@ pub fn parse_set_clauses(parser: *Parser) Error![]SetClause {
         }
     }
     return sets.toOwnedSlice(allocator);
+}
+
+//
+// Reads a row value assignment after its opening parenthesis, `(a, b) = (x, y)`, and adds a
+// set clause for each column with its value in order. The value list must give as many
+// values as there are columns, as SQLite checks. A subquery on the right, which SQLite
+// splits across the columns, is refused as a misused row value.
+//
+pub fn parse_set_row_value(parser: *Parser, sets: *std.ArrayList(SetClause)) Error!void {
+    assert(parser.position < parser.tokens.len);
+    const allocator = parser.database.allocator;
+    var columns: std.ArrayList([]u8) = .empty;
+    defer {
+        for (columns.items) |column| {
+            allocator.free(column);
+        }
+        columns.deinit(allocator);
+    }
+    while (true) {
+        const column = try parser_parse_name(parser);
+        errdefer allocator.free(column);
+        try columns.append(allocator, column);
+        if (!parser_eat_symbol(parser, ",")) {
+            break;
+        }
+    }
+    try parser_expect_symbol(parser, ")");
+    try parser_expect_symbol(parser, "=");
+    var values: std.ArrayList(*Expr) = .empty;
+    defer {
+        for (values.items) |value| {
+            expr_deinit(allocator, value);
+        }
+        values.deinit(allocator);
+    }
+    if (parser_at_symbol(parser, "(") and !parser_next_is_select(parser)) {
+        parser.position += 1;
+        while (true) {
+            const value = try parse_expr(parser);
+            errdefer expr_deinit(allocator, value);
+            try values.append(allocator, value);
+            if (!parser_eat_symbol(parser, ",")) {
+                break;
+            }
+        }
+        try parser_expect_symbol(parser, ")");
+    } else if (parser_at_symbol(parser, "(")) {
+        return fail(parser.database, 1, "row value misused", .{});
+    } else {
+        const value = try parse_expr(parser);
+        errdefer expr_deinit(allocator, value);
+        try values.append(allocator, value);
+    }
+    if (values.items.len != columns.items.len) {
+        return fail(
+            parser.database,
+            1,
+            "{d} columns assigned {d} values",
+            .{ columns.items.len, values.items.len },
+        );
+    }
+    try sets.ensureUnusedCapacity(allocator, columns.items.len);
+    for (columns.items, values.items) |column, value| {
+        sets.appendAssumeCapacity(.{ .column = column, .expr = value });
+    }
+    columns.clearRetainingCapacity();
+    values.clearRetainingCapacity();
+}
+
+//
+// Returns whether the token after the current one starts a SELECT or VALUES, as after the
+// opening parenthesis of a subquery.
+//
+pub fn parser_next_is_select(parser: *Parser) bool {
+    assert(parser.position < parser.tokens.len);
+    const saved = parser.position;
+    defer parser.position = saved;
+    parser.position += 1;
+    if (parser.position >= parser.tokens.len) {
+        return false;
+    }
+    return parser_at_keyword(parser, "SELECT") or parser_at_keyword(parser, "VALUES") or
+        parser_at_keyword(parser, "WITH");
 }
 
 //
@@ -6399,48 +6487,21 @@ pub fn parse_insert_statement(
         .select => |select| select_deinit(allocator, select),
         .default_values => {},
     };
-    var upsert: ?Upsert = null;
-    if (parser_eat_keyword(parser, "ON")) {
-        try parser_expect_keyword(parser, "CONFLICT");
-        var target: ?[][]u8 = null;
-        var target_where: ?*Expr = null;
-        if (parser_eat_symbol(parser, "(")) {
-            target = try parse_indexed_column_names(parser);
-            try parser_expect_symbol(parser, ")");
-            if (parser_eat_keyword(parser, "WHERE")) {
-                target_where = try parse_expr(parser);
-            }
+    var upserts: std.ArrayList(Upsert) = .empty;
+    errdefer {
+        for (upserts.items) |*clause| {
+            upsert_deinit(allocator, clause);
         }
-        errdefer if (target) |list| string_list_deinit(allocator, list);
-        errdefer if (target_where) |expr| expr_deinit(allocator, expr);
-        try parser_expect_keyword(parser, "DO");
-        if (parser_eat_keyword(parser, "NOTHING")) {
-            upsert = .{
-                .target = target,
-                .target_where = target_where,
-                .update = false,
-                .sets = try allocator.alloc(SetClause, 0),
-                .where_expr = null,
-            };
-        } else {
-            try parser_expect_keyword(parser, "UPDATE");
-            try parser_expect_keyword(parser, "SET");
-            const sets = try parse_set_clauses(parser);
-            errdefer set_clauses_deinit(allocator, sets);
-            var where_expr: ?*Expr = null;
-            if (parser_eat_keyword(parser, "WHERE")) {
-                where_expr = try parse_expr(parser);
-            }
-            upsert = .{
-                .target = target,
-                .target_where = target_where,
-                .update = true,
-                .sets = sets,
-                .where_expr = where_expr,
-            };
+        upserts.deinit(allocator);
+    }
+    while (parser_eat_keyword(parser, "ON")) {
+        try parser_expect_keyword(parser, "CONFLICT");
+        const clause = try parse_upsert_clause(parser);
+        try upserts.append(allocator, clause);
+        if (clause.target == null) {
+            break;
         }
     }
-    errdefer if (upsert) |*clause| upsert_deinit(allocator, clause);
     const returning = try parse_returning(parser);
     errdefer if (returning) |columns_list| result_columns_deinit(allocator, columns_list);
     return .{
@@ -6453,9 +6514,56 @@ pub fn parse_insert_statement(
             .alias = alias,
             .columns = columns,
             .source = source,
-            .upsert = upsert,
+            .upserts = try upserts.toOwnedSlice(allocator),
             .returning = returning,
         },
+    };
+}
+
+//
+// Reads one upsert clause after its ON CONFLICT: the optional conflict target with its
+// WHERE, then DO NOTHING or DO UPDATE SET with its WHERE. Only the last clause of an insert
+// may leave out the target, so the caller reads no further clause after one without it.
+// The caller frees the clause with upsert_deinit.
+//
+pub fn parse_upsert_clause(parser: *Parser) Error!Upsert {
+    assert(parser.position < parser.tokens.len);
+    const allocator = parser.database.allocator;
+    var target: ?[][]u8 = null;
+    var target_where: ?*Expr = null;
+    errdefer if (target) |list| string_list_deinit(allocator, list);
+    errdefer if (target_where) |expr| expr_deinit(allocator, expr);
+    if (parser_eat_symbol(parser, "(")) {
+        target = try parse_indexed_column_names(parser);
+        try parser_expect_symbol(parser, ")");
+        if (parser_eat_keyword(parser, "WHERE")) {
+            target_where = try parse_expr(parser);
+        }
+    }
+    try parser_expect_keyword(parser, "DO");
+    if (parser_eat_keyword(parser, "NOTHING")) {
+        return .{
+            .target = target,
+            .target_where = target_where,
+            .update = false,
+            .sets = try allocator.alloc(SetClause, 0),
+            .where_expr = null,
+        };
+    }
+    try parser_expect_keyword(parser, "UPDATE");
+    try parser_expect_keyword(parser, "SET");
+    const sets = try parse_set_clauses(parser);
+    errdefer set_clauses_deinit(allocator, sets);
+    var where_expr: ?*Expr = null;
+    if (parser_eat_keyword(parser, "WHERE")) {
+        where_expr = try parse_expr(parser);
+    }
+    return .{
+        .target = target,
+        .target_where = target_where,
+        .update = true,
+        .sets = sets,
+        .where_expr = where_expr,
     };
 }
 
@@ -11579,8 +11687,10 @@ pub const PrintfSpec = struct {
 };
 
 //
-// Formats values into a printf format text the way SQLite printf does for the common
-// conversions, with width, precision and flags. The caller frees the returned text.
+// Formats values into a printf format text the way SQLite printf does, with width,
+// precision and flags. %n takes no value and writes nothing, %p is upper-case hexadecimal with a 0x prefix,
+// %r an ordinal number, and a conversion SQLite does not know ends the output there. The
+// caller frees the returned text.
 //
 pub fn printf_format(
     env: *const EvalEnv,
@@ -11705,6 +11815,16 @@ pub fn printf_format(
             try append_printf_piece(allocator, &out, spec, "%", false);
             continue;
         }
+        if (spec.conversion == 'n') {
+            continue;
+        }
+        if (std.mem.indexOfScalar(u8, "diuxXofeEgGszcqQwrp", spec.conversion) == null) {
+            break;
+        }
+        const pointer = spec.conversion == 'p';
+        if (pointer) {
+            spec.conversion = 'X';
+        }
         var value: Value = .null;
         if (arg_index < args.len) {
             value = args[arg_index];
@@ -11712,7 +11832,10 @@ pub fn printf_format(
         }
         const piece = try printf_piece(env, spec, value);
         defer allocator.free(piece);
-        const numeric = std.mem.indexOfScalar(u8, "diouxXeEfFgG", spec.conversion) != null;
+        if (pointer and std.mem.startsWith(u8, piece, "0X")) {
+            piece[1] = 'x';
+        }
+        const numeric = std.mem.indexOfScalar(u8, "diouxXeEfgGr", spec.conversion) != null;
         try append_printf_piece(allocator, &out, spec, piece, numeric);
     }
     return out.toOwnedSlice(allocator);
@@ -11863,7 +11986,32 @@ pub fn printf_piece(env: *const EvalEnv, spec: PrintfSpec, value: Value) Error![
                 body_text,
             });
         },
-        'f', 'F', 'e', 'E', 'g', 'G' => {
+        'r' => {
+            var integer: i64 = 0;
+            if (value != .null) {
+                integer = value_to_integer(value) orelse 0;
+            }
+            const magnitude: u64 = @abs(integer);
+            var sign: []const u8 = "";
+            if (integer < 0) {
+                sign = "-";
+            } else if (spec.plus_sign) {
+                sign = "+";
+            } else if (spec.space_sign) {
+                sign = " ";
+            }
+            var suffix_place = magnitude % 10;
+            if (suffix_place >= 4 or (magnitude / 10) % 10 == 1) {
+                suffix_place = 0;
+            }
+            const suffixes = [_][]const u8{ "th", "st", "nd", "rd" };
+            return std.fmt.allocPrint(
+                allocator,
+                "{s}{d}{s}",
+                .{ sign, magnitude, suffixes[@intCast(suffix_place)] },
+            );
+        },
+        'f', 'e', 'E', 'g', 'G' => {
             var number: f64 = 0;
             if (value != .null) {
                 number = value_to_real(value).?;
@@ -11933,9 +12081,7 @@ pub fn printf_piece(env: *const EvalEnv, spec: PrintfSpec, value: Value) Error![
             }
             return out.toOwnedSlice(allocator);
         },
-        else => {
-            return allocator.dupe(u8, &.{ '%', spec.conversion });
-        },
+        else => unreachable,
     }
 }
 
@@ -11958,7 +12104,7 @@ pub fn printf_float_piece(
         precision = 100;
     }
     var body: []u8 = undefined;
-    if (spec.conversion == 'f' or spec.conversion == 'F') {
+    if (spec.conversion == 'f') {
         body = try render_fixed(allocator, number, @intCast(precision));
     } else {
         if (spec.conversion == 'e' or spec.conversion == 'E') {
@@ -11981,7 +12127,7 @@ pub fn printf_float_piece(
     }
     defer allocator.free(body);
     var upper = body;
-    if (spec.conversion == 'E' or spec.conversion == 'F' or spec.conversion == 'G') {
+    if (spec.conversion == 'E' or spec.conversion == 'G') {
         upper = try allocator.dupe(u8, body);
         for (upper) |*byte| {
             byte.* = std.ascii.toUpper(byte.*);
@@ -18607,6 +18753,11 @@ pub fn describe_insert(env: *const EvalEnv, insert: *const InsertStmt) Error!Rel
     const table = &env.database.tables.items[position];
     const mapping = try insert_column_mapping(env, table, insert);
     defer allocator.free(mapping);
+    if (insert.upserts.len > 0) {
+        const constraints = try table_unique_constraints(env, table);
+        defer unique_constraints_deinit(allocator, constraints);
+        try check_upsert_targets(env, table, constraints, insert.upserts);
+    }
     switch (insert.source) {
         .values => |rows| {
             for (rows) |row| {
@@ -18870,12 +19021,11 @@ pub fn insert_one_row(
         }
     }
     if (conflicts.items.len > 0) {
-        if (insert.upsert) |*upsert| {
+        if (insert.upserts.len > 0) {
             const handled = try handle_upsert_conflict(
                 env,
                 table_position,
                 insert,
-                upsert,
                 cols,
                 constraints,
                 conflicts.items,
@@ -18962,15 +19112,16 @@ pub const ConflictHit = struct {
 };
 
 //
-// Handles an insert conflict under an upsert clause: DO NOTHING skips the row and DO UPDATE
-// rewrites the conflicting row from the assignments, reading the candidate through the
-// excluded qualifier. A conflict outside the arbiter target is the usual unique error.
+// Handles an insert conflict under the insert's upsert clauses: the first clause in order
+// whose target names a broken constraint, or a last clause without a target, takes the
+// conflict, where it falls on the first broken constraint. DO NOTHING skips the row and DO
+// UPDATE rewrites the conflicting row from the assignments, reading the candidate through
+// the excluded qualifier. A conflict no clause takes is the usual unique error.
 //
 pub fn handle_upsert_conflict(
     env: *const EvalEnv,
     table_position: usize,
     insert: *const InsertStmt,
-    upsert: *const Upsert,
     cols: []const RelCol,
     constraints: []const UniqueConstraint,
     conflicts: []const ConflictHit,
@@ -18980,55 +19131,36 @@ pub fn handle_upsert_conflict(
 ) Error!?i64 {
     assert(insert.name.len > 0);
     assert(env.database.page_size >= 512);
+    assert(conflicts.len > 0);
     const allocator = env.database.allocator;
     const table = &env.database.tables.items[table_position];
+    try check_upsert_targets(env, table, constraints, insert.upserts);
     var arbiter_hit: ?ConflictHit = null;
-    if (upsert.target) |target| {
-        for (conflicts) |hit| {
-            if (hit.constraint_index) |constraint_index| {
-                if (constraint_matches_target(table, &constraints[constraint_index], target)) {
+    var chosen: ?*const Upsert = null;
+    for (insert.upserts) |*clause| {
+        if (clause.target) |target| {
+            for (conflicts) |hit| {
+                if (upsert_target_matches_hit(table, constraints, target, hit)) {
                     arbiter_hit = hit;
-                }
-            } else {
-                if (target.len == 1 and is_rowid_name(target[0])) {
-                    arbiter_hit = hit;
-                }
-                if (table_ipk_index(table)) |ipk_index| {
-                    if (target.len == 1 and
-                        std.ascii.eqlIgnoreCase(target[0], table.columns[ipk_index].name))
-                    {
-                        arbiter_hit = hit;
-                    }
+                    break;
                 }
             }
+        } else {
+            arbiter_hit = conflicts[0];
         }
-        if (arbiter_hit == null) {
-            var any_match = false;
-            for (constraints) |*constraint| {
-                if (constraint_matches_target(table, constraint, target)) {
-                    any_match = true;
-                }
-            }
-            if (!any_match) {
-                return fail(
-                    env.database,
-                    1,
-                    "ON CONFLICT clause does not match any PRIMARY KEY or index",
-                    .{},
-                );
-            }
-            const hit = conflicts[0];
-            if (hit.constraint_index) |constraint_index| {
-                return unique_conflict_error(env, table, &constraints[constraint_index]);
-            }
-            return fail(env.database, 2579, "UNIQUE constraint failed: {s}.rowid", .{table.name});
+        if (arbiter_hit != null) {
+            chosen = clause;
+            break;
         }
-    } else {
-        if (upsert.update) {
-            return fail(env.database, 1, "ON CONFLICT DO UPDATE requires a conflict target", .{});
-        }
-        return null;
     }
+    if (arbiter_hit == null) {
+        const hit = conflicts[0];
+        if (hit.constraint_index) |constraint_index| {
+            return unique_conflict_error(env, table, &constraints[constraint_index]);
+        }
+        return fail(env.database, 2579, "UNIQUE constraint failed: {s}.rowid", .{table.name});
+    }
+    const upsert = chosen.?;
     const hit = arbiter_hit.?;
     if (!upsert.update) {
         return null;
@@ -19176,6 +19308,113 @@ pub fn handle_upsert_conflict(
 //
 // Returns whether a unique constraint covers exactly the columns an upsert target names.
 //
+// Returns whether an upsert target names the constraint a conflict hit is on: a unique
+// constraint with exactly the target's columns, or the rowid or the INTEGER PRIMARY KEY
+// column for a rowid conflict.
+//
+pub fn upsert_target_matches_hit(
+    table: *const Table,
+    constraints: []const UniqueConstraint,
+    target: []const []const u8,
+    hit: ConflictHit,
+) bool {
+    assert(target.len > 0);
+    if (hit.constraint_index) |constraint_index| {
+        return constraint_matches_target(table, &constraints[constraint_index], target);
+    }
+    return target_names_rowid(table, target);
+}
+
+//
+// Returns whether an upsert target is the rowid alone, by a rowid name or by the name of
+// the INTEGER PRIMARY KEY column.
+//
+pub fn target_names_rowid(table: *const Table, target: []const []const u8) bool {
+    assert(target.len > 0);
+    if (target.len != 1) {
+        return false;
+    }
+    if (is_rowid_name(target[0])) {
+        return true;
+    }
+    if (table_ipk_index(table)) |ipk_index| {
+        return std.ascii.eqlIgnoreCase(target[0], table.columns[ipk_index].name);
+    }
+    return false;
+}
+
+//
+// Fails as SQLite does when an upsert target names no PRIMARY KEY or UNIQUE constraint of
+// the table. With more than one clause the error names the clause by its place.
+//
+pub fn check_upsert_targets(
+    env: *const EvalEnv,
+    table: *const Table,
+    constraints: []const UniqueConstraint,
+    upserts: []const Upsert,
+) Error!void {
+    assert(table.name.len > 0);
+    for (upserts, 1..) |clause, place| {
+        const target = clause.target orelse continue;
+        var matched = target_names_rowid(table, target);
+        for (constraints) |*constraint| {
+            if (constraint_matches_target(table, constraint, target)) {
+                matched = true;
+            }
+        }
+        if (matched) {
+            continue;
+        }
+        if (upserts.len == 1) {
+            return fail(
+                env.database,
+                1,
+                "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint",
+                .{},
+            );
+        }
+        const suffix = ordinal_suffix(place);
+        return fail(
+            env.database,
+            1,
+            "{d}{s} ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint",
+            .{ place, suffix },
+        );
+    }
+}
+
+//
+// Returns the English ordinal suffix of a place number: st, nd, rd or th.
+//
+pub fn ordinal_suffix(place: usize) []const u8 {
+    assert(place > 0);
+    const tens = place % 100;
+    if (tens >= 11 and tens <= 13) {
+        return "th";
+    }
+    return switch (place % 10) {
+        1 => "st",
+        2 => "nd",
+        3 => "rd",
+        else => "th",
+    };
+}
+
+//
+// Returns whether `name` is among `names`, compared as SQLite compares names, without
+// regard to case.
+//
+pub fn name_in_list(names: []const []const u8, name: []const u8) bool {
+    assert(name.len > 0);
+    for (names) |entry| {
+        if (std.ascii.eqlIgnoreCase(entry, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+//
 pub fn constraint_matches_target(
     table: *const Table,
     constraint: *const UniqueConstraint,
@@ -19187,11 +19426,11 @@ pub fn constraint_matches_target(
         if (index.columns.len != target.len) {
             return false;
         }
-        for (index.columns, 0..) |column, position| {
+        for (index.columns) |column| {
             if (column.name == null) {
                 return false;
             }
-            if (!std.ascii.eqlIgnoreCase(column.name.?, target[position])) {
+            if (!name_in_list(target, column.name.?)) {
                 return false;
             }
         }
@@ -19200,8 +19439,8 @@ pub fn constraint_matches_target(
     if (constraint.columns.len != target.len) {
         return false;
     }
-    for (constraint.columns, 0..) |column_index, position| {
-        if (!std.ascii.eqlIgnoreCase(table.columns[column_index].name, target[position])) {
+    for (constraint.columns) |column_index| {
+        if (!name_in_list(target, table.columns[column_index].name)) {
             return false;
         }
     }
