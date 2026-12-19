@@ -4009,3 +4009,106 @@ test "sqlite views, checks and indexes keep every expression kind across a rollb
     try expect_prepare_or_exec_error(database, "SELECT xa.v || ya.v || v FROM xa, ya JOIN za USING (v)");
     try expect_rows(database, "SELECT count(*) FROM xa JOIN ya ON 1 JOIN za USING (v)", &.{"1"});
 }
+
+test "sqlite updates, drops, upserts, dates and printf follow node's SQLite" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec("CREATE TABLE q1(id INTEGER PRIMARY KEY, u UNIQUE, w)");
+    try database.exec("INSERT INTO q1 VALUES (1, 'a', 1), (2, 'b', 2), (3, 'c', 3)");
+    // node: datatype mismatch
+    try expect_prepare_or_exec_error(database, "UPDATE q1 SET id = NULL WHERE id = 1");
+    try database.exec("UPDATE q1 SET id = '7' WHERE id = 1");
+    // node: datatype mismatch
+    try expect_prepare_or_exec_error(database, "UPDATE q1 SET id = 'x' WHERE id = 2");
+    try database.exec("UPDATE OR IGNORE q1 SET u = 'c' WHERE id = 7");
+    try database.exec("UPDATE OR REPLACE q1 SET u = 'c' WHERE id = 7");
+    // node: UNIQUE constraint failed: q1.u
+    try expect_prepare_or_exec_error(database, "UPDATE OR FAIL q1 SET u = 'b'");
+    // node: UNIQUE constraint failed: q1.u
+    try expect_prepare_or_exec_error(database, "UPDATE OR ABORT q1 SET u = 'b'");
+    // node: UNIQUE constraint failed: q1.u
+    try expect_prepare_or_exec_error(database, "UPDATE OR ROLLBACK q1 SET u = 'b'");
+    try database.exec("UPDATE q1 SET rowid = 20 WHERE u = 'b' RETURNING id, u");
+    try database.exec("UPDATE q1 SET (u, w) = ('z', 9) WHERE id = 20");
+    try expect_rows(database, "SELECT group_concat(id || u || w, ',') FROM (SELECT * FROM q1 ORDER BY id)", &.{"7c1,20z9"});
+    try database.exec("CREATE TABLE q2(id INTEGER PRIMARY KEY AUTOINCREMENT, u)");
+    try database.exec("CREATE INDEX q2u ON q2(u)");
+    try database.exec("CREATE INDEX q2v ON q2(u, id)");
+    try database.exec("INSERT INTO q2(u) VALUES ('a')");
+    try database.exec("DROP TABLE q2");
+    try database.exec("SELECT count(*) FROM sqlite_sequence");
+    try database.exec("SELECT count(*) FROM sqlite_schema WHERE tbl_name = 'q2'");
+    try database.exec("DROP INDEX IF EXISTS nope");
+    // node: no such index: nope
+    try expect_prepare_or_exec_error(database, "DROP INDEX nope");
+    // node: table sqlite_master may not be dropped
+    try expect_prepare_or_exec_error(database, "DROP TABLE sqlite_schema");
+    try database.exec("DROP TABLE IF EXISTS nope");
+    try database.exec("DROP VIEW IF EXISTS nope");
+    // node: no such view: nope
+    try expect_prepare_or_exec_error(database, "DROP VIEW nope");
+    // node: no such table: main.nope
+    try expect_prepare_or_exec_error(database, "DROP TABLE main.nope");
+    try database.exec("CREATE VIEW q2view AS SELECT 1");
+    // node: use DROP VIEW to delete view q2view
+    try expect_prepare_or_exec_error(database, "DROP TABLE q2view");
+    try database.exec("CREATE TABLE q2t(a)");
+    // node: use DROP TABLE to delete table q2t
+    try expect_prepare_or_exec_error(database, "DROP VIEW q2t");
+    // node: index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped
+    try expect_prepare_or_exec_error(database, "DROP INDEX sqlite_autoindex_q1_1");
+    try expect_rows(database, "SELECT 1", &.{"1"});
+    try database.exec("CREATE TABLE q3(id INTEGER PRIMARY KEY, a UNIQUE, b, c, UNIQUE (b, c))");
+    try database.exec("INSERT INTO q3 VALUES (1, 'x', 1, 1)");
+    try database.exec("INSERT INTO q3 VALUES (1, 'y', 2, 2) ON CONFLICT (id) DO UPDATE SET a = excluded.a || q3.a RETURNING *");
+    // node: UNIQUE constraint failed: q3.a
+    try expect_prepare_or_exec_error(database, "INSERT INTO q3 VALUES (5, 'yx', 3, 3) ON CONFLICT (rowid) DO NOTHING");
+    try database.exec("INSERT INTO q3 VALUES (6, 'yx', 3, 3) ON CONFLICT (a) DO UPDATE SET b = b + 10 WHERE excluded.c > 0 RETURNING id, b");
+    try database.exec("INSERT INTO q3 VALUES (7, 'new', 11, 1) ON CONFLICT (c, b) DO UPDATE SET a = 'pair'");
+    // node: UNIQUE constraint failed: q3.b, q3.c
+    try expect_prepare_or_exec_error(database, "INSERT INTO q3 VALUES (8, 'zz', 11, 1) ON CONFLICT (a) DO UPDATE SET a = 'never'");
+    // node: ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint
+    try expect_prepare_or_exec_error(database, "INSERT INTO q3 VALUES (9, 'pair', 50, 50) ON CONFLICT (b) DO NOTHING");
+    try database.exec("INSERT INTO q3 VALUES (9, 'pair', 50, 50) ON CONFLICT (a) DO UPDATE SET id = 1");
+    // node: no such column: nosuch
+    try expect_prepare_or_exec_error(database, "INSERT INTO q3 VALUES (9, 'pair', 50, 50) ON CONFLICT (a) DO UPDATE SET nosuch = 1");
+    try database.exec("INSERT INTO q3 VALUES (9, 'pair', 50, 50) ON CONFLICT (a) DO UPDATE SET b = 1 WHERE 0");
+    try database.exec("INSERT INTO q3 VALUES (1, 'pair', 60, 60) ON CONFLICT (a) DO NOTHING ON CONFLICT DO UPDATE SET b = 70");
+    try database.exec("INSERT INTO q3 VALUES (10, 'q', 1, 1), (11, 'q', 2, 2) ON CONFLICT DO NOTHING");
+    try expect_rows(database, "SELECT group_concat(id || a || b || c, ',') FROM (SELECT * FROM q3 ORDER BY id)", &.{"1pair111,10q11"});
+    try database.exec("SELECT date('2024-03-15 10:20:30', 'start of year') || date('2024-03-15', 'start of month') || datetime('2024-03-15 10:20:30', 'start of day') || datetime('2024-03-15 10:20:30', '+1 hours', '-30 minutes', '+15 seconds') || date('2024-03-15', 'weekday 0') || date('2024-03-15', 'weekday 5') || datetime('2024-03-15 10:00', '+02:30') || datetime('2024-03-15 10:00', '-01:15:30.5') || datetime('2024-03-15 10:00', '+1 year', '-2 months', '+3 days')");
+    try database.exec("SELECT datetime(1700000000, 'unixepoch') || datetime(2460000.5) || datetime(2460000.5, 'julianday') || datetime(1700000000, 'auto') || datetime(2460000.5, 'auto') || coalesce(datetime('x'), 'n') || coalesce(datetime('2024-13-01'), 'n') || coalesce(time('25:00'), 'n') || time('12:34') || time('12:34:56.789') || time('12:34:56.789', 'subsec') || coalesce(time('1:2'), 'n') || coalesce(time('12:3'), 'n') || coalesce(date('2024-03-15', 'nonsense'), 'n') || coalesce(date('2024-03-15', '+x days'), 'n') || unixepoch('2024-03-15') || julianday('2024-03-15') || strftime('%Y %m %d %H %M %S %f %j %w %u %s %J %%', '2024-03-15 10:20:30.25')");
+    try expect_rows(database, "SELECT coalesce(date('2024-03-15', '+25:00'), 'n') || coalesce(date('2024-03-15', '+12:61'), 'n') || datetime('2024-03-15T10:20:30Z') || datetime('2024-03-15 10:20:30+05:30') || datetime('2024-03-15 10:20:30-0130') || datetime('10:20') || date('2024-03-15', 'ceiling') || date('2024-01-31', '+1 month', 'floor') || date('2024-01-31', '+1 month', 'ceiling') || timediff('2024-03-15', '2023-01-01') || datetime('2024-03-15 10:20:30.5', 'subsecond')", &.{"NULL"});
+    try database.exec("SELECT printf('%g|%g|%g|%g|%e|%E|%10.3e|%G', 0.0001, 123456789.0, 1e-10, 100.0, 12345.678, 0.000123, 9.5, 1e20)");
+    try database.exec("SELECT printf('%q|%Q|%Q|%w|%c|%5c|%-5s|%05d|%+d|% d|%,d|%x|%X|%o|%#x|%#o|%.3s|%!.3s|%10.4f|%-10.2f|%z', 'it''s', 'it''s', NULL, 'a\"b', 'xyz', 'q', 'ab', 42, 42, 42, 1234567, 255, 255, 8, 255, 8, 'abcdef', 'ábcdef', 3.14159, 2.5, 'zz')");
+    try database.exec("SELECT printf('%lld|%lli|%llu|%u|%p|%n|%*d|%.*f|%s', 1, 2, -1, -1, 255, 1, 6, 7, 2, 3.14159, 'end')");
+    try expect_rows(database, "SELECT printf('%.0f|%.1f|%.20f|%5.1g|%#g|%.0e|%r|%r|%r|%r|%05r|%+r|%-5r|%r|%r|%p|%#p|%n%d|%u|%T and the rest', 2.5, 0.05, 1.0/3, 123.0, 1.0, 15.0, 1, 2, 3, 11, 3, 3, 3, -12, 112, 255, 255, 5, -5)", &.{"3|0.1|0.33333333333333330000|1e+02|1.00000|2e+01|1st|2nd|3rd|11th|003rd|+3rd|3rd  |-12th|112th|FF|0xFF|5|18446744073709551611|"});
+    try database.exec("CREATE TABLE rv(a,b,c)");
+    try database.exec("INSERT INTO rv VALUES (1,2,3)");
+    // node: 2 columns assigned 3 values
+    try expect_prepare_or_exec_error(database, "UPDATE rv SET (a,b) = (5,6,7)");
+    // node: 2 columns assigned 1 values
+    try expect_prepare_or_exec_error(database, "UPDATE rv SET (a,b) = 5");
+    try database.exec("UPDATE rv SET (a) = (4)");
+    try database.exec("UPDATE rv SET (a,b) = (b, a), c = 0");
+    try database.exec("UPDATE rv SET c = 1, (a,b) = ((a + 10),(2))");
+    try expect_rows(database, "SELECT a || b || c FROM rv", &.{"1221"});
+    try database.exec("CREATE TABLE up(id INTEGER PRIMARY KEY, a UNIQUE, b)");
+    try database.exec("INSERT INTO up VALUES (1,'x',0),(2,'y',0)");
+    try database.exec("INSERT INTO up VALUES (1,'z',5) ON CONFLICT DO UPDATE SET b = 10");
+    try database.exec("INSERT INTO up VALUES (3,'x',5) ON CONFLICT DO UPDATE SET b = b + 1");
+    try database.exec("INSERT INTO up VALUES (2,'x',5) ON CONFLICT DO UPDATE SET b = b + 100");
+    // node: near "ON": syntax error
+    try expect_prepare_or_exec_error(database, "INSERT INTO up VALUES (1,'q',5) ON CONFLICT DO NOTHING ON CONFLICT (a) DO NOTHING");
+    try database.exec("INSERT INTO up VALUES (2,'x',5) ON CONFLICT (a) DO UPDATE SET b = 7 ON CONFLICT (id) DO UPDATE SET b = 8");
+    try database.exec("INSERT INTO up VALUES (2,'w',5) ON CONFLICT (a) DO UPDATE SET b = 7 ON CONFLICT (id) DO UPDATE SET b = 8");
+    // node: 1st ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint
+    try expect_prepare_or_exec_error(database, "INSERT INTO up VALUES (9,'w',5) ON CONFLICT (b) DO NOTHING ON CONFLICT DO NOTHING");
+    // node: 2nd ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint
+    try expect_prepare_or_exec_error(database, "INSERT INTO up VALUES (9,'w',5) ON CONFLICT (a) DO NOTHING ON CONFLICT (b) DO NOTHING");
+    try database.exec("INSERT INTO up VALUES (1,'y',5) ON CONFLICT (a) DO UPDATE SET b = 50 ON CONFLICT DO UPDATE SET b = 60");
+    // node: UNIQUE constraint failed: up.id
+    try expect_prepare_or_exec_error(database, "INSERT INTO up VALUES (1,'v',5) ON CONFLICT (a) DO UPDATE SET b = 50 ON CONFLICT (a) DO NOTHING");
+    try database.exec("SELECT group_concat(id || a || b, ',') FROM (SELECT * FROM up ORDER BY id)");
+    try expect_rows(database, "SELECT printf('a%Fb') || printf('a%yb') || printf('x%') || printf('x%5') || printf('%-') || printf('%r', 'x') || printf('%r', 2.7)", &.{"aax%x0th2nd"});
+}
