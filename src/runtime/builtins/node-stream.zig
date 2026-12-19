@@ -3500,7 +3500,9 @@ pub fn flush_completed(
 //
 pub fn passthrough_transform(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const callback = argument(call, 2);
-    assert(is_function(callback));
+    if (!is_function(callback)) {
+        return errors.throw_type_error(rt, "callback is not a function");
+    }
     _ = try call_value(rt, callback, call.this, &.{ null_value, argument(call, 0) });
     return undefined_value;
 }
@@ -3682,7 +3684,10 @@ pub fn writable_default_write(rt: *Runtime, call: *const NativeCall) Thrown!Valu
 //
 pub fn default_destroy(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const callback = argument(call, 1);
-    assert(is_function(callback));
+    if (!is_function(callback)) {
+        // Node's default _destroy calls cb(err), which throws for anything but a function.
+        return errors.throw_type_error(rt, "cb is not a function");
+    }
     _ = try call_value(rt, callback, call.this, &.{argument(call, 0)});
     return undefined_value;
 }
@@ -4888,7 +4893,9 @@ pub fn from_next_error(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn from_destroy(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const task = held_of(call);
     const callback = argument(call, 1);
-    assert(is_function(callback));
+    if (!is_function(callback)) {
+        return errors.throw_type_error(rt, "callback is not a function");
+    }
     const iterator = field(rt, task, "iterator");
     if (value_module.is_object(iterator) and !field_bool(rt, task, "done")) {
         const return_method = try optional_property(rt, iterator, "return");
@@ -5876,7 +5883,9 @@ pub fn helper_next_error(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn helper_destroy(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const helper = held_of(call);
     const callback = argument(call, 1);
-    assert(is_function(callback));
+    if (!is_function(callback)) {
+        return errors.throw_type_error(rt, "callback is not a function");
+    }
     if (!field_bool(rt, helper, "done")) {
         const iterator = field(rt, helper, "iterator");
         const return_method = try optional_property(rt, iterator, "return");
@@ -6958,7 +6967,9 @@ pub fn generator_final(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn generator_destroy(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const task = held_of(call);
     const callback = argument(call, 1);
-    assert(is_function(callback));
+    if (!is_function(callback)) {
+        return errors.throw_type_error(rt, "callback is not a function");
+    }
     set_field_bool(rt, task, "inputEnded", true);
     try generator_wake_input(rt, task);
     const iterator = field(rt, task, "iterator");

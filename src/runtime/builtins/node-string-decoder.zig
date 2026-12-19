@@ -174,8 +174,18 @@ pub fn set_index(rt: *Runtime, target: Value, index: Value, value: Value) Thrown
 // gives, or throws what reading it throws.
 //
 pub fn byte_at(rt: *Runtime, target: Value, index: i64) Thrown!i64 {
-    assert(value_module.is_object(target));
     assert(index >= 0);
+    if (!value_module.is_object(target)) {
+        // Node reads this[kNativeDecoder][index], which throws on a receiver that is no
+        // StringDecoder, whose native decoder is undefined.
+        var message_buffer: [96]u8 = undefined;
+        const message = std.fmt.bufPrint(
+            &message_buffer,
+            "Cannot read properties of undefined (reading '{d}')",
+            .{index},
+        ) catch unreachable;
+        return errors.throw_type_error(rt, message);
+    }
     const value = try object.get_property(rt, target, object.index_key(@intCast(index)));
     const number = try conversions.to_number(rt, value);
     assert(!std.math.isNan(number));
@@ -187,8 +197,18 @@ pub fn byte_at(rt: *Runtime, target: Value, index: i64) Thrown!i64 {
 // array element does.
 //
 pub fn set_byte(rt: *Runtime, target: Value, index: u64, value: i64) Thrown!void {
-    assert(value_module.is_object(target));
     assert(index < state_size);
+    if (!value_module.is_object(target)) {
+        // As byte_at: node's assignment to this[kNativeDecoder][index] throws on a
+        // receiver that is no StringDecoder.
+        var message_buffer: [96]u8 = undefined;
+        const message = std.fmt.bufPrint(
+            &message_buffer,
+            "Cannot set properties of undefined (setting '{d}')",
+            .{index},
+        ) catch unreachable;
+        return errors.throw_type_error(rt, message);
+    }
     const number = value_module.from_number(@floatFromInt(value));
     try object.set_property(rt, target, object.index_key(@intCast(index)), number);
 }

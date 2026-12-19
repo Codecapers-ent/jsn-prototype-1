@@ -509,4 +509,5 @@ pub fn evaluate_util_types(rt: *Runtime, index: u64) Thrown!void {
 
 test {
     _ = @import("node-modules.test.zig");
+    _ = @import("node-argument-checks.test.zig");
 }
