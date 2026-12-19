@@ -657,6 +657,28 @@ test "escape sequences match node's cursor functions" {
 // covers, for the values node's getColorDepth reads, through a WriteStream
 // prototype method called with a plain receiver and an environment object.
 //
+//
+// Whether getColorDepth gives its depth from the environment pairs before
+// it checks the platform: where FORCE_COLOR is set, NODE_DISABLE_COLORS or
+// NO_COLOR is set and not empty, or TERM is dumb.
+//
+fn decided_before_platform(rt: *Runtime, pairs: []const EnvPair) bool {
+    for (pairs) |pair| {
+        if (std.mem.eql(u8, pair.name, "FORCE_COLOR")) {
+            return true;
+        }
+        const is_text = value_module.is_string(pair.value);
+        if (std.mem.eql(u8, pair.name, "TERM") and is_text and string.equals_latin1(rt, pair.value, "dumb")) {
+            return true;
+        }
+        const disables = std.mem.eql(u8, pair.name, "NODE_DISABLE_COLORS") or std.mem.eql(u8, pair.name, "NO_COLOR");
+        if (disables and !(is_text and string.equals_latin1(rt, pair.value, ""))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 test "colour depth follows the environment" {
     //
     // FORCE_COLOR forces each depth and other values give one bit, the
@@ -790,7 +812,15 @@ test "colour depth follows the environment" {
     for (cases) |case| {
         const env = make_env(rt, case.pairs);
         const depth = try function.call(rt, get_depth, receiver, &.{env});
-        try expect_number(depth, case.depth);
+        // On Windows node gives the Windows depth once FORCE_COLOR and the
+        // disabling variables have had their say, before the variables
+        // after them, and the Windows releases the tests run on take 16m
+        // colours.
+        var expected = case.depth;
+        if (builtin.os.tag == .windows and !decided_before_platform(rt, case.pairs)) {
+            expected = 24;
+        }
+        try expect_number(depth, expected);
     }
     const null_env = function.call(rt, get_depth, receiver, &.{value_module.null_value});
     try testing.expectError(error.Thrown, null_env);
@@ -1476,7 +1506,8 @@ test "error names, release parts and the process environment" {
     const get_depth = try property(rt, prototype, "getColorDepth");
     const receiver = object.create_plain_object(rt);
     const depth = try function.call(rt, get_depth, receiver, &.{});
-    try expect_number(depth, 1);
+    // Windows gives its own depth for an empty environment, as node's does.
+    try expect_number(depth, if (builtin.os.tag == .windows) 24 else 1);
     const cases = [_]struct { errno: i32, code: []const u8 }{
         .{ .errno = 1, .code = "EPERM" },
         .{ .errno = 2, .code = "ENOENT" },

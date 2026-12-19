@@ -18,6 +18,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
+const node_uv_errors = @import("node-uv-errors.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
@@ -1441,7 +1442,9 @@ pub fn apply_shell_option(
     var argv0: std.ArrayList(u8) = .empty;
     argv0.appendSlice(gpa, shell) catch out_of_memory(rt);
     normalized.arguments.append(gpa, argv0) catch out_of_memory(rt);
-    if (rt.platform.os == .windows) {
+    if (rt.platform.os == .windows and is_cmd_shell(shell)) {
+        // cmd.exe reads the quoted command line as it is, so node passes it
+        // with windowsVerbatimArguments and no quoting of its own.
         for ([_][]const u8{ "/d", "/s", "/c" }) |flag| {
             var held: std.ArrayList(u8) = .empty;
             held.appendSlice(gpa, flag) catch out_of_memory(rt);
@@ -1453,6 +1456,7 @@ pub fn apply_shell_option(
         quoted.append(gpa, '"') catch out_of_memory(rt);
         command.deinit(gpa);
         normalized.arguments.append(gpa, quoted) catch out_of_memory(rt);
+        normalized.windows_verbatim_arguments = true;
     } else {
         var flag: std.ArrayList(u8) = .empty;
         flag.appendSlice(gpa, "-c") catch out_of_memory(rt);
@@ -1460,6 +1464,18 @@ pub fn apply_shell_option(
         normalized.arguments.append(gpa, command) catch out_of_memory(rt);
     }
     assert(normalized.arguments.items.len >= 3);
+}
+
+//
+// Whether a Windows shell is cmd.exe, as node's /^(?:.*\\)?cmd(?:\.exe)?$/i
+// tells it: cmd or cmd.exe in any case, after any directory.
+//
+pub fn is_cmd_shell(shell: []const u8) bool {
+    var name = shell;
+    if (std.mem.lastIndexOfScalar(u8, shell, '\\')) |at| {
+        name = shell[at + 1 ..];
+    }
+    return std.ascii.eqlIgnoreCase(name, "cmd") or std.ascii.eqlIgnoreCase(name, "cmd.exe");
 }
 
 //
@@ -1497,10 +1513,36 @@ pub fn append_shell_quoted(rt: *Runtime, command: *std.ArrayList(u8), text: []co
 // from node:os's errno table, or UNKNOWN when no name matches.
 //
 pub fn errno_name(rt: *Runtime, errno: i32) []const u8 {
+    return errno_name_on(rt.platform.os, errno);
+}
+
+//
+// Returns the code libuv gives for the system error `errno`, as node's errors
+// carry it: the negated errno on Linux and macOS, and libuv's own code for the
+// error's name on Windows, such as -4058 for ENOENT.
+//
+pub fn uv_error_code(rt: *Runtime, errno: i32) i32 {
+    assert(errno != 0);
+    if (rt.platform.os != .windows) {
+        return -errno;
+    }
+    const name = errno_name(rt, errno);
+    for (node_uv_errors.uv_errors) |entry| {
+        if (std.mem.eql(u8, entry.name, name)) {
+            return entry.windows;
+        }
+    }
+    return -errno;
+}
+
+//
+// Returns the errno name for `errno` on `os`, as errno_name gives it.
+//
+pub fn errno_name_on(os: platform_module.Os, errno: i32) []const u8 {
     const node_os = @import("node-os.zig");
     assert(errno != 0);
     for (node_os.errno_constants) |entry| {
-        const held = switch (rt.platform.os) {
+        const held = switch (os) {
             .linux => entry.linux,
             .macos => entry.macos,
             .windows => entry.windows,
@@ -1543,7 +1585,7 @@ pub fn make_spawn_error(
         rt,
         made,
         "errno",
-        value_module.from_number(@floatFromInt(-errno)),
+        value_module.from_number(@floatFromInt(uv_error_code(rt, errno))),
     );
     var syscall: std.ArrayList(u8) = .empty;
     defer syscall.deinit(gpa);
@@ -2026,6 +2068,11 @@ pub fn kill_child(rt: *Runtime, record: Value, name: []const u8) bool {
         target = -target;
     }
     const failed = platform_module.kill_process(&rt.platform, target, number);
+    if (failed == null and rt.platform.os == .windows) {
+        // Windows ends a process with no signal, and libuv reports the signal
+        // a kill sent as the one that ended it, as node gives it.
+        set_field_number(rt, record, "killedSignal", @floatFromInt(number));
+    }
     return failed == null;
 }
 
@@ -2286,7 +2333,7 @@ pub fn start_child(
         const made = try make_spawn_error(rt, state, normalized, result.errno, false);
         set_field(rt, record, "spawnError", made);
         set_field_bool(rt, record, "exited", true);
-        set_field_number(rt, record, "exitCode", @floatFromInt(-result.errno));
+        set_field_number(rt, record, "exitCode", @floatFromInt(uv_error_code(rt, result.errno)));
         const handle = object.create_plain_object(rt);
         try node_shared.set_property(rt, child, "_handle", handle);
         try add_child(rt, state, record);
@@ -2441,6 +2488,10 @@ pub fn poll_child(rt: *Runtime, state: Value, record: Value) Thrown!bool {
         const waited = platform_module.child_wait(&rt.platform, pid, false, &exit);
         if (waited == 0) {
             set_field_bool(rt, record, "exited", true);
+            const killed = field_number(rt, record, "killedSignal");
+            if (exit.signal == 0 and killed > 0) {
+                exit.signal = @intFromFloat(killed);
+            }
             if (exit.signal != 0) {
                 const name = signal_name(rt, exit.signal) orelse "SIGTERM";
                 set_field(rt, record, "signalCode", node_shared.text_value(rt, name));
@@ -3424,6 +3475,7 @@ pub fn run_sync(
     const start = platform_module.monotonic_nanoseconds(&rt.platform);
     var timed_out = false;
     var over_buffer = false;
+    var killed_signal: u32 = 0;
     while (!ended) {
         if (!input_done) {
             if (input_offset >= input.items.len) {
@@ -3473,7 +3525,9 @@ pub fn run_sync(
                 {
                     over_buffer = true;
                     const number = signal_number(rt, normalized.kill_signal) orelse 15;
-                    _ = platform_module.kill_process(&rt.platform, result.pid, number);
+                    if (platform_module.kill_process(&rt.platform, result.pid, number) == null) {
+                        killed_signal = number;
+                    }
                 }
             }
         }
@@ -3487,7 +3541,9 @@ pub fn run_sync(
                 if (elapsed >= normalized.timeout) {
                     timed_out = true;
                     const number = signal_number(rt, normalized.kill_signal) orelse 15;
-                    _ = platform_module.kill_process(&rt.platform, result.pid, number);
+                    if (platform_module.kill_process(&rt.platform, result.pid, number) == null) {
+                        killed_signal = number;
+                    }
                 }
             }
             platform_module.sleep_nanoseconds(&rt.platform, 1_000_000);
@@ -3523,6 +3579,11 @@ pub fn run_sync(
         if (descriptors[index] >= 0) {
             _ = platform_module.file_close(&rt.platform, descriptors[index]);
         }
+    }
+    if (exit.signal == 0 and killed_signal != 0 and rt.platform.os == .windows) {
+        // Windows ends a process with no signal; libuv reports the signal
+        // the kill sent, as node gives it.
+        exit.signal = killed_signal;
     }
     if (exit.signal != 0) {
         result.signal = signal_name(rt, exit.signal);

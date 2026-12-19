@@ -1697,17 +1697,23 @@ pub fn free_environment_pairs(gpa: std.mem.Allocator, pairs: *std.ArrayList(Envi
 //
 pub fn environment_lookup(rt: *Runtime, name: []const u8) Thrown!?Value {
     assert(name.len > 0);
-    const gpa = runtime_state.system_allocator(rt);
-    var pairs = try read_environment_pairs(rt, gpa);
-    defer free_environment_pairs(gpa, &pairs);
-    const ignore_case = rt.platform.os == .windows;
-    for (pairs.items) |pair| {
-        if (node_process.environment_names_equal(pair.name, name, ignore_case)) {
-            assert(pair.value.len < (1 << 32));
-            return text_from_platform(rt, pair.value);
-        }
+    if (std.mem.indexOfScalar(u8, name, '=') != null) {
+        // No variable's name holds '=', which ends a name in the environment.
+        return null;
     }
-    return null;
+    // The platform layer looks the one name up, so reading every variable, as
+    // spreading process.env does, takes time in proportion to the variables
+    // rather than to their square.
+    const gpa = runtime_state.system_allocator(rt);
+    const buffer = gpa.alloc(u8, 1048576) catch {
+        return throw_out_of_memory(rt);
+    };
+    defer gpa.free(buffer);
+    const value = platform_module.environment_variable(&rt.platform, name, buffer) orelse {
+        return null;
+    };
+    assert(value.len < (1 << 32));
+    return text_from_platform(rt, value);
 }
 
 //
