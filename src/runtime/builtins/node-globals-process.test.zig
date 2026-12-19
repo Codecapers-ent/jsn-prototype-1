@@ -1280,3 +1280,138 @@ test "process streams, report, finalization, ref and unref" {
     const number_ref = mod_call(rt, process, "unref", &.{test_runtime.number(5)});
     try testing.expectEqual(value_module.undefined_value, number_ref.value);
 }
+
+test "process loadEnvFile reads a file's variables and execve validates and reports refusals" {
+    //
+    // loadEnvFile sets the variables a file names that the environment does not hold,
+    // from a string path, bytes or a file URL, and throws node's errors for a missing
+    // file, a directory, a bad argument and a null byte. execve throws node's
+    // ErrnoException for a program the system refuses and node's errors for bad
+    // arguments, before replacing anything.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const fs = modules.export_of("node:fs", "default");
+    var temporary = testing.tmpDir(.{});
+    defer temporary.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(
+        &path_buffer,
+        ".zig-cache/tmp/{s}/vars.env",
+        .{temporary.sub_path},
+    );
+    const path_value = mod_text(rt, path);
+    const content = mod_text(rt, "JSN_LOAD_A=1\n# note\nexport JSN_LOAD_B=\"two\"\nJSN_LOAD_C=kept\n");
+    try testing.expect(mod_call(rt, fs, "writeFileSync", &.{ path_value, content }) == .value);
+    const env = try mod_prop(rt, process, "env");
+    try object.set_property(rt, env, define.key_of(rt, "JSN_LOAD_C"), mod_text(rt, "first"));
+    try testing.expect(mod_call(rt, process, "loadEnvFile", &.{path_value}) == .value);
+    try mod_expect_text(rt, try mod_prop(rt, env, "JSN_LOAD_A"), "1");
+    try mod_expect_text(rt, try mod_prop(rt, env, "JSN_LOAD_B"), "two");
+    try mod_expect_text(rt, try mod_prop(rt, env, "JSN_LOAD_C"), "first");
+    const encoder = modules.export_of("node:buffer", "Buffer");
+    const bytes = mod_call(rt, encoder, "from", &.{path_value});
+    try testing.expect(bytes == .value);
+    try testing.expect(mod_call(rt, process, "loadEnvFile", &.{bytes.value}) == .value);
+    const missing = mod_call(rt, process, "loadEnvFile", &.{mod_text(rt, "no-such.env")});
+    try mod_expect_thrown(rt, missing, "Error", "ENOENT");
+    try mod_expect_text(rt, try mod_prop(rt, missing.thrown, "syscall"), "open");
+    try mod_expect_text(rt, try mod_prop(rt, missing.thrown, "path"), "no-such.env");
+    const default_file = mod_call(rt, process, "loadEnvFile", &.{});
+    try testing.expect(default_file == .value or default_file == .thrown);
+    if (rt.platform.os != .windows) {
+        const directory = mod_call(rt, process, "loadEnvFile", &.{mod_text(rt, "/tmp")});
+        try mod_expect_thrown(rt, directory, "TypeError", "ERR_INVALID_ARG_TYPE");
+    }
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "loadEnvFile", &.{test_runtime.number(5)}),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "loadEnvFile", &.{mod_text(rt, "a\x00b")}),
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+    );
+    const url_class = try node_shared.read_global(rt, "URL");
+    const http_url = try function.construct(rt, url_class, &.{mod_text(rt, "http://x/y")}, url_class);
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "loadEnvFile", &.{http_url}),
+        "TypeError",
+        "ERR_INVALID_URL_SCHEME",
+    );
+    var cwd_buffer: [1024]u8 = undefined;
+    const cwd = mod_call(rt, process, "cwd", &.{});
+    if (rt.platform.os != .windows) {
+        const cwd_text = try process_module.text_bytes(rt, cwd.value);
+        defer {
+            var owned = cwd_text;
+            owned.deinit(runtime_state.system_allocator(rt));
+        }
+        const href = try std.fmt.bufPrint(&cwd_buffer, "file://{s}/{s}", .{ cwd_text.items, path });
+        const file_url = try function.construct(rt, url_class, &.{mod_text(rt, href)}, url_class);
+        try testing.expect(mod_call(rt, process, "loadEnvFile", &.{file_url}) == .value);
+    }
+
+    if (rt.platform.os == .windows) {
+        try mod_expect_thrown(
+            rt,
+            mod_call(rt, process, "execve", &.{mod_text(rt, "C:\\x.exe")}),
+            "TypeError",
+            "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM",
+        );
+        return;
+    }
+    const refused = mod_call(rt, process, "execve", &.{
+        mod_text(rt, "/no-such-program-jsn"),
+        node_shared.make_array(rt),
+        object.create_plain_object(rt),
+    });
+    try mod_expect_thrown(rt, refused, "Error", "ENOENT");
+    try mod_expect_text(
+        rt,
+        try mod_prop(rt, refused.thrown, "message"),
+        "ENOENT, No such file or directory '/no-such-program-jsn'",
+    );
+    try mod_expect_text(rt, try mod_prop(rt, refused.thrown, "syscall"), "execve");
+    const directory = mod_call(rt, process, "execve", &.{mod_text(rt, "/tmp")});
+    try mod_expect_thrown(rt, directory, "Error", "EACCES");
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "execve", &.{test_runtime.number(5)}),
+        "TypeError",
+        null,
+    );
+    const bad_args = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, bad_args, test_runtime.number(1));
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "execve", &.{ mod_text(rt, "/bin/true"), bad_args }),
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+    );
+    const bad_env = object.create_plain_object(rt);
+    try object.set_property(rt, bad_env, define.key_of(rt, "A"), mod_text(rt, "b\x00"));
+    try mod_expect_thrown(
+        rt,
+        mod_call(rt, process, "execve", &.{ mod_text(rt, "/bin/true"), node_shared.make_array(rt), bad_env }),
+        "TypeError",
+        "ERR_INVALID_ARG_VALUE",
+    );
+    var unknown: [40]u8 = undefined;
+    try testing.expectEqualStrings(
+        "Too many levels of symbolic links",
+        process_module.system_error_description(rt, "ELOOP", 40, &unknown),
+    );
+    const other = process_module.system_error_description(rt, "EXYZ", 999, &unknown);
+    try testing.expect(std.mem.startsWith(u8, other, "Unknown error"));
+}

@@ -4065,6 +4065,30 @@ pub fn change_directory(platform: *const Platform, path: []const u8) ?i32 {
 }
 
 //
+// Replaces the running program with the one at `path`, given the null-terminated argument
+// and environment lists, for process.execve on Linux and macOS, where it is execve.
+// Returns only when the system refused, with the errno that stopped it. Windows has no
+// such call, and process.execve refuses there before reaching this.
+//
+pub fn replace_program(
+    platform: *const Platform,
+    path: [*:0]const u8,
+    arguments: [*:null]const ?[*:0]const u8,
+    environment: [*:null]const ?[*:0]const u8,
+) i32 {
+    assert(platform.os != .windows);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.replace_program(path, arguments, environment);
+        },
+        .macos => {
+            return platform_macos.replace_program(platform.imports, path, arguments, environment);
+        },
+        .windows => unreachable,
+    }
+}
+
+//
 // Sets the file mode creation mask to `mask` and returns the mask it replaced, for
 // process.umask. Only the low nine bits are kept. Windows has no such mask, so the
 // platform keeps the value itself, starting at 0o022, and returns the previous kept
