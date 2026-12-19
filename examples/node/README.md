@@ -39,10 +39,12 @@ scripts/test-node-perf-hooks.sh zig-out/bin/jsn
 scripts/test-node-process.sh zig-out/bin/jsn
 scripts/test-node-querystring.sh zig-out/bin/jsn
 scripts/test-node-readline.sh zig-out/bin/jsn
+scripts/test-node-sea.sh zig-out/bin/jsn
 scripts/test-node-sqlite.sh zig-out/bin/jsn
 scripts/test-node-stream.sh zig-out/bin/jsn
 scripts/test-node-string-decoder.sh zig-out/bin/jsn
 scripts/test-node-test.sh zig-out/bin/jsn
+scripts/test-node-trace-events.sh zig-out/bin/jsn
 scripts/test-node-timers.sh zig-out/bin/jsn
 scripts/test-node-tty.sh zig-out/bin/jsn
 scripts/test-node-url.sh zig-out/bin/jsn

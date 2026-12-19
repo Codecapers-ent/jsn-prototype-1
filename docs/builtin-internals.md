@@ -106,6 +106,8 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-string-decoder.zig` | `node:string_decoder`: `StringDecoder` over split chunks in every encoding. |
 | `node-timers-promises.zig` | `node:timers/promises`: promise timers, the interval async iterator and the scheduler. |
 | `node-events.zig` | `node:events`: `EventEmitter`, `once`, `on`, `addAbortListener` and the listener helpers. |
+| `node-sea.zig` | `node:sea`: `isSea` and the asset functions, which throw outside a single executable application. |
+| `node-trace-events.zig` | `node:trace_events`: `createTracing`, its `Tracing` objects and `getEnabledCategories`. |
 | `node-querystring.zig` | `node:querystring`: `parse`, `stringify`, `escape`, `unescape` and `unescapeBuffer`. |
 | `node-fs.zig` | `node:fs` and `node:fs/promises`: the file operations in their three forms, `Stats`, `Dirent`, `Dir`, `FileHandle`, the file streams, `Utf8Stream`, `constants`, `glob` and watching. |
 | `node-net.zig` | `node:net`: `Server`, `Socket`, `BlockList`, `SocketAddress`, the connect and listen paths and the poll hook, as [networking.md](networking.md) explains. |
