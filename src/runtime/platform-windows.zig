@@ -8476,4 +8476,5 @@ test {
     _ = @import("platform-windows-system.test.zig");
     _ = @import("platform-windows-files.test.zig");
     _ = @import("platform-windows-child.test.zig");
+    _ = @import("platform-windows-sockets.test.zig");
 }
