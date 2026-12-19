@@ -32,16 +32,16 @@ const Target = target_module.Target;
 
 //
 // The most bytes a stub takes: the Windows stub copies each library's
-// import table, fifteen bytes a library, and ten libraries with the
-// rest of the stub come to 200 bytes, so the room is 224.
+// import table, fifteen bytes a library, and eleven libraries with the
+// rest of the stub come to 215 bytes, so the room is 256.
 //
-pub const stub_size_max: u32 = 224;
+pub const stub_size_max: u32 = 256;
 
 //
 // The most fixups a stub has: the Windows stub has one a library for
-// the ten libraries and five more, so the room is sixteen.
+// the eleven libraries and five more, so the room is twenty-four.
 //
-pub const fixup_max: u32 = 16;
+pub const fixup_max: u32 = 24;
 
 //
 // What a fixup in the stub points at.
