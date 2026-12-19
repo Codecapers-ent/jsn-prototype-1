@@ -428,7 +428,7 @@ test "times, directory descriptors, patterns and volume roots" {
         platform_windows.__file_volume_root("relative\\file.txt", &root_buffer),
     );
 
-    const substitute = [_]u16{ '\\', '?', '?', '\\', 'C', ':', '\\', 'f' };
+    var substitute = [_]u16{ '\\', '?', '?', '\\', 'C', ':', '\\', 'f' };
     try testing.expectEqualSlices(
         u16,
         &.{ 'C', ':', '\\', 'f' },

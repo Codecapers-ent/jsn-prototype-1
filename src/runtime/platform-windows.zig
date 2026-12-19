@@ -4195,8 +4195,8 @@ pub fn __reparse_target(
         return error_invalid_parameter;
     }
     const name_bytes = data[name_start..name_end];
-    const name_wide: []const u16 = @ptrCast(@alignCast(name_bytes));
-    var target_wide = name_wide;
+    const name_wide: []u16 = @ptrCast(@alignCast(name_bytes));
+    var target_wide: []const u16 = name_wide;
     if (substitute) {
         target_wide = __reparse_substitute_name(name_wide);
     }
@@ -4212,14 +4212,19 @@ pub fn __reparse_target(
 // Returns the substitute name of a reparse point with the prefix Windows puts on it
 // dropped: the four units of the long path prefix, and the UNC form of it becomes the
 // two backslashes a UNC path starts with, which the caller reads in place of the
-// prefix. The returned name borrows `name`, except that a UNC name is shortened from
-// the front and its first two units are the backslashes of the prefix itself.
+// prefix. The returned name borrows `name`; a UNC name is shortened from the front and its
+// first two units are overwritten with the two backslashes.
 //
-pub fn __reparse_substitute_name(name: []const u16) []const u16 {
+pub fn __reparse_substitute_name(name: []u16) []const u16 {
     assert(name.len < (1 << 32));
     const unc_prefix = [_]u16{ '\\', '?', '?', '\\', 'U', 'N', 'C', '\\' };
     if (name.len > unc_prefix.len and std.mem.eql(u16, name[0..unc_prefix.len], &unc_prefix)) {
-        return name[unc_prefix.len - 2 ..];
+        // \??\UNC\server\share names \\server\share: the two units before the server
+        // name become the two backslashes.
+        const unc = name[unc_prefix.len - 2 ..];
+        unc[0] = '\\';
+        unc[1] = '\\';
+        return unc;
     }
     const prefix = [_]u16{ '\\', '?', '?', '\\' };
     if (name.len > prefix.len and std.mem.eql(u16, name[0..prefix.len], &prefix)) {
@@ -8468,4 +8473,6 @@ pub fn socket_resolve(
 
 test {
     _ = @import("platform-windows.test.zig");
+    _ = @import("platform-windows-system.test.zig");
+    _ = @import("platform-windows-files.test.zig");
 }
