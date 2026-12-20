@@ -22,6 +22,7 @@ scripts/test-node-assert.sh zig-out/bin/jsn
 scripts/test-node-async-hooks.sh zig-out/bin/jsn
 scripts/test-node-buffer.sh zig-out/bin/jsn
 scripts/test-node-child-process.sh zig-out/bin/jsn
+scripts/test-node-cluster.sh zig-out/bin/jsn
 scripts/test-node-console.sh zig-out/bin/jsn
 scripts/test-node-crypto.sh zig-out/bin/jsn
 scripts/test-node-dgram.sh zig-out/bin/jsn

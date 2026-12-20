@@ -1260,7 +1260,10 @@ pub fn __peek_run(
 ) error{ReadFailed}![]const u8 {
     comptime assert(!is_run_byte('\n') and !is_run_byte('\r') and !is_run_byte(0x80));
 
-    if (tokenizer.reader.buffered().len == 0) {
+    // A reader may fill no bytes at once, as the FramedReader does where it moves from the
+    // text before a module to the module's own text, so it fills until a byte is there or
+    // the source ends: an empty run must mean the next byte is not a run byte.
+    while (tokenizer.reader.buffered().len == 0) {
         tokenizer.reader.fillMore() catch |err| switch (err) {
             error.EndOfStream => return "",
             error.ReadFailed => return error.ReadFailed,

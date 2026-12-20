@@ -942,6 +942,7 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
         export_record("default", 5),
         export_record("isBuiltin", 6),
         export_record("createRequire", 7),
+        export_record("registerWorkers", 39),
     };
     const module_exports = [_]ExportInfo{
         export_record("default", 8),
@@ -1012,11 +1013,12 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
             object.create_plain_object(rt), object.create_plain_object(rt),
             object.create_plain_object(rt), object.create_plain_object(rt),
             object.create_plain_object(rt), object.create_plain_object(rt),
-        };
+        } ++ [_]u64{value_module.empty_value};
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
 
     try node_commonjs.evaluate_commonjs(rt, 1);
+    try expect_function(rt, globals[39], "registerWorkers", 2, true);
     const register_requires = globals[1];
     const builtin_modules = globals[2];
     const module_constructor = globals[3];
@@ -1063,7 +1065,7 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
     try expect_function(rt, named, "named", 2, true);
     try expect_descriptor(rt, loader, "finish", true, true, true);
     try expect_descriptor(rt, loader, "named", true, true, true);
-    try expect_own_keys(rt, loader, &.{ "finish", "named" });
+    try expect_own_keys(rt, loader, &.{ "finish", "named", "registerWorkers" });
 
     _ = try node_modules.evaluate_native_module(rt, 2);
     try testing.expectEqual(module_constructor, globals[8]);

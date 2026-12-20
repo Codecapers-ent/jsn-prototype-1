@@ -97,10 +97,11 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:timers` and `node:timers/promises`.
 - ✅ `node:trace_events`, with `createTracing` and `getEnabledCategories`. jsn has no trace agent, so enabled categories record no trace events.
 - ✅ `node:v8`, with `cachedDataVersionTag`, `getHeapStatistics`, `getHeapSpaceStatistics`, `getHeapCodeStatistics`, `getCppHeapStatistics`, `setFlagsFromString`, `queryObjects` and `isStringOneByteRepresentation`, measured on jsn's own heap, as [v8.md](v8.md) explains. `setFlagsFromString` sets nothing, since there are no engine flags. The serialiser, heap snapshots, profilers, coverage, `promiseHooks` and `startupSnapshot` are not there yet.
-- ✅ `node:worker_threads` on the main thread, the one thread a program has: `isMainThread`, `isInternalThread`, `threadId`, `threadName`, `resourceLimits`, `SHARE_ENV`, `parentPort` and `workerData`, `setEnvironmentData` and `getEnvironmentData`, `markAsUncloneable`, `markAsUntransferable` and `isMarkedAsUntransferable`, `receiveMessageOnPort`, `moveMessagePortToContext`, `postMessageToThread`, `locks` and the `MessageChannel`, `MessagePort` and `BroadcastChannel` globals, as [node-modules.md](node-modules.md#nodeworker_threads) explains. `Worker` is pending, as [Pending](#pending) says, so no other thread exists: `postMessageToThread` finds no thread to deliver to, and `moveMessagePortToContext` finds no context, since `node:vm` is left out.
+- ✅ `node:worker_threads`, with `Worker`, which runs a compiled module of the program in another process of the same executable, as [worker-threads.md](worker-threads.md) explains, and `isMainThread`, `isInternalThread`, `threadId`, `threadName`, `resourceLimits`, `SHARE_ENV`, `parentPort` and `workerData`, `setEnvironmentData` and `getEnvironmentData`, `markAsUncloneable`, `markAsUntransferable` and `isMarkedAsUntransferable`, `receiveMessageOnPort`, `moveMessagePortToContext`, `postMessageToThread`, `locks` and the `MessageChannel`, `MessagePort` and `BroadcastChannel` globals, as [node-modules.md](node-modules.md#nodeworker_threads) explains. `moveMessagePortToContext` finds no context, since `node:vm` is left out.
+- ✅ `node:cluster`, both the primary and the worker halves over `child_process.fork`'s IPC channel, without shared server handles, as [worker-threads.md](worker-threads.md#nodecluster) explains.
 - ✅ `node:tty`, with `isatty`, `ReadStream` and `WriteStream`, `setRawMode`, `columns` and `rows`, `getWindowSize`, the cursor methods, `getColorDepth` and `hasColors`, as [tty.md](tty.md) explains. The streams sit over `node:stream`'s `Duplex` where node's sit over `net.Socket`, and the process standard streams are not tty streams yet.
 - ✅ `node:dns` and `node:dns/promises`, with `lookup`, `lookupService`, `resolve` and the typed queries, `reverse`, `getServers`, `setServers`, the `Resolver` class and the result order functions, as [dns.md](dns.md) explains. Queries run one at a time on the immediate queue, a truncated answer is not retried over TCP, and on Windows the default resolver starts with no servers until `setServers` names some.
-- ✅ `node:dgram`, with `createSocket`, the `Socket` class and all its methods but the legacy `sendto`, as [dgram.md](dgram.md) explains. jsn has no `node:cluster`, so a socket always binds in its own process, and `bind({ fd })` cannot adopt an existing descriptor.
+- ✅ `node:dgram`, with `createSocket`, the `Socket` class and all its methods but the legacy `sendto`, as [dgram.md](dgram.md) explains. A socket always binds in its own process, since `node:cluster` shares no handles, and `bind({ fd })` cannot adopt an existing descriptor.
 - ✅ `node:child_process`, with `spawn`, `exec`, `execFile`, `fork` and their synchronous forms and the `ChildProcess` class, as [child-process.md](child-process.md) explains. A forked jsn program has no `process.send`, and spawning `process.execPath` with `-e` runs the compiled program again.
 - ✅ `node:zlib`, with the deflate, gzip, brotli and zstd functions in their synchronous, callback and stream forms, `constants`, `codes`, `crc32`, `crc32c` and the ZIP archive classes, as [zlib.md](zlib.md) explains. Brotli and zstd compression give stored blocks, so their output does not shrink.
 - ✅ `node:url`, with `domainToASCII`, `domainToUnicode`, `pathToFileURL`, `fileURLToPath`, `fileURLToPathBuffer`, `format` and `urlToHttpOptions`, as [url.md](url.md) explains.
@@ -164,8 +165,7 @@ The [Node.js compatibility check](../scripts/check-compat-node.md) gives the cou
 
 1. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
 2. Networking: `node:tls` (which completes `node:https`), `node:http2`, and the HTTP proxy, WebSocket client and diagnostics pieces [http.md](http.md) lists.
-3. Processes and threads: the `Worker` class of `node:worker_threads`, as [Pending](#pending) says, and `node:cluster`.
-4. The rest: the serialiser, heap snapshots and profilers of `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
+3. The rest: the serialiser, heap snapshots and profilers of `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
 
 `node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as the next section says.
 
@@ -175,7 +175,6 @@ Parts of a module that jsn has otherwise, not done yet but planned, unlike the f
 
 | Feature | Why it is pending |
 | --- | --- |
-| `Worker` in `node:worker_threads` | Spawning a thread that runs another compiled entry point is planned as a later batch. Until then the module leaves `Worker` out of its exports, and the `Worker` and `worker.*` checks of the [Node.js compatibility check](../scripts/check-compat-node.md) fail. |
 
 ## Skipped on purpose
 

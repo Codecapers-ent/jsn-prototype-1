@@ -2280,3 +2280,69 @@ test "read_jsx_text and read_jsx_string keep line breaks and characters outside 
     try std.testing.expectEqualStrings("x\ny", string);
     try std.testing.expectEqual(@as(u32, 3), tokenizer.location.line);
 }
+
+//
+// A reader whose stream hands out the source a few bytes at a time and fills nothing on the
+// call at `empty_at`, as the FramedReader may do where it moves from the text before a module to
+// the module's own text.
+//
+const EmptyFillReader = struct {
+    interface: std.Io.Reader,
+    source: []const u8,
+    position: usize,
+    empty_at: usize,
+    calls: usize,
+
+    fn stream(reader: *std.Io.Reader, writer: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const self: *EmptyFillReader = @fieldParentPtr("interface", reader);
+        self.calls += 1;
+        if (self.calls == self.empty_at) {
+            return 0;
+        }
+        if (self.position >= self.source.len) {
+            return error.EndOfStream;
+        }
+        const count = @min(limit.minInt(3), self.source.len - self.position);
+        try writer.writeAll(self.source[self.position..][0..count]);
+        self.position += count;
+        return count;
+    }
+};
+
+//
+// Checks a line comment that a fill of no bytes splits is still skipped to its end, at every
+// call where that fill can come.
+//
+test "a fill of no bytes inside a line comment does not end the comment" {
+    const gpa = std.testing.allocator;
+    const source = "1 // comment\n2";
+    var empty_at: usize = 1;
+    while (empty_at < 12) : (empty_at += 1) {
+        var buffer: [16]u8 = undefined;
+        var reader: EmptyFillReader = .{
+            .interface = .{
+                .vtable = &.{ .stream = EmptyFillReader.stream },
+                .buffer = &buffer,
+                .seek = 0,
+                .end = 0,
+            },
+            .source = source,
+            .position = 0,
+            .empty_at = empty_at,
+            .calls = 0,
+        };
+        var tokenizer: Tokenizer = undefined;
+        tokenizer_module.init_tokenizer(&tokenizer, &reader.interface);
+        defer tokenizer_module.deinit_tokenizer(gpa, &tokenizer);
+        var diagnostic: Diagnostic = .{ .location = .{ .line = 0, .column = 0 }, .message = "" };
+        var count: usize = 0;
+        while (true) {
+            const token = try tokenizer_module.next_token(gpa, &tokenizer, &diagnostic);
+            if (token.kind == .end_of_file) {
+                break;
+            }
+            count += 1;
+        }
+        try std.testing.expectEqual(@as(usize, 2), count);
+    }
+}

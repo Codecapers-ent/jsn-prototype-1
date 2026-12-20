@@ -1701,6 +1701,7 @@ pub fn __compile_check_commonjs(
         },
     };
     try commonjs.analyse_tree(gpa, &tree, analysis);
+    try commonjs.worker_specifiers(gpa, &tree, &analysis.worker_specifiers);
     return true;
 }
 
@@ -1839,10 +1840,18 @@ pub fn __compile_lower_with_requires(
         specifiers.deinit(gpa);
     }
     try commonjs.required_specifiers(gpa, tree, &specifiers);
-    if (specifiers.items.len == 0) {
+    var workers: std.ArrayList([]u8) = .empty;
+    defer {
+        for (workers.items) |specifier| {
+            gpa.free(specifier);
+        }
+        workers.deinit(gpa);
+    }
+    try commonjs.worker_specifiers(gpa, tree, &workers);
+    if (specifiers.items.len == 0 and workers.items.len == 0) {
         return null;
     }
-    const head = try commonjs.esm_require_head(gpa, specifiers.items);
+    const head = try commonjs.esm_require_head(gpa, specifiers.items, workers.items);
     defer gpa.free(head);
     __compile_free_imports(gpa, load_result);
     is_wrapped.* = true;

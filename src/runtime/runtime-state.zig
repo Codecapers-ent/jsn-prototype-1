@@ -727,6 +727,29 @@ pub const Runtime = struct {
     uncaught_hook: Value = value_module.undefined_value,
 
     //
+    // The worker's fatal exception hook, which node:worker_threads sets in a Worker's process
+    // and which is undefined elsewhere: when nothing took an uncaught exception, the runtime
+    // calls it with the exception in place of writing it to standard error, and it sends the
+    // exception to the parent, as node's workerOnGlobalUncaughtException does, before the
+    // process exits with code 1.
+    //
+    fatal_exception_hook: Value = value_module.undefined_value,
+
+    //
+    // The worker modules the program was compiled with, an array of [specifier, module index,
+    // file URL] arrays that node:internal/commonjs's registerWorkers fills from the worker
+    // tables the compiler writes, and which node:worker_threads' Worker looks a filename up
+    // in. Undefined until a module registers one.
+    //
+    worker_entries: Value = value_module.undefined_value,
+
+    //
+    // In a Worker's process, the descriptor of its channel to the parent, which the process
+    // global takes from NODE_CHANNEL_FD and node:worker_threads opens; -1 elsewhere.
+    //
+    worker_channel_fd: i64 = -1,
+
+    //
     // How many signal listeners the process global has, which it keeps up to date. The
     // event loop stays alive while this is above zero, as node's loop stays alive for a
     // signal handler, and caps its wait so a signal is delivered promptly. It has a

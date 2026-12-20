@@ -12,9 +12,11 @@
 // node:internal/buffer's, so a mark made through either module is seen by both and by
 // structuredClone.
 //
-// Worker is not here yet: spawning a thread that runs another compiled entry point is a
-// later batch (docs/scope.md lists it as pending). With no worker, no thread but the main
-// one exists, so postMessageToThread finds no port for any other thread id. Departures,
+// Worker is node-worker.zig's, which runs each worker as a process of the same executable
+// with the module the compiler compiled in for its filename; in such a process this module
+// gives the worker's isMainThread, threadId, threadName, resourceLimits, parentPort and
+// workerData, as worker_thread.js sets them (docs/worker-threads.md). No worker registers a
+// port in threadsPorts, so postMessageToThread finds none for another thread. Departures,
 // which docs/node-modules.md lists: postMessageToThread settles its promise in a
 // microtask, where node waits with Atomics.waitAsync and is woken by a task of V8's
 // platform, which node runs in the event loop's poll phase; and locks is a plain data
@@ -27,8 +29,10 @@ const std = @import("std");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
+const ipc_channel = @import("node-ipc-channel.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
+const node_worker = @import("node-worker.zig");
 const object = @import("../object.zig");
 const promise = @import("../promise.zig");
 const property_table = @import("../property-table.zig");
@@ -67,27 +71,34 @@ pub const timed_out: f64 = -1;
 
 //
 // The names node:worker_threads exports, in the order lib/worker_threads.js puts them in
-// module.exports, without Worker, which is a later batch, and with locks last, as
-// defineLazyProperties adds it after the object literal.
+// module.exports, with locks last, as defineLazyProperties adds it after the object literal.
 //
 pub const export_names = [_][]const u8{
     "isInternalThread", "isMainThread",     "MessagePort",
     "MessageChannel",   "markAsUncloneable", "markAsUntransferable",
     "isMarkedAsUntransferable", "moveMessagePortToContext", "receiveMessageOnPort",
     "resourceLimits",   "postMessageToThread", "threadId",
-    "threadName",       "SHARE_ENV",        "parentPort",
-    "workerData",       "BroadcastChannel", "setEnvironmentData",
-    "getEnvironmentData", "locks",
+    "threadName",       "SHARE_ENV",        "Worker",
+    "parentPort",       "workerData",       "BroadcastChannel",
+    "setEnvironmentData", "getEnvironmentData", "locks",
 };
 
 //
 // Fills node:worker_threads' exports and its default object, module.exports, in node's
-// order. The dependencies are node:internal/errors, node:internal/globals/messaging,
-// node:internal/buffer, node:internal/globals/navigator and
-// node:internal/globals/process, in that order.
+// order, after setting this process up as a worker when it is one. The dependencies are
+// node:internal/errors, node:internal/globals/messaging, node:internal/buffer,
+// node:internal/globals/navigator, node:internal/globals/process, node:events,
+// node:child_process, node:internal/globals/clone, node:url, node:path and
+// node:diagnostics_channel, in that order.
 //
 pub fn evaluate_worker_threads(rt: *Runtime, index: u64) Thrown!void {
     const state = try make_module_state(rt, index);
+    const process = try node_shared.state_get(rt, state, "process");
+    const emitter = try node_shared.state_get(rt, state, "EventEmitter");
+    const shared = try ipc_channel.make_shared(rt, index, 0, emitter, process);
+    const is_worker = try node_worker.setup_worker_side(rt, state, shared);
+    node_shared.state_set(rt, state, "isWorker", if (is_worker) value_module.true_value else value_module.false_value);
+    node_shared.state_set(rt, state, "Worker", try node_worker.create_worker_class(rt, state));
     const exports = object.create_plain_object(rt);
     for (export_names) |name| {
         const value = try export_value(rt, index, state, name);
@@ -116,6 +127,15 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
         "ERR_WORKER_MESSAGING_FAILED",
         "ERR_WORKER_MESSAGING_SAME_THREAD",
         "ERR_WORKER_MESSAGING_TIMEOUT",
+        "validateArray",
+        "validateString",
+        "validateObject",
+        "ERR_INVALID_ARG_TYPE",
+        "ERR_INVALID_ARG_VALUE",
+        "ERR_WORKER_PATH",
+        "ERR_WORKER_NOT_RUNNING",
+        "ERR_WORKER_UNSERIALIZABLE_ERROR",
+        "inspect",
     };
     for (error_names) |name| {
         node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 0, name));
@@ -132,6 +152,16 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     }
     node_shared.state_set(rt, state, "locks", try node_modules.dependency_export(rt, index, 3, "locks"));
     node_shared.state_set(rt, state, "process", try node_modules.dependency_export(rt, index, 4, "default"));
+    node_shared.state_set(rt, state, "EventEmitter", try node_modules.dependency_export(rt, index, 5, "EventEmitter"));
+    node_shared.state_set(rt, state, "spawn", try node_modules.dependency_export(rt, index, 6, "spawn"));
+    node_shared.state_set(rt, state, "structuredClone", try node_modules.dependency_export(rt, index, 7, "structuredClone"));
+    for ([_][]const u8{ "fileURLToPath", "pathToFileURL" }) |name| {
+        node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 8, name));
+    }
+    node_shared.state_set(rt, state, "path", try node_modules.dependency_export(rt, index, 9, "default"));
+    const make_channel = try node_modules.dependency_export(rt, index, 10, "channel");
+    const channel = try function.call(rt, make_channel, undefined_value, &.{node_shared.text_value(rt, "worker_threads")});
+    node_shared.state_set(rt, state, "workerThreadsChannel", channel);
     try fill_state(rt, state);
     return state;
 }
@@ -155,24 +185,40 @@ pub fn export_value(rt: *Runtime, index: u64, state: Value, name: []const u8) Th
     if (eql(u8, name, "isInternalThread")) {
         return value_module.false_value;
     }
+    const is_worker = try node_shared.state_get(rt, state, "isWorker") == value_module.true_value;
     if (eql(u8, name, "isMainThread")) {
-        return value_module.true_value;
+        return if (is_worker) value_module.false_value else value_module.true_value;
     }
     if (eql(u8, name, "resourceLimits")) {
         // internal/worker.js: !isMainThread ? makeResourceLimits(resourceLimitsRaw) : {}.
+        if (is_worker) {
+            return node_worker.make_resource_limits(rt, try node_shared.state_get(rt, state, "workerResourceLimits"));
+        }
         return object.create_plain_object(rt);
     }
     if (eql(u8, name, "threadId")) {
+        if (is_worker) {
+            return node_shared.state_get(rt, state, "workerThreadId");
+        }
         return value_module.from_number(main_thread_id);
     }
     if (eql(u8, name, "threadName")) {
-        // The worker binding's threadName, the empty string on the main thread.
+        // The worker binding's threadName, the empty string on the main thread and the
+        // Worker's name in a worker.
+        if (is_worker) {
+            return node_shared.state_get(rt, state, "workerThreadName");
+        }
         return node_shared.text_value(rt, "");
     }
     if (eql(u8, name, "SHARE_ENV")) {
         return symbol_builtins.registered_symbol(rt, node_shared.text_value(rt, "nodejs.worker_threads.SHARE_ENV"));
     }
     if (eql(u8, name, "parentPort") or eql(u8, name, "workerData")) {
+        // worker_thread.js sets both from LOAD_SCRIPT in a worker; they are null on the
+        // main thread.
+        if (is_worker) {
+            return node_shared.state_get(rt, state, name);
+        }
         return null_value;
     }
     if (eql(u8, name, "postMessageToThread")) {
@@ -270,9 +316,23 @@ pub fn start_post(rt: *Runtime, state: Value, call: *const NativeCall) Thrown!f6
         const validate = try node_shared.state_get(rt, state, "validateNumber");
         _ = try function.call(rt, validate, undefined_value, &.{ timeout, node_shared.text_value(rt, "timeout"), value_module.from_number(0) });
     }
-    if (is_thread(thread_id, main_thread_id)) {
+    var own_id = main_thread_id;
+    if (try node_shared.state_get(rt, state, "isWorker") == value_module.true_value) {
+        own_id = value_module.to_number_unchecked(try node_shared.state_get(rt, state, "workerThreadId"));
+    }
+    if (is_thread(thread_id, own_id)) {
         const same = try node_shared.state_get(rt, state, "ERR_WORKER_MESSAGING_SAME_THREAD");
         return node_shared.throw_node_error(rt, same, &.{});
+    }
+    if (own_id != main_thread_id) {
+        // Departure: a worker's message for another thread goes through the main thread's
+        // threadsPorts in node; jsn's workers are processes with no such port, so a worker
+        // gets the no-listeners response for any other thread.
+        const waits = waits_for_response(timeout);
+        if (!waits) {
+            return timed_out;
+        }
+        return result_no_listeners;
     }
     const waits = waits_for_response(timeout);
     const response = try send_message_to_worker(rt, state, main_thread_id, thread_id, value, transfer_list);

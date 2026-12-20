@@ -254,9 +254,9 @@ test "wrapper_head, wrapper_tail and esm_require_head frame a module's text" {
 
     var a = "./a.cjs".*;
     const specifiers = [_][]u8{&a};
-    const esm_whole = try commonjs.esm_require_source(gpa, "body", &specifiers);
+    const esm_whole = try commonjs.esm_require_source(gpa, "body", &specifiers, &specifiers);
     defer gpa.free(esm_whole);
-    const esm_head = try commonjs.esm_require_head(gpa, &specifiers);
+    const esm_head = try commonjs.esm_require_head(gpa, &specifiers, &specifiers);
     defer gpa.free(esm_head);
     try expectEqualStrings(esm_whole[0 .. esm_whole.len - "body".len], esm_head);
 
@@ -268,7 +268,7 @@ fn __frame_fails(gpa: Allocator, analysis: *const commonjs.Analysis, specifiers:
     defer gpa.free(head);
     const tail = try commonjs.wrapper_tail(gpa, analysis);
     defer gpa.free(tail);
-    const esm_head = try commonjs.esm_require_head(gpa, specifiers);
+    const esm_head = try commonjs.esm_require_head(gpa, specifiers, specifiers);
     gpa.free(esm_head);
 }
 
@@ -280,24 +280,25 @@ test "esm_require_source registers the requires of an ES module" {
     const gpa = std.testing.allocator;
     var a = "./a.cjs".*;
     const specifiers = [_][]u8{&a};
-    const source = try commonjs.esm_require_source(gpa, "#!node\nrequire(\"./a.cjs\");", &specifiers);
+    const source = try commonjs.esm_require_source(gpa, "#!node\nrequire(\"./a.cjs\");", &specifiers, &.{});
     defer gpa.free(source);
     try expectEqualStrings(
-        "import { registerRequires as __jsn_register_requires } from \"node:internal/commonjs\"; " ++
+        "import { registerRequires as __jsn_register_requires, registerWorkers as " ++
+            "__jsn_register_workers } from \"node:internal/commonjs\"; " ++
             "__jsn_register_requires(import.meta, (__jsn_specifier) => { switch (__jsn_specifier) { " ++
             "case \"./a.cjs\": return import.require(\"./a.cjs\"); } return -2; }); " ++
             "//node\nrequire(\"./a.cjs\");",
         source,
     );
 
-    const empty = try commonjs.esm_require_source(gpa, "1", &.{});
+    const empty = try commonjs.esm_require_source(gpa, "1", &.{}, &.{});
     defer gpa.free(empty);
     try expect(std.mem.endsWith(u8, empty, "(__jsn_specifier) => { return -2; }); 1"));
     try std.testing.checkAllAllocationFailures(gpa, __esm_require_fails, .{@as([]const []u8, &specifiers)});
 }
 
 fn __esm_require_fails(gpa: Allocator, specifiers: []const []u8) !void {
-    const source = try commonjs.esm_require_source(gpa, "1", specifiers);
+    const source = try commonjs.esm_require_source(gpa, "1", specifiers, specifiers);
     gpa.free(source);
 }
 
@@ -310,7 +311,7 @@ test "is_loader_import finds the loader's specifier in the source the compiler w
     var empty: commonjs.Analysis = .empty;
     const wrapped = try commonjs.wrapper_source(gpa, "1", &empty);
     defer gpa.free(wrapped);
-    const esm = try commonjs.esm_require_source(gpa, "1", &.{});
+    const esm = try commonjs.esm_require_source(gpa, "1", &.{}, &.{});
     defer gpa.free(esm);
     for ([_][]const u8{ wrapped, esm }) |source| {
         const column = std.mem.indexOf(u8, source, "\"node:internal/commonjs\"").? + 1;
@@ -330,4 +331,76 @@ test "write_string_literal escapes what a string literal cannot hold" {
     var writer: std.Io.Writer = .fixed(&buffer);
     try commonjs.write_string_literal(&writer, "a\"\\\n\r\x01\x7f\u{2028}\u{2029}\u{2027}é");
     try expectEqualStrings("\"a\\\"\\\\\\n\\r\\x01\\x7f\\u2028\\u2029\u{2027}é\"", writer.buffered());
+}
+
+//
+// Checks esm_require_source writes the worker table after the require table, each specifier
+// with the module index a require of it names.
+//
+test "esm_require_source registers the workers of an ES module" {
+    const gpa = std.testing.allocator;
+    var w = "./w.js".*;
+    var v = "./v.js".*;
+    const workers = [_][]u8{ &w, &v };
+    const source = try commonjs.esm_require_source(gpa, "1", &.{}, &workers);
+    defer gpa.free(source);
+    try expect(std.mem.endsWith(
+        u8,
+        source,
+        "__jsn_register_workers(import.meta, [\"./w.js\", import.require(\"./w.js\"), " ++
+            "\"./v.js\", import.require(\"./v.js\")]); 1",
+    ));
+}
+
+//
+// Checks wrapper_source registers a CommonJS module's workers through the loader before it
+// makes the module.
+//
+test "wrapper_source registers the workers of a CommonJS module" {
+    const gpa = std.testing.allocator;
+    var analysis: commonjs.Analysis = .empty;
+    defer commonjs.free_analysis(gpa, &analysis);
+    try commonjs.__add_unique(gpa, &analysis.worker_specifiers, "./w.js");
+    const source = try commonjs.wrapper_source(gpa, "1", &analysis);
+    defer gpa.free(source);
+    try expect(std.mem.indexOf(
+        u8,
+        source,
+        "; __jsn_loader.registerWorkers(import.meta, [\"./w.js\", import.require(\"./w.js\")]); " ++
+            "const __jsn_module",
+    ) != null);
+}
+
+//
+// Checks worker_specifiers finds the filename of each `new Worker(...)` the compiler can read:
+// a path literal, a `new URL` of a literal against import.meta.url, with `./` before a bare
+// name, and a member such as `threads.Worker`, each once, and skips the rest.
+//
+test "worker_specifiers finds the workers a module starts" {
+    const gpa = std.testing.allocator;
+    const source =
+        \\import * as threads from "node:worker_threads";
+        \\new Worker("./a.js");
+        \\new Worker("./a.js");
+        \\new threads.Worker(new URL("b.js", import.meta.url));
+        \\new Worker(new URL("../c.js", import.meta.url));
+        \\new Worker(new URL("https://x/d.js", import.meta.url));
+        \\new Worker("e.js");
+        \\new Worker(name);
+        \\new Worker(new URL("./f.js", base));
+        \\new Other("./g.js");
+        \\new Worker;
+    ;
+    var parsed: fixture.ParsedModule = undefined;
+    try fixture.parse_source(gpa, source, &parsed);
+    defer fixture.deinit_parsed(gpa, &parsed);
+    var specifiers: std.ArrayList([]u8) = .empty;
+    defer {
+        for (specifiers.items) |specifier| {
+            gpa.free(specifier);
+        }
+        specifiers.deinit(gpa);
+    }
+    try commonjs.worker_specifiers(gpa, &parsed.tree, &specifiers);
+    try expect_strings(&.{ "./a.js", "./b.js", "../c.js" }, specifiers.items);
 }

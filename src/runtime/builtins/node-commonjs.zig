@@ -123,11 +123,11 @@ pub fn evaluate_commonjs(rt: *Runtime, index: u64) Thrown!void {
     assert(value_module.is_object(state));
     const names = [_][]const u8{
         "registerRequires", "builtinModules", "Module", "nodeModulePaths",
-        "default",          "isBuiltin",      "createRequire",
+        "default",          "isBuiltin",      "createRequire", "registerWorkers",
     };
     const state_names = [_][]const u8{
         "registerRequires", "builtinModules", "Module", "nodeModulePaths",
-        "loader",           "isBuiltin",      "createRequire",
+        "loader",           "isBuiltin",      "createRequire", "registerWorkers",
     };
     for (names, state_names) |name, state_name| {
         const value = try state_value(rt, state, state_name);
@@ -165,6 +165,14 @@ pub fn make_loader_state(rt: *Runtime, path: Value) Thrown!Value {
         state,
     );
     set_state_value(rt, state, "registerRequires", register_requires_function);
+    const register_workers_function = node_shared.make_plain_function(
+        rt,
+        register_workers_body,
+        "registerWorkers",
+        2,
+        state,
+    );
+    set_state_value(rt, state, "registerWorkers", register_workers_function);
     const builtin_modules = make_text_array(rt, &builtin_module_names);
     set_state_value(rt, state, "builtinModules", builtin_modules);
     const scheme_only = make_text_array(rt, &scheme_only_module_names);
@@ -251,6 +259,10 @@ pub fn create_loader_function(rt: *Runtime, state: Value) Thrown!Value {
     try assign_property(rt, made, "finish", finish);
     const named = node_shared.make_plain_function(rt, loader_named_body, "named", 2, state);
     try assign_property(rt, made, "named", named);
+    // The worker table a wrapped CommonJS module registers, as an ES module does through
+    // the registerWorkers export.
+    const register_workers = try state_value(rt, state, "registerWorkers");
+    try assign_property(rt, made, "registerWorkers", register_workers);
     assert(object.is_constructor(made));
     assert(try read_property(rt, made, "finish") == finish);
     return made;
@@ -993,6 +1005,42 @@ pub fn register_requires_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     const made = try node_shared.begin_construct(rt, call);
     const state = node_shared.state_of(call);
     try register_requires(rt, state, argument(call, 0), argument(call, 1));
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// registerWorkers(meta, table): records the worker table of the module whose import.meta is
+// `meta`, an array holding each specifier a `new Worker(...)` of the module names and then the
+// module index the compiler compiled in for it, -1 when none. Each module found joins
+// rt.worker_entries as [specifier, index, file URL of the module], which node:worker_threads'
+// Worker looks its filename up in. Called first by a module that starts workers.
+//
+pub fn register_workers_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const table = argument(call, 1);
+    if (rt.worker_entries == undefined_value) {
+        rt.worker_entries = node_shared.make_array(rt);
+    }
+    const length = try node_shared.array_length(rt, table);
+    var position: u64 = 0;
+    while (position + 1 < length) : (position += 2) {
+        const specifier = try node_shared.array_at(rt, table, position);
+        const index_value = try node_shared.array_at(rt, table, position + 1);
+        if (!value_module.is_number(index_value)) {
+            continue;
+        }
+        const index = value_module.to_number_unchecked(index_value);
+        if (index < 0 or index >= @as(f64, @floatFromInt(module_count(rt)))) {
+            continue;
+        }
+        const meta = module_records.import_meta_of(rt, @intFromFloat(index));
+        const url = try node_shared.property(rt, meta, "url");
+        const entry = node_shared.make_array(rt);
+        _ = try node_shared.array_push(rt, entry, specifier);
+        _ = try node_shared.array_push(rt, entry, index_value);
+        _ = try node_shared.array_push(rt, entry, url);
+        _ = try node_shared.array_push(rt, rt.worker_entries, entry);
+    }
     return node_shared.finish_construct(made, undefined_value);
 }
 
