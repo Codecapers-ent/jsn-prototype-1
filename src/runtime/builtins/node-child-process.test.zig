@@ -1018,6 +1018,10 @@ test "sync forms cover encodings quoting stdio and timeout" {
     });
     try testing.expect(exec_out == .value);
     try expect_text(rt, exec_out.value, "no newline");
+    // stdio set to pipe keeps the child's "err" off the test's own standard error, where
+    // execSync with no stdio option writes it, as node's does, and where the build runner
+    // takes it for a failure.
+    try set_prop(rt, exec_options, "stdio", text(rt, "pipe"));
     const exec_failed = harness.call("execSync", &.{
         text(rt, "echo out; echo err >&2; exit 4"),
         exec_options,
