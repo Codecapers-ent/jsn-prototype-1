@@ -18,6 +18,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
+const ipc_channel = @import("node-ipc-channel.zig");
 const node_buffer = @import("node-buffer.zig");
 const node_globals_process = @import("node-globals-process.zig");
 const node_uv_errors = @import("node-uv-errors.zig");
@@ -1064,6 +1065,10 @@ pub fn read_env_option(
         const made = std.fmt.bufPrint(&text, "NODE_CHANNEL_FD={d}", .{ipc}) catch unreachable;
         pair.appendSlice(gpa, made) catch out_of_memory(rt);
         pairs.append(gpa, pair) catch out_of_memory(rt);
+        var mode: std.ArrayList(u8) = .empty;
+        mode.appendSlice(gpa, "NODE_CHANNEL_SERIALIZATION_MODE=") catch out_of_memory(rt);
+        mode.appendSlice(gpa, normalized.serialization) catch out_of_memory(rt);
+        pairs.append(gpa, mode) catch out_of_memory(rt);
     }
     normalized.environment = pairs;
     assert(normalized.environment != null);
@@ -2124,73 +2129,6 @@ pub fn child_unref_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// ChildProcess.prototype.send: sends a message over the IPC channel, as node's
-// send does for a forked child. The message is JSON text and a newline on the
-// channel pipe, which is the form jsn's own channel reads. Without a channel it
-// returns false and calls the callback with node's error, when one was given.
-//
-pub fn child_send_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const record = try child_record(rt, state, call.this);
-    const message = argument(call, 0);
-    var callback = argument(call, 2);
-    if (!object.is_callable(callback)) {
-        callback = argument(call, 1);
-    }
-    if (!field_bool(rt, record, "connected")) {
-        if (object.is_callable(callback)) {
-            const made = try make_coded_error(
-                rt,
-                "Error",
-                "ERR_IPC_CHANNEL_CLOSED",
-                "Channel closed",
-            );
-            _ = try call_value(rt, callback, call.this, &.{made});
-        }
-        return false_value;
-    }
-    const json = try node_shared.read_global(rt, "JSON");
-    const text = try call_method(rt, json, "stringify", &.{message});
-    if (!value_module.is_string(text)) {
-        return false_value;
-    }
-    var bytes = try text_bytes(rt, text);
-    defer bytes.deinit(runtime_state.system_allocator(rt));
-    bytes.append(runtime_state.system_allocator(rt), '\n') catch out_of_memory(rt);
-    const queue = field(rt, record, "ipcQueue");
-    const entry = make_record(rt);
-    set_field(rt, entry, "bytes", try buffer_from_bytes(rt, state, bytes.items));
-    set_field_number(rt, entry, "offset", 0);
-    set_field(rt, entry, "callback", callback);
-    _ = try node_shared.array_push(rt, queue, entry);
-    schedule_poll(rt, state);
-    assert(value_module.is_object(record));
-    return true_value;
-}
-
-//
-// ChildProcess.prototype.disconnect: closes the IPC channel and emits
-// disconnect, as node's disconnect does.
-//
-pub fn child_disconnect_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const record = try child_record(rt, state, call.this);
-    if (!field_bool(rt, record, "connected")) {
-        return undefined_value;
-    }
-    set_field_bool(rt, record, "connected", false);
-    try node_shared.set_property(rt, call.this, "connected", false_value);
-    const descriptor = field_number(rt, record, "ipcDescriptor");
-    if (descriptor >= 0) {
-        _ = platform_module.file_close(&rt.platform, @intFromFloat(descriptor));
-        set_field_number(rt, record, "ipcDescriptor", -1);
-    }
-    _ = try emit_child(rt, call.this, "disconnect", &.{});
-    assert(value_module.is_object(record));
-    return undefined_value;
-}
-
-//
 // Returns the record of a ChildProcess, or throws ERR_INVALID_THIS when `this`
 // is no child this module made.
 //
@@ -2230,7 +2168,8 @@ pub fn create_child_process_class(rt: *Runtime, state: Value) Thrown!Value {
     _ = node_shared.define_method_on(rt, prototype, "ref", child_ref_body, 0, state, false);
     _ = node_shared.define_method_on(rt, prototype, "unref", child_unref_body, 0, state, false);
     // send and disconnect are own properties of a child with an IPC channel, as
-    // node defines them there and not on the prototype; start_child defines them.
+    // node's setupChannel defines them there and not on the prototype; start_child
+    // sets the channel up through node-ipc-channel.zig.
     assert(value_module.is_object(constructor));
     return constructor;
 }
@@ -2266,14 +2205,12 @@ pub fn start_child(
     set_field(rt, record, "encoding", normalized.encoding);
     set_field(rt, record, "exec", exec);
     set_field(rt, record, "stdinQueue", node_shared.make_array(rt));
-    set_field(rt, record, "ipcQueue", node_shared.make_array(rt));
     set_field(rt, record, "stdoutChunks", node_shared.make_array(rt));
     set_field(rt, record, "stderrChunks", node_shared.make_array(rt));
     set_field_number(rt, record, "stdoutLength", 0);
     set_field_number(rt, record, "stderrLength", 0);
-    set_field_number(rt, record, "ipcDescriptor", -1);
     set_field(rt, record, "signal", normalized.signal);
-    set_field(rt, record, "ipcBuffer", try buffer_from_bytes(rt, state, &.{}));
+    set_field(rt, record, "ipcChannel", undefined_value);
     if (normalized.timeout > 0) {
         const now = platform_module.monotonic_nanoseconds(&rt.platform);
         const deadline = @as(f64, @floatFromInt(now)) / 1_000_000.0 + normalized.timeout;
@@ -2318,27 +2255,22 @@ pub fn start_child(
     try node_shared.set_property(rt, child, "stdout", try node_shared.array_at(rt, stdio, 1));
     try node_shared.set_property(rt, child, "stderr", try node_shared.array_at(rt, stdio, 2));
     if (normalized.ipc_index) |ipc| {
-        const send = node_shared.make_plain_function(rt, child_send_body, "send", 4, state);
-        node_shared.define_data(rt, child, "send", send, attribute.default_data);
-        const disconnect = node_shared.make_plain_function(
-            rt,
-            child_disconnect_body,
-            "disconnect",
-            0,
-            state,
-        );
-        node_shared.define_data(rt, child, "disconnect", disconnect, attribute.default_data);
-        set_field_number(
-            rt,
-            record,
-            "ipcDescriptor",
-            @floatFromInt(result.spawned.descriptors[ipc]),
-        );
-        set_field_bool(rt, record, "connected", result.errno == 0);
-        if (result.errno == 0) {
-            try node_shared.set_property(rt, child, "connected", true_value);
-        } else {
-            try node_shared.set_property(rt, child, "connected", false_value);
+        // Add .send() method and start listening for IPC data: node's setupChannel, on the
+        // parent's end of the socket pair, which the channel owns from now on. A child that
+        // never started has no channel and stays disconnected.
+        const descriptor = result.spawned.descriptors[ipc];
+        if (result.errno == 0 and descriptor >= 0) {
+            const shared = try node_shared.state_get(rt, state, "ipcShared");
+            const channel = try ipc_channel.setup_channel(
+                rt,
+                shared,
+                child,
+                descriptor,
+                normalized.serialization,
+                true,
+            );
+            set_field(rt, record, "ipcChannel", channel);
+            try node_shared.array_set(rt, descriptors, ipc, value_module.from_number(-1));
         }
     }
     if (exec != undefined_value) {
@@ -2480,10 +2412,6 @@ pub fn poll_child(rt: *Runtime, state: Value, record: Value) Thrown!bool {
     try check_abort(rt, state, record);
     try write_queued(rt, state, record, "stdinQueue", 0);
     try finish_stdin(rt, state, record);
-    if (field_bool(rt, record, "connected")) {
-        try write_ipc_queued(rt, state, record);
-        try read_ipc(rt, state, record);
-    }
     var index: u32 = 1;
     const count: u32 = @intFromFloat(field_number(rt, record, "stdioCount"));
     while (index < count) : (index += 1) {
@@ -2552,7 +2480,13 @@ pub fn poll_child(rt: *Runtime, state: Value, record: Value) Thrown!bool {
             try finish_exec(rt, state, record, undefined_value);
         }
     }
-    if (field_bool(rt, record, "exited") and !field_bool(rt, record, "closeEmitted")) {
+    // The channel counts toward 'close' as node's maybeClose counts it: the event waits
+    // for the channel's end too.
+    const channel = field(rt, record, "ipcChannel");
+    const channel_open = channel != undefined_value and !ipc_channel.is_closed(rt, channel);
+    if (field_bool(rt, record, "exited") and !field_bool(rt, record, "closeEmitted") and
+        !channel_open)
+    {
         set_field_bool(rt, record, "closeEmitted", true);
         close_descriptors(rt, record);
         const code_value = field(rt, record, "exitCode");
@@ -2632,7 +2566,6 @@ pub fn close_descriptors(rt: *Runtime, record: Value) void {
             }
         }
     }
-    set_field_number(rt, record, "ipcDescriptor", -1);
 }
 
 //
@@ -2823,102 +2756,6 @@ pub fn finish_stdin(rt: *Runtime, state: Value, record: Value) Thrown!void {
         _ = try call_value(rt, callback, undefined_value, &.{});
     }
     assert(field_bool(rt, record, "stdinEnded"));
-}
-
-//
-// Writes queued IPC messages to the channel pipe, calling each send callback
-// when its message is written.
-//
-pub fn write_ipc_queued(rt: *Runtime, state: Value, record: Value) Thrown!void {
-    assert(value_module.is_object(state));
-    const descriptor: i64 = @intFromFloat(field_number(rt, record, "ipcDescriptor"));
-    if (descriptor < 0) {
-        return;
-    }
-    const queue = field(rt, record, "ipcQueue");
-    while (try node_shared.array_length(rt, queue) > 0) {
-        const entry = try node_shared.array_at(rt, queue, 0);
-        const bytes_value = field(rt, entry, "bytes");
-        const bytes = (try view_bytes(rt, state, bytes_value)).?;
-        var owned = bytes;
-        defer owned.deinit(runtime_state.system_allocator(rt));
-        const offset: u32 = @intFromFloat(field_number(rt, entry, "offset"));
-        if (offset >= owned.items.len) {
-            _ = try node_shared.array_remove_at(rt, queue, 0);
-            const callback = field(rt, entry, "callback");
-            if (object.is_callable(callback)) {
-                _ = try call_value(rt, callback, undefined_value, &.{null_value});
-            }
-            continue;
-        }
-        var written: u32 = 0;
-        const errno = platform_module.file_write(
-            &rt.platform,
-            descriptor,
-            owned.items[offset..],
-            -1,
-            &written,
-        );
-        if (errno != 0 or written == 0) {
-            return;
-        }
-        set_field_number(rt, entry, "offset", @floatFromInt(offset + written));
-    }
-    assert(try node_shared.array_length(rt, queue) == 0);
-}
-
-//
-// Reads IPC messages from the channel pipe, emitting message for each JSON line
-// the child sent, as node's channel does for the messages jsn sends.
-//
-pub fn read_ipc(rt: *Runtime, state: Value, record: Value) Thrown!void {
-    assert(value_module.is_object(state));
-    const descriptor: i64 = @intFromFloat(field_number(rt, record, "ipcDescriptor"));
-    if (descriptor < 0) {
-        return;
-    }
-    var buffer: [65536]u8 = undefined;
-    var read_count: u32 = 0;
-    const errno = platform_module.file_read(&rt.platform, descriptor, &buffer, -1, &read_count);
-    if (errno != 0) {
-        return;
-    }
-    if (read_count == 0) {
-        if (field_bool(rt, record, "connected")) {
-            set_field_bool(rt, record, "connected", false);
-            const child = field(rt, record, "child");
-            try node_shared.set_property(rt, child, "connected", false_value);
-            _ = try emit_child(rt, child, "disconnect", &.{});
-        }
-        return;
-    }
-    const held = field(rt, record, "ipcBuffer");
-    const held_bytes = (try view_bytes(rt, state, held)).?;
-    var all = held_bytes;
-    defer all.deinit(runtime_state.system_allocator(rt));
-    all.appendSlice(runtime_state.system_allocator(rt), buffer[0..read_count]) catch
-        out_of_memory(rt);
-    var start: u32 = 0;
-    var index: u32 = 0;
-    while (index < all.items.len) : (index += 1) {
-        if (all.items[index] == '\n') {
-            const line = all.items[start..index];
-            start = index + 1;
-            if (line.len == 0) {
-                continue;
-            }
-            const json = try node_shared.read_global(rt, "JSON");
-            const text = string.string_from_wtf8(rt, line);
-            const message = call_method(rt, json, "parse", &.{text}) catch {
-                _ = promise.take_exception(rt);
-                continue;
-            };
-            const child = field(rt, record, "child");
-            _ = try emit_child(rt, child, "message", &.{message});
-        }
-    }
-    set_field(rt, record, "ipcBuffer", try buffer_from_bytes(rt, state, all.items[start..]));
-    assert(value_module.is_object(record));
 }
 
 //
@@ -3335,7 +3172,16 @@ pub fn fork_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             );
         }
     }
-    _ = try node_shared.array_push(rt, fork_args, module_text);
+    // Departure: a module path that is process.execPath, the generated executable itself,
+    // runs the program again without it as an argument, since a compiled program is its
+    // own script. cluster's default exec is process.execPath for that reason.
+    const process_exec_path = try property(rt, process, "execPath");
+    const is_self = value_module.is_string(process_exec_path) and
+        value_module.is_string(module_text) and
+        conversions.same_value(rt, module_text, process_exec_path);
+    if (!is_self) {
+        _ = try node_shared.array_push(rt, fork_args, module_text);
+    }
     if (try is_array_value(rt, args)) {
         var index: u64 = 0;
         while (index < try node_shared.array_length(rt, args)) : (index += 1) {
@@ -3395,13 +3241,24 @@ pub fn fork_options(rt: *Runtime, state: Value, options: Value) Thrown!Value {
 }
 
 //
-// _forkChild: the entry a forked child runs in node, which sets up its IPC
-// channel. jsn's generated executable has no such entry, so it gives undefined,
-// as the documented difference records.
+// _forkChild(fd, serializationMode): sets the IPC channel up on the process object
+// over descriptor `fd`, as node's _forkChild does for a forked child. The process
+// global does this itself at startup when NODE_CHANNEL_FD is set, as node's
+// setupChildProcessIpcChannel does, so a program rarely calls it.
 //
 pub fn fork_child_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = rt;
-    assert(value_module.is_object(call.callee));
+    const state = node_shared.state_of(call);
+    const shared = try node_shared.state_get(rt, state, "ipcShared");
+    const fd = try conversions.to_number(rt, argument(call, 0));
+    if (!(fd >= 0 and fd < 1 << 31)) {
+        return undefined_value;
+    }
+    var mode: []const u8 = "json";
+    const given = argument(call, 1);
+    if (value_module.is_string(given) and string.equals_latin1(rt, given, "advanced")) {
+        mode = "advanced";
+    }
+    _ = try ipc_channel.fork_child(rt, shared, @intFromFloat(fd), mode);
     return undefined_value;
 }
 
@@ -4008,6 +3865,8 @@ pub fn evaluate_child_process(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "fileURLToPath", file_url_to_path);
     node_shared.state_set(rt, state, "holders", try node_shared.make_weak_map(rt));
     node_shared.state_set(rt, state, "children", node_shared.make_array(rt));
+    const ipc_shared = try ipc_channel.make_shared(rt, index, 0, emitter, process);
+    node_shared.state_set(rt, state, "ipcShared", ipc_shared);
     set_field_bool(rt, state, "pollScheduled", false);
     const child_process = try create_child_process_class(rt, state);
     node_shared.state_set(rt, state, "ChildProcess", child_process);

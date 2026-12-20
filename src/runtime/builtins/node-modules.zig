@@ -37,6 +37,7 @@ const node_abort = @import("node-abort.zig");
 const node_assert = @import("node-assert.zig");
 const node_async_hooks = @import("node-async-hooks.zig");
 const node_child_process = @import("node-child-process.zig");
+const node_cluster = @import("node-cluster.zig");
 const node_buffer_binding = @import("node-buffer-binding.zig");
 const node_buffer_module = @import("node-buffer-module.zig");
 const node_internal_buffer = @import("node-internal-buffer.zig");
@@ -216,6 +217,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_dns.evaluate_dns_promises(rt, index);
     } else if (std.mem.eql(u8, path, "node:child_process")) {
         try node_child_process.evaluate_child_process(rt, index);
+    } else if (std.mem.eql(u8, path, "node:cluster")) {
+        try node_cluster.evaluate_cluster(rt, index);
     } else if (std.mem.eql(u8, path, "node:test")) {
         try node_test.evaluate_test(rt, index);
     } else if (std.mem.eql(u8, path, "node:sqlite")) {

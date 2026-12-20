@@ -57,7 +57,7 @@ pub const wrapper_import = "import __jsn_loader from ";
 //
 // The start of the loader's import at the start of an ES module with a require table.
 //
-pub const esm_require_import = "import { registerRequires as __jsn_register_requires } from ";
+pub const esm_require_import = "import { registerRequires as __jsn_register_requires, registerWorkers as __jsn_register_workers } from ";
 
 //
 // Returns whether a module specifier at `location`, in a module the compiler wrote source
@@ -86,6 +86,12 @@ pub const Analysis = struct {
     require_specifiers: std.ArrayList([]u8),
 
     //
+    // The specifier of each Worker the module starts with a filename the compiler can read,
+    // as worker_specifiers finds them, in the order found, each once. Owned.
+    //
+    worker_specifiers: std.ArrayList([]u8),
+
+    //
     // Where the module first names `import.meta`, which a CommonJS module may not, or null.
     //
     import_meta_location: ?SourceLocation,
@@ -96,6 +102,7 @@ pub const Analysis = struct {
     pub const empty: Analysis = .{
         .export_names = .empty,
         .require_specifiers = .empty,
+        .worker_specifiers = .empty,
         .import_meta_location = null,
     };
 };
@@ -112,6 +119,10 @@ pub fn free_analysis(gpa: Allocator, analysis: *Analysis) void {
         gpa.free(specifier);
     }
     analysis.require_specifiers.deinit(gpa);
+    for (analysis.worker_specifiers.items) |specifier| {
+        gpa.free(specifier);
+    }
+    analysis.worker_specifiers.deinit(gpa);
     analysis.* = undefined;
 }
 
@@ -242,6 +253,104 @@ pub fn required_specifiers(
             try __add_unique(gpa, specifiers, specifier);
         }
     }
+}
+
+//
+// Adds to `specifiers` the module each `new Worker(...)` in `tree` names with a filename the
+// compiler can read, once each, as a require specifier: a string literal that starts with
+// `./`, `../` or `/`, as node's Worker accepts a path, or `new URL("...", import.meta.url)`,
+// whose literal is relative to the module, with `./` put before a bare name. A compiled
+// program runs its workers from the modules compiled into it, so the compiler compiles in
+// what these name, as it does for a `require("...")` call. docs/worker-threads.md explains.
+//
+pub fn worker_specifiers(
+    gpa: Allocator,
+    tree: *const Tree,
+    specifiers: *std.ArrayList([]u8),
+) Allocator.Error!void {
+    for (tree.nodes.items) |node| {
+        if (node.data != .new_expression) {
+            continue;
+        }
+        const construction = node.data.new_expression;
+        const callee = syntax_tree.node_at(tree, construction.callee);
+        const is_worker = switch (callee.data) {
+            .identifier => |text| std.mem.eql(u8, syntax_tree.string_bytes(tree, text), "Worker"),
+            .member_expression => |member| if (__member_name(tree, member)) |name|
+                std.mem.eql(u8, name, "Worker")
+            else
+                false,
+            else => false,
+        };
+        if (!is_worker) {
+            continue;
+        }
+        const arguments = syntax_tree.node_list_items(tree, construction.arguments);
+        if (arguments.len == 0) {
+            continue;
+        }
+        const first = syntax_tree.node_at(tree, arguments[0]);
+        switch (first.data) {
+            .string_literal => |literal| {
+                const text = syntax_tree.string_bytes(tree, literal);
+                if (__is_path_specifier(text)) {
+                    try __add_unique(gpa, specifiers, text);
+                }
+            },
+            .new_expression => |url| {
+                const text = __module_url_literal(tree, url) orelse continue;
+                if (__is_path_specifier(text)) {
+                    try __add_unique(gpa, specifiers, text);
+                } else if (text.len > 0 and std.mem.indexOfScalar(u8, text, ':') == null) {
+                    const prefixed = try std.mem.concat(gpa, u8, &.{ "./", text });
+                    defer gpa.free(prefixed);
+                    try __add_unique(gpa, specifiers, prefixed);
+                }
+            },
+            else => {},
+        }
+    }
+}
+
+//
+// Returns whether `text` is a path a require resolves as a file: it starts with `./`, `../` or
+// `/`.
+//
+pub fn __is_path_specifier(text: []const u8) bool {
+    return std.mem.startsWith(u8, text, "./") or std.mem.startsWith(u8, text, "../") or
+        std.mem.startsWith(u8, text, "/");
+}
+
+//
+// Returns the string literal of `new URL("...", import.meta.url)`, or null for any other
+// construction.
+//
+pub fn __module_url_literal(tree: *const Tree, url: syntax_tree.New) ?[]const u8 {
+    if (!__is_identifier(tree, url.callee, "URL")) {
+        return null;
+    }
+    const arguments = syntax_tree.node_list_items(tree, url.arguments);
+    if (arguments.len != 2) {
+        return null;
+    }
+    const literal = syntax_tree.node_at(tree, arguments[0]);
+    if (literal.data != .string_literal) {
+        return null;
+    }
+    const base = syntax_tree.node_at(tree, arguments[1]);
+    if (base.data != .member_expression) {
+        return null;
+    }
+    const member = base.data.member_expression;
+    const name = __member_name(tree, member) orelse return null;
+    if (!std.mem.eql(u8, name, "url")) {
+        return null;
+    }
+    const meta = syntax_tree.node_at(tree, member.object);
+    if (meta.data != .meta_property or !__is_identifier(tree, meta.data.meta_property.meta, "import")) {
+        return null;
+    }
+    return syntax_tree.string_bytes(tree, literal.data.string_literal);
 }
 
 //
@@ -605,6 +714,11 @@ pub fn wrapper_tail(gpa: Allocator, analysis: *const Analysis) Allocator.Error![
 pub fn __write_wrapper_head(writer: *std.Io.Writer, analysis: *const Analysis) std.Io.Writer.Error!void {
     try writer.writeAll(wrapper_import);
     try write_string_literal(writer, loader_specifier);
+    if (analysis.worker_specifiers.items.len > 0) {
+        try writer.writeAll("; __jsn_loader.registerWorkers(import.meta, ");
+        try __write_worker_table(writer, analysis.worker_specifiers.items);
+        try writer.writeAll(")");
+    }
     try writer.writeAll("; const __jsn_module = __jsn_loader(import.meta, ");
     try __write_require_table(writer, analysis.require_specifiers.items);
     try writer.writeAll(", " ++ factory_prefix);
@@ -637,10 +751,11 @@ pub fn esm_require_source(
     gpa: Allocator,
     source: []const u8,
     specifiers: []const []u8,
+    workers: []const []u8,
 ) Allocator.Error![]u8 {
     var output: std.Io.Writer.Allocating = .init(gpa);
     errdefer output.deinit();
-    __write_esm_require_source(&output.writer, source, specifiers) catch return error.OutOfMemory;
+    __write_esm_require_source(&output.writer, source, specifiers, workers) catch return error.OutOfMemory;
     return output.toOwnedSlice();
 }
 
@@ -651,8 +766,9 @@ pub fn __write_esm_require_source(
     writer: *std.Io.Writer,
     source: []const u8,
     specifiers: []const []u8,
+    workers: []const []u8,
 ) std.Io.Writer.Error!void {
-    try __write_esm_require_head(writer, specifiers);
+    try __write_esm_require_head(writer, specifiers, workers);
     try __write_body(writer, source);
 }
 
@@ -660,22 +776,54 @@ pub fn __write_esm_require_source(
 // Returns the text esm_require_source puts before the module's own text, for a FramedReader,
 // which streams the module's text from its file after it. The caller owns it.
 //
-pub fn esm_require_head(gpa: Allocator, specifiers: []const []u8) Allocator.Error![]u8 {
+pub fn esm_require_head(
+    gpa: Allocator,
+    specifiers: []const []u8,
+    workers: []const []u8,
+) Allocator.Error![]u8 {
     var output: std.Io.Writer.Allocating = .init(gpa);
     errdefer output.deinit();
-    __write_esm_require_head(&output.writer, specifiers) catch return error.OutOfMemory;
+    __write_esm_require_head(&output.writer, specifiers, workers) catch return error.OutOfMemory;
     return output.toOwnedSlice();
 }
 
 //
-// Writes the loader's import and the require table of an ES module.
+// Writes the loader's import, the require table of an ES module and, when it starts
+// workers, its worker table.
 //
-pub fn __write_esm_require_head(writer: *std.Io.Writer, specifiers: []const []u8) std.Io.Writer.Error!void {
+pub fn __write_esm_require_head(
+    writer: *std.Io.Writer,
+    specifiers: []const []u8,
+    workers: []const []u8,
+) std.Io.Writer.Error!void {
     try writer.writeAll(esm_require_import);
     try write_string_literal(writer, loader_specifier);
     try writer.writeAll("; __jsn_register_requires(import.meta, ");
     try __write_require_table(writer, specifiers);
     try writer.writeAll("); ");
+    if (workers.len > 0) {
+        try writer.writeAll("__jsn_register_workers(import.meta, ");
+        try __write_worker_table(writer, workers);
+        try writer.writeAll("); ");
+    }
+}
+
+//
+// Writes the worker table: an array holding each specifier and then the module index it
+// names, resolved as a require, which the runtime's Worker looks the filename up in.
+//
+pub fn __write_worker_table(writer: *std.Io.Writer, workers: []const []u8) std.Io.Writer.Error!void {
+    try writer.writeAll("[");
+    for (workers, 0..) |specifier, position| {
+        if (position > 0) {
+            try writer.writeAll(", ");
+        }
+        try write_string_literal(writer, specifier);
+        try writer.writeAll(", import.require(");
+        try write_string_literal(writer, specifier);
+        try writer.writeAll(")");
+    }
+    try writer.writeAll("]");
 }
 
 //

@@ -427,7 +427,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(72),
+    program: Program(73),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -444,7 +444,7 @@ pub const NativeModules = struct {
         // test runtime can reuse the address of an earlier test's, so the state is
         // dropped first.
         node_dns.shared_runtime = null;
-        comptime std.debug.assert(table_modules.len == 72);
+        comptime std.debug.assert(table_modules.len == 73);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -598,6 +598,11 @@ const table_modules = [_]struct {
         "exec", "execFile", "execFileSync", "execSync", "fork", "spawn", "spawnSync" },
         .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:events",
         "node:internal/globals/process", "node:url" } },
+    .{ .path = "node:cluster", .exports = &.{ "default", "isWorker", "isPrimary", "Worker",
+        "workers", "settings", "SCHED_NONE", "SCHED_RR", "schedulingPolicy", "setupPrimary",
+        "fork", "disconnect", "worker", "_setupWorker", "_getServer" }, .dependencies = &.{
+        "node:internal/errors", "node:events", "node:child_process",
+        "node:internal/globals/process", "node:path" } },
     .{ .path = "node:diagnostics_channel", .exports = &.{ "default", "channel",
         "hasSubscribers", "subscribe", "tracingChannel", "unsubscribe", "boundedChannel",
         "Channel", "BoundedChannel" }, .dependencies = &.{ "node:internal/errors",
@@ -651,7 +656,8 @@ const table_modules = [_]struct {
         "getOwnNonIndexProperties" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/globals/encoding" } },
     .{ .path = "node:internal/commonjs", .exports = &.{ "registerRequires", "builtinModules",
-        "Module", "nodeModulePaths", "default", "isBuiltin", "createRequire" }, .dependencies = &.{
+        "Module", "nodeModulePaths", "default", "isBuiltin", "createRequire", "registerWorkers" },
+        .dependencies = &.{
         "node:path" } },
     .{ .path = "node:internal/errors", .exports = &.{ "describeReceived", "ERR_INVALID_ARG_TYPE",
         "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE", "ERR_UNHANDLED_ERROR", "ERR_MISSING_ARGS",
@@ -674,7 +680,10 @@ const table_modules = [_]struct {
         "ERR_SOCKET_BAD_PORT", "ERR_SOCKET_BAD_TYPE", "ERR_SOCKET_DGRAM_IS_CONNECTED",
         "ERR_SOCKET_DGRAM_NOT_CONNECTED", "ERR_SOCKET_DGRAM_NOT_RUNNING", "ERR_IP_BLOCKED",
         "ERR_INVALID_FD_TYPE", "ERR_INVALID_MODULE_SPECIFIER", "ERR_MODULE_NOT_FOUND",
-        "ERR_UNSUPPORTED_DIR_IMPORT", "ERR_UNSUPPORTED_RESOLVE_REQUEST" }, .dependencies = &.{  } },
+        "ERR_UNSUPPORTED_DIR_IMPORT", "ERR_UNSUPPORTED_RESOLVE_REQUEST",
+        "ERR_IPC_CHANNEL_CLOSED", "ERR_IPC_DISCONNECTED", "ERR_INVALID_HANDLE_TYPE",
+        "ERR_WORKER_NOT_RUNNING", "ERR_WORKER_PATH", "ERR_WORKER_UNSERIALIZABLE_ERROR",
+        "ERR_WORKER_INIT_FAILED", "ERR_WORKER_INVALID_EXEC_ARGV" }, .dependencies = &.{  } },
     .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
         .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/errors" } },
@@ -848,10 +857,13 @@ const table_modules = [_]struct {
         "addUncaughtExceptionCaptureCallback", "allowedNodeEnvironmentFlags",
         "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
         "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "execve", "exit",
-        "exitCode", "features", "finalization", "getActiveResourcesInfo", "getBuiltinModule", "getegid", "geteuid",
-        "getgid", "getgroups", "getuid", "hasUncaughtExceptionCaptureCallback", "hrtime", "initgroups", "kill", "loadEnvFile", "memoryUsage", "nextTick", "openStdin",
+        "exitCode", "features", "finalization", "getActiveResourcesInfo", "getBuiltinModule",
+        "getegid", "geteuid", "getgid", "getgroups", "getuid",
+        "hasUncaughtExceptionCaptureCallback", "hrtime", "initgroups", "kill", "loadEnvFile",
+        "memoryUsage", "nextTick", "openStdin",
         "pid", "platform", "ppid", "ref", "release", "report", "resourceUsage",
-        "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback", "setegid", "seteuid", "setgid", "setgroups", "setuid", "sourceMapsEnabled",
+        "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback", "setegid", "seteuid",
+        "setgid", "setgroups", "setuid", "sourceMapsEnabled",
         "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask", "unref", "uptime",
         "version", "versions", "addListener", "emit", "eventNames", "getMaxListeners",
         "listenerCount", "listeners", "off", "on", "once", "prependListener", "prependOnceListener",
@@ -927,10 +939,12 @@ const table_modules = [_]struct {
         "isMainThread", "MessagePort", "MessageChannel", "markAsUncloneable",
         "markAsUntransferable", "isMarkedAsUntransferable", "moveMessagePortToContext",
         "receiveMessageOnPort", "resourceLimits", "postMessageToThread", "threadId",
-        "threadName", "SHARE_ENV", "parentPort", "workerData", "BroadcastChannel",
+        "threadName", "SHARE_ENV", "Worker", "parentPort", "workerData", "BroadcastChannel",
         "setEnvironmentData", "getEnvironmentData", "locks" }, .dependencies = &.{
         "node:internal/errors", "node:internal/globals/messaging", "node:internal/buffer",
-        "node:internal/globals/navigator", "node:internal/globals/process" } },
+        "node:internal/globals/navigator", "node:internal/globals/process", "node:events",
+        "node:child_process", "node:internal/globals/clone", "node:url", "node:path",
+        "node:diagnostics_channel" } },
     .{ .path = "node:zlib", .exports = &.{ "default", "crc32", "crc32c", "Deflate", "Inflate",
         "Gzip", "Gunzip", "DeflateRaw", "InflateRaw", "Unzip", "BrotliCompress", "BrotliDecompress",
         "ZstdCompress", "ZstdDecompress", "deflate", "deflateSync", "gzip", "gzipSync",

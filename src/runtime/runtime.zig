@@ -91,12 +91,14 @@ pub fn run_program_status(rt: *Runtime) u8 {
     module_records.link_modules(rt) catch {
         return report_uncaught(rt, promise.take_exception(rt));
     };
+    // Read before the process global takes JSN_WORKER_ENTRY out of the environment.
+    const entry = entry_module(rt);
     module_records.evaluate_global_modules(rt) catch {
         return report_uncaught(rt, promise.take_exception(rt));
     };
     // The globals are ready and the entry module is next: nodeTiming's bootstrapComplete.
     rt.milestones.bootstrap_complete = platform_module.monotonic_nanoseconds(&rt.platform);
-    const evaluation = module_records.evaluate(rt, 0);
+    const evaluation = module_records.evaluate(rt, entry);
     var entry_settled = false;
     // Node 26 evaluates an entry module whose graph has no top-level await synchronously, and
     // runs its tick queue before the microtasks; a graph with one is evaluated inside a promise
@@ -172,6 +174,28 @@ pub fn run_program_status(rt: *Runtime) u8 {
 }
 
 //
+// The environment variable that makes a process a Worker: the parent's node:worker_threads
+// sets it to the index of the module the Worker runs, which the compiler compiled into the
+// program for the Worker's filename (docs/worker-threads.md).
+//
+pub const worker_entry_variable = "JSN_WORKER_ENTRY";
+
+//
+// Returns the index of the module the program runs: the entry module, 0, or in a Worker's
+// process the module JSN_WORKER_ENTRY names, when it names one of the program's modules.
+//
+pub fn entry_module(rt: *Runtime) u64 {
+    var buffer: [32]u8 = undefined;
+    const text = platform_module.environment_variable(&rt.platform, worker_entry_variable, &buffer) orelse
+        return 0;
+    const index = std.fmt.parseInt(u64, text, 10) catch return 0;
+    if (index >= module_records.table_of(rt).records.len) {
+        return 0;
+    }
+    return index;
+}
+
+//
 // Hands an outcome that did not complete to the uncaught hook: an uncaught exception as
 // one, and an unhandled rejection with its promise, which leaves the list of rejections
 // nothing handled once the hook took it. A rejection of the entry module's evaluation
@@ -228,7 +252,23 @@ pub fn settle_uncaught(rt: *Runtime, thrown: Value, rejected: ?Value, entry: boo
     if (handled == value_module.true_value) {
         return null;
     }
-    return report_uncaught(rt, thrown);
+    return report_fatal(rt, thrown);
+}
+
+//
+// Ends the program for an exception nothing took: in a Worker's process the worker's fatal
+// exception hook sends it to the parent, as node's workerOnGlobalUncaughtException posts it
+// instead of printing it; anywhere else it is written to standard error. Returns exit
+// status 1.
+//
+pub fn report_fatal(rt: *Runtime, thrown: Value) u8 {
+    if (rt.fatal_exception_hook == value_module.undefined_value) {
+        return report_uncaught(rt, thrown);
+    }
+    _ = function.call(rt, rt.fatal_exception_hook, value_module.undefined_value, &.{thrown}) catch {
+        _ = promise.take_exception(rt);
+    };
+    return 1;
 }
 
 //

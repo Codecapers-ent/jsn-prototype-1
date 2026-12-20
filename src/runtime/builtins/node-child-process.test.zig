@@ -242,7 +242,7 @@ test "exports hold node's names, lengths and order" {
     //
     // The default export's keys are node's nine names in order, each
     // function has node's name and length, the named exports are the same
-    // values, and _forkChild gives undefined.
+    // values, and _forkChild with no descriptor gives undefined.
     //
     var harness: Harness = undefined;
     try harness.init();
@@ -268,7 +268,7 @@ test "exports hold node's names, lengths and order" {
         const named = harness.modules.export_of("node:child_process", name);
         try testing.expectEqual(held, named);
     }
-    const fork_child = harness.call("_forkChild", &.{ number(1), number(2) });
+    const fork_child = harness.call("_forkChild", &.{ number(-1), number(2) });
     try testing.expect(fork_child == .value);
     try testing.expectEqual(undefined_value, fork_child.value);
 }

@@ -108,6 +108,14 @@ pub const export_names = [_][]const u8{
     "ERR_MODULE_NOT_FOUND",
     "ERR_UNSUPPORTED_DIR_IMPORT",
     "ERR_UNSUPPORTED_RESOLVE_REQUEST",
+    "ERR_IPC_CHANNEL_CLOSED",
+    "ERR_IPC_DISCONNECTED",
+    "ERR_INVALID_HANDLE_TYPE",
+    "ERR_WORKER_NOT_RUNNING",
+    "ERR_WORKER_PATH",
+    "ERR_WORKER_UNSERIALIZABLE_ERROR",
+    "ERR_WORKER_INIT_FAILED",
+    "ERR_WORKER_INVALID_EXEC_ARGV",
 };
 
 //
@@ -159,6 +167,14 @@ pub const Format = enum(u8) {
     module_not_found,
     unsupported_dir_import,
     unsupported_resolve_request,
+    ipc_channel_closed,
+    ipc_disconnected,
+    invalid_handle_type,
+    worker_not_running,
+    worker_path,
+    worker_unserializable_error,
+    worker_init_failed,
+    worker_invalid_exec_argv,
 };
 
 //
@@ -169,7 +185,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 65);
+    assert(export_names.len == 73);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -517,6 +533,30 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
         const made = try make_node_error(rt, state, entry.base, entry.name, entry.format);
         node_shared.state_set(rt, state, entry.name, made);
     }
+    // The errors of node's child_process IPC channel, cluster and Worker, with the base
+    // class each E() call in lib/internal/errors.js gives it.
+    const process_errors = [_]struct { name: []const u8, base: []const u8, format: Format }{
+        .{ .name = "ERR_IPC_CHANNEL_CLOSED", .base = "Error", .format = .ipc_channel_closed },
+        .{ .name = "ERR_IPC_DISCONNECTED", .base = "Error", .format = .ipc_disconnected },
+        .{ .name = "ERR_INVALID_HANDLE_TYPE", .base = "TypeError", .format = .invalid_handle_type },
+        .{ .name = "ERR_WORKER_NOT_RUNNING", .base = "Error", .format = .worker_not_running },
+        .{ .name = "ERR_WORKER_PATH", .base = "TypeError", .format = .worker_path },
+        .{
+            .name = "ERR_WORKER_UNSERIALIZABLE_ERROR",
+            .base = "Error",
+            .format = .worker_unserializable_error,
+        },
+        .{ .name = "ERR_WORKER_INIT_FAILED", .base = "Error", .format = .worker_init_failed },
+        .{
+            .name = "ERR_WORKER_INVALID_EXEC_ARGV",
+            .base = "Error",
+            .format = .worker_invalid_exec_argv,
+        },
+    };
+    for (process_errors) |entry| {
+        const made = try make_node_error(rt, state, entry.base, entry.name, entry.format);
+        node_shared.state_set(rt, state, entry.name, made);
+    }
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
     assert(!object.is_constructor(inspect_fn));
@@ -694,7 +734,7 @@ pub fn format_of(rt: *Runtime, class_state: Value) Thrown!Format {
     assert(value_module.is_number(held));
     const number = value_module.to_number_unchecked(held);
     assert(number >= 0);
-    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.unsupported_resolve_request))));
+    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.worker_invalid_exec_argv))));
     return @enumFromInt(@as(u8, @intFromFloat(number)));
 }
 
@@ -1400,6 +1440,15 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
         .worker_messaging_timeout => {
             return text(rt, "Sending a message to another thread timed out");
         },
+        .ipc_channel_closed => {
+            return text(rt, "Channel closed");
+        },
+        .ipc_disconnected => {
+            return text(rt, "IPC channel is already disconnected");
+        },
+        .invalid_handle_type => {
+            return text(rt, "This handle type cannot be sent");
+        },
         .socket_already_bound => {
             return text(rt, "Socket is already bound");
         },
@@ -1491,7 +1540,84 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
                 text(rt, "\": Invalid relative URL or base scheme is not hierarchical."),
             });
         },
+        .worker_not_running => {
+            return text(rt, "Worker instance not running");
+        },
+        .worker_path => {
+            return worker_path_message(rt, first);
+        },
+        .worker_unserializable_error => {
+            return text(rt, "Serializing an uncaught exception failed");
+        },
+        .worker_init_failed => {
+            return join_pieces(rt, &.{
+                text(rt, "Worker initialization failure: "),
+                try to_text(rt, first),
+            });
+        },
+        .worker_invalid_exec_argv => {
+            // (errors, msg = 'invalid execArgv flags'): the errors joined with ", ".
+            var reason = text(rt, "invalid execArgv flags");
+            if (second != undefined_value) {
+                reason = try to_text(rt, second);
+            }
+            const joined = try node_shared.call_method(rt, first, "join", &.{text(rt, ", ")});
+            return join_pieces(rt, &.{
+                text(rt, "Initiated Worker with "),
+                reason,
+                text(rt, ": "),
+                try to_text(rt, joined),
+            });
+        },
     }
+}
+
+//
+// Returns the message of ERR_WORKER_PATH for `filename`: node's sentence on what a worker
+// filename must be, with a hint for a file: or data: URL given as a string, and the
+// filename received.
+//
+pub fn worker_path_message(rt: *Runtime, filename: Value) Thrown!Value {
+    const name = try to_text(rt, filename);
+    var file_hint = text(rt, "");
+    var data_hint = text(rt, "");
+    if (starts_with_text(rt, name, "file://")) {
+        file_hint = text(rt, " Wrap file:// URLs with `new URL`.");
+    }
+    if (starts_with_text(rt, name, "data:text/javascript")) {
+        data_hint = text(rt, " Wrap data: URLs with `new URL`.");
+    }
+    return join_pieces(rt, &.{
+        text(rt, "The worker script or module filename must be an absolute path or a " ++
+            "relative path starting with './' or '../'."),
+        file_hint,
+        data_hint,
+        text(rt, " Received \""),
+        name,
+        text(rt, "\""),
+    });
+}
+
+//
+// Returns whether the string `value` starts with the Latin-1 bytes `prefix`, as
+// StringPrototypeStartsWith asks.
+//
+pub fn starts_with_text(rt: *Runtime, value: Value, prefix: []const u8) bool {
+    assert(value_module.is_string(value));
+    const units = string.units_of(rt, value);
+    if (units.latin1) |own| {
+        return std.mem.startsWith(u8, own, prefix);
+    }
+    const wide = units.utf16.?;
+    if (wide.len < prefix.len) {
+        return false;
+    }
+    for (prefix, wide[0..prefix.len]) |byte, unit| {
+        if (unit != byte) {
+            return false;
+        }
+    }
+    return true;
 }
 
 //

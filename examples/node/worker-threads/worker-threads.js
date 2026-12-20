@@ -1,7 +1,6 @@
 // node:worker_threads on the main thread: its constants, the environment data, the marks
 // that stop an object from being cloned or transferred, receiveMessageOnPort,
 // moveMessagePortToContext, postMessageToThread's errors, locks, and what require gives.
-// Worker is left out of the key list, since jsn does not have it yet.
 import workerThreads, * as namespace from "node:worker_threads";
 import {
   isMainThread, isInternalThread, threadId, threadName, resourceLimits, parentPort, workerData,
@@ -20,7 +19,7 @@ const show = (label, fn) => {
   }
 };
 
-console.log(Object.keys(workerThreads).filter((key) => key !== "Worker"));
+console.log(Object.keys(workerThreads));
 console.log(isMainThread, isInternalThread, threadId, JSON.stringify(threadName), resourceLimits);
 console.log(parentPort, workerData, typeof SHARE_ENV, SHARE_ENV === Symbol.for("nodejs.worker_threads.SHARE_ENV"));
 console.log(MessageChannel === globalThis.MessageChannel, MessagePort === globalThis.MessagePort,

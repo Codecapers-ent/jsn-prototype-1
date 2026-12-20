@@ -26,7 +26,7 @@ The synchronous forms run the same spawn and then loop in place: write the `inpu
 
 ## IPC and fork
 
-`fork` runs `options.execPath` or `process.execPath` with the module path and arguments, `silent` choosing pipes or inherited streams, and an `ipc` stdio entry unless the program arranged stdio itself. `child.send` writes the message as JSON text and a newline on the channel pipe, `message` events give each JSON line the child sends, and `disconnect` closes the channel. A generated executable has no Node.js entry point and no `process.send`, so a forked jsn program runs its own compiled program again and cannot answer on the channel; forking a Node.js module only works when `execPath` names node itself. `_forkChild` gives `undefined` for the same reason. The `advanced` serialization form is not implemented; messages are JSON either way.
+`fork` runs `options.execPath` or `process.execPath` with the module path and arguments, `silent` choosing pipes or inherited streams, and an `ipc` stdio entry unless the program arranged stdio itself. A compiled program has no script path, so a forked jsn program runs the program again and tells itself apart by its environment, and it answers on the channel with `process.send`. The channel, its `json` and `advanced` forms and how both ends set it up are in [worker-threads.md](worker-threads.md#the-ipc-channel), with `Worker` and `node:cluster`, which run over it.
 
 ## Differences from node
 

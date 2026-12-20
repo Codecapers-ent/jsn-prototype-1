@@ -19,6 +19,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const inspect = @import("../inspect.zig");
+const ipc_channel = @import("node-ipc-channel.zig");
 const node_commonjs = @import("node-commonjs.zig");
 const node_modules = @import("node-modules.zig");
 const node_native = @import("node-native.zig");
@@ -79,6 +80,7 @@ pub fn evaluate_process(rt: *Runtime, index: u64) Thrown!void {
         &.{ node_shared.text_value(rt, "warning"), write_warning },
     );
     node_shared.define_global(rt, "process", process, false);
+    try setup_child_process_ipc_channel(rt, state, index, process);
     try node_modules.set_export(rt, index, "default", process);
     const get_support = node_shared.make_plain_function(
         rt,
@@ -97,6 +99,55 @@ pub fn evaluate_process(rt: *Runtime, index: u64) Thrown!void {
     );
     try node_modules.set_export(rt, index, "setSourceMapsSupport", set_support);
     assert(value_module.is_object(process));
+}
+
+//
+// node's setupChildProcessIpcChannel, which runs before the program does: when the parent
+// started this process with an IPC channel, NODE_CHANNEL_FD names its descriptor. The
+// variable and NODE_CHANNEL_SERIALIZATION_MODE are taken out of the environment, so a child
+// of this process does not inherit them, and the channel is set up on the process object,
+// as child_process._forkChild does (node-ipc-channel.zig), giving process.send,
+// process.connected, process.disconnect and process.channel.
+//
+pub fn setup_child_process_ipc_channel(
+    rt: *Runtime,
+    state: Value,
+    index: u64,
+    process: Value,
+) Thrown!void {
+    const environment = try node_shared.state_get(rt, state, "env");
+    const fd_text = try node_shared.property(rt, environment, "NODE_CHANNEL_FD");
+    if (!value_module.is_string(fd_text) or string.length_of(fd_text) == 0) {
+        return;
+    }
+    const parse_int = try node_shared.read_global(rt, "parseInt");
+    const radix = value_module.from_number(10);
+    const parsed = try function.call(rt, parse_int, undefined_value, &.{ fd_text, radix });
+    const fd = value_module.to_number_unchecked(parsed);
+    _ = try object.delete(rt, environment, define.key_of(rt, "NODE_CHANNEL_FD"));
+    const mode_key = define.key_of(rt, "NODE_CHANNEL_SERIALIZATION_MODE");
+    const mode_text = try object.get_property(rt, environment, mode_key);
+    var mode: []const u8 = "json";
+    if (value_module.is_string(mode_text) and string.equals_latin1(rt, mode_text, "advanced")) {
+        mode = "advanced";
+    }
+    _ = try object.delete(rt, environment, mode_key);
+    // node asserts fd >= 0; a value that is no descriptor leaves the process without a
+    // channel instead of stopping it.
+    if (!(fd >= 0 and fd < 1 << 31)) {
+        return;
+    }
+    // A Worker's process: the channel is the Worker's own, which node:worker_threads opens,
+    // and the process gets no process.send, as a worker thread has none.
+    var buffer: [32]u8 = undefined;
+    if (platform_module.environment_variable(&rt.platform, "JSN_WORKER_ENTRY", &buffer) != null) {
+        rt.worker_channel_fd = @intFromFloat(fd);
+        _ = try object.delete(rt, environment, define.key_of(rt, "JSN_WORKER_ENTRY"));
+        return;
+    }
+    const emitter = try node_shared.state_get(rt, state, "EventEmitter");
+    const shared = try ipc_channel.make_shared(rt, index, 1, emitter, process);
+    _ = try ipc_channel.fork_child(rt, shared, @intFromFloat(fd), mode);
 }
 
 //
