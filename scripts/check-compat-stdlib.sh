@@ -12,7 +12,7 @@
 # and prints what it is: a function with its name and length, an accessor with its getter and
 # setter, a value's type, or missing, and the property's writable, enumerable and configurable
 # attributes. It reads the property's descriptor and never calls a getter, so it checks how each
-# member is defined and not what it does, which check-test262.sh measures. Node runs each program
+# member is defined and not what it does, which check-conformance.sh measures. Node runs each program
 # first, and a member node
 # v26 does not have, such as one of a proposal node does not ship yet, is left out. jsn passes a
 # check when its executable prints the same as node for that member.
