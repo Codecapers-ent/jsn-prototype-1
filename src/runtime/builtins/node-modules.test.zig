@@ -413,7 +413,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(68),
+    program: Program(69),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -426,7 +426,7 @@ pub const NativeModules = struct {
     //
     pub fn init(self: *NativeModules, rt: *Runtime) !void {
         const allocator = testing.allocator;
-        comptime std.debug.assert(table_modules.len == 68);
+        comptime std.debug.assert(table_modules.len == 69);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -650,7 +650,9 @@ const table_modules = [_]struct {
         "ERR_INVALID_RETURN_VALUE", "ERR_CONSTRUCT_CALL_REQUIRED", "ERR_AMBIGUOUS_ARGUMENT",
         "ERR_PERFORMANCE_INVALID_TIMESTAMP", "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
         "inspect", "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION",
-        "ERR_TRACE_EVENTS_CATEGORY_REQUIRED" }, .dependencies = &.{  } },
+        "ERR_TRACE_EVENTS_CATEGORY_REQUIRED", "ERR_WORKER_MESSAGING_ERRORED",
+        "ERR_WORKER_MESSAGING_FAILED", "ERR_WORKER_MESSAGING_SAME_THREAD",
+        "ERR_WORKER_MESSAGING_TIMEOUT" }, .dependencies = &.{  } },
     .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
         .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/errors" } },
@@ -672,7 +674,8 @@ const table_modules = [_]struct {
         "defineEventHandler", "initEventTarget", "eventsMap", "kCreateEvent", "kNewListener",
         "kRemoveListener", "kIsNodeStyleListener" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } },
     .{ .path = "node:internal/globals/messaging", .exports = &.{ "MessageChannel", "MessagePort",
-        "BroadcastChannel", "NodeEventTarget" }, .dependencies = &.{ "node:internal/errors",
+        "BroadcastChannel", "NodeEventTarget", "markAsUncloneable", "moveMessagePortToContext",
+        "receiveMessageOnPort" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/globals/event-target", "node:internal/globals/dom-exception",
         "node:internal/globals/clone", "node:events" } },
     .{ .path = "node:internal/globals/navigator", .exports = &.{ "Navigator", "navigator",
@@ -880,6 +883,14 @@ const table_modules = [_]struct {
     .{ .path = "node:trace_events", .exports = &.{ "default", "createTracing",
         "getEnabledCategories" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/globals/process" } },
+    .{ .path = "node:worker_threads", .exports = &.{ "default", "isInternalThread",
+        "isMainThread", "MessagePort", "MessageChannel", "markAsUncloneable",
+        "markAsUntransferable", "isMarkedAsUntransferable", "moveMessagePortToContext",
+        "receiveMessageOnPort", "resourceLimits", "postMessageToThread", "threadId",
+        "threadName", "SHARE_ENV", "parentPort", "workerData", "BroadcastChannel",
+        "setEnvironmentData", "getEnvironmentData", "locks" }, .dependencies = &.{
+        "node:internal/errors", "node:internal/globals/messaging", "node:internal/buffer",
+        "node:internal/globals/navigator", "node:internal/globals/process" } },
     .{ .path = "node:zlib", .exports = &.{ "default", "crc32", "crc32c", "Deflate", "Inflate",
         "Gzip", "Gunzip", "DeflateRaw", "InflateRaw", "Unzip", "BrotliCompress", "BrotliDecompress",
         "ZstdCompress", "ZstdDecompress", "deflate", "deflateSync", "gzip", "gzipSync",

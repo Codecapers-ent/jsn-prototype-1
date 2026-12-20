@@ -782,6 +782,20 @@ pub const Runtime = struct {
     message_closing: u32 = 0,
 
     //
+    // The WeakSets standing in for the private symbols node keeps on an object:
+    // untransferable_objects holds the objects marked with markAsUntransferable
+    // (node's untransferable_object_private_symbol), and uncloneable_objects those
+    // marked with markAsUncloneable (node's transfer_mode_private_symbol with
+    // kCloneable cleared). node-shared.zig's marked_objects makes each the first time
+    // it is needed; node:internal/buffer, node:internal/globals/messaging and
+    // structuredClone all read the same ones, as every part of node sees the same
+    // private symbol. They have defaults so the Runtime literal in realm.zig need not
+    // name them.
+    //
+    untransferable_objects: Value = value_module.undefined_value,
+    uncloneable_objects: Value = value_module.undefined_value,
+
+    //
     // The async context running now: a Map from AsyncLocalStorage instances to their
     // stores, or undefined for the empty context. async-context.zig captures and
     // restores it around timers, immediates, ticks, microtasks and promise reactions.

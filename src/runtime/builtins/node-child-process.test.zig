@@ -1078,3 +1078,108 @@ test "sync forms cover encodings quoting stdio and timeout" {
         "ERR_INVALID_ARG_TYPE",
     );
 }
+
+test "cwd and fork's modulePath go through getValidatedPath" {
+    //
+    // A null cwd is no cwd. A file URL cwd becomes its path, and fileURLToPath's own error
+    // is thrown for a URL that is not a file URL. A Uint8Array cwd is taken as its bytes, a
+    // view of another kind is ERR_INVALID_ARG_TYPE, and a null byte in a string or a
+    // Uint8Array is ERR_INVALID_ARG_VALUE with node's message. fork checks modulePath first,
+    // so a bad modulePath is reported before bad args, and null args are no args.
+    //
+    if (builtin.os.tag == .windows) {
+        return;
+    }
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const url_class = try node_shared.read_global(rt, "URL");
+    const buffer_class = try node_shared.read_global(rt, "Buffer");
+    const from = try prop(rt, buffer_class, "from");
+    const uint16_array = try node_shared.read_global(rt, "Uint16Array");
+    const pwd_options = object.create_plain_object(rt);
+    try set_prop(rt, pwd_options, "encoding", text(rt, "utf8"));
+    try set_prop(rt, pwd_options, "cwd", value_module.null_value);
+    const null_cwd = harness.call("execFileSync", &.{
+        text(rt, "pwd"),
+        try array_of(rt, &.{}),
+        pwd_options,
+    });
+    try testing.expect(null_cwd == .value);
+    const file_url = try function.construct(rt, url_class, &.{text(rt, "file:///tmp/")}, url_class);
+    try set_prop(rt, pwd_options, "cwd", file_url);
+    const url_cwd = harness.call("execFileSync", &.{
+        text(rt, "pwd"),
+        try array_of(rt, &.{}),
+        pwd_options,
+    });
+    try testing.expect(url_cwd == .value);
+    try expect_text(rt, url_cwd.value, "/tmp\n");
+    const bytes_cwd = try function.call(rt, from, buffer_class, &.{text(rt, "/tmp")});
+    try set_prop(rt, pwd_options, "cwd", bytes_cwd);
+    const buffer_cwd = harness.call("execFileSync", &.{
+        text(rt, "pwd"),
+        try array_of(rt, &.{}),
+        pwd_options,
+    });
+    try testing.expect(buffer_cwd == .value);
+    try expect_text(rt, buffer_cwd.value, "/tmp\n");
+    const http_url = try function.construct(rt, url_class, &.{text(rt, "http://x/")}, url_class);
+    const wide = try function.construct(rt, uint16_array, &.{number(2)}, uint16_array);
+    const null_bytes = try function.call(rt, from, buffer_class, &.{text(rt, "a\x00b")});
+    const cases = [_]struct { value: Value, code: []const u8 }{
+        .{ .value = http_url, .code = "ERR_INVALID_URL_SCHEME" },
+        .{ .value = wide, .code = "ERR_INVALID_ARG_TYPE" },
+        .{ .value = null_bytes, .code = "ERR_INVALID_ARG_VALUE" },
+        .{ .value = text(rt, "a\x00b"), .code = "ERR_INVALID_ARG_VALUE" },
+    };
+    for (cases) |case| {
+        const options = object.create_plain_object(rt);
+        try set_prop(rt, options, "cwd", case.value);
+        const outcome = harness.call("spawnSync", &.{
+            text(rt, "echo"),
+            try array_of(rt, &.{}),
+            options,
+        });
+        try expect_thrown_code(rt, outcome, case.code);
+        if (std.mem.eql(u8, case.code, "ERR_INVALID_ARG_VALUE")) {
+            const received = if (value_module.is_string(case.value))
+                "'a\\x00b'"
+            else
+                "<Buffer 61 00 62>";
+            var expected: [160]u8 = undefined;
+            const message = try std.fmt.bufPrint(
+                &expected,
+                "The property 'options.cwd' must be a string, Uint8Array, or URL without " ++
+                    "null bytes. Received {s}",
+                .{received},
+            );
+            try expect_text(rt, try prop(rt, outcome.thrown, "message"), message);
+        }
+    }
+    const bad_module = harness.call("fork", &.{ number(1), number(2) });
+    try expect_thrown_code(rt, bad_module, "ERR_INVALID_ARG_TYPE");
+    try expect_text(
+        rt,
+        try prop(rt, bad_module.thrown, "message"),
+        "The \"modulePath\" argument must be of type string or an instance of Buffer or URL. " ++
+            "Received type number (1)",
+    );
+    const bytes_module = try function.call(rt, from, buffer_class, &.{text(rt, "module.js")});
+    const bad_args = harness.call("fork", &.{ bytes_module, number(2) });
+    try expect_thrown_code(rt, bad_args, "ERR_INVALID_ARG_TYPE");
+    try expect_text(
+        rt,
+        try prop(rt, bad_args.thrown, "message"),
+        "The \"args\" argument must be an instance of Array. Received type number (2)",
+    );
+    const options = object.create_plain_object(rt);
+    try set_prop(rt, options, "execPath", text(rt, "/bin/echo"));
+    try set_prop(rt, options, "silent", true_value);
+    const null_args = harness.call("fork", &.{ bytes_module, value_module.null_value, options });
+    try testing.expect(null_args == .value);
+    const disconnect = try prop(rt, null_args.value, "disconnect");
+    _ = try function.call(rt, disconnect, null_args.value, &.{});
+    try harness.run_loop();
+}

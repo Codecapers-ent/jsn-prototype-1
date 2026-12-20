@@ -96,6 +96,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:test`, with `test`, `describe`, the hooks, `mock` and its timers, `snapshot`, the context assertions, `run` and the spec, tap, dot and junit reporters, as [test.md](test.md) explains. A compiled program holds no registration file or line, `run()` cannot run test files, and the reporter and snapshot switches are environment variables.
 - ✅ `node:timers` and `node:timers/promises`.
 - ✅ `node:trace_events`, with `createTracing` and `getEnabledCategories`. jsn has no trace agent, so enabled categories record no trace events.
+- ✅ `node:worker_threads` on the main thread, the one thread a program has: `isMainThread`, `isInternalThread`, `threadId`, `threadName`, `resourceLimits`, `SHARE_ENV`, `parentPort` and `workerData`, `setEnvironmentData` and `getEnvironmentData`, `markAsUncloneable`, `markAsUntransferable` and `isMarkedAsUntransferable`, `receiveMessageOnPort`, `moveMessagePortToContext`, `postMessageToThread`, `locks` and the `MessageChannel`, `MessagePort` and `BroadcastChannel` globals, as [node-modules.md](node-modules.md#nodeworker_threads) explains. `Worker` is pending, as [Pending](#pending) says, so no other thread exists: `postMessageToThread` finds no thread to deliver to, and `moveMessagePortToContext` finds no context, since `node:vm` is left out.
 - ✅ `node:tty`, with `isatty`, `ReadStream` and `WriteStream`, `setRawMode`, `columns` and `rows`, `getWindowSize`, the cursor methods, `getColorDepth` and `hasColors`, as [tty.md](tty.md) explains. The streams sit over `node:stream`'s `Duplex` where node's sit over `net.Socket`, and the process standard streams are not tty streams yet.
 - ✅ `node:dns` and `node:dns/promises`, with `lookup`, `lookupService`, `resolve` and the typed queries, `reverse`, `getServers`, `setServers`, the `Resolver` class and the result order functions, as [dns.md](dns.md) explains. Queries run one at a time on the immediate queue, a truncated answer is not retried over TCP, and on Windows the default resolver starts with no servers until `setServers` names some.
 - ✅ `node:child_process`, with `spawn`, `exec`, `execFile`, `fork` and their synchronous forms and the `ChildProcess` class, as [child-process.md](child-process.md) explains. A forked jsn program has no `process.send`, and spawning `process.execPath` with `-e` runs the compiled program again.
@@ -159,10 +160,18 @@ The [Node.js compatibility check](../scripts/check-compat-node.md) gives the cou
 
 1. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
 2. Networking: `node:tls` (which completes `node:https`), `node:http2` and UDP sockets, and the HTTP proxy, WebSocket client and diagnostics pieces [http.md](http.md) lists.
-3. Processes and threads: `node:worker_threads`, `node:cluster`.
+3. Processes and threads: the `Worker` class of `node:worker_threads`, as [Pending](#pending) says, and `node:cluster`.
 4. The rest: `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
 
 `node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as the next section says.
+
+## Pending
+
+Parts of a module that jsn has otherwise, not done yet but planned, unlike the features [Skipped on purpose](#skipped-on-purpose) below. Their compatibility checks still fail.
+
+| Feature | Why it is pending |
+| --- | --- |
+| `Worker` in `node:worker_threads` | Spawning a thread that runs another compiled entry point is planned as a later batch. Until then the module leaves `Worker` out of its exports, and the `Worker` and `worker.*` checks of the [Node.js compatibility check](../scripts/check-compat-node.md) fail. |
 
 ## Skipped on purpose
 

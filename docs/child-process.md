@@ -20,6 +20,8 @@ The platform layer starts the child: pipes for the stdio entries that ask for th
 
 The event loop has no descriptor readiness, so a poll step on the immediate queue reads the output pipes without blocking, writes queued stdin and IPC bytes, checks the timeout and waits for the exit without blocking, sleeping a millisecond between steps while a referenced child runs. Output goes to the child's streams as `Buffer` chunks and, for `exec` and `execFile`, into the gathered buffers the callback receives. `exit` fires when the child ends and its pipes are drained, `close` after it, as node's order gives for a child whose streams end with it. `unref` stops the poll steps from keeping the program alive.
 
+The `cwd` option and `fork`'s module path go through `validated_path`, node's `getValidatedPath`: a file URL becomes its path through `fileURLToPath`, whose own errors are thrown as they are (so a file URL with no drive letter is `ERR_INVALID_FILE_URL_PATH` on Windows), and the path must then be a string or a `Uint8Array` with no null byte. A `cwd` of `null` is no working directory, as node's `cwd != null` test gives. `fork` validates its module path before it looks at `args`, as node's does.
+
 The synchronous forms run the same spawn and then loop in place: write the `input`, read the pipes, wait, and end the child with the kill signal on `timeout` or output past `maxBuffer`, giving `ETIMEDOUT` or `ENOBUFS` in the result error, as node does.
 
 ## IPC and fork

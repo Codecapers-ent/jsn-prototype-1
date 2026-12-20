@@ -91,6 +91,10 @@ pub const export_names = [_][]const u8{
     "inspect",
     "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION",
     "ERR_TRACE_EVENTS_CATEGORY_REQUIRED",
+    "ERR_WORKER_MESSAGING_ERRORED",
+    "ERR_WORKER_MESSAGING_FAILED",
+    "ERR_WORKER_MESSAGING_SAME_THREAD",
+    "ERR_WORKER_MESSAGING_TIMEOUT",
 };
 
 //
@@ -125,6 +129,10 @@ pub const Format = enum(u8) {
     performance_measure_invalid_options,
     not_in_single_executable_application,
     trace_events_category_required,
+    worker_messaging_errored,
+    worker_messaging_failed,
+    worker_messaging_same_thread,
+    worker_messaging_timeout,
 };
 
 //
@@ -135,7 +143,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 48);
+    assert(export_names.len == 52);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -444,6 +452,16 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
         .trace_events_category_required,
     );
     node_shared.state_set(rt, state, "ERR_TRACE_EVENTS_CATEGORY_REQUIRED", category_required);
+    const worker_errors = [_]struct { name: []const u8, format: Format }{
+        .{ .name = "ERR_WORKER_MESSAGING_ERRORED", .format = .worker_messaging_errored },
+        .{ .name = "ERR_WORKER_MESSAGING_FAILED", .format = .worker_messaging_failed },
+        .{ .name = "ERR_WORKER_MESSAGING_SAME_THREAD", .format = .worker_messaging_same_thread },
+        .{ .name = "ERR_WORKER_MESSAGING_TIMEOUT", .format = .worker_messaging_timeout },
+    };
+    for (worker_errors) |entry| {
+        const made = try make_node_error(rt, state, "Error", entry.name, entry.format);
+        node_shared.state_set(rt, state, entry.name, made);
+    }
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
     assert(!object.is_constructor(inspect_fn));
@@ -596,7 +614,7 @@ pub fn format_of(rt: *Runtime, class_state: Value) Thrown!Format {
     assert(value_module.is_number(held));
     const number = value_module.to_number_unchecked(held);
     assert(number >= 0);
-    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.trace_events_category_required))));
+    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.worker_messaging_timeout))));
     return @enumFromInt(@as(u8, @intFromFloat(number)));
 }
 
@@ -1289,6 +1307,18 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
         },
         .trace_events_category_required => {
             return text(rt, "At least one category is required");
+        },
+        .worker_messaging_errored => {
+            return text(rt, "The destination thread threw an error while processing the message");
+        },
+        .worker_messaging_failed => {
+            return text(rt, "Cannot find the destination thread or listener");
+        },
+        .worker_messaging_same_thread => {
+            return text(rt, "Cannot sent a message to the same thread");
+        },
+        .worker_messaging_timeout => {
+            return text(rt, "Sending a message to another thread timed out");
         },
     }
 }

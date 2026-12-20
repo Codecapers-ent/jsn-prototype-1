@@ -83,6 +83,53 @@ pub fn make_weak_map(rt: *Runtime) Thrown!Value {
 }
 
 //
+// The marks node keeps on an object with a private symbol, which jsn keeps in a WeakSet
+// on the runtime: untransferable is markAsUntransferable's, uncloneable
+// markAsUncloneable's.
+//
+pub const Mark = enum { untransferable, uncloneable };
+
+//
+// Returns the runtime's WeakSet of the objects marked with `mark`, making it the first
+// time, from the intrinsic WeakSet so a program that replaced the global changes nothing.
+//
+pub fn marked_objects(rt: *Runtime, mark: Mark) Thrown!Value {
+    const slot = switch (mark) {
+        .untransferable => &rt.untransferable_objects,
+        .uncloneable => &rt.uncloneable_objects,
+    };
+    if (slot.* == undefined_value) {
+        const constructor = runtime_state.intrinsic(rt, .weak_set_constructor);
+        assert(value_module.is_object(constructor));
+        slot.* = try function.construct(rt, constructor, &.{}, constructor);
+    }
+    assert(value_module.is_object(slot.*));
+    return slot.*;
+}
+
+//
+// Calls the intrinsic WeakSet prototype method `name` on the set of `mark` with `item`.
+//
+pub fn call_marked(rt: *Runtime, mark: Mark, name: []const u8, item: Value) Thrown!Value {
+    assert(name.len > 0);
+    const set = try marked_objects(rt, mark);
+    const prototype = runtime_state.intrinsic(rt, .weak_set_prototype);
+    const method = try object.get_property(rt, prototype, define.key_of(rt, name));
+    assert(value_module.is_object(method));
+    return function.call(rt, method, set, &.{item});
+}
+
+//
+// Returns whether `value` is an object marked with `mark`: a primitive never is.
+//
+pub fn is_marked(rt: *Runtime, mark: Mark, value: Value) Thrown!bool {
+    if (!value_module.is_object(value)) {
+        return false;
+    }
+    return conversions.to_boolean(try call_marked(rt, mark, "has", value));
+}
+
+//
 // Makes a Map, as the JavaScript module made one for its tables and listener lists.
 //
 pub fn make_map(rt: *Runtime) Thrown!Value {

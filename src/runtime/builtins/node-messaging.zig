@@ -10,15 +10,20 @@
 // runs its 'close' event in the loop's close phase and sends its sibling the close
 // message node's SiblingGroup sends. Departures, which docs/node-modules.md lists:
 // transferring a MessagePort in postMessage's transfer list is not supported, so a
-// MessageEvent's ports are always empty; no worker threads exist to post to; and
-// util.inspect shows the ports and channels as plain objects, without node's custom
-// inspection. node-modules.zig evaluates the module by calling evaluate_messaging here.
+// MessageEvent's ports are always empty; no worker threads exist to post to;
+// moveMessagePortToContext always ends with "Invalid context argument", since jsn has no
+// node:vm to make a contextified sandbox with; and util.inspect shows the ports and
+// channels as plain objects, without node's custom inspection. The module also exports
+// io.js's markAsUncloneable, moveMessagePortToContext and receiveMessageOnPort, which
+// node:worker_threads gives a program. node-modules.zig evaluates the module by calling
+// evaluate_messaging here.
 //
 
 const std = @import("std");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
+const node_clone = @import("node-clone.zig");
 const node_crypto = @import("node-crypto.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
@@ -51,7 +56,9 @@ const status_closed: f64 = 2;
 // enumerable and configurable, fills the module's exports and sets the runtime's
 // message hook. The dependencies are node:internal/errors,
 // node:internal/globals/event-target, node:internal/globals/dom-exception,
-// node:internal/globals/clone and node:events, in that order.
+// node:internal/globals/clone and node:events, in that order. The module also exports
+// io.js's markAsUncloneable, moveMessagePortToContext and receiveMessageOnPort, which
+// node:worker_threads gives a program.
 //
 pub fn evaluate_messaging(rt: *Runtime, index: u64) Thrown!void {
     const state = try make_module_state(rt, index);
@@ -72,6 +79,13 @@ pub fn evaluate_messaging(rt: *Runtime, index: u64) Thrown!void {
     try node_modules.set_export(rt, index, "MessagePort", port_class);
     try node_modules.set_export(rt, index, "BroadcastChannel", broadcast_class);
     try node_modules.set_export(rt, index, "NodeEventTarget", node_event_target);
+    const uncloneable = node_shared.make_plain_function(rt, mark_as_uncloneable, "markAsUncloneable", 1, state);
+    try node_modules.set_export(rt, index, "markAsUncloneable", uncloneable);
+    const move = define.create_function(rt, move_message_port_to_context, node_shared.text_value(rt, "moveMessagePortToContext"), 0);
+    define.slots_of(move)[0] = state;
+    try node_modules.set_export(rt, index, "moveMessagePortToContext", move);
+    const receive = node_shared.make_plain_function(rt, receive_message_on_port, "receiveMessageOnPort", 1, state);
+    try node_modules.set_export(rt, index, "receiveMessageOnPort", receive);
     const hook = define.create_function(rt, message_hook, node_shared.text_value(rt, "messageHook"), 1);
     define.slots_of(hook)[0] = state;
     node_shared.state_set(rt, state, "hook", hook);
@@ -789,17 +803,13 @@ pub fn post_message(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Copies `message` with structuredClone, moving the buffers of `transfer` when it is
-// given.
+// Copies `message` as node's Message::Serialize does, through node-clone.zig's
+// clone_for_message, checking the transfer list `transfer` (an array, or undefined for
+// none) as node does and moving its buffers.
 //
 pub fn clone_message(rt: *Runtime, state: Value, message: Value, transfer: Value) Thrown!Value {
     const clone = try node_shared.state_get(rt, state, "structuredClone");
-    if (transfer == undefined_value) {
-        return function.call(rt, clone, undefined_value, &.{message});
-    }
-    const options = object.create_plain_object(rt);
-    node_shared.define_data(rt, options, "transfer", transfer, attribute.default_data);
-    return function.call(rt, clone, undefined_value, &.{ message, options });
+    return node_clone.clone_for_message(rt, clone, message, transfer);
 }
 
 //
@@ -1396,6 +1406,105 @@ pub fn step_closes(rt: *Runtime, state: Value) Thrown!bool {
     const event = try function.construct(rt, close_event, &.{}, close_event);
     _ = try node_shared.call_method(rt, port, "dispatchEvent", &.{event});
     return true;
+}
+
+//
+// markAsUncloneable(obj): io.js's, which clears kCloneable from the object's transfer
+// mode, kept on node's transfer_mode_private_symbol; jsn keeps the mark in the
+// runtime's WeakSet of uncloneable objects, which node-clone.zig reads, so cloning the
+// object with structuredClone or postMessage throws node's DataCloneError. A primitive
+// is left alone.
+//
+pub fn mark_as_uncloneable(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const obj = argument(call, 0);
+    if (!value_module.is_object(obj)) {
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    _ = try node_shared.call_marked(rt, .uncloneable, "add", obj);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// Throws node's C++ ERR_INVALID_ARG_TYPE for a `port` argument that is no MessagePort.
+//
+pub fn throw_not_a_port(rt: *Runtime) Thrown {
+    return node_crypto.throw_coded_error(rt, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"port\" argument must be a MessagePort instance");
+}
+
+//
+// moveMessagePortToContext(port, contextifiedSandbox): node's C++ MessagePort::MoveToContext.
+// Its checks come in node's order: a `port` that is no MessagePort throws
+// ERR_INVALID_ARG_TYPE, a port that is closing or closed throws
+// ERR_CLOSED_MESSAGE_PORT, and a second argument that is not a contextified sandbox
+// throws ERR_INVALID_ARG_TYPE "Invalid context argument". Departure: jsn has no
+// node:vm, which runs source text and so is left out, so no value is a contextified
+// sandbox and a call that passes the first two checks always throws that last error,
+// as node does for an object that is no context.
+//
+pub fn move_message_port_to_context(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const record = try record_of(rt, state, argument(call, 0));
+    if (record == undefined_value) {
+        return throw_not_a_port(rt);
+    }
+    if (try status_of(rt, record) != status_open) {
+        return node_crypto.throw_coded_error(rt, "Error", "ERR_CLOSED_MESSAGE_PORT", "Cannot send data on closed MessagePort");
+    }
+    return node_crypto.throw_coded_error(rt, "TypeError", "ERR_INVALID_ARG_TYPE", "Invalid context argument");
+}
+
+//
+// receiveMessageOnPort(port): io.js's, which calls the C++ receiveMessageOnPort on
+// port?.[kHandle] ?? port, so a BroadcastChannel gives its own port's messages, and
+// returns undefined for no message and { message } otherwise.
+//
+pub fn receive_message_on_port(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const port = argument(call, 0);
+    var handle = undefined_value;
+    if (value_module.is_object(port)) {
+        handle = try get_keyed(rt, state, port, "kHandle");
+    }
+    if (value_module.is_nullish(handle)) {
+        handle = port;
+    }
+    const message = try receive_message_now(rt, state, handle);
+    if (message == value_module.empty_value) {
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    const result = object.create_plain_object(rt);
+    node_shared.define_data(rt, result, "message", message, attribute.default_data);
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// node's C++ MessagePort::ReceiveMessage binding: throws ERR_INVALID_ARG_TYPE for a
+// value that is no MessagePort, gives no message (the empty value, node's
+// no_message_symbol) for a port whose handle has closed, and otherwise takes the next
+// message off the port's queue with kForceReadMessages, so a port that is not receiving
+// or is closing still gives it. The close message closes the port and gives no message.
+//
+pub fn receive_message_now(rt: *Runtime, state: Value, handle: Value) Thrown!Value {
+    const record = try record_of(rt, state, handle);
+    if (record == undefined_value) {
+        return throw_not_a_port(rt);
+    }
+    if (try status_of(rt, record) == status_closed) {
+        return value_module.empty_value;
+    }
+    const queue = try node_shared.property(rt, record, "queue");
+    if (try node_shared.array_length(rt, queue) == 0) {
+        return value_module.empty_value;
+    }
+    const front = try node_shared.array_remove_at(rt, queue, 0);
+    const close_message = try node_shared.state_get(rt, state, "closeMessage");
+    if (front == close_message) {
+        try begin_close(rt, state, record);
+        return value_module.empty_value;
+    }
+    return node_shared.property(rt, front, "data");
 }
 
 test {
