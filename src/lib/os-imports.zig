@@ -46,6 +46,20 @@ pub const ImportLibrary = struct {
 };
 
 //
+// The functions a Linux executable imports from the C library when its program loads native
+// libraries with node:ffi, in the order of the table the dynamic loader fills and the startup
+// stub passes: src/runtime/platform.zig's linux_imports lists the same names for the runtime.
+// A Linux executable whose program does not load native libraries imports nothing.
+//
+pub const linux_imports = [_][]const u8{ "dlopen", "dlsym", "dlclose", "dlerror" };
+
+//
+// The libraries such an executable needs: the C library, and libdl, which holds dlopen on
+// versions of glibc before 2.34 and is an empty compatibility library on later ones.
+//
+pub const linux_libraries = [_][]const u8{ "libc.so.6", "libdl.so.2" };
+
+//
 // The install name of libSystem.
 //
 pub const libsystem_path = "/usr/lib/libSystem.B.dylib";
@@ -536,6 +550,26 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "getgrnam",
     },
+    .{
+        .library = libsystem_path,
+        .name = "dlopen",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "dlsym",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "dlclose",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "dlerror",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "pthread_threadid_np",
+    },
 };
 
 //
@@ -956,6 +990,30 @@ pub const windows_imports = [_]ImportedFunction{
     .{
         .library = "kernel32.dll",
         .name = "GetStartupInfoW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "LoadLibraryExW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetProcAddress",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "FreeLibrary",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetCurrentThreadId",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "FormatMessageA",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "LocalFree",
     },
 };
 

@@ -63,7 +63,8 @@ pub const StubTarget = union(enum) {
     program_info,
 
     //
-    // The imports table the runtime reads: the __got on macOS, the copied table on Windows.
+    // The imports table the runtime reads: the __got on macOS, the copied table on Windows, and
+    // the table the dynamic loader filled in a dynamically linked Linux executable.
     //
     imports_table,
 
@@ -123,15 +124,25 @@ pub const Stub = struct {
 // Returns the startup stub for `target`.
 //
 pub fn encode_stub(target: Target) Stub {
+    return encode_stub_dynamic(target, false);
+}
+
+//
+// Returns the startup stub for `target`, which on Linux passes the imports table the dynamic
+// loader filled when `dynamic_imports` is set, for an executable that loads native libraries,
+// and no table otherwise.
+//
+pub fn encode_stub_dynamic(target: Target, dynamic_imports: bool) Stub {
     var stub: Stub = .{};
     const operating_system = target_module.target_operating_system(target);
     const os_number: u32 = @intFromEnum(operating_system);
+    assert(!dynamic_imports or operating_system == .linux);
     switch (target_module.target_processor(target)) {
         .x86_64 => {
-            __encode_stub_x86_64(&stub, operating_system, os_number);
+            __encode_stub_x86_64(&stub, operating_system, os_number, dynamic_imports);
         },
         .aarch64 => {
-            __encode_stub_aarch64(&stub, operating_system, os_number);
+            __encode_stub_aarch64(&stub, operating_system, os_number, dynamic_imports);
         },
     }
     assert(stub.length > 0);
@@ -146,6 +157,7 @@ pub fn __encode_stub_x86_64(
     stub: *Stub,
     operating_system: target_module.OperatingSystem,
     os_number: u32,
+    dynamic_imports: bool,
 ) void {
     assert(stub.length == 0);
 
@@ -186,7 +198,7 @@ pub fn __encode_stub_x86_64(
         }
     }
     __encode_stub_append(stub, &encoder.encode_mov_register32_immediate32(.rdi, os_number));
-    if (operating_system == .linux) {
+    if (operating_system == .linux and !dynamic_imports) {
         __encode_stub_append(stub, &.{ 0x31, 0xF6 });
     } else {
         __encode_stub_lea(stub, .rsi, .imports_table);
@@ -234,6 +246,7 @@ pub fn __encode_stub_aarch64(
     stub: *Stub,
     operating_system: target_module.OperatingSystem,
     os_number: u32,
+    dynamic_imports: bool,
 ) void {
     assert(stub.length == 0);
     assert(operating_system != .windows);
@@ -263,7 +276,7 @@ pub fn __encode_stub_aarch64(
         __encode_stub_append(stub, &encoder.encode_mov_register(.x5, .x2));
     }
     __encode_stub_append(stub, &encoder.encode_movz(.x0, @intCast(os_number), 0));
-    if (operating_system == .linux) {
+    if (operating_system == .linux and !dynamic_imports) {
         __encode_stub_append(stub, &encoder.encode_movz(.x1, 0, 0));
     } else {
         __encode_stub_address(stub, .x1, .imports_table);
