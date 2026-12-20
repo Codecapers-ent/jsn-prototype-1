@@ -13,8 +13,9 @@
 #   <mode>  <category>  <name>  <entry>  <expected>
 #
 # - mode `marker`: node and the jsn executable each run <entry>, and each passes when its standard
-#   output has a line that is exactly PASS. node's result is kept beside jsn's, so the checklist can
-#   say when node v26 fails a check too.
+#   output has a line that is exactly PASS. jsn's executable must also end with exit code 0, or
+#   with node's exit code, so a program that prints PASS and then crashes fails. node's result is
+#   kept beside jsn's, so the checklist can say when node v26 fails a check too.
 # - mode `compare`: node runs <entry> as the reference, and jsn passes when its executable writes
 #   the same standard output and ends with the same exit code.
 # - mode `typeof`: <expected> is a file of `<name> <tab> <result>` lines that node gave. The jsn
@@ -23,7 +24,8 @@
 # - mode `transpiled`: <entry> is a TypeScript file and <expected> the JavaScript that tsc made
 #   from it. node runs <expected> as the reference, and jsn compiles <entry> and passes when its
 #   executable writes the same standard output and ends with the same exit code. A program node
-#   cannot run to the end with exit code 0 is listed as one node fails too.
+#   cannot load, or does not finish in time, is listed as one node fails too. A program node loads
+#   and that then throws stays a check, which jsn passes by throwing too.
 #
 # Each program runs from the folder that holds it, with node v26 and with the executable jsn
 # compiles from it, with a time limit.
@@ -136,7 +138,8 @@ compat_run_one_job() {
       if grep -qx 'PASS' "$work/node.out"; then
         node_status=PASS
       fi
-      if [ -z "$reason" ] && grep -qx 'PASS' "$work/jsn.out"; then
+      if [ -z "$reason" ] && grep -qx 'PASS' "$work/jsn.out" && { [ "$run_code" -eq 0 ] ||
+        [ "$run_code" -eq "$node_code" ]; }; then
         status=PASS
       elif [ -z "$reason" ]; then
         reason="exit code $run_code: $( (grep -v '^PASS$' "$work/jsn.out"; cat "$work/jsn.err") |
@@ -148,8 +151,18 @@ compat_run_one_job() {
     compare | transpiled)
       local status=FAIL node_status=REF
       if [ "$mode" = "transpiled" ]; then
+        #
+        # A program node cannot load, because it does not parse or link, or that node does not
+        # finish in time, is one node fails too. A program that node loads and that then throws
+        # is still a check: jsn must throw too, with the same output before it and the same exit
+        # code. Node's stack trace tells the two apart, since only an error thrown by the
+        # program's own code has a frame in the program's file.
+        #
         node_status=PASS
-        if [ "$node_code" -ne 0 ]; then
+        if [ "$node_code" -eq 124 ]; then
+          node_status=FAIL
+        elif [ "$node_code" -ne 0 ] &&
+          ! grep -q "^ *at .*$(basename "$node_entry"):[0-9]" "$work/node.err"; then
           node_status=FAIL
         fi
       fi
