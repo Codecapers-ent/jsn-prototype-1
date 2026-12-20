@@ -81,6 +81,10 @@ The compatibility checks measure jsn against what a complete implementation give
 
 [compatibility.md](compatibility.md) explains how the checklists decide that a check passes, what they leave out and what a completion of 100% guarantees. [compat/README.md](../compat/README.md) explains how to write an ES module check, a Node.js behaviour check or a TypeScript check.
 
+## Before every commit
+
+The pre-commit hook runs [scripts/run-changed.sh](../scripts/run-changed.md), which runs every target above whose files changed since it last passed, as [what-changed](what-changed.md) decides, and refuses the commit when one fails. `scripts/install-hooks.sh` enables it in a clone.
+
 ## Continuous integration
 
 The [Test Compiler workflow](workflows/test-compiler.md) runs the unit tests, the smoke tests and the performance tests on every platform, and the coverage check and the compatibility checks on Linux x86_64, on every push to `main` and on pull requests, and shows an overview of each on the run page.
