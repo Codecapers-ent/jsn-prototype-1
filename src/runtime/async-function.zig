@@ -178,7 +178,17 @@ pub fn await_value(rt: *Runtime, value: Value) Thrown!Value {
         return errors.throw_syntax_error(rt, "await is only valid in async functions and the top level bodies of modules");
     };
     const constructor = runtime_state.intrinsic(rt, .promise_constructor);
-    const awaited = try promise.promise_resolve(rt, constructor, value);
+    // A promise the await makes for a value that is none is derived, for the init promise
+    // hook, from the promise of the async function that awaits, as V8 makes it.
+    const outer = object_layout.layout_of(CoroutineObject, owner).promise;
+    if (promise.is_promise(outer)) {
+        rt.promise_hook_parent = outer;
+    }
+    const awaited = promise.promise_resolve(rt, constructor, value) catch |err| {
+        rt.promise_hook_parent = undefined_value;
+        return err;
+    };
+    rt.promise_hook_parent = undefined_value;
     promise.perform_then(rt, awaited, undefined_value, undefined_value, null, owner);
     coroutine.suspend_coroutine(rt);
     const layout = object_layout.layout_of(CoroutineObject, owner);

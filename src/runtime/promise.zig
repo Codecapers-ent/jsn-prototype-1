@@ -11,6 +11,8 @@ const errors = @import("errors.zig");
 const function = @import("function.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
+const platform_module = @import("platform.zig");
+const runtime = @import("runtime.zig");
 const runtime_state = @import("runtime-state.zig");
 const value_array = @import("value-array.zig");
 const value_module = @import("value.zig");
@@ -74,7 +76,40 @@ pub fn create_promise(rt: *Runtime, prototype: Value) Value {
     }
     made.async_trigger_id = trigger_id;
     made.async_id = async_context.allocate_id_triggered_by(rt, "PROMISE", trigger_id, value);
+    const parent = rt.promise_hook_parent;
+    rt.promise_hook_parent = undefined_value;
+    if (rt.promise_hook_init != undefined_value) {
+        run_promise_hook(rt, rt.promise_hook_init, &.{ value, parent });
+    }
     return value;
+}
+
+//
+// Calls a promise hook node:v8's promiseHooks set, as V8 runs its promise hooks, keeping
+// any exception pending around the call. What the hook throws is an uncaught exception,
+// as node's triggerUncaughtException makes it.
+//
+pub fn run_promise_hook(rt: *Runtime, hook: Value, arguments: []const Value) void {
+    const pending = rt.pending_exception;
+    const pending_is_return = rt.pending_is_return;
+    rt.pending_exception = undefined_value;
+    rt.pending_is_return = 0;
+    _ = function.call(rt, hook, undefined_value, arguments) catch {
+        trigger_uncaught_exception(rt, take_exception(rt));
+    };
+    rt.pending_exception = pending;
+    rt.pending_is_return = pending_is_return;
+}
+
+//
+// node's triggerUncaughtException(error, false): hands the error to the process global's
+// uncaught hook at once, which emits 'uncaughtException', and ends the program with node's
+// report when nothing takes it.
+//
+pub fn trigger_uncaught_exception(rt: *Runtime, thrown: Value) void {
+    if (runtime.settle_uncaught(rt, thrown, null, false)) |status| {
+        platform_module.exit_process(&rt.platform, status);
+    }
 }
 
 //
@@ -136,6 +171,9 @@ pub fn settle_promise(rt: *Runtime, promise_value: Value, state: u64, result: Va
     promise.state = state;
     promise.result = result;
     async_context.notify_promise_resolve(rt, promise.async_id);
+    if (rt.promise_hook_settled != undefined_value) {
+        run_promise_hook(rt, rt.promise_hook_settled, &.{promise_value});
+    }
     const reactions = promise.reactions;
     const count = promise.reaction_count;
     promise.reactions = 0;
@@ -357,6 +395,7 @@ pub fn perform_then(rt: *Runtime, promise_value: Value, on_fulfilled: Value, on_
         // promise; the resumed coroutine runs as that promise, and it settles
         // once the coroutine suspends or completes again.
         rt.async_promise_trigger = promise.async_id;
+        rt.promise_hook_parent = promise_value;
         const derived = create_intrinsic_promise(rt);
         effective_capability = .{ .promise = derived };
     }
@@ -529,6 +568,22 @@ pub fn run_job_inner(rt: *Runtime, job: runtime_state.Job) Thrown!void {
 //
 pub fn run_reaction_job(rt: *Runtime, reaction: Value, argument: Value) Thrown!void {
     const layout = object_layout.layout_of(PromiseReactionObject, reaction);
+    const hooked = layout.capability_promise;
+    if (rt.promise_hook_before != undefined_value and is_promise(hooked)) {
+        run_promise_hook(rt, rt.promise_hook_before, &.{hooked});
+    }
+    const result = run_reaction_job_inner(rt, reaction, argument);
+    if (rt.promise_hook_after != undefined_value and is_promise(hooked)) {
+        run_promise_hook(rt, rt.promise_hook_after, &.{hooked});
+    }
+    return result;
+}
+
+//
+// Runs a reaction job between the before and after promise hooks.
+//
+pub fn run_reaction_job_inner(rt: *Runtime, reaction: Value, argument: Value) Thrown!void {
+    const layout = object_layout.layout_of(PromiseReactionObject, reaction);
     if (layout.awaiting != undefined_value) {
         const thrown = layout.reaction_type == reaction_type.reject;
         const derived = layout.capability_promise;
@@ -569,6 +624,20 @@ pub fn run_reaction_job(rt: *Runtime, reaction: Value, argument: Value) Thrown!v
 // promise, rejecting it when `then` throws.
 //
 pub fn run_thenable_job(rt: *Runtime, promise_value: Value, thenable: Value, then: Value) Thrown!void {
+    if (rt.promise_hook_before != undefined_value) {
+        run_promise_hook(rt, rt.promise_hook_before, &.{promise_value});
+    }
+    const result = run_thenable_job_inner(rt, promise_value, thenable, then);
+    if (rt.promise_hook_after != undefined_value) {
+        run_promise_hook(rt, rt.promise_hook_after, &.{promise_value});
+    }
+    return result;
+}
+
+//
+// Runs a thenable job between the before and after promise hooks.
+//
+pub fn run_thenable_job_inner(rt: *Runtime, promise_value: Value, thenable: Value, then: Value) Thrown!void {
     const resolving = create_resolving_functions(rt, promise_value);
     _ = function.call(rt, then, thenable, &resolving) catch {
         const reason = take_exception(rt);

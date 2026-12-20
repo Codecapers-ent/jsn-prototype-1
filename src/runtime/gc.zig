@@ -38,6 +38,9 @@ pub const MarkStack = std.ArrayList(u64);
 //
 pub fn collect_garbage(rt: *Runtime) void {
     assert(!rt.heap.collecting);
+    if (rt.gc_hook) |hook| {
+        hook(rt, true);
+    }
     rt.heap.collecting = true;
     var mark_stack: MarkStack = .empty;
     const gpa = runtime_state.system_allocator(rt);
@@ -55,6 +58,9 @@ pub fn collect_garbage(rt: *Runtime) void {
     rt.heap.collection_count += 1;
     rt.heap.collecting = false;
     bind_cleanup_jobs(rt, first_cleanup_job, end_cleanup_job);
+    if (rt.gc_hook) |hook| {
+        hook(rt, false);
+    }
 }
 
 //

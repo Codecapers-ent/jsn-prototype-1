@@ -2,11 +2,15 @@
 // Implements node:v8 in Zig, following lib/v8.js from Node v26.15.0, with what node's
 // internalBinding('v8') does in src/node_v8.cc done natively against jsn's own heap:
 // cachedDataVersionTag, getHeapStatistics, getHeapSpaceStatistics, getHeapCodeStatistics,
-// getCppHeapStatistics, setFlagsFromString, queryObjects (lib/internal/heap_utils.js, with
-// node's internal_only_v8 binding walking jsn's heap) and isStringOneByteRepresentation, in
-// the order lib/v8.js's module.exports lists them. The names of lib/v8.js that jsn does not give yet,
-// such as getHeapSnapshot, Serializer and startCpuProfile, are left out of the exports, so
-// a program reading one gets undefined rather than a function that only pretends.
+// getCppHeapStatistics, setFlagsFromString, the Serializer and Deserializer of
+// internalBinding('serdes') (node-v8-serdes.zig) with lib/v8.js's DefaultSerializer,
+// DefaultDeserializer, serialize and deserialize, promiseHooks (lib/internal/promise_hooks.js,
+// over hooks the runtime's promises call), queryObjects (lib/internal/heap_utils.js, with
+// node's internal_only_v8 binding walking jsn's heap), GCProfiler (over a binding profiler
+// the collector reports to) and isStringOneByteRepresentation, in the order lib/v8.js's
+// module.exports lists them. The names of lib/v8.js that jsn does not give yet, such as
+// getHeapSnapshot and startCpuProfile, are left out of the exports, so a program reading
+// one gets undefined rather than a function that only pretends.
 //
 // There is no V8 in a jsn executable. Each figure comes from jsn's garbage-collected heap
 // (heap.zig) and the runtime's own allocator (system-memory.zig) where it has a meaning
@@ -29,6 +33,10 @@ const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const node_crypto = @import("node-crypto.zig");
+const node_util_types = @import("node-util-types.zig");
+const node_v8_serdes = @import("node-v8-serdes.zig");
+const promise = @import("../promise.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -51,7 +59,15 @@ pub const export_names = [_][]const u8{
     "getHeapCodeStatistics",
     "getCppHeapStatistics",
     "setFlagsFromString",
+    "Serializer",
+    "Deserializer",
+    "DefaultSerializer",
+    "DefaultDeserializer",
+    "deserialize",
+    "serialize",
+    "promiseHooks",
     "queryObjects",
+    "GCProfiler",
     "isStringOneByteRepresentation",
 };
 
@@ -101,13 +117,35 @@ comptime {
 //
 pub fn evaluate_v8(rt: *Runtime, index: u64) Thrown!void {
     const state = node_shared.make_state(rt);
-    const error_names = [_][]const u8{ "validateString", "validateOneOf", "validateFunction", "validateObject", "ERR_INVALID_ARG_VALUE", "inspect" };
+    const error_names = [_][]const u8{
+        "validateString",        "validateOneOf",       "validateFunction", "validateObject",
+        "ERR_INVALID_ARG_VALUE", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_STATE", "inspect",
+    };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 0, name);
         node_shared.state_set(rt, state, name, value);
     }
     node_shared.state_set(rt, state, "process", try node_modules.dependency_export(rt, index, 1, "default"));
+    node_shared.state_set(rt, state, "Buffer", try node_modules.dependency_export(rt, index, 2, "Buffer"));
+    node_shared.state_set(rt, state, "FastBuffer", try node_modules.dependency_export(rt, index, 3, "FastBuffer"));
     node_shared.state_set(rt, state, "queryObjectsWarned", value_module.false_value);
+    for (array_buffer_view_types) |name| {
+        node_shared.state_set(rt, state, name, try node_shared.read_global(rt, name));
+    }
+    const serializer = try node_v8_serdes.make_serializer_class(rt, state);
+    const deserializer = try node_v8_serdes.make_deserializer_class(rt, state);
+    // Serializer.prototype._getDataCloneError = Error;
+    try node_shared.set_property(rt, try node_shared.property(rt, serializer, "prototype"), "_getDataCloneError", runtime_state.intrinsic(rt, .error_constructor));
+    // Deserializer.prototype.readRawBytes = function readRawBytes(length) { ... };
+    try node_shared.set_property(rt, try node_shared.property(rt, deserializer, "prototype"), "readRawBytes", node_shared.make_plain_function(rt, deserializer_read_raw_bytes, "readRawBytes", 1, state));
+    node_shared.state_set(rt, state, "Serializer", serializer);
+    node_shared.state_set(rt, state, "Deserializer", deserializer);
+    const default_serializer = make_default_serializer(rt, state, serializer);
+    const default_deserializer = make_default_deserializer(rt, state, deserializer);
+    node_shared.state_set(rt, state, "DefaultSerializer", default_serializer);
+    node_shared.state_set(rt, state, "DefaultDeserializer", default_deserializer);
+    const promise_hooks = try make_promise_hooks(rt, state);
+    const gc_profiler = try make_gc_profiler(rt, state);
     const functions = [_]struct { name: []const u8, value: Value }{
         .{ .name = "cachedDataVersionTag", .value = make_function(rt, cached_data_version_tag, "cachedDataVersionTag", 0, state) },
         .{ .name = "getHeapStatistics", .value = make_function(rt, get_heap_statistics, "getHeapStatistics", 0, state) },
@@ -115,7 +153,15 @@ pub fn evaluate_v8(rt: *Runtime, index: u64) Thrown!void {
         .{ .name = "getHeapCodeStatistics", .value = make_function(rt, get_heap_code_statistics, "getHeapCodeStatistics", 0, state) },
         .{ .name = "getCppHeapStatistics", .value = make_function(rt, get_cpp_heap_statistics, "getCppHeapStatistics", 0, state) },
         .{ .name = "setFlagsFromString", .value = make_function(rt, set_flags_from_string, "setFlagsFromString", 1, state) },
+        .{ .name = "Serializer", .value = serializer },
+        .{ .name = "Deserializer", .value = deserializer },
+        .{ .name = "DefaultSerializer", .value = default_serializer },
+        .{ .name = "DefaultDeserializer", .value = default_deserializer },
+        .{ .name = "deserialize", .value = make_function(rt, deserialize, "deserialize", 1, state) },
+        .{ .name = "serialize", .value = make_function(rt, serialize, "serialize", 1, state) },
+        .{ .name = "promiseHooks", .value = promise_hooks },
         .{ .name = "queryObjects", .value = make_function(rt, query_objects, "queryObjects", 1, state) },
+        .{ .name = "GCProfiler", .value = gc_profiler },
         .{ .name = "isStringOneByteRepresentation", .value = make_function(rt, is_string_one_byte_representation, "isStringOneByteRepresentation", 1, state) },
     };
     comptime assert(functions.len == export_names.len);
@@ -523,6 +569,782 @@ pub fn prototype_chain_has(candidate: Value, search: Value) bool {
         }
         current = next;
     }
+}
+
+//
+// The constructors lib/v8.js's arrayBufferViewIndexToType gives for each host object type
+// index, by global name; index 10, FastBuffer, comes from node:internal/buffer.
+//
+pub const array_buffer_view_types = [_][]const u8{
+    "Int8Array",     "Uint8Array",     "Uint8ClampedArray", "Int16Array",
+    "Uint16Array",   "Int32Array",     "Uint32Array",       "Float32Array",
+    "Float64Array",  "DataView",       "BigInt64Array",     "BigUint64Array",
+    "Float16Array",  "ArrayBuffer",
+};
+
+//
+// The [object Name] tags arrayBufferViewTypeToIndex knows, with their indexes.
+//
+pub const array_buffer_view_tags = [_]struct { tag: []const u8, index: i32 }{
+    .{ .tag = "[object Int8Array]", .index = 0 },
+    .{ .tag = "[object Uint8Array]", .index = 1 },
+    .{ .tag = "[object Uint8ClampedArray]", .index = 2 },
+    .{ .tag = "[object Int16Array]", .index = 3 },
+    .{ .tag = "[object Uint16Array]", .index = 4 },
+    .{ .tag = "[object Int32Array]", .index = 5 },
+    .{ .tag = "[object Uint32Array]", .index = 6 },
+    .{ .tag = "[object Float32Array]", .index = 7 },
+    .{ .tag = "[object Float64Array]", .index = 8 },
+    .{ .tag = "[object DataView]", .index = 9 },
+    .{ .tag = "[object BigInt64Array]", .index = 11 },
+    .{ .tag = "[object BigUint64Array]", .index = 12 },
+    .{ .tag = "[object Float16Array]", .index = 13 },
+};
+
+//
+// lib/v8.js's kX509CertificateHostObject.
+//
+pub const x509_certificate_host_object: f64 = 14;
+
+//
+// Returns a number value.
+//
+pub fn as_number(value: f64) Value {
+    return value_module.from_number(value);
+}
+
+//
+// Deserializer.prototype.readRawBytes(length): moves past `length` bytes with
+// this._readRawBytes and gives a Buffer over them, sharing the memory of this.buffer, which
+// can be a Buffer or a plain Uint8Array, as lib/v8.js does.
+//
+pub fn deserializer_read_raw_bytes(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const length = argument(call, 0);
+    const offset = try node_shared.call_method(rt, call.this, "_readRawBytes", &.{length});
+    const source = try node_shared.property(rt, call.this, "buffer");
+    const buffer = try node_shared.property(rt, source, "buffer");
+    const byte_offset = try node_shared.property(rt, source, "byteOffset");
+    const start = try @import("../operators.zig").add(rt, byte_offset, offset);
+    const fast_buffer = try node_shared.state_get(rt, state, "FastBuffer");
+    const result = try function.construct(rt, fast_buffer, &.{ buffer, start, length }, fast_buffer);
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// Makes the DefaultSerializer class: `class DefaultSerializer extends Serializer`, whose
+// constructor calls super() and then this._setTreatArrayBufferViewsAsHostObjects(true),
+// with _writeHostObject on its prototype.
+//
+pub fn make_default_serializer(rt: *Runtime, state: Value, serializer: Value) Value {
+    const parent_prototype = node_shared.property(rt, serializer, "prototype") catch unreachable;
+    const prototype = object.create_object(rt, parent_prototype);
+    const made = node_shared.create_class(rt, default_serializer_body, "DefaultSerializer", 0, prototype, serializer, state);
+    _ = node_shared.define_method_on(rt, prototype, "_writeHostObject", write_host_object, 1, state, false);
+    return made;
+}
+
+//
+// The DefaultSerializer constructor: super(), then views written as host objects.
+//
+pub fn default_serializer_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(rt, call, "DefaultSerializer");
+    const state = node_shared.state_of(call);
+    const parent = try node_shared.state_get(rt, state, "Serializer");
+    const this = try function.construct(rt, parent, &.{}, call.new_target);
+    _ = try node_shared.call_method(rt, this, "_setTreatArrayBufferViewsAsHostObjects", &.{value_module.true_value});
+    return this;
+}
+
+//
+// arrayBufferViewTypeToIndex(abView): the host object type index of a view's
+// Object.prototype.toString tag, or -1.
+//
+pub fn array_buffer_view_type_to_index(rt: *Runtime, view: Value) Thrown!i32 {
+    const to_string = runtime_state.intrinsic(rt, .object_prototype_to_string);
+    const tag = try function.call(rt, to_string, view, &.{});
+    for (array_buffer_view_tags) |entry| {
+        if (value_module.is_string(tag) and string.equals_latin1(rt, tag, entry.tag)) {
+            return entry.index;
+        }
+    }
+    return -1;
+}
+
+//
+// DefaultSerializer.prototype._writeHostObject(abView): writes a Buffer as type index 10
+// and any other view as its arrayBufferViewTypeToIndex, then its byte length and bytes,
+// through this.writeUint32 and this.writeRawBytes; any other object throws
+// `new this._getDataCloneError('Unserializable host object: ...')`. lib/v8.js first writes
+// an X509Certificate from its snapshot; jsn's node:crypto makes no X509Certificate
+// objects, so that branch, which only such an object takes, is left out.
+//
+pub fn write_host_object(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const view = argument(call, 0);
+    var type_index: i32 = 10;
+    const buffer_constructor = try node_shared.state_get(rt, state, "Buffer");
+    if (try node_shared.property(rt, view, "constructor") != buffer_constructor) {
+        type_index = try array_buffer_view_type_to_index(rt, view);
+        if (type_index == -1) {
+            const inspect = try node_shared.state_get(rt, state, "inspect");
+            const shown = try function.call(rt, inspect, undefined_value, &.{view});
+            const message = try string.concat(rt, node_shared.text_value(rt, "Unserializable host object: "), shown);
+            const make = try node_shared.property(rt, call.this, "_getDataCloneError");
+            const made = try function.construct(rt, make, &.{message}, make);
+            return runtime_state.throw_value(rt, made);
+        }
+    }
+    _ = try node_shared.call_method(rt, call.this, "writeUint32", &.{as_number(@floatFromInt(type_index))});
+    _ = try node_shared.call_method(rt, call.this, "writeUint32", &.{try node_shared.property(rt, view, "byteLength")});
+    const uint8_array = try node_shared.state_get(rt, state, "Uint8Array");
+    const bytes = try function.construct(rt, uint8_array, &.{
+        try node_shared.property(rt, view, "buffer"),
+        try node_shared.property(rt, view, "byteOffset"),
+        try node_shared.property(rt, view, "byteLength"),
+    }, uint8_array);
+    _ = try node_shared.call_method(rt, call.this, "writeRawBytes", &.{bytes});
+    return undefined_value;
+}
+
+//
+// Makes the DefaultDeserializer class: `class DefaultDeserializer extends Deserializer`,
+// with the default derived constructor and _readHostObject on its prototype.
+//
+pub fn make_default_deserializer(rt: *Runtime, state: Value, deserializer: Value) Value {
+    const parent_prototype = node_shared.property(rt, deserializer, "prototype") catch unreachable;
+    const prototype = object.create_object(rt, parent_prototype);
+    const made = node_shared.create_class(rt, default_deserializer_body, "DefaultDeserializer", 0, prototype, deserializer, state);
+    _ = node_shared.define_method_on(rt, prototype, "_readHostObject", read_host_object, 0, state, false);
+    return made;
+}
+
+//
+// The DefaultDeserializer constructor: super(...args).
+//
+pub fn default_deserializer_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(rt, call, "DefaultDeserializer");
+    const state = node_shared.state_of(call);
+    const parent = try node_shared.state_get(rt, state, "Deserializer");
+    return function.construct(rt, parent, call.arguments, call.new_target);
+}
+
+//
+// arrayBufferViewIndexToType(index): the constructor of a host object type index, or
+// undefined.
+//
+pub fn array_buffer_view_index_to_type(rt: *Runtime, state: Value, index: Value) Thrown!Value {
+    if (!value_module.is_number(index)) {
+        return undefined_value;
+    }
+    const position = value_module.to_number_unchecked(index);
+    if (position == 10) {
+        return node_shared.state_get(rt, state, "FastBuffer");
+    }
+    const names = [_]struct { index: f64, name: []const u8 }{
+        .{ .index = 0, .name = "Int8Array" },       .{ .index = 1, .name = "Uint8Array" },
+        .{ .index = 2, .name = "Uint8ClampedArray" }, .{ .index = 3, .name = "Int16Array" },
+        .{ .index = 4, .name = "Uint16Array" },     .{ .index = 5, .name = "Int32Array" },
+        .{ .index = 6, .name = "Uint32Array" },     .{ .index = 7, .name = "Float32Array" },
+        .{ .index = 8, .name = "Float64Array" },    .{ .index = 9, .name = "DataView" },
+        .{ .index = 11, .name = "BigInt64Array" },  .{ .index = 12, .name = "BigUint64Array" },
+        .{ .index = 13, .name = "Float16Array" },
+    };
+    for (names) |entry| {
+        if (entry.index == position) {
+            return node_shared.state_get(rt, state, entry.name);
+        }
+    }
+    return undefined_value;
+}
+
+//
+// DefaultDeserializer.prototype._readHostObject(): reads the type index, the byte length
+// and the bytes this._readRawBytes moves past, and gives a view of the type over them in
+// this.buffer's memory, or over a copy when the offset does not suit the element size.
+// Type index 14 is lib/v8.js's X509Certificate: a count of 0 throws ERR_INVALID_STATE,
+// and otherwise each part of the snapshot is read as node reads it, after which jsn,
+// whose node:crypto cannot make an X509Certificate yet, throws its not-implemented error.
+//
+pub fn read_host_object(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const type_index = try node_shared.call_method(rt, call.this, "readUint32", &.{});
+    if (value_module.is_number(type_index) and value_module.to_number_unchecked(type_index) == x509_certificate_host_object) {
+        const count = try node_shared.call_method(rt, call.this, "readUint32", &.{});
+        if (value_module.is_number(count) and value_module.to_number_unchecked(count) == 0) {
+            const invalid = try node_shared.state_get(rt, state, "ERR_INVALID_STATE");
+            return node_shared.throw_node_error(rt, invalid, &.{node_shared.text_value(rt, "Invalid serialized X509Certificate")});
+        }
+        const total: u64 = @intFromFloat(value_module.to_number_unchecked(count));
+        const snapshot = array.create_array(rt, 0);
+        var entry: u64 = 0;
+        while (entry < total) : (entry += 1) {
+            const byte_length = try node_shared.call_method(rt, call.this, "readUint32", &.{});
+            const bytes = try node_shared.call_method(rt, call.this, "readRawBytes", &.{byte_length});
+            try node_shared.array_set(rt, snapshot, entry, bytes);
+        }
+        // createX509CertificateFromSnapshot(snapshot): jsn's node:crypto cannot make an
+        // X509Certificate yet, so this throws its not-implemented error.
+        return node_crypto.throw_not_implemented(rt, "X509Certificate");
+    }
+    const constructor = try array_buffer_view_index_to_type(rt, state, type_index);
+    const byte_length = try node_shared.call_method(rt, call.this, "readUint32", &.{});
+    const byte_offset = try node_shared.call_method(rt, call.this, "_readRawBytes", &.{byte_length});
+    var bytes_per_element = try node_shared.property(rt, constructor, "BYTES_PER_ELEMENT");
+    if (!@import("../conversions.zig").to_boolean(bytes_per_element)) {
+        bytes_per_element = as_number(1);
+    }
+    const operators = @import("../operators.zig");
+    const source = try node_shared.property(rt, call.this, "buffer");
+    const offset = try operators.add(rt, try node_shared.property(rt, source, "byteOffset"), byte_offset);
+    const remainder = try operators.numeric(rt, .remainder, offset, bytes_per_element);
+    const count = try operators.numeric(rt, .divide, byte_length, bytes_per_element);
+    if (value_module.is_number(remainder) and value_module.to_number_unchecked(remainder) == 0) {
+        return function.construct(rt, constructor, &.{ try node_shared.property(rt, source, "buffer"), offset, count }, constructor);
+    }
+    // Copy to an aligned buffer first.
+    const buffer = try node_shared.state_get(rt, state, "Buffer");
+    const copy = try node_shared.call_method(rt, buffer, "allocUnsafe", &.{byte_length});
+    const uint8_array = try node_shared.state_get(rt, state, "Uint8Array");
+    const start = try operators.add(rt, try node_shared.property(rt, source, "byteOffset"), byte_offset);
+    const seen = try function.construct(rt, uint8_array, &.{ try node_shared.property(rt, source, "buffer"), start, byte_length }, uint8_array);
+    _ = try node_shared.call_method(rt, copy, "set", &.{seen});
+    return function.construct(rt, constructor, &.{
+        try node_shared.property(rt, copy, "buffer"),
+        try node_shared.property(rt, copy, "byteOffset"),
+        count,
+    }, constructor);
+}
+
+//
+// serialize(value): a DefaultSerializer's header and the value, as a Buffer.
+//
+pub fn serialize(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const constructor = try node_shared.state_get(rt, state, "DefaultSerializer");
+    const serializer = try function.construct(rt, constructor, &.{}, constructor);
+    _ = try node_shared.call_method(rt, serializer, "writeHeader", &.{});
+    _ = try node_shared.call_method(rt, serializer, "writeValue", &.{argument(call, 0)});
+    const result = try node_shared.call_method(rt, serializer, "releaseBuffer", &.{});
+    return node_shared.finish_construct(made, result);
+}
+
+//
+// deserialize(buffer): the value a DefaultDeserializer reads after the header.
+//
+pub fn deserialize(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const constructor = try node_shared.state_get(rt, state, "DefaultDeserializer");
+    const deserializer = try function.construct(rt, constructor, &.{argument(call, 0)}, constructor);
+    _ = try node_shared.call_method(rt, deserializer, "readHeader", &.{});
+    const result = try node_shared.call_method(rt, deserializer, "readValue", &.{});
+    return node_shared.finish_construct(made, result);
+}
+
+// --------------------------------------------------------------------------------------
+// promiseHooks: node's lib/internal/promise_hooks.js
+// --------------------------------------------------------------------------------------
+
+//
+// The four hook lists of lib/internal/promise_hooks.js, by name, and the module state
+// names they are kept under.
+//
+pub const hook_lists = [_]struct { name: []const u8, list: []const u8 }{
+    .{ .name = "init", .list = "promiseHooksInit" },
+    .{ .name = "before", .list = "promiseHooksBefore" },
+    .{ .name = "after", .list = "promiseHooksAfter" },
+    .{ .name = "settled", .list = "promiseHooksSettled" },
+};
+
+//
+// Makes the promiseHooks object, in module.exports order: createHook, onInit, onBefore,
+// onAfter and onSettled, with the hook lists and the functions that run every hook of a
+// list in the module state.
+//
+pub fn make_promise_hooks(rt: *Runtime, state: Value) Thrown!Value {
+    for (hook_lists) |entry| {
+        node_shared.state_set(rt, state, entry.list, node_shared.make_array(rt));
+    }
+    node_shared.state_set(rt, state, "initAll", node_shared.make_plain_function(rt, init_all, "initAll", 2, state));
+    node_shared.state_set(rt, state, "beforeAll", make_run_hook(rt, state, "promiseHooksBefore"));
+    node_shared.state_set(rt, state, "afterAll", make_run_hook(rt, state, "promiseHooksAfter"));
+    node_shared.state_set(rt, state, "settledAll", make_run_hook(rt, state, "promiseHooksSettled"));
+    node_shared.state_set(rt, state, "stop", node_shared.make_plain_function(rt, stop_hook, "stop", 2, state));
+    const hooks = object.create_plain_object(rt);
+    const create_hook_function = node_shared.make_plain_function(rt, create_hook, "createHook", 0, state);
+    node_shared.define_data(rt, hooks, "createHook", create_hook_function, attribute.default_data);
+    const uses = [_]struct { name: []const u8, list: []const u8 }{
+        .{ .name = "onInit", .list = "promiseHooksInit" },
+        .{ .name = "onBefore", .list = "promiseHooksBefore" },
+        .{ .name = "onAfter", .list = "promiseHooksAfter" },
+        .{ .name = "onSettled", .list = "promiseHooksSettled" },
+    };
+    for (uses, 0..) |entry, position| {
+        const made = make_use_hook(rt, state, position);
+        node_shared.state_set(rt, state, entry.name, made);
+        node_shared.define_data(rt, hooks, entry.name, made, attribute.default_data);
+    }
+    return hooks;
+}
+
+//
+// Returns the hook list of `position` in hook_lists.
+//
+pub fn hook_list(rt: *Runtime, state: Value, position: usize) Thrown!Value {
+    return node_shared.state_get(rt, state, hook_lists[position].list);
+}
+
+//
+// initAll(promise, parent): calls every init hook with the promise and its parent, on a
+// copy of the list, then throws each error a hook threw as an uncaught exception, so
+// every hook runs first.
+//
+pub fn init_all(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    return run_all(rt, try hook_list(rt, state, 0), &.{ argument(call, 0), argument(call, 1) });
+}
+
+//
+// Calls every hook of a copy of `list` with `arguments`, collecting what they throw, then
+// triggers each as an uncaught exception, as initAll and makeRunHook's function do.
+//
+pub fn run_all(rt: *Runtime, list: Value, arguments: []const Value) Thrown!Value {
+    const hook_set = try node_shared.array_copy(rt, list);
+    const exceptions = node_shared.make_array(rt);
+    const count = try node_shared.array_length(rt, hook_set);
+    var index: u64 = 0;
+    while (index < count) : (index += 1) {
+        const hook = try node_shared.array_at(rt, hook_set, index);
+        _ = function.call(rt, hook, undefined_value, arguments) catch {
+            _ = try node_shared.array_push(rt, exceptions, promise.take_exception(rt));
+        };
+    }
+    const thrown_count = try node_shared.array_length(rt, exceptions);
+    index = 0;
+    while (index < thrown_count) : (index += 1) {
+        promise.trigger_uncaught_exception(rt, try node_shared.array_at(rt, exceptions, index));
+    }
+    return undefined_value;
+}
+
+//
+// makeRunHook(list): an arrow function that calls every hook of the list with the promise.
+//
+pub fn make_run_hook(rt: *Runtime, state: Value, list_name: []const u8) Value {
+    const made = function.create_native_function(rt, define.native_code(run_hook), node_shared.text_value(rt, ""), 1, .{});
+    define.slots_of(made)[0] = state;
+    define.slots_of(made)[1] = node_shared.state_get(rt, state, list_name) catch unreachable;
+    return made;
+}
+
+//
+// The function makeRunHook makes: every hook of its list, with the promise.
+//
+pub fn run_hook(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const list = define.slots_of(call.callee)[1];
+    return run_all(rt, list, &.{argument(call, 0)});
+}
+
+//
+// maybeFastPath(list, runAll): the run-all function when the list has more than one hook,
+// and otherwise its one hook, or undefined.
+//
+pub fn maybe_fast_path(rt: *Runtime, list: Value, run_all_function: Value) Thrown!Value {
+    if (try node_shared.array_length(rt, list) > 1) {
+        return run_all_function;
+    }
+    return node_shared.array_at(rt, list, 0);
+}
+
+//
+// update(): sets V8's promise hooks, setPromiseHooks(init, before, after, settled), from
+// the four lists, which the runtime's promises call.
+//
+pub fn update_promise_hooks(rt: *Runtime, state: Value) Thrown!void {
+    const init = try maybe_fast_path(rt, try hook_list(rt, state, 0), try node_shared.state_get(rt, state, "initAll"));
+    const before = try maybe_fast_path(rt, try hook_list(rt, state, 1), try node_shared.state_get(rt, state, "beforeAll"));
+    const after = try maybe_fast_path(rt, try hook_list(rt, state, 2), try node_shared.state_get(rt, state, "afterAll"));
+    const settled = try maybe_fast_path(rt, try hook_list(rt, state, 3), try node_shared.state_get(rt, state, "settledAll"));
+    rt.promise_hook_init = if (object.is_callable(init)) init else undefined_value;
+    rt.promise_hook_before = if (object.is_callable(before)) before else undefined_value;
+    rt.promise_hook_after = if (object.is_callable(after)) after else undefined_value;
+    rt.promise_hook_settled = if (object.is_callable(settled)) settled else undefined_value;
+}
+
+//
+// stop(list, hook): removes the hook from the list, when it is there, and updates the
+// promise hooks.
+//
+pub fn stop_hook(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const list = argument(call, 0);
+    const hook = argument(call, 1);
+    const index_of = try node_shared.property(rt, runtime_state.intrinsic(rt, .array_prototype), "indexOf");
+    const found = try function.call(rt, index_of, list, &.{hook});
+    const index = value_module.to_number_unchecked(found);
+    if (index >= 0) {
+        _ = try node_shared.array_remove_at(rt, list, @intFromFloat(index));
+        try update_promise_hooks(rt, state);
+    }
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// makeUseHook(name): an arrow function that checks the hook with validatePlainFunction,
+// adds it to the list, updates the promise hooks and gives the stop function bound to the
+// list and the hook.
+//
+pub fn make_use_hook(rt: *Runtime, state: Value, position: usize) Value {
+    const made = function.create_native_function(rt, define.native_code(use_hook), node_shared.text_value(rt, ""), 1, .{});
+    define.slots_of(made)[0] = state;
+    define.slots_of(made)[1] = as_number(@floatFromInt(position));
+    return made;
+}
+
+//
+// The function makeUseHook makes.
+//
+pub fn use_hook(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = define.slots_of(call.callee)[0];
+    const position: usize = @intFromFloat(value_module.to_number_unchecked(define.slots_of(call.callee)[1]));
+    const hook = argument(call, 0);
+    var name_buffer: [16]u8 = undefined;
+    const name = std.fmt.bufPrint(&name_buffer, "{s}Hook", .{hook_lists[position].name}) catch unreachable;
+    try validate_plain_function(rt, state, hook, name);
+    const list = try hook_list(rt, state, position);
+    _ = try node_shared.array_push(rt, list, hook);
+    try update_promise_hooks(rt, state);
+    const stop = try node_shared.state_get(rt, state, "stop");
+    const bind = try node_shared.property(rt, runtime_state.intrinsic(rt, .function_prototype), "bind");
+    return function.call(rt, bind, stop, &.{ value_module.null_value, list, hook });
+}
+
+//
+// validatePlainFunction(value, name): a function that is not async, or ERR_INVALID_ARG_TYPE.
+//
+pub fn validate_plain_function(rt: *Runtime, state: Value, value: Value, name: []const u8) Thrown!void {
+    if (object.is_callable(value)) {
+        const tag = node_util_types.tag_of(value);
+        if (!std.mem.eql(u8, tag, "async_function") and !std.mem.eql(u8, tag, "async_generator_function")) {
+            return;
+        }
+    }
+    const invalid = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+    return node_shared.throw_node_error(rt, invalid, &.{ node_shared.text_value(rt, name), node_shared.text_value(rt, "Function"), value });
+}
+
+//
+// createHook({ init, before, after, settled } = kEmptyObject): adds each hook given with
+// its use function and gives an arrow function that stops them all.
+//
+pub fn create_hook(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    var options = argument(call, 0);
+    if (options == undefined_value) {
+        options = object.create_plain_object(rt);
+    }
+    if (options == value_module.null_value) {
+        return @import("../errors.zig").throw_type_error(rt, "Cannot destructure property 'init' of '(intermediate value)(intermediate value)(intermediate value)' as it is null.");
+    }
+    var given: [4]Value = undefined;
+    for (hook_lists, 0..) |entry, position| {
+        given[position] = try node_shared.property(rt, options, entry.name);
+    }
+    const stops = node_shared.make_array(rt);
+    const uses = [_][]const u8{ "onInit", "onBefore", "onAfter", "onSettled" };
+    for (given, uses) |hook, use_name| {
+        if (@import("../conversions.zig").to_boolean(hook)) {
+            const use = try node_shared.state_get(rt, state, use_name);
+            _ = try node_shared.array_push(rt, stops, try function.call(rt, use, undefined_value, &.{hook}));
+        }
+    }
+    const stop_all = function.create_native_function(rt, define.native_code(stop_all_hooks), node_shared.text_value(rt, ""), 0, .{});
+    define.slots_of(stop_all)[0] = state;
+    define.slots_of(stop_all)[1] = stops;
+    return node_shared.finish_construct(made, stop_all);
+}
+
+//
+// The function createHook gives: calls every stop function it holds.
+//
+pub fn stop_all_hooks(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const stops = define.slots_of(call.callee)[1];
+    const count = try node_shared.array_length(rt, stops);
+    var index: u64 = 0;
+    while (index < count) : (index += 1) {
+        _ = try function.call(rt, try node_shared.array_at(rt, stops, index), undefined_value, &.{});
+    }
+    return undefined_value;
+}
+
+// --------------------------------------------------------------------------------------
+// GCProfiler: lib/v8.js's class over node's binding GCProfiler (src/node_v8.cc)
+// --------------------------------------------------------------------------------------
+
+//
+// The heap figures a GCProfiler records before and after a collection: the statistics
+// node's SetHeapStatistics writes, and each heap space's.
+//
+pub const GcSnapshot = struct {
+    heap: HeapStatistics,
+    spaces: [heap_space_names.len]SpaceStatistics,
+};
+
+//
+// One collection a GCProfiler saw, as node's BeforeGCCallback and AfterGCCallback write
+// it: the figures before and after and the microseconds it took.
+//
+pub const GcRecord = struct {
+    before: GcSnapshot,
+    after: GcSnapshot,
+    cost_microseconds: f64,
+};
+
+//
+// The collections recorded while a GCProfiler runs, how many are running, and the
+// figures and start time of a collection under way. The runtime of a thread is its own,
+// so these are kept for each thread.
+//
+pub threadlocal var gc_records: std.ArrayList(GcRecord) = .empty;
+pub threadlocal var gc_profilers_running: u32 = 0;
+pub threadlocal var gc_before: ?GcSnapshot = null;
+pub threadlocal var gc_start_nanoseconds: u64 = 0;
+
+//
+// Takes the heap figures of a snapshot. It allocates no cell, so it can run while the
+// collector is about to start or has just finished.
+//
+pub fn take_snapshot(rt: *Runtime) GcSnapshot {
+    var snapshot: GcSnapshot = .{ .heap = heap_statistics(rt), .spaces = undefined };
+    for (0..heap_space_names.len) |index| {
+        snapshot.spaces[index] = space_statistics(rt, index);
+    }
+    return snapshot;
+}
+
+//
+// The collector's hook: while a GCProfiler runs, records the figures before a collection
+// and, after it, the record of it, as node's GC prologue and epilogue callbacks do.
+//
+pub fn gc_hook(rt: *Runtime, before: bool) void {
+    if (gc_profilers_running == 0) {
+        return;
+    }
+    if (before) {
+        gc_before = take_snapshot(rt);
+        gc_start_nanoseconds = platform_module.monotonic_nanoseconds(&rt.platform);
+        return;
+    }
+    const recorded_before = gc_before orelse return;
+    gc_before = null;
+    const elapsed = platform_module.monotonic_nanoseconds(&rt.platform) - gc_start_nanoseconds;
+    const record: GcRecord = .{
+        .before = recorded_before,
+        .after = take_snapshot(rt),
+        .cost_microseconds = @as(f64, @floatFromInt(elapsed)) / 1e3,
+    };
+    gc_records.append(runtime_state.system_allocator(rt), record) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+}
+
+//
+// Makes the GCProfiler class: start, stop and [Symbol.dispose] on its prototype, each
+// instance's #profiler kept in a WeakMap of the module state.
+//
+pub fn make_gc_profiler(rt: *Runtime, state: Value) Thrown!Value {
+    node_shared.state_set(rt, state, "gcProfilers", try node_shared.make_weak_map(rt));
+    node_shared.state_set(rt, state, "gcBindings", try node_shared.make_weak_map(rt));
+    const prototype = object.create_plain_object(rt);
+    const made = node_shared.create_class(rt, gc_profiler_body, "GCProfiler", 0, prototype, 0, state);
+    _ = node_shared.define_method_on(rt, prototype, "start", gc_profiler_start, 0, state, false);
+    _ = node_shared.define_method_on(rt, prototype, "stop", gc_profiler_stop, 0, state, false);
+    const dispose_key = runtime_state.well_known_symbol(rt, .dispose);
+    const dispose = define.create_function(rt, gc_profiler_dispose, define.symbol_function_name(rt, dispose_key, ""), 0);
+    define.slots_of(dispose)[0] = state;
+    object.define_property_with_attributes(rt, prototype, dispose_key, dispose, attribute.writable | attribute.configurable);
+    return made;
+}
+
+//
+// The GCProfiler constructor: the instance with #profiler null.
+//
+pub fn gc_profiler_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(rt, call, "GCProfiler");
+    const state = node_shared.state_of(call);
+    const prototype = try node_shared.prototype_from_new_target(rt, call, runtime_state.intrinsic(rt, .object_prototype));
+    const made = object.create_object(rt, prototype);
+    const profilers = try node_shared.state_get(rt, state, "gcProfilers");
+    _ = try node_shared.call_weak_map(rt, profilers, "set", &.{ made, value_module.null_value });
+    return made;
+}
+
+//
+// Reads this.#profiler, throwing the TypeError reading a private field throws on an
+// object the class did not make.
+//
+pub fn private_profiler(rt: *Runtime, state: Value, this: Value) Thrown!Value {
+    const profilers = try node_shared.state_get(rt, state, "gcProfilers");
+    if (value_module.is_object(this)) {
+        if (conversions_to_boolean(try node_shared.call_weak_map(rt, profilers, "has", &.{this}))) {
+            return node_shared.call_weak_map(rt, profilers, "get", &.{this});
+        }
+    }
+    return @import("../errors.zig").throw_type_error(rt, "Cannot read private member #profiler from an object whose class did not declare it");
+}
+
+fn conversions_to_boolean(value: Value) bool {
+    return @import("../conversions.zig").to_boolean(value);
+}
+
+//
+// start(): makes and starts a binding profiler when there is none.
+//
+pub fn gc_profiler_start(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    if (try private_profiler(rt, state, call.this) != value_module.null_value) {
+        return undefined_value;
+    }
+    const binding = node_shared.make_state(rt);
+    node_shared.state_set(rt, binding, "state", node_shared.text_value(rt, "initialized"));
+    const profilers = try node_shared.state_get(rt, state, "gcProfilers");
+    _ = try node_shared.call_weak_map(rt, profilers, "set", &.{ call.this, binding });
+    binding_start(rt, binding);
+    return undefined_value;
+}
+
+//
+// The binding profiler's Start: records the version, the start time in milliseconds since
+// the epoch and the first collection it will report, and starts listening to the
+// collector, unless it has been started before.
+//
+pub fn binding_start(rt: *Runtime, binding: Value) void {
+    const current = node_shared.state_get(rt, binding, "state") catch unreachable;
+    if (!string.equals_latin1(rt, current, "initialized")) {
+        return;
+    }
+    const now = platform_module.wall_clock_nanoseconds(&rt.platform) / std.time.ns_per_ms;
+    node_shared.state_set(rt, binding, "startTime", as_number(@floatFromInt(now)));
+    node_shared.state_set(rt, binding, "firstRecord", as_number(@floatFromInt(gc_records.items.len)));
+    gc_profilers_running += 1;
+    rt.gc_hook = gc_hook;
+    node_shared.state_set(rt, binding, "state", node_shared.text_value(rt, "started"));
+}
+
+//
+// stop(): stops the binding profiler, if any, and gives its data parsed from JSON.
+//
+pub fn gc_profiler_stop(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const binding = try private_profiler(rt, state, call.this);
+    if (binding == value_module.null_value) {
+        return undefined_value;
+    }
+    const data = try binding_stop(rt, binding);
+    const profilers = try node_shared.state_get(rt, state, "gcProfilers");
+    _ = try node_shared.call_weak_map(rt, profilers, "set", &.{ call.this, value_module.null_value });
+    const json = try node_shared.read_global(rt, "JSON");
+    return node_shared.call_method(rt, json, "parse", &.{data});
+}
+
+//
+// [Symbol.dispose](): this.stop().
+//
+pub fn gc_profiler_dispose(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = try node_shared.call_method(rt, call.this, "stop", &.{});
+    return undefined_value;
+}
+
+//
+// The binding profiler's Stop: the JSON text of node's GCProfiler, with the version, the
+// start time, a statistics entry for each collection since it started and the end time,
+// or undefined when it is not running.
+//
+pub fn binding_stop(rt: *Runtime, binding: Value) Thrown!Value {
+    const current = try node_shared.state_get(rt, binding, "state");
+    if (!string.equals_latin1(rt, current, "started")) {
+        return undefined_value;
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    const start_time = value_module.to_number_unchecked(try node_shared.state_get(rt, binding, "startTime"));
+    const first: usize = @intFromFloat(value_module.to_number_unchecked(try node_shared.state_get(rt, binding, "firstRecord")));
+    const writer: JsonText = .{ .text = &text, .gpa = gpa };
+    writer.print("{{\"version\":1,\"startTime\":{d},\"statistics\":[", .{start_time}) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    for (gc_records.items[first..], 0..) |record, position| {
+        if (position > 0) {
+            writer.writeAll(",") catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        }
+        write_record(writer, record) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    }
+    const end_time = platform_module.wall_clock_nanoseconds(&rt.platform) / std.time.ns_per_ms;
+    writer.print("],\"endTime\":{d}}}", .{end_time}) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    gc_profilers_running -= 1;
+    if (gc_profilers_running == 0) {
+        gc_records.clearRetainingCapacity();
+        gc_before = null;
+    }
+    node_shared.state_set(rt, binding, "state", node_shared.text_value(rt, "stopped"));
+    return string.string_from_latin1(rt, text.items);
+}
+
+//
+// The JSON text a binding profiler's Stop builds, appended to in the system allocator.
+//
+pub const JsonText = struct {
+    text: *std.ArrayList(u8),
+    gpa: std.mem.Allocator,
+
+    pub fn print(self: JsonText, comptime format: []const u8, arguments: anytype) !void {
+        try self.text.print(self.gpa, format, arguments);
+    }
+
+    pub fn writeAll(self: JsonText, bytes: []const u8) !void {
+        try self.text.appendSlice(self.gpa, bytes);
+    }
+};
+
+//
+// Writes one statistics entry as node's GC callbacks write it: gcType, beforeGC, cost and
+// afterGC. jsn's collector marks and sweeps the whole heap at once, which V8 names
+// MarkSweepCompact.
+//
+pub fn write_record(writer: anytype, record: GcRecord) !void {
+    try writer.writeAll("{\"gcType\":\"MarkSweepCompact\",\"beforeGC\":");
+    try write_snapshot(writer, record.before);
+    try writer.print(",\"cost\":{d},\"afterGC\":", .{record.cost_microseconds});
+    try write_snapshot(writer, record.after);
+    try writer.writeAll("}");
+}
+
+//
+// Writes node's SetHeapStatistics object: heapStatistics, then heapSpaceStatistics.
+//
+pub fn write_snapshot(writer: anytype, snapshot: GcSnapshot) !void {
+    const heap = snapshot.heap;
+    try writer.print(
+        "{{\"heapStatistics\":{{\"totalHeapSize\":{d},\"totalHeapSizeExecutable\":{d},\"totalPhysicalSize\":{d},\"totalAvailableSize\":{d},\"totalGlobalHandlesSize\":{d},\"usedGlobalHandlesSize\":{d},\"usedHeapSize\":{d},\"heapSizeLimit\":{d},\"mallocedMemory\":{d},\"externalMemory\":{d},\"peakMallocedMemory\":{d}}},\"heapSpaceStatistics\":[",
+        .{
+            heap.total_heap_size,          heap.total_heap_size_executable, heap.total_physical_size,
+            heap.total_available_size,     heap.total_global_handles_size,  heap.used_global_handles_size,
+            heap.used_heap_size,           heap.heap_size_limit,            heap.malloced_memory,
+            heap.external_memory,          heap.peak_malloced_memory,
+        },
+    );
+    for (snapshot.spaces, heap_space_names, 0..) |space, name, index| {
+        if (index > 0) {
+            try writer.writeAll(",");
+        }
+        try writer.print(
+            "{{\"spaceName\":\"{s}\",\"spaceSize\":{d},\"spaceUsedSize\":{d},\"spaceAvailableSize\":{d},\"physicalSpaceSize\":{d}}}",
+            .{ name, space.space_size, space.space_used_size, space.space_available_size, space.physical_space_size },
+        );
+    }
+    try writer.writeAll("]}");
 }
 
 test {

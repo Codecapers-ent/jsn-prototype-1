@@ -2,7 +2,7 @@
 
 A smoke test of the built-in Node.js modules. It runs each `.js` file in `examples/node/v8` and its subfolders with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails.
 
-The examples cover `node:v8`: the keys of `getHeapStatistics`, `getHeapSpaceStatistics`, `getHeapCodeStatistics` and `getCppHeapStatistics` in node's order and how their figures relate, which hold for V8's heap and for jsn's own, `queryObjects` on objects a program keeps alive, `cachedDataVersionTag`, `setFlagsFromString` and `isStringOneByteRepresentation`, with the checks of their arguments. The figures themselves differ from engine to engine and from run to run, so the examples print what they share, as [v8.md](../docs/v8.md) explains.
+The examples cover `node:v8`: the bytes of V8's wire format that `serialize` writes and what `deserialize` reads back, the `Serializer` and `Deserializer` classes and their errors, the order of `promiseHooks`' hooks, the shape of a `GCProfiler`'s profile, the keys of `getHeapStatistics`, `getHeapSpaceStatistics`, `getHeapCodeStatistics` and `getCppHeapStatistics` in node's order and how their figures relate, which hold for V8's heap and for jsn's own, `queryObjects` on objects a program keeps alive, `cachedDataVersionTag`, `setFlagsFromString` and `isStringOneByteRepresentation`, with the checks of their arguments. The figures themselves differ from engine to engine and from run to run, so the examples print what they share, as [v8.md](../docs/v8.md) explains.
 
 ```sh
 zig build
