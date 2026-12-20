@@ -1107,7 +1107,7 @@ test "cwd and fork's modulePath go through getValidatedPath" {
         pwd_options,
     });
     try testing.expect(null_cwd == .value);
-    const file_url = try function.construct(rt, url_class, &.{text(rt, "file:///tmp/")}, url_class);
+    const file_url = try function.construct(rt, url_class, &.{text(rt, "file:///")}, url_class);
     try set_prop(rt, pwd_options, "cwd", file_url);
     const url_cwd = harness.call("execFileSync", &.{
         text(rt, "pwd"),
@@ -1115,8 +1115,8 @@ test "cwd and fork's modulePath go through getValidatedPath" {
         pwd_options,
     });
     try testing.expect(url_cwd == .value);
-    try expect_text(rt, url_cwd.value, "/tmp\n");
-    const bytes_cwd = try function.call(rt, from, buffer_class, &.{text(rt, "/tmp")});
+    try expect_text(rt, url_cwd.value, "/\n");
+    const bytes_cwd = try function.call(rt, from, buffer_class, &.{text(rt, "/")});
     try set_prop(rt, pwd_options, "cwd", bytes_cwd);
     const buffer_cwd = harness.call("execFileSync", &.{
         text(rt, "pwd"),
@@ -1124,7 +1124,7 @@ test "cwd and fork's modulePath go through getValidatedPath" {
         pwd_options,
     });
     try testing.expect(buffer_cwd == .value);
-    try expect_text(rt, buffer_cwd.value, "/tmp\n");
+    try expect_text(rt, buffer_cwd.value, "/\n");
     const http_url = try function.construct(rt, url_class, &.{text(rt, "http://x/")}, url_class);
     const wide = try function.construct(rt, uint16_array, &.{number(2)}, uint16_array);
     const null_bytes = try function.call(rt, from, buffer_class, &.{text(rt, "a\x00b")});
