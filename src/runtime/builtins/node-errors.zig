@@ -1445,6 +1445,8 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
             return join_pieces(rt, &.{
                 text(rt, "Unsupported fd type: "),
                 try to_text(rt, first),
+            });
+        },
         .invalid_module_specifier => {
             // `Invalid module "${request}" ${reason}${base ? ` imported from ${base}` : ''}`
             const head = try join_pieces(rt, &.{
