@@ -19,6 +19,7 @@ and the pipe wrap), the platform layer does that work natively.
 | `src/runtime/platform-linux.zig` | The Linux socket calls, as raw system calls. |
 | `src/runtime/platform-macos.zig` | The macOS socket calls, through libSystem. |
 | `src/runtime/platform-windows.zig` | The Windows socket calls, through Winsock. |
+| `src/runtime/builtins/node-udp-wrap.zig` | The UDP handles of `node:dgram`, which sit in the same list of holders and the same poll hook, as [dgram.md](dgram.md) explains. |
 | `src/runtime/event-loop.zig` | The loop's poll phase: each turn it calls the hook `node:net` set, with the longest it may wait. |
 | `src/runtime/runtime-state.zig` | The hook and the count of referenced sockets and servers that keep the loop alive. |
 

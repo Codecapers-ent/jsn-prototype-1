@@ -6548,6 +6548,399 @@ pub fn socket_resolve(
 
 
 
+//
+// The datagram socket functions below give node:dgram its UDP sockets, as libuv's
+// uv_udp_* functions give node's udp_wrap.cc. A datagram socket is opened with
+// datagram_open and bound with datagram_bind; connect, close, the local and remote
+// endpoints and polling use the stream socket functions above, socket_connect,
+// socket_close, socket_local_endpoint, socket_remote_endpoint and socket_poll, which
+// work on a datagram socket as they do on a stream one. Errors are negative errno values
+// in the form the stream socket functions give them: the system's own numbers on Linux
+// and macOS, and the Linux numbers on Windows.
+//
+
+//
+// The flags datagram_bind takes, with the values libuv gives UV_UDP_IPV6ONLY,
+// UV_UDP_REUSEADDR and UV_UDP_REUSEPORT, so node:dgram passes the flags its bind
+// builds unchanged. Every other bit is the invalid argument error, as uv_udp_bind
+// refuses it.
+//
+pub const datagram_bind_ipv6_only: u32 = 1;
+pub const datagram_bind_reuse_address: u32 = 4;
+pub const datagram_bind_reuse_port: u32 = 64;
+pub const datagram_bind_flags_all: u32 = 69;
+
+//
+// The integer options datagram_set_option sets, each at the IPv4 or the IPv6 level as
+// its `ipv6` argument picks, as libuv picks by the family a socket was bound in:
+// SO_BROADCAST, whose level is the socket's own whatever the family; IP_TTL or
+// IPV6_UNICAST_HOPS (IPV6_HOPLIMIT on Windows); IP_MULTICAST_TTL or IPV6_MULTICAST_HOPS;
+// and IP_MULTICAST_LOOP or IPV6_MULTICAST_LOOP.
+//
+pub const DatagramOption = enum(u32) {
+    //
+    // Whether the socket may send to a broadcast address.
+    //
+    broadcast,
+
+    //
+    // The hop limit of the unicast datagrams the socket sends.
+    //
+    ttl,
+
+    //
+    // The hop limit of the multicast datagrams the socket sends.
+    //
+    multicast_ttl,
+
+    //
+    // Whether the socket receives the multicast datagrams it sends itself.
+    //
+    multicast_loop,
+};
+
+//
+// Opens a nonblocking datagram socket of `family`, 4 for IPv4 or 6 for IPv6, close on
+// exec and not inherited, and returns its handle, or the negative error that stopped
+// it: the address family error for another family. On Windows the first socket call
+// starts the socket library, as socket_open does.
+//
+pub fn datagram_open(platform: *const Platform, family: u32) i64 {
+    assert(family < (1 << 31));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_open(family);
+        },
+        .macos => {
+            return platform_macos.datagram_open(platform.imports, family);
+        },
+        .windows => {
+            return platform_windows.datagram_open(platform.imports, family);
+        },
+    }
+}
+
+//
+// Binds the datagram socket `handle` to `endpoint`, an IPv4 or IPv6 endpoint, with the
+// datagram_bind flags in `flags`, as uv_udp_bind does: a flag outside them, and
+// datagram_bind_ipv6_only for an endpoint that is not IPv6, are the invalid argument
+// error before any call. datagram_bind_reuse_address sets SO_REUSEADDR on Linux and
+// Windows and SO_REUSEPORT on macOS, which is the option there that lets two sockets
+// bind one address; datagram_bind_reuse_port sets SO_REUSEPORT on Linux and is the not
+// supported error on macOS and Windows, as libuv makes it. On Windows an IPv6 socket
+// bound without datagram_bind_ipv6_only has IPV6_V6ONLY turned off, since Windows turns
+// it on by default and libuv turns it off. A bind that fails with the address family
+// error reports the invalid argument error instead, as libuv reports it.
+//
+pub fn datagram_bind(
+    platform: *const Platform,
+    handle: i64,
+    endpoint: *const SocketEndpoint,
+    flags: u32,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    assert(endpoint.family < (1 << 31));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_bind(handle, endpoint, flags);
+        },
+        .macos => {
+            return platform_macos.datagram_bind(platform.imports, handle, endpoint, flags);
+        },
+        .windows => {
+            return platform_windows.datagram_bind(platform.imports, handle, endpoint, flags);
+        },
+    }
+}
+
+//
+// Sends `bytes` as one datagram on `handle` to `endpoint`, or to the address the socket
+// is connected to when `endpoint` is null, and returns how many bytes were sent, or the
+// negative error that stopped the send: EAGAIN when the socket can take no datagram for
+// now, so the caller waits for it to become writable and sends again. A datagram of no
+// bytes is sent as one, as UDP allows. The bytes must be fewer than 2^31.
+//
+pub fn datagram_send(
+    platform: *const Platform,
+    handle: i64,
+    bytes: []const u8,
+    endpoint: ?*const SocketEndpoint,
+) i64 {
+    assert(handle != std.math.minInt(i64));
+    assert(bytes.len < (1 << 31));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_send(handle, bytes, endpoint);
+        },
+        .macos => {
+            return platform_macos.datagram_send(platform.imports, handle, bytes, endpoint);
+        },
+        .windows => {
+            return platform_windows.datagram_send(platform.imports, handle, bytes, endpoint);
+        },
+    }
+}
+
+//
+// Receives one datagram on `handle` into `buffer` and returns how many of its bytes were
+// written, with the sender in `out`, or the negative error that stopped it: EAGAIN when
+// no datagram is waiting. A datagram longer than the buffer gives the buffer's length
+// and loses the rest, as UDP does. A datagram of no bytes gives zero with its sender in
+// `out`. On Windows a reset report, which Windows leaves after a datagram sent to a port
+// with no socket, is skipped and the next datagram read, as libuv skips it. The buffer
+// must hold at least one byte.
+//
+pub fn datagram_receive(
+    platform: *const Platform,
+    handle: i64,
+    buffer: []u8,
+    out: *SocketEndpoint,
+) i64 {
+    assert(handle != std.math.minInt(i64));
+    assert(buffer.len > 0);
+    assert(buffer.len < (1 << 31));
+    out.* = std.mem.zeroes(SocketEndpoint);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_receive(handle, buffer, out);
+        },
+        .macos => {
+            return platform_macos.datagram_receive(platform.imports, handle, buffer, out);
+        },
+        .windows => {
+            return platform_windows.datagram_receive(platform.imports, handle, buffer, out);
+        },
+    }
+}
+
+//
+// Takes the default destination off the connected datagram socket `handle` with a
+// connect to an AF_UNSPEC address, as uv_udp_connect does with no address. macOS
+// reports the address family or invalid argument error for that connect after it has
+// disconnected the socket, and those two are success there, as libuv takes them on the
+// BSDs.
+//
+pub fn datagram_disconnect(platform: *const Platform, handle: i64) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_disconnect(handle);
+        },
+        .macos => {
+            return platform_macos.datagram_disconnect(platform.imports, handle);
+        },
+        .windows => {
+            return platform_windows.datagram_disconnect(platform.imports, handle);
+        },
+    }
+}
+
+//
+// Sets the integer option `option` of the datagram socket `handle` to `value`, at the
+// IPv6 level when `ipv6` is set and the IPv4 level otherwise, as DatagramOption
+// describes. The value is passed as the system takes it; the caller checks its range
+// first, as libuv does.
+//
+pub fn datagram_set_option(
+    platform: *const Platform,
+    handle: i64,
+    ipv6: bool,
+    option: DatagramOption,
+    value: i32,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_set_option(handle, ipv6, option, value);
+        },
+        .macos => {
+            return platform_macos.datagram_set_option(platform.imports, handle, ipv6, option, value);
+        },
+        .windows => {
+            return platform_windows.datagram_set_option(
+                platform.imports,
+                handle,
+                ipv6,
+                option,
+                value,
+            );
+        },
+    }
+}
+
+//
+// Reads or sets the receive buffer size of `handle` when `receive` is set, SO_RCVBUF,
+// or its send buffer size otherwise, SO_SNDBUF, as uv_recv_buffer_size and
+// uv_send_buffer_size do: a `value` of zero is filled with the size the system reports,
+// which Linux reports as twice the size set, and any other value is set. Returns zero or
+// the negative error that stopped it.
+//
+pub fn datagram_buffer_size(
+    platform: *const Platform,
+    handle: i64,
+    receive: bool,
+    value: *i32,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_buffer_size(handle, receive, value);
+        },
+        .macos => {
+            return platform_macos.datagram_buffer_size(platform.imports, handle, receive, value);
+        },
+        .windows => {
+            return platform_windows.datagram_buffer_size(platform.imports, handle, receive, value);
+        },
+    }
+}
+
+//
+// Joins the multicast group `group` on `handle` when `join` is set and leaves it
+// otherwise, on the interface `interface` names or the system's choice when it is null:
+// IP_ADD_MEMBERSHIP or IP_DROP_MEMBERSHIP with the interface's IPv4 address for an IPv4
+// group, and IPV6_JOIN_GROUP or IPV6_LEAVE_GROUP with the interface's scope id for an
+// IPv6 group, as libuv's uv__udp_set_membership4 and uv__udp_set_membership6 do.
+//
+pub fn datagram_membership(
+    platform: *const Platform,
+    handle: i64,
+    group: *const SocketEndpoint,
+    interface: ?*const SocketEndpoint,
+    join: bool,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    assert(group.family == 4 or group.family == 6);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_membership(handle, group, interface, join);
+        },
+        .macos => {
+            return platform_macos.datagram_membership(platform.imports, handle, group, interface, join);
+        },
+        .windows => {
+            return platform_windows.datagram_membership(
+                platform.imports,
+                handle,
+                group,
+                interface,
+                join,
+            );
+        },
+    }
+}
+
+//
+// Joins or leaves the source-specific multicast group `group` from `source` on
+// `handle`, as datagram_membership does for a group: IP_ADD_SOURCE_MEMBERSHIP or
+// IP_DROP_SOURCE_MEMBERSHIP for IPv4, with the interface's IPv4 address, and
+// MCAST_JOIN_SOURCE_GROUP or MCAST_LEAVE_SOURCE_GROUP for IPv6, with the interface's
+// scope id, as libuv's uv__udp_set_source_membership4 and 6 do. The group and the source
+// are of one family.
+//
+pub fn datagram_source_membership(
+    platform: *const Platform,
+    handle: i64,
+    group: *const SocketEndpoint,
+    source: *const SocketEndpoint,
+    interface: ?*const SocketEndpoint,
+    join: bool,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    assert(group.family == source.family);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_source_membership(handle, group, source, interface, join);
+        },
+        .macos => {
+            return platform_macos.datagram_source_membership(
+                platform.imports,
+                handle,
+                group,
+                source,
+                interface,
+                join,
+            );
+        },
+        .windows => {
+            return platform_windows.datagram_source_membership(
+                platform.imports,
+                handle,
+                group,
+                source,
+                interface,
+                join,
+            );
+        },
+    }
+}
+
+//
+// Sets the interface the multicast datagrams of `handle` leave from: IP_MULTICAST_IF
+// with the IPv4 address of `interface` for an IPv4 endpoint and IPV6_MULTICAST_IF with
+// its scope id for an IPv6 one, as uv_udp_set_multicast_interface does.
+//
+pub fn datagram_set_multicast_interface(
+    platform: *const Platform,
+    handle: i64,
+    interface: *const SocketEndpoint,
+) i32 {
+    assert(handle != std.math.minInt(i64));
+    assert(interface.family == 4 or interface.family == 6);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.datagram_set_multicast_interface(handle, interface);
+        },
+        .macos => {
+            return platform_macos.datagram_set_multicast_interface(platform.imports, handle, interface);
+        },
+        .windows => {
+            return platform_windows.datagram_set_multicast_interface(
+                platform.imports,
+                handle,
+                interface,
+            );
+        },
+    }
+}
+
+
+//
+// Returns the interface index a zone written after the % of an IPv6 address names, as
+// libuv's uv_ip6_addr reads it for a datagram socket's address: if_nametoindex of the
+// name on Linux and macOS, which gives zero for a name no interface has, and on Windows
+// the decimal number the zone starts with, as atoi reads it, zero when it starts with no
+// digit.
+//
+pub fn interface_index(platform: *const Platform, name: []const u8) u32 {
+    assert(name.len < (1 << 31));
+    if (name.len == 0) {
+        return 0;
+    }
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.__socket_interface_index(name);
+        },
+        .macos => {
+            return platform_macos.interface_index(platform.imports, name);
+        },
+        .windows => {
+            var index: u64 = 0;
+            for (name) |byte| {
+                if (byte < '0' or byte > '9') {
+                    break;
+                }
+                index = index * 10 + (byte - '0');
+                if (index > std.math.maxInt(u32)) {
+                    return std.math.maxInt(u32);
+                }
+            }
+            return @intCast(index);
+        },
+    }
+}
+
+
 test {
     _ = @import("platform.test.zig");
 }

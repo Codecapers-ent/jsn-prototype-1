@@ -25,6 +25,7 @@ const promise = @import("../promise.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const udp_wrap = @import("node-udp-wrap.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -1993,6 +1994,11 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             continue;
         }
         var wanted: u32 = 0;
+        if (field_bool(rt, holder, "udp")) {
+            // A node:dgram handle registered here, so one wait serves the UDP
+            // and TCP sockets, as libuv's poll phase does.
+            wanted = try udp_wrap.poll_wanted(rt, holder);
+        }
         if (field_bool(rt, holder, "listening")) {
             wanted |= platform_module.socket_poll_read;
         }
@@ -2041,6 +2047,10 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             continue;
         }
         if (field_bool(rt, holder, "closed")) {
+            continue;
+        }
+        if (field_bool(rt, holder, "udp")) {
+            try udp_wrap.poll_ready(rt, holder, poll.ready);
             continue;
         }
         if (field_bool(rt, holder, "listening")) {

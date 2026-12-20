@@ -5165,9 +5165,418 @@ pub fn socket_resolve(
 
 
 
+//
+// The datagram socket type, SOCK_DGRAM, and the not supported error, ENOTSUP, which
+// libuv gives a reuse-port bind on macOS.
+//
+pub const socket_type_datagram: i32 = 2;
+pub const error_not_supported_socket: i32 = 45;
+
+//
+// The datagram socket options datagram_bind and datagram_set_option set on macOS:
+// SO_BROADCAST, SO_SNDBUF, SO_RCVBUF and SO_REUSEPORT at the socket level; IP_TTL,
+// IP_MULTICAST_IF, IP_MULTICAST_TTL, IP_MULTICAST_LOOP, IP_ADD_MEMBERSHIP,
+// IP_DROP_MEMBERSHIP, IP_ADD_SOURCE_MEMBERSHIP and IP_DROP_SOURCE_MEMBERSHIP at the IPv4
+// level; and IPV6_UNICAST_HOPS, IPV6_MULTICAST_IF, IPV6_MULTICAST_HOPS,
+// IPV6_MULTICAST_LOOP, IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP, MCAST_JOIN_SOURCE_GROUP and
+// MCAST_LEAVE_SOURCE_GROUP at the IPv6 level.
+//
+pub const option_broadcast: i32 = 0x20;
+pub const option_send_buffer: i32 = 0x1001;
+pub const option_receive_buffer: i32 = 0x1002;
+pub const option_reuse_port: i32 = 0x200;
+pub const option_ip_ttl: i32 = 4;
+pub const option_ip_multicast_interface: i32 = 9;
+pub const option_ip_multicast_ttl: i32 = 10;
+pub const option_ip_multicast_loop: i32 = 11;
+pub const option_ip_add_membership: i32 = 12;
+pub const option_ip_drop_membership: i32 = 13;
+pub const option_ip_add_source_membership: i32 = 70;
+pub const option_ip_drop_source_membership: i32 = 71;
+pub const option_ipv6_unicast_hops: i32 = 4;
+pub const option_ipv6_multicast_interface: i32 = 9;
+pub const option_ipv6_multicast_hops: i32 = 10;
+pub const option_ipv6_multicast_loop: i32 = 11;
+pub const option_ipv6_join_group: i32 = 12;
+pub const option_ipv6_leave_group: i32 = 13;
+pub const option_join_source_group: i32 = 82;
+pub const option_leave_source_group: i32 = 83;
+
+//
+// The size of the group_source_req MCAST_JOIN_SOURCE_GROUP takes on macOS, which packs
+// it to four bytes: the interface index, then the group and the source as two 128-byte
+// socket addresses.
+//
+pub const group_source_request_length: u32 = 260;
+
+//
+// Sets the socket option `option` at `level` on `descriptor` to the bytes of `value`,
+// for the options whose value is not one integer, and returns zero or the negative errno
+// that stopped it.
+//
+pub fn __datagram_set_bytes(
+    imports: [*]const u64,
+    descriptor: i32,
+    level: i32,
+    option: i32,
+    value: []const u8,
+) i32 {
+    assert(descriptor >= 0);
+    assert(value.len > 0);
+    const function = imported(SetsockoptFunction, imports, macos_index.setsockopt);
+    const result = function(descriptor, level, option, value.ptr, @intCast(value.len));
+    return __socket_result(imports, result);
+}
+
+//
+// Opens a nonblocking datagram socket of `family` with socket and fcntl, as
+// platform.datagram_open describes. A socket that cannot be made nonblocking is closed
+// and the error is returned.
+//
+pub fn datagram_open(imports: [*]const u64, family: u32) i64 {
+    var kernel_family: i32 = address_family_ipv4;
+    if (family == 6) {
+        kernel_family = address_family_ipv6;
+    } else {
+        if (family != 4) {
+            return -error_family_not_supported;
+        }
+    }
+    const function = imported(SocketFunction, imports, macos_index.socket);
+    const descriptor = function(kernel_family, socket_type_datagram, 0);
+    if (descriptor < 0) {
+        return -read_errno(imports);
+    }
+    const setup_result = __socket_make_nonblocking(imports, descriptor);
+    if (setup_result != 0) {
+        const close_function = imported(DescriptorFunction, imports, macos_index.close);
+        _ = close_function(descriptor);
+        return setup_result;
+    }
+    assert(descriptor >= 0);
+    return descriptor;
+}
+
+//
+// Binds the datagram socket `handle` with the reuse and IPv6-only options the flags ask
+// for, as platform.datagram_bind describes. The reuse-address flag sets SO_REUSEPORT,
+// as libuv's uv__sock_reuseaddr does on macOS, and the reuse-port flag is ENOTSUP.
+//
+pub fn datagram_bind(
+    imports: [*]const u64,
+    handle: i64,
+    endpoint: *const platform.SocketEndpoint,
+    flags: u32,
+) i32 {
+    if (flags & ~platform.datagram_bind_flags_all != 0) {
+        return -error_invalid_argument;
+    }
+    if (flags & platform.datagram_bind_ipv6_only != 0 and endpoint.family != 6) {
+        return -error_invalid_argument;
+    }
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var buffer: [socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    const address_error = __socket_address(endpoint, &buffer, &length);
+    if (address_error != 0) {
+        return -address_error;
+    }
+    if (flags & platform.datagram_bind_reuse_address != 0) {
+        const result = __socket_set_option(
+            imports,
+            descriptor,
+            option_level_socket,
+            option_reuse_port,
+            1,
+        );
+        if (result != 0) {
+            return result;
+        }
+    }
+    if (flags & platform.datagram_bind_reuse_port != 0) {
+        return -error_not_supported_socket;
+    }
+    if (flags & platform.datagram_bind_ipv6_only != 0) {
+        const result = __socket_set_option(imports, descriptor, option_level_ipv6, option_ipv6_only, 1);
+        if (result != 0) {
+            return result;
+        }
+    }
+    const function = imported(AddressFunction, imports, macos_index.bind);
+    const code = __socket_result(imports, function(descriptor, &buffer, length));
+    if (code == -error_family_not_supported) {
+        return -error_invalid_argument;
+    }
+    return code;
+}
+
+//
+// Sends one datagram on `handle` with sendto, or with send to the connected address
+// when `endpoint` is null, making the call again when a signal interrupted it, as
+// platform.datagram_send describes.
+//
+pub fn datagram_send(
+    imports: [*]const u64,
+    handle: i64,
+    bytes: []const u8,
+    endpoint: ?*const platform.SocketEndpoint,
+) i64 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var buffer: [socket_address_length]u8 = undefined;
+    var length: u32 = 0;
+    if (endpoint) |destination| {
+        const address_error = __socket_address(destination, &buffer, &length);
+        if (address_error != 0) {
+            return -address_error;
+        }
+    }
+    var attempts: u32 = 0;
+    while (attempts < 1000) {
+        var result: i64 = 0;
+        if (endpoint != null) {
+            const function = imported(SendtoFunction, imports, macos_index.sendto);
+            result = function(descriptor, bytes.ptr, bytes.len, 0, &buffer, length);
+        } else {
+            const function = imported(TransferFunction, imports, macos_index.send);
+            result = function(descriptor, @constCast(bytes.ptr), bytes.len, 0);
+        }
+        if (result >= 0) {
+            assert(@as(u64, @intCast(result)) <= bytes.len);
+            return result;
+        }
+        if (read_errno(imports) != error_interrupted) {
+            return -read_errno(imports);
+        }
+        attempts += 1;
+    }
+    return -error_interrupted;
+}
+
+//
+// Receives one datagram on `handle` with recvfrom, making the call again when a signal
+// interrupted it, as platform.datagram_receive describes.
+//
+pub fn datagram_receive(
+    imports: [*]const u64,
+    handle: i64,
+    buffer: []u8,
+    out: *platform.SocketEndpoint,
+) i64 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    const function = imported(RecvfromFunction, imports, macos_index.recvfrom);
+    var address: [socket_address_length]u8 = std.mem.zeroes([socket_address_length]u8);
+    var attempts: u32 = 0;
+    while (attempts < 1000) {
+        var length: u32 = socket_address_length;
+        const result = function(descriptor, buffer.ptr, buffer.len, 0, &address, &length);
+        if (result >= 0) {
+            assert(@as(u64, @intCast(result)) <= buffer.len);
+            const endpoint_error = __socket_endpoint_from(&address, @min(length, socket_address_length), out);
+            if (endpoint_error != 0) {
+                return -endpoint_error;
+            }
+            return result;
+        }
+        if (read_errno(imports) != error_interrupted) {
+            return -read_errno(imports);
+        }
+        attempts += 1;
+    }
+    return -error_interrupted;
+}
+
+//
+// Disconnects the datagram socket `handle` with a connect to an AF_UNSPEC address, as
+// platform.datagram_disconnect describes, taking the address family and invalid argument
+// errors as success, as libuv takes them on the BSDs.
+//
+pub fn datagram_disconnect(imports: [*]const u64, handle: i64) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var address = std.mem.zeroes([16]u8);
+    address[0] = 16;
+    const function = imported(AddressFunction, imports, macos_index.connect);
+    const code = __socket_result(imports, function(descriptor, &address, 16));
+    if (code == -error_family_not_supported or code == -error_invalid_argument) {
+        return 0;
+    }
+    return code;
+}
+
+//
+// Sets one integer option of the datagram socket `handle`, as
+// platform.datagram_set_option describes.
+//
+pub fn datagram_set_option(
+    imports: [*]const u64,
+    handle: i64,
+    ipv6: bool,
+    option: platform.DatagramOption,
+    value: i32,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var level: i32 = option_level_ip;
+    if (ipv6) {
+        level = option_level_ipv6;
+    }
+    const name: i32 = switch (option) {
+        .broadcast => option_broadcast,
+        .ttl => if (ipv6) option_ipv6_unicast_hops else option_ip_ttl,
+        .multicast_ttl => if (ipv6) option_ipv6_multicast_hops else option_ip_multicast_ttl,
+        .multicast_loop => if (ipv6) option_ipv6_multicast_loop else option_ip_multicast_loop,
+    };
+    if (option == .broadcast) {
+        level = option_level_socket;
+    }
+    return __socket_set_option(imports, descriptor, level, name, value);
+}
+
+//
+// Reads or sets a buffer size of the datagram socket `handle`, as
+// platform.datagram_buffer_size describes.
+//
+pub fn datagram_buffer_size(imports: [*]const u64, handle: i64, receive: bool, value: *i32) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var name = option_send_buffer;
+    if (receive) {
+        name = option_receive_buffer;
+    }
+    if (value.* == 0) {
+        return __socket_get_option(imports, descriptor, option_level_socket, name, value);
+    }
+    return __socket_set_option(imports, descriptor, option_level_socket, name, value.*);
+}
+
+//
+// Joins or leaves a multicast group on `handle`, as platform.datagram_membership
+// describes, with an ip_mreq or an ipv6_mreq laid out as on Linux.
+//
+pub fn datagram_membership(
+    imports: [*]const u64,
+    handle: i64,
+    group: *const platform.SocketEndpoint,
+    interface: ?*const platform.SocketEndpoint,
+    join: bool,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    var request = std.mem.zeroes([20]u8);
+    if (group.family == 4) {
+        @memcpy(request[0..4], group.bytes[0..4]);
+        if (interface) |chosen| {
+            @memcpy(request[4..8], chosen.bytes[0..4]);
+        }
+        var name = option_ip_drop_membership;
+        if (join) {
+            name = option_ip_add_membership;
+        }
+        return __datagram_set_bytes(imports, descriptor, option_level_ip, name, request[0..8]);
+    }
+    @memcpy(request[0..16], &group.bytes);
+    if (interface) |chosen| {
+        std.mem.writeInt(u32, request[16..20], chosen.scope_id, .little);
+    }
+    var name = option_ipv6_leave_group;
+    if (join) {
+        name = option_ipv6_join_group;
+    }
+    return __datagram_set_bytes(imports, descriptor, option_level_ipv6, name, request[0..20]);
+}
+
+//
+// Joins or leaves a source-specific multicast group on `handle`, as
+// platform.datagram_source_membership describes. macOS lays an ip_mreq_source out as the
+// group, the source and the interface, four bytes each, and a group_source_req as the
+// interface index, the group's socket address at byte 4 and the source's at byte 132.
+//
+pub fn datagram_source_membership(
+    imports: [*]const u64,
+    handle: i64,
+    group: *const platform.SocketEndpoint,
+    source: *const platform.SocketEndpoint,
+    interface: ?*const platform.SocketEndpoint,
+    join: bool,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    if (group.family == 4) {
+        var request = std.mem.zeroes([12]u8);
+        @memcpy(request[0..4], group.bytes[0..4]);
+        @memcpy(request[4..8], source.bytes[0..4]);
+        if (interface) |chosen| {
+            @memcpy(request[8..12], chosen.bytes[0..4]);
+        }
+        var name = option_ip_drop_source_membership;
+        if (join) {
+            name = option_ip_add_source_membership;
+        }
+        return __datagram_set_bytes(imports, descriptor, option_level_ip, name, &request);
+    }
+    var request = std.mem.zeroes([group_source_request_length]u8);
+    if (interface) |chosen| {
+        std.mem.writeInt(u32, request[0..4], chosen.scope_id, .little);
+    }
+    var length: u32 = 0;
+    const group_error = __socket_address(group, request[4 .. 4 + socket_address_length], &length);
+    if (group_error != 0) {
+        return -group_error;
+    }
+    const source_error = __socket_address(source, request[132 .. 132 + socket_address_length], &length);
+    if (source_error != 0) {
+        return -source_error;
+    }
+    var name = option_leave_source_group;
+    if (join) {
+        name = option_join_source_group;
+    }
+    return __datagram_set_bytes(imports, descriptor, option_level_ipv6, name, &request);
+}
+
+//
+// Sets the interface multicast datagrams of `handle` leave from, as
+// platform.datagram_set_multicast_interface describes.
+//
+pub fn datagram_set_multicast_interface(
+    imports: [*]const u64,
+    handle: i64,
+    interface: *const platform.SocketEndpoint,
+) i32 {
+    const descriptor = __file_descriptor(handle) orelse return -error_bad_descriptor;
+    if (interface.family == 4) {
+        return __datagram_set_bytes(
+            imports,
+            descriptor,
+            option_level_ip,
+            option_ip_multicast_interface,
+            interface.bytes[0..4],
+        );
+    }
+    var scope: [4]u8 = undefined;
+    std.mem.writeInt(u32, &scope, interface.scope_id, .little);
+    return __datagram_set_bytes(
+        imports,
+        descriptor,
+        option_level_ipv6,
+        option_ipv6_multicast_interface,
+        &scope,
+    );
+}
+
+
+//
+// Returns the interface index of the interface named `name` with if_nametoindex, or
+// zero when no interface has that name or the name is too long to pass, as
+// platform.interface_index describes.
+//
+pub fn interface_index(imports: [*]const u64, name: []const u8) u32 {
+    var name_buffer: [256]u8 = undefined;
+    const name_text = __c_string_in(name, &name_buffer) orelse return 0;
+    const function = imported(IfNametoindexFunction, imports, macos_index.if_nametoindex);
+    return function(name_text);
+}
+
+
 test {
     _ = @import("platform-macos.test.zig");
     _ = @import("platform-macos-system.test.zig");
     _ = @import("platform-macos-files.test.zig");
     _ = @import("platform-macos-network.test.zig");
+    _ = @import("platform-macos-datagram.test.zig");
 }

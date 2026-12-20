@@ -4,6 +4,7 @@
 //
 
 const std = @import("std");
+const node_dns = @import("node-dns.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
 const module_records = @import("../module-records.zig");
@@ -413,7 +414,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(69),
+    program: Program(71),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -426,7 +427,11 @@ pub const NativeModules = struct {
     //
     pub fn init(self: *NativeModules, rt: *Runtime) !void {
         const allocator = testing.allocator;
-        comptime std.debug.assert(table_modules.len == 69);
+        // node:dns keeps its state for the runtime it was made for, by address, and a
+        // test runtime can reuse the address of an earlier test's, so the state is
+        // dropped first.
+        node_dns.shared_runtime = null;
+        comptime std.debug.assert(table_modules.len == 71);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -652,7 +657,10 @@ const table_modules = [_]struct {
         "inspect", "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION",
         "ERR_TRACE_EVENTS_CATEGORY_REQUIRED", "ERR_WORKER_MESSAGING_ERRORED",
         "ERR_WORKER_MESSAGING_FAILED", "ERR_WORKER_MESSAGING_SAME_THREAD",
-        "ERR_WORKER_MESSAGING_TIMEOUT" }, .dependencies = &.{  } },
+        "ERR_WORKER_MESSAGING_TIMEOUT", "ERR_SOCKET_ALREADY_BOUND", "ERR_SOCKET_BAD_BUFFER_SIZE",
+        "ERR_SOCKET_BAD_PORT", "ERR_SOCKET_BAD_TYPE", "ERR_SOCKET_DGRAM_IS_CONNECTED",
+        "ERR_SOCKET_DGRAM_NOT_CONNECTED", "ERR_SOCKET_DGRAM_NOT_RUNNING", "ERR_IP_BLOCKED",
+        "ERR_INVALID_FD_TYPE" }, .dependencies = &.{  } },
     .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
         .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/errors" } },
@@ -778,6 +786,20 @@ const table_modules = [_]struct {
         "getDefaultAutoSelectFamilyAttemptTimeout", "setDefaultAutoSelectFamilyAttemptTimeout" },
         .dependencies = &.{ "node:internal/errors", "node:events", "node:buffer", "node:stream",
         "node:internal/globals/process" } },
+    .{ .path = "node:dns", .exports = &.{ "default", "lookup", "lookupService", "Resolver",
+        "getDefaultResultOrder", "setDefaultResultOrder", "setServers", "ADDRCONFIG", "ALL",
+        "V4MAPPED", "NODATA", "FORMERR", "SERVFAIL", "NOTFOUND", "NOTIMP", "REFUSED",
+        "BADQUERY", "BADNAME", "BADFAMILY", "BADRESP", "CONNREFUSED", "TIMEOUT", "EOF", "FILE",
+        "NOMEM", "DESTRUCTION", "BADSTR", "BADFLAGS", "NONAME", "BADHINTS", "NOTINITIALIZED",
+        "LOADIPHLPAPI", "ADDRGETNETWORKPARAMS", "CANCELLED", "getServers", "resolve",
+        "resolve4", "resolve6", "resolveAny", "resolveCaa", "resolveCname", "resolveMx",
+        "resolveNaptr", "resolveNs", "resolvePtr", "resolveSoa", "resolveSrv", "resolveTlsa",
+        "resolveTxt", "reverse", "promises" }, .dependencies = &.{ "node:internal/errors",
+        "node:buffer", "node:internal/globals/process" } },
+    .{ .path = "node:dgram", .exports = &.{ "default", "createSocket", "Socket" },
+        .dependencies = &.{ "node:internal/errors", "node:events", "node:buffer",
+        "node:internal/buffer", "node:internal/util/types", "node:internal/globals/process",
+        "node:net", "node:dns", "node:util", "node:diagnostics_channel" } },
     .{ .path = "node:http", .exports = &.{ "default", "_connectionListener", "METHODS",
         "STATUS_CODES", "Agent", "ClientRequest", "IncomingMessage", "OutgoingMessage",
         "Server", "ServerResponse", "createServer", "isValidHeaderName", "isValidHeaderValue",
@@ -812,10 +834,10 @@ const table_modules = [_]struct {
         "addUncaughtExceptionCaptureCallback", "allowedNodeEnvironmentFlags",
         "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
         "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "execve", "exit",
-        "exitCode", "features", "finalization", "getActiveResourcesInfo", "getegid", "geteuid",
-        "getgid", "getgroups", "getuid", "hasUncaughtExceptionCaptureCallback", "hrtime", "kill", "loadEnvFile", "memoryUsage", "nextTick", "openStdin",
+        "exitCode", "features", "finalization", "getActiveResourcesInfo", "getBuiltinModule", "getegid", "geteuid",
+        "getgid", "getgroups", "getuid", "hasUncaughtExceptionCaptureCallback", "hrtime", "initgroups", "kill", "loadEnvFile", "memoryUsage", "nextTick", "openStdin",
         "pid", "platform", "ppid", "ref", "release", "report", "resourceUsage",
-        "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback", "setegid", "seteuid", "setgid", "setuid", "sourceMapsEnabled",
+        "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback", "setegid", "seteuid", "setgid", "setgroups", "setuid", "sourceMapsEnabled",
         "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask", "unref", "uptime",
         "version", "versions", "addListener", "emit", "eventNames", "getMaxListeners",
         "listenerCount", "listeners", "off", "on", "once", "prependListener", "prependOnceListener",
