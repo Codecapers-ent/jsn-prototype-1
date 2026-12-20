@@ -112,14 +112,14 @@ echo "Listing the TypeScript checks and conformance tests..."
 node --input-type=module - "$tools_directory/node_modules/typescript/lib/typescript.js" \
   "$tools_directory/node_modules/acorn/dist/acorn.mjs" \
   "$repository_root/compat/typescript" "$typescript_directory/tests/cases/conformance" \
-  "$baselines_file" "$programs_directory" "$jobs_file" <<'EOF'
+  "$baselines_file" "$programs_directory" "$jobs_file" "$result_directory/removed.tsv" <<'EOF'
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const [typescriptPath, acornPath, checksDirectory, conformanceDirectory, baselinesFile,
-  programsDirectory, jobsFile] = process.argv.slice(2);
+  programsDirectory, jobsFile, removedFile] = process.argv.slice(2);
 const ts = createRequire(import.meta.url)(typescriptPath);
 const acorn = await import(pathToFileURL(acornPath).href);
 
@@ -387,11 +387,24 @@ const files = [];
     else if (entry.endsWith(".ts") && !entry.endsWith(".d.ts")) files.push(path);
   }
 })(conformanceDirectory);
+// The conformance tests that need a feature jsn bans, taken out of the checklist and counted in
+// removed.tsv instead, as scope.md's "Skipped on purpose" table explains: printing a function
+// prints its source text, which CLAUDE.md bans from a compiled program.
+const bannedTests = new Map([
+  ["additionOperatorWithAnyAndEveryType",
+    "`Function.prototype.toString` giving a function's source text"],
+]);
+const removedCounts = new Map();
 let leftOut = 0;
 let javaScript = 0;
 let legacy = 0;
 for (const path of files) {
   const name = basename(path, ".ts");
+  if (bannedTests.has(name)) {
+    const feature = bannedTests.get(name);
+    removedCounts.set(feature, (removedCounts.get(feature) ?? 0) + 1);
+    continue;
+  }
   const source = readFileSync(path, "utf8");
   const settings = [...source.matchAll(/^\/\/\s*@(\w+)\s*:/gm)]
     .map(match => match[1].toLowerCase());
@@ -414,6 +427,8 @@ for (const path of files) {
   addCheck("Conformance: " + area, place, path, source, true);
 }
 writeFileSync(jobsFile, jobs.join("\n") + "\n");
+writeFileSync(removedFile, [...removedCounts].map(([feature, removed]) =>
+  feature + "\t" + removed + "\n").join(""));
 writeFileSync(join(programsDirectory, "left-out.txt"),
   leftOut + "\t" + javaScript + "\t" + legacy + "\t" + observedCount + "\n");
 console.log("Listed " + handbookCount + " Handbook checks and " + (count - handbookCount) +
@@ -440,5 +455,6 @@ description+=" turn on TypeScript's legacy experimental decorators, which jsn le
 description+=" [scope.md]($(compat_repository_url docs/scope.md)) lists. Most conformance tests"
 description+=" print nothing, so $observed_tests of them also print the value of each variable,"
 description+=" function and class they declare at the top level once they have run, and the check"
-description+=" compares those values too."
+description+=" compares those values too. The tests that need a feature jsn bans, such as a"
+description+=" function's source text, are taken out, as scope.md explains."
 compat_write_checklist "TypeScript compatibility" "$description" "$results_file"

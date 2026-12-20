@@ -73,7 +73,7 @@ printf '{\n  "type": "module"\n}\n' > "$programs_directory/package.json"
 #
 echo "Listing the API that node's documentation names..."
 node --input-type=module - "$documentation_file" "$programs_directory" <<'EOF'
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { join } from "node:path";
 
@@ -230,20 +230,29 @@ for (const { page, id } of pages) {
   await walk(page, null);
 }
 
+// The features jsn bans, whose checks are taken out of the checklist and counted in removed.tsv
+// instead: those that turn source text or other code into code while a program runs, which
+// CLAUDE.md bans, as scope.md's "Skipped on purpose" table explains. A feature names whole
+// categories, names in a category, or both.
+const banned = [
+  {
+    feature: "`node:vm` and `node:repl`, which compile and run source text",
+    categories: ["VM (executing JavaScript)", "node:repl"],
+  },
+  {
+    feature: "`WebAssembly` and `node:wasi`, which compile WebAssembly code while a program runs",
+    categories: ["node:wasi"], names: [["Globals", "WebAssembly"]],
+  },
+  {
+    feature: "`module.stripTypeScriptTypes`, which needs a parser for source text in the runtime",
+    names: [["node:module", "module.stripTypeScriptTypes"]],
+  },
+];
 // Each program reads every item and prints `<name> <tab> <typeof or true/false>`, or `throws`
 // when reading it throws. Its import() calls name their modules with string literals.
-let count = 0;
-for (const [category, { items }] of [...programs].sort(([a], [b]) => {
-  const rank = name => name === "Globals" ? 0 : name === "ECMAScript modules" ? 1 :
-    name.startsWith("node:") ? 2 : 3;
-  return rank(a) - rank(b) || a.localeCompare(b);
-})) {
-  if (items.length === 0) {
-    continue;
-  }
-  count++;
+function programSource(items) {
   const modules = [...new Set(items.filter(item => item[1] === "module").map(item => item[2]))];
-  const source = `const loaders = {
+  return `const loaders = {
 ${modules.map(id => `  ${JSON.stringify(id)}: () => import(${JSON.stringify("node:" + id)}),`)
     .join("\n")}
 };
@@ -282,8 +291,43 @@ for (const [name, kind, id, path, how] of items) {
 }
 globalThis.process?.exit?.(0);
 `;
+}
+
+// Takes the banned features' items out of their programs and writes them to one program per
+// feature in removed/, which node runs below only to count the names it gives, as for the rest.
+const removedItems = banned.map(() => []);
+for (const [category, program] of programs) {
+  program.items = program.items.filter(item => {
+    const index = banned.findIndex(({ categories = [], names = [] }) =>
+      categories.includes(category) ||
+      names.some(([bannedCategory, bannedName]) =>
+        bannedCategory === category && bannedName === item[0]));
+    if (index === -1) {
+      return true;
+    }
+    removedItems[index].push(item);
+    return false;
+  });
+}
+mkdirSync(join(programsDirectory, "removed"));
+banned.forEach(({ feature }, index) => {
+  const file = join(programsDirectory, "removed", String(index + 1).padStart(3, "0"));
+  writeFileSync(file + ".js", programSource(removedItems[index]));
+  writeFileSync(file + ".feature", feature + "\n");
+});
+
+let count = 0;
+for (const [category, { items }] of [...programs].sort(([a], [b]) => {
+  const rank = name => name === "Globals" ? 0 : name === "ECMAScript modules" ? 1 :
+    name.startsWith("node:") ? 2 : 3;
+  return rank(a) - rank(b) || a.localeCompare(b);
+})) {
+  if (items.length === 0) {
+    continue;
+  }
+  count++;
   const file = join(programsDirectory, String(count).padStart(3, "0"));
-  writeFileSync(file + ".js", source);
+  writeFileSync(file + ".js", programSource(items));
   writeFileSync(file + ".category", category + "\n");
 }
 writeFileSync(join(programsDirectory, "deprecated.count"), deprecated.size + "\n");
@@ -311,6 +355,20 @@ done
 echo "Left out $left_out documented names that node does not give an ES module."
 
 #
+# Runs each banned feature's program under node the same way, and writes to removed.tsv each
+# feature with the number of its names node gives, the checks taken out of the checklist.
+#
+removed_file="$result_directory/removed.tsv"
+: > "$removed_file"
+for program in "$programs_directory"/removed/*.js; do
+  (cd "$programs_directory" && timeout "$compat_time_limit" node "removed/$(basename "$program")" \
+    > "${program%.js}.node" 2> /dev/null < /dev/null) || true
+  removed_count=$(awk -F '\t' 'NF == 2 && $2 != "undefined" && $2 != "throws" && $2 != "false"' \
+    "${program%.js}.node" | wc -l | tr -d ' ')
+  printf '%s\t%s\n' "$(cat "${program%.js}.feature")" "$removed_count" >> "$removed_file"
+done
+
+#
 # Adds one `compare` job for each behaviour check in compat/node, in the category of the folder
 # it is in, named by its first line, a `// ` comment.
 #
@@ -335,5 +393,7 @@ description+=" behaviour checks in [compat/node]($repository_url), whose output 
 description+=" match node's. $left_out documented names that node itself does not give an ES"
 description+=" module, such as \`require\`, are left out, and so are the $(cat "$programs_directory/deprecated.count")"
 description+=" modules and names the documentation marks deprecated, such as \`node:punycode\`,"
-description+=" because jsn leaves out what node deprecates."
+description+=" because jsn leaves out what node deprecates. The checks of $(awk -F '\t' '{ total += $2 } END { print total + 0 }' "$removed_file")"
+description+=" names that need code made while a program runs, which jsn bans, such as \`node:vm\`,"
+description+=" are taken out too, as [scope.md]($(compat_repository_url docs/scope.md)) explains."
 compat_write_checklist "Node.js compatibility" "$description" "$results_file"
