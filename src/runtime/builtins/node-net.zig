@@ -1126,9 +1126,7 @@ pub fn flush_socket_write(rt: *Runtime, holder: Value) Thrown!void {
             }
             return;
         }
-        if (sent > 0) {
-            kqueue_note_written(rt, holder);
-        }
+        loopback_note_written(rt, holder, @intCast(sent));
         const written = field_number(rt, holder, "bytesWritten") +
             @as(f64, @floatFromInt(sent));
         set_field_number(rt, holder, "bytesWritten", written);
@@ -1297,6 +1295,9 @@ pub fn read_socket(rt: *Runtime, holder: Value) Thrown!void {
         if (count < 0) {
             const code: i32 = @intCast(-count);
             if (errno_number(rt, code) == 11) {
+                if (loopback_read_more(rt, holder, handle)) {
+                    continue;
+                }
                 return;
             }
             const made = try make_socket_error(
@@ -1396,6 +1397,10 @@ pub fn begin_connect(
         }
     }
     const code = platform_module.socket_connect(&rt.platform, handle, endpoint);
+    if (code == 0 or errno_number(rt, -code) == 115) {
+        loopback_note_port(rt, holder, handle);
+        loopback_note_connect(rt, holder, endpoint);
+    }
     if (code == 0) {
         try complete_connect(rt, holder);
         return 0;
@@ -1420,7 +1425,6 @@ pub fn complete_connect(rt: *Runtime, holder: Value) Thrown!void {
     assert(handle >= 0);
     set_field_bool(rt, holder, "connecting", false);
     set_field_bool(rt, holder, "connected", true);
-    kqueue_note_started(rt, holder);
     set_field(rt, holder, "closeHadError", false_value);
     try set_property(rt, socket, "connecting", false_value);
     var local = std.mem.zeroes(platform_module.SocketEndpoint);
@@ -1723,10 +1727,15 @@ pub fn accept_connections(rt: *Runtime, holder: Value) Thrown!void {
         const socket_holder = try socket_holder_of(rt, state, socket);
         set_field_number(rt, socket_holder, "handle", @floatFromInt(accepted));
         set_field_bool(rt, socket_holder, "connected", true);
-        kqueue_note_started(rt, socket_holder);
         set_field(rt, socket_holder, "closeHadError", false_value);
         set_field_bool(rt, socket_holder, "counted", true);
         set_field(rt, socket_holder, "server", holder);
+        // macOS: one of the connects this program started to the listener has arrived.
+        loopback_note_port(rt, socket_holder, accepted);
+        const awaited = field_number(rt, holder, "loopbackConnects");
+        if (awaited > 0) {
+            set_field_number(rt, holder, "loopbackConnects", awaited - 1);
+        }
         store_endpoint(rt, socket_holder, "remote", &remote);
         var local = std.mem.zeroes(platform_module.SocketEndpoint);
         if (platform_module.socket_local_endpoint(&rt.platform, accepted, &local) == 0) {
@@ -1980,136 +1989,208 @@ pub fn record_poll_idle(rt: *Runtime, started: u64) void {
 }
 
 //
-// macOS: the order libuv's kqueue gives the sockets that are ready at once.
+// macOS: loopback data and connections reach this program's other socket a moment after the
+// write or the connect, where Linux delivers them before the call returns. node's events then
+// come in an order that changes from run to run on macOS, and so would jsn's. So on macOS jsn
+// waits for what this program sent itself, and a poll or read sees what the same program sees
+// on Linux: each socket keeps the bytes this program's other end wrote to it
+// (`loopbackInbound`, against its `bytesRead`), each listener the connects this program started
+// to it (`loopbackConnects`), and a connecting socket whether its listener is this program's
+// (`loopbackConnecting`). The local port each socket got is in `loopbackPort`, kept apart from
+// the endpoint fields the socket's getters read.
 //
-// node's poll phase services the ready sockets in the order the kernel reports them, and the
-// two kernels report them differently. Linux's epoll keeps a registered socket that is still
-// writable on its ready list, which the holder order below matches. macOS's kqueue reports
-// a socket in the order its read filter became active: when the filter is added with data
-// already waiting, which libuv does at the start of the next poll for the sockets that
-// started reading since the last one, in the order they started; or when data arrives later,
-// while the filter is added. On macOS, loopback data also reaches the peer a moment after
-// the write, so which sockets a poll finds ready changes from run to run, and only this
-// order makes the events of two sockets of one program come in node's order. So on macOS
-// each holder keeps the turn its socket started reading (`kqStarted`), whether its read
-// filter is added (`kqRead`) and the turn it became active (`kqActive`, zero when not
-// active), from the counter `kqTurn` in the state; a write to a socket of this program marks
-// its peer active, and the poll services the ready sockets in the order they became active.
-//
-pub fn kqueue_order(rt: *const Runtime) bool {
+pub fn loopback_wait(rt: *const Runtime) bool {
     return rt.platform.os == .macos;
 }
 
 //
-// Returns the next turn of the kqueue order's counter.
+// The longest a poll or a read waits for this program's own data to arrive, in milliseconds.
+// Loopback delivery takes microseconds; the limit only keeps a miscount from stopping the loop.
 //
-pub fn kqueue_next_turn(rt: *Runtime, state: Value) f64 {
-    assert(value_module.is_object(state));
-    const turn = field_number(rt, state, "kqTurn") + 1;
-    set_field_number(rt, state, "kqTurn", turn);
-    assert(turn > 0);
-    return turn;
+pub const loopback_wait_milliseconds: u64 = 100;
+
+//
+// Records the local port socket `handle` got in its holder, for matching the two ends of a
+// connection within this program.
+//
+pub fn loopback_note_port(rt: *Runtime, holder: Value, handle: i64) void {
+    assert(value_module.is_object(holder));
+    if (!loopback_wait(rt)) {
+        return;
+    }
+    var local = std.mem.zeroes(platform_module.SocketEndpoint);
+    if (platform_module.socket_local_endpoint(&rt.platform, handle, &local) == 0) {
+        set_field_number(rt, holder, "loopbackPort", @floatFromInt(local.port));
+    }
 }
 
 //
-// Records the turn a socket started reading, once, when it connects or is accepted, for
-// the kqueue order.
+// Returns the holder of the other end of `holder`'s connection when that end is a socket of
+// this program, or null.
 //
-pub fn kqueue_note_started(rt: *Runtime, holder: Value) void {
+pub fn loopback_peer(rt: *Runtime, holder: Value) ?Value {
     assert(value_module.is_object(holder));
-    if (!kqueue_order(rt)) {
+    const state = field(rt, holder, "state");
+    if (!value_module.is_object(state)) {
+        return null;
+    }
+    const local_port = field_number(rt, holder, "loopbackPort");
+    const remote_port = field_number(rt, holder, "remotePort");
+    if (local_port == 0 or remote_port == 0) {
+        return null;
+    }
+    const holders = node_shared.state_get(rt, state, "holders") catch return null;
+    const length = node_shared.array_length(rt, holders) catch return null;
+    var index: u64 = 0;
+    while (index < length) {
+        const peer = node_shared.array_at(rt, holders, index) catch return null;
+        index += 1;
+        if (peer == holder or field_bool(rt, peer, "closed") or field_bool(rt, peer, "listening")) {
+            continue;
+        }
+        if (field_number(rt, peer, "loopbackPort") == remote_port and
+            field_number(rt, peer, "remotePort") == local_port)
+        {
+            return peer;
+        }
+    }
+    return null;
+}
+
+//
+// After `writer` wrote `count` bytes, adds them to what the other end awaits, when that end is
+// a socket of this program.
+//
+pub fn loopback_note_written(rt: *Runtime, writer: Value, count: usize) void {
+    assert(value_module.is_object(writer));
+    if (!loopback_wait(rt) or count == 0) {
+        return;
+    }
+    const peer = loopback_peer(rt, writer) orelse return;
+    const inbound = field_number(rt, peer, "loopbackInbound") + @as(f64, @floatFromInt(count));
+    set_field_number(rt, peer, "loopbackInbound", inbound);
+}
+
+//
+// Returns how many of the bytes this program wrote to `holder` it has not read yet.
+//
+pub fn loopback_pending(rt: *Runtime, holder: Value) f64 {
+    assert(value_module.is_object(holder));
+    const pending = field_number(rt, holder, "loopbackInbound") - field_number(rt, holder, "bytesRead");
+    return @max(pending, 0);
+}
+
+//
+// After a connect to `endpoint` began, counts it on the listener it goes to when that
+// listener is this program's.
+//
+pub fn loopback_note_connect(rt: *Runtime, holder: Value, endpoint: *const platform_module.SocketEndpoint) void {
+    assert(value_module.is_object(holder));
+    if (!loopback_wait(rt)) {
         return;
     }
     const state = field(rt, holder, "state");
     if (!value_module.is_object(state)) {
         return;
     }
-    set_field_number(rt, holder, "kqStarted", kqueue_next_turn(rt, state));
-}
-
-//
-// After a socket of this program wrote, marks the socket at the other end active, when it
-// is a socket of this program too and its read filter is added, as kqueue activates a
-// filter when data arrives, for the kqueue order.
-//
-pub fn kqueue_note_written(rt: *Runtime, writer: Value) void {
-    assert(value_module.is_object(writer));
-    if (!kqueue_order(rt)) {
-        return;
-    }
-    const state = field(rt, writer, "state");
-    if (!value_module.is_object(state)) {
-        return;
-    }
-    const local_port = field_number(rt, writer, "localPort");
-    const remote_port = field_number(rt, writer, "remotePort");
-    if (local_port == 0 or remote_port == 0) {
-        return;
-    }
     const holders = node_shared.state_get(rt, state, "holders") catch return;
     const length = node_shared.array_length(rt, holders) catch return;
     var index: u64 = 0;
     while (index < length) {
-        const peer = node_shared.array_at(rt, holders, index) catch return;
+        const listener = node_shared.array_at(rt, holders, index) catch return;
         index += 1;
-        if (peer == writer or field_bool(rt, peer, "closed") or field_bool(rt, peer, "listening")) {
+        if (!field_bool(rt, listener, "listening") or field_bool(rt, listener, "closed")) {
             continue;
         }
-        if (field_number(rt, peer, "localPort") != remote_port or
-            field_number(rt, peer, "remotePort") != local_port)
-        {
+        if (field_number(rt, listener, "localPort") != @as(f64, @floatFromInt(endpoint.port))) {
             continue;
         }
-        if (!same_field(rt, peer, "localAddress", writer, "remoteAddress") or
-            !same_field(rt, peer, "remoteAddress", writer, "localAddress"))
-        {
-            continue;
-        }
-        if (field_bool(rt, peer, "kqRead") and field_number(rt, peer, "kqActive") == 0) {
-            set_field_number(rt, peer, "kqActive", kqueue_next_turn(rt, state));
-        }
+        set_field_number(rt, listener, "loopbackConnects", field_number(rt, listener, "loopbackConnects") + 1);
+        set_field_bool(rt, holder, "loopbackConnecting", true);
         return;
     }
 }
 
 //
-// Orders polls by the turn their sockets started reading, for the kqueue order.
+// Returns the readiness bit a poll entry for `holder` waits for from this program's own other
+// end, or zero when it waits for none.
 //
-const KqueueStarted = struct {
-    rt: *Runtime,
-    owners: []const Value,
-
-    fn less(context: KqueueStarted, left: usize, right: usize) bool {
-        const a = field_number(context.rt, context.owners[left], "kqStarted");
-        const b = field_number(context.rt, context.owners[right], "kqStarted");
-        if (a != b) {
-            return a < b;
+pub fn loopback_expected(rt: *Runtime, holder: Value) u32 {
+    assert(value_module.is_object(holder));
+    if (field_bool(rt, holder, "listening")) {
+        if (field_number(rt, holder, "loopbackConnects") > 0) {
+            return platform_module.socket_poll_read;
         }
-        return left < right;
+        return 0;
     }
-};
-
-//
-// Orders ready polls by the turn they became active, for the kqueue order.
-//
-fn kqueue_key_less(keys: []const f64, left: usize, right: usize) bool {
-    if (keys[left] != keys[right]) {
-        return keys[left] < keys[right];
+    if (field_bool(rt, holder, "connecting")) {
+        if (field_bool(rt, holder, "loopbackConnecting")) {
+            return platform_module.socket_poll_write;
+        }
+        return 0;
     }
-    return left < right;
+    if (field_bool(rt, holder, "connected") and field_bool(rt, holder, "wantRead") and
+        loopback_pending(rt, holder) > 0)
+    {
+        return platform_module.socket_poll_read;
+    }
+    return 0;
 }
 
 //
-// Returns whether field `first_name` of `first` and field `second_name` of `second` hold
-// the same string.
+// Polls again, for no longer than loopback_wait_milliseconds in all, until every entry that
+// awaits this program's own data or connect has it, so the poll sees what a Linux poll sees.
 //
-fn same_field(rt: *Runtime, first: Value, first_name: []const u8, second: Value, second_name: []const u8) bool {
-    const a = field(rt, first, first_name);
-    const b = field(rt, second, second_name);
-    if (!value_module.is_string(a) or !value_module.is_string(b)) {
+pub fn loopback_settle(rt: *Runtime, polls: []platform_module.SocketPoll, owners: []const Value) void {
+    assert(polls.len == owners.len);
+    if (!loopback_wait(rt)) {
+        return;
+    }
+    const started = platform_module.monotonic_nanoseconds(&rt.platform);
+    while (true) {
+        var waiting = false;
+        for (polls, owners) |poll, holder| {
+            if (field_bool(rt, holder, "closed") or field_bool(rt, holder, "udp")) {
+                continue;
+            }
+            const expected = loopback_expected(rt, holder);
+            if (expected != 0 and poll.ready & expected == 0) {
+                waiting = true;
+                break;
+            }
+        }
+        if (!waiting) {
+            return;
+        }
+        const now = platform_module.monotonic_nanoseconds(&rt.platform);
+        if (now - started > loopback_wait_milliseconds * std.time.ns_per_ms) {
+            return;
+        }
+        _ = platform_module.socket_poll(&rt.platform, polls, 1);
+    }
+}
+
+//
+// After a read found no more data, waits for no longer than loopback_wait_milliseconds for the
+// rest of what this program wrote to `holder`, and returns whether more can be read.
+//
+pub fn loopback_read_more(rt: *Runtime, holder: Value, handle: i64) bool {
+    assert(value_module.is_object(holder));
+    if (!loopback_wait(rt) or loopback_pending(rt, holder) == 0) {
         return false;
     }
-    return conversions.same_value(rt, a, b);
+    var polls = [_]platform_module.SocketPoll{.{ .handle = handle, .wanted = platform_module.socket_poll_read, .ready = 0 }};
+    const started = platform_module.monotonic_nanoseconds(&rt.platform);
+    while (true) {
+        _ = platform_module.socket_poll(&rt.platform, &polls, 1);
+        if (polls[0].ready != 0) {
+            return true;
+        }
+        const now = platform_module.monotonic_nanoseconds(&rt.platform);
+        if (now - started > loopback_wait_milliseconds * std.time.ns_per_ms) {
+            return false;
+        }
+    }
 }
 
 //
@@ -2140,9 +2221,6 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     defer polls.deinit(gpa);
     var owners: std.ArrayList(Value) = .empty;
     defer owners.deinit(gpa);
-    // macOS: the polls whose read filter is added this turn, for the kqueue order.
-    var fresh: std.ArrayList(usize) = .empty;
-    defer fresh.deinit(gpa);
     var index: u64 = 0;
     while (index < length) {
         const holder = try node_shared.array_at(rt, holders, index);
@@ -2177,15 +2255,6 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         {
             wanted |= platform_module.socket_poll_write;
         }
-        if (kqueue_order(rt)) {
-            const reads = field_bool(rt, holder, "connected") and field_bool(rt, holder, "wantRead");
-            if (reads and !field_bool(rt, holder, "kqRead")) {
-                fresh.append(gpa, polls.items.len) catch out_of_memory(rt);
-            } else if (!reads and field_bool(rt, holder, "kqRead")) {
-                set_field_bool(rt, holder, "kqRead", false);
-                set_field_number(rt, holder, "kqActive", 0);
-            }
-        }
         if (wanted == 0) {
             continue;
         }
@@ -2212,44 +2281,11 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return undefined_value;
     }
     const wait = poll_wait_milliseconds(rt, state, wait_milliseconds);
-    // macOS: the read filters added this turn become active in the order their sockets
-    // started reading, before what arrives during the wait.
-    var keys: std.ArrayList(f64) = .empty;
-    defer keys.deinit(gpa);
-    keys.appendNTimes(gpa, 0, polls.items.len) catch out_of_memory(rt);
-    if (kqueue_order(rt)) {
-        std.mem.sort(usize, fresh.items, KqueueStarted{ .rt = rt, .owners = owners.items }, KqueueStarted.less);
-        for (fresh.items) |position| {
-            set_field_bool(rt, owners.items[position], "kqRead", true);
-            keys.items[position] = kqueue_next_turn(rt, state);
-        }
-    }
     const poll_started = platform_module.monotonic_nanoseconds(&rt.platform);
     _ = platform_module.socket_poll(&rt.platform, polls.items, wait);
     record_poll_idle(rt, poll_started);
-    var order: std.ArrayList(usize) = .empty;
-    defer order.deinit(gpa);
-    for (polls.items, 0..) |poll, position| {
-        if (poll.ready != 0) {
-            order.append(gpa, position) catch out_of_memory(rt);
-        }
-    }
-    if (kqueue_order(rt)) {
-        // A socket that became active while its filter was added keeps that turn; the
-        // rest became active during the wait, in the order the poll lists them.
-        for (order.items) |position| {
-            const active = field_number(rt, owners.items[position], "kqActive");
-            if (active > 0) {
-                keys.items[position] = active;
-            } else if (keys.items[position] == 0) {
-                keys.items[position] = kqueue_next_turn(rt, state);
-            }
-        }
-        std.mem.sort(usize, order.items, keys.items, kqueue_key_less);
-    }
-    for (order.items) |position| {
-        const poll = polls.items[position];
-        const holder = owners.items[position];
+    loopback_settle(rt, polls.items, owners.items);
+    for (polls.items, owners.items) |poll, holder| {
         if (poll.ready == 0) {
             continue;
         }
@@ -2283,9 +2319,6 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         {
             if (field_bool(rt, holder, "wantRead")) {
                 try read_socket(rt, holder);
-                // macOS: the socket read all that was waiting, so its filter is no longer
-                // active.
-                set_field_number(rt, holder, "kqActive", 0);
             }
         }
     }

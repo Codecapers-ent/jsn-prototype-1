@@ -65,32 +65,28 @@ Referenced sockets and listening servers keep the event loop alive;
 The poll hook waits no longer than the next timer or immediate allows, and
 no longer than the earliest connect attempt deadline.
 
-### The order of sockets that are ready at once
+### Loopback delivery on macOS
 
-When one poll finds several sockets ready, the poll hook services them in the order
-node's poll phase would, and that order differs by operating system, because libuv
-services them in the order the kernel reports them:
+On Linux, a write to a loopback socket is readable at the other end, and a loopback connect
+is accepted, before the call returns. On macOS the kernel delivers them a moment later, so
+which sockets a poll finds ready, and how much a read finds, changes from run to run: two
+connected sockets of one program then log their events in a different order on each run.
+So on macOS (`loopback_wait` in `node-net.zig`) the poll hook waits for what the program
+sent itself, and every poll and read sees what it sees on Linux:
 
-- **Linux:** epoll keeps a socket that is still writable on its ready list, so the
-  sockets come in the order the hook's holders list them, which is what the hook does.
-- **macOS:** kqueue reports a socket in the order its read filter became active. libuv
-  adds the read filters of the sockets that started reading since the last poll at the
-  start of the next poll, in the order they started, and a filter added with data
-  already waiting is active at once; a filter that is already added becomes active when
-  data arrives. Loopback data also reaches the peer a moment after the write on macOS,
-  so without this order the events of two connected sockets of one program come in a
-  different order from run to run, and differently from node's.
+- each holder records the local port its socket got (`loopbackPort`), at accept and at
+  connect, so the two ends of a connection inside the program can be matched;
+- a write adds its bytes to the other end's `loopbackInbound` (`loopback_note_written`,
+  also called by the http2 consumer's writes in `node-http2-binding.zig`), and what the
+  other end has not read yet is that count less its `bytesRead`;
+- a connect to a listener of the program counts on the listener (`loopbackConnects`) and
+  marks the connecting socket (`loopbackConnecting`);
+- after the poll, `loopback_settle` polls again until each socket that awaits the program's
+  own bytes, connect or accept is ready, and `read_socket` waits for the rest of those bytes
+  before it stops reading (`loopback_read_more`).
 
-On macOS (`kqueue_order` in `node-net.zig`) each holder keeps `kqStarted`, the turn its
-socket connected or was accepted, `kqRead`, whether its read filter counts as added,
-and `kqActive`, the turn it became active, from the counter `kqTurn` in the state.
-`kqueue_note_written`, called after every write to a socket (also the http2 consumer's
-writes in `node-http2-binding.zig`), marks the socket at the other end active when it is
-a socket of this program whose filter is added. The poll hook gives the filters it adds
-this turn their turns before it waits, gives the sockets that became ready during the
-wait the next turns in holder order, and services the ready sockets by turn; a socket
-that read all its data is no longer active. The http2 unit tests that log both ends of a
-loopback connection check node's macOS order on macOS and node's Linux order elsewhere.
+Each wait gives up after `loopback_wait_milliseconds` (100), which only a miscount reaches.
+Data from another process is not waited for, as on every system.
 
 ## Differences from Node
 

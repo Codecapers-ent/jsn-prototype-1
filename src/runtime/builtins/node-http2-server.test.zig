@@ -10,7 +10,6 @@
 //
 
 const std = @import("std");
-const builtin = @import("builtin");
 const array = @import("../array.zig");
 const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
@@ -556,24 +555,6 @@ test "a server answers a client's request over loopback in node's event order" {
     const joined = try node_shared.call_method(rt, try node_shared.state_get(rt, state, "test.log"), "join", &.{text(rt, "\n")});
     const actual = try text_of(rt, joined);
     defer testing.allocator.free(actual);
-    // node on macOS: kqueue reports the client's socket, with the response, before the
-    // server's socket, with the client's acknowledgement that closes the server stream, as
-    // net.zig's kqueue order explains.
-    if (builtin.os.tag == .macos) {
-        return testing.expectEqualStrings(
-            \\listening
-            \\server session
-            \\client connect
-            \\server stream GET /x
-            \\response 200 text/plain
-            \\server stream close
-            \\end hello
-            \\req close
-            \\server session close
-            \\client close
-            \\server close
-        , actual);
-    }
     try testing.expectEqualStrings(
         \\listening
         \\server session

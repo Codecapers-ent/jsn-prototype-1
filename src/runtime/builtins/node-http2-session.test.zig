@@ -13,7 +13,6 @@
 //
 
 const std = @import("std");
-const builtin = @import("builtin");
 const define = @import("define.zig");
 const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
@@ -550,46 +549,6 @@ test "a client and a server session exchange a request and a response, a ping an
     const rt = harness.rt;
     try start_server(rt, harness.t, exchange_connection, exchange_listening);
     try harness.run_loop();
-    // node on macOS: kqueue reports the server's socket first, as net.zig's kqueue order
-    // explains, so the server reads the client's SETTINGS, request and body before the
-    // client reads the server's SETTINGS, and the SETTINGS acknowledgement reaches the
-    // server after its stream finished writing.
-    if (builtin.os.tag == .macos) {
-        return harness.expect_log(
-            \\client:connecting,true,1,undefined,undefined
-            \\client:req,true,undefined
-            \\server:connect
-            \\client:connect
-            \\client:req:ready
-            \\client:req:finish
-            \\server:remoteSettings,object
-            \\server:stream,POST,/x,4,1
-            \\server:stream:data,ping body
-            \\server:stream:finish
-            \\client:remoteSettings,object
-            \\client:localSettings,object
-            \\client:req:response,200,b,4
-            \\client:req:data,hello back
-            \\server:localSettings,object
-            \\server:stream:end
-            \\server:stream:close
-            \\client:req:end
-            \\client:req:close
-            \\server:ping,buf:abcdefgh
-            \\client:ping,null,number,buf:abcdefgh
-            \\client:pendingAck,true
-            \\server:remoteSettings,object
-            \\client:settings,null,false,false
-            \\client:state,h2c,false,false,false,false,0,0
-            \\client:after-close,true,false
-            \\client:localSettings,object
-            \\server:goaway,0,0,undefined
-            \\server:goaway,0,0,undefined
-            \\server:close
-            \\client:close
-            \\client:closecb
-        );
-    }
     try harness.expect_log(
         \\client:connecting,true,1,undefined,undefined
         \\client:req,true,undefined
