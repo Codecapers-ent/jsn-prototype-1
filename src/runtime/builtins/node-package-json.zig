@@ -28,8 +28,6 @@
 // - node aborts when a package's scope config is looked up for a file URL with a host on
 //   Linux and macOS; jsn throws the ERR_INVALID_URL node throws for other URLs it cannot
 //   turn into a path there.
-// - Paths are not given Windows' namespace prefix, which jsn's Windows platform code
-//   adds itself where a path needs it.
 //
 // node:module's evaluation in node-modules.zig makes the function with
 // make_find_package_json.
@@ -652,8 +650,12 @@ pub fn get_package_scope_config(rt: *Runtime, state: Value, resolved: []const u8
             return throw_invalid_url(rt, resolved, null);
         };
         defer allocator.free(file_path);
+        // node's C++ reads the package.json at the path with the long path prefix on
+        // Windows, so a config it finds carries that path.
+        const namespaced = to_namespaced_path(rt, file_path);
+        defer allocator.free(namespaced);
         const context: ErrorContext = .{ .specifier = resolved, .base = null };
-        const config = try get_package_json(rt, state, file_path, &context);
+        const config = try get_package_json(rt, state, namespaced, &context);
         if (config != null_value) {
             return scope_of_serialized(rt, config);
         }
@@ -1029,7 +1031,16 @@ pub fn get_nearest_parent_package_json(rt: *Runtime, state: Value, check_path: [
     const key = text_value(rt, key_text);
     var found_path = try node_shared.call_map(rt, cache, "get", &.{key});
     if (found_path == undefined_value) {
-        const result = try traverse_parent(rt, state, check_path);
+        // node's C++ GetNearestParentPackageJSON gives the path the long path prefix on
+        // Windows and puts back the trailing separator path.resolve takes off.
+        const slash_check = check_path.len > 0 and check_path[check_path.len - 1] == native_separator(rt);
+        const namespaced = to_namespaced_path(rt, check_path);
+        defer allocator.free(namespaced);
+        const separator = [_]u8{native_separator(rt)};
+        const tail: []const u8 = if (slash_check) &separator else "";
+        const traversed = std.mem.concat(allocator, u8, &.{ namespaced, tail }) catch out_of_memory(rt);
+        defer allocator.free(traversed);
+        const result = try traverse_parent(rt, state, traversed);
         if (result == null_value) {
             found_path = null_value;
         } else {
@@ -1085,10 +1096,67 @@ pub fn parent_path(rt: *Runtime, path: []const u8) []const u8 {
 }
 
 //
-// Returns how many bytes of `path` are its root: "/" on Linux and macOS, and a drive with
-// its separator, such as "C:\", or a lone separator on Windows. A relative path has none.
+// Returns the path separator of the running system: '\\' on Windows and '/' elsewhere, as
+// std::filesystem::path::preferred_separator.
+//
+pub fn native_separator(rt: *Runtime) u8 {
+    return if (is_windows(rt)) '\\' else '/';
+}
+
+//
+// node's C++ ToNamespacedPath (src/path.cc), owned by the caller: on Windows, the resolved
+// path with the long path prefix, "\\?\" before a drive's path and "\\?\UNC\" in place of
+// the "\\" of a UNC path, and the path as it is when it is empty, resolves to two bytes or
+// fewer, or has neither form; on Linux and macOS, the path as it is.
+//
+pub fn to_namespaced_path(rt: *Runtime, path: []const u8) []u8 {
+    return namespaced_path_for(rt, path, is_windows(rt));
+}
+
+//
+// to_namespaced_path for Windows when `windows` is set and for Linux and macOS otherwise,
+// whatever system the program runs on.
+//
+pub fn namespaced_path_for(rt: *Runtime, path: []const u8, windows: bool) []u8 {
+    const allocator = allocator_of(rt);
+    if (!windows or path.len == 0) {
+        return allocator.dupe(u8, path) catch out_of_memory(rt);
+    }
+    const normalized = node_url.resolve_file_path(rt, path, true);
+    defer allocator.free(normalized);
+    // path.win32.resolve's form: backslashes, and no trailing separator past the root.
+    std.mem.replaceScalar(u8, normalized, '/', '\\');
+    var length = normalized.len;
+    const is_root = length == 1 or (length == 3 and normalized[1] == ':');
+    if (!is_root and normalized[length - 1] == '\\') {
+        length -= 1;
+    }
+    const resolved = normalized[0..length];
+    if (resolved.len <= 2) {
+        return allocator.dupe(u8, path) catch out_of_memory(rt);
+    }
+    if (resolved[0] == '\\') {
+        if (resolved[1] == '\\' and resolved[2] != '?' and resolved[2] != '.') {
+            return std.mem.concat(allocator, u8, &.{ "\\\\?\\UNC\\", resolved[2..] }) catch out_of_memory(rt);
+        }
+    } else if (std.ascii.isAlphabetic(resolved[0]) and resolved[1] == ':' and resolved[2] == '\\') {
+        return std.mem.concat(allocator, u8, &.{ "\\\\?\\", resolved }) catch out_of_memory(rt);
+    }
+    return allocator.dupe(u8, path) catch out_of_memory(rt);
+}
+
+//
+// Returns how many bytes of `path` are its root: "/" on Linux and macOS, and on Windows a
+// drive with its separator, such as "C:\", the same after the long path prefix, such as
+// "\\?\C:\", or a lone separator. A relative path has none.
 //
 pub fn root_length_of(rt: *Runtime, path: []const u8) usize {
+    if (is_windows(rt) and path.len >= 6 and std.mem.startsWith(u8, path, "\\\\?\\") and path[5] == ':') {
+        if (path.len >= 7 and is_separator(rt, path[6])) {
+            return 7;
+        }
+        return 6;
+    }
     if (is_windows(rt) and path.len >= 2 and path[1] == ':') {
         if (path.len >= 3 and is_separator(rt, path[2])) {
             return 3;

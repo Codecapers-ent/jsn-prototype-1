@@ -287,6 +287,47 @@ test "the path helpers walk paths as std::filesystem does" {
     try testing.expectEqualStrings("/a/c/d", resolved);
 }
 
+test "to_namespaced_path gives the long path prefix on Windows, as node's ToNamespacedPath does" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const allocator = node_package_json.allocator_of(rt);
+    const saved = rt.platform.os;
+    defer rt.platform.os = saved;
+    rt.platform.os = .linux;
+    const posix = node_package_json.to_namespaced_path(rt, "/a/b");
+    defer allocator.free(posix);
+    try testing.expectEqualStrings("/a/b", posix);
+    try testing.expectEqual(@as(u8, '/'), node_package_json.native_separator(rt));
+    const cases = [_][2][]const u8{
+        .{ "", "" },
+        .{ "C:\\a\\b", "\\\\?\\C:\\a\\b" },
+        .{ "C:\\a\\..\\b\\", "\\\\?\\C:\\b" },
+        .{ "\\\\server\\share\\x", "\\\\?\\UNC\\server\\share\\x" },
+        .{ "\\\\?\\C:\\a", "\\\\?\\C:\\a" },
+        .{ "\\", "\\" },
+        .{ "C:\\", "\\\\?\\C:\\" },
+        .{ "\\a", "\\a" },
+    };
+    for (cases) |case| {
+        const namespaced = node_package_json.namespaced_path_for(rt, case[0], true);
+        defer allocator.free(namespaced);
+        try testing.expectEqualStrings(case[1], namespaced);
+    }
+    //
+    // Only the helpers that allocate nothing run with the system set to Windows, since
+    // the runtime's allocator would then call Windows to map its memory.
+    //
+    rt.platform.os = .windows;
+    try testing.expectEqual(@as(u8, '\\'), node_package_json.native_separator(rt));
+    try testing.expectEqual(@as(usize, 7), node_package_json.root_length_of(rt, "\\\\?\\C:\\a"));
+    try testing.expectEqual(@as(usize, 6), node_package_json.root_length_of(rt, "\\\\?\\C:"));
+    try testing.expectEqual(@as(usize, 3), node_package_json.root_length_of(rt, "C:\\a"));
+    try testing.expectEqualStrings("\\\\?\\C:\\", node_package_json.parent_path(rt, "\\\\?\\C:\\a"));
+    try testing.expectEqualStrings("\\\\?\\C:\\", node_package_json.parent_path(rt, "\\\\?\\C:\\"));
+}
+
 test "an empty specifier finds a nameless package's main entry as node's legacyMainResolve does" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
