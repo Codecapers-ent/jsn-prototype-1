@@ -34,6 +34,7 @@ const node_events = @import("node-events.zig");
 const node_fs = @import("node-fs.zig");
 const node_http = @import("node-http.zig");
 const node_abort = @import("node-abort.zig");
+const node_fetch = @import("node-fetch.zig");
 const node_assert = @import("node-assert.zig");
 const node_async_hooks = @import("node-async-hooks.zig");
 const node_child_process = @import("node-child-process.zig");
@@ -117,6 +118,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_encoding.evaluate_encoding(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/clone")) {
         try node_clone.evaluate_clone(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/globals/fetch")) {
+        try node_fetch.evaluate_fetch(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/abort")) {
         try node_abort.evaluate_abort(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/process")) {

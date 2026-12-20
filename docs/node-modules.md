@@ -198,6 +198,7 @@ Some of node's globals, such as `EventTarget` and `atob`, come from internal mod
 
 | Module | Globals |
 | --- | --- |
+| `node:internal/globals/fetch` | The globals node takes from undici: `Headers`, with the sorted and combined iteration and the Set-Cookie values undici gives, as [fetch.md](fetch.md) explains. |
 | `node:internal/globals/abort` | `AbortController` and `AbortSignal`, with `AbortSignal.abort`, `AbortSignal.timeout`, whose timer does not keep the program running, and `AbortSignal.any`. |
 | `node:internal/globals/buffer` | `Buffer`, the `Buffer` of `node:buffer`. |
 | `node:internal/globals/crypto` | `crypto`, `Crypto`, `SubtleCrypto` and `CryptoKey`, the Web Crypto API, as [crypto.md](crypto.md) explains. |
