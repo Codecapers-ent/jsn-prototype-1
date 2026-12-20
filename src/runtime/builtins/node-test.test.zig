@@ -2380,3 +2380,68 @@ test "the runner runs suites, hooks, subtests, callbacks and timeouts to the end
         try testing.expectEqual(@as(f64, 1), value_module.to_number_unchecked(try prop(rt, process, "exitCode")));
     }
 }
+
+test "a run stream reports each file as failed, then the plan, diagnostics and summary" {
+    //
+    // A compiled program cannot run test files in child processes, so run() reports each
+    // file enqueued, dequeued, started, failed and completed with ERR_TEST_FAILURE, then
+    // the plan, the diagnostics in node's order and a failed summary, then ends; reading
+    // again pushes nothing more.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const run_function = modules.export_of("node:test", "run");
+    const options = object.create_plain_object(rt);
+    const files = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, files, txt(rt, "one.test.js"));
+    _ = try node_shared.array_push(rt, files, txt(rt, "two.test.js"));
+    try node_shared.set_property(rt, options, "files", files);
+    const stream = call_value(rt, run_function, &.{options}).value;
+    const expected = [_][]const u8{
+        "test:enqueue",    "test:dequeue",    "test:start",      "test:fail",       "test:complete",
+        "test:enqueue",    "test:dequeue",    "test:start",      "test:fail",       "test:complete",
+        "test:plan",       "test:diagnostic", "test:diagnostic", "test:diagnostic", "test:diagnostic",
+        "test:diagnostic", "test:diagnostic", "test:diagnostic", "test:diagnostic", "test:summary",
+    };
+    const messages = [_][]const u8{ "tests 2", "suites 0", "pass 0", "fail 2", "cancelled 0", "skipped 0", "todo 0" };
+    var events: [expected.len]Value = undefined;
+    for (&events, expected) |*slot, type_name| {
+        const event = call_method(rt, stream, "read", &.{}).value;
+        try testing.expect(value_module.is_object(event));
+        try testing.expectEqualStrings(type_name, try text_of(rt, try prop(rt, event, "type")));
+        slot.* = try prop(rt, event, "data");
+    }
+    try testing.expectEqual(value_module.null_value, call_method(rt, stream, "read", &.{}).value);
+
+    const second_start = events[7];
+    try testing.expectEqualStrings("two.test.js", try text_of(rt, try prop(rt, second_start, "name")));
+    try testing.expectEqualStrings("two.test.js", try text_of(rt, try prop(rt, second_start, "file")));
+    try testing.expectEqual(@as(f64, 2), value_module.to_number_unchecked(try prop(rt, second_start, "testId")));
+    try testing.expectEqual(undefined_value, try prop(rt, try prop(rt, second_start, "details"), "error"));
+    const failure = try prop(rt, try prop(rt, events[3], "details"), "error");
+    try testing.expectEqualStrings("ERR_TEST_FAILURE", try text_of(rt, try prop(rt, failure, "code")));
+    try testing.expectEqualStrings("testCodeFailure", try text_of(rt, try prop(rt, failure, "failureType")));
+    try testing.expectEqualStrings(
+        "run() cannot run test files in a compiled program",
+        try text_of(rt, try prop(rt, try prop(rt, failure, "cause"), "message")),
+    );
+    try testing.expectEqual(@as(f64, 2), value_module.to_number_unchecked(try prop(rt, events[10], "count")));
+    for (messages, 0..) |message, index| {
+        const data = events[11 + index];
+        try testing.expectEqualStrings(message, try text_of(rt, try prop(rt, data, "message")));
+        try testing.expectEqualStrings("info", try text_of(rt, try prop(rt, data, "level")));
+    }
+    const duration = try text_of(rt, try prop(rt, events[18], "message"));
+    try testing.expect(std.mem.startsWith(u8, duration, "duration_ms "));
+    const summary = events[19];
+    try testing.expectEqual(value_module.false_value, try prop(rt, summary, "success"));
+    const counts = try prop(rt, summary, "counts");
+    try testing.expectEqual(@as(f64, 2), value_module.to_number_unchecked(try prop(rt, counts, "failed")));
+    try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(try prop(rt, counts, "passed")));
+    try testing.expectEqual(@as(f64, 2), value_module.to_number_unchecked(try prop(rt, counts, "topLevel")));
+}

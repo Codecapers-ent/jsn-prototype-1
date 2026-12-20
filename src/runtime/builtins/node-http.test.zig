@@ -2604,3 +2604,268 @@ test "loopback clientError event" {
     try testing.expect(std.mem.indexOf(u8, logged, "HPE_") != null);
     try testing.expect(std.mem.indexOf(u8, logged, "raw-end") != null);
 }
+
+// ---------------------------------------------------------------------------------------
+// A HEAD request and a queued GET over one kept-alive socket.
+// ---------------------------------------------------------------------------------------
+
+fn push_log(rt: *Runtime, state: Value, entry: Value) !void {
+    _ = try node_shared.array_push(rt, try node_shared.state_get(rt, state, "log"), entry);
+}
+
+//
+// Answers /head with writeHead's status message and raw header array, and every other
+// path with an early hint, then a body in three writes.
+//
+fn queued_server(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const req = call.arguments[0];
+    const res = call.arguments[1];
+    const url = try prop(rt, req, "url");
+    try push_log(rt, state, try prop(rt, req, "method"));
+    try push_log(rt, state, url);
+    if (string.equals_latin1(rt, url, "/head")) {
+        const raw = node_shared.make_array(rt);
+        for ([_][]const u8{ "x-a", "1", "x-b", "2" }) |piece| {
+            _ = try node_shared.array_push(rt, raw, text(rt, piece));
+        }
+        _ = try node_shared.call_method(rt, res, "writeHead", &.{ number(200), text(rt, "Fine"), raw });
+        _ = try node_shared.call_method(rt, res, "end", &.{text(rt, "ignored")});
+        return undefined_value;
+    }
+    const hints = try options_of(rt, &.{.{ .name = "link", .value = text(rt, "</a>; rel=preload") }});
+    _ = try node_shared.call_method(rt, res, "writeEarlyHints", &.{hints});
+    _ = try node_shared.call_method(rt, res, "write", &.{text(rt, "one")});
+    const buffer_module = try node_shared.state_get(rt, state, "buffer");
+    const buffer_class = try prop(rt, buffer_module, "Buffer");
+    const two = try function.call(rt, try prop(rt, buffer_class, "from"), buffer_class, &.{text(rt, "two")});
+    _ = try node_shared.call_method(rt, res, "write", &.{two});
+    _ = try node_shared.call_method(rt, res, "end", &.{text(rt, "three")});
+    return undefined_value;
+}
+
+//
+// Counts a finished response, and after the second destroys the agent and closes the
+// server, logging how many requests the agent still queues.
+//
+fn queued_finish(rt: *Runtime, state: Value) !void {
+    const done = (try node_shared.state_get(rt, state, "done"));
+    const count = value_module.to_number_unchecked(done) + 1;
+    node_shared.state_set(rt, state, "done", number(count));
+    if (count < 2) {
+        return;
+    }
+    const agent = try node_shared.state_get(rt, state, "agent");
+    const object_global = try node_shared.read_global(rt, "Object");
+    const keys = try node_shared.call_method(rt, object_global, "keys", &.{try prop(rt, agent, "requests")});
+    try push_log(rt, state, number(@floatFromInt(array.length_of(keys))));
+    _ = try node_shared.call_method(rt, agent, "destroy", &.{});
+    _ = try node_shared.call_method(rt, try node_shared.state_get(rt, state, "server"), "close", &.{});
+}
+
+fn queued_head_end(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    try push_log(rt, state, text(rt, "head end"));
+    try queued_finish(rt, state);
+    return undefined_value;
+}
+
+fn queued_head_response(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const res = call.arguments[0];
+    try push_log(rt, state, text(rt, "head"));
+    try push_log(rt, state, try prop(rt, res, "statusCode"));
+    try push_log(rt, state, try prop(rt, res, "statusMessage"));
+    const raw = try node_shared.call_method(rt, try prop(rt, res, "rawHeaders"), "slice", &.{ number(0), number(4) });
+    try push_log(rt, state, try node_shared.call_method(rt, raw, "join", &.{text(rt, "|")}));
+    _ = try node_shared.call_method(rt, res, "resume", &.{});
+    const on_end = node_shared.make_plain_function(rt, queued_head_end, "", 0, state);
+    _ = try node_shared.call_method(rt, res, "on", &.{ text(rt, "end"), on_end });
+    return undefined_value;
+}
+
+fn queued_get_data(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const body = try node_shared.state_get(rt, state, "body");
+    node_shared.state_set(rt, state, "body", try string.concat(rt, body, call.arguments[0]));
+    return undefined_value;
+}
+
+fn queued_get_end(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    try push_log(rt, state, try node_shared.state_get(rt, state, "body"));
+    try queued_finish(rt, state);
+    return undefined_value;
+}
+
+fn queued_get_response(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const res = call.arguments[0];
+    try push_log(rt, state, text(rt, "get"));
+    try push_log(rt, state, try prop(rt, res, "statusCode"));
+    try push_log(rt, state, try prop(rt, try prop(rt, res, "headers"), "transfer-encoding"));
+    _ = try node_shared.call_method(rt, res, "setEncoding", &.{text(rt, "utf8")});
+    const on_data = node_shared.make_plain_function(rt, queued_get_data, "", 1, state);
+    _ = try node_shared.call_method(rt, res, "on", &.{ text(rt, "data"), on_data });
+    const on_end = node_shared.make_plain_function(rt, queued_get_end, "", 0, state);
+    _ = try node_shared.call_method(rt, res, "on", &.{ text(rt, "end"), on_end });
+    return undefined_value;
+}
+
+fn queued_information(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const info = call.arguments[0];
+    try push_log(rt, state, text(rt, "info"));
+    try push_log(rt, state, try prop(rt, info, "statusCode"));
+    try push_log(rt, state, try prop(rt, try prop(rt, info, "headers"), "link"));
+    return undefined_value;
+}
+
+//
+// On listening: a HEAD request to a URL string, then a GET to a URL object, both through
+// an agent with one socket, so the GET waits in the agent's queue.
+//
+fn queued_start(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const server = try node_shared.state_get(rt, state, "server");
+    const address = try node_shared.call_method(rt, server, "address", &.{});
+    const port = value_module.to_number_unchecked(try prop(rt, address, "port"));
+    const http = try node_shared.state_get(rt, state, "http");
+    const agent = try node_shared.state_get(rt, state, "agent");
+    var url_text: [64]u8 = undefined;
+    const head_url = std.fmt.bufPrint(&url_text, "http://127.0.0.1:{d}/head", .{@as(u32, @intFromFloat(port))}) catch unreachable;
+    const head_options = try options_of(rt, &.{
+        .{ .name = "method", .value = text(rt, "HEAD") },
+        .{ .name = "agent", .value = agent },
+    });
+    const on_head = node_shared.make_plain_function(rt, queued_head_response, "", 1, state);
+    const head = try function.call(rt, try prop(rt, http, "request"), undefined_value, &.{ text(rt, head_url), head_options, on_head });
+    _ = try node_shared.call_method(rt, head, "end", &.{});
+    var get_text: [64]u8 = undefined;
+    const get_url = std.fmt.bufPrint(&get_text, "http://127.0.0.1:{d}/chunks", .{@as(u32, @intFromFloat(port))}) catch unreachable;
+    const url_class = try node_shared.read_global(rt, "URL");
+    const url = try function.construct(rt, url_class, &.{text(rt, get_url)}, url_class);
+    const on_get = node_shared.make_plain_function(rt, queued_get_response, "", 1, state);
+    const get_options = try options_of(rt, &.{.{ .name = "agent", .value = agent }});
+    const get = try function.call(rt, try prop(rt, http, "get"), undefined_value, &.{ url, get_options, on_get });
+    const on_information = node_shared.make_plain_function(rt, queued_information, "", 1, state);
+    _ = try node_shared.call_method(rt, get, "on", &.{ text(rt, "information"), on_information });
+    const object_global = try node_shared.read_global(rt, "Object");
+    const keys = try node_shared.call_method(rt, object_global, "keys", &.{try prop(rt, agent, "requests")});
+    try push_log(rt, state, text(rt, "queued"));
+    try push_log(rt, state, number(@floatFromInt(array.length_of(keys))));
+    return undefined_value;
+}
+
+test "loopback HEAD and a queued GET share one kept-alive socket as node's do" {
+    //
+    // A keep-alive agent with one socket queues the second request until the first
+    // response ends. The HEAD response keeps writeHead's status message and raw header
+    // array and has no body; the GET gets a 103 early hint, then a chunked body written in
+    // three parts. node v26.15.0 logs the same for the same program.
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    node_shared.state_set(rt, harness.state, "http", harness.http);
+    node_shared.state_set(rt, harness.state, "buffer", harness.modules.export_of("node:buffer", "default"));
+    node_shared.state_set(rt, harness.state, "done", number(0));
+    node_shared.state_set(rt, harness.state, "body", text(rt, ""));
+    const agent = try harness.construct("Agent", &.{
+        try options_of(rt, &.{
+            .{ .name = "keepAlive", .value = true_value },
+            .{ .name = "maxSockets", .value = number(1) },
+        }),
+    });
+    node_shared.state_set(rt, harness.state, "agent", agent);
+    const handler = node_shared.make_plain_function(rt, queued_server, "", 2, harness.state);
+    const server = harness.call("createServer", &.{handler}).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const listening = node_shared.make_plain_function(rt, queued_start, "", 0, harness.state);
+    _ = harness.call_method(server, "listen", &.{ number(0), text(rt, "127.0.0.1"), listening });
+    try harness.run_loop();
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    try testing.expectEqualStrings(
+        "queued,1,HEAD,/head,head,200,Fine,x-a|1|x-b|2,head end,GET,/chunks,info,103,</a>; rel=preload,get,200,chunked,onetwothree,0",
+        logged,
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// uniqueHeaders on a server and a request.
+// ---------------------------------------------------------------------------------------
+
+fn unique_server(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const res = call.arguments[1];
+    const values = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, values, text(rt, "a"));
+    _ = try node_shared.array_push(rt, values, text(rt, "b"));
+    _ = try node_shared.call_method(rt, res, "setHeader", &.{ text(rt, "x-dup"), values });
+    _ = try node_shared.call_method(rt, res, "end", &.{});
+    return undefined_value;
+}
+
+fn unique_end(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    _ = try node_shared.call_method(rt, try node_shared.state_get(rt, state, "server"), "close", &.{});
+    return undefined_value;
+}
+
+fn unique_response(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const res = call.arguments[0];
+    const raw = try prop(rt, res, "rawHeaders");
+    try push_log(rt, state, try node_shared.array_at(rt, raw, 0));
+    try push_log(rt, state, try prop(rt, try prop(rt, res, "headers"), "x-dup"));
+    _ = try node_shared.call_method(rt, res, "resume", &.{});
+    const on_end = node_shared.make_plain_function(rt, unique_end, "", 0, state);
+    _ = try node_shared.call_method(rt, res, "on", &.{ text(rt, "end"), on_end });
+    return undefined_value;
+}
+
+fn unique_start(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const state = node_shared.state_of(call);
+    const server = try node_shared.state_get(rt, state, "server");
+    const address = try node_shared.call_method(rt, server, "address", &.{});
+    const http = try node_shared.state_get(rt, state, "http");
+    const unique = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, unique, text(rt, "X-Req"));
+    const values = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, values, text(rt, "1"));
+    _ = try node_shared.array_push(rt, values, text(rt, "2"));
+    const options = try options_of(rt, &.{
+        .{ .name = "host", .value = text(rt, "127.0.0.1") },
+        .{ .name = "port", .value = try prop(rt, address, "port") },
+        .{ .name = "agent", .value = false_value },
+        .{ .name = "uniqueHeaders", .value = unique },
+        .{ .name = "headers", .value = try options_of(rt, &.{.{ .name = "x-req", .value = values }}) },
+    });
+    const on_response = node_shared.make_plain_function(rt, unique_response, "", 1, state);
+    _ = try function.call(rt, try prop(rt, http, "get"), undefined_value, &.{ options, on_response });
+    return undefined_value;
+}
+
+test "uniqueHeaders joins a repeated header's values into one line as node's does" {
+    //
+    // The server's and the request's uniqueHeaders take mixed-case names, which they
+    // lower-case, and a header named there is sent once with its values joined by "; ".
+    //
+    var harness: Harness = undefined;
+    try harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    node_shared.state_set(rt, harness.state, "http", harness.http);
+    const unique = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, unique, text(rt, "X-Dup"));
+    const handler = node_shared.make_plain_function(rt, unique_server, "", 2, harness.state);
+    const server = harness.call("createServer", &.{ try options_of(rt, &.{.{ .name = "uniqueHeaders", .value = unique }}), handler }).value;
+    node_shared.state_set(rt, harness.state, "server", server);
+    const listening = node_shared.make_plain_function(rt, unique_start, "", 0, harness.state);
+    _ = harness.call_method(server, "listen", &.{ number(0), text(rt, "127.0.0.1"), listening });
+    try harness.run_loop();
+    const logged = try harness.log_text();
+    defer testing.allocator.free(logged);
+    try testing.expectEqualStrings("x-dup,a; b", logged);
+}

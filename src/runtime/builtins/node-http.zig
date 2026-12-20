@@ -4748,7 +4748,7 @@ pub fn parse_unique_headers(rt: *Runtime, value: Value) Thrown!Value {
     var index: u64 = 0;
     while (index < count) : (index += 1) {
         const item = try node_shared.array_at(rt, value, index);
-        const lower = try call_method(rt, item, "toLowerCase", &.{});
+        const lower = try node_shared.call_method(rt, item, "toLowerCase", &.{});
         _ = try node_shared.array_push(rt, made, lower);
     }
     return made;
@@ -7395,7 +7395,7 @@ pub fn make_client_request(
             };
             return throw_coded_error(rt, "TypeError", "ERR_INVALID_HTTP_TOKEN", message.items);
         }
-        method = try call_method(rt, method, "toUpperCase", &.{});
+        method = try node_shared.call_method(rt, method, "toUpperCase", &.{});
     } else {
         method = text(rt, "GET");
     }
