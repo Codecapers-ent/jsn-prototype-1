@@ -1,6 +1,6 @@
 # How jsn works
 
-jsn compiles a JavaScript program, written as ECMAScript 2025 modules, to one native executable. The executable holds the program's machine code and the jsn runtime, a Zig program that gives the compiled code its values, memory, built-ins and event loop. The program's code runs as machine code from start to end: the executable holds no interpreter and no bytecode. This doc explains how the compiler turns modules into machine code and how that code works with the runtime. [runtime.md](runtime.md) explains the runtime in detail, and [testing.md](testing.md) explains the tests.
+jsn compiles a JavaScript program, written as ECMAScript 2025 modules, to one native executable. The executable holds the program's machine code and the jsn runtime, a Zig program that gives the compiled code its values, memory, built-ins and event loop. The program's code runs as machine code from start to end: the executable holds no interpreter and no bytecode. This doc explains how the compiler turns modules into machine code and how that code works with the runtime. [runtime.md](runtime.md) explains the runtime in detail, [testing.md](testing.md) explains the tests, and [compatibility.md](compatibility.md) how the compatibility checks measure jsn against node.
 
 ## The pipeline
 
