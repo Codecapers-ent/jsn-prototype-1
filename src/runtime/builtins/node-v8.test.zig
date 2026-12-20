@@ -65,8 +65,14 @@ test "node:v8 exports its functions in lib/v8.js's order, in the default object 
     try expect_keys(rt, default_export, &node_v8.export_names);
     for (node_v8.export_names) |name| {
         const named = modules.export_of("node:v8", name);
-        try testing.expect(object.is_callable(named));
         try testing.expectEqual(named, try get(rt, default_export, name));
+        if (std.mem.eql(u8, name, "promiseHooks")) {
+            // promiseHooks is lib/internal/promise_hooks.js's exports object.
+            try testing.expect(value_module.is_object(named) and !object.is_callable(named));
+            try expect_keys(rt, named, &.{ "createHook", "onInit", "onBefore", "onAfter", "onSettled" });
+            continue;
+        }
+        try testing.expect(object.is_callable(named));
         try testing.expect(string.equals_latin1(rt, try get(rt, named, "name"), name));
     }
 }

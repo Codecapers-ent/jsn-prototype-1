@@ -128,11 +128,14 @@ pub fn promise_then(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     const constructor = try species_constructor(rt, call.this, .promise_constructor);
     rt.async_promise_trigger = promise.promise_of(call.this).async_id;
+    rt.promise_hook_parent = call.this;
     const capability = promise.new_capability(rt, constructor) catch |err| {
         rt.async_promise_trigger = 0;
+        rt.promise_hook_parent = value_module.undefined_value;
         return err;
     };
     rt.async_promise_trigger = 0;
+    rt.promise_hook_parent = value_module.undefined_value;
     promise.perform_then(rt, call.this, argument(call, 0), argument(call, 1), capability, undefined_value);
     return capability.promise;
 }

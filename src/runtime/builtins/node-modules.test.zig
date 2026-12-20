@@ -933,8 +933,11 @@ const table_modules = [_]struct {
         "node:internal/globals/process" } },
     .{ .path = "node:v8", .exports = &.{ "default", "cachedDataVersionTag", "getHeapStatistics",
         "getHeapSpaceStatistics", "getHeapCodeStatistics", "getCppHeapStatistics",
-        "setFlagsFromString", "queryObjects", "isStringOneByteRepresentation" }, .dependencies = &.{
-        "node:internal/errors", "node:internal/globals/process" } },
+        "setFlagsFromString", "Serializer", "Deserializer", "DefaultSerializer",
+        "DefaultDeserializer", "deserialize", "serialize", "promiseHooks", "queryObjects",
+        "GCProfiler", "isStringOneByteRepresentation" }, .dependencies = &.{
+        "node:internal/errors", "node:internal/globals/process", "node:buffer",
+        "node:internal/buffer" } },
     .{ .path = "node:worker_threads", .exports = &.{ "default", "isInternalThread",
         "isMainThread", "MessagePort", "MessageChannel", "markAsUncloneable",
         "markAsUntransferable", "isMarkedAsUntransferable", "moveMessagePortToContext",

@@ -174,6 +174,8 @@ flowchart TD
     bind --> done(["allocate_cell takes its cell"])
 ```
 
+When `Runtime.gc_hook` is set, `collect_garbage` calls it with `true` before marking starts and with `false` after the cleanup jobs are bound, as V8 calls its GC prologue and epilogue callbacks. `node:v8` sets it once a `GCProfiler` starts, and it records the heap's figures without allocating heap memory, as [v8.md](v8.md#gcprofiler) explains.
+
 While it runs, `heap.collecting` is set, and `allocate_cell` asserts that it is not, because nothing may allocate heap memory during a collection. The collector itself allocates only from system memory: the mark stack and the list of weak containers. That is why the bound functions for `FinalizationRegistry` callbacks are made after the sweep.
 
 ### Marking

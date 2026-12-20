@@ -872,6 +872,31 @@ pub const Runtime = struct {
     async_promise_trigger: i64 = 0,
 
     //
+    // The promise hooks node:v8's promiseHooks sets, as V8's SetPromiseHooks keeps them: the
+    // function called when a promise is made, with the promise and the promise it is
+    // derived from, before and after a reaction or thenable job runs for a promise, and
+    // when a promise settles, each with the promise; undefined for none.
+    //
+    promise_hook_init: Value = value_module.undefined_value,
+    promise_hook_before: Value = value_module.undefined_value,
+    promise_hook_after: Value = value_module.undefined_value,
+    promise_hook_settled: Value = value_module.undefined_value,
+
+    //
+    // The promise the next promise made is derived from, which the init promise hook gets
+    // as its parent: the promise `then` was called on, or the promise an await waits on;
+    // undefined for none.
+    //
+    promise_hook_parent: Value = value_module.undefined_value,
+
+    //
+    // The function the collector calls before (true) and after (false) each collection,
+    // which node:v8 sets once a GCProfiler starts, as V8's GC prologue and epilogue
+    // callbacks; null for none.
+    //
+    gc_hook: ?*const fn (rt: *Runtime, before: bool) void = null,
+
+    //
     // The AsyncResource class of node:async_hooks once that module loads, or
     // undefined before it. queueMicrotask makes its resource with it, as node
     // makes a Microtask AsyncResource.
