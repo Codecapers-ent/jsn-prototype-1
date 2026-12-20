@@ -69,6 +69,11 @@ console.log(snapshot.count, snapshot.min, snapshot.max)
 sliding.reset()
 console.log(sliding.snapshot().count)
 
+//
+// The delay monitor samples every 10 milliseconds, so the timer waits long enough for
+// node to have samples even on a busy machine, where 35 milliseconds was sometimes too
+// short.
+//
 const delay = monitorEventLoopDelay()
 console.log(delay.count, delay.enable(), delay.enable())
 setTimeout(() => {
@@ -76,7 +81,7 @@ setTimeout(() => {
   console.log(delay.disable(), delay.disable())
   delay.reset()
   console.log(delay.count, delay.max)
-}, 35)
+}, 200)
 try {
   monitorEventLoopDelay({ resolution: 0 })
 } catch (error) {

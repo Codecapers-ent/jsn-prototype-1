@@ -7,6 +7,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const define = @import("define.zig");
 const function = @import("../function.zig");
 const node_modules_test = @import("node-modules.test.zig");
@@ -101,6 +102,11 @@ fn make_tree(rt: *Runtime, fs: Value, root: []const u8) !void {
 }
 
 test "findPackageJSON finds the package.json that governs each kind of specifier" {
+    // The expected paths, messages and URLs are written in Linux and macOS form; the
+    // find-package-json smoke example checks Windows against node itself.
+    if (builtin.os.tag == .windows) {
+        return error.SkipZigTest;
+    }
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
@@ -157,6 +163,11 @@ test "findPackageJSON finds the package.json that governs each kind of specifier
 }
 
 test "findPackageJSON throws node's errors" {
+    // The expected paths, messages and URLs are written in Linux and macOS form; the
+    // find-package-json smoke example checks Windows against node itself.
+    if (builtin.os.tag == .windows) {
+        return error.SkipZigTest;
+    }
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
@@ -329,6 +340,11 @@ test "to_namespaced_path gives the long path prefix on Windows, as node's ToName
 }
 
 test "an empty specifier finds a nameless package's main entry as node's legacyMainResolve does" {
+    // The expected paths, messages and URLs are written in Linux and macOS form; the
+    // find-package-json smoke example checks Windows against node itself.
+    if (builtin.os.tag == .windows) {
+        return error.SkipZigTest;
+    }
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();

@@ -70,7 +70,8 @@ fn set_option(arguments: *const fakes.Arguments) u64 {
     }
     option_level = arguments[1];
     option_name = arguments[2];
-    option_length = arguments[4];
+    // socklen_t is 32 bits, and on a Windows host its stack slot's upper half is not set.
+    option_length = arguments[4] & 0xffff_ffff;
     @memcpy(option_bytes[0..option_length], fakes.many(u8, arguments[3])[0..option_length]);
     return 0;
 }
