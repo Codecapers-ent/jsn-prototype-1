@@ -1,0 +1,80 @@
+# AGENTS.md
+
+Keep `CLAUDE.md` and `AGENTS.md` in sync: update the other file in the same edit whenever either changes.
+
+## No dynamically compiled code
+
+jsn compiles every program ahead of time, and it must never compile or run code from a string at run time. That rules out `eval`, `Function` and `new Function` with code strings, the `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors, and any other way to turn text into code while a program runs. Each of these must stay an error: a compile error where jsn can see it, otherwise an `EvalError` when it runs. `Function()` with no arguments compiles nothing and may keep working. Don't add an interpreter, a JIT or anything else that would make these work, and leave their compatibility checks out instead of fixing them (see `docs/scope.md`). The same goes for the parts such a feature would need: the runtime holds no parser or lowering for source text, never writes machine code into memory or makes memory executable, and the executables import no function for it, such as `pthread_jit_write_protect_np` or `FlushInstructionCache`. Don't add them back, even unused.
+
+## No FFI
+
+FFI is banned. jsn does not support `node:ffi` or any other way for a program to load a native library and call into it: no `node:ffi` module, no `dlopen`/`dlsym`/`LoadLibrary` layer in the runtime, no native call or callback trampolines, and no dynamically linked executables to make library loading possible. Don't add any of it back, even as groundwork, and leave `node:ffi` out of the compatibility checklists (it is listed in `docs/scope.md` under "Skipped on purpose").
+
+## No embedded JavaScript code
+
+Embedded JavaScript code is banned. jsn's job is to convert JavaScript code to machine code, so no JavaScript or TypeScript source text may be built into the compiler, the runtime or a compiled program: no `@embedFile` of a `.js` or `.ts` file, no string literal that holds the source of a module or function for the compiler to parse, and no source text carried in a binary for later compilation. A built-in module, a global or any other part of jsn must be implemented in Zig, or compiled ahead of time to machine code that is linked in as native code. Don't add a feature as embedded JavaScript, and take out embedded JavaScript that is there, such as the built-in Node.js modules in `src/node/`, replacing each with a native implementation.
+
+## Node.js modules are a faithful translation of Node.js's JavaScript
+
+Every built-in Node.js module in Zig must be a faithful translation of Node.js's own JavaScript for the version jsn targets (Node.js v26.15.0, `lib/` in the Node.js repository), kept as close to the original JavaScript as possible. Translate each function from Node.js's source, keeping its branches, argument checks, conversions and defaults in the same order, with the same error classes, codes and messages, the same events, warnings and callbacks in the same order, and the same results. Don't simplify, skip, reorder or approximate behaviour, don't silently ignore an option Node.js accepts, and don't write a module from Node.js's documentation instead of its source. Where Node.js's JavaScript calls into C++ (`internalBinding`), implement what that C++ does natively, matching its behaviour. The only departures allowed are the ones the other rules here require, such as leaving out what Node.js deprecates or legacy features; note each departure in a comment at that place and in the module's docs. This holds for new modules and for changes to existing ones, so a module that does not yet match Node.js's source is brought into line when it is next changed.
+
+## No compiler code in a generated binary
+
+Compiler code must never be included in a generated binary. A generated executable holds only the program's compiled code and data, the startup stub, and the runtime library for the target processor. No parser, lowering, code generation, linker, command line or other compiler code from `src/main.zig` or `src/lib/` may be built into it, and the runtime in `src/runtime/` must not import compiler code. A change that would put compiler code in a generated binary is wrong however it is reached, such as a runtime file importing a compiler file for a shared helper: move the helper into the runtime, or copy what the runtime needs there, instead.
+
+## The runtime is its own library file
+
+The standard library and runtime in `src/runtime/` must be their own library file, linked into a generated binary, and must never be included or embedded in the compiler. `zig build` compiles the runtime into one library file per processor, `zig-out/lib/jsn-runtime-x86_64` and `zig-out/lib/jsn-runtime-aarch64`, beside the compiler in `zig-out/bin/jsn`. When jsn compiles a program, it reads the library file for the target processor from the `lib` folder beside the `bin` folder the compiler is in, and links that library, and only that processor's library, into the generated binary. No `@embedFile` of a runtime library, and no other copy of the runtime, may be built into the compiler: a compiler with no library file beside it must report the missing file and stop, never fall back to a runtime it carries. The generated binary then holds the program's compiled code and the runtime library linked into it, and no compiler code, as the section above states.
+
+## Leave out what Node.js deprecates
+
+jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, whether its deprecation is documentation-only, at run time or for applications: a module, function, property, class, option or behaviour listed in [Node.js's deprecations](https://nodejs.org/docs/latest-v26.x/api/deprecations.html) that is not end-of-life or revoked, or marked deprecated (stability 0) in node's API documentation. Don't add one, and take out one that is there, such as `node:punycode` (DEP0040), `module.parent` (DEP0144) or `require.extensions` (DEP0039). Leave such items out of the compatibility checklists too, rather than counting them as failures, and list each item left out, with its DEP code, in the "Left out because Node.js deprecates them" table in `docs/scope.md`. Examples and smoke tests must not use them, since jsn's executable would not match node there.
+
+## Leave out legacy features
+
+New work on jsn adds no legacy or deprecated feature of any language or platform jsn compiles: nothing that its own specification or documentation calls legacy, deprecated or kept only for old code. That covers the rest of Node.js's deprecations, which the section above lists, ECMAScript's legacy features, such as those of Annex B ("Additional ECMAScript Features for Web Browsers") that jsn does not have yet, and TypeScript's legacy and deprecated features, such as `experimentalDecorators` and `emitDecoratorMetadata`, decorators on parameters, the `module` keyword for a namespace and options TypeScript 6 deprecates. Implement the current feature that replaces one instead, such as ECMAScript's decorators. Leave such items out of the compatibility checklists rather than counting them as failures, and list each in the "Left out because they are legacy" table in `docs/scope.md`. This rule is for new work: a legacy feature jsn already has stays as it is, so don't take one out.
+
+## Keep the JavaScript and TypeScript parsers in sync
+
+jsn has two parsers: the JavaScript parser (`src/lib/parser.zig` and the `src/lib/parse-*.zig` files) and the TypeScript parser (`src/lib/ts-parser.zig` and the `src/lib/ts-parse-*.zig` files), which started as a copy of the JavaScript one. When a change to either parser also fits the other, such as a bug fix, a new JavaScript feature or a better error message, make the same change in both parsers, with their tests and docs, in the same commit, so the two stay in sync. Only changes that belong to one language alone, such as erasing TypeScript's types, go in one parser.
+
+## Document every feature's implementation
+
+Every feature added to jsn needs its implementation documented in `docs/`, in the same change: how it works, where the code is and what a person about to change it must know. A change to how an existing feature works updates its documentation too. [docs/how-it-works.md](docs/how-it-works.md) and [docs/runtime.md](docs/runtime.md) link to every doc that explains part of the implementation.
+
+## Diagrams
+
+Diagrams in `.md` files are Mermaid diagrams, in a fenced code block marked `mermaid`, so GitHub draws them and they stay text that a diff can show.
+
+## JavaScript conformance checklist
+
+The JavaScript conformance checklist is Test262, the official test suite for the JavaScript language standard (ECMA-262, published by Ecma International). It runs about 45,000 tests of the language itself and counts toward the completion figure. Tests of excluded run-time code features (eval, the Function constructor and the other exclusions listed in docs/compatibility.md) are left out. Call it "JavaScript conformance" in docs, script output and messages, and mention Test262 only to say where the tests come from.
+
+Run it locally with `zig build`, then `scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance`, with node v26 on the PATH. The script fetches the pinned Test262 commit into `/tmp/test262` when that folder is missing, takes about 25 minutes on four CPUs the first time and seconds when nothing changed, and writes the checklist to `tmp/compat-conformance/results.tsv.md` and the failures to `tmp/compat-conformance/failures.txt`. `scripts/check-conformance.md` and `docs/compatibility.md` explain it.
+
+## Security concerns and JavaScript design flaws
+
+A stricter mode is planned that fixes the known security and usability problems of JavaScript. Two docs collect what it should fix:
+
+- [docs/security.md](docs/security.md) lists the features jsn keeps for compatibility that carry a security risk, such as `__proto__` and the RegExp legacy statics.
+- [docs/design-flaws.md](docs/design-flaws.md) lists JavaScript's design flaws and weird behaviours, such as `==` coercion, `typeof null` and automatic semicolon insertion.
+
+Keep both up to date: when work on jsn turns up a new security concern, design flaw or weird behaviour, add it to the right doc as you find it, with what it is, why it is a problem, where jsn implements it if it does and what the stricter mode could do about it.
+
+## Test one file, or a handful, while working on it
+
+When an agent focuses on one file or a handful of files, it runs only those files' unit tests, built into one test binary, instead of the full unit suite:
+
+```sh
+zig build test-file -Dtest-files=src/runtime/builtins/node-stream.test.zig,src/runtime/builtins/node-web-streams.test.zig
+```
+
+`-Dtest-file=<path>` names one file, and `-Dtest-filter=<text>` runs only the tests whose names hold the text, for one failing test. Measured on the development machine, 18 December 2026, with `-j1`: the first build of the two-file binary above took about 75 seconds and an edit to `node-stream.test.zig` and a rerun took about 44 seconds, because the test files import much of the runtime and that module is recompiled. Only the named files' own tests run, unless `-Dtest-filter` names others. The full unit suite, `zig build test`, is for verifying a batch before it is reported ready to push, not for iteration: run the focused files while fixing, then the full suite once for the batch.
+
+## Run the changed tests before every commit
+
+Every commit goes through the pre-commit hook in `.githooks/pre-commit`, which runs `scripts/run-changed.sh`: it asks [what-changed](docs/what-changed.md) which build and test targets watch a file that changed since they last passed, runs each one, and refuses the commit when one fails. The targets are every test that runs locally: the compile, the unit tests, the coverage check (at least 90% of `src/`, as CI requires), the smoke tests, the performance tests, the parser check (which skips a Test262 file only when jsn's one error is its exact "eval is not supported" refusal of direct eval, and fails on any other error), the compatibility checklists and the JavaScript conformance checklist. Set it up once in each clone with `mise install` and `scripts/install-hooks.sh`, which links the hook into the clone's hooks directory without changing git's configuration. Don't bypass it with `--no-verify`. Each target's command ends with `&& what-changed baseline capture <target>`, so a baseline is recorded only when its target passed; never capture one by hand for a target that did not run and pass. When you add a test script or a folder of tests, add its paths to `what-changed.yaml` under the target that runs it, or add a target and its command in `scripts/run-changed.sh`, and keep [docs/what-changed.md](docs/what-changed.md) up to date.
+
+## Handover
+
+[docs/HANDOVER.md](docs/HANDOVER.md) tells the next agent where the work stands, the rules for each batch of 10 checklist items, how to set up a clone and the next items to do. Update it in the same commit as every batch.
