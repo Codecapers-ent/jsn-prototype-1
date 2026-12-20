@@ -2206,7 +2206,7 @@ test "sync temporary names, blobs and glob patterns" {
     const blob_missing = call_outcome(rt, fs, "openAsBlobSync", &.{
         path_in(rt, base, "missing.txt"),
     });
-    _ = try expect_system_error(rt, blob_missing, "ENOENT", "open");
+    _ = try expect_system_error(rt, blob_missing, "ENOENT", "stat");
     // globSync matches names under the cwd option, across folders with a
     // double star, and takes an array of patterns.
     const tree = path_in(rt, base, "glob");
@@ -3107,7 +3107,20 @@ test "promise forms reject and glob iterates" {
     const open_held = try track_call(rt, promises, "open", &.{ missing, text(rt, "r") });
     const mkdir_held = try track_call(rt, promises, "mkdir", &.{text(rt, base)});
     const blob_held = try track_call(rt, fs, "openAsBlob", &.{file});
-    const blob_missing_held = try track_call(rt, fs, "openAsBlob", &.{missing});
+    // openAsBlob checks its arguments and stats the file before it makes the
+    // promise, so each error throws, as node's does.
+    const blob_missing = call_outcome(rt, fs, "openAsBlob", &.{missing});
+    _ = try expect_system_error(rt, blob_missing, "ENOENT", "stat");
+    const blob_bad_calls = [_][]const Value{
+        &.{},
+        &.{ file, number(5) },
+        &.{ file, null_value },
+        &.{ file, make_options(rt, &.{.{ .name = "type", .value = number(5) }}) },
+    };
+    for (blob_bad_calls) |blob_arguments| {
+        const outcome = call_outcome(rt, fs, "openAsBlob", blob_arguments);
+        _ = try expect_error(rt, outcome, "TypeError", "ERR_INVALID_ARG_TYPE");
+    }
     try run_loop(rt);
     const read_reason = try expect_rejected(rt, read_held, "ENOENT");
     try expect_text(rt, try property(rt, read_reason, "syscall"), "open");
@@ -3128,7 +3141,6 @@ test "promise forms reject and glob iterates" {
         .thrown => return error.TestUnexpectedThrow,
     };
     try expect_text(rt, blob_text, "here");
-    _ = try expect_rejected(rt, blob_missing_held, "ENOENT");
     // The file was not changed by the rejected write.
     try expect_text(
         rt,
