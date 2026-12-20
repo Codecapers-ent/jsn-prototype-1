@@ -38,7 +38,14 @@ console.log(port1.postMessage(original), port1.postMessage("tick"), port1.postMe
 process.nextTick(() => console.log("tick after posting"));
 Promise.resolve().then(() => console.log("microtask after posting"));
 setImmediate(() => console.log("immediate after posting"));
-port1.addEventListener("close", (event) => console.log("port1 close", event.type, event.constructor.name));
+// port1's close event comes a moment after port2's close callback, in node as in jsn, so
+// where it falls among the timers below depends on the platform's timing: it is printed
+// when the process exits instead.
+let port1Closed = "port1 not closed";
+port1.addEventListener("close", (event) => {
+  port1Closed = `port1 close ${event.type} ${event.constructor.name}`;
+});
+process.on("exit", () => console.log(port1Closed));
 
 const second = new MessageChannel();
 second.port2.onmessage = (event) => {
