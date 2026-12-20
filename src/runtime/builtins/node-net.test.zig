@@ -1457,3 +1457,79 @@ test "a socket idle timeout fires" {
     defer testing.allocator.free(logged);
     try testing.expect(std.mem.indexOf(u8, logged, "timeout") != null);
 }
+
+//
+// Makes a holder record for the kqueue order tests: a connected socket of `state` with
+// its local and remote ports on 127.0.0.1.
+//
+fn kqueue_holder(rt: *Runtime, state: Value, local_port: f64, remote_port: f64) !Value {
+    const holder = object.create_plain_object(rt);
+    node_net.set_field(rt, holder, "state", state);
+    node_net.set_field_bool(rt, holder, "connected", true);
+    node_net.set_field_number(rt, holder, "localPort", local_port);
+    node_net.set_field_number(rt, holder, "remotePort", remote_port);
+    node_net.set_field(rt, holder, "localAddress", node_shared.text_value(rt, "127.0.0.1"));
+    node_net.set_field(rt, holder, "remoteAddress", node_shared.text_value(rt, "127.0.0.1"));
+    _ = try node_shared.array_push(rt, try node_shared.state_get(rt, state, "holders"), holder);
+    return holder;
+}
+
+test "the kqueue order counts the turns sockets start reading and marks a written socket's peer active" {
+    //
+    // On macOS: each socket that connects or is accepted takes the next turn; a write marks
+    // the socket at the other end of the connection active with the next turn, only when
+    // its read filter is added and it is not active already, and never a listener or a
+    // socket of another connection. Elsewhere nothing is recorded.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = node_shared.make_state(rt);
+    node_shared.state_set(rt, state, "holders", node_shared.make_array(rt));
+    const client = try kqueue_holder(rt, state, 40000, 8080);
+    const server = try kqueue_holder(rt, state, 8080, 40000);
+    const other = try kqueue_holder(rt, state, 8080, 40001);
+    const listener = try kqueue_holder(rt, state, 8080, 0);
+    node_net.set_field_bool(rt, listener, "listening", true);
+
+    const saved = rt.platform.os;
+    defer rt.platform.os = saved;
+    rt.platform.os = .linux;
+    try testing.expect(!node_net.kqueue_order(rt));
+    node_net.kqueue_note_started(rt, client);
+    node_net.set_field_bool(rt, server, "kqRead", true);
+    node_net.kqueue_note_written(rt, client);
+    try testing.expectEqual(@as(f64, 0), node_net.field_number(rt, client, "kqStarted"));
+    try testing.expectEqual(@as(f64, 0), node_net.field_number(rt, server, "kqActive"));
+
+    rt.platform.os = .macos;
+    try testing.expect(node_net.kqueue_order(rt));
+    node_net.kqueue_note_started(rt, server);
+    node_net.kqueue_note_started(rt, client);
+    try testing.expectEqual(@as(f64, 1), node_net.field_number(rt, server, "kqStarted"));
+    try testing.expectEqual(@as(f64, 2), node_net.field_number(rt, client, "kqStarted"));
+
+    // The client's write reaches the server, whose filter is added: active at turn 3.
+    node_net.kqueue_note_written(rt, client);
+    try testing.expectEqual(@as(f64, 3), node_net.field_number(rt, server, "kqActive"));
+    try testing.expectEqual(@as(f64, 0), node_net.field_number(rt, other, "kqActive"));
+    // A second write leaves it at the turn it became active.
+    node_net.kqueue_note_written(rt, client);
+    try testing.expectEqual(@as(f64, 3), node_net.field_number(rt, server, "kqActive"));
+    // The server's write reaches the client, whose filter is not added yet: nothing.
+    node_net.kqueue_note_written(rt, server);
+    try testing.expectEqual(@as(f64, 0), node_net.field_number(rt, client, "kqActive"));
+    node_net.set_field_bool(rt, client, "kqRead", true);
+    node_net.kqueue_note_written(rt, server);
+    try testing.expectEqual(@as(f64, 4), node_net.field_number(rt, client, "kqActive"));
+    // A socket with no ports yet, and a closed peer, mark nothing.
+    const unbound = try kqueue_holder(rt, state, 0, 8080);
+    node_net.kqueue_note_written(rt, unbound);
+    node_net.set_field_bool(rt, server, "closed", true);
+    node_net.set_field_number(rt, server, "kqActive", 0);
+    node_net.kqueue_note_written(rt, client);
+    try testing.expectEqual(@as(f64, 0), node_net.field_number(rt, server, "kqActive"));
+    try testing.expectEqual(@as(f64, 0), node_net.field_number(rt, listener, "kqActive"));
+    try testing.expectEqual(@as(f64, 4), node_net.field_number(rt, state, "kqTurn"));
+}

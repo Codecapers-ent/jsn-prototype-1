@@ -1106,6 +1106,9 @@ fn socket_write(session: *Session, bytes: []const u8) WriteResult {
             }
         } else {
             offset = @intCast(sent);
+            if (sent > 0) {
+                net.kqueue_note_written(rt, holder);
+            }
         }
     }
     if (offset == bytes.len) {
@@ -1140,6 +1143,9 @@ pub fn socket_consumer_flush(rt: *Runtime, holder: Value) Thrown!void {
         }
         net.set_field(rt, holder, "consumerChunk", undefined_value);
         return socket_consumer_written(rt, holder, udp_wrap.platform_code(rt, sent));
+    }
+    if (sent > 0) {
+        net.kqueue_note_written(rt, holder);
     }
     const next = offset + @as(usize, @intCast(sent));
     if (next < bytes.len) {
