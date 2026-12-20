@@ -127,9 +127,6 @@ Each is noted in a comment where it is made and in the header of its file.
 
 Each file has its unit tests in the matching `.test.zig`, run with `zig build test-file`;
 the session, server and binding tests run real sessions over loopback TCP and compare the
-order of events with node's for the same program. node orders the two ends' events
-differently on macOS, where kqueue reports the sockets in another order
-([networking.md](networking.md#the-order-of-sockets-that-are-ready-at-once)), so the
-tests that log both ends check node's macOS order on macOS. `examples/node/http2` is checked
+order of events with node's for the same program. `examples/node/http2` is checked
 against node by [scripts/test-node-http2.sh](../scripts/test-node-http2.md), and
 `compat/node/http2/request.js` is the Node.js compatibility check's behaviour check.
