@@ -79,7 +79,7 @@ The compatibility checks measure jsn against what a complete implementation give
 | `scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node` | Node.js v26 as an ES module sees it: every module, class, method and property that [node's API documentation](https://nodejs.org/docs/latest-v26.x/api/) names, checked to exist with node's type, and the behaviour checks in `compat/node`. |
 | `scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript` | TypeScript, which jsn compiles in part, with its TypeScript parser: the checks in `compat/typescript`, one folder per chapter of the [TypeScript Handbook](https://www.typescriptlang.org/docs/handbook/), and every single-file [conformance test](https://github.com/microsoft/TypeScript/tree/v6.0.3/tests/cases/conformance) of TypeScript 6.0.3 that its compiler accepts and that is not plain JavaScript. TypeScript's compiler makes the JavaScript node runs as the reference. |
 
-[compat/README.md](../compat/README.md) explains how to write an ES module check, a Node.js behaviour check or a TypeScript check.
+[compatibility.md](compatibility.md) explains how the checklists decide that a check passes, what they leave out and what a completion of 100% guarantees. [compat/README.md](../compat/README.md) explains how to write an ES module check, a Node.js behaviour check or a TypeScript check.
 
 ## Continuous integration
 

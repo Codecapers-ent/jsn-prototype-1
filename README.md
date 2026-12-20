@@ -155,6 +155,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 │   ├── how-it-works.md         Explains how the compiler turns modules into an executable.
 │   ├── runtime.md              Explains the runtime linked into every executable.
 │   ├── testing.md              Explains the unit, smoke, performance and Test262 tests.
+│   ├── compatibility.md        Explains how the compatibility checks measure jsn against node.
 │   ├── performance.md          Lists the performance targets the performance tests hold the compiler to.
 │   └── workflows/              Describes each GitHub Actions workflow.
 ├── examples/                   Holds the example programs, each checked against node by a smoke test.

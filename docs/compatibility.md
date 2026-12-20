@@ -1,0 +1,82 @@
+# How the compatibility checks measure compatibility
+
+jsn's goal is to run every program exactly as node v26.15.0 runs it, except for the features that need code made while a program runs, which jsn bans. Four compatibility checklists measure how close jsn comes to that goal, and the project's completion is the share of their checks that jsn passes. This doc explains how each checklist works, why a pass can be trusted, what a completion of 100% guarantees and what it leaves to the other tests. [testing.md](testing.md) lists every kind of test, and each script's `.md` file in `scripts/` gives its arguments.
+
+## Node is the reference
+
+Every check runs the same program twice: under node v26, and as the executable jsn compiles from it. jsn passes when its executable does what node did. Nothing a check compares against is written by hand: node's output is the expected output, produced afresh on every run, and the lists of checks come from published sources that jsn does not control.
+
+| Checklist | Script | Where its checks come from | What a check compares |
+| --- | --- | --- | --- |
+| ECMAScript | [check-compat-esm.sh](../scripts/check-compat-esm.md) | Every test of the [ECMAScript compatibility table](https://github.com/compat-table/compat-table) from ES5 to ES2025, at a pinned commit, and the ES module checks in [compat/esm](../compat/esm). | A table test passes when it returns `true` and the program ends with exit code 0 or node's exit code. A module check passes when the standard output and exit code are node's. |
+| JavaScript standard library | [check-compat-stdlib.sh](../scripts/check-compat-stdlib.md) | Every built-in object, constructor, function, method and property that [MDN's browser compatibility data](https://github.com/mdn/browser-compat-data) lists as standard, `Intl` included, at a pinned version checked by its SHA-256. | How the member is defined: a function's name and length, an accessor's getter and setter, a value's type, and the writable, enumerable and configurable attributes, read from the property descriptor, the same as node's. |
+| Node.js | [check-compat-node.sh](../scripts/check-compat-node.md) | Every module, class, method and property that node's own API documentation, the `all.json` of the node on the PATH, names, and the behaviour checks in [compat/node](../compat/node). | A documented name passes when it has node's type, or is on the class's prototype as in node, and is not a stub. A behaviour check passes when the standard output and exit code are node's. |
+| TypeScript | [check-compat-typescript.sh](../scripts/check-compat-typescript.md) | The checks in [compat/typescript](../compat/typescript), one folder per chapter of the TypeScript Handbook, and every single-file conformance test of TypeScript 6.0.3 in which the compiler finds no syntax or grammar error. | TypeScript's compiler makes the JavaScript node runs. jsn compiles the TypeScript itself and passes when the standard output and exit code are node's, also when the program throws. |
+
+[write-compat-completion.sh](../scripts/write-compat-completion.md) adds the four checklists up. The completion is the number of counted checks jsn passes divided by the number of counted checks, and each checklist shows its own share beside it.
+
+```mermaid
+flowchart LR
+    sources["Published sources:<br/>compatibility table, MDN data,<br/>node's API docs, TypeScript tests,<br/>compat/ checks"] --> programs["One program per check"]
+    programs --> node["node v26 runs it"]
+    programs --> jsn["jsn compiles it,<br/>the executable runs"]
+    node --> compare{"Same result?"}
+    jsn --> compare
+    compare --> checklist["Checklist on the run page"]
+    checklist --> completion["Completion: counted checks passed<br/>over counted checks"]
+```
+
+## What is counted
+
+A check is counted unless one of three rules takes it out. Each rule is written into its script, and each script says in its checklist how many checks the rule took out, so nothing leaves the count without showing.
+
+- **Banned features.** jsn compiles every program ahead of time and never makes code while a program runs, as [CLAUDE.md](../CLAUDE.md) requires. The checks of the features that need such code are taken out of the checklists and listed by feature in the "Features removed from the checklists" table of the completion: `eval` and the `Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors, `node:vm`, `node:repl`, `WebAssembly`, `node:wasi`, `module.stripTypeScriptTypes`, and a function's source text from `Function.prototype.toString`. [scope.md](scope.md#skipped-on-purpose) explains each.
+- **Deprecated and legacy features.** jsn leaves out what node v26 deprecates and what a language or platform calls legacy, as CLAUDE.md requires, so the Node.js checklist leaves out every name the documentation marks deprecated (stability 0) or that node's list of deprecations names, and the TypeScript checklist leaves out the conformance tests that turn on the experimental decorators. [scope.md](scope.md#left-out-because-nodejs-deprecates-them) lists each item with its DEP code or its reason.
+- **Checks node fails itself.** A check that node v26 cannot pass is no measure of jsn. A compatibility table test that node fails, such as one that needs sloppy mode, which no ES module has, and a TypeScript program node cannot load, because its JavaScript does not parse or link, are listed with the note "node v26 fails this too" and not counted. A TypeScript program that node loads and that then throws is not such a check: jsn must throw too.
+
+A few kinds of input are not checks at all and are never listed: a documented Node.js name that node itself does not give an ES module, such as `require` or `__dirname`; a standard library member node v26 does not have, such as one of a proposal node does not ship; a TypeScript conformance test that is plain JavaScript, more than one file, about JavaScript files, helpers or output files, or calls `Math.random`, whose output differs from run to run. Each checklist's description gives how many it left out of each kind.
+
+## Why a pass can be trusted
+
+A check is only worth counting if it fails whenever jsn differs from node in what the check covers. These rules keep a check from passing for the wrong reason.
+
+- **The program is compiled.** Every check compiles its program with jsn and runs the executable. jsn holds no interpreter, no parser at run time and no embedded JavaScript, as CLAUDE.md requires, so a pass always comes from code jsn compiled ahead of time and from the runtime's native code, never from source text carried into the executable or run by another engine.
+- **Exit codes count.** A compatibility table test passes only when its program also ends with exit code 0 or node's exit code, so a program that prints `PASS` and then crashes fails. An ES module check, a Node.js behaviour check and a TypeScript check compare the exit code beside the standard output.
+- **Stubs fail.** A function jsn gives with node's name and length but that throws `ERR_NOT_IMPLEMENTED` whenever it is called would pass a check of its type. The Node.js checklist therefore runs a stub probe in jsn: it calls every documented function with no arguments, and constructs it with none, and fails each one that throws `ERR_NOT_IMPLEMENTED` or gives a promise that rejects with it. A function that works throws an argument error or returns, whatever its arguments, so the probe tells the two apart. [check-compat-node.md](../scripts/check-compat-node.md) explains the probe.
+- **Members are found where node puts them.** A documented member of a class, such as `hash.digest` in `crypto.Hash`, is looked up on the class's prototype, also when the module exports a function of the same name, such as `crypto.hash`, so no documented member drops out of the list by being looked up in the wrong place.
+- **Silent tests are observed.** Most TypeScript conformance tests print nothing, so the check appends code, to the TypeScript and to node's JavaScript alike, that prints the value of each top-level variable, function and class once the test has run, and compares that too.
+- **Type errors are no excuse.** A TypeScript conformance test whose only errors are type errors still has JavaScript that node runs, and jsn erases types without checking them, as node does. Such a test is a check like any other. Only a syntax or grammar error takes a test out, since it makes the program one that is not TypeScript, which jsn may reject as it rejects a JavaScript program that does not parse.
+- **Nothing is skipped quietly.** A program that does not compile, does not finish within `COMPAT_TIMEOUT` seconds or stops early fails every check it did not print. A check that cannot run at all, such as when node is missing, makes its script end with code 1, so a checklist is never written from a partial run.
+
+## What 100% guarantees
+
+When every counted check passes, these hold for node v26.15.0, with the banned, deprecated and legacy features left out:
+
+- **ECMAScript.** Every test of the compatibility table from ES5 to ES2025 gives node's answer in a compiled program, and every ES module behaviour in `compat/esm`, such as live bindings, cycles, evaluation order and top-level `await`, prints what node prints.
+- **The standard library.** Every standard built-in member that node has is in jsn, defined exactly as node defines it: the same kind of property, the same name and length, the same attributes.
+- **Node.js.** Every module, class, method and property in node's API documentation that an ES module can reach is in jsn with node's type, none of them is a stub, and every behaviour check in `compat/node` prints what node prints.
+- **TypeScript.** Every Handbook check and every single-file conformance test without a syntax or grammar error runs as the JavaScript TypeScript's compiler makes from it runs in node, with the same output, the same exit code and the same top-level values.
+
+The checklists do not test every behaviour of every built-in. A check of the standard library looks at how a member is defined, not at what it does, and a check of a Node.js name looks at its type and whether it is a stub, not at every result it gives. The behaviour behind those names is checked by the tests beside the checklists:
+
+| Test | What it checks |
+| --- | --- |
+| [check-test262.sh](../scripts/check-test262.md) | The run-time tests of [Test262](https://github.com/tc39/test262), the conformance suite of ECMAScript, which test what every built-in does, case by case. |
+| [check-test262-parser.sh](../scripts/check-test262-parser.md) | The parser, against Test262's syntax tests and acorn's trees. |
+| The smoke tests | Every example in `examples/`, run under node and compiled with jsn, with the same standard output, standard error, order of lines and exit code, on every platform. |
+| The behaviour checks in `compat/node` | What a Node.js module does: files, streams, sockets, HTTP, processes, workers, timers and more, against node's output. |
+| The unit tests | Every function in `src/`, with every allocation failing in turn. |
+
+So the completion measures the reach of jsn's compatibility, the surface every program sees, and each part of a module's behaviour is guaranteed by a behaviour check, an example or a Test262 test that covers it. A Node.js behaviour that matters to programs gets a behaviour check in `compat/node`, as [compat/README.md](../compat/README.md) explains, and the checklist counts it from then on.
+
+## Where the code is
+
+| File | What it holds |
+| --- | --- |
+| [scripts/compat-lib.sh](../scripts/compat-lib.md) | The steps every checklist shares: running each program under node and jsn in parallel, the four ways of comparing (`marker`, `compare`, `transpiled` and `typeof`), and writing the checklist. |
+| `scripts/check-compat-*.sh` | One script per checklist, which lists its checks from its source, writes a program for each and runs them through compat-lib.sh. |
+| [scripts/write-compat-completion.sh](../scripts/write-compat-completion.md) | The completion, from the four results files. |
+| `compat/` | The checks written for jsn: ES modules, Node.js behaviours and TypeScript Handbook chapters. |
+| [The Test Compiler workflow](workflows/test-compiler.md) | Runs the four checklists and the completion on Linux x86_64 and shows them on the run page. |
+
+A change to how a checklist decides that a check passes, or to what it leaves out, belongs in this doc, in the script's `.md` file and, for what is left out, in [scope.md](scope.md#left-out-of-the-compatibility-checklists).
