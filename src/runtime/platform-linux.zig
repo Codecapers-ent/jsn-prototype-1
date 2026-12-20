@@ -472,21 +472,6 @@ pub fn process_id() u32 {
 }
 
 //
-// Returns the calling thread's id with gettid, which cannot fail: 186 on x86_64 and 178 on
-// aarch64, from the kernel's tables.
-//
-pub fn thread_id() u64 {
-    const number: u64 = switch (builtin.cpu.arch) {
-        .x86_64 => 186,
-        .aarch64 => 178,
-        else => unreachable,
-    };
-    const result = system_call(number, 0, 0, 0, 0, 0, 0);
-    assert(!is_error(result));
-    return result;
-}
-
-//
 // The openat arguments for reading a file by its absolute path: AT_FDCWD, and O_RDONLY with
 // O_CLOEXEC so a child process never inherits the descriptor.
 //

@@ -296,9 +296,4 @@ comptime {
 
 test {
     _ = @import("runtime.test.zig");
-    // node:ffi's native layers, which the node:ffi module will use; referenced here so their
-    // tests run until the module that uses them lands.
-    _ = @import("ffi-abi.zig");
-    _ = @import("platform-library.zig");
-    _ = @import("builtins/ffi-hash-order.zig");
 }
