@@ -8,6 +8,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const array = @import("../array.zig");
 const define = @import("define.zig");
 const event_loop = @import("../event-loop.zig");
@@ -1216,4 +1217,505 @@ test "promises and resolver methods cover validation edges" {
     });
     const restored = try node_dns.call_value(rt, get_order, made, &.{});
     try expect_text(rt, restored, "verbatim");
+}
+
+//
+// A nameserver on a loopback UDP socket for the query tests, run on a thread of its own:
+// it answers each query with records made up for the name and type asked, until a datagram
+// reading "stop" arrives. "nx.test" answers NXDOMAIN, "empty.test" answers with no
+// records, "bad.test" answers with a truncated message, "alias.test" answers an A query
+// with a CNAME to "target.test", and every other name gets the record of the type asked,
+// or one of each type for ANY.
+//
+const DnsResponder = struct {
+    descriptor: i32,
+    failed: bool,
+    answered: u32,
+};
+
+//
+// Appends `name` to `out` in the wire format: each label after its length, then a zero.
+//
+fn put_name(out: *std.ArrayList(u8), name: []const u8) void {
+    var labels = std.mem.splitScalar(u8, name, '.');
+    while (labels.next()) |label| {
+        out.append(testing.allocator, @intCast(label.len)) catch unreachable;
+        out.appendSlice(testing.allocator, label) catch unreachable;
+    }
+    out.append(testing.allocator, 0) catch unreachable;
+}
+
+fn put_u16(out: *std.ArrayList(u8), value: u16) void {
+    out.append(testing.allocator, @intCast(value >> 8)) catch unreachable;
+    out.append(testing.allocator, @intCast(value & 0xff)) catch unreachable;
+}
+
+fn put_u32(out: *std.ArrayList(u8), value: u32) void {
+    put_u16(out, @intCast(value >> 16));
+    put_u16(out, @intCast(value & 0xffff));
+}
+
+fn put_text(out: *std.ArrayList(u8), text: []const u8) void {
+    out.append(testing.allocator, @intCast(text.len)) catch unreachable;
+    out.appendSlice(testing.allocator, text) catch unreachable;
+}
+
+//
+// Appends one answer for the question's name (a pointer to offset 12) of `record_type`
+// with its made-up data.
+//
+fn put_answer(out: *std.ArrayList(u8), record_type: u16) void {
+    put_u16(out, 0xc00c);
+    put_u16(out, record_type);
+    put_u16(out, 1);
+    put_u32(out, 300);
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(testing.allocator);
+    switch (record_type) {
+        1 => data.appendSlice(testing.allocator, &.{ 192, 0, 2, 7 }) catch unreachable,
+        28 => data.appendSlice(testing.allocator, &.{ 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }) catch unreachable,
+        2 => put_name(&data, "ns1.example.com"),
+        5 => put_name(&data, "target.test"),
+        12 => put_name(&data, "host.example.com"),
+        15 => {
+            put_u16(&data, 10);
+            put_name(&data, "mail.example.com");
+        },
+        16 => {
+            put_text(&data, "v=spf1 -all");
+            put_text(&data, "second");
+        },
+        6 => {
+            put_name(&data, "ns1.example.com");
+            put_name(&data, "admin.example.com");
+            put_u32(&data, 2026122001);
+            put_u32(&data, 7200);
+            put_u32(&data, 3600);
+            put_u32(&data, 1209600);
+            put_u32(&data, 300);
+        },
+        33 => {
+            put_u16(&data, 5);
+            put_u16(&data, 20);
+            put_u16(&data, 5060);
+            put_name(&data, "sip.example.com");
+        },
+        35 => {
+            put_u16(&data, 100);
+            put_u16(&data, 50);
+            put_text(&data, "S");
+            put_text(&data, "SIP+D2U");
+            put_text(&data, "");
+            put_name(&data, "_sip._udp.example.com");
+        },
+        257 => {
+            data.append(testing.allocator, 128) catch unreachable;
+            put_text(&data, "issue");
+            data.appendSlice(testing.allocator, "ca.example.net") catch unreachable;
+        },
+        else => unreachable,
+    }
+    put_u16(out, @intCast(data.items.len));
+    out.appendSlice(testing.allocator, data.items) catch unreachable;
+}
+
+//
+// Builds the response to `query` in `out`.
+//
+fn build_response(out: *std.ArrayList(u8), query: []const u8) void {
+    // The question: its name runs from offset 12 to its zero label, then type and class.
+    var end: usize = 12;
+    var name: std.ArrayList(u8) = .empty;
+    defer name.deinit(testing.allocator);
+    while (end < query.len and query[end] != 0) {
+        const length = query[end];
+        if (name.items.len > 0) {
+            name.append(testing.allocator, '.') catch unreachable;
+        }
+        name.appendSlice(testing.allocator, query[end + 1 .. end + 1 + length]) catch unreachable;
+        end += 1 + length;
+    }
+    const question_end = end + 5;
+    const record_type = (@as(u16, query[end + 1]) << 8) | query[end + 2];
+    out.appendSlice(testing.allocator, query[0..2]) catch unreachable;
+    if (std.mem.eql(u8, name.items, "bad.test")) {
+        out.appendSlice(testing.allocator, &.{ 0x81, 0x80, 0, 1 }) catch unreachable;
+        return;
+    }
+    var rcode: u8 = 0;
+    if (std.mem.eql(u8, name.items, "nx.test")) {
+        rcode = 3;
+    }
+    if (std.mem.eql(u8, name.items, "refused.test")) {
+        rcode = 5;
+    }
+    var types: []const u16 = &.{record_type};
+    if (std.mem.eql(u8, name.items, "empty.test") or rcode != 0) {
+        types = &.{};
+    } else if (std.mem.eql(u8, name.items, "alias.test") and record_type == 1) {
+        types = &.{5};
+    } else if (record_type == 255) {
+        types = &.{ 1, 28, 2, 5, 12, 15, 16, 6, 33, 35, 257 };
+    }
+    out.appendSlice(testing.allocator, &.{ 0x81, 0x80 | rcode }) catch unreachable;
+    put_u16(out, 1);
+    put_u16(out, @intCast(types.len));
+    put_u16(out, 0);
+    put_u16(out, 0);
+    out.appendSlice(testing.allocator, query[12..question_end]) catch unreachable;
+    for (types) |answer_type| {
+        put_answer(out, answer_type);
+    }
+}
+
+fn dns_responder(responder: *DnsResponder) void {
+    const linux = std.os.linux;
+    while (true) {
+        var query: [512]u8 = undefined;
+        var source: linux.sockaddr.in = undefined;
+        var source_length: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+        const received = linux.recvfrom(responder.descriptor, &query, query.len, 0, @ptrCast(&source), &source_length);
+        if (linux.errno(received) != .SUCCESS) {
+            responder.failed = true;
+            return;
+        }
+        if (std.mem.eql(u8, query[0..received], "stop")) {
+            return;
+        }
+        var response: std.ArrayList(u8) = .empty;
+        defer response.deinit(testing.allocator);
+        build_response(&response, query[0..received]);
+        const sent = linux.sendto(responder.descriptor, response.items.ptr, response.items.len, 0, @ptrCast(&source), source_length);
+        if (linux.errno(sent) != .SUCCESS) {
+            responder.failed = true;
+            return;
+        }
+        responder.answered += 1;
+    }
+}
+
+//
+// Opens the responder's socket on 127.0.0.1 and returns its descriptor and port, or null
+// where the sandbox refuses UDP sends, as some do.
+//
+fn open_responder() ?struct { descriptor: i32, port: u16 } {
+    const linux = std.os.linux;
+    const opened = linux.socket(linux.AF.INET, linux.SOCK.DGRAM, 0);
+    if (linux.errno(opened) != .SUCCESS) {
+        return null;
+    }
+    const descriptor: i32 = @intCast(opened);
+    const bind_address: linux.sockaddr.in = .{ .family = linux.AF.INET, .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    if (linux.errno(linux.bind(descriptor, @ptrCast(&bind_address), @sizeOf(linux.sockaddr.in))) != .SUCCESS) {
+        _ = linux.close(descriptor);
+        return null;
+    }
+    var bound: linux.sockaddr.in = undefined;
+    var bound_length: linux.socklen_t = @sizeOf(linux.sockaddr.in);
+    if (linux.errno(linux.getsockname(descriptor, @ptrCast(&bound), &bound_length)) != .SUCCESS) {
+        _ = linux.close(descriptor);
+        return null;
+    }
+    // Probe with one datagram, which the sandbox may refuse, and drain it.
+    const probe = linux.socket(linux.AF.INET, linux.SOCK.DGRAM, 0);
+    const sent = linux.sendto(@intCast(probe), "probe", 5, 0, @ptrCast(&bound), @sizeOf(linux.sockaddr.in));
+    _ = linux.close(@intCast(probe));
+    if (linux.errno(sent) != .SUCCESS) {
+        _ = linux.close(descriptor);
+        return null;
+    }
+    var drained: [16]u8 = undefined;
+    _ = linux.recvfrom(descriptor, &drained, drained.len, 0, null, null);
+    return .{ .descriptor = descriptor, .port = std.mem.bigToNative(u16, bound.port) };
+}
+
+fn stop_responder(port: u16) void {
+    const linux = std.os.linux;
+    const address: linux.sockaddr.in = .{ .family = linux.AF.INET, .port = std.mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    const opened = linux.socket(linux.AF.INET, linux.SOCK.DGRAM, 0);
+    _ = linux.sendto(@intCast(opened), "stop", 4, 0, @ptrCast(&address), @sizeOf(linux.sockaddr.in));
+    _ = linux.close(@intCast(opened));
+}
+
+//
+// Calls `method` of `instance` with `name` and a recorder, runs the queue and returns the
+// recorder's record.
+//
+fn resolve_with(rt: *Runtime, instance: Value, method: []const u8, name: []const u8) !Value {
+    const seen = make_recorder(rt);
+    _ = try node_shared.call_method(rt, instance, method, &.{ node_shared.text_value(rt, name), seen.callback });
+    try drain_queue(rt);
+    try testing.expectEqual(@as(f64, 1), node_dns.field_number(rt, seen.record, "count"));
+    return seen.record;
+}
+
+//
+// Checks that a recorder got no error and returns the result it got.
+//
+fn result_of(rt: *Runtime, record: Value) !Value {
+    try testing.expectEqual(value_module.null_value, node_dns.field(rt, record, "first"));
+    return node_dns.field(rt, record, "second");
+}
+
+fn expect_number(rt: *Runtime, target: Value, name: []const u8, expected: f64) !void {
+    const value = try property(rt, target, name);
+    try testing.expect(value_module.is_number(value));
+    try testing.expectEqual(expected, value_module.to_number_unchecked(value));
+}
+
+test "a Resolver's queries read each record type from a nameserver as c-ares hands them to node" {
+    //
+    // Each resolve method against a loopback nameserver: the A and AAAA addresses, with
+    // their ttl when asked, the NS, CNAME and PTR names, MX, TXT, SOA, SRV, NAPTR and CAA
+    // objects with node's fields, resolveAny's typed records, and the error codes node
+    // gives for NXDOMAIN, REFUSED, an empty answer and a truncated message.
+    //
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    const opened = open_responder() orelse return error.SkipZigTest;
+    var responder: DnsResponder = .{ .descriptor = opened.descriptor, .failed = false, .answered = 0 };
+    const thread = try std.Thread.spawn(.{}, dns_responder, .{&responder});
+    var joined = false;
+    defer {
+        if (!joined) {
+            stop_responder(opened.port);
+            thread.join();
+        }
+        _ = std.os.linux.close(opened.descriptor);
+    }
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const made = try node_dns.build_module(rt, state, false);
+    const resolver_class = try property(rt, made, "Resolver");
+    const options = object.create_plain_object(rt);
+    node_dns.set_field_number(rt, options, "timeout", 2000);
+    node_dns.set_field_number(rt, options, "tries", 1);
+    const instance = try function_module.construct(rt, resolver_class, &.{options}, resolver_class);
+    const servers = node_shared.make_array(rt);
+    var server_text: [32]u8 = undefined;
+    const server = try std.fmt.bufPrint(&server_text, "127.0.0.1:{d}", .{opened.port});
+    _ = try node_shared.array_push(rt, servers, node_shared.text_value(rt, server));
+    _ = try node_shared.call_method(rt, instance, "setServers", &.{servers});
+
+    const a = try result_of(rt, try resolve_with(rt, instance, "resolve4", "host.test"));
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, a));
+    try expect_text(rt, try node_shared.array_at(rt, a, 0), "192.0.2.7");
+
+    const aaaa = try result_of(rt, try resolve_with(rt, instance, "resolve6", "host.test"));
+    try expect_text(rt, try node_shared.array_at(rt, aaaa, 0), "2001:db8::1");
+
+    // The ttl option gives address objects.
+    const ttl_seen = make_recorder(rt);
+    const ttl_options = object.create_plain_object(rt);
+    node_dns.set_field(rt, ttl_options, "ttl", value_module.true_value);
+    _ = try node_shared.call_method(rt, instance, "resolve4", &.{ node_shared.text_value(rt, "host.test"), ttl_options, ttl_seen.callback });
+    try drain_queue(rt);
+    const with_ttl = try node_shared.array_at(rt, try result_of(rt, ttl_seen.record), 0);
+    try expect_text(rt, try property(rt, with_ttl, "address"), "192.0.2.7");
+    try expect_number(rt, with_ttl, "ttl", 300);
+    try expect_keys(rt, with_ttl, &.{ "address", "ttl" });
+
+    const ns = try result_of(rt, try resolve_with(rt, instance, "resolveNs", "host.test"));
+    try expect_text(rt, try node_shared.array_at(rt, ns, 0), "ns1.example.com");
+    const cname = try result_of(rt, try resolve_with(rt, instance, "resolveCname", "host.test"));
+    try expect_text(rt, try node_shared.array_at(rt, cname, 0), "target.test");
+    const ptr = try result_of(rt, try resolve_with(rt, instance, "resolvePtr", "host.test"));
+    try expect_text(rt, try node_shared.array_at(rt, ptr, 0), "host.example.com");
+
+    const mx = try node_shared.array_at(rt, try result_of(rt, try resolve_with(rt, instance, "resolveMx", "host.test")), 0);
+    try expect_keys(rt, mx, &.{ "priority", "exchange" });
+    try expect_number(rt, mx, "priority", 10);
+    try expect_text(rt, try property(rt, mx, "exchange"), "mail.example.com");
+
+    const txt = try node_shared.array_at(rt, try result_of(rt, try resolve_with(rt, instance, "resolveTxt", "host.test")), 0);
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, txt));
+    try expect_text(rt, try node_shared.array_at(rt, txt, 0), "v=spf1 -all");
+    try expect_text(rt, try node_shared.array_at(rt, txt, 1), "second");
+
+    // resolveSoa gives the one SOA object, not an array.
+    const soa = try result_of(rt, try resolve_with(rt, instance, "resolveSoa", "host.test"));
+    try expect_keys(rt, soa, &.{ "nsname", "hostmaster", "serial", "refresh", "retry", "expire", "minttl" });
+    try expect_text(rt, try property(rt, soa, "hostmaster"), "admin.example.com");
+    try expect_number(rt, soa, "serial", 2026122001);
+    try expect_number(rt, soa, "expire", 1209600);
+
+    const srv = try node_shared.array_at(rt, try result_of(rt, try resolve_with(rt, instance, "resolveSrv", "host.test")), 0);
+    try expect_keys(rt, srv, &.{ "priority", "weight", "port", "name" });
+    try expect_number(rt, srv, "port", 5060);
+    try expect_text(rt, try property(rt, srv, "name"), "sip.example.com");
+
+    const naptr = try node_shared.array_at(rt, try result_of(rt, try resolve_with(rt, instance, "resolveNaptr", "host.test")), 0);
+    try expect_keys(rt, naptr, &.{ "order", "preference", "flags", "service", "regexp", "replacement" });
+    try expect_text(rt, try property(rt, naptr, "service"), "SIP+D2U");
+    try expect_text(rt, try property(rt, naptr, "regexp"), "");
+    try expect_text(rt, try property(rt, naptr, "replacement"), "_sip._udp.example.com");
+
+    const caa = try node_shared.array_at(rt, try result_of(rt, try resolve_with(rt, instance, "resolveCaa", "host.test")), 0);
+    try expect_keys(rt, caa, &.{ "critical", "issue" });
+    try testing.expectEqual(value_module.true_value, try property(rt, caa, "critical"));
+    try expect_text(rt, try property(rt, caa, "issue"), "ca.example.net");
+
+    // resolveAny types each record and keeps their order.
+    const any = try result_of(rt, try resolve_with(rt, instance, "resolveAny", "host.test"));
+    try testing.expectEqual(@as(u64, 11), try node_shared.array_length(rt, any));
+    const expected_types = [_][]const u8{ "A", "AAAA", "NS", "CNAME", "PTR", "MX", "TXT", "SOA", "SRV", "NAPTR", "CAA" };
+    for (expected_types, 0..) |type_name, index| {
+        const entry = try node_shared.array_at(rt, any, index);
+        try expect_text(rt, try property(rt, entry, "type"), type_name);
+    }
+    const any_a = try node_shared.array_at(rt, any, 0);
+    try expect_keys(rt, any_a, &.{ "type", "address", "ttl" });
+    const any_txt = try node_shared.array_at(rt, any, 6);
+    try expect_keys(rt, any_txt, &.{ "type", "entries" });
+    const any_mx = try node_shared.array_at(rt, any, 5);
+    try expect_keys(rt, any_mx, &.{ "type", "priority", "exchange" });
+
+    // The generic resolve picks the query by its rrtype.
+    const by_type = make_recorder(rt);
+    _ = try node_shared.call_method(rt, instance, "resolve", &.{ node_shared.text_value(rt, "host.test"), node_shared.text_value(rt, "MX"), by_type.callback });
+    try drain_queue(rt);
+    const by_type_mx = try node_shared.array_at(rt, try result_of(rt, by_type.record), 0);
+    try expect_text(rt, try property(rt, by_type_mx, "exchange"), "mail.example.com");
+
+    // The errors carry node's codes, syscall and hostname.
+    const failures = [_]struct { name: []const u8, method: []const u8, code: []const u8, syscall: []const u8 }{
+        .{ .name = "nx.test", .method = "resolve4", .code = "ENOTFOUND", .syscall = "queryA" },
+        .{ .name = "refused.test", .method = "resolveMx", .code = "EREFUSED", .syscall = "queryMx" },
+        .{ .name = "empty.test", .method = "resolveTxt", .code = "ENODATA", .syscall = "queryTxt" },
+        .{ .name = "bad.test", .method = "resolveSrv", .code = "EBADRESP", .syscall = "querySrv" },
+    };
+    for (failures) |failure| {
+        const record = try resolve_with(rt, instance, failure.method, failure.name);
+        const thrown = node_dns.field(rt, record, "first");
+        try testing.expect(value_module.is_object(thrown));
+        try expect_text(rt, try property(rt, thrown, "code"), failure.code);
+        try expect_text(rt, try property(rt, thrown, "syscall"), failure.syscall);
+        try expect_text(rt, try property(rt, thrown, "hostname"), failure.name);
+    }
+
+    stop_responder(opened.port);
+    thread.join();
+    joined = true;
+    try testing.expect(!responder.failed);
+    try testing.expectEqual(@as(u32, 18), responder.answered);
+}
+
+test "lookup_family follows a CNAME to its target and run_query reports a name too long" {
+    //
+    // An A query answered with a CNAME is asked again for the CNAME's target, as c-ares
+    // follows it, and a name the wire format cannot hold fails with EBADNAME before any
+    // server is asked.
+    //
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    const opened = open_responder() orelse return error.SkipZigTest;
+    var responder: DnsResponder = .{ .descriptor = opened.descriptor, .failed = false, .answered = 0 };
+    const thread = try std.Thread.spawn(.{}, dns_responder, .{&responder});
+    defer {
+        stop_responder(opened.port);
+        thread.join();
+        _ = std.os.linux.close(opened.descriptor);
+    }
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const record = try node_dns.make_resolver_record(rt, state, 2000, 1, 0);
+    const servers = node_shared.make_array(rt);
+    var server_text: [32]u8 = undefined;
+    const server = try std.fmt.bufPrint(&server_text, "127.0.0.1:{d}", .{opened.port});
+    _ = try node_shared.array_push(rt, servers, node_shared.text_value(rt, server));
+    try node_dns.set_servers(rt, state, record, servers);
+    const results = node_shared.make_array(rt);
+    const code = try node_dns.lookup_family(rt, state, record, "alias.test", 1, results);
+    try testing.expectEqualStrings("", code);
+    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, results));
+    const entry = try node_shared.array_at(rt, results, 0);
+    try expect_text(rt, try property(rt, entry, "address"), "192.0.2.7");
+    try expect_number(rt, entry, "family", 4);
+    try testing.expectEqual(@as(u32, 2), responder.answered);
+
+    const missing = node_shared.make_array(rt);
+    try testing.expectEqualStrings("ENOTFOUND", try node_dns.lookup_family(rt, state, record, "nx.test", 28, missing));
+    try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, missing));
+
+    var message: [512]u8 = undefined;
+    var answers: [4]@import("node-dns-core.zig").Answer = undefined;
+    const long_label = "a" ** 70;
+    const outcome = try node_dns.run_query(rt, state, record, long_label ++ ".test", 1, &message, &answers);
+    try testing.expectEqualStrings("EBADNAME", outcome.code);
+}
+
+test "a promises Resolver settles its queries with the records and rejects with node's errors" {
+    //
+    // The promises Resolver against a loopback nameserver: resolveMx fulfils with the MX
+    // objects, resolve4 with ttl with address objects, resolve with an rrtype picks the
+    // query, and an NXDOMAIN answer rejects with ENOTFOUND and the query's syscall.
+    //
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    const opened = open_responder() orelse return error.SkipZigTest;
+    var responder: DnsResponder = .{ .descriptor = opened.descriptor, .failed = false, .answered = 0 };
+    const thread = try std.Thread.spawn(.{}, dns_responder, .{&responder});
+    defer {
+        stop_responder(opened.port);
+        thread.join();
+        _ = std.os.linux.close(opened.descriptor);
+    }
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_state(rt);
+    const made = try node_dns.build_module(rt, state, true);
+    const resolver_class = try property(rt, made, "Resolver");
+    const instance = try function_module.construct(rt, resolver_class, &.{}, resolver_class);
+    const servers = node_shared.make_array(rt);
+    var server_text: [32]u8 = undefined;
+    const server = try std.fmt.bufPrint(&server_text, "127.0.0.1:{d}", .{opened.port});
+    _ = try node_shared.array_push(rt, servers, node_shared.text_value(rt, server));
+    _ = try node_shared.call_method(rt, instance, "setServers", &.{servers});
+
+    const mx_promise = try node_shared.call_method(rt, instance, "resolveMx", &.{node_shared.text_value(rt, "host.test")});
+    const mx_seen = make_recorder(rt);
+    _ = try node_shared.call_method(rt, mx_promise, "then", &.{mx_seen.callback});
+    try drain_queue(rt);
+    const mx = try node_shared.array_at(rt, node_dns.field(rt, mx_seen.record, "first"), 0);
+    try expect_number(rt, mx, "priority", 10);
+    try expect_text(rt, try property(rt, mx, "exchange"), "mail.example.com");
+
+    const ttl_options = object.create_plain_object(rt);
+    node_dns.set_field(rt, ttl_options, "ttl", value_module.true_value);
+    const ttl_promise = try node_shared.call_method(rt, instance, "resolve6", &.{ node_shared.text_value(rt, "host.test"), ttl_options });
+    const ttl_seen = make_recorder(rt);
+    _ = try node_shared.call_method(rt, ttl_promise, "then", &.{ttl_seen.callback});
+    try drain_queue(rt);
+    const with_ttl = try node_shared.array_at(rt, node_dns.field(rt, ttl_seen.record, "first"), 0);
+    try expect_text(rt, try property(rt, with_ttl, "address"), "2001:db8::1");
+    try expect_number(rt, with_ttl, "ttl", 300);
+
+    const typed_promise = try node_shared.call_method(rt, instance, "resolve", &.{ node_shared.text_value(rt, "host.test"), node_shared.text_value(rt, "SRV") });
+    const typed_seen = make_recorder(rt);
+    _ = try node_shared.call_method(rt, typed_promise, "then", &.{typed_seen.callback});
+    try drain_queue(rt);
+    const srv = try node_shared.array_at(rt, node_dns.field(rt, typed_seen.record, "first"), 0);
+    try expect_number(rt, srv, "weight", 20);
+
+    const failed_promise = try node_shared.call_method(rt, instance, "resolveNs", &.{node_shared.text_value(rt, "nx.test")});
+    const failed_seen = make_recorder(rt);
+    const ignored = make_recorder(rt);
+    _ = try node_shared.call_method(rt, failed_promise, "then", &.{ ignored.callback, failed_seen.callback });
+    try drain_queue(rt);
+    try testing.expectEqual(@as(f64, 0), node_dns.field_number(rt, ignored.record, "count"));
+    const thrown = node_dns.field(rt, failed_seen.record, "first");
+    try expect_text(rt, try property(rt, thrown, "code"), "ENOTFOUND");
+    try expect_text(rt, try property(rt, thrown, "syscall"), "queryNs");
+    try testing.expectEqual(@as(u32, 4), responder.answered);
 }
