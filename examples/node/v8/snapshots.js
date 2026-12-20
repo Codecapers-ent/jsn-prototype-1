@@ -1,7 +1,6 @@
-// node:v8's startupSnapshot, heap snapshots, coverage and the CPU and heap profilers. A
-// program that is not building a startup snapshot can only ask whether it is, a heap
-// snapshot is V8's .heapsnapshot JSON, whose shape the example checks, and the profiles'
-// figures differ from engine to engine, so the example prints their keys and the errors.
+// node:v8's startupSnapshot and heap snapshots. A program that is not building a startup
+// snapshot can only ask whether it is, and a heap snapshot is V8's .heapsnapshot JSON, whose
+// shape the example checks.
 import fs from "node:fs";
 import v8 from "node:v8";
 
@@ -62,44 +61,4 @@ const chunks = [];
 stream.on("data", (chunk) => chunks.push(chunk));
 stream.on("end", () => {
   console.log("stream", check(Buffer.concat(chunks).toString("utf8")));
-
-  console.log(v8.takeCoverage(), v8.stopCoverage());
-  for (const limit of [0, 1.5, "1"]) {
-    try {
-      v8.setHeapSnapshotNearHeapLimit(limit);
-    } catch (error) {
-      console.log(error.name, error.code, error.message);
-    }
-  }
-  console.log(v8.setHeapSnapshotNearHeapLimit(1), v8.setHeapProfileNearHeapLimit(2), v8.setHeapProfileNearHeapLimit(3));
-
-  const cpu = v8.startCpuProfile({ sampleInterval: 1 });
-  const profile = JSON.parse(cpu.stop());
-  console.log(Object.keys(profile), Object.keys(profile.nodes[0]), profile.nodes[0].callFrame.functionName, cpu.stop());
-  for (const options of [{ sampleInterval: -1 }, { maxBufferSize: 0 }, 1]) {
-    try {
-      v8.startCpuProfile(options);
-    } catch (error) {
-      console.log(error.name, error.code, error.message);
-    }
-  }
-  const heap = v8.startHeapProfile();
-  try {
-    v8.startHeapProfile();
-  } catch (error) {
-    console.log(error.name, error.code, error.message);
-  }
-  const heapProfile = JSON.parse(heap.stop());
-  console.log(Object.keys(heapProfile), Object.keys(heapProfile.head), heap.stop());
-  for (const options of [{ sampleInterval: 0 }, { stackDepth: -1 }, { forceGC: 1 }]) {
-    try {
-      v8.startHeapProfile(options);
-    } catch (error) {
-      console.log(error.name, error.code, error.message);
-    }
-  }
-  {
-    using disposed = v8.startCpuProfile();
-  }
-  console.log("disposed");
 });

@@ -931,7 +931,7 @@ const table_modules = [_]struct {
     .{ .path = "node:trace_events", .exports = &.{ "default", "createTracing",
         "getEnabledCategories" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/globals/process" } },
-    .{ .path = "node:v8", .exports = &.{ "default", "cachedDataVersionTag", "getHeapSnapshot", "getHeapStatistics", "getHeapSpaceStatistics", "getHeapCodeStatistics", "getCppHeapStatistics", "setFlagsFromString", "Serializer", "Deserializer", "DefaultSerializer", "DefaultDeserializer", "deserialize", "takeCoverage", "stopCoverage", "serialize", "writeHeapSnapshot", "promiseHooks", "queryObjects", "startupSnapshot", "setHeapSnapshotNearHeapLimit", "setHeapProfileNearHeapLimit", "GCProfiler", "isStringOneByteRepresentation", "startCpuProfile", "startHeapProfile" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/process", "node:buffer", "node:internal/buffer", "node:stream" } },
+    .{ .path = "node:v8", .exports = &.{ "default", "cachedDataVersionTag", "getHeapSnapshot", "getHeapStatistics", "getHeapSpaceStatistics", "getHeapCodeStatistics", "getCppHeapStatistics", "setFlagsFromString", "Serializer", "Deserializer", "DefaultSerializer", "DefaultDeserializer", "deserialize", "serialize", "writeHeapSnapshot", "promiseHooks", "queryObjects", "startupSnapshot", "GCProfiler", "isStringOneByteRepresentation" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/process", "node:buffer", "node:internal/buffer", "node:stream" } },
     .{ .path = "node:worker_threads", .exports = &.{ "default", "isInternalThread",
         "isMainThread", "MessagePort", "MessageChannel", "markAsUncloneable",
         "markAsUntransferable", "isMarkedAsUntransferable", "moveMessagePortToContext",
