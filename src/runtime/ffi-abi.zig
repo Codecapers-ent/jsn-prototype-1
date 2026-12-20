@@ -566,6 +566,38 @@ extern fn jsn_ffi_invoke_aarch64(frame: *CallFrame) callconv(runtime_call) void;
 extern fn jsn_ffi_thunks() callconv(runtime_call) void;
 
 //
+// The assembler directives differ by object format, so each routine's opening and closing
+// lines come from these. ELF (Linux) marks a routine hidden, gives it a type and a size;
+// Mach-O (macOS) puts an underscore before every C symbol and marks it private_extern, with no
+// type or size; COFF (Windows) has no hidden visibility or size, and gives a routine its type
+// with a .def block.
+//
+const object_format = builtin.object_format;
+
+fn symbol(comptime name: []const u8) []const u8 {
+    return switch (object_format) {
+        .macho => "_" ++ name,
+        else => name,
+    };
+}
+
+fn begin(comptime name: []const u8) []const u8 {
+    const label = symbol(name);
+    return switch (object_format) {
+        .macho => ".globl " ++ label ++ "\n.private_extern " ++ label ++ "\n" ++ label ++ ":\n",
+        .coff => ".globl " ++ label ++ "\n.def " ++ label ++ "\n.scl 2\n.type 32\n.endef\n" ++ label ++ ":\n",
+        else => ".globl " ++ label ++ "\n.hidden " ++ label ++ "\n.type " ++ label ++ ",@function\n" ++ label ++ ":\n",
+    };
+}
+
+fn end(comptime name: []const u8) []const u8 {
+    return switch (object_format) {
+        .macho, .coff => "",
+        else => ".size " ++ name ++ ", .-" ++ name ++ "\n",
+    };
+}
+
+//
 // The x86_64 assembly: the two call routines, the callback entry with its System V and
 // Microsoft x64 halves, and the thunks, each a `mov` of its slot into r11 and a jump, padded
 // to 16 bytes.
@@ -573,10 +605,8 @@ extern fn jsn_ffi_thunks() callconv(runtime_call) void;
 const x86_64_assembly =
     \\.text
     \\.p2align 4
-    \\.globl jsn_ffi_invoke_sysv
-    \\.hidden jsn_ffi_invoke_sysv
-    \\.type jsn_ffi_invoke_sysv,@function
-    \\jsn_ffi_invoke_sysv:
+    \\
+++ begin("jsn_ffi_invoke_sysv") ++
     \\  pushq %rbp
     \\  movq %rsp, %rbp
     \\  pushq %rbx
@@ -616,13 +646,12 @@ const x86_64_assembly =
     \\  popq %rbx
     \\  popq %rbp
     \\  retq
-    \\.size jsn_ffi_invoke_sysv, .-jsn_ffi_invoke_sysv
+    \\
+++ end("jsn_ffi_invoke_sysv") ++
     \\
     \\.p2align 4
-    \\.globl jsn_ffi_invoke_win64
-    \\.hidden jsn_ffi_invoke_win64
-    \\.type jsn_ffi_invoke_win64,@function
-    \\jsn_ffi_invoke_win64:
+    \\
+++ begin("jsn_ffi_invoke_win64") ++
     \\  pushq %rbp
     \\  movq %rsp, %rbp
     \\  pushq %rbx
@@ -655,14 +684,14 @@ const x86_64_assembly =
     \\  popq %rbx
     \\  popq %rbp
     \\  retq
-    \\.size jsn_ffi_invoke_win64, .-jsn_ffi_invoke_win64
+    \\
+++ end("jsn_ffi_invoke_win64") ++
     \\
     \\.p2align 4
-    \\.globl jsn_ffi_callback_entry
-    \\.hidden jsn_ffi_callback_entry
-    \\.type jsn_ffi_callback_entry,@function
-    \\jsn_ffi_callback_entry:
-    \\  cmpb $0, jsn_ffi_windows(%rip)
+    \\
+++ begin("jsn_ffi_callback_entry") ++
+    \\
+++ "  cmpb $0, " ++ symbol("jsn_ffi_windows") ++ "(%rip)\n" ++
     \\  jne 1f
     \\  pushq %rbp
     \\  movq %rsp, %rbp
@@ -686,7 +715,8 @@ const x86_64_assembly =
     \\  leaq 48(%rsp), %rdx
     \\  leaq 16(%rbp), %rcx
     \\  leaq 112(%rsp), %r8
-    \\  callq jsn_ffi_callback_dispatch
+    \\
+++ "  callq " ++ symbol("jsn_ffi_callback_dispatch") ++ "\n" ++
     \\  movq 112(%rsp), %rax
     \\  movq 120(%rsp), %rdx
     \\  movq 128(%rsp), %xmm0
@@ -723,7 +753,8 @@ const x86_64_assembly =
     \\  leaq 32(%rsp), %rdx
     \\  leaq 48(%rbp), %rcx
     \\  leaq 64(%rsp), %r8
-    \\  callq jsn_ffi_callback_dispatch
+    \\
+++ "  callq " ++ symbol("jsn_ffi_callback_dispatch") ++ "\n" ++
     \\  movdqu 96(%rsp), %xmm6
     \\  movdqu 112(%rsp), %xmm7
     \\  movdqu 128(%rsp), %xmm8
@@ -741,15 +772,12 @@ const x86_64_assembly =
     \\  popq %rsi
     \\  popq %rbp
     \\  retq
-    \\.size jsn_ffi_callback_entry, .-jsn_ffi_callback_entry
+    \\
+++ end("jsn_ffi_callback_entry") ++
     \\
     \\.p2align 4
-    \\.globl jsn_ffi_thunks
-    \\.hidden jsn_ffi_thunks
-    \\.type jsn_ffi_thunks,@function
-    \\jsn_ffi_thunks:
     \\
-;
+++ begin("jsn_ffi_thunks");
 
 //
 // The aarch64 assembly: the call routine, the callback entry and the thunks, each a `movz` of
@@ -758,10 +786,8 @@ const x86_64_assembly =
 const aarch64_assembly =
     \\.text
     \\.p2align 4
-    \\.globl jsn_ffi_invoke_aarch64
-    \\.hidden jsn_ffi_invoke_aarch64
-    \\.type jsn_ffi_invoke_aarch64,@function
-    \\jsn_ffi_invoke_aarch64:
+    \\
+++ begin("jsn_ffi_invoke_aarch64") ++
     \\  stp x29, x30, [sp, #-32]!
     \\  mov x29, sp
     \\  str x19, [sp, #16]
@@ -798,13 +824,12 @@ const aarch64_assembly =
     \\  ldr x19, [sp, #16]
     \\  ldp x29, x30, [sp], #32
     \\  ret
-    \\.size jsn_ffi_invoke_aarch64, .-jsn_ffi_invoke_aarch64
+    \\
+++ end("jsn_ffi_invoke_aarch64") ++
     \\
     \\.p2align 4
-    \\.globl jsn_ffi_callback_entry
-    \\.hidden jsn_ffi_callback_entry
-    \\.type jsn_ffi_callback_entry,@function
-    \\jsn_ffi_callback_entry:
+    \\
+++ begin("jsn_ffi_callback_entry") ++
     \\  stp x29, x30, [sp, #-176]!
     \\  mov x29, sp
     \\  stp x0, x1, [sp, #16]
@@ -820,20 +845,18 @@ const aarch64_assembly =
     \\  add x2, sp, #80
     \\  add x3, sp, #176
     \\  add x4, sp, #144
-    \\  bl jsn_ffi_callback_dispatch
+    \\
+++ "  bl " ++ symbol("jsn_ffi_callback_dispatch") ++ "\n" ++
     \\  ldp x0, x1, [sp, #144]
     \\  ldp d0, d1, [sp, #160]
     \\  ldp x29, x30, [sp], #176
     \\  ret
-    \\.size jsn_ffi_callback_entry, .-jsn_ffi_callback_entry
+    \\
+++ end("jsn_ffi_callback_entry") ++
     \\
     \\.p2align 4
-    \\.globl jsn_ffi_thunks
-    \\.hidden jsn_ffi_thunks
-    \\.type jsn_ffi_thunks,@function
-    \\jsn_ffi_thunks:
     \\
-;
+++ begin("jsn_ffi_thunks");
 
 //
 // The thunks, generated when the runtime is compiled: thunk N is assembled at the start of
@@ -846,15 +869,15 @@ const thunk_assembly = blk: {
         const number = decimal(slot);
         switch (builtin.cpu.arch) {
             .x86_64 => {
-                text = text ++ "  movl $" ++ number ++ ", %r11d\n  jmp jsn_ffi_callback_entry\n  .p2align 4\n";
+                text = text ++ "  movl $" ++ number ++ ", %r11d\n  jmp " ++ symbol("jsn_ffi_callback_entry") ++ "\n  .p2align 4\n";
             },
             .aarch64 => {
-                text = text ++ "  movz w16, #" ++ number ++ "\n  b jsn_ffi_callback_entry\n";
+                text = text ++ "  movz w16, #" ++ number ++ "\n  b " ++ symbol("jsn_ffi_callback_entry") ++ "\n";
             },
             else => {},
         }
     }
-    break :blk text ++ ".size jsn_ffi_thunks, .-jsn_ffi_thunks\n";
+    break :blk text ++ end("jsn_ffi_thunks");
 };
 
 //
