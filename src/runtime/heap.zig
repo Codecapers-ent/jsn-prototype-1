@@ -199,6 +199,12 @@ pub const Heap = struct {
     collection_count: u64,
 
     //
+    // The bytes of every cell allocated since the heap was made, counted at the size each
+    // allocation asked for, which v8.getHeapStatistics reports as total_allocated_bytes.
+    //
+    total_allocated_bytes: u64,
+
+    //
     // Set while a collection runs, so nothing allocates during it.
     //
     collecting: bool,
@@ -219,6 +225,7 @@ pub fn init_heap(heap: *Heap) void {
         .collection_threshold = minimum_collection_threshold,
         .live_bytes = 0,
         .collection_count = 0,
+        .total_allocated_bytes = 0,
         .collecting = false,
     };
     assert(heap.free_lists[0] == 0);
@@ -283,6 +290,7 @@ pub fn allocate_cell(rt: *Runtime, size: u64, kind: CellKind) u64 {
     assert(size >= 16);
     assert(!rt.heap.collecting);
     rt.heap.bytes_since_collection += size;
+    rt.heap.total_allocated_bytes += size;
     if (rt.heap.bytes_since_collection > rt.heap.collection_threshold) {
         gc.collect_garbage(rt);
     }
@@ -503,6 +511,97 @@ pub fn size_of_cell(heap: *const Heap, cell: u64) u64 {
     const block_header: *const BlockHeader = @ptrFromInt(block);
     assert(block_header.cell_size != 0);
     return block_header.cell_size;
+}
+
+//
+// What the heap holds now, as v8.getHeapStatistics and v8.getHeapSpaceStatistics report it.
+//
+pub const HeapFigures = struct {
+    //
+    // The bytes of the blocks of every mapped chunk, given to a size class or not.
+    //
+    small_committed: u64,
+
+    //
+    // The bytes of the small cells that are not free: live cells and the garbage the next
+    // collection frees, counted at their cell sizes.
+    //
+    small_used: u64,
+
+    //
+    // The bytes of the mappings of every large cell.
+    //
+    large_committed: u64,
+};
+
+//
+// Counts what the heap holds now: walks every block given to a size class, adding the cell
+// size of each cell that is not free, and adds up the chunks and large cells. A cell the
+// collector has not freed yet counts as used, as V8 counts an object until a collection
+// frees it.
+//
+pub fn heap_figures(heap: *const Heap) HeapFigures {
+    var figures: HeapFigures = .{
+        .small_committed = heap.chunk_starts.items.len * chunk_length,
+        .small_used = 0,
+        .large_committed = 0,
+    };
+    for (heap.class_blocks) |first_block| {
+        var block = first_block;
+        while (block != 0) {
+            const header: *const BlockHeader = @ptrFromInt(block);
+            var index: u64 = 0;
+            while (index < header.cell_count) : (index += 1) {
+                const cell = block + block_header_length + index * header.cell_size;
+                const cell_header: *const CellHeader = @ptrFromInt(cell);
+                if (cell_header.kind != .free) {
+                    figures.small_used += header.cell_size;
+                }
+            }
+            block = header.next_block;
+        }
+    }
+    for (heap.large_cells.items) |large| {
+        figures.large_committed += large.length;
+    }
+    assert(figures.small_used <= figures.small_committed);
+    return figures;
+}
+
+//
+// Appends the address of every cell of kind `kind` that is not free, small and large, to
+// `out`, in the order of the blocks and then the large cells. Right after a collection every
+// such cell is live, which is when v8.queryObjects walks the heap, as V8's QueryObjects does
+// after its own collection.
+//
+pub fn append_cells_of_kind(rt: *Runtime, kind: CellKind, out: *std.ArrayList(u64)) void {
+    assert(kind != .free);
+    const gpa = runtime_state.system_allocator(rt);
+    for (rt.heap.class_blocks) |first_block| {
+        var block = first_block;
+        while (block != 0) {
+            const header: *const BlockHeader = @ptrFromInt(block);
+            var index: u64 = 0;
+            while (index < header.cell_count) : (index += 1) {
+                const cell = block + block_header_length + index * header.cell_size;
+                const cell_header: *const CellHeader = @ptrFromInt(cell);
+                if (cell_header.kind == kind) {
+                    out.append(gpa, cell) catch {
+                        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+                    };
+                }
+            }
+            block = header.next_block;
+        }
+    }
+    for (rt.heap.large_cells.items) |large| {
+        const cell_header: *const CellHeader = @ptrFromInt(large.address);
+        if (cell_header.kind == kind) {
+            out.append(gpa, large.address) catch {
+                runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+            };
+        }
+    }
 }
 
 //

@@ -197,6 +197,12 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 
 **Fix.** Make `require` of anything but a string literal a compile error, and use a table of literal requires, or `import()` with literal specifiers, to choose between modules.
 
+### module.findPackageJSON with no package.json above
+
+**Problem.** `findPackageJSON` gives a path for every file, even when no package.json governs it: with none above the resolved file, node's `getNearestParentPackageJSON` gives a config that does not exist, whose path is the file's own, and `findPackageJSON` returns it, so a caller gets the path of a JavaScript file where it asked for a package.json. A bare specifier that starts with `#` is taken as a URL fragment and gives the `node_modules` folder itself, and an empty specifier is resolved as a package with no name. jsn gives the same answers, in `node-package-json.zig`, since programs compare them with node's.
+
+**Fix.** Give `undefined` when no package.json governs the file, and refuse an empty specifier and one that starts with `#` with `ERR_INVALID_MODULE_SPECIFIER`.
+
 ## TypeScript
 
 ### Type assertions check nothing

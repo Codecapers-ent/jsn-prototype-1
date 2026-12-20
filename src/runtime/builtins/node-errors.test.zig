@@ -278,6 +278,8 @@ test "the exports are made in the JavaScript module's order with its names and l
         "ERR_SOCKET_DGRAM_IS_CONNECTED",       "ERR_SOCKET_DGRAM_NOT_CONNECTED",
         "ERR_SOCKET_DGRAM_NOT_RUNNING",        "ERR_IP_BLOCKED",
         "ERR_INVALID_FD_TYPE",
+        "ERR_INVALID_MODULE_SPECIFIER",        "ERR_MODULE_NOT_FOUND",
+        "ERR_UNSUPPORTED_DIR_IMPORT",          "ERR_UNSUPPORTED_RESOLVE_REQUEST",
     };
     try testing.expectEqual(expected_names.len, node_errors.export_names.len);
     for (expected_names, node_errors.export_names) |expected, actual| {
@@ -1432,4 +1434,31 @@ test "the message helpers join and group as node writes them" {
     try testing.expect(value_module.is_object(described));
     const describe_prototype = try property(rt, describe, "prototype");
     try testing.expectEqual(describe_prototype, try object.get_prototype_of(rt, described));
+}
+
+test "the module loader's errors give node's messages and url properties" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const specifier = try export_of(rt, state, "ERR_INVALID_MODULE_SPECIFIER");
+    const with_base = try construct_value(rt, specifier, &.{ text(rt, "x"), text(rt, "is bad"), text(rt, "/a.js") });
+    try expect_error(rt, with_base, "TypeError", "ERR_INVALID_MODULE_SPECIFIER", "Invalid module \"x\" is bad imported from /a.js");
+    const without_base = try construct_value(rt, specifier, &.{ text(rt, "x"), text(rt, "is bad") });
+    try expect_error(rt, without_base, "TypeError", "ERR_INVALID_MODULE_SPECIFIER", "Invalid module \"x\" is bad");
+    const not_found = try export_of(rt, state, "ERR_MODULE_NOT_FOUND");
+    const module_missing = try construct_value(rt, not_found, &.{ text(rt, "/b.js"), text(rt, "/a.js"), text(rt, "file:///b.js") });
+    try expect_error(rt, module_missing, "Error", "ERR_MODULE_NOT_FOUND", "Cannot find module '/b.js' imported from /a.js");
+    try testing.expectEqualStrings("file:///b.js", try text_of(rt, try property(rt, module_missing, "url")));
+    const package_missing = try construct_value(rt, not_found, &.{ text(rt, "p"), text(rt, "/a.js"), value_module.null_value });
+    try expect_error(rt, package_missing, "Error", "ERR_MODULE_NOT_FOUND", "Cannot find package 'p' imported from /a.js");
+    try testing.expectEqual(undefined_value, try property(rt, package_missing, "url"));
+    const directory = try export_of(rt, state, "ERR_UNSUPPORTED_DIR_IMPORT");
+    const directory_import = try construct_value(rt, directory, &.{ text(rt, "/d"), text(rt, "/a.js"), text(rt, "file:///d") });
+    try expect_error(rt, directory_import, "Error", "ERR_UNSUPPORTED_DIR_IMPORT", "Directory import '/d' is not supported resolving ES modules imported from /a.js");
+    try testing.expectEqualStrings("file:///d", try text_of(rt, try property(rt, directory_import, "url")));
+    const request = try export_of(rt, state, "ERR_UNSUPPORTED_RESOLVE_REQUEST");
+    const unsupported = try construct_value(rt, request, &.{ text(rt, "./x"), text(rt, "data:") });
+    try expect_error(rt, unsupported, "TypeError", "ERR_UNSUPPORTED_RESOLVE_REQUEST", "Failed to resolve module specifier \"./x\" from \"data:\": Invalid relative URL or base scheme is not hierarchical.");
 }

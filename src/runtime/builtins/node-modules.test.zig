@@ -323,6 +323,7 @@ test "evaluate_native_module fills module and util/types exports" {
         export_record("flushCompileCache", 26),
         export_record("getCompileCacheDir", 27),
         export_record("registerHooks", 28),
+        export_record("findPackageJSON", 29),
     };
     const types_exports = [_]ExportInfo{export_record("default", 9)};
     const util_types_exports = [_]ExportInfo{
@@ -337,9 +338,16 @@ test "evaluate_native_module fills module and util/types exports" {
     const errors_exports = [_]ExportInfo{
         export_record("validateObject", 19),
         export_record("validateFunction", 21),
+        export_record("validateString", 30),
+        export_record("ERR_MISSING_ARGS", 31),
+        export_record("ERR_INVALID_ARG_TYPE", 32),
+        export_record("ERR_INVALID_MODULE_SPECIFIER", 33),
+        export_record("ERR_MODULE_NOT_FOUND", 34),
+        export_record("ERR_UNSUPPORTED_DIR_IMPORT", 35),
+        export_record("ERR_UNSUPPORTED_RESOLVE_REQUEST", 36),
     };
     const os_exports = [_]ExportInfo{export_record("tmpdir", 22)};
-    const path_exports = [_]ExportInfo{export_record("join", 23)};
+    const path_exports = [_]ExportInfo{ export_record("join", 23), export_record("dirname", 37) };
     const requested_commonjs = [_]u64{ 0, 4, 5, 6, 7 };
     const requested_types = [_]u64{2};
     var program: Program(8) = .{
@@ -373,6 +381,10 @@ test "evaluate_native_module fills module and util/types exports" {
         object.create_plain_object(rt), object.create_plain_object(rt),
         object.create_plain_object(rt), value_module.empty_value, value_module.empty_value,
         value_module.empty_value, value_module.empty_value, value_module.empty_value,
+        value_module.empty_value, object.create_plain_object(rt), object.create_plain_object(rt),
+        object.create_plain_object(rt), object.create_plain_object(rt),
+        object.create_plain_object(rt), object.create_plain_object(rt),
+        object.create_plain_object(rt), object.create_plain_object(rt),
     };
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
@@ -389,6 +401,7 @@ test "evaluate_native_module fills module and util/types exports" {
     try testing.expectEqual(get_support, globals[12]);
     try testing.expectEqual(set_support, globals[13]);
     try testing.expectEqual(get_support, try property(rt, module_class, "getSourceMapsSupport"));
+    try testing.expectEqual(globals[29], try property(rt, module_class, "findPackageJSON"));
 
     _ = try node_modules.evaluate_native_module(rt, 3);
     try testing.expectEqual(is_map, globals[11]);
@@ -414,7 +427,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(71),
+    program: Program(72),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -431,7 +444,7 @@ pub const NativeModules = struct {
         // test runtime can reuse the address of an earlier test's, so the state is
         // dropped first.
         node_dns.shared_runtime = null;
-        comptime std.debug.assert(table_modules.len == 71);
+        comptime std.debug.assert(table_modules.len == 72);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -660,7 +673,8 @@ const table_modules = [_]struct {
         "ERR_WORKER_MESSAGING_TIMEOUT", "ERR_SOCKET_ALREADY_BOUND", "ERR_SOCKET_BAD_BUFFER_SIZE",
         "ERR_SOCKET_BAD_PORT", "ERR_SOCKET_BAD_TYPE", "ERR_SOCKET_DGRAM_IS_CONNECTED",
         "ERR_SOCKET_DGRAM_NOT_CONNECTED", "ERR_SOCKET_DGRAM_NOT_RUNNING", "ERR_IP_BLOCKED",
-        "ERR_INVALID_FD_TYPE" }, .dependencies = &.{  } },
+        "ERR_INVALID_FD_TYPE", "ERR_INVALID_MODULE_SPECIFIER", "ERR_MODULE_NOT_FOUND",
+        "ERR_UNSUPPORTED_DIR_IMPORT", "ERR_UNSUPPORTED_RESOLVE_REQUEST" }, .dependencies = &.{  } },
     .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
         .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/errors" } },
@@ -777,7 +791,7 @@ const table_modules = [_]struct {
     .{ .path = "node:module", .exports = &.{ "default", "Module", "builtinModules", "createRequire",
         "isBuiltin", "getSourceMapsSupport", "setSourceMapsSupport", "syncBuiltinESMExports",
         "SourceMap", "findSourceMap", "constants", "enableCompileCache", "flushCompileCache",
-        "getCompileCacheDir", "registerHooks" }, .dependencies = &.{ "node:internal/commonjs",
+        "getCompileCacheDir", "registerHooks", "findPackageJSON" }, .dependencies = &.{ "node:internal/commonjs",
         "node:internal/globals/process", "node:internal/errors", "node:os", "node:path" } },
     .{ .path = "node:net", .exports = &.{ "default", "_createServerHandle", "_normalizeArgs",
         "_TransferredBoundSocket", "BlockList", "SocketAddress", "BoundSocket", "connect",
@@ -905,6 +919,10 @@ const table_modules = [_]struct {
     .{ .path = "node:trace_events", .exports = &.{ "default", "createTracing",
         "getEnabledCategories" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/globals/process" } },
+    .{ .path = "node:v8", .exports = &.{ "default", "cachedDataVersionTag", "getHeapStatistics",
+        "getHeapSpaceStatistics", "getHeapCodeStatistics", "getCppHeapStatistics",
+        "setFlagsFromString", "queryObjects", "isStringOneByteRepresentation" }, .dependencies = &.{
+        "node:internal/errors", "node:internal/globals/process" } },
     .{ .path = "node:worker_threads", .exports = &.{ "default", "isInternalThread",
         "isMainThread", "MessagePort", "MessageChannel", "markAsUncloneable",
         "markAsUntransferable", "isMarkedAsUntransferable", "moveMessagePortToContext",

@@ -104,6 +104,10 @@ pub const export_names = [_][]const u8{
     "ERR_SOCKET_DGRAM_NOT_RUNNING",
     "ERR_IP_BLOCKED",
     "ERR_INVALID_FD_TYPE",
+    "ERR_INVALID_MODULE_SPECIFIER",
+    "ERR_MODULE_NOT_FOUND",
+    "ERR_UNSUPPORTED_DIR_IMPORT",
+    "ERR_UNSUPPORTED_RESOLVE_REQUEST",
 };
 
 //
@@ -151,6 +155,10 @@ pub const Format = enum(u8) {
     socket_dgram_not_running,
     ip_blocked,
     invalid_fd_type,
+    invalid_module_specifier,
+    module_not_found,
+    unsupported_dir_import,
+    unsupported_resolve_request,
 };
 
 //
@@ -161,7 +169,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 61);
+    assert(export_names.len == 65);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -497,6 +505,18 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
         const made = try make_node_error(rt, state, entry.base, entry.name, entry.format);
         node_shared.state_set(rt, state, entry.name, made);
     }
+    // The module loader's errors, which module.findPackageJSON throws, with the base
+    // classes node's lib/internal/errors.js gives them.
+    const loader_errors = [_]struct { base: []const u8, name: []const u8, format: Format }{
+        .{ .base = "TypeError", .name = "ERR_INVALID_MODULE_SPECIFIER", .format = .invalid_module_specifier },
+        .{ .base = "Error", .name = "ERR_MODULE_NOT_FOUND", .format = .module_not_found },
+        .{ .base = "Error", .name = "ERR_UNSUPPORTED_DIR_IMPORT", .format = .unsupported_dir_import },
+        .{ .base = "TypeError", .name = "ERR_UNSUPPORTED_RESOLVE_REQUEST", .format = .unsupported_resolve_request },
+    };
+    for (loader_errors) |entry| {
+        const made = try make_node_error(rt, state, entry.base, entry.name, entry.format);
+        node_shared.state_set(rt, state, entry.name, made);
+    }
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
     assert(!object.is_constructor(inspect_fn));
@@ -636,8 +656,33 @@ pub fn node_error_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     }
     const code = try node_shared.state_get(rt, class_state, "code");
     try node_shared.set_property(rt, made, "code", code);
+    try set_url_property(rt, format, call.arguments, made);
     assert(value_module.is_object(made));
     return made;
+}
+
+//
+// Gives the error `made` the url property the message functions of ERR_MODULE_NOT_FOUND
+// and ERR_UNSUPPORTED_DIR_IMPORT set on it with setOwnProperty: ERR_MODULE_NOT_FOUND's third
+// argument as a string when it is truthy, and ERR_UNSUPPORTED_DIR_IMPORT's third argument as
+// it is. node's class field puts code on the error before the message function runs, so
+// url follows code, as it does here. Other formats set nothing.
+//
+pub fn set_url_property(rt: *Runtime, format: Format, arguments: []const Value, made: Value) Thrown!void {
+    assert(value_module.is_object(made));
+    const exact_url = argument_at(arguments, 2);
+    switch (format) {
+        .module_not_found => {
+            if (conversions.to_boolean(exact_url)) {
+                const url_text = try to_text(rt, exact_url);
+                node_shared.define_data(rt, made, "url", url_text, attribute.default_data);
+            }
+        },
+        .unsupported_dir_import => {
+            node_shared.define_data(rt, made, "url", exact_url, attribute.default_data);
+        },
+        else => {},
+    }
 }
 
 //
@@ -649,7 +694,7 @@ pub fn format_of(rt: *Runtime, class_state: Value) Thrown!Format {
     assert(value_module.is_number(held));
     const number = value_module.to_number_unchecked(held);
     assert(number >= 0);
-    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.invalid_fd_type))));
+    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.unsupported_resolve_request))));
     return @enumFromInt(@as(u8, @intFromFloat(number)));
 }
 
@@ -1400,6 +1445,48 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
             return join_pieces(rt, &.{
                 text(rt, "Unsupported fd type: "),
                 try to_text(rt, first),
+        .invalid_module_specifier => {
+            // `Invalid module "${request}" ${reason}${base ? ` imported from ${base}` : ''}`
+            const head = try join_pieces(rt, &.{
+                text(rt, "Invalid module \""),
+                try to_text(rt, first),
+                text(rt, "\" "),
+                try to_text(rt, second),
+            });
+            if (!conversions.to_boolean(third)) {
+                return head;
+            }
+            return join_pieces(rt, &.{ head, text(rt, " imported from "), try to_text(rt, third) });
+        },
+        .module_not_found => {
+            // `Cannot find ${exactUrl ? 'module' : 'package'} '${path}' imported from ${base}`
+            const kind = if (conversions.to_boolean(third)) "module" else "package";
+            return join_pieces(rt, &.{
+                text(rt, "Cannot find "),
+                text(rt, kind),
+                text(rt, " '"),
+                try to_text(rt, first),
+                text(rt, "' imported from "),
+                try to_text(rt, second),
+            });
+        },
+        .unsupported_dir_import => {
+            return join_pieces(rt, &.{
+                text(rt, "Directory import '"),
+                try to_text(rt, first),
+                text(rt, "' is not supported resolving ES modules imported from "),
+                try to_text(rt, second),
+            });
+        },
+        .unsupported_resolve_request => {
+            // 'Failed to resolve module specifier "%s" from "%s": ...', which the loader
+            // formats with two strings.
+            return join_pieces(rt, &.{
+                text(rt, "Failed to resolve module specifier \""),
+                try to_text(rt, first),
+                text(rt, "\" from \""),
+                try to_text(rt, second),
+                text(rt, "\": Invalid relative URL or base scheme is not hierarchical."),
             });
         },
     }
