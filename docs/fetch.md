@@ -8,6 +8,7 @@ Node's `fetch`, `Headers`, `Request`, `Response`, `FormData` and `WebSocket` glo
 | --- | --- |
 | `lib/web/webidl/index.js` | `src/runtime/builtins/node-webidl.zig` |
 | `lib/web/fetch/headers.js`, and the iterator mixin of `lib/web/fetch/util.js` | `src/runtime/builtins/node-fetch-headers.zig` |
+| `lib/web/fetch/formdata.js` | `src/runtime/builtins/node-fetch-formdata.zig` |
 | `index-fetch.js` | `src/runtime/builtins/node-fetch.zig` |
 
 `node-fetch.zig` evaluates `node:internal/globals/fetch`, which defines the globals, writable, not enumerable and configurable, as node defines them. The compiler adds the module to a program that names one of its globals, through `global_modules` in `src/lib/node-modules.zig`. The module depends on `node:internal/errors` and `node:util`, whose `inspect`, `formatWithOptions` and `types` it keeps in its state.
@@ -34,6 +35,10 @@ Iterating sorts the names and combines the values, keeping one pair for each `Se
 
 The iterator mixin gives `keys`, `values`, `entries`, `forEach` and `Symbol.iterator` to `Headers` and `FormData`. Each class's iterator objects inherit from a prototype tagged `Headers Iterator` or `FormData Iterator`, whose own prototype is `%IteratorPrototype%`, and each iterator reads the class's pairs afresh on every `next`, as undici's does, so a change made while iterating shows in the rest of the iteration.
 
+## FormData
+
+A `FormData` instance keeps undici's `#state`, its list of `{ name, value }` entries, and `#boundary` in a WeakMap only `node-fetch-formdata.zig` reaches. `append` and `set` take a Blob value when given three arguments or a Blob, and a string otherwise; `makeEntry` turns a Blob that is not a File into a File named `blob`, or into a File with the filename given. `getFormDataState`, `setFormDataState` and `getFormDataBoundary` serve the body code: the boundary is made once, from `----formdata-undici-0` and a random number below 10¹¹ padded to eleven digits, drawn by rejection sampling from the system's random bytes as `crypto.randomInt` draws it. Its iterator pairs each entry's name and value through the iterator mixin. `util.inspect` shows the entries grouped by name, as undici's custom inspect method does with `Object.groupBy`.
+
 ## Testing
 
-`src/runtime/builtins/node-fetch-headers.test.zig` checks the list operations, the value and name checks, the guard and brand check, and the Web IDL messages. `examples/node/globals/headers.js`, run by [test-node-globals.sh](../scripts/test-node-globals.md), prints what every method returns and every error it throws, which must match node's output.
+`src/runtime/builtins/node-fetch-headers.test.zig` checks the list operations, the value and name checks, the guard and brand check, and the Web IDL messages, and `node-fetch-formdata.test.zig` the range of the boundary's random number. `examples/node/globals/headers.js` and `examples/node/globals/form-data.js`, run by [test-node-globals.sh](../scripts/test-node-globals.md), print what every method returns and every error it throws, which must match node's output.

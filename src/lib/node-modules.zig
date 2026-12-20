@@ -435,7 +435,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/globals/dom-exception", .is_internal = true, .native = .{ .exports = &.{ "default", "DOMException", "QuotaExceededError" }, .dependencies = &.{} } },
     .{ .name = "internal/globals/encoding", .is_internal = true, .native = .{ .exports = &.{ "TextEncoder", "TextDecoder", "btoa", "atob" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } } },
     // fetch, Headers, Request, Response, FormData and WebSocket: undici's, as node bundles it.
-    .{ .name = "internal/globals/fetch", .is_internal = true, .native = .{ .exports = &.{"Headers"}, .dependencies = &.{ "node:internal/errors", "node:util" } } },
+    .{ .name = "internal/globals/fetch", .is_internal = true, .native = .{ .exports = &.{ "Headers", "FormData" }, .dependencies = &.{ "node:internal/errors", "node:util", "node:internal/globals/web-streams" } } },
     .{ .name = "internal/globals/event-target", .is_internal = true, .native = .{ .exports = &.{ "Event", "trustEvent", "CustomEvent", "targetListeners", "EventTarget", "ErrorEvent", "MessageEvent", "CloseEvent", "defineEventHandler", "initEventTarget", "eventsMap", "kCreateEvent", "kNewListener", "kRemoveListener", "kIsNodeStyleListener" }, .dependencies = &.{ "node:internal/globals/dom-exception", "node:internal/errors" } } },
     .{ .name = "internal/globals/messaging", .is_internal = true, .native = .{ .exports = &.{ "MessageChannel", "MessagePort", "BroadcastChannel", "NodeEventTarget", "markAsUncloneable", "moveMessagePortToContext", "receiveMessageOnPort" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/event-target", "node:internal/globals/dom-exception", "node:internal/globals/clone", "node:events" } } },
     .{ .name = "internal/globals/navigator", .is_internal = true, .native = .{ .exports = &.{ "Navigator", "navigator", "Lock", "LockManager", "locks" }, .dependencies = &.{ "node:internal/errors", "node:internal/globals/dom-exception", "node:diagnostics_channel" } } },
@@ -530,7 +530,7 @@ pub const global_modules = [_]GlobalModule{
     .{ .name = "internal/globals/dom-exception", .globals = &.{ "DOMException", "QuotaExceededError" } },
     .{ .name = "internal/globals/encoding", .globals = &.{ "TextEncoder", "TextDecoder", "atob", "btoa" } },
     .{ .name = "internal/globals/event-target", .globals = &.{ "Event", "EventTarget", "CustomEvent", "ErrorEvent", "MessageEvent", "CloseEvent" } },
-    .{ .name = "internal/globals/fetch", .globals = &.{"Headers"} },
+    .{ .name = "internal/globals/fetch", .globals = &.{ "Headers", "FormData" } },
     .{ .name = "internal/globals/messaging", .globals = &.{ "MessageChannel", "MessagePort", "BroadcastChannel" } },
     .{ .name = "internal/globals/navigator", .globals = &.{ "navigator", "Navigator" } },
     .{ .name = "internal/globals/performance", .globals = &.{ "performance", "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure", "PerformanceObserver", "PerformanceObserverEntryList", "PerformanceResourceTiming" } },
