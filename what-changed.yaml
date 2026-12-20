@@ -1,0 +1,110 @@
+# what-changed configuration: the build and test targets of jsn, and the paths whose content
+# decides whether each has to run again. scripts/run-changed.sh runs the targets that
+# `what-changed targets` prints, and the pre-commit hook in .githooks runs that script.
+# docs/what-changed.md explains the set-up.
+
+# The build files and the pinned tool versions decide every target's result.
+always:
+  - build.zig
+  - build.zig.zon
+  - mise.toml
+  - what-changed.yaml
+
+# Markdown is documentation in this repository: no build or test reads it.
+ignore:
+  - .md
+
+targets:
+  # zig build: the compiler, measure, the two runtime library files and the unit test binaries.
+  - name: compile
+    paths:
+      - src
+
+  # Every unit test of the compiler and of the runtime.
+  - name: unit-tests
+    paths:
+      - src
+      - scripts/test-unit.sh
+      - scripts/write-test-overview.sh
+
+  # The unit tests, one compile and one measure under kcov, which must run at least 90% of the
+  # lines of src/, as CI requires. kcov runs only on Linux.
+  - name: coverage
+    paths:
+      - src
+      - examples/hello.js
+      - scripts/test-coverage.sh
+      - scripts/write-test-overview.sh
+    platforms:
+      - linux
+
+  # Every smoke test, test-targets included, each checking its examples against node v26.
+  - name: smoke-tests
+    paths:
+      - src
+      - examples
+      - scripts
+
+  # The compiler's compile time and memory targets, perf-parallel-scaling included.
+  - name: performance-tests
+    paths:
+      - src
+      - examples
+      - scripts/test-performance.sh
+      - scripts/perf-test-lib.sh
+      - scripts/perf-hello.sh
+      - scripts/perf-large-program.sh
+      - scripts/perf-many-modules.sh
+      - scripts/perf-parallel-scaling.sh
+      - scripts/perf-parse.sh
+      - scripts/perf-stages-calls.sh
+      - scripts/perf-stages-statements.sh
+      - scripts/perf-streaming.sh
+      - scripts/write-test-overview.sh
+
+  # The parser against Test262's syntax tests and acorn's trees.
+  - name: parser-check
+    paths:
+      - src/lib
+      - scripts/check-test262-parser.sh
+      - scripts/acorn-tree.mjs
+
+  # The compatibility checklists and the JavaScript conformance checklist, which measure jsn
+  # against node v26 and never fail on a failed check.
+  - name: compat-esm
+    paths:
+      - src
+      - compat/esm
+      - compat/package.json
+      - scripts/check-compat-esm.sh
+      - scripts/compat-lib.sh
+      - scripts/install-acorn.sh
+
+  - name: compat-stdlib
+    paths:
+      - src
+      - scripts/check-compat-stdlib.sh
+      - scripts/compat-lib.sh
+
+  - name: compat-node
+    paths:
+      - src
+      - compat/node
+      - compat/package.json
+      - scripts/check-compat-node.sh
+      - scripts/compat-lib.sh
+
+  - name: compat-typescript
+    paths:
+      - src
+      - compat/typescript
+      - compat/package.json
+      - scripts/check-compat-typescript.sh
+      - scripts/compat-lib.sh
+      - scripts/install-acorn.sh
+      - scripts/install-typescript.sh
+
+  - name: conformance
+    paths:
+      - src
+      - scripts/check-conformance.sh

@@ -13,6 +13,10 @@
 #   is skipped when acorn, parsing it as a module, disagrees with its expected result, such as a
 #   script that names a variable `await`.
 #
+# A file that should be accepted is skipped, rather than failed, when the one error jsn gives is
+# its own refusal of direct eval, "<file>:<line>:<column>: eval is not supported: jsn compiles
+# programs ahead of time", because CLAUDE.md bans eval. Any other error still fails it.
+#
 # It prints the passed, failed and skipped counts of each group and the failures of each area of
 # Test262, and writes every failure and every skipped file to lists in the result directory. It
 # runs the files in parallel, as many at a time as the processors or the PARALLEL_COUNT
@@ -186,6 +190,19 @@ check_one_file() {
   $timeout_command "$compiler" --parse "$path" > "$tree_file" 2> "$error_file" || exit_code=$?
   local message
   message=$(head -n 1 "$error_file" | cut -c 1-300)
+  #
+  # jsn refuses direct eval on purpose (CLAUDE.md, "No dynamically compiled code"), so a file it
+  # should accept is skipped when the only error is jsn's own eval refusal, word for word, at a
+  # position in that file. Any other error, or an eval refusal for a file that must be rejected,
+  # still counts.
+  #
+  if [ "$exit_code" -eq 1 ] && [ "$expectation" != reject ] &&
+    [ "$(wc -l < "$error_file")" -eq 1 ] &&
+    [[ "$message" =~ ^"$path":[0-9]+:[0-9]+:\ eval\ is\ not\ supported:\ jsn\ compiles\ programs\ ahead\ of\ time$ ]]; then
+    printf 'SKIP\t%s\t%s\tdirect eval, which jsn refuses on purpose\n' "$group" "$path"
+    rm -f "$tree_file" "$error_file"
+    return
+  fi
   case "$expectation" in
     reject)
       if [ "$exit_code" -eq 1 ]; then
@@ -238,6 +255,11 @@ parallel_count=${PARALLEL_COUNT:-$(getconf _NPROCESSORS_ONLN)}
 echo "Parsing $job_count files, $parallel_count at a time..."
 tr '\n' '\0' < "$jobs_file" |
   xargs -0 -n 1 -P "$parallel_count" bash -c 'check_one_file "$1"' _ > "$results_file"
+
+#
+# The files skipped for direct eval join the skipped list, with their reason.
+#
+awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "SKIP" { print $2, $3, $4 }' "$results_file" >> "$skipped_file"
 
 #
 # The counts of each group, then the failures of each area: for Test262, the first three
