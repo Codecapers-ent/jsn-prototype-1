@@ -4117,24 +4117,62 @@ pub fn op_statfs(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
 }
 
 //
-// The openAsBlob operation: reads a file and gives it as a Blob of the type the
-// options name.
+// The openAsBlob operation, fs.openAsBlobSync(path[, options]) as node's
+// lib/fs.js has it, which fs.openAsBlob runs too: validateObject(options,
+// 'options') with an absent options as kEmptyObject, `const { type = '' } =
+// options`, validateString(type, 'options.type'), getValidatedPath(path), then
+// createBlobFromFilePath(path, { type }) of lib/internal/blob.js. Node's C++
+// _createBlobFromFilePath stats the file, so a file that cannot be reached
+// throws with the syscall `stat`. Departure: node's Blob reads the file when it
+// is read; jsn reads it now, so a file that changes later gives the bytes it
+// had here. There are no VFS handlers, which node's vfsState.handlers holds
+// only for its experimental virtual file systems.
 //
 pub fn op_open_as_blob(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
-    assert(args.len >= 1);
-    var path = try read_path(rt, state, "path", args[0]);
-    defer path.bytes.deinit(runtime_state.system_allocator(rt));
-    var string_encoding = undefined_value;
+    assert(value_module.is_object(state));
     var options = undefined_value;
     if (args.len > 1) {
-        options = try read_options(rt, state, args[1], &string_encoding);
+        options = args[1];
     }
+    if (options == undefined_value) {
+        options = object.create_plain_object(rt);
+    }
+    if (!value_module.is_object(options) or object.is_array(options) or
+        node_shared.is_function_value(rt, options))
+    {
+        return throw_invalid_arg_type(
+            rt,
+            state,
+            "options",
+            node_shared.text_value(rt, "Object"),
+            options,
+        );
+    }
+    var type_value = try property(rt, options, "type");
+    if (type_value == undefined_value) {
+        type_value = node_shared.text_value(rt, "");
+    }
+    if (!value_module.is_string(type_value)) {
+        return throw_invalid_arg_type(
+            rt,
+            state,
+            "options.type",
+            node_shared.text_value(rt, "string"),
+            type_value,
+        );
+    }
+    var path_argument = undefined_value;
+    if (args.len > 0) {
+        path_argument = args[0];
+    }
+    var path = try read_path(rt, state, "path", path_argument);
+    defer path.bytes.deinit(runtime_state.system_allocator(rt));
     const fd = try open_file(
         rt,
         path.bytes.items,
         platform_module.file_open_read,
         0,
-        "open",
+        "stat",
         path.text,
     );
     defer close_quietly(rt, fd);
@@ -4146,10 +4184,7 @@ pub fn op_open_as_blob(rt: *Runtime, state: Value, args: []const Value) Thrown!V
     const parts = node_shared.make_array(rt);
     _ = try node_shared.array_push(rt, parts, buffer);
     const blob_options = object.create_plain_object(rt);
-    const type_value = try option(rt, options, "type");
-    if (type_value != undefined_value) {
-        try set_property(rt, blob_options, "type", type_value);
-    }
+    try set_property(rt, blob_options, "type", type_value);
     const made = try function.construct(
         rt,
         blob_constructor,
@@ -5286,6 +5321,32 @@ pub fn sync_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const value = field(rt, result, "syncValue");
     assert(value != value_module.empty_value);
     return node_shared.finish_construct(made, value);
+}
+
+//
+// The body of an fs function that runs its operation now and gives a promise
+// resolved with the result, as node's fs.openAsBlob does with
+// PromiseResolve(createBlobFromFilePath(...)): its argument checks and the
+// operation's errors throw before any promise is made.
+//
+pub fn resolved_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    assert(value_module.is_object(call.callee));
+    const state = state_of(call);
+    const made = try node_shared.begin_construct(rt, call);
+    var op = op_name_of(rt, call);
+    defer op.deinit(runtime_state.system_allocator(rt));
+    var held: [8]Value = undefined;
+    const count = @min(call.arguments.len, held.len);
+    for (0..count) |index| {
+        held[index] = argument(call, index);
+    }
+    const result = try run_operation(rt, state, op.items, held[0..count]);
+    const value = field(rt, result, "syncValue");
+    assert(value != value_module.empty_value);
+    const promise_global = try node_shared.read_global(rt, "Promise");
+    const resolved = try promise.promise_resolve(rt, promise_global, value);
+    assert(value_module.is_object(resolved));
+    return node_shared.finish_construct(made, resolved);
 }
 
 //
@@ -7501,7 +7562,7 @@ pub fn create_utf8_stream_class(rt: *Runtime, state: Value) Thrown!Value {
 pub const FsFunction = struct {
     name: []const u8,
     op: []const u8,
-    form: enum { sync, callback, promise },
+    form: enum { sync, callback, promise, resolved },
     length: u32,
 };
 
@@ -7556,7 +7617,7 @@ pub const fs_functions = [_]FsFunction{
     .{ .name = "mkstempSync", .op = "mkstemp", .form = .sync, .length = 2 },
     .{ .name = "open", .op = "open", .form = .callback, .length = 4 },
     .{ .name = "openSync", .op = "open", .form = .sync, .length = 3 },
-    .{ .name = "openAsBlob", .op = "openAsBlob", .form = .promise, .length = 1 },
+    .{ .name = "openAsBlob", .op = "openAsBlob", .form = .resolved, .length = 1 },
     .{ .name = "openAsBlobSync", .op = "openAsBlob", .form = .sync, .length = 1 },
     .{ .name = "readdir", .op = "readdir", .form = .callback, .length = 3 },
     .{ .name = "readdirSync", .op = "readdir", .form = .sync, .length = 2 },
@@ -7685,6 +7746,18 @@ pub fn define_table_function(
                     entry.name,
                     entry.op,
                     promise_body,
+                    entry.length,
+                    0,
+                );
+            },
+            .resolved => {
+                _ = define_operation(
+                    rt,
+                    target,
+                    state,
+                    entry.name,
+                    entry.op,
+                    resolved_body,
                     entry.length,
                     0,
                 );
