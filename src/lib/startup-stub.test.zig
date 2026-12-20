@@ -61,11 +61,11 @@ test "encode_stub passes the __got on macOS and copies the import tables on Wind
         startup_stub.StubTarget{ .import_library = 1 },
         windows.fixups[2].target,
     );
-    try testing.expectEqualSlices(u8, &.{ 0xBF, 0x02, 0x00, 0x00, 0x00 }, code[176..181]);
+    try testing.expectEqualSlices(u8, &.{ 0xBF, 0x02, 0x00, 0x00, 0x00 }, code[191..196]);
     // Zero as the fifth and sixth arguments, after the four lea and mov instructions.
-    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC0 }, code[202..205]);
-    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC9 }, code[205..208]);
-    try testing.expectEqual(@as(u32, 215), windows.length);
+    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC0 }, code[217..220]);
+    try testing.expectEqualSlices(u8, &.{ 0x45, 0x31, 0xC9 }, code[220..223]);
+    try testing.expectEqual(@as(u32, 230), windows.length);
 }
 
 test "encode_stub calls the runtime with adrp and add on aarch64" {
