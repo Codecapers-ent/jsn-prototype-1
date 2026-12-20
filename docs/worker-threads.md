@@ -32,7 +32,7 @@ A `Worker` names its module with a path or a URL, which node reads from disk whe
 
 - **The transport.** On Linux and macOS the platform layer makes a socket pair for the `ipc` stdio entry. On Windows it makes a duplex named pipe: the parent creates a uniquely named pipe with `PIPE_ACCESS_DUPLEX` and keeps that end, and the child gets a handle to the same pipe opened for reading and writing, passed in the C runtime descriptor table of its startup information at the index `NODE_CHANNEL_FD` names. Both ends read and write without blocking, and a repeating one-millisecond timer polls the channel while it is referenced.
 - **The json form.** Each message is its JSON text and a newline, and each whole line the other end reads becomes one `message` event, as node's `parseChannelMessages` splits them.
-- **The advanced form.** Each message is framed by its length as a big-endian uint32, as node's is, and holds a structured clone serialized by `src/runtime/builtins/node-serdes.zig`. The bytes follow V8's wire format's tags, varint lengths and back references, so cycles, shared references, `Map`, `Set`, `Date`, `RegExp`, `BigInt`, typed arrays and errors survive the trip; both ends are jsn programs, so the format is jsn's own.
+- **The advanced form.** Each message is framed by its length as a big-endian uint32, as node's is, and holds the message serialized in V8's wire format by `src/runtime/builtins/node-ipc-serdes.zig`, node's `internalBinding('ipc_serdes')` (`src/node_ipc_serdes.cc`) translated over the `Serializer` and `Deserializer` of `node:v8` (`node-v8-serdes.zig`, see [v8.md](v8.md#serializer-and-deserializer)). The frame holds the length, V8's header and the value; an `ArrayBufferView` goes as a host object tagged 0 with its type index (10 for a `Buffer`), its byte length and its bytes, and any other host object tagged 1 with a copy of its own enumerable properties, as node's does. Cycles, shared references, `Map`, `Set`, `Date`, `RegExp`, `BigInt`, typed arrays, `Buffer`s and errors survive the trip, and the bytes are the ones node writes, so a jsn process and a node process can talk in this form. A value V8 cannot clone throws the `DataCloneError` node throws, and a bad host object throws `ERR_INVALID_STATE` with node's messages.
 - **Internal messages.** A message whose `cmd` starts with `NODE_` is internal, as in node: `NODE_WORKER` carries the Worker protocol and `NODE_CLUSTER` the cluster protocol, and neither reaches a program's `message` listeners.
 - **Writes.** A write the channel cannot take at once waits in a queue the poll timer flushes, as libuv's write queue does, and `send`'s callback runs when its message is written.
 
@@ -73,7 +73,7 @@ No part of jsn runs JavaScript on more than one thread. The runtime is built wit
 | Finding a Worker's modules | `src/lib/commonjs.zig` (`worker_specifiers`), `src/lib/compiler.zig` |
 | Choosing the module a process runs | `src/runtime/runtime.zig` (`entry_module`) |
 | The IPC channel | `src/runtime/builtins/node-ipc-channel.zig` |
-| Serializing messages | `src/runtime/builtins/node-serdes.zig` |
+| Serializing messages | `src/runtime/builtins/node-ipc-serdes.zig` over `src/runtime/builtins/node-v8-serdes.zig` |
 | `Worker` and the worker's side | `src/runtime/builtins/node-worker.zig`, `node-worker-threads.zig` |
 | `node:cluster` | `src/runtime/builtins/node-cluster.zig` |
 | Starting the child process | `src/runtime/builtins/node-child-process.zig`, the `child_*` functions of `src/runtime/platform.zig` |

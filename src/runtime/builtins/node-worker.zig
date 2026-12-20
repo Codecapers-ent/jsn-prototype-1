@@ -12,7 +12,7 @@
 // executable with JSN_WORKER_ENTRY naming that module, which the runtime evaluates in place
 // of the entry module (runtime.zig's entry_module). The two talk over child_process's IPC
 // channel (node-ipc-channel.zig) in its 'advanced' form, whose messages carry structured
-// clones (node-serdes.zig): node's LOAD_SCRIPT, UP_AND_RUNNING, ERROR_MESSAGE and
+// clones in V8's wire format (node-ipc-serdes.zig over node-v8-serdes.zig): node's LOAD_SCRIPT, UP_AND_RUNNING, ERROR_MESSAGE and
 // COULD_NOT_SERIALIZE_ERROR messages, the messages of parentPort, and the requests behind
 // cpuUsage and getHeapStatistics, each with cmd NODE_WORKER so they travel as internal
 // messages. docs/worker-threads.md explains the design and every departure, which the

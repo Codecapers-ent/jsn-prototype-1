@@ -15,10 +15,6 @@
 //   handle is, where node sends a net.Socket, net.Server or dgram.Socket over the socket
 //   pair, and a NODE_HANDLE message from a node peer is answered with NODE_HANDLE_NACK, as
 //   node answers one whose handle did not arrive.
-// - The 'advanced' serialization frames each message with its length as a big-endian uint32,
-//   as node's does, but the bytes are jsn's own format (node-serdes.zig), modelled on V8's
-//   ValueSerializer, so it carries what structured clone carries between jsn processes and
-//   a node peer cannot read it.
 // - A write the socket cannot take at once waits in a queue the poll timer flushes, as
 //   libuv's write queue does, so a callback for it comes from the timer.
 //
@@ -29,7 +25,7 @@ const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
 const node_modules = @import("node-modules.zig");
 const node_os = @import("node-os.zig");
-const node_serdes = @import("node-serdes.zig");
+const ipc_serdes = @import("node-ipc-serdes.zig");
 const node_shared = @import("node-shared.zig");
 const node_uv_errors = @import("node-uv-errors.zig");
 const object = @import("../object.zig");
@@ -77,6 +73,7 @@ pub const error_names = [_][]const u8{
     "ERR_IPC_CHANNEL_CLOSED",
     "ERR_IPC_DISCONNECTED",
     "ERR_INVALID_HANDLE_TYPE",
+    "ERR_INVALID_STATE",
     "validateObject",
 };
 
@@ -103,6 +100,8 @@ pub fn make_shared(
     node_shared.state_set(rt, shared, "controls", try node_shared.make_weak_map(rt));
     const control = try create_control_class(rt, shared);
     node_shared.state_set(rt, shared, "Control", control);
+    const invalid_state = try node_shared.state_get(rt, shared, "ERR_INVALID_STATE");
+    node_shared.state_set(rt, shared, "ipcSerdes", try ipc_serdes.make_state(rt, invalid_state));
     assert(value_module.is_object(shared));
     return shared;
 }
@@ -471,7 +470,7 @@ pub fn on_read(rt: *Runtime, record: Value, bytes: []const u8) Thrown!void {
 
 //
 // The advanced form's parseChannelMessages: each message is its length as a big-endian
-// uint32 and then that many bytes of node-serdes.zig's format, and a message split across
+// uint32 and then that many bytes of V8's wire format (node-ipc-serdes.zig), and a message split across
 // reads waits in the buffer for the rest.
 //
 pub fn on_read_advanced(rt: *Runtime, record: Value, all: []const u8) Thrown!void {
@@ -490,7 +489,7 @@ pub fn on_read_advanced(rt: *Runtime, record: Value, all: []const u8) Thrown!voi
     set_field(rt, record, "readBuffer", string.string_from_latin1(rt, all[start..]));
     set_field_bool(rt, record, "buffering", all.len > start);
     for (messages[0..count]) |bounds| {
-        const message = try node_serdes.deserialize(rt, all[bounds[0]..bounds[1]]);
+        const message = try ipc_serdes.deserialize(rt, try serdes_state(rt, record), all[bounds[0]..bounds[1]]);
         if (try is_internal(rt, message)) {
             try handle_message(rt, record, message, undefined_value, true);
         } else {
@@ -521,7 +520,7 @@ pub fn receive_sync(rt: *Runtime, record: Value) Thrown!Value {
         if (held.len >= 4) {
             const size = std.mem.readInt(u32, held[0..4], .big);
             if (held.len - 4 >= size) {
-                const message = try node_serdes.deserialize(rt, held[4 .. 4 + size]);
+                const message = try ipc_serdes.deserialize(rt, try serdes_state(rt, record), held[4 .. 4 + size]);
                 set_field(rt, record, "readBuffer", string.string_from_latin1(rt, held[4 + size ..]));
                 return message;
             }
@@ -826,9 +825,7 @@ pub fn send_internal_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     defer bytes.deinit(gpa);
     if (is_text(rt, field(rt, record, "serialization"), "advanced")) {
         // writeChannelMessage, the advanced form: the serialized message after its length.
-        bytes.appendSlice(gpa, &.{ 0, 0, 0, 0 }) catch out_of_memory(rt);
-        try node_serdes.serialize(rt, message, &bytes);
-        std.mem.writeInt(u32, bytes.items[0..4], @intCast(bytes.items.len - 4), .big);
+        try ipc_serdes.serialize(rt, try node_shared.state_get(rt, shared, "ipcSerdes"), message, &bytes);
     } else {
         // writeChannelMessage, the json form: JSONStringify(message) + '\n', in UTF-8.
         const json = try node_shared.read_global(rt, "JSON");
@@ -1184,6 +1181,13 @@ pub fn make_closure(
     define.slots_of(made)[1] = record;
     define.slots_of(made)[2] = held;
     return made;
+}
+
+//
+// The 'advanced' codec's state, which the channel's shared state holds.
+//
+pub fn serdes_state(rt: *Runtime, record: Value) Thrown!Value {
+    return node_shared.state_get(rt, field(rt, record, "shared"), "ipcSerdes");
 }
 
 //
