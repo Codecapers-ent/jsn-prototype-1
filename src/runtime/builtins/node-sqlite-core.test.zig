@@ -4112,3 +4112,65 @@ test "sqlite updates, drops, upserts, dates and printf follow node's SQLite" {
     try database.exec("SELECT group_concat(id || a || b, ',') FROM (SELECT * FROM up ORDER BY id)");
     try expect_rows(database, "SELECT printf('a%Fb') || printf('a%yb') || printf('x%') || printf('x%5') || printf('%-') || printf('%r', 'x') || printf('%r', 2.7)", &.{"aax%x0th2nd"});
 }
+
+//
+// Grouped queries whose expressions hold aggregates inside other expressions, subqueries,
+// CTEs and joins of subqueries, collated grouping, a union,
+// printf's fixed and exponent forms, index pragmas, nested savepoints, foreign key update
+// cascades and drops, each checked against the rows SQLite 3.45 gives.
+//
+const sqlite_cases = [_]struct { sql: []const u8, rows: []const []const u8 }{
+    .{ .sql = "SELECT a, (SELECT count(*) FROM t AS u WHERE u.a = t.a) + count(*), EXISTS (SELECT 1 FROM t AS u WHERE u.a = t.a AND u.b > 15), count(*) IN (SELECT id FROM t), sum(b) || '!', abs(-sum(b)), typeof(total(b)), max(b) IS NOT NULL FROM t GROUP BY a HAVING count(*) >= 1 ORDER BY sum(b) DESC, a", .rows = &.{ "Z|2|1|1|40!|40|real|1", "x|4|1|1|40!|40|real|1", "y|2|1|1|20!|20|real|1" } },
+    .{ .sql = "SELECT a, max(b) FROM t GROUP BY a COLLATE NOCASE ORDER BY 1", .rows = &.{ "Z|40", "x|30", "y|20" } },
+    .{ .sql = "SELECT a FROM t UNION SELECT c FROM t ORDER BY 1", .rows = &.{ "NULL", "Z", "p", "r", "s", "x", "y" } },
+    .{ .sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5) SELECT group_concat(i, ',') FROM n", .rows = &.{ "1,2,3,4,5" } },
+    .{ .sql = "WITH s AS (SELECT a, sum(b) AS total FROM t GROUP BY a) SELECT a, total FROM s WHERE total > (SELECT avg(total) FROM s) ORDER BY a", .rows = &.{ "Z|40", "x|40" } },
+    .{ .sql = "SELECT x.a, y.n FROM (SELECT a FROM t WHERE b > 15) AS x JOIN (SELECT a, count(*) AS n FROM t GROUP BY a) AS y ON x.a = y.a ORDER BY 1", .rows = &.{ "Z|1", "x|2", "y|1" } },
+    .{ .sql = "SELECT printf('%.25f', 0.1), printf('%.3e', 12345.678), printf('%20.10f', 3.5), printf('%-8s|', 'ab'), printf('%05d', 42), printf('%x %X %o', 255, 255, 8), printf('%c', 'hello'), printf('%q', 'it''s'), printf('%.30f', 1e-5)", .rows = &.{ "0.1000000000000000000000000|1.235e+04|        3.5000000000|ab      ||00042|ff FF 10|h|it''s|0.000010000000000000000000000000" } },
+    .{ .sql = "SELECT round(2.5), round(-2.5), round(1.23456, 3), trim('  a  '), ltrim('xxa', 'x'), rtrim('axx', 'x'), replace('abcabc', 'b', 'Z'), substr('hello', -3, 2), instr('hello', 'll'), hex('ab'), unicode('A'), char(72, 105), quote(X'0A'), zeroblob(2), length(X'0102'), likely(1), nullif(1, 1), iif(1, 'y', 'n')", .rows = &.{ "3.0|-3.0|1.235|a|a|a|aZcaZc|ll|3|6162|65|Hi|X'0A'|blob:0000|2|1|NULL|y" } },
+    .{ .sql = "PRAGMA index_info(i_ab)", .rows = &.{ "0|1|a", "1|2|b" } },
+    .{ .sql = "PRAGMA index_xinfo(i_ab)", .rows = &.{ "0|1|a|0|BINARY|1", "1|2|b|1|BINARY|1", "2|-1|NULL|0|BINARY|0" } },
+    .{ .sql = "PRAGMA index_list(t)", .rows = &.{ "0|i_c|1|c|1", "1|i_ab|0|c|0" } },
+    .{ .sql = "SAVEPOINT s1", .rows = &.{  } },
+    .{ .sql = "INSERT INTO t VALUES (9,'q',90,'w')", .rows = &.{  } },
+    .{ .sql = "SAVEPOINT s2", .rows = &.{  } },
+    .{ .sql = "DELETE FROM t WHERE id < 3", .rows = &.{  } },
+    .{ .sql = "ROLLBACK TO s2", .rows = &.{  } },
+    .{ .sql = "SELECT count(*) FROM t", .rows = &.{ "5" } },
+    .{ .sql = "ROLLBACK TO s1", .rows = &.{  } },
+    .{ .sql = "RELEASE s1", .rows = &.{  } },
+    .{ .sql = "SELECT count(*) FROM t", .rows = &.{ "4" } },
+    .{ .sql = "UPDATE parent SET k = 'c' WHERE id = 1", .rows = &.{  } },
+    .{ .sql = "SELECT id, pk FROM child ORDER BY id", .rows = &.{ "1|c", "2|b", "3|c" } },
+    .{ .sql = "DELETE FROM parent WHERE id = 2", .rows = &.{  } },
+    .{ .sql = "SELECT id, pk FROM child ORDER BY id", .rows = &.{ "1|c", "2|NULL", "3|c" } },
+    .{ .sql = "INSERT INTO t VALUES (7,'q',70,NULL)", .rows = &.{  } },
+    .{ .sql = "DROP INDEX i_ab", .rows = &.{  } },
+    .{ .sql = "DROP TABLE child", .rows = &.{  } },
+    .{ .sql = "SELECT count(*) FROM sqlite_master", .rows = &.{ "5" } },
+};
+
+test "grouped expressions, subqueries, savepoints, cascades and drops give SQLite's rows" {
+    const database = try open_database();
+    defer database.destroy();
+    try database.exec(
+        "PRAGMA foreign_keys = ON;" ++
+            "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b INT, c TEXT);" ++
+            "INSERT INTO t VALUES (1,'x',10,'p'),(2,'y',20,NULL),(3,'x',30,'r'),(4,'Z',40,'s');" ++
+            "CREATE INDEX i_ab ON t(a, b DESC);" ++
+            "CREATE UNIQUE INDEX i_c ON t(c) WHERE c IS NOT NULL;" ++
+            "CREATE TABLE parent(id INTEGER PRIMARY KEY, k TEXT UNIQUE);" ++
+            "CREATE TABLE child(id INTEGER PRIMARY KEY, pk TEXT REFERENCES parent(k) ON UPDATE CASCADE ON DELETE SET NULL);" ++
+            "INSERT INTO parent VALUES (1,'a'),(2,'b');" ++
+            "INSERT INTO child VALUES (1,'a'),(2,'b'),(3,'a');" ++
+            "CREATE TABLE t2(v); INSERT INTO t2 VALUES (1),(3);",
+    );
+    var failures: usize = 0;
+    for (sqlite_cases) |case| {
+        expect_rows(database, case.sql, case.rows) catch |err| {
+            std.debug.print("{s}: {s}\n", .{ case.sql, @errorName(err) });
+            failures += 1;
+        };
+    }
+    try std.testing.expectEqual(@as(usize, 0), failures);
+}
