@@ -72,6 +72,12 @@ test "node:v8 exports its functions in lib/v8.js's order, in the default object 
             try expect_keys(rt, named, &.{ "createHook", "onInit", "onBefore", "onAfter", "onSettled" });
             continue;
         }
+        if (std.mem.eql(u8, name, "startupSnapshot")) {
+            // startupSnapshot is lib/internal/v8/startup_snapshot.js's namespace.
+            try testing.expect(value_module.is_object(named) and !object.is_callable(named));
+            try expect_keys(rt, named, &.{ "addDeserializeCallback", "addSerializeCallback", "setDeserializeMainFunction", "isBuildingSnapshot" });
+            continue;
+        }
         try testing.expect(object.is_callable(named));
         try testing.expect(string.equals_latin1(rt, try get(rt, named, "name"), name));
     }

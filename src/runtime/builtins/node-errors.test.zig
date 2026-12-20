@@ -284,7 +284,7 @@ test "the exports are made in the JavaScript module's order with its names and l
         "ERR_INVALID_HANDLE_TYPE",
         "ERR_WORKER_NOT_RUNNING",              "ERR_WORKER_PATH",
         "ERR_WORKER_UNSERIALIZABLE_ERROR",     "ERR_WORKER_INIT_FAILED",
-        "ERR_WORKER_INVALID_EXEC_ARGV",
+        "ERR_WORKER_INVALID_EXEC_ARGV", "ERR_NOT_BUILDING_SNAPSHOT",
     };
     try testing.expectEqual(expected_names.len, node_errors.export_names.len);
     for (expected_names, node_errors.export_names) |expected, actual| {
