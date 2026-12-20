@@ -95,6 +95,15 @@ pub const export_names = [_][]const u8{
     "ERR_WORKER_MESSAGING_FAILED",
     "ERR_WORKER_MESSAGING_SAME_THREAD",
     "ERR_WORKER_MESSAGING_TIMEOUT",
+    "ERR_SOCKET_ALREADY_BOUND",
+    "ERR_SOCKET_BAD_BUFFER_SIZE",
+    "ERR_SOCKET_BAD_PORT",
+    "ERR_SOCKET_BAD_TYPE",
+    "ERR_SOCKET_DGRAM_IS_CONNECTED",
+    "ERR_SOCKET_DGRAM_NOT_CONNECTED",
+    "ERR_SOCKET_DGRAM_NOT_RUNNING",
+    "ERR_IP_BLOCKED",
+    "ERR_INVALID_FD_TYPE",
 };
 
 //
@@ -133,6 +142,15 @@ pub const Format = enum(u8) {
     worker_messaging_failed,
     worker_messaging_same_thread,
     worker_messaging_timeout,
+    socket_already_bound,
+    socket_bad_buffer_size,
+    socket_bad_port,
+    socket_bad_type,
+    socket_dgram_is_connected,
+    socket_dgram_not_connected,
+    socket_dgram_not_running,
+    ip_blocked,
+    invalid_fd_type,
 };
 
 //
@@ -143,7 +161,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 52);
+    assert(export_names.len == 61);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -462,6 +480,23 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
         const made = try make_node_error(rt, state, "Error", entry.name, entry.format);
         node_shared.state_set(rt, state, entry.name, made);
     }
+    // The errors node:dgram throws, in the order node:internal/errors defines
+    // them, each with node's base class.
+    const socket_errors = [_]struct { name: []const u8, base: []const u8, format: Format }{
+        .{ .name = "ERR_SOCKET_ALREADY_BOUND", .base = "Error", .format = .socket_already_bound },
+        .{ .name = "ERR_SOCKET_BAD_BUFFER_SIZE", .base = "TypeError", .format = .socket_bad_buffer_size },
+        .{ .name = "ERR_SOCKET_BAD_PORT", .base = "RangeError", .format = .socket_bad_port },
+        .{ .name = "ERR_SOCKET_BAD_TYPE", .base = "TypeError", .format = .socket_bad_type },
+        .{ .name = "ERR_SOCKET_DGRAM_IS_CONNECTED", .base = "Error", .format = .socket_dgram_is_connected },
+        .{ .name = "ERR_SOCKET_DGRAM_NOT_CONNECTED", .base = "Error", .format = .socket_dgram_not_connected },
+        .{ .name = "ERR_SOCKET_DGRAM_NOT_RUNNING", .base = "Error", .format = .socket_dgram_not_running },
+        .{ .name = "ERR_IP_BLOCKED", .base = "Error", .format = .ip_blocked },
+        .{ .name = "ERR_INVALID_FD_TYPE", .base = "TypeError", .format = .invalid_fd_type },
+    };
+    for (socket_errors) |entry| {
+        const made = try make_node_error(rt, state, entry.base, entry.name, entry.format);
+        node_shared.state_set(rt, state, entry.name, made);
+    }
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
     assert(!object.is_constructor(inspect_fn));
@@ -614,7 +649,7 @@ pub fn format_of(rt: *Runtime, class_state: Value) Thrown!Format {
     assert(value_module.is_number(held));
     const number = value_module.to_number_unchecked(held);
     assert(number >= 0);
-    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.worker_messaging_timeout))));
+    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.invalid_fd_type))));
     return @enumFromInt(@as(u8, @intFromFloat(number)));
 }
 
@@ -1319,6 +1354,53 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
         },
         .worker_messaging_timeout => {
             return text(rt, "Sending a message to another thread timed out");
+        },
+        .socket_already_bound => {
+            return text(rt, "Socket is already bound");
+        },
+        .socket_bad_buffer_size => {
+            return text(rt, "Buffer size must be a positive integer");
+        },
+        .socket_bad_port => {
+            // allowZero defaults to true, as node's format function's default
+            // parameter gives it, and chooses the operator in the message.
+            var operator: []const u8 = ">=";
+            if (third != undefined_value and !conversions.to_boolean(third)) {
+                operator = ">";
+            }
+            return join_pieces(rt, &.{
+                try to_text(rt, first),
+                text(rt, " should be "),
+                text(rt, operator),
+                text(rt, " 0 and < 65536. Received "),
+                try describe_received(rt, second),
+                text(rt, "."),
+            });
+        },
+        .socket_bad_type => {
+            return text(rt, "Bad socket type specified. Valid types are: udp4, udp6");
+        },
+        .socket_dgram_is_connected => {
+            return text(rt, "Already connected");
+        },
+        .socket_dgram_not_connected => {
+            return text(rt, "Not connected");
+        },
+        .socket_dgram_not_running => {
+            return text(rt, "Not running");
+        },
+        .ip_blocked => {
+            return join_pieces(rt, &.{
+                text(rt, "IP("),
+                try to_text(rt, first),
+                text(rt, ") is blocked by net.BlockList"),
+            });
+        },
+        .invalid_fd_type => {
+            return join_pieces(rt, &.{
+                text(rt, "Unsupported fd type: "),
+                try to_text(rt, first),
+            });
         },
     }
 }

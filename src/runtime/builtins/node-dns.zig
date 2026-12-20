@@ -205,8 +205,8 @@ pub fn hint_flags(os: platform_module.Os) HintFlags {
 // and the result order, as node's internal/dns/utils.js module state does.
 // The runtime pointer tells a later program's state from an earlier one's.
 //
-var shared_state: Value = undefined_value;
-var shared_runtime: ?*Runtime = null;
+pub var shared_state: Value = undefined_value;
+pub var shared_runtime: ?*Runtime = null;
 
 //
 // Returns the shared state, making it on first use: the error constructors

@@ -46,6 +46,7 @@ const node_encoding = @import("node-encoding.zig");
 const node_event_target = @import("node-event-target.zig");
 const node_globals_process = @import("node-globals-process.zig");
 const node_net = @import("node-net.zig");
+const node_dgram = @import("node-dgram.zig");
 const node_os = @import("node-os.zig");
 const node_histogram = @import("node-histogram.zig");
 const node_perf_hooks = @import("node-perf-hooks.zig");
@@ -175,6 +176,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try evaluate_console(rt, index);
     } else if (std.mem.eql(u8, path, "node:net")) {
         try node_net.evaluate_net(rt, index);
+    } else if (std.mem.eql(u8, path, "node:dgram")) {
+        try node_dgram.evaluate_dgram(rt, index);
     } else if (std.mem.eql(u8, path, "node:os")) {
         try node_os.evaluate_os(rt, index);
     } else if (std.mem.eql(u8, path, "node:fs")) {

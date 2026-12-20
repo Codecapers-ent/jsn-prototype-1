@@ -141,6 +141,8 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-path.zig` | `node:path`: the POSIX and Windows path functions, `path.posix` and `path.win32`. |
 | `node-crypto.zig` | `node:internal/globals/crypto` and `node:crypto`: the Web Crypto classes and the module surface, as [crypto.md](crypto.md) explains. |
 | `node-crypto-core.zig` | The algorithm core: hashes, HMAC, key derivation, AES, the cipher modes and ChaCha20-Poly1305 as pure functions over byte slices. |
+| `node-dgram.zig` | `node:dgram`: `createSocket` and the `Socket` class, a translation of node's `lib/dgram.js` and `lib/internal/dgram.js`, as [dgram.md](dgram.md) explains. |
+| `node-udp-wrap.zig` | The UDP handle under `node:dgram`, what node's `udp_wrap.cc` and libuv do, serviced by `node-net.zig`'s poll hook, as [dgram.md](dgram.md) explains. |
 | `node-dns.zig` | `node:dns` and `node:dns/promises`: lookup, the typed queries, the `Resolver` class and the module surface, as [dns.md](dns.md) explains. |
 | `node-dns-core.zig` | The DNS wire format: building a query, reading a response and decoding each record type, the hosts and resolver configuration readers, as pure functions over byte slices. |
 | `node-sqlite.zig` | `node:sqlite`: the `DatabaseSync`, `StatementSync` and `Session` classes, `constants`, `backup`, file persistence and sessions, as [sqlite.md](sqlite.md) explains. |

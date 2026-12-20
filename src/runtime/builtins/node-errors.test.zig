@@ -273,6 +273,11 @@ test "the exports are made in the JavaScript module's order with its names and l
         "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION", "ERR_TRACE_EVENTS_CATEGORY_REQUIRED",
         "ERR_WORKER_MESSAGING_ERRORED",        "ERR_WORKER_MESSAGING_FAILED",
         "ERR_WORKER_MESSAGING_SAME_THREAD",    "ERR_WORKER_MESSAGING_TIMEOUT",
+        "ERR_SOCKET_ALREADY_BOUND",            "ERR_SOCKET_BAD_BUFFER_SIZE",
+        "ERR_SOCKET_BAD_PORT",                 "ERR_SOCKET_BAD_TYPE",
+        "ERR_SOCKET_DGRAM_IS_CONNECTED",       "ERR_SOCKET_DGRAM_NOT_CONNECTED",
+        "ERR_SOCKET_DGRAM_NOT_RUNNING",        "ERR_IP_BLOCKED",
+        "ERR_INVALID_FD_TYPE",
     };
     try testing.expectEqual(expected_names.len, node_errors.export_names.len);
     for (expected_names, node_errors.export_names) |expected, actual| {
@@ -578,6 +583,65 @@ test "each coded error class builds node's message and carries its code" {
         "TypeError",
         "ERR_UNKNOWN_ENCODING",
         "Unknown encoding: utf-99",
+    );
+    const socket_cases = [_]struct {
+        name: []const u8,
+        base: []const u8,
+        message: []const u8,
+    }{
+        .{ .name = "ERR_SOCKET_ALREADY_BOUND", .base = "Error", .message = "Socket is already bound" },
+        .{
+            .name = "ERR_SOCKET_BAD_BUFFER_SIZE",
+            .base = "TypeError",
+            .message = "Buffer size must be a positive integer",
+        },
+        .{
+            .name = "ERR_SOCKET_BAD_TYPE",
+            .base = "TypeError",
+            .message = "Bad socket type specified. Valid types are: udp4, udp6",
+        },
+        .{ .name = "ERR_SOCKET_DGRAM_IS_CONNECTED", .base = "Error", .message = "Already connected" },
+        .{ .name = "ERR_SOCKET_DGRAM_NOT_CONNECTED", .base = "Error", .message = "Not connected" },
+        .{ .name = "ERR_SOCKET_DGRAM_NOT_RUNNING", .base = "Error", .message = "Not running" },
+    };
+    for (socket_cases) |entry| {
+        try expect_constructed(rt, state, entry.name, &.{}, entry.base, entry.name, entry.message);
+    }
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_SOCKET_BAD_PORT",
+        &.{ text(rt, "Port"), number(70000) },
+        "RangeError",
+        "ERR_SOCKET_BAD_PORT",
+        "Port should be >= 0 and < 65536. Received type number (70000).",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_SOCKET_BAD_PORT",
+        &.{ text(rt, "Port"), number(0), value_module.false_value },
+        "RangeError",
+        "ERR_SOCKET_BAD_PORT",
+        "Port should be > 0 and < 65536. Received type number (0).",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_IP_BLOCKED",
+        &.{text(rt, "127.0.0.1")},
+        "Error",
+        "ERR_IP_BLOCKED",
+        "IP(127.0.0.1) is blocked by net.BlockList",
+    );
+    try expect_constructed(
+        rt,
+        state,
+        "ERR_INVALID_FD_TYPE",
+        &.{text(rt, "TCP")},
+        "TypeError",
+        "ERR_INVALID_FD_TYPE",
+        "Unsupported fd type: TCP",
     );
     const invalid_state = try export_of(rt, state, "ERR_INVALID_STATE");
     const type_variant = try property(rt, invalid_state, "TypeError");
