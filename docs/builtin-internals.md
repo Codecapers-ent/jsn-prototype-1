@@ -114,6 +114,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-trace-events.zig` | `node:trace_events`: `createTracing`, its `Tracing` objects and `getEnabledCategories`. |
 | `node-v8.zig` | `node:v8`: the heap, space, code and C++ heap statistics measured on jsn's heap, `cachedDataVersionTag`, `setFlagsFromString`, `DefaultSerializer`, `DefaultDeserializer`, `serialize`, `deserialize`, `promiseHooks`, `queryObjects`, `GCProfiler`, `isStringOneByteRepresentation`, `startupSnapshot` and the heap snapshots, as [v8.md](v8.md) explains. |
 | `node-v8-serdes.zig` | node's `internalBinding('serdes')`: the `Serializer` and `Deserializer` classes, with V8's wire format written and read natively, as [v8.md](v8.md#serializer-and-deserializer) explains. |
+| `node-ipc-serdes.zig` | node's `internalBinding('ipc_serdes')`: the advanced IPC channel's framing and host objects over `node-v8-serdes.zig`'s classes, as [worker-threads.md](worker-threads.md) explains. |
 | `node-package-json.zig` | `module.findPackageJSON`, with the package.json reading, caching and searching node's C++ does and the parts of node's ES module resolver it calls. |
 | `node-worker-threads.zig` | `node:worker_threads` for the main thread: its constants, the environment data, `postMessageToThread`, and the exports it takes from `node-messaging.zig`, `node-internal-buffer.zig` and `node-navigator.zig`. |
 | `node-querystring.zig` | `node:querystring`: `parse`, `stringify`, `escape`, `unescape` and `unescapeBuffer`. |

@@ -17,7 +17,7 @@ const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
 const promise = @import("../promise.zig");
 const runtime_state = @import("../runtime-state.zig");
-const serdes = @import("node-serdes.zig");
+const ipc_serdes = @import("node-ipc-serdes.zig");
 const string = @import("../string.zig");
 const symbol_builtins = @import("symbol.zig");
 const test_runtime = @import("../test-runtime.zig");
@@ -140,11 +140,15 @@ fn expect_throw_code(rt: *Runtime, result: Thrown!Value, name: []const u8, code:
 fn append_frame(rt: *Runtime, bytes: *std.ArrayList(u8), message: Value) !void {
     var body: std.ArrayList(u8) = .empty;
     defer body.deinit(runtime_state.system_allocator(rt));
-    try serdes.serialize(rt, message, &body);
-    var length: [4]u8 = undefined;
-    std.mem.writeInt(u32, &length, @intCast(body.items.len), .big);
-    try bytes.appendSlice(testing.allocator, &length);
+    try ipc_serdes.serialize(rt, try test_serdes_state(rt), message, &body);
     try bytes.appendSlice(testing.allocator, body.items);
+}
+
+//
+// The 'advanced' codec's state for a test, made with a plain Error for ERR_INVALID_STATE.
+//
+fn test_serdes_state(rt: *Runtime) !Value {
+    return ipc_serdes.make_state(rt, try node_shared.read_global(rt, "Error"));
 }
 
 fn worker_message(rt: *Runtime, kind: []const u8, pairs: []const struct { []const u8, Value }) !Value {
@@ -385,7 +389,7 @@ fn read_frames(rt: *Runtime, bytes: []const u8) !Value {
     while (position + 4 <= bytes.len) {
         const length = std.mem.readInt(u32, bytes[position..][0..4], .big);
         position += 4;
-        _ = try node_shared.array_push(rt, messages, try serdes.deserialize(rt, bytes[position .. position + length]));
+        _ = try node_shared.array_push(rt, messages, try ipc_serdes.deserialize(rt, try test_serdes_state(rt), bytes[position .. position + length]));
         position += length;
     }
     try testing.expectEqual(bytes.len, position);
