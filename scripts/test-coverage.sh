@@ -34,7 +34,8 @@ kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
 # image where kcov cannot see it.
 #
 kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
-  "$report_directory/runtime-tests" zig-out/bin/jsn-runtime-tests
+  "$report_directory/runtime-tests" zig-out/bin/jsn-runtime-tests 2>&1 \
+  | tee "$report_directory/runtime-tests.log"
 kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
   "$report_directory/compiler" zig-out/bin/jsn examples/hello.js "$report_directory/hello"
 kcov --clean --include-path="$repository_root/src" --exclude-pattern=.test.zig \
@@ -53,6 +54,13 @@ bash "$repository_root/scripts/write-test-overview.sh" "Coverage" \
   "Every line of src/ outside the test files, the compiler and the runtime, run by the unit tests, one compile and one measure under kcov." \
   "$results_file"
 echo "Report: $report_directory/merged/index.html"
+#
+# The IPv6 test of node:net skips itself on a machine with no IPv6, such as some containers,
+# so the run can finish there; the note says so, since the lines only it runs count as not run.
+#
+if grep -q 'BoundSocket ipv6 and connect validation edges\.\.\.SKIP' "$report_directory/runtime-tests.log"; then
+  echo "Note: this machine has no IPv6, so the node:net test \"BoundSocket ipv6 and connect validation edges\" was skipped."
+fi
 
 #
 # A local run fails unless every line of every file ran. In CI, where GitHub sets CI to true, the
