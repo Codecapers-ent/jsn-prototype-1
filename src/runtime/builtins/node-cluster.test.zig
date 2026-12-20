@@ -82,6 +82,11 @@ const Recorder = struct {
         return value_module.to_number_unchecked(try prop(rt, self.seen, "size"));
     }
 
+    fn last(self: Recorder, rt: *Runtime) !Value {
+        const size: u64 = @intFromFloat(try self.count(rt));
+        return self.at(rt, size - 1);
+    }
+
     fn at(self: Recorder, rt: *Runtime, index: u64) !Value {
         const list = try call(rt, test_runtime.lookup(rt, "Array"), "from", &.{self.seen});
         return node_shared.array_at(rt, list, index);
@@ -270,4 +275,169 @@ test "the primary's Worker, settings, messages, exits and disconnects follow nod
     try testing.expectEqual(undefined_value, try prop(rt, workers, "3"));
     // sendHelper sends nothing on a disconnected process.
     try testing.expectEqual(false_value, try cluster_module.send_helper(rt, state, process, object.create_plain_object(rt), undefined_value, undefined_value));
+}
+
+// Sends the worker's process an internal NODE_CLUSTER message, as the primary's channel
+// delivers one, with the fields of `message` and `handle`.
+fn deliver(rt: *Runtime, process: Value, message: Value, handle: Value) !void {
+    try set(rt, message, "cmd", text(rt, "NODE_CLUSTER"));
+    _ = try call(rt, process, "emit", &.{ text(rt, "internalMessage"), message, handle });
+}
+
+test "the worker's cluster sets itself up, asks for servers and disconnects as node's child.js does" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const emitter = modules.export_of("node:events", "EventEmitter");
+    const primary = modules.export_of("node:cluster", "default");
+    const state = define.slots_of(try prop(rt, primary, "setupPrimary"))[0];
+    // The worker half runs over a stand-in process: an EventEmitter with NODE_UNIQUE_ID in
+    // its environment, whose send, exit and disconnect record their first argument.
+    const sent = try Recorder.init(rt);
+    const exits = try Recorder.init(rt);
+    const disconnects = try Recorder.init(rt);
+    const process = try function.construct(rt, emitter, &.{}, emitter);
+    const environment = object.create_plain_object(rt);
+    try set(rt, environment, "NODE_UNIQUE_ID", text(rt, "7"));
+    try set(rt, process, "env", environment);
+    try set(rt, process, "connected", true_value);
+    try set(rt, process, "exitCode", null_value);
+    try set(rt, process, "signalCode", null_value);
+    try set(rt, process, "send", sent.record);
+    try set(rt, process, "exit", exits.record);
+    try set(rt, process, "disconnect", disconnects.record);
+    node_shared.state_set(rt, state, "process", process);
+    // A Worker class of its own, since the primary's already has its disconnect and destroy.
+    node_shared.state_set(rt, state, "Worker", try cluster_module.create_worker_class(rt, state));
+    const cluster = try cluster_module.make_child_cluster(rt, state);
+    try testing.expectEqual(true_value, try prop(rt, cluster, "isWorker"));
+    _ = try call(rt, cluster, "_setupWorker", &.{});
+    const worker = try prop(rt, cluster, "worker");
+    try testing.expectEqual(number(7), try prop(rt, worker, "id"));
+    try expect_text(rt, try prop(rt, try sent.at(rt, 0), "act"), "online");
+
+    // A connection for a server this worker does not hold is refused and its handle closed.
+    const closes = try Recorder.init(rt);
+    const stray = object.create_plain_object(rt);
+    try set(rt, stray, "close", closes.record);
+    const newconn = object.create_plain_object(rt);
+    try set(rt, newconn, "act", text(rt, "newconn"));
+    try set(rt, newconn, "key", text(rt, "none"));
+    try set(rt, newconn, "seq", number(1));
+    try deliver(rt, process, newconn, stray);
+    try testing.expectEqual(false_value, try prop(rt, try sent.at(rt, 1), "accepted"));
+    try testing.expectEqual(@as(f64, 1), try closes.count(rt));
+
+    // _getServer asks the primary for the server; a reply with no handle and no errno makes
+    // a round-robin faux handle, and the server's 'listening' tells the primary its port.
+    const server = try function.construct(rt, emitter, &.{}, emitter);
+    const address = object.create_plain_object(rt);
+    try set(rt, address, "port", number(8080));
+    try set(rt, server, "address", try call(rt, try prop(rt, test_runtime.lookup(rt, "Object"), "assign"), "bind", &.{ undefined_value, address }));
+    const options = object.create_plain_object(rt);
+    try set(rt, options, "address", text(rt, "sock"));
+    try set(rt, options, "port", number(-1));
+    try set(rt, options, "addressType", number(4));
+    const answered = try Recorder.init(rt);
+    _ = try call(rt, cluster, "_getServer", &.{ server, options, answered.record });
+    const query = try sent.at(rt, 2);
+    try expect_text(rt, try prop(rt, query, "act"), "queryServer");
+    const round_robin = object.create_plain_object(rt);
+    try set(rt, round_robin, "ack", try prop(rt, query, "seq"));
+    try set(rt, round_robin, "key", text(rt, "rr"));
+    const sockname = object.create_plain_object(rt);
+    try set(rt, sockname, "port", number(1));
+    try set(rt, round_robin, "sockname", sockname);
+    try deliver(rt, process, round_robin, undefined_value);
+    try testing.expectEqual(number(0), try answered.at(rt, 0));
+    const handles = try node_shared.state_get(rt, state, "handles");
+    const faux = try node_shared.call_map(rt, handles, "get", &.{text(rt, "rr")});
+    try testing.expectEqual(number(0), try call(rt, faux, "listen", &.{number(5)}));
+    const out = object.create_plain_object(rt);
+    _ = try call(rt, faux, "getsockname", &.{out});
+    try testing.expectEqual(number(1), try prop(rt, out, "port"));
+    _ = try call(rt, faux, "ref", &.{});
+    _ = try call(rt, faux, "unref", &.{});
+    _ = try call(rt, faux, "unref", &.{});
+    _ = try call(rt, faux, "ref", &.{});
+    _ = try call(rt, server, "emit", &.{text(rt, "listening")});
+    try expect_text(rt, try prop(rt, worker, "state"), "listening");
+    try testing.expectEqual(number(8080), try prop(rt, try sent.at(rt, 3), "port"));
+    _ = try call(rt, faux, "close", &.{});
+    _ = try call(rt, faux, "close", &.{});
+    try expect_text(rt, try prop(rt, try sent.at(rt, 4), "act"), "close");
+    try testing.expectEqual(@as(f64, 5), try sent.count(rt));
+
+    // An errno in the reply goes to the callback with no handle; a handle in it is shared,
+    // takes connections for its key, and tells the primary when it closes.
+    _ = try call(rt, cluster, "_getServer", &.{ server, options, answered.record });
+    const refused = object.create_plain_object(rt);
+    try set(rt, refused, "ack", try prop(rt, try sent.at(rt, 5), "seq"));
+    try set(rt, refused, "errno", number(-95));
+    try deliver(rt, process, refused, undefined_value);
+    try testing.expectEqual(number(-95), try answered.at(rt, 1));
+    _ = try call(rt, cluster, "_getServer", &.{ server, options, answered.record });
+    const shared_reply = object.create_plain_object(rt);
+    try set(rt, shared_reply, "ack", try prop(rt, try sent.at(rt, 6), "seq"));
+    try set(rt, shared_reply, "key", text(rt, "shared"));
+    const connections = try Recorder.init(rt);
+    const shared_handle = object.create_plain_object(rt);
+    try set(rt, shared_handle, "close", closes.record);
+    try set(rt, shared_handle, "onconnection", connections.record);
+    try deliver(rt, process, shared_reply, shared_handle);
+    const accepted = object.create_plain_object(rt);
+    try set(rt, accepted, "act", text(rt, "newconn"));
+    try set(rt, accepted, "key", text(rt, "shared"));
+    try set(rt, accepted, "seq", number(2));
+    try deliver(rt, process, accepted, object.create_plain_object(rt));
+    try testing.expectEqual(@as(f64, 1), try connections.count(rt));
+    _ = try call(rt, shared_handle, "close", &.{});
+    try testing.expectEqual(false_value, try node_shared.call_map(rt, handles, "has", &.{text(rt, "shared")}));
+
+    // worker.disconnect closes the handles left, tells the primary it exits after the
+    // disconnect and disconnects once the primary acknowledges it.
+    _ = try call(rt, cluster, "_getServer", &.{ server, options, answered.record });
+    const last_reply = object.create_plain_object(rt);
+    try set(rt, last_reply, "ack", try prop(rt, try sent.last(rt), "seq"));
+    try set(rt, last_reply, "key", text(rt, "last"));
+    const last_handle = object.create_plain_object(rt);
+    // queueMicrotask as its close calls the close callback later, as a handle does.
+    try set(rt, last_handle, "close", test_runtime.lookup(rt, "queueMicrotask"));
+    try deliver(rt, process, last_reply, last_handle);
+    _ = try call(rt, worker, "disconnect", &.{});
+    _ = try call(rt, worker, "disconnect", &.{});
+    try run_ticks(rt);
+    const told = try sent.last(rt);
+    try expect_text(rt, try prop(rt, told, "act"), "exitedAfterDisconnect");
+    const ack = object.create_plain_object(rt);
+    try set(rt, ack, "ack", try prop(rt, told, "seq"));
+    try deliver(rt, process, ack, undefined_value);
+    try testing.expectEqual(@as(f64, 1), try disconnects.count(rt));
+
+    // The primary's 'disconnect' disconnects at once; destroy tells the primary, then
+    // exits on the disconnect, and a disconnected worker exits at once.
+    const from_primary = object.create_plain_object(rt);
+    try set(rt, from_primary, "act", text(rt, "disconnect"));
+    try deliver(rt, process, from_primary, undefined_value);
+    try set(rt, worker, "state", text(rt, "online"));
+    _ = try call(rt, worker, "destroy", &.{});
+    _ = try call(rt, worker, "destroy", &.{});
+    try expect_text(rt, try prop(rt, worker, "state"), "destroying");
+    const destroyed = try sent.last(rt);
+    const destroy_ack = object.create_plain_object(rt);
+    try set(rt, destroy_ack, "ack", try prop(rt, destroyed, "seq"));
+    try deliver(rt, process, destroy_ack, undefined_value);
+    _ = try call(rt, process, "emit", &.{text(rt, "disconnect")});
+    try testing.expect(try exits.count(rt) >= 1);
+    try set(rt, worker, "state", text(rt, "online"));
+    try set(rt, process, "connected", false_value);
+    _ = try call(rt, worker, "destroy", &.{});
+    // A disconnect the worker did not ask for ends the process.
+    try set(rt, worker, "exitedAfterDisconnect", false_value);
+    const unexpected = ipc_channel.make_closure(rt, cluster_module.child_process_disconnect_body, "", 0, state, worker, undefined_value);
+    _ = try function.call(rt, unexpected, undefined_value, &.{});
 }
