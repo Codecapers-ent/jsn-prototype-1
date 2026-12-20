@@ -2435,6 +2435,17 @@ pub fn poll_child(rt: *Runtime, state: Value, record: Value) Thrown!bool {
         }
     }
     if (!field_bool(rt, record, "exited")) {
+        // The IPC channel is read before the child is reaped, as libuv reads a ready pipe
+        // before the exit it hears from SIGCHLD in node: a child that closed its channel
+        // and then exited gives 'disconnect', on the tick after the channel's end, before
+        // 'exit'. When this read ends the channel, the exit waits for the next step.
+        const ipc = field(rt, record, "ipcChannel");
+        if (ipc != undefined_value and !ipc_channel.is_closed(rt, ipc)) {
+            try ipc_channel.poll(rt, ipc);
+            if (ipc_channel.is_closed(rt, ipc)) {
+                return true;
+            }
+        }
         var exit: platform_module.ChildExit = .{ .exited = false, .code = 0, .signal = 0 };
         const pid: i64 = @intFromFloat(field_number(rt, record, "pid"));
         const waited = platform_module.child_wait(&rt.platform, pid, false, &exit);
