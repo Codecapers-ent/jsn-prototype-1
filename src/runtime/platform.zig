@@ -2002,6 +2002,8 @@ pub const windows_index = struct {
     pub const FreeAddrInfoW: u32 = 99;
     pub const GetNameInfoW: u32 = 100;
     pub const if_nametoindex: u32 = 101;
+    pub const CreateNamedPipeW: u32 = 102;
+    pub const GetStartupInfoW: u32 = 103;
 };
 
 //
@@ -2416,11 +2418,19 @@ pub const windows_imports = [_]ImportedFunction{
         .library = "iphlpapi.dll",
         .name = "if_nametoindex",
     },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreateNamedPipeW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetStartupInfoW",
+    },
 };
 
 comptime {
     assert(macos_imports.len == macos_index.getgrnam + 1);
-    assert(windows_imports.len == windows_index.if_nametoindex + 1);
+    assert(windows_imports.len == windows_index.GetStartupInfoW + 1);
 }
 
 //
@@ -4074,6 +4084,25 @@ pub fn set_group_id(platform: *const Platform, id: u32, effective: bool) ?i32 {
         },
         .windows => {
             return 38;
+        },
+    }
+}
+
+//
+// Returns the descriptor this process reads and writes for the descriptor `index` its parent
+// gave it, such as the IPC channel NODE_CHANNEL_FD names: the index itself on Linux and
+// macOS, and on Windows the handle the C runtime descriptor table of the startup
+// information holds at the index, or -1 when it holds none.
+//
+pub fn inherited_descriptor(platform: *const Platform, index: u32) i64 {
+    switch (platform.os) {
+        .linux, .macos => {
+            return index;
+        },
+        .windows => {
+            const handle = platform_windows.inherited_handle(platform.imports, index) orelse
+                return -1;
+            return @bitCast(handle);
         },
     }
 }

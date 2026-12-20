@@ -137,17 +137,23 @@ pub fn setup_child_process_ipc_channel(
     if (!(fd >= 0 and fd < 1 << 31)) {
         return;
     }
+    // The descriptor the channel is read and written through: the number itself on Linux and
+    // macOS, and on Windows the handle the parent passed at that C runtime descriptor.
+    const descriptor = platform_module.inherited_descriptor(&rt.platform, @intFromFloat(fd));
+    if (descriptor < 0) {
+        return;
+    }
     // A Worker's process: the channel is the Worker's own, which node:worker_threads opens,
     // and the process gets no process.send, as a worker thread has none.
     var buffer: [32]u8 = undefined;
     if (platform_module.environment_variable(&rt.platform, "JSN_WORKER_ENTRY", &buffer) != null) {
-        rt.worker_channel_fd = @intFromFloat(fd);
+        rt.worker_channel_fd = descriptor;
         _ = try object.delete(rt, environment, define.key_of(rt, "JSN_WORKER_ENTRY"));
         return;
     }
     const emitter = try node_shared.state_get(rt, state, "EventEmitter");
     const shared = try ipc_channel.make_shared(rt, index, 1, emitter, process);
-    _ = try ipc_channel.fork_child(rt, shared, @intFromFloat(fd), mode);
+    _ = try ipc_channel.fork_child(rt, shared, descriptor, mode);
 }
 
 //
