@@ -116,6 +116,7 @@ pub const export_names = [_][]const u8{
     "ERR_WORKER_UNSERIALIZABLE_ERROR",
     "ERR_WORKER_INIT_FAILED",
     "ERR_WORKER_INVALID_EXEC_ARGV",
+    "ERR_NOT_BUILDING_SNAPSHOT",
 };
 
 //
@@ -175,6 +176,7 @@ pub const Format = enum(u8) {
     worker_unserializable_error,
     worker_init_failed,
     worker_invalid_exec_argv,
+    not_building_snapshot,
 };
 
 //
@@ -185,7 +187,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 73);
+    assert(export_names.len == 74);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -557,6 +559,10 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
         const made = try make_node_error(rt, state, entry.base, entry.name, entry.format);
         node_shared.state_set(rt, state, entry.name, made);
     }
+    // The error lib/internal/v8/startup_snapshot.js throws when a program not building a
+    // startup snapshot adds a snapshot callback.
+    const not_building = try make_node_error(rt, state, "Error", "ERR_NOT_BUILDING_SNAPSHOT", .not_building_snapshot);
+    node_shared.state_set(rt, state, "ERR_NOT_BUILDING_SNAPSHOT", not_building);
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
     assert(!object.is_constructor(inspect_fn));
@@ -1482,6 +1488,9 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
         },
         .socket_dgram_not_running => {
             return text(rt, "Not running");
+        },
+        .not_building_snapshot => {
+            return text(rt, "Operation cannot be invoked when not building startup snapshot");
         },
         .ip_blocked => {
             return join_pieces(rt, &.{

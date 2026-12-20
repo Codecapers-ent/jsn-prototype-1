@@ -7,10 +7,10 @@
 // DefaultDeserializer, serialize and deserialize, promiseHooks (lib/internal/promise_hooks.js,
 // over hooks the runtime's promises call), queryObjects (lib/internal/heap_utils.js, with
 // node's internal_only_v8 binding walking jsn's heap), GCProfiler (over a binding profiler
-// the collector reports to) and isStringOneByteRepresentation, in the order lib/v8.js's
-// module.exports lists them. The names of lib/v8.js that jsn does not give yet, such as
-// getHeapSnapshot and startCpuProfile, are left out of the exports, so a program reading
-// one gets undefined rather than a function that only pretends.
+// the collector reports to), isStringOneByteRepresentation, startupSnapshot
+// (lib/internal/v8/startup_snapshot.js), getHeapSnapshot and writeHeapSnapshot (a V8
+// .heapsnapshot of jsn's heap), takeCoverage, stopCoverage, the near-heap-limit setters, and
+// startCpuProfile and startHeapProfile, in the order lib/v8.js's module.exports lists them.
 //
 // There is no V8 in a jsn executable. Each figure comes from jsn's garbage-collected heap
 // (heap.zig) and the runtime's own allocator (system-memory.zig) where it has a meaning
@@ -33,7 +33,15 @@ const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const collection_table = @import("../collection-table.zig");
+const date_module = @import("date.zig");
 const node_crypto = @import("node-crypto.zig");
+const node_fs = @import("node-fs.zig");
+const node_globals_process = @import("node-globals-process.zig");
+const program_info = @import("../program-info.zig");
+const property_table = @import("../property-table.zig");
+const symbol_module = @import("../symbol.zig");
+const typed_array_object = @import("../typed-array-object.zig");
 const node_util_types = @import("node-util-types.zig");
 const node_v8_serdes = @import("node-v8-serdes.zig");
 const promise = @import("../promise.zig");
@@ -45,7 +53,7 @@ const Runtime = runtime_state.Runtime;
 const Thrown = runtime_state.Thrown;
 const Value = value_module.Value;
 const argument = define.argument;
-const attribute = @import("../property-table.zig").attribute;
+const attribute = property_table.attribute;
 const undefined_value = value_module.undefined_value;
 
 //
@@ -54,6 +62,7 @@ const undefined_value = value_module.undefined_value;
 //
 pub const export_names = [_][]const u8{
     "cachedDataVersionTag",
+    "getHeapSnapshot",
     "getHeapStatistics",
     "getHeapSpaceStatistics",
     "getHeapCodeStatistics",
@@ -64,11 +73,19 @@ pub const export_names = [_][]const u8{
     "DefaultSerializer",
     "DefaultDeserializer",
     "deserialize",
+    "takeCoverage",
+    "stopCoverage",
     "serialize",
+    "writeHeapSnapshot",
     "promiseHooks",
     "queryObjects",
+    "startupSnapshot",
+    "setHeapSnapshotNearHeapLimit",
+    "setHeapProfileNearHeapLimit",
     "GCProfiler",
     "isStringOneByteRepresentation",
+    "startCpuProfile",
+    "startHeapProfile",
 };
 
 //
@@ -120,6 +137,8 @@ pub fn evaluate_v8(rt: *Runtime, index: u64) Thrown!void {
     const error_names = [_][]const u8{
         "validateString",        "validateOneOf",       "validateFunction", "validateObject",
         "ERR_INVALID_ARG_VALUE", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_STATE", "inspect",
+        "ERR_OUT_OF_RANGE",      "ERR_NOT_BUILDING_SNAPSHOT", "validateNumber", "validateInteger",
+        "validateBoolean",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 0, name);
@@ -129,6 +148,19 @@ pub fn evaluate_v8(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "Buffer", try node_modules.dependency_export(rt, index, 2, "Buffer"));
     node_shared.state_set(rt, state, "FastBuffer", try node_modules.dependency_export(rt, index, 3, "FastBuffer"));
     node_shared.state_set(rt, state, "queryObjectsWarned", value_module.false_value);
+    node_shared.state_set(rt, state, "Readable", try node_modules.dependency_export(rt, index, 4, "Readable"));
+    const flags = [_][]const u8{ "heapSnapshotNearHeapLimitCallbackAdded", "heapProfileNearHeapLimitAdded", "heapProfileRunning" };
+    for (flags) |name| {
+        node_shared.state_set(rt, state, name, value_module.false_value);
+    }
+    node_shared.state_set(rt, state, "diagnosticSequence", as_number(0));
+    node_shared.state_set(rt, state, "nextCpuProfileId", as_number(1));
+    node_shared.state_set(rt, state, "cpuProfilesRunning", as_number(0));
+    node_shared.state_set(rt, state, "cpuProfileStarts", node_shared.make_state(rt));
+    node_shared.state_set(rt, state, "profileHandles", try node_shared.make_weak_map(rt));
+    node_shared.state_set(rt, state, "SyncCPUProfileHandle", make_profile_handle(rt, state, "SyncCPUProfileHandle", profile_handle_body, stop_cpu_profile));
+    node_shared.state_set(rt, state, "SyncHeapProfileHandle", make_profile_handle(rt, state, "SyncHeapProfileHandle", profile_handle_body, stop_heap_profile));
+    node_shared.state_set(rt, state, "HeapSnapshotStream", try make_heap_snapshot_stream(rt, state, try node_shared.state_get(rt, state, "Readable")));
     for (array_buffer_view_types) |name| {
         node_shared.state_set(rt, state, name, try node_shared.read_global(rt, name));
     }
@@ -148,6 +180,7 @@ pub fn evaluate_v8(rt: *Runtime, index: u64) Thrown!void {
     const gc_profiler = try make_gc_profiler(rt, state);
     const functions = [_]struct { name: []const u8, value: Value }{
         .{ .name = "cachedDataVersionTag", .value = make_function(rt, cached_data_version_tag, "cachedDataVersionTag", 0, state) },
+        .{ .name = "getHeapSnapshot", .value = make_function(rt, get_heap_snapshot, "getHeapSnapshot", 1, state) },
         .{ .name = "getHeapStatistics", .value = make_function(rt, get_heap_statistics, "getHeapStatistics", 0, state) },
         .{ .name = "getHeapSpaceStatistics", .value = make_function(rt, get_heap_space_statistics, "getHeapSpaceStatistics", 0, state) },
         .{ .name = "getHeapCodeStatistics", .value = make_function(rt, get_heap_code_statistics, "getHeapCodeStatistics", 0, state) },
@@ -158,11 +191,19 @@ pub fn evaluate_v8(rt: *Runtime, index: u64) Thrown!void {
         .{ .name = "DefaultSerializer", .value = default_serializer },
         .{ .name = "DefaultDeserializer", .value = default_deserializer },
         .{ .name = "deserialize", .value = make_function(rt, deserialize, "deserialize", 1, state) },
+        .{ .name = "takeCoverage", .value = make_function(rt, coverage_noop, "takeCoverage", 0, state) },
+        .{ .name = "stopCoverage", .value = make_function(rt, coverage_noop, "stopCoverage", 0, state) },
         .{ .name = "serialize", .value = make_function(rt, serialize, "serialize", 1, state) },
+        .{ .name = "writeHeapSnapshot", .value = make_function(rt, write_heap_snapshot, "writeHeapSnapshot", 2, state) },
         .{ .name = "promiseHooks", .value = promise_hooks },
         .{ .name = "queryObjects", .value = make_function(rt, query_objects, "queryObjects", 1, state) },
+        .{ .name = "startupSnapshot", .value = make_startup_snapshot(rt, state) },
+        .{ .name = "setHeapSnapshotNearHeapLimit", .value = make_function(rt, set_heap_snapshot_near_heap_limit, "setHeapSnapshotNearHeapLimit", 1, state) },
+        .{ .name = "setHeapProfileNearHeapLimit", .value = make_function(rt, set_heap_profile_near_heap_limit, "setHeapProfileNearHeapLimit", 1, state) },
         .{ .name = "GCProfiler", .value = gc_profiler },
         .{ .name = "isStringOneByteRepresentation", .value = make_function(rt, is_string_one_byte_representation, "isStringOneByteRepresentation", 1, state) },
+        .{ .name = "startCpuProfile", .value = make_function(rt, start_cpu_profile, "startCpuProfile", 1, state) },
+        .{ .name = "startHeapProfile", .value = make_function(rt, start_heap_profile, "startHeapProfile", 1, state) },
     };
     comptime assert(functions.len == export_names.len);
     const exports = object.create_plain_object(rt);
@@ -1345,6 +1386,961 @@ pub fn write_snapshot(writer: anytype, snapshot: GcSnapshot) !void {
         );
     }
     try writer.writeAll("]}");
+}
+
+// --------------------------------------------------------------------------------------
+// startupSnapshot: lib/internal/v8/startup_snapshot.js's namespace
+// --------------------------------------------------------------------------------------
+
+//
+// Makes the startupSnapshot namespace, in its order: addDeserializeCallback,
+// addSerializeCallback, setDeserializeMainFunction and isBuildingSnapshot. A jsn
+// executable never builds a node startup snapshot, so isBuildingSnapshot gives
+// isBuildingSnapshotBuffer[0], which is 0, and the other three throw
+// ERR_NOT_BUILDING_SNAPSHOT before they check their callback, as node does outside
+// --build-snapshot.
+//
+pub fn make_startup_snapshot(rt: *Runtime, state: Value) Value {
+    const namespace = object.create_plain_object(rt);
+    const functions = [_]struct { name: []const u8, body: define.NativeBody, length: u32 }{
+        .{ .name = "addDeserializeCallback", .body = not_building_snapshot, .length = 2 },
+        .{ .name = "addSerializeCallback", .body = not_building_snapshot, .length = 2 },
+        .{ .name = "setDeserializeMainFunction", .body = not_building_snapshot, .length = 2 },
+        .{ .name = "isBuildingSnapshot", .body = is_building_snapshot, .length = 0 },
+    };
+    inline for (functions) |entry| {
+        const made = node_shared.make_plain_function(rt, entry.body, entry.name, entry.length, state);
+        node_shared.define_data(rt, namespace, entry.name, made, attribute.default_data);
+    }
+    return namespace;
+}
+
+//
+// isBuildingSnapshot(): isBuildingSnapshotBuffer[0], 0 in a program that is not building a
+// startup snapshot, which no jsn executable is.
+//
+pub fn is_building_snapshot(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    return node_shared.finish_construct(made, as_number(0));
+}
+
+//
+// addDeserializeCallback, addSerializeCallback and setDeserializeMainFunction:
+// throwIfNotBuildingSnapshot() comes first in each, and throws ERR_NOT_BUILDING_SNAPSHOT.
+//
+pub fn not_building_snapshot(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const constructor = try node_shared.state_get(rt, state, "ERR_NOT_BUILDING_SNAPSHOT");
+    return node_shared.throw_node_error(rt, constructor, &.{});
+}
+
+// --------------------------------------------------------------------------------------
+// Validators lib/v8.js and its helpers use that node:internal/errors does not export
+// --------------------------------------------------------------------------------------
+
+//
+// Throws ERR_OUT_OF_RANGE(name, range, value) with `range` as text.
+//
+pub fn throw_out_of_range(rt: *Runtime, state: Value, name: []const u8, range: []const u8, value: Value) Thrown {
+    const constructor = try node_shared.state_get(rt, state, "ERR_OUT_OF_RANGE");
+    return node_shared.throw_node_error(rt, constructor, &.{ node_shared.text_value(rt, name), string.string_from_wtf8(rt, range), value });
+}
+
+//
+// Throws ERR_INVALID_ARG_TYPE(name, 'number', value).
+//
+pub fn throw_not_number(rt: *Runtime, state: Value, name: []const u8, value: Value) Thrown {
+    const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+    return node_shared.throw_node_error(rt, constructor, &.{ node_shared.text_value(rt, name), node_shared.text_value(rt, "number"), value });
+}
+
+//
+// node's validateUint32(value, name, positive): a number, an integer, and from 0, or 1 when
+// positive, to 4294967295.
+//
+pub fn validate_uint32(rt: *Runtime, state: Value, value: Value, name: []const u8, positive: bool) Thrown!void {
+    if (!value_module.is_number(value)) {
+        return throw_not_number(rt, state, name, value);
+    }
+    const given = value_module.to_number_unchecked(value);
+    if (!std.math.isFinite(given) or given != @trunc(given)) {
+        return throw_out_of_range(rt, state, name, "an integer", value);
+    }
+    const min: f64 = if (positive) 1 else 0;
+    if (given < min or given > 4294967295) {
+        const range = if (positive) ">= 1 && <= 4294967295" else ">= 0 && <= 4294967295";
+        return throw_out_of_range(rt, state, name, range, value);
+    }
+}
+
+//
+// node's validateInt32(value, name, min): a number, an integer, and from `min` to
+// 2147483647.
+//
+pub fn validate_int32(rt: *Runtime, state: Value, value: Value, name: []const u8, min: i64) Thrown!void {
+    if (!value_module.is_number(value)) {
+        return throw_not_number(rt, state, name, value);
+    }
+    const given = value_module.to_number_unchecked(value);
+    if (!std.math.isFinite(given) or given != @trunc(given)) {
+        return throw_out_of_range(rt, state, name, "an integer", value);
+    }
+    if (given < @as(f64, @floatFromInt(min)) or given > 2147483647) {
+        var buffer: [64]u8 = undefined;
+        const range = std.fmt.bufPrint(&buffer, ">= {d} && <= 2147483647", .{min}) catch unreachable;
+        return throw_out_of_range(rt, state, name, range, value);
+    }
+}
+
+//
+// Calls one of node:internal/errors' validators the module state holds.
+//
+pub fn call_validator(rt: *Runtime, state: Value, validator: []const u8, arguments: []const Value) Thrown!void {
+    const function_value = try node_shared.state_get(rt, state, validator);
+    _ = try function.call(rt, function_value, undefined_value, arguments);
+}
+
+// --------------------------------------------------------------------------------------
+// setHeapSnapshotNearHeapLimit, setHeapProfileNearHeapLimit, takeCoverage, stopCoverage
+// --------------------------------------------------------------------------------------
+
+//
+// setHeapSnapshotNearHeapLimit(limit): checks limit with validateUint32(limit, 'limit',
+// true), then, the first time and when --heapsnapshot-near-heap-limit gave none, asks for
+// up to `limit` snapshots near the heap limit. jsn's heap has no limit of its own, so the
+// callback that would write them never runs; the request is kept in the module state.
+//
+pub fn set_heap_snapshot_near_heap_limit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const limit = argument(call, 0);
+    try validate_uint32(rt, state, limit, "limit", true);
+    // getOptionValue('--heapsnapshot-near-heap-limit') is 0: jsn takes no such option.
+    if (try node_shared.state_get(rt, state, "heapSnapshotNearHeapLimitCallbackAdded") == value_module.true_value) {
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    node_shared.state_set(rt, state, "heapSnapshotNearHeapLimitCallbackAdded", value_module.true_value);
+    node_shared.state_set(rt, state, "heapSnapshotNearHeapLimit", limit);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// setHeapProfileNearHeapLimit(limit): checks limit as setHeapSnapshotNearHeapLimit does and,
+// the first time, asks for a heap profile near the heap limit, which jsn, whose heap has
+// no limit, keeps but never takes.
+//
+pub fn set_heap_profile_near_heap_limit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const limit = argument(call, 0);
+    try validate_uint32(rt, state, limit, "limit", true);
+    if (try node_shared.state_get(rt, state, "heapProfileNearHeapLimitAdded") == value_module.true_value) {
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    node_shared.state_set(rt, state, "heapProfileNearHeapLimit", limit);
+    node_shared.state_set(rt, state, "heapProfileNearHeapLimitAdded", value_module.true_value);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// takeCoverage() and stopCoverage(): node's profiler binding writes the coverage V8 has
+// gathered when NODE_V8_COVERAGE names a directory, and does nothing otherwise. A jsn
+// executable gathers no source coverage, so both do nothing.
+//
+pub fn coverage_noop(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+// --------------------------------------------------------------------------------------
+// startCpuProfile and startHeapProfile
+// --------------------------------------------------------------------------------------
+
+//
+// V8's kMaxSimultaneousProfiles: starting one more CPU profile throws
+// ERR_CPU_PROFILE_TOO_MANY.
+//
+pub const cpu_profiles_max: u32 = 100;
+
+//
+// Makes a class of a profile handle: a constructor and stop and [Symbol.dispose] on its
+// prototype, its private fields kept in a WeakMap of the module state.
+//
+pub fn make_profile_handle(
+    rt: *Runtime,
+    state: Value,
+    name: []const u8,
+    comptime body: define.NativeBody,
+    comptime stop: define.NativeBody,
+) Value {
+    const prototype = object.create_plain_object(rt);
+    const made = node_shared.create_class(rt, body, name, 0, prototype, 0, state);
+    _ = node_shared.define_method_on(rt, prototype, "stop", stop, 0, state, false);
+    const dispose_key = runtime_state.well_known_symbol(rt, .dispose);
+    const dispose = define.create_function(rt, gc_profiler_dispose, define.symbol_function_name(rt, dispose_key, ""), 0);
+    define.slots_of(dispose)[0] = state;
+    object.define_property_with_attributes(rt, prototype, dispose_key, dispose, attribute.writable | attribute.configurable);
+    return made;
+}
+
+//
+// The SyncCPUProfileHandle and SyncHeapProfileHandle constructors: the handle, with
+// #stopped false and, for a CPU profile, #id the profile's id.
+//
+pub fn profile_handle_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(rt, call, "SyncProfileHandle");
+    const state = node_shared.state_of(call);
+    const prototype = try node_shared.prototype_from_new_target(rt, call, runtime_state.intrinsic(rt, .object_prototype));
+    const made = object.create_object(rt, prototype);
+    const fields = node_shared.make_state(rt);
+    node_shared.state_set(rt, fields, "id", argument(call, 0));
+    node_shared.state_set(rt, fields, "stopped", value_module.false_value);
+    const handles = try node_shared.state_get(rt, state, "profileHandles");
+    _ = try node_shared.call_weak_map(rt, handles, "set", &.{ made, fields });
+    return made;
+}
+
+//
+// Reads a handle's private fields, throwing what reading #stopped throws on an object the
+// class did not make.
+//
+pub fn handle_fields(rt: *Runtime, state: Value, this: Value) Thrown!Value {
+    const handles = try node_shared.state_get(rt, state, "profileHandles");
+    if (value_module.is_object(this)) {
+        const held = try node_shared.call_weak_map(rt, handles, "get", &.{this});
+        if (held != undefined_value) {
+            return held;
+        }
+    }
+    return @import("../errors.zig").throw_type_error(rt, "Cannot read private member #stopped from an object whose class did not declare it");
+}
+
+//
+// startCpuProfile(options): normalizeCpuProfileOptions checks options.sampleInterval, in
+// milliseconds from 0 to 0x7FFFFFFF microseconds, and options.maxBufferSize, from 1 to
+// 0xFFFFFFFF samples, then the binding starts a profile, throwing
+// ERR_CPU_PROFILE_TOO_MANY past V8's hundred at once, and the id goes into a
+// SyncCPUProfileHandle.
+//
+pub fn start_cpu_profile(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    var options = argument(call, 0);
+    if (options == undefined_value) {
+        options = object.create_plain_object(rt);
+    }
+    try call_validator(rt, state, "validateObject", &.{ options, node_shared.text_value(rt, "options") });
+    const sample_interval = try node_shared.property(rt, options, "sampleInterval");
+    const max_buffer_size = try node_shared.property(rt, options, "maxBufferSize");
+    if (sample_interval != undefined_value) {
+        try call_validator(rt, state, "validateNumber", &.{ sample_interval, node_shared.text_value(rt, "options.sampleInterval"), as_number(0), as_number(@as(f64, 0x7FFFFFFF) / 1000) });
+    }
+    if (max_buffer_size != undefined_value) {
+        try call_validator(rt, state, "validateNumber", &.{ max_buffer_size, node_shared.text_value(rt, "options.maxBufferSize"), as_number(1), as_number(0xFFFF_FFFF) });
+    }
+    const running: u32 = @intFromFloat(value_module.to_number_unchecked(try node_shared.state_get(rt, state, "cpuProfilesRunning")));
+    if (running >= cpu_profiles_max) {
+        return node_crypto.throw_coded_error(rt, "Error", "ERR_CPU_PROFILE_TOO_MANY", "There are too many CPU profiles");
+    }
+    const id = value_module.to_number_unchecked(try node_shared.state_get(rt, state, "nextCpuProfileId"));
+    node_shared.state_set(rt, state, "nextCpuProfileId", as_number(id + 1));
+    node_shared.state_set(rt, state, "cpuProfilesRunning", as_number(@floatFromInt(running + 1)));
+    const starts = try node_shared.state_get(rt, state, "cpuProfileStarts");
+    const now = platform_module.monotonic_nanoseconds(&rt.platform) / std.time.ns_per_us;
+    try object.set_property(rt, starts, object.key_from_number(rt, id), as_number(@floatFromInt(now)));
+    const handle_class = try node_shared.state_get(rt, state, "SyncCPUProfileHandle");
+    const handle = try function.construct(rt, handle_class, &.{as_number(id)}, handle_class);
+    return node_shared.finish_construct(made, handle);
+}
+
+//
+// SyncCPUProfileHandle.prototype.stop(): undefined once stopped, and otherwise the JSON
+// of the profile V8's CpuProfile::Serialize writes: nodes, startTime, endTime, samples
+// and timeDeltas, in microseconds. jsn has no sampling profiler, so the profile holds
+// the root node only and no samples.
+//
+pub fn stop_cpu_profile(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const fields = try handle_fields(rt, state, call.this);
+    if (try node_shared.state_get(rt, fields, "stopped") == value_module.true_value) {
+        return undefined_value;
+    }
+    node_shared.state_set(rt, fields, "stopped", value_module.true_value);
+    const id = try node_shared.state_get(rt, fields, "id");
+    const starts = try node_shared.state_get(rt, state, "cpuProfileStarts");
+    const key = object.key_from_number(rt, value_module.to_number_unchecked(id));
+    const start = try object.get_property(rt, starts, key);
+    if (start == undefined_value) {
+        return node_crypto.throw_coded_error(rt, "Error", "ERR_CPU_PROFILE_NOT_STARTED", "CPU profile not started");
+    }
+    _ = try object.delete(rt, starts, key);
+    const running = value_module.to_number_unchecked(try node_shared.state_get(rt, state, "cpuProfilesRunning"));
+    node_shared.state_set(rt, state, "cpuProfilesRunning", as_number(running - 1));
+    const end = platform_module.monotonic_nanoseconds(&rt.platform) / std.time.ns_per_us;
+    var buffer: [512]u8 = undefined;
+    const text = std.fmt.bufPrint(
+        &buffer,
+        "{{\"nodes\":[{{\"id\":1,\"hitCount\":0,\"callFrame\":{{\"functionName\":\"(root)\",\"lineNumber\":-1,\"columnNumber\":-1,\"scriptId\":0,\"url\":\"\"}},\"children\":[]}}],\"startTime\":{d},\"endTime\":{d},\"samples\":[],\"timeDeltas\":[]}}",
+        .{ value_module.to_number_unchecked(start), end },
+    ) catch unreachable;
+    return string.string_from_latin1(rt, text);
+}
+
+//
+// startHeapProfile(options): normalizeHeapProfileOptions checks sampleInterval (an integer
+// from 1, 512 KiB by default), stackDepth (an int32 from 0, 16 by default), forceGC,
+// includeObjectsCollectedByMajorGC and includeObjectsCollectedByMinorGC (booleans, false
+// by default), then the binding starts the sampling heap profiler, throwing
+// ERR_HEAP_PROFILE_HAVE_BEEN_STARTED when it runs already, and gives a
+// SyncHeapProfileHandle.
+//
+pub fn start_heap_profile(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    var options = argument(call, 0);
+    if (options == undefined_value) {
+        options = object.create_plain_object(rt);
+    }
+    try call_validator(rt, state, "validateObject", &.{ options, node_shared.text_value(rt, "options") });
+    const defaults = [_]struct { name: []const u8, value: Value }{
+        .{ .name = "sampleInterval", .value = as_number(512 * 1024) },
+        .{ .name = "stackDepth", .value = as_number(16) },
+        .{ .name = "forceGC", .value = value_module.false_value },
+        .{ .name = "includeObjectsCollectedByMajorGC", .value = value_module.false_value },
+        .{ .name = "includeObjectsCollectedByMinorGC", .value = value_module.false_value },
+    };
+    var given: [defaults.len]Value = undefined;
+    for (defaults, 0..) |entry, index| {
+        given[index] = try node_shared.property(rt, options, entry.name);
+        if (given[index] == undefined_value) {
+            given[index] = entry.value;
+        }
+    }
+    try call_validator(rt, state, "validateInteger", &.{ given[0], node_shared.text_value(rt, "options.sampleInterval"), as_number(1) });
+    try validate_int32(rt, state, given[1], "options.stackDepth", 0);
+    try call_validator(rt, state, "validateBoolean", &.{ given[2], node_shared.text_value(rt, "options.forceGC") });
+    try call_validator(rt, state, "validateBoolean", &.{ given[3], node_shared.text_value(rt, "options.includeObjectsCollectedByMajorGC") });
+    try call_validator(rt, state, "validateBoolean", &.{ given[4], node_shared.text_value(rt, "options.includeObjectsCollectedByMinorGC") });
+    if (try node_shared.state_get(rt, state, "heapProfileRunning") == value_module.true_value) {
+        return node_crypto.throw_coded_error(rt, "Error", "ERR_HEAP_PROFILE_HAVE_BEEN_STARTED", "Heap profile has been started");
+    }
+    node_shared.state_set(rt, state, "heapProfileRunning", value_module.true_value);
+    const handle_class = try node_shared.state_get(rt, state, "SyncHeapProfileHandle");
+    const handle = try function.construct(rt, handle_class, &.{}, handle_class);
+    return node_shared.finish_construct(made, handle);
+}
+
+//
+// SyncHeapProfileHandle.prototype.stop(): undefined once stopped, and otherwise the JSON
+// node's SerializeHeapProfile writes of V8's sampling heap profile: the samples and the
+// head of the allocation tree. jsn takes no allocation samples, so the tree is the root
+// alone, as V8's is when nothing was sampled; with no profile running it throws
+// ERR_HEAP_PROFILE_NOT_STARTED.
+//
+pub fn stop_heap_profile(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const fields = try handle_fields(rt, state, call.this);
+    if (try node_shared.state_get(rt, fields, "stopped") == value_module.true_value) {
+        return undefined_value;
+    }
+    node_shared.state_set(rt, fields, "stopped", value_module.true_value);
+    if (try node_shared.state_get(rt, state, "heapProfileRunning") != value_module.true_value) {
+        return node_crypto.throw_coded_error(rt, "Error", "ERR_HEAP_PROFILE_NOT_STARTED", "heap profile not started");
+    }
+    node_shared.state_set(rt, state, "heapProfileRunning", value_module.false_value);
+    return string.string_from_latin1(rt, "{\"samples\":[],\"head\":{\"selfSize\":0,\"selfCount\":0,\"id\":1,\"callFrame\":{\"scriptId\":0,\"lineNumber\":-1,\"columnNumber\":-1,\"functionName\":\"(root)\",\"url\":\"\"},\"children\":[]}}");
+}
+
+// --------------------------------------------------------------------------------------
+// Heap snapshots: getHeapSnapshot and writeHeapSnapshot
+// --------------------------------------------------------------------------------------
+
+//
+// getHeapSnapshotOptions(options): checks options and its exposeInternals and
+// exposeNumericValues, booleans that are false by default, as lib/internal/heap_utils.js
+// does. jsn's snapshot has no internal nodes to expose, and no numbers in the heap.
+//
+pub fn check_heap_snapshot_options(rt: *Runtime, state: Value, given: Value) Thrown!void {
+    var options = given;
+    if (options == undefined_value) {
+        options = object.create_plain_object(rt);
+    }
+    try call_validator(rt, state, "validateObject", &.{ options, node_shared.text_value(rt, "options") });
+    for ([_][]const u8{ "exposeInternals", "exposeNumericValues" }) |name| {
+        var value = try node_shared.property(rt, options, name);
+        if (value == undefined_value) {
+            value = value_module.false_value;
+        }
+        var buffer: [32]u8 = undefined;
+        const label = std.fmt.bufPrint(&buffer, "options.{s}", .{name}) catch unreachable;
+        try call_validator(rt, state, "validateBoolean", &.{ value, node_shared.text_value(rt, label) });
+    }
+}
+
+//
+// V8's heap snapshot node types, in node_types' order.
+//
+pub const NodeType = enum(u8) {
+    hidden,
+    array,
+    string,
+    object,
+    code,
+    closure,
+    regexp,
+    number,
+    native,
+    synthetic,
+    concatenated_string,
+    sliced_string,
+    symbol,
+    bigint,
+    object_shape,
+};
+
+//
+// V8's heap snapshot edge types, in edge_types' order.
+//
+pub const EdgeType = enum(u8) {
+    context,
+    element,
+    property,
+    internal,
+    hidden,
+    shortcut,
+    weak,
+};
+
+//
+// One edge of the snapshot graph: its type, its name (a string index) or element index,
+// and the node it leads to.
+//
+pub const SnapshotEdge = struct {
+    edge_type: EdgeType,
+    name_or_index: u64,
+    to: u32,
+};
+
+//
+// One node: its type, name (a string index), size, and where its edges start.
+//
+pub const SnapshotNode = struct {
+    node_type: NodeType,
+    name: u32,
+    self_size: u64,
+    first_edge: u32,
+    edge_count: u32,
+};
+
+//
+// Builds V8's .heapsnapshot JSON of the values jsn's heap holds, as V8's
+// HeapSnapshotJSONSerializer writes it, from the graph a walk from the roots finds: a
+// synthetic root, "(GC roots)" under it, the global object and "(Module bindings)",
+// which holds the program's module-level bindings, then every object, string, symbol
+// and BigInt they reach. An object's edges are its own properties (accessors as "get"
+// and "set" edges), its elements, its prototype as __proto__, and the internal values of
+// wrappers, collections, views and RegExps. jsn keeps no heap numbers and no machine code
+// in its heap, so there are no number or code nodes.
+//
+pub const SnapshotBuilder = struct {
+    rt: *Runtime,
+    gpa: std.mem.Allocator,
+    nodes: std.ArrayList(SnapshotNode) = .empty,
+    values: std.ArrayList(Value) = .empty,
+    edges: std.ArrayList(SnapshotEdge) = .empty,
+    strings: std.ArrayList([]const u8) = .empty,
+    string_indexes: std.StringHashMapUnmanaged(u32) = .empty,
+    node_of_value: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+
+    pub fn deinit(self: *SnapshotBuilder) void {
+        for (self.strings.items) |text| {
+            self.gpa.free(text);
+        }
+        self.strings.deinit(self.gpa);
+        self.string_indexes.deinit(self.gpa);
+        self.nodes.deinit(self.gpa);
+        self.values.deinit(self.gpa);
+        self.edges.deinit(self.gpa);
+        self.node_of_value.deinit(self.gpa);
+    }
+
+    fn oom(self: *SnapshotBuilder) noreturn {
+        runtime_state.fatal(self.rt, "Fatal: the runtime ran out of memory.");
+    }
+
+    //
+    // The index of `text` in the strings table, adding it the first time.
+    //
+    pub fn intern(self: *SnapshotBuilder, text: []const u8) u32 {
+        if (self.string_indexes.get(text)) |index| {
+            return index;
+        }
+        const copy = self.gpa.dupe(u8, text) catch self.oom();
+        const index: u32 = @intCast(self.strings.items.len);
+        self.strings.append(self.gpa, copy) catch self.oom();
+        self.string_indexes.put(self.gpa, copy, index) catch self.oom();
+        return index;
+    }
+
+    //
+    // The index of a string value's UTF-8 text in the strings table.
+    //
+    pub fn intern_value(self: *SnapshotBuilder, text: Value) u32 {
+        var bytes: std.ArrayList(u8) = .empty;
+        defer bytes.deinit(self.gpa);
+        string.append_utf8(self.rt, &bytes, self.gpa, text, true) catch self.oom();
+        return self.intern(bytes.items);
+    }
+
+    //
+    // Adds a node standing for `value`, or a synthetic one when it is undefined.
+    //
+    pub fn add_node(self: *SnapshotBuilder, node_type: NodeType, name: u32, self_size: u64, value: Value) u32 {
+        const index: u32 = @intCast(self.nodes.items.len);
+        self.nodes.append(self.gpa, .{ .node_type = node_type, .name = name, .self_size = self_size, .first_edge = 0, .edge_count = 0 }) catch self.oom();
+        self.values.append(self.gpa, value) catch self.oom();
+        if (value != undefined_value) {
+            self.node_of_value.put(self.gpa, value, index) catch self.oom();
+        }
+        return index;
+    }
+
+    //
+    // Returns the node of a value the snapshot shows, adding it when it is new, or null for
+    // a value that is no heap object, string, symbol or BigInt.
+    //
+    pub fn node_for(self: *SnapshotBuilder, value: Value) Thrown!?u32 {
+        if (!value_module.is_object(value) and !value_module.is_string(value) and !value_module.is_symbol(value) and !value_module.is_bigint(value)) {
+            return null;
+        }
+        if (self.node_of_value.get(value)) |index| {
+            return index;
+        }
+        const rt = self.rt;
+        const cell = value_module.pointer_of(value);
+        const size = heap_module.size_of_cell(&rt.heap, cell);
+        if (value_module.is_string(value)) {
+            const header: *const heap_module.CellHeader = @ptrFromInt(cell);
+            const node_type: NodeType = if (header.kind == .rope) .concatenated_string else .string;
+            return self.add_node(node_type, self.intern_value(value), size, value);
+        }
+        if (value_module.is_symbol(value)) {
+            return self.add_node(.symbol, self.intern("symbol"), size, value);
+        }
+        if (value_module.is_bigint(value)) {
+            return self.add_node(.bigint, self.intern("bigint"), size, value);
+        }
+        const class = object_layout.class_of(value);
+        if (object.is_callable(value)) {
+            var name = self.intern("");
+            var descriptor: object.PropertyDescriptor = .{};
+            if (object.ordinary_get_own_property(rt, value, runtime_state.name_value(rt, .name), &descriptor) and value_module.is_string(descriptor.value)) {
+                name = self.intern_value(descriptor.value);
+            }
+            return self.add_node(.closure, name, size, value);
+        }
+        if (class == .regexp) {
+            return self.add_node(.regexp, self.intern_value(object_layout.layout_of(object_layout.RegExpObject, value).source), size, value);
+        }
+        if (class == .array) {
+            return self.add_node(.object, self.intern("Array"), size, value);
+        }
+        return self.add_node(.object, self.intern_value(constructor_name(rt, value)), size, value);
+    }
+
+    //
+    // Adds an edge from the node being expanded.
+    //
+    pub fn add_edge(self: *SnapshotBuilder, edge_type: EdgeType, name_or_index: u64, to: u32) void {
+        self.edges.append(self.gpa, .{ .edge_type = edge_type, .name_or_index = name_or_index, .to = to }) catch self.oom();
+    }
+
+    //
+    // Adds a named edge to `value`'s node, when the snapshot shows it.
+    //
+    pub fn edge_to(self: *SnapshotBuilder, edge_type: EdgeType, name: []const u8, value: Value) Thrown!void {
+        if (try self.node_for(value)) |to| {
+            self.add_edge(edge_type, self.intern(name), to);
+        }
+    }
+
+    //
+    // Adds the edge of a property key to `value`'s node: an element edge for an index,
+    // a property edge named by the string or by Symbol(description) otherwise, with
+    // `prefix` before the name for an accessor's getter or setter.
+    //
+    pub fn property_edge(self: *SnapshotBuilder, key: Value, value: Value, prefix: []const u8) Thrown!void {
+        const to = try self.node_for(value) orelse return;
+        if (object.index_of_key(key)) |index| {
+            if (prefix.len == 0) {
+                self.add_edge(.element, index, to);
+                return;
+            }
+        }
+        var bytes: std.ArrayList(u8) = .empty;
+        defer bytes.deinit(self.gpa);
+        bytes.appendSlice(self.gpa, prefix) catch self.oom();
+        if (value_module.is_symbol(key)) {
+            bytes.appendSlice(self.gpa, "Symbol(") catch self.oom();
+            const description = symbol_module.description_of(key);
+            if (value_module.is_string(description)) {
+                string.append_utf8(self.rt, &bytes, self.gpa, description, true) catch self.oom();
+            }
+            bytes.appendSlice(self.gpa, ")") catch self.oom();
+        } else {
+            string.append_utf8(self.rt, &bytes, self.gpa, object.key_to_value(self.rt, key), true) catch self.oom();
+        }
+        self.add_edge(.property, self.intern(bytes.items), to);
+    }
+
+    //
+    // Adds the edges of node `index`, the object or synthetic node at that place.
+    //
+    pub fn expand(self: *SnapshotBuilder, index: u32) Thrown!void {
+        const value = self.values.items[index];
+        self.nodes.items[index].first_edge = @intCast(self.edges.items.len);
+        defer self.nodes.items[index].edge_count = @as(u32, @intCast(self.edges.items.len)) - self.nodes.items[index].first_edge;
+        if (!value_module.is_object(value)) {
+            return;
+        }
+        const layout = object_layout.object_of(value);
+        if (layout.properties != 0) {
+            const entries = property_table.entries_of(layout.properties);
+            const used = property_table.header_of(layout.properties).used;
+            for (entries[0..used]) |entry| {
+                if (entry.key == value_module.empty_value or !object.is_property_key(entry.key)) {
+                    continue;
+                }
+                if (entry.attributes & attribute.accessor != 0) {
+                    try self.property_edge(entry.key, entry.value, "get ");
+                    try self.property_edge(entry.key, entry.setter, "set ");
+                } else {
+                    try self.property_edge(entry.key, entry.value, "");
+                }
+            }
+        }
+        const class = object_layout.class_of(value);
+        if ((class == .array) and array.is_dense(value)) {
+            for (array.dense_elements_of(value), 0..) |element, element_index| {
+                if (try self.node_for(element)) |to| {
+                    self.add_edge(.element, element_index, to);
+                }
+            }
+        }
+        switch (class) {
+            .boolean_wrapper, .number_wrapper, .string_wrapper, .symbol_wrapper, .bigint_wrapper => {
+                try self.edge_to(.internal, "value", object_layout.layout_of(object_layout.WrapperObject, value).primitive);
+            },
+            .regexp => try self.edge_to(.internal, "source", object_layout.layout_of(object_layout.RegExpObject, value).source),
+            .typed_array => try self.edge_to(.internal, "buffer", typed_array_object.typed_array_of(value).buffer),
+            .data_view => try self.edge_to(.internal, "buffer", @import("data-view.zig").data_view_of(value).buffer),
+            .map, .set => {
+                const pairs = collection_table.pairs_of(collection_table.table_of(value));
+                var position: usize = 0;
+                var element_index: u64 = 0;
+                while (position + 1 < pairs.len) : (position += 2) {
+                    if (pairs[position] == value_module.empty_value) {
+                        continue;
+                    }
+                    if (try self.node_for(pairs[position])) |to| {
+                        self.add_edge(.element, element_index, to);
+                    }
+                    element_index += 1;
+                    if (class == .map) {
+                        if (try self.node_for(pairs[position + 1])) |to| {
+                            self.add_edge(.element, element_index, to);
+                        }
+                        element_index += 1;
+                    }
+                }
+            },
+            else => {},
+        }
+        if (class != .proxy) {
+            try self.edge_to(.property, "__proto__", layout.prototype);
+        }
+    }
+
+    //
+    // Walks the graph from the roots, expanding each node once.
+    //
+    pub fn build(self: *SnapshotBuilder) Thrown!void {
+        const rt = self.rt;
+        _ = self.intern("<dummy>");
+        const root = self.add_node(.synthetic, self.intern(""), 0, undefined_value);
+        const gc_roots = self.add_node(.synthetic, self.intern("(GC roots)"), 0, undefined_value);
+        const bindings = self.add_node(.synthetic, self.intern("(Module bindings)"), 0, undefined_value);
+        const global = try self.node_for(runtime_state.intrinsic(rt, .global_object));
+        // The root: the GC roots and a shortcut to the global object, as V8's.
+        self.nodes.items[root].first_edge = @intCast(self.edges.items.len);
+        self.add_edge(.element, 1, gc_roots);
+        if (global) |node| {
+            self.add_edge(.shortcut, self.intern("global"), node);
+        }
+        self.nodes.items[root].edge_count = @as(u32, @intCast(self.edges.items.len)) - self.nodes.items[root].first_edge;
+        self.nodes.items[gc_roots].first_edge = @intCast(self.edges.items.len);
+        self.add_edge(.element, 1, bindings);
+        if (global) |node| {
+            self.add_edge(.element, 2, node);
+        }
+        self.nodes.items[gc_roots].edge_count = @as(u32, @intCast(self.edges.items.len)) - self.nodes.items[gc_roots].first_edge;
+        self.nodes.items[bindings].first_edge = @intCast(self.edges.items.len);
+        if (rt.program) |program| {
+            for (program_info.globals_of(program), 0..) |word, binding_index| {
+                if (word == value_module.empty_value) {
+                    continue;
+                }
+                if (try self.node_for(word)) |to| {
+                    self.add_edge(.element, binding_index + 1, to);
+                }
+            }
+        }
+        self.nodes.items[bindings].edge_count = @as(u32, @intCast(self.edges.items.len)) - self.nodes.items[bindings].first_edge;
+        // Expanding a node adds the nodes it reaches after it, so this walks them all.
+        var index: u32 = 3;
+        while (index < self.nodes.items.len) : (index += 1) {
+            try self.expand(index);
+        }
+    }
+
+    //
+    // Writes the snapshot's JSON, in V8's order: snapshot, nodes, edges,
+    // trace_function_infos, trace_tree, samples, locations and strings. Node ids are odd
+    // numbers in the order the walk found the nodes, from 1.
+    //
+    pub fn write(self: *SnapshotBuilder, out: *std.ArrayList(u8)) !void {
+        const gpa = self.gpa;
+        try out.appendSlice(gpa, "{\"snapshot\":{\"meta\":{\"node_fields\":[\"type\",\"name\",\"id\",\"self_size\",\"edge_count\",\"detachedness\"],\"node_types\":[[\"hidden\",\"array\",\"string\",\"object\",\"code\",\"closure\",\"regexp\",\"number\",\"native\",\"synthetic\",\"concatenated string\",\"sliced string\",\"symbol\",\"bigint\",\"object shape\"],\"string\",\"number\",\"number\",\"number\",\"number\"],\"edge_fields\":[\"type\",\"name_or_index\",\"to_node\"],\"edge_types\":[[\"context\",\"element\",\"property\",\"internal\",\"hidden\",\"shortcut\",\"weak\"],\"string_or_number\",\"node\"],\"trace_function_info_fields\":[\"function_id\",\"name\",\"script_name\",\"script_id\",\"line\",\"column\"],\"trace_node_fields\":[\"id\",\"function_info_index\",\"count\",\"size\",\"children\"],\"sample_fields\":[\"timestamp_us\",\"last_assigned_id\"],\"location_fields\":[\"object_index\",\"script_id\",\"line\",\"column\"]},");
+        try out.print(gpa, "\"node_count\":{d},\"edge_count\":{d},\"trace_function_count\":0,\"extra_native_bytes\":0}},\n\"nodes\":[", .{ self.nodes.items.len, self.edges.items.len });
+        for (self.nodes.items, 0..) |node, index| {
+            if (index > 0) {
+                try out.appendSlice(gpa, ",\n");
+            }
+            try out.print(gpa, "{d},{d},{d},{d},{d},0", .{ @intFromEnum(node.node_type), node.name, index * 2 + 1, node.self_size, node.edge_count });
+        }
+        try out.appendSlice(gpa, "],\n\"edges\":[");
+        for (self.edges.items, 0..) |edge, index| {
+            if (index > 0) {
+                try out.appendSlice(gpa, ",\n");
+            }
+            try out.print(gpa, "{d},{d},{d}", .{ @intFromEnum(edge.edge_type), edge.name_or_index, @as(u64, edge.to) * 6 });
+        }
+        try out.appendSlice(gpa, "],\n\"trace_function_infos\":[],\n\"trace_tree\":[],\n\"samples\":[],\n\"locations\":[],\n\"strings\":[");
+        for (self.strings.items, 0..) |text, index| {
+            if (index > 0) {
+                try out.appendSlice(gpa, ",\n");
+            }
+            try write_json_string(out, gpa, text);
+        }
+        try out.appendSlice(gpa, "]}");
+    }
+};
+
+//
+// Writes `text`, UTF-8, as a JSON string.
+//
+pub fn write_json_string(out: *std.ArrayList(u8), gpa: std.mem.Allocator, text: []const u8) !void {
+    try out.append(gpa, '"');
+    for (text) |byte| {
+        switch (byte) {
+            '"' => try out.appendSlice(gpa, "\\\""),
+            '\\' => try out.appendSlice(gpa, "\\\\"),
+            '\n' => try out.appendSlice(gpa, "\\n"),
+            '\r' => try out.appendSlice(gpa, "\\r"),
+            '\t' => try out.appendSlice(gpa, "\\t"),
+            0...8, 11, 12, 14...31 => try out.print(gpa, "\\u{x:0>4}", .{byte}),
+            else => try out.append(gpa, byte),
+        }
+    }
+    try out.append(gpa, '"');
+}
+
+//
+// Returns the name V8 gives an object's node: the name of the constructor found as an own
+// data property of the object or a prototype, read without running a getter or a trap, or
+// "Object".
+//
+pub fn constructor_name(rt: *Runtime, value: Value) Value {
+    var current = value;
+    var depth: u32 = 0;
+    while (value_module.is_object(current) and depth < 1000) : (depth += 1) {
+        if (object_layout.class_of(current) == .proxy) {
+            break;
+        }
+        var descriptor: object.PropertyDescriptor = .{};
+        if (object.ordinary_get_own_property(rt, current, runtime_state.name_value(rt, .constructor), &descriptor)) {
+            if (object.is_data_descriptor(&descriptor) and value_module.is_object(descriptor.value)) {
+                var name_descriptor: object.PropertyDescriptor = .{};
+                if (object.ordinary_get_own_property(rt, descriptor.value, runtime_state.name_value(rt, .name), &name_descriptor) and
+                    value_module.is_string(name_descriptor.value) and string.length_of(name_descriptor.value) > 0)
+                {
+                    return name_descriptor.value;
+                }
+            }
+            break;
+        }
+        current = object_layout.object_of(current).prototype;
+    }
+    return node_shared.text_value(rt, "Object");
+}
+
+//
+// Takes a heap snapshot: collects garbage first, as V8 does, then gives the JSON text in
+// system memory, which the caller frees.
+//
+pub fn heap_snapshot_text(rt: *Runtime) Thrown![]u8 {
+    gc.collect_garbage(rt);
+    const gpa = runtime_state.system_allocator(rt);
+    var builder: SnapshotBuilder = .{ .rt = rt, .gpa = gpa };
+    defer builder.deinit();
+    try builder.build();
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    builder.write(&out) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    return out.toOwnedSlice(gpa) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+}
+
+//
+// writeHeapSnapshot(filename, options): checks filename with getValidatedPath when given and
+// options with getHeapSnapshotOptions, writes the snapshot to the file, and gives its
+// name: the path given, or node's DiagnosticFilename in the current directory,
+// Heap.<date>.<time>.<pid>.<thread>.<sequence>.heapsnapshot, from local time.
+//
+pub fn write_heap_snapshot(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const gpa = runtime_state.system_allocator(rt);
+    var filename = argument(call, 0);
+    var path: std.ArrayList(u8) = .empty;
+    defer path.deinit(gpa);
+    if (filename != undefined_value) {
+        try node_globals_process.validated_path_bytes(rt, state, filename, &path);
+        if (!value_module.is_string(filename) and !node_globals_process.is_uint8_array_value(filename)) {
+            filename = string.string_from_wtf8(rt, path.items);
+        }
+    }
+    try check_heap_snapshot_options(rt, state, argument(call, 1));
+    if (filename == undefined_value) {
+        const sequence = value_module.to_number_unchecked(try node_shared.state_get(rt, state, "diagnosticSequence")) + 1;
+        node_shared.state_set(rt, state, "diagnosticSequence", as_number(sequence));
+        const now = @as(f64, @floatFromInt(platform_module.wall_clock_nanoseconds(&rt.platform) / std.time.ns_per_ms));
+        const local = date_module.local_time(rt, now);
+        const fields = date_module.fields_of(local);
+        path.print(gpa, "Heap.{d:0>4}{d:0>2}{d:0>2}.{d:0>2}{d:0>2}{d:0>2}.{d}.0.{d:0>3}.heapsnapshot", .{
+            @as(u64, @intFromFloat(fields.values[0])), @as(u64, @intFromFloat(fields.values[1] + 1)), @as(u64, @intFromFloat(fields.values[2])),
+            @as(u64, @intFromFloat(fields.values[3])), @as(u64, @intFromFloat(fields.values[4])),     @as(u64, @intFromFloat(fields.values[5])),
+            platform_module.process_id(&rt.platform), @as(u64, @intFromFloat(sequence)),
+        }) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        filename = string.string_from_latin1(rt, path.items);
+    }
+    const text = try heap_snapshot_text(rt);
+    defer gpa.free(text);
+    const path_text = string.string_from_wtf8(rt, path.items);
+    const flags = platform_module.file_open_write | platform_module.file_open_create | platform_module.file_open_truncate;
+    const fd = try node_fs.open_file(rt, path.items, flags, 0o666, "open", path_text);
+    defer node_fs.close_quietly(rt, fd);
+    _ = try node_fs.write_all(rt, fd, text, -1, path_text);
+    return node_shared.finish_construct(made, filename);
+}
+
+//
+// getHeapSnapshot(options): checks options with getHeapSnapshotOptions and gives a
+// HeapSnapshotStream, a Readable of the snapshot's JSON.
+//
+pub fn get_heap_snapshot(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    try check_heap_snapshot_options(rt, state, argument(call, 0));
+    const text = try heap_snapshot_text(rt);
+    defer runtime_state.system_allocator(rt).free(text);
+    const stream_class = try node_shared.state_get(rt, state, "HeapSnapshotStream");
+    const handle = try buffer_module_of_bytes(rt, text);
+    const stream = try function.construct(rt, stream_class, &.{handle}, stream_class);
+    return node_shared.finish_construct(made, stream);
+}
+
+//
+// Copies bytes into a new ArrayBuffer, which stands in for node's heap snapshot stream
+// handle.
+//
+pub fn buffer_module_of_bytes(rt: *Runtime, bytes: []const u8) Thrown!Value {
+    const typed_array_buffer = @import("../typed-array-buffer.zig");
+    const made = try typed_array_buffer.create_buffer(rt, runtime_state.intrinsic(rt, .array_buffer_prototype), bytes.len, bytes.len, 0);
+    @memcpy(typed_array_buffer.bytes_of(typed_array_buffer.buffer_of(made)), bytes);
+    return made;
+}
+
+//
+// The size of each chunk a HeapSnapshotStream pushes, as node's stream handle reads them.
+//
+pub const snapshot_chunk_size: u64 = 64 * 1024;
+
+//
+// Makes the HeapSnapshotStream class of lib/internal/heap_utils.js: `class
+// HeapSnapshotStream extends Readable`, with _read and _destroy on its prototype.
+//
+pub fn make_heap_snapshot_stream(rt: *Runtime, state: Value, readable: Value) Thrown!Value {
+    node_shared.state_set(rt, state, "snapshotHandles", try node_shared.make_weak_map(rt));
+    const parent_prototype = try node_shared.property(rt, readable, "prototype");
+    const prototype = object.create_object(rt, parent_prototype);
+    const made = node_shared.create_class(rt, heap_snapshot_stream_body, "HeapSnapshotStream", 1, prototype, readable, state);
+    _ = node_shared.define_method_on(rt, prototype, "_read", heap_snapshot_stream_read, 0, state, false);
+    _ = node_shared.define_method_on(rt, prototype, "_destroy", heap_snapshot_stream_destroy, 2, state, false);
+    return made;
+}
+
+//
+// The HeapSnapshotStream constructor: super({ autoDestroy: true }), keeping the handle.
+//
+pub fn heap_snapshot_stream_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    try node_shared.require_new(rt, call, "HeapSnapshotStream");
+    const state = node_shared.state_of(call);
+    const readable = try node_shared.state_get(rt, state, "Readable");
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "autoDestroy", value_module.true_value);
+    const this = try function.construct(rt, readable, &.{options}, call.new_target);
+    const handles = try node_shared.state_get(rt, state, "snapshotHandles");
+    _ = try node_shared.call_weak_map(rt, handles, "set", &.{ this, argument(call, 0) });
+    return this;
+}
+
+//
+// HeapSnapshotStream.prototype._read(): while the handle is held, pushes the snapshot in
+// chunks, each a Buffer, then the end, and lets go of the handle, as node's handle does
+// once it has read the whole snapshot.
+//
+pub fn heap_snapshot_stream_read(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const handles = try node_shared.state_get(rt, state, "snapshotHandles");
+    const handle = try node_shared.call_weak_map(rt, handles, "get", &.{call.this});
+    if (handle == undefined_value) {
+        return undefined_value;
+    }
+    _ = try node_shared.call_weak_map(rt, handles, "delete", &.{call.this});
+    const typed_array_buffer = @import("../typed-array-buffer.zig");
+    const length = typed_array_buffer.buffer_of(handle).byte_length;
+    const fast_buffer = try node_shared.state_get(rt, state, "FastBuffer");
+    var offset: u64 = 0;
+    while (offset < length) : (offset += snapshot_chunk_size) {
+        const size = @min(snapshot_chunk_size, length - offset);
+        const chunk = try function.construct(rt, fast_buffer, &.{ handle, as_number(@floatFromInt(offset)), as_number(@floatFromInt(size)) }, fast_buffer);
+        _ = try node_shared.call_method(rt, call.this, "push", &.{chunk});
+    }
+    _ = try node_shared.call_method(rt, call.this, "push", &.{value_module.null_value});
+    return undefined_value;
+}
+
+//
+// HeapSnapshotStream.prototype._destroy(err, callback): lets go of the handle and calls
+// callback(err).
+//
+pub fn heap_snapshot_stream_destroy(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const handles = try node_shared.state_get(rt, state, "snapshotHandles");
+    _ = try node_shared.call_weak_map(rt, handles, "delete", &.{call.this});
+    _ = try function.call(rt, argument(call, 1), undefined_value, &.{argument(call, 0)});
+    return undefined_value;
 }
 
 test {
