@@ -7710,6 +7710,10 @@ pub fn is_errored_static(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(stream)) {
         return false_value;
     }
+    // A web stream answers through its kIsErrored getter, as node's isErrored reads first.
+    if (try web_flags(rt, state, stream)) |flags| {
+        return bool_value(flags.errored);
+    }
     const holder = try holder_of(rt, state, stream);
     if (holder != undefined_value) {
         return bool_value(field(rt, holder, "errored") != null_value);
@@ -7728,11 +7732,27 @@ pub fn is_disturbed_static(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(stream)) {
         return false_value;
     }
+    // A web ReadableStream answers through its kIsDisturbed getter, as node's isDisturbed
+    // reads first.
+    if (try web_flags(rt, state, stream)) |flags| {
+        if (flags.disturbed) |disturbed| {
+            return bool_value(disturbed);
+        }
+    }
     const holder = try holder_of(rt, state, stream);
     if (holder == undefined_value) {
         return false_value;
     }
     return bool_value(is_disturbed_holder(rt, holder));
+}
+
+//
+// The kIsDisturbed and kIsErrored flags of a web stream from node:stream/web, or null for
+// any other value.
+//
+pub fn web_flags(rt: *Runtime, state: Value, stream: Value) Thrown!?@import("node-web-streams.zig").WebStreamFlags {
+    const class = try node_shared.state_get(rt, state, "WebReadableStream");
+    return @import("node-web-streams.zig").web_stream_flags(rt, class, stream);
 }
 
 //

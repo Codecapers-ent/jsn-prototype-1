@@ -91,7 +91,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-diff.zig` | `node:internal/assert/myers_diff` and `node:internal/util/diff`: node's Myers diff and how it is printed. |
 | `node-shared.zig` | The helpers the native globals modules share: classes with WebIDL's enumerable methods and accessors, WeakMap instance state, globals, and node's errors. |
 | `node-event-target.zig` | `node:internal/globals/event-target`: the `Event`, `EventTarget` and `CustomEvent` globals. |
-| `node-fetch.zig`, `node-fetch-headers.zig`, `node-fetch-formdata.zig`, `node-webidl.zig` | `node:internal/globals/fetch`: undici's `Headers`, `FormData` and the Web IDL conversions behind it, as [fetch.md](fetch.md) explains. |
+| `node-fetch.zig`, `node-fetch-headers.zig`, `node-fetch-formdata.zig`, `node-fetch-body.zig`, `node-fetch-response.zig`, `node-fetch-data-url.zig`, `node-fetch-formdata-parser.zig`, `node-webidl.zig` | `node:internal/globals/fetch`: undici's `Headers`, `FormData`, `Response`, bodies, MIME types and multipart parser, and the Web IDL conversions behind it, as [fetch.md](fetch.md) explains. |
 | `node-abort.zig` | `node:internal/globals/abort`: the `AbortController` and `AbortSignal` globals. |
 | `node-navigator.zig` | `node:internal/globals/navigator`: the `navigator` and `Navigator` globals and the Web Locks API of `navigator.locks`. |
 | `node-clone.zig` | `node:internal/globals/clone`: the `structuredClone` global, and `clone_for_message`, the serialization `postMessage` goes through, with node's transfer list checks and the `markAsUncloneable` mark. |
