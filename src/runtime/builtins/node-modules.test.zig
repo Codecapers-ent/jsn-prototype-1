@@ -427,7 +427,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(73),
+    program: Program(74),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -444,7 +444,7 @@ pub const NativeModules = struct {
         // test runtime can reuse the address of an earlier test's, so the state is
         // dropped first.
         node_dns.shared_runtime = null;
-        comptime std.debug.assert(table_modules.len == 73);
+        comptime std.debug.assert(table_modules.len == 74);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -687,6 +687,9 @@ const table_modules = [_]struct {
     .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
         .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/errors" } },
+    .{ .path = "node:internal/globals/fetch", .exports = &.{ "Headers", "FormData" },
+        .dependencies = &.{ "node:internal/errors", "node:util",
+        "node:internal/globals/web-streams" } },
     .{ .path = "node:internal/globals/buffer", .exports = &.{  }, .dependencies = &.{ "node:buffer"
         } },
     .{ .path = "node:internal/globals/crypto", .exports = &.{ "default", "Crypto", "SubtleCrypto",
