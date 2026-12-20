@@ -1405,28 +1405,6 @@ pub const macos_index = struct {
     pub const initgroups: u32 = 118;
     pub const getpwnam: u32 = 119;
     pub const getgrnam: u32 = 120;
-    pub const dlopen: u32 = 121;
-    pub const dlsym: u32 = 122;
-    pub const dlclose: u32 = 123;
-    pub const dlerror: u32 = 124;
-    pub const pthread_threadid_np: u32 = 125;
-};
-
-//
-// The functions a Linux executable imports from the C library when its program loads native
-// libraries with node:ffi, in the order of the table the dynamic loader fills and the startup
-// stub passes: os-imports.zig's linux_imports lists the same names for the linker.
-//
-pub const linux_imports = [_][]const u8{ "dlopen", "dlsym", "dlclose", "dlerror" };
-
-//
-// The indexes of the Linux imports table.
-//
-pub const linux_index = struct {
-    pub const dlopen: u32 = 0;
-    pub const dlsym: u32 = 1;
-    pub const dlclose: u32 = 2;
-    pub const dlerror: u32 = 3;
 };
 
 //
@@ -1915,26 +1893,6 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "getgrnam",
     },
-    .{
-        .library = libsystem_path,
-        .name = "dlopen",
-    },
-    .{
-        .library = libsystem_path,
-        .name = "dlsym",
-    },
-    .{
-        .library = libsystem_path,
-        .name = "dlclose",
-    },
-    .{
-        .library = libsystem_path,
-        .name = "dlerror",
-    },
-    .{
-        .library = libsystem_path,
-        .name = "pthread_threadid_np",
-    },
 };
 
 //
@@ -2046,12 +2004,6 @@ pub const windows_index = struct {
     pub const if_nametoindex: u32 = 101;
     pub const CreateNamedPipeW: u32 = 102;
     pub const GetStartupInfoW: u32 = 103;
-    pub const LoadLibraryExW: u32 = 104;
-    pub const GetProcAddress: u32 = 105;
-    pub const FreeLibrary: u32 = 106;
-    pub const GetCurrentThreadId: u32 = 107;
-    pub const FormatMessageA: u32 = 108;
-    pub const LocalFree: u32 = 109;
 };
 
 //
@@ -2474,35 +2426,11 @@ pub const windows_imports = [_]ImportedFunction{
         .library = "kernel32.dll",
         .name = "GetStartupInfoW",
     },
-    .{
-        .library = "kernel32.dll",
-        .name = "LoadLibraryExW",
-    },
-    .{
-        .library = "kernel32.dll",
-        .name = "GetProcAddress",
-    },
-    .{
-        .library = "kernel32.dll",
-        .name = "FreeLibrary",
-    },
-    .{
-        .library = "kernel32.dll",
-        .name = "GetCurrentThreadId",
-    },
-    .{
-        .library = "kernel32.dll",
-        .name = "FormatMessageA",
-    },
-    .{
-        .library = "kernel32.dll",
-        .name = "LocalFree",
-    },
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.pthread_threadid_np + 1);
-    assert(windows_imports.len == windows_index.LocalFree + 1);
+    assert(macos_imports.len == macos_index.getgrnam + 1);
+    assert(windows_imports.len == windows_index.GetStartupInfoW + 1);
 }
 
 //

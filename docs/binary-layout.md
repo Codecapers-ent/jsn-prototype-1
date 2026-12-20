@@ -160,7 +160,7 @@ The kernel or loader jumps to the startup stub, the stub calls `jsn_runtime_star
 
 ### Linking, symbols and debug info
 
-A jsn executable is linked once, by jsn, with nothing left for a linker to do later. There is no relocatable object, no static archive and no shared library. On Linux the file is fully static, unless the program imports `node:ffi`: then it is dynamically linked against the C library's loader, as [ffi.md](ffi.md#dynamically-linked-linux-executables) explains. On macOS and Windows the only dynamic linking is the operating system's own libraries, through an import table the startup stub hands to the runtime.
+A jsn executable is linked once, by jsn, with nothing left for a linker to do later. There is no relocatable object, no static archive and no shared library. On Linux the file is fully static. On macOS and Windows the only dynamic linking is the operating system's own libraries, through an import table the startup stub hands to the runtime.
 
 Executables have no debug info, no symbols for compiled functions or runtime functions, and no unwind tables (the runtime is built without them). A Linux executable has no section headers at all, a macOS executable's symbol table lists only its imports, and a Windows executable has no symbols, no debug directory and no PDB. A native debugger or profiler sees only addresses.
 
@@ -183,7 +183,7 @@ Executables have no debug info, no symbols for compiled functions or runtime fun
 
 ### Linux
 
-The executable is a static, non-PIE ELF file: three `PT_LOAD` segments, a `PT_GNU_STACK` header with read and write but not execute, and no `PT_INTERP`, `PT_DYNAMIC`, `PT_TLS` or `PT_GNU_RELRO`. `readelf -S` finds no sections, because the format writer (`elf-header.zig`) writes none. The aarch64 file uses 64 KiB pages, the largest aarch64 Linux kernel page, so one file loads on 4, 16 and 64 KiB kernels; that is why a tiny aarch64 program still has a 64 KiB data segment in memory. The runtime reaches the kernel through system calls in `platform-linux.zig`, with each processor's numbers. A program that imports `node:ffi` is the exception: it is linked as a dynamically linked executable with `PT_PHDR`, `PT_INTERP` and `PT_DYNAMIC`, so the system's loader can give it `dlopen`, as [ffi.md](ffi.md#dynamically-linked-linux-executables) explains.
+The executable is a static, non-PIE ELF file: three `PT_LOAD` segments, a `PT_GNU_STACK` header with read and write but not execute, and no `PT_INTERP`, `PT_DYNAMIC`, `PT_TLS` or `PT_GNU_RELRO`. `readelf -S` finds no sections, because the format writer (`elf-header.zig`) writes none. The aarch64 file uses 64 KiB pages, the largest aarch64 Linux kernel page, so one file loads on 4, 16 and 64 KiB kernels; that is why a tiny aarch64 program still has a 64 KiB data segment in memory. The runtime reaches the kernel through system calls in `platform-linux.zig`, with each processor's numbers.
 
 ### macOS
 

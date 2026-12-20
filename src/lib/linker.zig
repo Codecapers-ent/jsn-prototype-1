@@ -28,7 +28,6 @@
 const std = @import("std");
 const aarch64_backend = @import("aarch64-backend.zig");
 const diagnostic_module = @import("diagnostic.zig");
-const elf_dynamic = @import("elf-dynamic.zig");
 const elf_header = @import("elf-header.zig");
 const executable_module = @import("executable.zig");
 const ir = @import("ir.zig");
@@ -765,35 +764,7 @@ pub const Layout = struct {
     // The end of the global cells, the end of the image in memory.
     //
     image_end: u64,
-
-    //
-    // Whether a Linux executable is dynamically linked, because its program loads native
-    // libraries with node:ffi, and where its dynamic tables go after the program headers.
-    //
-    dynamic_imports: bool = false,
-    dynamic_tables: elf_dynamic.Tables = .{
-        .interpreter_offset = 0,
-        .interpreter_size = 0,
-        .symbols_offset = 0,
-        .strings_offset = 0,
-        .hash_offset = 0,
-        .relocations_offset = 0,
-        .end = 0,
-    },
 };
-
-//
-// Returns whether a program loads native libraries, which a Linux executable can do only
-// when it is dynamically linked: whether it holds node:ffi.
-//
-pub fn uses_native_libraries(modules: []const LinkModule) bool {
-    for (modules) |module| {
-        if (std.mem.eql(u8, module.path, "node:ffi")) {
-            return true;
-        }
-    }
-    return false;
-}
 
 //
 // Links `modules` into `executable` for `options.target`, which the caller frees with
@@ -917,7 +888,6 @@ pub fn plan_layout(
     if (writable_count > 0) {
         layout.segment_count = 3;
     }
-    layout.dynamic_imports = operating_system == .linux and uses_native_libraries(modules);
     __plan_layout_format(layout);
 
     layout.code_offsets = try gpa.alloc(u64, modules.len);
@@ -936,7 +906,7 @@ pub fn plan_layout(
         rodata_offset.* = offset;
         offset += module.module_code.rodata.len;
     }
-    const stub = startup_stub.encode_stub_dynamic(options.target, layout.dynamic_imports);
+    const stub = startup_stub.encode_stub(options.target);
     layout.stub_offset = std.mem.alignForward(u64, offset, block_alignment);
     offset = layout.stub_offset + stub.length;
     for (modules, layout.code_offsets) |module, *code_offset| {
@@ -986,13 +956,6 @@ pub fn __plan_layout_format(layout: *Layout) void {
             layout.base = elf_header.base_address;
             format_page_size = elf_header.page_size(layout.processor);
             layout.headers_size = elf_header.headers_size(layout.segment_count);
-            if (layout.dynamic_imports) {
-                layout.dynamic_tables = elf_dynamic.plan_tables(
-                    layout.processor,
-                    elf_header.dynamic_headers_size(layout.segment_count),
-                );
-                layout.headers_size = layout.dynamic_tables.end;
-            }
         },
         .macos => {
             layout.base = macho_file.base_address;
@@ -1023,12 +986,7 @@ pub fn __plan_layout_data(
 
     var offset: u64 = 0;
     switch (layout.operating_system) {
-        .linux => {
-            if (layout.dynamic_imports) {
-                layout.imports_table_offset = 0;
-                offset = elf_dynamic.data_size;
-            }
-        },
+        .linux => {},
         .macos => {
             offset = macho_file.got_size;
         },
@@ -1258,7 +1216,7 @@ pub fn write_program(writer: *LinkWriter) Allocator.Error!void {
     for (writer.modules, layout.module_rodata_offsets) |module, offset| {
         try executable_module.add_part(gpa, executable, offset, module.module_code.rodata);
     }
-    const stub = startup_stub.encode_stub_dynamic(writer.options.target, layout.dynamic_imports);
+    const stub = startup_stub.encode_stub(writer.options.target);
     const stub_code = try gpa.dupe(u8, stub.code[0..stub.length]);
     try executable_module.add_owned_part(gpa, executable, layout.stub_offset, stub_code);
     for (writer.modules, layout.code_offsets) |module, offset| {
@@ -1624,39 +1582,12 @@ pub fn __write_program_format(writer: *LinkWriter, headers: []u8) Allocator.Erro
     const segment_list = __write_program_format_segments(layout, &segments);
     switch (layout.operating_system) {
         .linux => {
-            if (layout.dynamic_imports) {
-                const tables = layout.dynamic_tables;
-                elf_header.write_dynamic_headers(
-                    headers,
-                    layout.processor,
-                    segment_list,
-                    layout.base + layout.stub_offset,
-                    .{
-                        .interpreter_offset = tables.interpreter_offset,
-                        .interpreter_size = tables.interpreter_size,
-                        .dynamic_offset = layout.data_offset + elf_dynamic.imports_size,
-                        .dynamic_size = elf_dynamic.dynamic_size,
-                    },
-                );
-                elf_dynamic.write_tables(
-                    headers,
-                    layout.processor,
-                    tables,
-                    layout.base + layout.data_offset + layout.imports_table_offset,
-                );
-                elf_dynamic.write_data(
-                    writer.linker_data[0..elf_dynamic.data_size],
-                    layout.base,
-                    tables,
-                );
-            } else {
-                elf_header.write_headers(
-                    headers,
-                    layout.processor,
-                    segment_list,
-                    layout.base + layout.stub_offset,
-                );
-            }
+            elf_header.write_headers(
+                headers,
+                layout.processor,
+                segment_list,
+                layout.base + layout.stub_offset,
+            );
         },
         .windows => {
             pe_file.write_imports(

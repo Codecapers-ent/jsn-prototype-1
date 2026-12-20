@@ -2529,7 +2529,6 @@ pub fn join_pieces(rt: *Runtime, pieces: []const Value) Thrown!Value {
 // the error's arguments.
 //
 pub const message_templates = [_]struct { code: []const u8, base: []const u8, template: []const u8 }{
-    .{ .code = "ERR_FFI_LIBRARY_CLOSED", .base = "Error", .template = "Library is closed" },
     .{ .code = "ERR_HTTP2_ALTSVC_INVALID_ORIGIN", .base = "TypeError", .template = "HTTP/2 ALTSVC frames require a valid origin" },
     .{ .code = "ERR_HTTP2_ALTSVC_LENGTH", .base = "TypeError", .template = "HTTP/2 ALTSVC frames are limited to 16382 bytes" },
     .{ .code = "ERR_HTTP2_CONNECT_AUTHORITY", .base = "Error", .template = ":authority header is required for CONNECT requests" },

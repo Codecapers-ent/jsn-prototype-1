@@ -259,6 +259,10 @@ const banned = [
     feature: "`module.stripTypeScriptTypes`, which needs a parser for source text in the runtime",
     names: [["node:module", "module.stripTypeScriptTypes"]],
   },
+  {
+    feature: "`node:ffi`, which loads native libraries and calls into them, which jsn bans",
+    categories: ["node:ffi"],
+  },
 ];
 // Each program reads every item and prints `<name> <tab> <typeof or true/false>`, or `throws`
 // when reading it throws. Its import() calls name their modules with string literals. With

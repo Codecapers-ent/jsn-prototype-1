@@ -1,10 +1,8 @@
 //
-// Encodes the headers of a Linux ELF executable for x86_64 or aarch64: the file header, one
-// PT_LOAD program header per segment the linker lays out and a PT_GNU_STACK header that keeps the
-// stack from being executable, and for a program that loads native libraries with node:ffi the
-// PT_PHDR, PT_INTERP and PT_DYNAMIC headers of a dynamically linked executable. It fills in the
-// header types of std.elf the way Zig's own ELF linker (src/link/Elf2.zig) does for an
-// executable that is not position independent.
+// Encodes the headers of a static Linux ELF executable for x86_64 or aarch64: the file header,
+// one PT_LOAD program header per segment the linker lays out and a PT_GNU_STACK header that keeps
+// the stack from being executable. It fills in the header types of std.elf the way Zig's own ELF
+// linker (src/link/Elf2.zig) does for an executable that is not position independent.
 //
 
 const std = @import("std");
@@ -63,35 +61,6 @@ pub fn headers_size(segment_count: u32) u32 {
 }
 
 //
-// What a dynamically linked executable adds to its program headers, as elf-dynamic.zig lays
-// them out: the interpreter's path and the dynamic section, as distances from the base
-// address, which are also file offsets.
-//
-pub const DynamicProgram = struct {
-    //
-    // The interpreter's path, zero-terminated, in the first segment.
-    //
-    interpreter_offset: u64,
-    interpreter_size: u64,
-
-    //
-    // The dynamic section, in the data segment.
-    //
-    dynamic_offset: u64,
-    dynamic_size: u64,
-};
-
-//
-// Returns the size of the program headers of a dynamically linked executable with
-// `segment_count` segments, before the tables elf-dynamic.zig puts after them: the file
-// header, then PT_PHDR, PT_INTERP, a PT_LOAD for each segment, PT_DYNAMIC and PT_GNU_STACK.
-//
-pub fn dynamic_headers_size(segment_count: u32) u32 {
-    assert(segment_count >= 1);
-    return @sizeOf(elf.Elf64.Ehdr) + (segment_count + 4) * @sizeOf(elf.Elf64.Phdr);
-}
-
-//
 // Writes into `buffer`, exactly headers_size(segments.len) bytes, the headers of an executable
 // for `processor` with `segments`, whose first instruction is at `entry_address`. The first
 // segment must start at the start of the file, so the headers are in memory too.
@@ -103,34 +72,8 @@ pub fn write_headers(
     entry_address: u64,
 ) void {
     assert(buffer.len == headers_size(@intCast(segments.len)));
-    __write_headers(buffer, processor, segments, entry_address, null);
-}
-
-//
-// Writes the headers of a dynamically linked executable, as write_headers does with the
-// program headers dynamic_headers_size counts, into the first dynamic_headers_size bytes of
-// `buffer`. The interpreter's path and the dynamic tables are elf-dynamic.zig's to write.
-//
-pub fn write_dynamic_headers(
-    buffer: []u8,
-    processor: Processor,
-    segments: []const Segment,
-    entry_address: u64,
-    dynamic: DynamicProgram,
-) void {
-    assert(buffer.len >= dynamic_headers_size(@intCast(segments.len)));
-    __write_headers(buffer, processor, segments, entry_address, dynamic);
-}
-
-fn __write_headers(
-    buffer: []u8,
-    processor: Processor,
-    segments: []const Segment,
-    entry_address: u64,
-    dynamic: ?DynamicProgram,
-) void {
     assert(segments[0].file_offset == 0);
-    assert(entry_address >= base_address + @sizeOf(elf.Elf64.Ehdr));
+    assert(entry_address >= base_address + buffer.len);
 
     var identification = [_]u8{0} ** elf.EI.NIDENT;
     @memcpy(identification[0..elf.MAGIC.len], elf.MAGIC);
@@ -147,10 +90,6 @@ fn __write_headers(
             machine = .AARCH64;
         },
     }
-    var header_count: usize = segments.len + 1;
-    if (dynamic != null) {
-        header_count = segments.len + 4;
-    }
 
     const file_header: elf.Elf64.Ehdr = .{
         .ident = identification,
@@ -163,7 +102,7 @@ fn __write_headers(
         .flags = 0,
         .ehsize = @sizeOf(elf.Elf64.Ehdr),
         .phentsize = @sizeOf(elf.Elf64.Phdr),
-        .phnum = @intCast(header_count),
+        .phnum = @intCast(segments.len + 1),
         .shentsize = @sizeOf(elf.Elf64.Shdr),
         .shnum = 0,
         .shstrndx = elf.SHN_UNDEF,
@@ -171,36 +110,9 @@ fn __write_headers(
     @memcpy(buffer[0..@sizeOf(elf.Elf64.Ehdr)], std.mem.asBytes(&file_header));
     var offset: usize = @sizeOf(elf.Elf64.Ehdr);
     const alignment = page_size(processor);
-    if (dynamic) |program| {
-        //
-        // PT_PHDR and PT_INTERP come before every PT_LOAD, as the ELF specification asks, so
-        // the dynamic loader finds them first.
-        //
-        const table_size = header_count * @sizeOf(elf.Elf64.Phdr);
-        __write_program_header(buffer, &offset, .{
-            .type = .PHDR,
-            .flags = .{ .R = true },
-            .offset = @sizeOf(elf.Elf64.Ehdr),
-            .vaddr = base_address + @sizeOf(elf.Elf64.Ehdr),
-            .paddr = base_address + @sizeOf(elf.Elf64.Ehdr),
-            .filesz = table_size,
-            .memsz = table_size,
-            .@"align" = 8,
-        });
-        __write_program_header(buffer, &offset, .{
-            .type = .INTERP,
-            .flags = .{ .R = true },
-            .offset = program.interpreter_offset,
-            .vaddr = base_address + program.interpreter_offset,
-            .paddr = base_address + program.interpreter_offset,
-            .filesz = program.interpreter_size,
-            .memsz = program.interpreter_size,
-            .@"align" = 1,
-        });
-    }
     for (segments) |segment| {
         assert(segment.address % alignment == segment.file_offset % alignment);
-        __write_program_header(buffer, &offset, .{
+        const program_header: elf.Elf64.Phdr = .{
             .type = .LOAD,
             .flags = .{
                 .R = true,
@@ -213,21 +125,11 @@ fn __write_headers(
             .filesz = segment.file_size,
             .memsz = segment.memory_size,
             .@"align" = alignment,
-        });
+        };
+        @memcpy(buffer[offset..][0..@sizeOf(elf.Elf64.Phdr)], std.mem.asBytes(&program_header));
+        offset += @sizeOf(elf.Elf64.Phdr);
     }
-    if (dynamic) |program| {
-        __write_program_header(buffer, &offset, .{
-            .type = .DYNAMIC,
-            .flags = .{ .R = true, .W = true },
-            .offset = program.dynamic_offset,
-            .vaddr = base_address + program.dynamic_offset,
-            .paddr = base_address + program.dynamic_offset,
-            .filesz = program.dynamic_size,
-            .memsz = program.dynamic_size,
-            .@"align" = 8,
-        });
-    }
-    __write_program_header(buffer, &offset, .{
+    const stack_header: elf.Elf64.Phdr = .{
         .type = .GNU_STACK,
         .flags = .{
             .R = true,
@@ -239,13 +141,9 @@ fn __write_headers(
         .filesz = 0,
         .memsz = 0,
         .@"align" = 16,
-    });
-    assert(offset == @sizeOf(elf.Elf64.Ehdr) + header_count * @sizeOf(elf.Elf64.Phdr));
-}
-
-fn __write_program_header(buffer: []u8, offset: *usize, header: elf.Elf64.Phdr) void {
-    @memcpy(buffer[offset.*..][0..@sizeOf(elf.Elf64.Phdr)], std.mem.asBytes(&header));
-    offset.* += @sizeOf(elf.Elf64.Phdr);
+    };
+    @memcpy(buffer[offset..][0..@sizeOf(elf.Elf64.Phdr)], std.mem.asBytes(&stack_header));
+    assert(offset + @sizeOf(elf.Elf64.Phdr) == buffer.len);
 }
 
 test {
