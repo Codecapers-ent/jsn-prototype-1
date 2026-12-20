@@ -1581,3 +1581,79 @@ test "node:module keeps the source map settings process.sourceMapsEnabled reads"
         "ERR_INVALID_ARG_TYPE",
     );
 }
+
+test "the credential setters check their ids and names before they ask the system" {
+    //
+    // setgroups, initgroups, setuid, seteuid, setgid and setegid refuse an id that is not a
+    // uint32 or a name, and throw ERR_UNKNOWN_CREDENTIAL for a name the user or group
+    // database lacks, before any change is asked of the system. Windows has none of them.
+    //
+    if (@import("builtin").os.tag == .windows) {
+        return error.SkipZigTest;
+    }
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const missing_group = mod_text(rt, "no-such-group-jsn");
+    const missing_user = mod_text(rt, "no-such-user-jsn");
+    try mod_expect_thrown(rt, mod_call(rt, process, "setgroups", &.{mod_text(rt, "0")}), "TypeError", "ERR_INVALID_ARG_TYPE");
+    const fraction = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, fraction, value_module.from_number(1.5));
+    try mod_expect_thrown(rt, mod_call(rt, process, "setgroups", &.{fraction}), "RangeError", "ERR_OUT_OF_RANGE");
+    const wrong = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, wrong, object.create_plain_object(rt));
+    try mod_expect_thrown(rt, mod_call(rt, process, "setgroups", &.{wrong}), "TypeError", "ERR_INVALID_ARG_TYPE");
+    const unknown = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, unknown, value_module.from_number(0));
+    _ = try node_shared.array_push(rt, unknown, missing_group);
+    try mod_expect_thrown(rt, mod_call(rt, process, "setgroups", &.{unknown}), "Error", "ERR_UNKNOWN_CREDENTIAL");
+    const empty_name = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, empty_name, mod_text(rt, ""));
+    try mod_expect_thrown(rt, mod_call(rt, process, "setgroups", &.{empty_name}), "Error", "ERR_UNKNOWN_CREDENTIAL");
+    try mod_expect_thrown(rt, mod_call(rt, process, "initgroups", &.{ object.create_plain_object(rt), value_module.from_number(0) }), "TypeError", "ERR_INVALID_ARG_TYPE");
+    try mod_expect_thrown(rt, mod_call(rt, process, "initgroups", &.{ mod_text(rt, "root"), value_module.from_number(-1) }), "RangeError", "ERR_OUT_OF_RANGE");
+    try mod_expect_thrown(rt, mod_call(rt, process, "initgroups", &.{ value_module.from_number(4294967290), value_module.from_number(0) }), "Error", "ERR_UNKNOWN_CREDENTIAL");
+    try mod_expect_thrown(rt, mod_call(rt, process, "initgroups", &.{ mod_text(rt, "root"), missing_group }), "Error", "ERR_UNKNOWN_CREDENTIAL");
+    for ([_][]const u8{ "setuid", "seteuid" }) |name| {
+        try mod_expect_thrown(rt, mod_call(rt, process, name, &.{missing_user}), "Error", "ERR_UNKNOWN_CREDENTIAL");
+        try mod_expect_thrown(rt, mod_call(rt, process, name, &.{value_module.true_value}), "TypeError", "ERR_INVALID_ARG_TYPE");
+    }
+    for ([_][]const u8{ "setgid", "setegid" }) |name| {
+        try mod_expect_thrown(rt, mod_call(rt, process, name, &.{missing_group}), "Error", "ERR_UNKNOWN_CREDENTIAL");
+        try mod_expect_thrown(rt, mod_call(rt, process, name, &.{value_module.from_number(-1)}), "RangeError", "ERR_OUT_OF_RANGE");
+    }
+    // node's ErrnoException, as a refused change throws it.
+    const thrown = test_runtime.outcome_of(rt, process_module.throw_errno_exception(rt, -1, "setgroups"));
+    try testing.expect(thrown == .thrown);
+    try mod_expect_text(rt, try mod_prop(rt, thrown.thrown, "code"), "EPERM");
+    try mod_expect_text(rt, try mod_prop(rt, thrown.thrown, "syscall"), "setgroups");
+    try testing.expectEqual(value_module.from_number(1), try mod_prop(rt, thrown.thrown, "errno"));
+}
+
+test "process.getBuiltinModule gives undefined for an id that names no built-in module" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    // A module the program holds is evaluated through the compiled program's module
+    // records, which a test runtime has none of, so only the ids that give undefined and
+    // the argument check run here; the examples cover the rest.
+    for ([_][]const u8{ "nope", "node:nope", "test", "node:" }) |id| {
+        const outcome = mod_call(rt, process, "getBuiltinModule", &.{mod_text(rt, id)});
+        try testing.expect(outcome == .value);
+        try testing.expectEqual(value_module.undefined_value, outcome.value);
+    }
+    try mod_expect_thrown(rt, mod_call(rt, process, "getBuiltinModule", &.{value_module.from_number(1)}), "TypeError", "ERR_INVALID_ARG_TYPE");
+    try testing.expectEqualStrings("test", process_module.normalize_requirable_id("node:test").?);
+    try testing.expectEqualStrings("fs", process_module.normalize_requirable_id("fs").?);
+    try testing.expect(process_module.normalize_requirable_id("node:test2") == null);
+}

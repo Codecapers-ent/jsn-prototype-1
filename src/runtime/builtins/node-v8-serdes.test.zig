@@ -135,3 +135,98 @@ test "v8.deserialize reads node's bytes and v8.serialize writes them back byte f
     }
     try testing.expectEqual(@as(u32, 0), failures);
 }
+
+fn text(rt: *Runtime, bytes: []const u8) Value {
+    return string.string_from_latin1(rt, bytes);
+}
+
+fn hex_buffer(rt: *Runtime, modules: *node_modules_test.NativeModules, hex: []const u8) !Value {
+    const buffer_class = modules.export_of("node:buffer", "Buffer");
+    return call_method(rt, buffer_class, "from", &.{ text(rt, hex), text(rt, "hex") });
+}
+
+fn expect_message(rt: *Runtime, result: runtime_state.Thrown!Value, message: []const u8) !void {
+    const outcome = test_runtime.outcome_of(rt, result);
+    try testing.expect(outcome == .thrown);
+    const found = try get(rt, outcome.thrown, "message");
+    if (!string.equals_latin1(rt, found, message)) {
+        std.debug.print("expected the message {s}\n", .{message});
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "a Serializer writes raw fields and a transferred ArrayBuffer as node's does, and a Deserializer reads them" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const serializer_class = modules.export_of("node:v8", "Serializer");
+    const deserializer_class = modules.export_of("node:v8", "Deserializer");
+    const serializer = try function.construct(rt, serializer_class, &.{}, serializer_class);
+    _ = try call_method(rt, serializer, "writeHeader", &.{});
+    _ = try call_method(rt, serializer, "writeUint32", &.{value_module.from_number(7)});
+    _ = try call_method(rt, serializer, "writeUint64", &.{ value_module.from_number(1), value_module.from_number(2) });
+    _ = try call_method(rt, serializer, "writeDouble", &.{value_module.from_number(1.5)});
+    _ = try call_method(rt, serializer, "writeRawBytes", &.{try hex_buffer(rt, &modules, "090807")});
+    const pair = try function.call(rt, test_runtime.lookup(rt, "Array"), undefined_value, &.{ value_module.from_number(1), value_module.from_number(2) });
+    const holder = object.create_plain_object(rt);
+    try object.set_property(rt, holder, define.key_of(rt, "a"), pair);
+    _ = try call_method(rt, serializer, "writeValue", &.{holder});
+    const array_buffer_class = test_runtime.lookup(rt, "ArrayBuffer");
+    const transferred = try function.construct(rt, array_buffer_class, &.{value_module.from_number(4)}, array_buffer_class);
+    _ = try call_method(rt, serializer, "transferArrayBuffer", &.{ value_module.from_number(3), transferred });
+    _ = try call_method(rt, serializer, "writeValue", &.{transferred});
+    const released = try call_method(rt, serializer, "releaseBuffer", &.{});
+    var out: [256]u8 = undefined;
+    const hex = try std.fmt.bufPrint(&out, "{x}", .{node_v8_serdes.view_bytes(released)});
+    // What node v26.15.0 writes for the same calls.
+    try testing.expectEqualStrings("ff0f078280808010000000000000f83f0908076f2201614102490249042400027b017403", hex);
+    _ = test_runtime.outcome_of(rt, call_method(rt, serializer, "transferArrayBuffer", &.{ value_module.from_number(1), value_module.from_number(2) }));
+
+    const deserializer = try function.construct(rt, deserializer_class, &.{released}, deserializer_class);
+    try testing.expectEqual(value_module.true_value, try call_method(rt, deserializer, "readHeader", &.{}));
+    try testing.expectEqual(value_module.from_number(15), try call_method(rt, deserializer, "getWireFormatVersion", &.{}));
+    try testing.expectEqual(value_module.from_number(7), try call_method(rt, deserializer, "readUint32", &.{}));
+    const pair_read = try call_method(rt, deserializer, "readUint64", &.{});
+    try testing.expectEqual(value_module.from_number(1), try get(rt, pair_read, "0"));
+    try testing.expectEqual(value_module.from_number(2), try get(rt, pair_read, "1"));
+    try testing.expectEqual(value_module.from_number(1.5), try call_method(rt, deserializer, "readDouble", &.{}));
+    _ = try call_method(rt, deserializer, "readRawBytes", &.{value_module.from_number(3)});
+    const read_holder = try call_method(rt, deserializer, "readValue", &.{});
+    try testing.expect(value_module.is_object(try get(rt, read_holder, "a")));
+    const target = try function.construct(rt, array_buffer_class, &.{value_module.from_number(4)}, array_buffer_class);
+    _ = try call_method(rt, deserializer, "transferArrayBuffer", &.{ value_module.from_number(3), target });
+    try testing.expectEqual(target, try call_method(rt, deserializer, "readValue", &.{}));
+    try expect_message(rt, call_method(rt, deserializer, "readUint64", &.{}), "ReadUint64() failed");
+    try expect_message(rt, call_method(rt, deserializer, "readUint32", &.{}), "ReadUint32() failed");
+    try expect_message(rt, call_method(rt, deserializer, "readDouble", &.{}), "ReadDouble() failed");
+    // A method called on an object that is no instance does nothing, as node's unwrap returns.
+    _ = test_runtime.outcome_of(rt, function.call(rt, try get(rt, serializer, "writeUint32"), object.create_plain_object(rt), &.{value_module.from_number(1)}));
+    _ = test_runtime.outcome_of(rt, function.call(rt, try get(rt, deserializer, "readUint32"), object.create_plain_object(rt), &.{}));
+    _ = test_runtime.outcome_of(rt, function.construct(rt, deserializer_class, &.{value_module.from_number(1)}, deserializer_class));
+}
+
+test "v8.serialize and v8.deserialize give node's errors for values and bytes they cannot take" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const serialize = modules.export_of("node:v8", "serialize");
+    const deserialize = modules.export_of("node:v8", "deserialize");
+    const symbol = try function.call(rt, test_runtime.lookup(rt, "Symbol"), undefined_value, &.{text(rt, "x")});
+    try expect_message(rt, function.call(rt, serialize, undefined_value, &.{symbol}), "Symbol(x) could not be cloned.");
+    const shared_class = test_runtime.lookup(rt, "SharedArrayBuffer");
+    const shared = try function.construct(rt, shared_class, &.{value_module.from_number(4)}, shared_class);
+    try expect_message(rt, function.call(rt, serialize, undefined_value, &.{shared}), "#<SharedArrayBuffer> could not be cloned.");
+    const unable = "Unable to deserialize cloned data.";
+    for ([_][]const u8{ "ff0f", "ff0f6f", "ff0f49", "ff0d6f220161490201", "ff0f22ff" }) |hex| {
+        try expect_message(rt, function.call(rt, deserialize, undefined_value, &.{try hex_buffer(rt, &modules, hex)}), unable);
+    }
+    try expect_message(rt, function.call(rt, deserialize, undefined_value, &.{try hex_buffer(rt, &modules, "ff1f30")}), "Unable to deserialize cloned data due to invalid or unsupported version.");
+}
