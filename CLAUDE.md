@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+Keep `CLAUDE.md` and `AGENTS.md` in sync: update the other file in the same edit whenever either changes.
+
 ## No dynamically compiled code
 
 jsn compiles every program ahead of time, and it must never compile or run code from a string at run time. That rules out `eval`, `Function` and `new Function` with code strings, the `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors, and any other way to turn text into code while a program runs. Each of these must stay an error: a compile error where jsn can see it, otherwise an `EvalError` when it runs. `Function()` with no arguments compiles nothing and may keep working. Don't add an interpreter, a JIT or anything else that would make these work, and leave their compatibility checks out instead of fixing them (see `docs/scope.md`). The same goes for the parts such a feature would need: the runtime holds no parser or lowering for source text, never writes machine code into memory or makes memory executable, and the executables import no function for it, such as `pthread_jit_write_protect_np` or `FlushInstructionCache`. Don't add them back, even unused.
