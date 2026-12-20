@@ -116,6 +116,77 @@ test "parse_if_inet6_line reads address, prefix and scope" {
 }
 
 //
+// Checks next_database_entry reads passwd and group lines in order, with a group's
+// members, and skips a line with too few fields or an id that is not a number.
+//
+test "next_database_entry reads passwd and group lines and skips bad ones" {
+    var passwd: []const u8 = "root:x:0:0:root:/root:/bin/bash\nbad:x:zero:0:::\nshort:x\n" ++
+        "ash:x:1000:1000:Ash:/home/ash:/bin/sh";
+    const first = platform_linux.next_database_entry(&passwd, 7).?;
+    try std.testing.expectEqualStrings("root", first.name);
+    try std.testing.expectEqual(@as(u64, 0), first.id);
+    const second = platform_linux.next_database_entry(&passwd, 7).?;
+    try std.testing.expectEqualStrings("ash", second.name);
+    try std.testing.expectEqual(@as(u64, 1000), second.id);
+    try std.testing.expect(platform_linux.next_database_entry(&passwd, 7) == null);
+    var group: []const u8 = "wheel:x:10:ash,root\n:x:11:\nstaff:x:20:\n";
+    const wheel = platform_linux.next_database_entry(&group, 4).?;
+    try std.testing.expectEqualStrings("wheel", wheel.name);
+    try std.testing.expectEqualStrings("ash,root", wheel.members);
+    const staff = platform_linux.next_database_entry(&group, 4).?;
+    try std.testing.expectEqual(@as(u64, 20), staff.id);
+    try std.testing.expectEqualStrings("", staff.members);
+    try std.testing.expect(platform_linux.next_database_entry(&group, 4) == null);
+}
+
+//
+// Checks the database lookups find root, which every Linux system has, and give null
+// for a name or id no entry has.
+//
+test "the user and group lookups find root and nothing for an unknown name" {
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    try std.testing.expectEqual(@as(?u32, 0), platform_linux.user_id_by_name("root"));
+    try std.testing.expectEqual(@as(?u32, 0), platform_linux.group_id_by_name("root"));
+    var buffer: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("root", platform_linux.user_name_by_id(0, &buffer).?);
+    try std.testing.expect(platform_linux.user_id_by_name("no-such-user-jsn") == null);
+    try std.testing.expect(platform_linux.group_id_by_name("no-such-group-jsn") == null);
+    try std.testing.expect(platform_linux.user_name_by_id(4294967290, &buffer) == null);
+    var tiny: [2]u8 = undefined;
+    try std.testing.expect(platform_linux.user_name_by_id(0, &tiny) == null);
+}
+
+//
+// Checks get_groups reads at least the groups the process has, and set_groups and
+// init_groups refuse a change a process without root may not make, or make it as root.
+//
+test "get_groups reads the groups and set_groups keeps them" {
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    var ids: [256]u32 = undefined;
+    const count = switch (platform_linux.get_groups(&ids)) {
+        .count => |read| read,
+        .system_error => return error.TestUnexpectedResult,
+    };
+    const outcome = platform_linux.set_groups(ids[0..count]);
+    if (outcome) |code| {
+        try std.testing.expectEqual(@as(i32, 1), code);
+    }
+    var tiny: [1]u32 = undefined;
+    switch (platform_linux.get_groups(&tiny)) {
+        .count => |read| try std.testing.expect(read <= 1),
+        .system_error => |code| try std.testing.expectEqual(@as(i32, 22), code),
+    }
+    const user_id = std.os.linux.getuid();
+    if (user_id != 0) {
+        try std.testing.expectEqual(@as(?i32, 1), platform_linux.init_groups("root", 0));
+    }
+}
+
+//
 // Checks parse_passwd_entry finds the line with the user id and reads its fields.
 //
 test "parse_passwd_entry finds the user id" {

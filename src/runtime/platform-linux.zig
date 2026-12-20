@@ -45,6 +45,8 @@ pub const SystemCallNumbers = struct {
     setgid: u64,
     setresuid: u64,
     setresgid: u64,
+    getgroups: u64,
+    setgroups: u64,
     chdir: u64,
     umask: u64,
     kill: u64,
@@ -128,6 +130,8 @@ pub const x86_64_numbers: SystemCallNumbers = .{
     .setgid = 106,
     .setresuid = 117,
     .setresgid = 119,
+    .getgroups = 115,
+    .setgroups = 116,
     .chdir = 80,
     .umask = 95,
     .kill = 62,
@@ -211,6 +215,8 @@ pub const aarch64_numbers: SystemCallNumbers = .{
     .setgid = 144,
     .setresuid = 147,
     .setresgid = 149,
+    .getgroups = 158,
+    .setgroups = 159,
     .chdir = 49,
     .umask = 166,
     .kill = 129,
@@ -2160,6 +2166,198 @@ pub fn set_group_id(id: u32, effective: bool) ?i32 {
         return error_number(result);
     }
     return null;
+}
+
+//
+// Reads the supplementary group ids into `out` with getgroups, as many as fit. Returns their
+// count, or the errno that stopped the read: EINVAL, 22, when the process has more groups than
+// `out` holds.
+//
+pub fn get_groups(out: []u32) platform.GroupsResult {
+    assert(out.len > 0);
+    const result = system_call(numbers.getgroups, out.len, @intFromPtr(out.ptr), 0, 0, 0, 0);
+    if (is_error(result)) {
+        return .{
+            .system_error = error_number(result),
+        };
+    }
+    assert(result <= out.len);
+    return .{
+        .count = @intCast(result),
+    };
+}
+
+//
+// Sets the supplementary group ids to `ids` with setgroups. Returns null when the kernel set
+// them, or the errno that stopped it.
+//
+pub fn set_groups(ids: []const u32) ?i32 {
+    const result = system_call(numbers.setgroups, ids.len, @intFromPtr(ids.ptr), 0, 0, 0, 0);
+    if (is_error(result)) {
+        return error_number(result);
+    }
+    return null;
+}
+
+//
+// The fields of one line of /etc/passwd or /etc/group that the lookups below read: the name,
+// the numeric id and, for a group, its comma-separated member list.
+//
+pub const DatabaseEntry = struct {
+    name: []const u8,
+    id: u64,
+    members: []const u8,
+};
+
+//
+// Returns the next entry of the text of /etc/passwd or /etc/group after `rest`, moving `rest`
+// past it, or null at the end. A passwd line is "name:password:uid:gid:gecos:home:shell" and a
+// group line "name:password:gid:members"; a line with too few fields or an id that is not a
+// number is skipped, as glibc's files lookup skips it.
+//
+pub fn next_database_entry(rest: *[]const u8, field_count: u32) ?DatabaseEntry {
+    assert(field_count == 4 or field_count == 7);
+    while (rest.len > 0) {
+        const end = std.mem.indexOfScalar(u8, rest.*, '\n') orelse rest.len;
+        const line = rest.*[0..end];
+        rest.* = rest.*[@min(end + 1, rest.len)..];
+        var fields: [7][]const u8 = undefined;
+        var count: u32 = 0;
+        var parts = std.mem.splitScalar(u8, line, ':');
+        while (parts.next()) |part| {
+            if (count >= field_count) {
+                break;
+            }
+            fields[count] = part;
+            count += 1;
+        }
+        if (count < field_count or fields[0].len == 0) {
+            continue;
+        }
+        const id = parse_unsigned(fields[2]) orelse continue;
+        var members: []const u8 = "";
+        if (field_count == 4) {
+            members = fields[3];
+        }
+        return .{
+            .name = fields[0],
+            .id = id,
+            .members = members,
+        };
+    }
+    return null;
+}
+
+//
+// The size of the scratch memory the database lookups read /etc/passwd or /etc/group into.
+//
+const database_scratch_length: u64 = 1024 * 1024;
+
+//
+// Returns the user id of the /etc/passwd entry named `name`, or null when no entry has it or
+// the file cannot be read, as getpwnam_r finds no entry.
+//
+pub fn user_id_by_name(name: []const u8) ?u32 {
+    assert(name.len > 0);
+    const scratch = map_scratch(database_scratch_length) orelse return null;
+    defer unmap(scratch, database_scratch_length);
+    var rest: []const u8 = read_file("/etc/passwd", scratch[0..database_scratch_length]) orelse
+        return null;
+    while (next_database_entry(&rest, 7)) |entry| {
+        if (std.mem.eql(u8, entry.name, name) and entry.id <= 0xffff_ffff) {
+            return @intCast(entry.id);
+        }
+    }
+    return null;
+}
+
+//
+// Copies the name of the /etc/passwd entry whose user id is `id` into `out` and returns it, or
+// null when no entry has the id, the file cannot be read or the name does not fit, as
+// getpwuid_r finds no entry.
+//
+pub fn user_name_by_id(id: u32, out: []u8) ?[]u8 {
+    assert(out.len > 0);
+    const scratch = map_scratch(database_scratch_length) orelse return null;
+    defer unmap(scratch, database_scratch_length);
+    var rest: []const u8 = read_file("/etc/passwd", scratch[0..database_scratch_length]) orelse
+        return null;
+    while (next_database_entry(&rest, 7)) |entry| {
+        if (entry.id == id) {
+            if (entry.name.len > out.len) {
+                return null;
+            }
+            @memcpy(out[0..entry.name.len], entry.name);
+            return out[0..entry.name.len];
+        }
+    }
+    return null;
+}
+
+//
+// Returns the group id of the /etc/group entry named `name`, or null when no entry has it or
+// the file cannot be read, as getgrnam_r finds no entry.
+//
+pub fn group_id_by_name(name: []const u8) ?u32 {
+    assert(name.len > 0);
+    const scratch = map_scratch(database_scratch_length) orelse return null;
+    defer unmap(scratch, database_scratch_length);
+    var rest: []const u8 = read_file("/etc/group", scratch[0..database_scratch_length]) orelse
+        return null;
+    while (next_database_entry(&rest, 4)) |entry| {
+        if (std.mem.eql(u8, entry.name, name) and entry.id <= 0xffff_ffff) {
+            return @intCast(entry.id);
+        }
+    }
+    return null;
+}
+
+//
+// The most supplementary groups init_groups gathers, the kernel's NGROUPS_MAX.
+//
+const max_groups: usize = 65536;
+
+//
+// Sets the supplementary groups to `extra_group` and every /etc/group entry that lists `user`
+// as a member, each once, as glibc's initgroups does with the files database, then sets them
+// with setgroups. Returns null when the kernel set them, or the errno that stopped it: ENOMEM,
+// 12, when the memory for the list or the file cannot be mapped.
+//
+pub fn init_groups(user: []const u8, extra_group: u32) ?i32 {
+    assert(user.len > 0);
+    const list_length: u64 = max_groups * @sizeOf(u32);
+    const list_memory = map_scratch(list_length) orelse return 12;
+    defer unmap(list_memory, list_length);
+    const list: [*]u32 = @ptrCast(@alignCast(list_memory));
+    var count: usize = 0;
+    list[count] = extra_group;
+    count += 1;
+    const scratch = map_scratch(database_scratch_length) orelse return 12;
+    defer unmap(scratch, database_scratch_length);
+    if (read_file("/etc/group", scratch[0..database_scratch_length])) |text| {
+        var rest: []const u8 = text;
+        while (next_database_entry(&rest, 4)) |entry| {
+            if (entry.id > 0xffff_ffff or count >= max_groups) {
+                continue;
+            }
+            const group: u32 = @intCast(entry.id);
+            var listed = false;
+            var members = std.mem.splitScalar(u8, entry.members, ',');
+            while (members.next()) |member| {
+                if (std.mem.eql(u8, member, user)) {
+                    listed = true;
+                    break;
+                }
+            }
+            if (!listed or std.mem.indexOfScalar(u32, list[0..count], group) != null) {
+                continue;
+            }
+            list[count] = group;
+            count += 1;
+        }
+    }
+    assert(count >= 1);
+    return set_groups(list[0..count]);
 }
 
 //

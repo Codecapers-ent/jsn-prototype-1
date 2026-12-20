@@ -398,6 +398,7 @@ const removedCounts = new Map();
 let leftOut = 0;
 let javaScript = 0;
 let legacy = 0;
+let random = 0;
 for (const path of files) {
   const name = basename(path, ".ts");
   if (bannedTests.has(name)) {
@@ -421,6 +422,12 @@ for (const path of files) {
     legacy++;
     continue;
   }
+  // A test that calls Math.random prints values that differ from run to run, in node as in
+  // jsn, so its output cannot be compared.
+  if (/\bMath\.random\s*\(/.test(source)) {
+    random++;
+    continue;
+  }
   const folders = relative(conformanceDirectory, dirname(path)).split("/");
   const area = folders[0] || name;
   const place = folders.slice(1).concat(name).join(" › ");
@@ -430,12 +437,12 @@ writeFileSync(jobsFile, jobs.join("\n") + "\n");
 writeFileSync(removedFile, [...removedCounts].map(([feature, removed]) =>
   feature + "\t" + removed + "\n").join(""));
 writeFileSync(join(programsDirectory, "left-out.txt"),
-  leftOut + "\t" + javaScript + "\t" + legacy + "\t" + observedCount + "\n");
+  leftOut + "\t" + javaScript + "\t" + legacy + "\t" + observedCount + "\t" + random + "\n");
 console.log("Listed " + handbookCount + " Handbook checks and " + (count - handbookCount) +
   " conformance tests, and left out " + leftOut + " conformance tests, " + javaScript +
   " that are plain JavaScript and " + legacy + " that turn on a legacy feature.");
 EOF
-IFS=$'\t' read -r left_out plain_javascript legacy_tests observed_tests < \
+IFS=$'\t' read -r left_out plain_javascript legacy_tests observed_tests random_tests < \
   "$programs_directory/left-out.txt"
 
 compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
@@ -451,7 +458,8 @@ description+=" passes when its output and exit code match node's. Every check us
 description+=" own syntax: $plain_javascript conformance tests that are plain JavaScript, which"
 description+=" measure nothing of TypeScript, are left out, and so are $left_out that expect a"
 description+=" compile error or test JavaScript files, helpers or output files, and $legacy_tests that"
-description+=" turn on TypeScript's legacy experimental decorators, which jsn leaves out, as"
+description+=" turn on TypeScript's legacy experimental decorators, which jsn leaves out, and"
+description+=" $random_tests that call \`Math.random\`, whose output differs from run to run, as"
 description+=" [scope.md]($(compat_repository_url docs/scope.md)) lists. Most conformance tests"
 description+=" print nothing, so $observed_tests of them also print the value of each variable,"
 description+=" function and class they declare at the top level once they have run, and the check"

@@ -78,18 +78,17 @@ const util_types_exports = [_][]const u8{
 //
 const process_exports = [_][]const u8{
     "default", "abort", "addUncaughtExceptionCaptureCallback", "allowedNodeEnvironmentFlags",
-    "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory",
-    "cpuUsage", "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "execve",
-    "exit", "exitCode", "features", "finalization", "getActiveResourcesInfo", "getegid",
-    "geteuid", "getgid", "getgroups", "getuid", "hasUncaughtExceptionCaptureCallback",
-    "hrtime", "kill", "loadEnvFile", "memoryUsage", "nextTick", "openStdin", "pid", "platform",
-    "ppid", "ref", "release", "report", "resourceUsage", "setSourceMapsEnabled",
-    "setUncaughtExceptionCaptureCallback", "setegid", "seteuid", "setgid", "setuid",
-    "sourceMapsEnabled", "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask",
-    "unref", "uptime", "version", "versions", "addListener", "emit", "eventNames",
-    "getMaxListeners", "listenerCount", "listeners", "off", "on", "once", "prependListener",
-    "prependOnceListener", "rawListeners", "removeAllListeners", "removeListener",
-    "setMaxListeners",
+    "arch", "argv", "argv0", "availableMemory", "chdir", "config", "constrainedMemory", "cpuUsage",
+    "cwd", "debugPort", "emitWarning", "env", "execArgv", "execPath", "execve", "exit", "exitCode",
+    "features", "finalization", "getActiveResourcesInfo", "getBuiltinModule", "getegid", "geteuid",
+    "getgid", "getgroups", "getuid", "hasUncaughtExceptionCaptureCallback", "hrtime", "initgroups",
+    "kill", "loadEnvFile", "memoryUsage", "nextTick", "openStdin", "pid", "platform", "ppid", "ref",
+    "release", "report", "resourceUsage", "setSourceMapsEnabled",
+    "setUncaughtExceptionCaptureCallback", "setegid", "seteuid", "setgid", "setgroups", "setuid",
+    "sourceMapsEnabled", "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask", "unref",
+    "uptime", "version", "versions", "addListener", "emit", "eventNames", "getMaxListeners",
+    "listenerCount", "listeners", "off", "on", "once", "prependListener", "prependOnceListener",
+    "rawListeners", "removeAllListeners", "removeListener", "setMaxListeners",
 };
 
 //

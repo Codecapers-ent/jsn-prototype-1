@@ -19,6 +19,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const inspect = @import("../inspect.zig");
+const node_commonjs = @import("node-commonjs.zig");
 const node_modules = @import("node-modules.zig");
 const node_native = @import("node-native.zig");
 const node_os = @import("node-os.zig");
@@ -712,6 +713,9 @@ pub fn define_process_properties(rt: *Runtime, state: Value, process: Value) Thr
         "setSourceMapsEnabled",
         1,
     );
+    _ = define_process_function(
+        rt, state, process, "getBuiltinModule", process_get_builtin_module, "getBuiltinModule", 1,
+    );
     define_process_accessor(
         rt,
         state,
@@ -775,6 +779,12 @@ pub fn define_process_properties(rt: *Runtime, state: Value, process: Value) Thr
     _ = define_process_function(rt, state, process, "chdir", process_chdir, "", 1);
     _ = define_process_function(rt, state, process, "cwd", process_cwd, "wrappedCwd", 0);
     if (rt.platform.os != .windows) {
+        _ = define_process_function(
+            rt, state, process, "initgroups", process_initgroups, "initgroups", 2,
+        );
+        _ = define_process_function(
+            rt, state, process, "setgroups", process_setgroups, "setgroups", 1,
+        );
         _ = define_process_function(rt, state, process, "setegid", process_setegid, "", 1);
         _ = define_process_function(rt, state, process, "seteuid", process_seteuid, "", 1);
         _ = define_process_function(rt, state, process, "setgid", process_setgid, "", 1);
@@ -3448,26 +3458,313 @@ pub fn process_id_value(rt: *Runtime, kind: ProcessIdKind) Thrown!Value {
 }
 
 //
-// getgroups(): the supplementary group ids, of which jsn's platform layer reads
-// only the effective group, so the array holds that one where node lists every
-// group the process belongs to.
+// getgroups(): the supplementary group ids, as node's GetGroups reads them with getgroups,
+// with the effective group id added at the end when the list does not hold it.
 //
 pub fn process_getgroups(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
+    const gpa = runtime_state.system_allocator(rt);
+    const ids = gpa.alloc(u32, max_group_count) catch {
+        return throw_out_of_memory(rt);
+    };
+    defer gpa.free(ids);
+    var count: u32 = 0;
+    switch (platform_module.get_groups(&rt.platform, ids)) {
+        .count => |read| {
+            count = read;
+        },
+        .system_error => |code| {
+            return throw_errno_exception(rt, code, "getgroups");
+        },
+    }
     const groups = node_shared.make_array(rt);
+    for (ids[0..count]) |id| {
+        _ = try node_shared.array_push(rt, groups, value_module.from_number(@floatFromInt(id)));
+    }
     const effective = try process_id_value(rt, .effective_group);
     if (effective != undefined_value) {
-        _ = try node_shared.array_push(rt, groups, effective);
+        const effective_id: u32 = @intFromFloat(value_module.to_number_unchecked(effective));
+        if (std.mem.indexOfScalar(u32, ids[0..count], effective_id) == null) {
+            _ = try node_shared.array_push(rt, groups, effective);
+        }
     }
     assert(value_module.is_object(groups));
     return node_shared.finish_construct(made, groups);
 }
 
 //
+// getBuiltinModule(id): the built-in module `id` names, with or without the node: scheme,
+// as node's does: validateString, BuiltinModule.normalizeRequirableId, which takes a node:
+// name any program may require and a bare name that needs no scheme, and the module's
+// exports, as require gives them; any other id gives undefined. jsn compiles every module
+// ahead of time, so the module is the one compiled into the program, which a literal
+// getBuiltinModule("...") or require("...") brings in. Where node would load a built-in
+// module the program does not hold, jsn throws ERR_UNKNOWN_BUILTIN_MODULE, as a computed
+// require does, which docs/module-formats.md explains.
+//
+pub fn process_get_builtin_module(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const id = argument(call, 0);
+    const validator = try node_shared.state_get(rt, state, "validateString");
+    _ = try function.call(rt, validator, undefined_value, &.{
+        id,
+        node_shared.text_value(rt, "id"),
+    });
+    var bytes = try text_bytes(rt, id);
+    defer bytes.deinit(runtime_state.system_allocator(rt));
+    const normalized = normalize_requirable_id(bytes.items) orelse {
+        return node_shared.finish_construct(made, undefined_value);
+    };
+    var path_buffer: [64]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buffer, "node:{s}", .{normalized}) catch unreachable;
+    const path_value = node_shared.text_value(rt, path);
+    const index = try node_commonjs.module_index_of_path(rt, path_value);
+    if (value_module.to_number_unchecked(index) < 0) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "No such built-in module: ");
+        errors.append_text(rt, &message, path);
+        const failure = errors.create_error(rt, .@"error", message.items);
+        message.deinit(runtime_state.system_allocator(rt));
+        node_shared.define_data(rt, failure, "code",
+            node_shared.text_value(rt, "ERR_UNKNOWN_BUILTIN_MODULE"), attribute.default_data);
+        return runtime_state.throw_value(rt, failure);
+    }
+    const namespace = try node_commonjs.evaluate_module_value(rt, index);
+    const exports = try node_shared.property(rt, namespace, "default");
+    return node_shared.finish_construct(made, exports);
+}
+
+//
+// BuiltinModule.normalizeRequirableId: the name without its scheme for a node: name that
+// canBeRequiredByUsers, any public built-in module, and the name itself for a bare name
+// that canBeRequiredWithoutScheme, one not kept to the node: scheme; null otherwise.
+//
+pub fn normalize_requirable_id(id: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, id, "node:")) {
+        const normalized = id["node:".len..];
+        for (node_commonjs.scheme_only_module_names) |name| {
+            if (std.mem.eql(u8, name, id)) {
+                return normalized;
+            }
+        }
+        for (node_commonjs.builtin_module_names) |name| {
+            if (std.mem.eql(u8, name, normalized)) {
+                return normalized;
+            }
+        }
+        return null;
+    }
+    for (node_commonjs.builtin_module_names) |name| {
+        if (std.mem.eql(u8, name, id)) {
+            return id;
+        }
+    }
+    return null;
+}
+
+//
+// The most supplementary group ids a process can have, the kernel's NGROUPS_MAX on Linux,
+// which is more than macOS allows.
+//
+pub const max_group_count: usize = 65536;
+
+//
+// Throws node's ErrnoException for a failed call: an Error whose message is the error name
+// and the C library's description, "EPERM, Operation not permitted", with the positive
+// error number as errno, the name as code and the call as syscall, as the credential
+// functions throw.
+//
+pub fn throw_errno_exception(rt: *Runtime, code: i32, syscall: []const u8) Thrown {
+    assert(code != 0);
+    assert(syscall.len > 0);
+    const size: i32 = @intCast(@abs(code));
+    const name = error_name_of(rt, size);
+    var unknown: [40]u8 = undefined;
+    var message: errors.MessageText = .empty;
+    errors.append_text(rt, &message, name);
+    errors.append_text(rt, &message, ", ");
+    errors.append_text(rt, &message, system_error_description(rt, name, size, &unknown));
+    const made = errors.create_error(rt, .@"error", message.items);
+    message.deinit(runtime_state.system_allocator(rt));
+    const errno_value = value_module.from_number(@floatFromInt(size));
+    node_shared.define_data(rt, made, "errno", errno_value, attribute.default_data);
+    node_shared.define_data(rt, made, "code", node_shared.text_value(rt, name),
+        attribute.default_data);
+    node_shared.define_data(rt, made, "syscall", node_shared.text_value(rt, syscall),
+        attribute.default_data);
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// Throws node's ERR_UNKNOWN_CREDENTIAL for the credential `id` of `kind`, "User" or "Group":
+// "<kind> identifier does not exist: <id>".
+//
+pub fn throw_unknown_credential(rt: *Runtime, kind: []const u8, id: Value) Thrown {
+    assert(kind.len > 0);
+    const text = try conversions.to_string(rt, id);
+    var message: errors.MessageText = .empty;
+    errors.append_text(rt, &message, kind);
+    errors.append_text(rt, &message, " identifier does not exist: ");
+    errors.append_string(rt, &message, text);
+    const made = errors.create_error(rt, .@"error", message.items);
+    message.deinit(runtime_state.system_allocator(rt));
+    node_shared.define_data(
+        rt,
+        made,
+        "code",
+        node_shared.text_value(rt, "ERR_UNKNOWN_CREDENTIAL"),
+        attribute.default_data,
+    );
+    return runtime_state.throw_value(rt, made);
+}
+
+//
+// validateId(id, name) from node's credential setters: a number must be a uint32, through
+// validateInteger, and anything else but a string throws ERR_INVALID_ARG_TYPE naming both
+// types.
+//
+pub fn validate_credential_id(rt: *Runtime, state: Value, value: Value, name: Value) Thrown!void {
+    assert(value_module.is_string(name));
+    if (value_module.is_number(value)) {
+        const validate = try node_shared.state_get(rt, state, "validateInteger");
+        _ = try function.call(rt, validate, undefined_value, &.{
+            value,
+            name,
+            value_module.from_number(0),
+            value_module.from_number(4294967295),
+        });
+        return;
+    }
+    if (!value_module.is_string(value)) {
+        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+        const kinds = node_shared.make_array(rt);
+        _ = try node_shared.array_push(rt, kinds, node_shared.text_value(rt, "number"));
+        _ = try node_shared.array_push(rt, kinds, node_shared.text_value(rt, "string"));
+        return node_shared.throw_node_error(rt, constructor, &.{ name, kinds, value });
+    }
+}
+
+//
+// The id a validated credential names, as node's uid_by_name and gid_by_name give it: a
+// number is the id itself, and a name is looked up in the user or group database, giving
+// null when it has no such name.
+//
+pub fn credential_id(rt: *Runtime, value: Value, kind: CredentialKind) Thrown!?u32 {
+    if (value_module.is_number(value)) {
+        const number = value_module.to_number_unchecked(value);
+        assert(number >= 0 and number <= 4294967295);
+        return @intFromFloat(number);
+    }
+    assert(value_module.is_string(value));
+    var bytes = try text_bytes(rt, value);
+    defer bytes.deinit(runtime_state.system_allocator(rt));
+    if (bytes.items.len == 0) {
+        return null;
+    }
+    switch (kind) {
+        .user => {
+            return platform_module.user_id_by_name(&rt.platform, bytes.items);
+        },
+        .group => {
+            return platform_module.group_id_by_name(&rt.platform, bytes.items);
+        },
+    }
+}
+
+//
+// Which database credential_id looks a name up in.
+//
+pub const CredentialKind = enum {
+    user,
+    group,
+};
+
+//
+// setgroups(groups): validates `groups` as an array of ids, each a uint32 or a name, looks
+// each name up in the group database, throwing ERR_UNKNOWN_CREDENTIAL for the first that
+// has no entry, and sets the supplementary groups to them, as node's setgroups does.
+//
+pub fn process_setgroups(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const groups = argument(call, 0);
+    const validate_array = try node_shared.state_get(rt, state, "validateArray");
+    _ = try function.call(rt, validate_array, undefined_value, &.{
+        groups,
+        node_shared.text_value(rt, "groups"),
+    });
+    var index: u64 = 0;
+    while (index < try node_shared.array_length(rt, groups)) : (index += 1) {
+        var name_buffer: [40]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buffer, "groups[{d}]", .{index}) catch unreachable;
+        const group = try node_shared.array_at(rt, groups, index);
+        try validate_credential_id(rt, state, group, node_shared.text_value(rt, name));
+    }
+    const length = try node_shared.array_length(rt, groups);
+    const gpa = runtime_state.system_allocator(rt);
+    const ids = gpa.alloc(u32, @max(length, 1)) catch {
+        return throw_out_of_memory(rt);
+    };
+    defer gpa.free(ids);
+    index = 0;
+    while (index < length) : (index += 1) {
+        const group = try node_shared.array_at(rt, groups, index);
+        const id = try credential_id(rt, group, .group) orelse {
+            return throw_unknown_credential(rt, "Group", group);
+        };
+        ids[index] = id;
+    }
+    if (platform_module.set_groups(&rt.platform, ids[0..length])) |code| {
+        return throw_errno_exception(rt, code, "setgroups");
+    }
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// initgroups(user, extraGroup): validates both as ids, finds the user's name, from the user
+// database when given a number, and the extra group's id, throwing ERR_UNKNOWN_CREDENTIAL for
+// the one that has no entry, and sets the supplementary groups to the user's groups and the
+// extra group, as node's initgroups does.
+//
+pub fn process_initgroups(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const user = argument(call, 0);
+    const extra_group = argument(call, 1);
+    try validate_credential_id(rt, state, user, node_shared.text_value(rt, "user"));
+    try validate_credential_id(rt, state, extra_group, node_shared.text_value(rt, "extraGroup"));
+    const gpa = runtime_state.system_allocator(rt);
+    var name_buffer: [1024]u8 = undefined;
+    var user_name: []const u8 = "";
+    var user_bytes: std.ArrayList(u8) = .empty;
+    defer user_bytes.deinit(gpa);
+    if (value_module.is_number(user)) {
+        const id = try credential_id(rt, user, .user) orelse unreachable;
+        user_name = platform_module.user_name_by_id(&rt.platform, id, &name_buffer) orelse {
+            return throw_unknown_credential(rt, "User", user);
+        };
+    } else {
+        user_bytes = try text_bytes(rt, user);
+        user_name = user_bytes.items;
+    }
+    const extra = try credential_id(rt, extra_group, .group) orelse {
+        return throw_unknown_credential(rt, "Group", extra_group);
+    };
+    if (user_name.len == 0) {
+        return throw_errno_exception(rt, 1, "initgroups");
+    }
+    if (platform_module.init_groups(&rt.platform, user_name, extra)) |code| {
+        return throw_errno_exception(rt, code, "initgroups");
+    }
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
 // setuid(id), seteuid(id), setgid(id) and setegid(id): set one of the process's
-// ids through the platform layer, validated as node validates it. A name in place
-// of a number throws node's ERR_UNKNOWN_CREDENTIAL, since jsn reads no user or
-// group database to resolve it, where node resolves a name that exists.
+// ids through the platform layer, validated as node's wrapIdSetter validates it. A
+// name is looked up in the user or group database, and one with no entry throws
+// node's ERR_UNKNOWN_CREDENTIAL.
 //
 pub fn process_setuid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
@@ -3507,33 +3804,25 @@ pub fn process_setegid(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Sets the id `kind` names from the call's first argument, validated and with
-// node's errors, through the platform layer.
+// Sets the id `kind` names from the call's first argument, as node's wrapIdSetter
+// does: validateId, a name looked up in the user or group database, throwing
+// ERR_UNKNOWN_CREDENTIAL when it has no entry, and node's ErrnoException where the
+// system refuses the id.
 //
 pub fn set_process_id(rt: *Runtime, call: *const NativeCall, kind: ProcessIdKind) Thrown!void {
     const state = node_shared.state_of(call);
     const value = argument(call, 0);
-    if (value_module.is_string(value)) {
-        var message: errors.MessageText = .empty;
-        if (kind == .user or kind == .effective_user) {
-            errors.append_text(rt, &message, "User identifier does not exist: ");
-        } else {
-            errors.append_text(rt, &message, "Group identifier does not exist: ");
-        }
-        errors.append_string(rt, &message, value);
-        const made = errors.create_error(rt, .@"error", message.items);
-        message.deinit(runtime_state.system_allocator(rt));
-        node_shared.define_data(
-            rt,
-            made,
-            "code",
-            node_shared.text_value(rt, "ERR_UNKNOWN_CREDENTIAL"),
-            attribute.default_data,
-        );
-        return runtime_state.throw_value(rt, made);
+    try validate_credential_id(rt, state, value, node_shared.text_value(rt, "id"));
+    const user = kind == .user or kind == .effective_user;
+    var credential_kind: CredentialKind = .group;
+    var type_name: []const u8 = "Group";
+    if (user) {
+        credential_kind = .user;
+        type_name = "User";
     }
-    const validated = try validate_integer_argument(rt, state, value, "id", 0, 4294967295);
-    const id: u32 = @intCast(validated);
+    const id = try credential_id(rt, value, credential_kind) orelse {
+        return throw_unknown_credential(rt, type_name, value);
+    };
     var outcome: ?i32 = null;
     var syscall: []const u8 = "setuid";
     switch (kind) {
@@ -3555,15 +3844,7 @@ pub fn set_process_id(rt: *Runtime, call: *const NativeCall, kind: ProcessIdKind
         },
     }
     if (outcome) |code| {
-        const name = error_name_of(rt, code);
-        const description = node_process.error_description(name);
-        var message_buffer: [256]u8 = undefined;
-        const message = std.fmt.bufPrint(
-            &message_buffer,
-            "{s}: {s}, {s}",
-            .{ name, description, syscall },
-        ) catch unreachable;
-        return throw_system_error(rt, code, syscall, message);
+        return throw_errno_exception(rt, code, syscall);
     }
     assert(id <= 0xffff_ffff);
 }

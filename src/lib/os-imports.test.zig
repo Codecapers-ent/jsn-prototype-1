@@ -43,9 +43,10 @@ test "group_libraries splits the imports into runs of one library" {
 // second kernel32 run. The file functions added after the iphlpapi.dll entry form a
 // third kernel32 run, the ws2_32.dll socket functions a run after it and the
 // child process kernel32 functions a fourth kernel32 run after that, then the
-// ws2_32.dll socket functions node:net needs, and each table ends with
+// ws2_32.dll socket functions node:net needs, the Windows table ends with
 // if_nametoindex, which Windows exports from iphlpapi.dll, so the libraries are
-// eleven runs.
+// eleven runs, and the macOS table ends with the group and user database functions
+// process.setgroups and process.initgroups need, after if_nametoindex.
 //
 test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqual(@as(usize, 11), os_imports.windows_libraries.len);
@@ -64,7 +65,9 @@ test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqualStrings("sigprocmask", macos[101].name);
     try testing.expectEqualStrings("bind", macos[102].name);
     try testing.expectEqualStrings("getaddrinfo", macos[113].name);
-    try testing.expectEqualStrings("if_nametoindex", macos[macos.len - 1].name);
+    try testing.expectEqualStrings("if_nametoindex", macos[115].name);
+    try testing.expectEqualStrings("getgroups", macos[116].name);
+    try testing.expectEqualStrings("getgrnam", macos[macos.len - 1].name);
     try testing.expectEqualStrings("stat", macos[79].name);
     try testing.expectEqualStrings("sigaction", macos[47].name);
     try testing.expectEqualStrings("_NSGetEnviron", macos[45].name);
