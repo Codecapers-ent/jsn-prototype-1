@@ -922,14 +922,18 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
     // holds, and node:module then takes Module, builtinModules, createRequire and
     // isBuiltin from them and assigns Module, createRequire and isBuiltin on the
     // Module constructor after _cache and builtinModules, then the source map settings
-    // functions it takes from the process global.
+    // functions it takes from the process global, and findPackageJSON last.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
     const path = make_fake_path(rt, "/");
-    const path_exports = [_]ExportInfo{ export_record("default", 0), export_record("join", 21) };
+    const path_exports = [_]ExportInfo{
+        export_record("default", 0),
+        export_record("join", 21),
+        export_record("dirname", 38),
+    };
     const commonjs_exports = [_]ExportInfo{
         export_record("registerRequires", 1),
         export_record("builtinModules", 2),
@@ -955,10 +959,18 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
         export_record("flushCompileCache", 27),
         export_record("getCompileCacheDir", 28),
         export_record("registerHooks", 29),
+        export_record("findPackageJSON", 30),
     };
     const errors_exports = [_]ExportInfo{
         export_record("validateObject", 20),
         export_record("validateFunction", 22),
+        export_record("validateString", 31),
+        export_record("ERR_MISSING_ARGS", 32),
+        export_record("ERR_INVALID_ARG_TYPE", 33),
+        export_record("ERR_INVALID_MODULE_SPECIFIER", 34),
+        export_record("ERR_MODULE_NOT_FOUND", 35),
+        export_record("ERR_UNSUPPORTED_DIR_IMPORT", 36),
+        export_record("ERR_UNSUPPORTED_RESOLVE_REQUEST", 37),
     };
     const process_exports = [_]ExportInfo{
         export_record("getSourceMapsSupport", 15),
@@ -994,7 +1006,13 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
             object.create_plain_object(rt), object.create_plain_object(rt),
             object.create_plain_object(rt), object.create_plain_object(rt),
             object.create_plain_object(rt),
-        } ++ [_]u64{value_module.empty_value} ** 5;
+        } ++ [_]u64{value_module.empty_value} ** 6 ++
+        [_]u64{
+            object.create_plain_object(rt), object.create_plain_object(rt),
+            object.create_plain_object(rt), object.create_plain_object(rt),
+            object.create_plain_object(rt), object.create_plain_object(rt),
+            object.create_plain_object(rt), object.create_plain_object(rt),
+        };
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
 
@@ -1064,9 +1082,10 @@ test "evaluate_commonjs fills the exports and node:module reads them" {
             "isBuiltin",    "getSourceMapsSupport", "setSourceMapsSupport",
             "SourceMap",    "findSourceMap",        "syncBuiltinESMExports",
             "constants",    "enableCompileCache",   "flushCompileCache",
-            "getCompileCacheDir", "registerHooks",
+            "getCompileCacheDir", "registerHooks",        "findPackageJSON",
         },
     );
+    try testing.expectEqual(globals[30], try property(rt, module_constructor, "findPackageJSON"));
 }
 
 test "loader state helpers read and write the state and properties" {
