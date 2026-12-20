@@ -11,6 +11,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const array = @import("../array.zig");
 const define = @import("define.zig");
 const event_loop = @import("../event-loop.zig");
@@ -757,6 +758,21 @@ test "pings, RST_STREAM, ALTSVC, ORIGIN and GOAWAY data reach JavaScript as node
         "client:onAltSvc,0,https://example.com,h2=\":8000\"," ++
         "client:onOrigin,[https://a.example,https://b.example]," ++
         "client:onGoawayData,0,1,buf:627965,client:ondone]";
+    // node on macOS: kqueue reports the server's socket, with the client's request, before
+    // the client's socket, with the server's SETTINGS, as net.zig's kqueue order explains.
+    const expected_macos = "[server:onSessionHeaders,object,1,0,5,[:method,GET,:path,/x,:scheme,http,:authority,localhost],[],client:onSettings," ++
+        "settingsAck,true,stream:onStreamClose,8,false,settingsAck,true,stream:onStreamClose,8,true," ++
+        "server:onPing,buf:3132333435363738,pingAck,true,number,buf:3132333435363738," ++
+        "client:onAltSvc,0,https://example.com,h2=\":8000\"," ++
+        "client:onOrigin,[https://a.example,https://b.example]," ++
+        "client:onGoawayData,0,1,buf:627965,client:ondone]";
+    if (builtin.os.tag == .macos) {
+        if (!std.mem.eql(u8, expected_macos, logged)) {
+            std.debug.print("expected:\n{s}\ngot:\n{s}\n", .{ expected_macos, logged });
+            return error.TestExpectedEqual;
+        }
+        return;
+    }
     if (!std.mem.eql(u8, expected, logged)) {
         std.debug.print("expected:\n{s}\ngot:\n{s}\n", .{ expected, logged });
         return error.TestExpectedEqual;
@@ -907,6 +923,25 @@ test "informational headers, a push promise and trailers reach the client as nod
         "client:onSessionHeaders,object,2,2,4,[:status,200],[],read:body," ++
         "client:onSessionHeaders,object,1,3,5,[x-t,1],[],stream:onStreamClose,0,false," ++
         "read:pp,eof,-4095,stream:onStreamClose,0,false,client:ondone]";
+    // node on macOS: kqueue reports the client's socket, with the server's frames, before
+    // the server's socket, so the client's second SETTINGS acknowledgement is still unread
+    // when the session ends, as net.zig's kqueue order explains.
+    const expected_macos = "[server:onSessionHeaders,object,1,0,5,[:method,GET,:path,/x,:scheme,http,:authority,localhost],[]," ++
+        "info,0,pushed,object,2,pushRespond,0,respond,0," ++
+        "stream:onStreamTrailers,trailers,0,stream:onStreamClose,0,false,stream:onStreamClose,0,false,settingsAck,true," ++
+        "client:onSessionHeaders,object,1,1,4,[:status,103,link,</a>],[]," ++
+        "client:onSessionHeaders,object,2,0,4,[:method,GET,:path,/p,:scheme,http,:authority,localhost],[]," ++
+        "client:onSessionHeaders,object,1,3,4,[:status,200],[]," ++
+        "client:onSessionHeaders,object,2,2,4,[:status,200],[],read:body," ++
+        "client:onSessionHeaders,object,1,3,5,[x-t,1],[],stream:onStreamClose,0,false," ++
+        "read:pp,eof,-4095,stream:onStreamClose,0,false,client:ondone]";
+    if (builtin.os.tag == .macos) {
+        if (!std.mem.eql(u8, expected_macos, logged)) {
+            std.debug.print("expected:\n{s}\ngot:\n{s}\n", .{ expected_macos, logged });
+            return error.TestExpectedEqual;
+        }
+        return;
+    }
     if (!std.mem.eql(u8, expected, logged)) {
         std.debug.print("expected:\n{s}\ngot:\n{s}\n", .{ expected, logged });
         return error.TestExpectedEqual;

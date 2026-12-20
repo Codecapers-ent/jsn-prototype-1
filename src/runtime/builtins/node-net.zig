@@ -1126,6 +1126,9 @@ pub fn flush_socket_write(rt: *Runtime, holder: Value) Thrown!void {
             }
             return;
         }
+        if (sent > 0) {
+            kqueue_note_written(rt, holder);
+        }
         const written = field_number(rt, holder, "bytesWritten") +
             @as(f64, @floatFromInt(sent));
         set_field_number(rt, holder, "bytesWritten", written);
@@ -1417,6 +1420,7 @@ pub fn complete_connect(rt: *Runtime, holder: Value) Thrown!void {
     assert(handle >= 0);
     set_field_bool(rt, holder, "connecting", false);
     set_field_bool(rt, holder, "connected", true);
+    kqueue_note_started(rt, holder);
     set_field(rt, holder, "closeHadError", false_value);
     try set_property(rt, socket, "connecting", false_value);
     var local = std.mem.zeroes(platform_module.SocketEndpoint);
@@ -1719,6 +1723,7 @@ pub fn accept_connections(rt: *Runtime, holder: Value) Thrown!void {
         const socket_holder = try socket_holder_of(rt, state, socket);
         set_field_number(rt, socket_holder, "handle", @floatFromInt(accepted));
         set_field_bool(rt, socket_holder, "connected", true);
+        kqueue_note_started(rt, socket_holder);
         set_field(rt, socket_holder, "closeHadError", false_value);
         set_field_bool(rt, socket_holder, "counted", true);
         set_field(rt, socket_holder, "server", holder);
@@ -1975,6 +1980,139 @@ pub fn record_poll_idle(rt: *Runtime, started: u64) void {
 }
 
 //
+// macOS: the order libuv's kqueue gives the sockets that are ready at once.
+//
+// node's poll phase services the ready sockets in the order the kernel reports them, and the
+// two kernels report them differently. Linux's epoll keeps a registered socket that is still
+// writable on its ready list, which the holder order below matches. macOS's kqueue reports
+// a socket in the order its read filter became active: when the filter is added with data
+// already waiting, which libuv does at the start of the next poll for the sockets that
+// started reading since the last one, in the order they started; or when data arrives later,
+// while the filter is added. On macOS, loopback data also reaches the peer a moment after
+// the write, so which sockets a poll finds ready changes from run to run, and only this
+// order makes the events of two sockets of one program come in node's order. So on macOS
+// each holder keeps the turn its socket started reading (`kqStarted`), whether its read
+// filter is added (`kqRead`) and the turn it became active (`kqActive`, zero when not
+// active), from the counter `kqTurn` in the state; a write to a socket of this program marks
+// its peer active, and the poll services the ready sockets in the order they became active.
+//
+pub fn kqueue_order(rt: *const Runtime) bool {
+    return rt.platform.os == .macos;
+}
+
+//
+// Returns the next turn of the kqueue order's counter.
+//
+pub fn kqueue_next_turn(rt: *Runtime, state: Value) f64 {
+    assert(value_module.is_object(state));
+    const turn = field_number(rt, state, "kqTurn") + 1;
+    set_field_number(rt, state, "kqTurn", turn);
+    assert(turn > 0);
+    return turn;
+}
+
+//
+// Records the turn a socket started reading, once, when it connects or is accepted, for
+// the kqueue order.
+//
+pub fn kqueue_note_started(rt: *Runtime, holder: Value) void {
+    assert(value_module.is_object(holder));
+    if (!kqueue_order(rt)) {
+        return;
+    }
+    const state = field(rt, holder, "state");
+    if (!value_module.is_object(state)) {
+        return;
+    }
+    set_field_number(rt, holder, "kqStarted", kqueue_next_turn(rt, state));
+}
+
+//
+// After a socket of this program wrote, marks the socket at the other end active, when it
+// is a socket of this program too and its read filter is added, as kqueue activates a
+// filter when data arrives, for the kqueue order.
+//
+pub fn kqueue_note_written(rt: *Runtime, writer: Value) void {
+    assert(value_module.is_object(writer));
+    if (!kqueue_order(rt)) {
+        return;
+    }
+    const state = field(rt, writer, "state");
+    if (!value_module.is_object(state)) {
+        return;
+    }
+    const local_port = field_number(rt, writer, "localPort");
+    const remote_port = field_number(rt, writer, "remotePort");
+    if (local_port == 0 or remote_port == 0) {
+        return;
+    }
+    const holders = node_shared.state_get(rt, state, "holders") catch return;
+    const length = node_shared.array_length(rt, holders) catch return;
+    var index: u64 = 0;
+    while (index < length) {
+        const peer = node_shared.array_at(rt, holders, index) catch return;
+        index += 1;
+        if (peer == writer or field_bool(rt, peer, "closed") or field_bool(rt, peer, "listening")) {
+            continue;
+        }
+        if (field_number(rt, peer, "localPort") != remote_port or
+            field_number(rt, peer, "remotePort") != local_port)
+        {
+            continue;
+        }
+        if (!same_field(rt, peer, "localAddress", writer, "remoteAddress") or
+            !same_field(rt, peer, "remoteAddress", writer, "localAddress"))
+        {
+            continue;
+        }
+        if (field_bool(rt, peer, "kqRead") and field_number(rt, peer, "kqActive") == 0) {
+            set_field_number(rt, peer, "kqActive", kqueue_next_turn(rt, state));
+        }
+        return;
+    }
+}
+
+//
+// Orders polls by the turn their sockets started reading, for the kqueue order.
+//
+const KqueueStarted = struct {
+    rt: *Runtime,
+    owners: []const Value,
+
+    fn less(context: KqueueStarted, left: usize, right: usize) bool {
+        const a = field_number(context.rt, context.owners[left], "kqStarted");
+        const b = field_number(context.rt, context.owners[right], "kqStarted");
+        if (a != b) {
+            return a < b;
+        }
+        return left < right;
+    }
+};
+
+//
+// Orders ready polls by the turn they became active, for the kqueue order.
+//
+fn kqueue_key_less(keys: []const f64, left: usize, right: usize) bool {
+    if (keys[left] != keys[right]) {
+        return keys[left] < keys[right];
+    }
+    return left < right;
+}
+
+//
+// Returns whether field `first_name` of `first` and field `second_name` of `second` hold
+// the same string.
+//
+fn same_field(rt: *Runtime, first: Value, first_name: []const u8, second: Value, second_name: []const u8) bool {
+    const a = field(rt, first, first_name);
+    const b = field(rt, second, second_name);
+    if (!value_module.is_string(a) or !value_module.is_string(b)) {
+        return false;
+    }
+    return conversions.same_value(rt, a, b);
+}
+
+//
 // The poll hook the event loop calls once a turn with the longest it may
 // wait, in milliseconds, or -1 to wait until a socket is ready. It starts
 // pending listens and connects, polls the open sockets and servers, and
@@ -2002,6 +2140,9 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     defer polls.deinit(gpa);
     var owners: std.ArrayList(Value) = .empty;
     defer owners.deinit(gpa);
+    // macOS: the polls whose read filter is added this turn, for the kqueue order.
+    var fresh: std.ArrayList(usize) = .empty;
+    defer fresh.deinit(gpa);
     var index: u64 = 0;
     while (index < length) {
         const holder = try node_shared.array_at(rt, holders, index);
@@ -2036,6 +2177,15 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         {
             wanted |= platform_module.socket_poll_write;
         }
+        if (kqueue_order(rt)) {
+            const reads = field_bool(rt, holder, "connected") and field_bool(rt, holder, "wantRead");
+            if (reads and !field_bool(rt, holder, "kqRead")) {
+                fresh.append(gpa, polls.items.len) catch out_of_memory(rt);
+            } else if (!reads and field_bool(rt, holder, "kqRead")) {
+                set_field_bool(rt, holder, "kqRead", false);
+                set_field_number(rt, holder, "kqActive", 0);
+            }
+        }
         if (wanted == 0) {
             continue;
         }
@@ -2062,10 +2212,44 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return undefined_value;
     }
     const wait = poll_wait_milliseconds(rt, state, wait_milliseconds);
+    // macOS: the read filters added this turn become active in the order their sockets
+    // started reading, before what arrives during the wait.
+    var keys: std.ArrayList(f64) = .empty;
+    defer keys.deinit(gpa);
+    keys.appendNTimes(gpa, 0, polls.items.len) catch out_of_memory(rt);
+    if (kqueue_order(rt)) {
+        std.mem.sort(usize, fresh.items, KqueueStarted{ .rt = rt, .owners = owners.items }, KqueueStarted.less);
+        for (fresh.items) |position| {
+            set_field_bool(rt, owners.items[position], "kqRead", true);
+            keys.items[position] = kqueue_next_turn(rt, state);
+        }
+    }
     const poll_started = platform_module.monotonic_nanoseconds(&rt.platform);
     _ = platform_module.socket_poll(&rt.platform, polls.items, wait);
     record_poll_idle(rt, poll_started);
-    for (polls.items, owners.items) |poll, holder| {
+    var order: std.ArrayList(usize) = .empty;
+    defer order.deinit(gpa);
+    for (polls.items, 0..) |poll, position| {
+        if (poll.ready != 0) {
+            order.append(gpa, position) catch out_of_memory(rt);
+        }
+    }
+    if (kqueue_order(rt)) {
+        // A socket that became active while its filter was added keeps that turn; the
+        // rest became active during the wait, in the order the poll lists them.
+        for (order.items) |position| {
+            const active = field_number(rt, owners.items[position], "kqActive");
+            if (active > 0) {
+                keys.items[position] = active;
+            } else if (keys.items[position] == 0) {
+                keys.items[position] = kqueue_next_turn(rt, state);
+            }
+        }
+        std.mem.sort(usize, order.items, keys.items, kqueue_key_less);
+    }
+    for (order.items) |position| {
+        const poll = polls.items[position];
+        const holder = owners.items[position];
         if (poll.ready == 0) {
             continue;
         }
@@ -2099,6 +2283,9 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         {
             if (field_bool(rt, holder, "wantRead")) {
                 try read_socket(rt, holder);
+                // macOS: the socket read all that was waiting, so its filter is no longer
+                // active.
+                set_field_number(rt, holder, "kqActive", 0);
             }
         }
     }
