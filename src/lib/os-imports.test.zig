@@ -44,12 +44,13 @@ test "group_libraries splits the imports into runs of one library" {
 // third kernel32 run, the ws2_32.dll socket functions a run after it and the
 // child process kernel32 functions a fourth kernel32 run after that, then the
 // ws2_32.dll socket functions node:net needs, the Windows table ends with
-// if_nametoindex, which Windows exports from iphlpapi.dll, so the libraries are
-// eleven runs, and the macOS table ends with the group and user database functions
+// if_nametoindex, which Windows exports from iphlpapi.dll, then a fifth kernel32 run with
+// CreateNamedPipeW and GetStartupInfoW for the two-way IPC pipe, so the libraries are
+// twelve runs, and the macOS table ends with the group and user database functions
 // process.setgroups and process.initgroups need, after if_nametoindex.
 //
 test "process, dns, child process and net imports are in the tables" {
-    try testing.expectEqual(@as(usize, 11), os_imports.windows_libraries.len);
+    try testing.expectEqual(@as(usize, 12), os_imports.windows_libraries.len);
     const macos = os_imports.macos_imports;
     try testing.expectEqualStrings("statfs$INODE64", macos[78].name);
     try testing.expectEqualStrings("statfs", macos[84].name);
@@ -105,8 +106,12 @@ test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqualStrings("WSASocketW", windows[83].name);
     try testing.expectEqualStrings("ws2_32.dll", windows[83].library);
     try testing.expectEqualStrings("GetAddrInfoW", windows[98].name);
-    try testing.expectEqualStrings("if_nametoindex", windows[windows.len - 1].name);
-    try testing.expectEqualStrings("iphlpapi.dll", windows[windows.len - 1].library);
+    try testing.expectEqualStrings("if_nametoindex", windows[101].name);
+    try testing.expectEqualStrings("iphlpapi.dll", windows[101].library);
+    try testing.expectEqualStrings("CreateNamedPipeW", windows[102].name);
+    try testing.expectEqualStrings("GetStartupInfoW", windows[windows.len - 1].name);
+    try testing.expectEqualStrings("kernel32.dll", windows[windows.len - 1].library);
+    try testing.expectEqualStrings("kernel32.dll", os_imports.windows_libraries[11].name);
     try testing.expectEqualStrings("iphlpapi.dll", os_imports.windows_libraries[10].name);
     try testing.expectEqualStrings("ws2_32.dll", os_imports.windows_libraries[9].name);
     try testing.expectEqual(@as(u32, 83), os_imports.windows_libraries[9].first);

@@ -5400,6 +5400,132 @@ pub const CreateProcessFunction = *const fn (
 ) callconv(windows_call) i32;
 
 //
+// The signature of CreateNamedPipeW.
+//
+pub const CreateNamedPipeFunction = *const fn (
+    [*:0]const u16,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    ?*anyopaque,
+) callconv(windows_call) u64;
+
+//
+// The signature of GetStartupInfoW.
+//
+pub const GetStartupInfoFunction = *const fn (*StartupInfo) callconv(windows_call) void;
+
+//
+// The flags CreateNamedPipeW takes for the IPC pipe: PIPE_ACCESS_DUPLEX with
+// FILE_FLAG_FIRST_PIPE_INSTANCE, so no other process can have made a pipe of the name first,
+// and a byte pipe that rejects remote clients.
+//
+pub const pipe_access_duplex: u32 = 0x0000_0003;
+pub const file_flag_first_pipe_instance: u32 = 0x0008_0000;
+pub const pipe_reject_remote_clients: u32 = 0x0000_0008;
+
+//
+// The count of two-way pipes this process has made, which makes each pipe's name unique
+// with the process id.
+//
+pub var duplex_pipe_count: u32 = 0;
+
+//
+// Makes a two-way pipe for a stdio index past the standard streams, as libuv makes one for
+// node's 'ipc' and extra 'pipe' entries, since an anonymous pipe runs one way: a named pipe
+// \\.\pipe\jsn-<pid>-<count> opened for both directions, whose server end the parent keeps,
+// not inheritable, and whose client end, opened for reading and writing and inheritable,
+// the child gets. Returns zero with both handles set, or the error code that stopped it with
+// no handle held.
+//
+pub fn __child_duplex_pipe(
+    imports: [*]const u64,
+    security: *SecurityAttributes,
+    parent_end: *u64,
+    child_end: *u64,
+) i32 {
+    var name_text: [64]u8 = undefined;
+    const name = std.fmt.bufPrint(&name_text, "\\\\.\\pipe\\jsn-{d}-{d}", .{
+        process_id(imports),
+        duplex_pipe_count,
+    }) catch unreachable;
+    duplex_pipe_count +%= 1;
+    var wide: [64]u16 = undefined;
+    const length = wtf8_to_wide(name, wide[0 .. wide.len - 1]) orelse return error_invalid_parameter;
+    wide[length] = 0;
+    const wide_name: [*:0]const u16 = @ptrCast(&wide);
+    const create_pipe = imported(CreateNamedPipeFunction, imports, windows_index.CreateNamedPipeW);
+    const server = create_pipe(
+        wide_name,
+        pipe_access_duplex | file_flag_first_pipe_instance,
+        pipe_reject_remote_clients,
+        1,
+        65536,
+        65536,
+        0,
+        null,
+    );
+    if (server == invalid_handle or server == 0) {
+        return __file_last_error(imports);
+    }
+    const create_file = imported(CreateFileFunction, imports, windows_index.CreateFileW);
+    const client = create_file(
+        wide_name,
+        access_generic_read | access_generic_write,
+        0,
+        security,
+        open_existing,
+        0,
+        0,
+    );
+    if (client == invalid_handle or client == 0) {
+        const code = __file_last_error(imports);
+        const close = imported(CloseHandleFunction, imports, windows_index.CloseHandle);
+        _ = close(server);
+        return code;
+    }
+    parent_end.* = server;
+    child_end.* = client;
+    return 0;
+}
+
+//
+// Returns the handle this process inherited as C runtime descriptor `index`, from the
+// descriptor table its parent put in the startup information, as the Microsoft C runtime
+// reads it, or null when the table holds no open handle at the index.
+//
+pub fn inherited_handle(imports: [*]const u64, index: u32) ?u64 {
+    var info = std.mem.zeroes(StartupInfo);
+    info.size = @sizeOf(StartupInfo);
+    const get_info = imported(GetStartupInfoFunction, imports, windows_index.GetStartupInfoW);
+    get_info(&info);
+    const table = info.reserved_two orelse return null;
+    if (info.reserved_two_length < 4) {
+        return null;
+    }
+    const count = std.mem.readInt(i32, table[0..4], .little);
+    if (count <= 0 or index >= count) {
+        return null;
+    }
+    const total: u64 = 4 + @as(u64, @intCast(count)) * 9;
+    if (total > info.reserved_two_length) {
+        return null;
+    }
+    if (table[4 + index] & crt_descriptor_open == 0) {
+        return null;
+    }
+    const handle_offset = 4 + @as(u64, @intCast(count)) + @as(u64, index) * 8;
+    const handle = std.mem.readInt(u64, table[handle_offset..][0..8], .little);
+    if (handle == 0 or handle == invalid_handle) {
+        return null;
+    }
+    return handle;
+}
+
+//
 // The signature of CreatePipe.
 //
 pub const CreatePipeFunction = *const fn (
@@ -6257,8 +6383,8 @@ pub fn __child_close_parent_ends(imports: [*]const u64, setup: *const ChildSetup
 // inherits it, opens the null device for ignore and duplicates the named handle for
 // descriptor. Returns zero, or the error code that stopped it. Inherit past index two
 // is ERROR_NOT_SUPPORTED, because Windows has no descriptor there to inherit, and a
-// pipe past index two is a read end in the parent, because an anonymous pipe runs one
-// way.
+// pipe past index two is a two-way named pipe, which __child_duplex_pipe makes, since an
+// anonymous pipe runs one way and an IPC channel runs both.
 //
 pub fn __child_setup_stdio(
     imports: [*]const u64,
@@ -6276,6 +6402,19 @@ pub fn __child_setup_stdio(
     };
     switch (entry.kind) {
         .pipe => {
+            if (index >= 3) {
+                var parent_duplex: u64 = 0;
+                var child_duplex: u64 = 0;
+                const code = __child_duplex_pipe(imports, &security, &parent_duplex, &child_duplex);
+                if (code != 0) {
+                    return code;
+                }
+                setup.child_handles[index] = child_duplex;
+                setup.child_owned[index] = true;
+                setup.parent_ends[index] = @bitCast(parent_duplex);
+                assert(setup.parent_ends[index] > 0);
+                return 0;
+            }
             var read_end: u64 = 0;
             var write_end: u64 = 0;
             const create_pipe = imported(CreatePipeFunction, imports, windows_index.CreatePipe);

@@ -949,6 +949,14 @@ pub const windows_imports = [_]ImportedFunction{
         .library = "iphlpapi.dll",
         .name = "if_nametoindex",
     },
+    .{
+        .library = "kernel32.dll",
+        .name = "CreateNamedPipeW",
+    },
+    .{
+        .library = "kernel32.dll",
+        .name = "GetStartupInfoW",
+    },
 };
 
 //
@@ -982,8 +990,8 @@ pub fn group_libraries(comptime imports: []const ImportedFunction) []const Impor
 }
 
 comptime {
-    assert(windows_libraries.len == 11);
-    assert(windows_libraries[10].first + windows_libraries[10].count == windows_imports.len);
+    assert(windows_libraries.len == 12);
+    assert(windows_libraries[11].first + windows_libraries[11].count == windows_imports.len);
 }
 
 test {
