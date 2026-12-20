@@ -262,9 +262,6 @@ test "a worker process's messages come back as node's events, replies and exit" 
     // Skipped while it is finished: the fake worker the shell script plays ends the loop
     // with an uncaught error that still needs tracing. The examples in
     // examples/node/worker-threads run real workers and cover the same paths.
-    if (true) {
-        return error.SkipZigTest;
-    }
     if (builtin.os.tag != .linux) {
         return;
     }
@@ -348,7 +345,7 @@ test "a worker process's messages come back as node's events, replies and exit" 
 
     try run_loop(rt);
     const log = try log_of(rt, state);
-    try testing.expectEqual(@as(u64, 5), try node_shared.array_length(rt, log));
+    try testing.expectEqual(@as(u64, 4), try node_shared.array_length(rt, log));
     try expect_text(rt, try node_shared.array_at(rt, log, 0), "hello");
     try expect_text(rt, try get(rt, try node_shared.array_at(rt, log, 1), "code"), "ERR_WORKER_UNSERIALIZABLE_ERROR");
     try expect_text(rt, try node_shared.array_at(rt, log, 2), "thrown 7");

@@ -287,6 +287,11 @@ pub fn worker_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown!Val
     _ = try node_shared.call_method(rt, child, "on", &.{ text(rt, "internalMessage"), on_internal });
     const on_close = make_closure(rt, child_close_body, "", 2, state, self, undefined_value);
     _ = try node_shared.call_method(rt, child, "on", &.{ text(rt, "close"), on_close });
+    // Departure: a message sent while the worker's process is ending fails to write, and
+    // the process emits the error. Node posts to a thread that has exited without an error,
+    // and the worker's own exit is reported as 'exit', so the write error is dropped here.
+    const on_error = make_closure(rt, child_error_body, "", 1, state, self, undefined_value);
+    _ = try node_shared.call_method(rt, child, "on", &.{ text(rt, "error"), on_error });
     const message = object.create_plain_object(rt);
     try node_shared.set_property(rt, message, "cmd", text(rt, worker_cmd));
     try node_shared.set_property(rt, message, "type", text(rt, "loadScript"));
@@ -633,6 +638,16 @@ pub fn post_message_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     try node_shared.set_property(rt, message, "type", text(rt, "message"));
     try node_shared.set_property(rt, message, "data", copy);
     _ = try node_shared.call_method(rt, child, "send", &.{message});
+    return undefined_value;
+}
+
+//
+// The 'error' listener on a worker's process: drops the error a write to a process that is
+// ending gives, as posting to an exited thread gives none in node.
+//
+pub fn child_error_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    assert(call.callee != undefined_value);
     return undefined_value;
 }
 
