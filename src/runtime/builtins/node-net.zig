@@ -26,6 +26,9 @@ const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const udp_wrap = @import("node-udp-wrap.zig");
+// node:http2's Http2Session consumes a socket through the hooks marked "http2 consumer"
+// below, as node's session is a StreamListener of the socket's StreamBase.
+const http2_binding = @import("node-http2-binding.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -1261,6 +1264,9 @@ pub fn close_socket_handle(rt: *Runtime, holder: Value) Thrown!void {
         set_field_number(rt, holder, "handle", -1);
     }
     set_field_bool(rt, holder, "closed", true);
+    // http2 consumer: a consuming session's pending write is cancelled, as libuv cancels
+    // the writes of a closed handle.
+    try http2_binding.socket_consumer_closed(rt, holder);
     set_field_bool(rt, holder, "connected", false);
     set_field_bool(rt, holder, "connecting", false);
     set_field_bool(rt, holder, "counted", false);
@@ -1322,6 +1328,12 @@ pub fn read_socket(rt: *Runtime, holder: Value) Thrown!void {
         }
         const total = field_number(rt, holder, "bytesRead") + @as(f64, @floatFromInt(count));
         set_field_number(rt, holder, "bytesRead", total);
+        // http2 consumer: a consuming Http2Session takes the bytes natively and the socket
+        // emits no 'data'; the end and read errors still go the socket's way below.
+        if (value_module.is_object(field(rt, holder, "consumer"))) {
+            try http2_binding.socket_consumer_read(rt, holder, buffer[0..@intCast(count)]);
+            continue;
+        }
         try reset_socket_timer(rt, holder);
         const chunk = try buffer_from_bytes(rt, state, buffer[0..@intCast(count)]);
         const wants_more = try call_method(rt, socket, "push", &.{chunk});
@@ -1631,7 +1643,12 @@ pub fn accept_connections(rt: *Runtime, holder: Value) Thrown!void {
     const server = field(rt, holder, "server");
     const handle: i64 = @intFromFloat(field_number(rt, holder, "handle"));
     assert(handle >= 0);
-    while (!field_bool(rt, holder, "closed")) {
+    // A 'connection' listener may close the server, which takes its handle away
+    // (server_close_body sets it to -1 before the holder is marked closed), so the
+    // loop stops once the handle it accepts on is no longer the server's.
+    while (!field_bool(rt, holder, "closed") and
+        field_number(rt, holder, "handle") == @as(f64, @floatFromInt(handle)))
+    {
         var remote = std.mem.zeroes(platform_module.SocketEndpoint);
         const accepted = platform_module.socket_accept(&rt.platform, handle, &remote);
         if (accepted < 0) {
@@ -2013,6 +2030,12 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         {
             wanted |= platform_module.socket_poll_write;
         }
+        // http2 consumer: the rest of a consuming session's write.
+        if (value_module.is_object(field(rt, holder, "consumerChunk")) and
+            field_bool(rt, holder, "connected"))
+        {
+            wanted |= platform_module.socket_poll_write;
+        }
         if (wanted == 0) {
             continue;
         }
@@ -2063,6 +2086,10 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         }
         if (poll.ready & platform_module.socket_poll_write != 0) {
             try flush_socket_write(rt, holder);
+            // http2 consumer: writes the rest of a consuming session's write.
+            if (!field_bool(rt, holder, "closed")) {
+                try http2_binding.socket_consumer_flush(rt, holder);
+            }
         }
         if (field_bool(rt, holder, "closed")) {
             continue;
@@ -3104,6 +3131,15 @@ pub fn socket_handle_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     const made = object.create_plain_object(rt);
     try set_property(rt, made, "fd", value_module.from_number(handle));
+    // http2 consumer: the handle is a StreamBase, as node's TCPWrap is, and maps to its
+    // holder for Http2Session's consume(socket._handle).
+    try set_property(rt, made, "isStreamBase", true_value);
+    var stream_handles = try node_shared.state_get(rt, state, "streamHandleHolders");
+    if (!value_module.is_object(stream_handles)) {
+        stream_handles = try node_shared.make_weak_map(rt);
+        node_shared.state_set(rt, state, "streamHandleHolders", stream_handles);
+    }
+    _ = try node_shared.call_weak_map(rt, stream_handles, "set", &.{ made, holder });
     assert(value_module.is_object(made));
     return made;
 }

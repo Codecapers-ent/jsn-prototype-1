@@ -20,6 +20,7 @@ and the pipe wrap), the platform layer does that work natively.
 | `src/runtime/platform-macos.zig` | The macOS socket calls, through libSystem. |
 | `src/runtime/platform-windows.zig` | The Windows socket calls, through Winsock. |
 | `src/runtime/builtins/node-udp-wrap.zig` | The UDP handles of `node:dgram`, which sit in the same list of holders and the same poll hook, as [dgram.md](dgram.md) explains. |
+| `src/runtime/builtins/node-http2-binding.zig` | The HTTP/2 sessions of `node:http2`, which consume a socket: `node-net.zig`'s "http2 consumer" hooks hand the session each chunk the socket reads and write the session's output when the socket is writable, as [http2.md](http2.md) explains. |
 | `src/runtime/event-loop.zig` | The loop's poll phase: each turn it calls the hook `node:net` set, with the longest it may wait. |
 | `src/runtime/runtime-state.zig` | The hook and the count of referenced sockets and servers that keep the loop alive. |
 
