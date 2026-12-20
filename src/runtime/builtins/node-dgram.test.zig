@@ -257,7 +257,11 @@ test "an unbound socket's methods give node's errors" {
         "Could not get or set buffer size: uv_recv_buffer_size returned EBADF (bad file descriptor)",
     );
     try expect_text(rt, try prop(rt, buffer_error.thrown, "name"), "SystemError");
-    try testing.expectEqual(number(-9), try prop(rt, buffer_error.thrown, "errno"));
+    //
+    // EBADF is -9 to libuv on Linux and macOS and -4083 on Windows.
+    //
+    const ebadf: f64 = if (builtin.os.tag == .windows) -4083 else -9;
+    try testing.expectEqual(number(ebadf), try prop(rt, buffer_error.thrown, "errno"));
     try expect_text(rt, try prop(rt, buffer_error.thrown, "syscall"), "uv_recv_buffer_size");
     try expect_text(rt, try prop(rt, try prop(rt, buffer_error.thrown, "info"), "code"), "EBADF");
     try testing.expect(harness.call(socket, "getSendBufferSize", &.{}) == .thrown);

@@ -104,10 +104,14 @@ test "error codes translate to each system's libuv codes" {
     try harness.init();
     defer harness.deinit();
     const rt = harness.rt;
-    try testing.expectEqual(@as(i32, -9), udp_wrap.uv_code(rt, -9));
-    try testing.expectEqual(@as(i32, -98), udp_wrap.platform_code(rt, -98));
+    //
+    // Each system is set in turn, since the host the tests run on decides the first.
+    //
     const saved = rt.platform.os;
     defer rt.platform.os = saved;
+    rt.platform.os = .linux;
+    try testing.expectEqual(@as(i32, -9), udp_wrap.uv_code(rt, -9));
+    try testing.expectEqual(@as(i32, -98), udp_wrap.platform_code(rt, -98));
     rt.platform.os = .macos;
     try testing.expectEqual(@as(i32, -35), udp_wrap.uv_code(rt, udp_wrap.error_again));
     try testing.expectEqual(@as(i32, -48), udp_wrap.platform_code(rt, -48));
