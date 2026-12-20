@@ -136,7 +136,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 | `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test, with each one's log and an overview of the results written to `tmp/examples`. Run `zig build` first. |
 | `scripts/test-performance.sh tmp/release/bin/jsn tmp/performance` | Every performance test, against the targets in [docs/performance.md](docs/performance.md). Run `zig build -Doptimize=ReleaseFast --prefix tmp/release` first. |
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | Checks the parser against Test262 and acorn, locally. |
-| `scripts/check-test262.sh tmp/release/bin/jsn tmp/test262` | Checks the compiler and the runtime against Test262's runtime tests, locally. |
+| `scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance` | Runs the JavaScript conformance checklist, Test262's tests of the language, under jsn and node. |
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | Checks how much of ECMAScript jsn gives, against the ECMAScript compatibility table and `compat/esm`, as a checklist. A failed check never fails it. |
 | `scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib` | Checks how much of the JavaScript standard library jsn gives, against every built-in that MDN's browser compatibility data lists, as a checklist. A failed check never fails it. |
 | `scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node` | Checks how much of Node.js jsn gives, against node's API documentation and `compat/node`, as a checklist. A failed check never fails it. |
@@ -154,7 +154,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 │   ├── language.md             Defines the language jsn compiles and its grammar in EBNF.
 │   ├── how-it-works.md         Explains how the compiler turns modules into an executable.
 │   ├── runtime.md              Explains the runtime linked into every executable.
-│   ├── testing.md              Explains the unit, smoke, performance and Test262 tests.
+│   ├── testing.md              Explains the unit, smoke, performance and compatibility tests.
 │   ├── compatibility.md        Explains how the compatibility checks measure jsn against node.
 │   ├── performance.md          Lists the performance targets the performance tests hold the compiler to.
 │   └── workflows/              Describes each GitHub Actions workflow.

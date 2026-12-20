@@ -40,6 +40,12 @@ Every feature added to jsn needs its implementation documented in `docs/`, in th
 
 Diagrams in `.md` files are Mermaid diagrams, in a fenced code block marked `mermaid`, so GitHub draws them and they stay text that a diff can show.
 
+## JavaScript conformance checklist
+
+The JavaScript conformance checklist is Test262, the official test suite for the JavaScript language standard (ECMA-262, published by Ecma International). It runs about 40,000 tests of the language itself and counts toward the completion figure. Tests of excluded run-time code features (eval, the Function constructor and the other exclusions listed in docs/compatibility.md) are left out. Call it "JavaScript conformance" in docs, script output and messages, and mention Test262 only to say where the tests come from.
+
+Run it locally with `zig build`, then `scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance`, with node v26 on the PATH. The script fetches the pinned Test262 commit into `/tmp/test262` when that folder is missing, takes about 25 minutes on four CPUs the first time and seconds when nothing changed, and writes the checklist to `tmp/compat-conformance/results.tsv.md` and the failures to `tmp/compat-conformance/failures.txt`. `scripts/check-conformance.md` and `docs/compatibility.md` explain it.
+
 ## Security concerns and JavaScript design flaws
 
 A stricter mode is planned that fixes the known security and usability problems of JavaScript. Two docs collect what it should fix:

@@ -802,7 +802,18 @@ jobs:
         run: scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
 
       #
-      # Works out the project's completion from the four checklists above, the share of all their
+      # Runs the JavaScript conformance checklist: every test of the JavaScript language standard
+      # under Test262's test/language and test/built-ins, at the commit the script pins, through
+      # jsn and through node as the reference, and writes the checklist to the run summary.
+      #
+      - name: Check JavaScript conformance
+        if: ${{ !cancelled() }}
+        env:
+          TEST262_DIRECTORY: tmp/test262-source
+        run: scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
+
+      #
+      # Works out the project's completion from the five checklists above, the share of all their
       # counted checks that jsn passes, and writes it to the run summary after them. It runs even
       # when a check could not, and leaves out any checklist that was not written.
       #
@@ -810,4 +821,4 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           scripts/write-compat-completion.sh tmp/compat-esm tmp/compat-stdlib tmp/compat-node
-          tmp/compat-typescript
+          tmp/compat-conformance tmp/compat-typescript

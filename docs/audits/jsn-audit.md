@@ -76,7 +76,7 @@ It leaves out 4,339 tests whose baseline expects compile errors, that need sever
 
 ### Test262 built-ins
 
-`scripts/check-test262.sh` compiles each test under Test262's `test/built-ins` with its harness files as one module, runs it and counts it as passed when it exits with code 0 (an async test must also print its completion line, and a runtime negative test must throw the named error). The runs used a release build and Test262 commit b990dfe9.
+`scripts/check-conformance.sh` compiles each test under Test262's `test/built-ins` with its harness files as one module, runs it and counts it as passed when it exits with code 0 (an async test must also print its completion line, and a runtime negative test must throw the named error). The runs used a release build and Test262 commit b990dfe9.
 
 **What was wrong.**
 

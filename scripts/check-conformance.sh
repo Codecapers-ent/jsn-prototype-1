@@ -1,0 +1,630 @@
+#!/usr/bin/env bash
+#
+# Runs the JavaScript conformance checklist: the tests of the JavaScript language standard,
+# ECMA-262, from Test262, its official test suite, under test/language and test/built-ins. Each
+# test runs through jsn and through node v26, the reference, and the results go to a directory.
+# For each test it writes one file: the harness files the test needs (assert.js and sta.js,
+# doneprintHandle.js for an async test, then the files its `includes:` lists), a small `$262`
+# object, then the test. jsn compiles that file and runs the program, node runs the file, each with
+# a timeout, and each result is classified:
+#
+# - A test passes when the program exits with code 0, and an async test only when it also prints
+#   `Test262:AsyncTestComplete`.
+# - A test whose frontmatter has `negative: phase: parse` passes when jsn's compiler rejects it,
+#   and for node when node fails to load it with the named error.
+# - A test whose frontmatter has `negative: phase: runtime` or `phase: resolution` passes when the
+#   program, or for resolution the compiler, fails with the named error.
+# - A test flagged `module` runs as a module, a test flagged `noStrict` or `raw` as a CommonJS
+#   file, so in sloppy mode, and any other test as a module, so in strict mode.
+#
+# A test node fails itself is listed but not counted, as in the other compatibility checklists,
+# so a feature node v26 does not ship counts for nothing. Left out are the tests that need code
+# made at run time, which jsn bans (eval and the Function constructors), and the tests that need a
+# host hook a compiled program cannot provide (a second realm, agents, evalScript, IsHTMLDDA, gc).
+#
+# Each test is compiled to its own program, so the tests run in parallel, one for each CPU. A
+# result is cached under a hash of the test's file, the files beside a module test and the
+# compiler and runtime library files, or node's version, so a second run only runs what changed.
+# It prints the counts of each directory under language and built-ins and writes results.tsv in
+# the columns of the other checklists, results.tsv.md (the checklist), failures.txt and
+# skipped.txt. Like the other compatibility checks, it ends with code 0 once the checklist is
+# written, and with code 1 only when the check cannot run.
+#
+
+set -euo pipefail
+
+if [ "$#" -lt 2 ]; then
+  echo "Usage: scripts/check-conformance.sh <compiler> <result-directory> [<directory>...]" >&2
+  echo "Compiles and runs Test262's test/language and test/built-ins tests with <compiler> and" >&2
+  echo "writes the results to <result-directory>. Each <directory> is a path under test/, such" >&2
+  echo "as built-ins/Array, that limits the run to the tests in it. TEST262_DIRECTORY is the" >&2
+  echo "clone of https://github.com/tc39/test262 (default /tmp/test262), TEST262_TIMEOUT the" >&2
+  echo "seconds each compile and each run may take (default 10)." >&2
+  exit 2
+fi
+compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+mkdir -p "$2"
+result_directory=$(cd "$2" && pwd)
+shift 2
+test262_directory=${TEST262_DIRECTORY:-/tmp/test262}
+test_timeout=${TEST262_TIMEOUT:-10}
+directories=("$@")
+if [ "${#directories[@]}" -eq 0 ]; then
+  directories=(language built-ins)
+fi
+
+if ! command -v node > /dev/null; then
+  echo "FAIL: The check needs node to list the tests." >&2
+  exit 1
+fi
+if ! command -v timeout > /dev/null; then
+  echo "FAIL: The check needs the timeout command." >&2
+  exit 1
+fi
+#
+# The Test262 commit the checklist runs, pinned so every run counts the same tests. When the
+# Test262 directory does not exist, the check fetches that commit into it.
+#
+test262_commit=2d7b22ad527737bf5017469aacffb5fa7ba19c60
+if [ ! -d "$test262_directory" ]; then
+  echo "Fetching Test262 at $test262_commit into $test262_directory..."
+  git init -q "$test262_directory"
+  git -C "$test262_directory" fetch -q --depth 1 https://github.com/tc39/test262 "$test262_commit"
+  git -C "$test262_directory" checkout -q FETCH_HEAD
+fi
+test262_head=$(git -C "$test262_directory" rev-parse HEAD 2>/dev/null || echo unknown)
+if [ "$test262_head" != "$test262_commit" ]; then
+  echo "Note: $test262_directory is at Test262 commit $test262_head, not the pinned" \
+    "$test262_commit, so the counts may differ from CI's." >&2
+fi
+for directory in "${directories[@]}"; do
+  if [ ! -d "$test262_directory/test/$directory" ]; then
+    echo "FAIL: The check needs $test262_directory/test/$directory." >&2
+    exit 1
+  fi
+done
+
+jobs_file="$result_directory/jobs.tsv"
+results_file="$result_directory/results.tsv"
+failures_file="$result_directory/failures.txt"
+skipped_file="$result_directory/skipped.txt"
+modules_directory="$result_directory/modules"
+cache_directory="$result_directory/cache"
+work_directory="$result_directory/work"
+rm -rf "$modules_directory" "$work_directory"
+mkdir -p "$modules_directory" "$cache_directory" "$work_directory"
+
+#
+# Writes one module for each test to run into the modules directory, named by a checksum of the
+# test's path, and one line to jobs.tsv for each, `<path> <expectation> <module-flag> <module>`
+# separated by tabs, where the expectation is `pass`, `async`, `runtime:<error>` or
+# `resolution:<error>`. Writes one line to skipped.txt for each test left out, `<path> <reason>`.
+# One node process reads every test, because starting a process for each would take most of the
+# listing.
+#
+echo "Listing the tests..."
+node --input-type=module - "$test262_directory" "$jobs_file" "$skipped_file" \
+  "$modules_directory" "${directories[@]}" <<'EOF'
+import { readdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+
+const [test262Directory, jobsFile, skippedFile, modulesDirectory, ...directories] =
+  process.argv.slice(2);
+
+// The features of Test262 that need a second realm or a host hook a compiled program cannot
+// provide. Every language feature runs, whether or not node v26 ships it: node runs each test
+// too, and a test node fails itself is listed but not counted, so a feature node does not ship,
+// such as decorators or ShadowRealm, counts for nothing either way.
+const hostFeatures = new Set(["cross-realm", "IsHTMLDDA", "host-gc-required"]);
+
+// jsn does not support eval: the tests of eval itself are skipped by directory, and any other
+// test that calls eval directly, `eval(` not after `.` or a name character, is skipped because
+// the call is a compile error.
+const evalDirectories = ["built-ins/eval", "language/eval-code"];
+const directEvalCall = /(^|[^.\w$])eval\s*\(/m;
+// jsn does not support the Function constructors either, since they compile source text at run
+// time: a test that calls one, `Function(` or `new GeneratorFunction(` not after `.` or a name
+// character, is skipped.
+const functionConstructorCall = /(^|[^.\w$])(Async)?(Generator)?Function\s*\(/m;
+
+// The `$262` hooks the shim leaves out; a test that names one is skipped.
+const missingHooks = ["createRealm", "evalScript", "agent", "IsHTMLDDA", "gc(",
+  "AbstractModuleSource"];
+
+// Stands in for the host's `$262` and `print`. detachArrayBuffer detaches the buffer with
+// ArrayBuffer.prototype.transfer, which leaves the original buffer detached.
+const shim = `var print = function (message) { console.log(String(message)); };
+var $262 = {
+  global: globalThis,
+  detachArrayBuffer: function (buffer) { buffer.transfer(); return null; },
+};
+`;
+
+function listFiles(directory) {
+  const files = [];
+  const pending = [directory];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    for (const name of readdirSync(current)) {
+      const path = join(current, name);
+      if (statSync(path).isDirectory()) {
+        pending.push(path);
+      } else if (name.endsWith(".js") && !name.includes("_FIXTURE")) {
+        files.push(path);
+      }
+    }
+  }
+  return files.sort();
+}
+
+function frontmatterList(frontmatter, key) {
+  const inline = frontmatter.match(new RegExp("^" + key + ":\\s*\\[([^\\]]*)\\]", "m"));
+  if (inline) {
+    return inline[1].split(",").map(item => item.trim()).filter(item => item.length > 0);
+  }
+  const block = frontmatter.match(new RegExp("^" + key + ":\\s*\\n((?:\\s+-.*\\n?)*)", "m"));
+  if (block) {
+    return block[1].split("\n").map(line => line.replace(/^\s*-\s*/, "").trim())
+      .filter(item => item.length > 0);
+  }
+  return [];
+}
+
+// fnGlobalObject.js finds the global object with `Function("return this;")()`, which throws in
+// jsn (no Function constructor); globalThis is the same object, so the harness uses it instead.
+// resizableArrayBufferUtils.js builds its typed array subclasses from a string with `new Function`;
+// without them its list of constructors holds undefined, so the same classes are written out here.
+const harness = new Map();
+function harnessFile(name) {
+  if (!harness.has(name)) {
+    let text = readFileSync(join(test262Directory, "harness", name), "utf8");
+    if (name === "fnGlobalObject.js") {
+      text = text.replace('Function("return this;")()', "globalThis");
+    }
+    if (name === "resizableArrayBufferUtils.js") {
+      text = text.replace(
+        "new Function('return class My' + type + ' extends ' + type + ' {}')()",
+        "({ Uint8Array: class MyUint8Array extends Uint8Array {}, " +
+          "Float32Array: class MyFloat32Array extends Float32Array {}, " +
+          "BigInt64Array: class MyBigInt64Array extends BigInt64Array {} })[type]");
+    }
+    harness.set(name, text);
+  }
+  return harness.get(name);
+}
+
+const jobs = [];
+const skipped = [];
+for (const directory of directories) {
+  for (const path of listFiles(join(test262Directory, "test", directory))) {
+    const source = readFileSync(path, "utf8");
+    const match = source.match(/\/\*---([\s\S]*?)---\*\//);
+    const frontmatter = match ? match[1] : "";
+    const flags = frontmatterList(frontmatter, "flags");
+    const features = frontmatterList(frontmatter, "features");
+    const includes = frontmatterList(frontmatter, "includes");
+    const negative = frontmatter.match(/negative:\s*\n\s+phase:\s*(\w+)\s*\n\s+type:\s*(\w+)/) ||
+      frontmatter.match(/negative:\s*\n\s+type:\s*(\w+)\s*\n\s+phase:\s*(\w+)/);
+    let phase = "";
+    let errorType = "";
+    if (negative) {
+      const typeFirst = negative[0].indexOf("type") < negative[0].indexOf("phase");
+      phase = typeFirst ? negative[2] : negative[1];
+      errorType = typeFirst ? negative[1] : negative[2];
+    }
+    const slashPath = path.replaceAll("\\", "/");
+    if (evalDirectories.some(directory => slashPath.includes("/test/" + directory + "/"))) {
+      skipped.push(path + "\tneeds code made at run time: tests eval");
+      continue;
+    }
+    if (directEvalCall.test(source)) {
+      skipped.push(path + "\tneeds code made at run time: calls eval directly");
+      continue;
+    }
+    if (functionConstructorCall.test(source)) {
+      skipped.push(path + "\tneeds code made at run time: calls a Function constructor");
+      continue;
+    }
+    const host = features.filter(feature => hostFeatures.has(feature));
+    if (host.length > 0) {
+      skipped.push(path + "\tneeds a host hook a compiled program cannot provide: " +
+        host.join(", "));
+      continue;
+    }
+    const async = flags.includes("async");
+    const names = ["assert.js", "sta.js"];
+    if (async) {
+      names.push("doneprintHandle.js");
+    }
+    for (const name of includes) {
+      if (!names.includes(name)) {
+        names.push(name);
+      }
+    }
+    const parts = names.map(name => harnessFile(name));
+    const hook = missingHooks.find(name =>
+      [source, ...parts].some(text => text.includes("$262." + name)));
+    if (hook !== undefined) {
+      skipped.push(path + "\tneeds a host hook a compiled program cannot provide: $262." +
+        hook.replace("(", ""));
+      continue;
+    }
+    //
+    // How the test runs. A test flagged `module` runs as it is, as a module. A test flagged
+    // `raw` runs as it is, with no harness, as a CommonJS file, which is sloppy code as a script
+    // is. A test flagged `noStrict` runs as a CommonJS file too, so in sloppy mode, and any other
+    // script test runs as a module, so in strict mode. A script test's top-level `this` is the
+    // global object, where a module's is undefined and a CommonJS file's is its exports, so its
+    // harness and source run inside a function called with globalThis as `this`. A test that
+    // must fail to parse runs unwrapped, so its source stays at the top level.
+    //
+    const raw = flags.includes("raw");
+    const sloppy = raw || flags.includes("noStrict");
+    const kind = flags.includes("module") ? "module" : (sloppy ? "cjs" : "script");
+    let module = shim + parts.join("\n") + "\n" + source;
+    if (raw) {
+      module = source;
+    } else if (kind !== "module" && phase !== "parse") {
+      module = shim + "(function () {\n" + parts.join("\n") + "\n" + source +
+        "\n}).call(globalThis);\n";
+    }
+    const name = createHash("sha1").update(path).digest("hex");
+    writeFileSync(join(modulesDirectory, name + (kind === "cjs" ? ".cjs" : ".js")), module);
+    let expectation = async ? "async" : "pass";
+    if (phase !== "") {
+      expectation = phase + ":" + errorType;
+    }
+    jobs.push(path + "\t" + expectation + "\t" + kind + "\t" + name);
+  }
+}
+
+writeFileSync(jobsFile, jobs.join("\n") + (jobs.length > 0 ? "\n" : ""));
+writeFileSync(skippedFile, skipped.join("\n") + (skipped.length > 0 ? "\n" : ""));
+EOF
+
+#
+# Classifies one run of a test against its expectation and prints `PASS`, or `FAIL` and the
+# reason, separated by a tab. jsn compiles the test and then runs the program; node runs the test
+# file, so its load is its compile, and a parse error shows as a failed run.
+#
+#   $1  the expectation: pass, async, parse:<error>, runtime:<error> or resolution:<error>
+#   $2  the compile's exit code, 0 for node
+#   $3  the run's exit code
+#   $4  the file that holds the run's standard output
+#   $5  the file that holds the run's error output
+#   $6  the first line of the error output, for a reason
+#   $7  jsn or node, which ran it
+#
+classify_run() {
+  local expectation=$1 compile_code=$2 run_code=$3 stdout=$4 stderr=$5 message=$6 runner=$7
+  local error_type=${expectation#*:}
+  case "$expectation" in
+    pass | async)
+      if [ "$compile_code" -ne 0 ]; then
+        printf 'FAIL\tcompile exit code %s: %s\n' "$compile_code" "$message"
+      elif [ "$run_code" -eq 124 ]; then
+        printf 'FAIL\ttimed out after %s s\n' "$test_timeout"
+      elif [ "$run_code" -ne 0 ]; then
+        printf 'FAIL\texit code %s: %s\n' "$run_code" "$message"
+      elif [ "$expectation" = "async" ] && ! grep -aq '^Test262:AsyncTestComplete$' "$stdout"; then
+        printf 'FAIL\tno Test262:AsyncTestComplete: %s\n' \
+          "$(grep -a -m 1 'Test262:' "$stdout" | tr '\t' ' ' | cut -c 1-300)"
+      else
+        printf 'PASS\n'
+      fi
+      ;;
+    parse:*)
+      # The test must be rejected before any of it runs: by jsn's compiler, or by node when it
+      # loads the file, with the error named.
+      if [ "$runner" = "jsn" ]; then
+        if [ "$compile_code" -ne 0 ] && [ "$compile_code" -ne 124 ]; then
+          printf 'PASS\n'
+        elif [ "$compile_code" -eq 124 ]; then
+          printf 'FAIL\tcompile timed out after %s s\n' "$test_timeout"
+        else
+          printf 'FAIL\tcompiled, expected a %s when compiled\n' "$error_type"
+        fi
+      elif [ "$run_code" -ne 0 ] && [ "$run_code" -ne 124 ] && [ ! -s "$stdout" ] &&
+        grep -aqw "$error_type" "$stderr"; then
+        printf 'PASS\n'
+      else
+        printf 'FAIL\tloaded, expected a %s when loaded\n' "$error_type"
+      fi
+      ;;
+    runtime:* | resolution:*)
+      if [ "${expectation%%:*}" = "resolution" ] && [ "$compile_code" -ne 0 ] &&
+        [ "$compile_code" -ne 124 ]; then
+        printf 'PASS\n'
+      elif [ "$compile_code" -ne 0 ]; then
+        printf 'FAIL\tcompile exit code %s: %s\n' "$compile_code" "$message"
+      elif [ "$run_code" -eq 0 ]; then
+        printf 'FAIL\tran without error, expected %s\n' "$error_type"
+      elif [ "$run_code" -eq 124 ]; then
+        printf 'FAIL\ttimed out after %s s\n' "$test_timeout"
+      elif grep -aqw "$error_type" "$stderr"; then
+        printf 'PASS\n'
+      else
+        printf 'FAIL\texpected %s: %s\n' "$error_type" "$message"
+      fi
+      ;;
+  esac
+}
+
+#
+# Makes a working folder for one run of a test and prints the entry file's path: a copy of a
+# module test's folder, so the files it imports are beside it, or the test's file and the fixture
+# files beside it. The
+# folder gets a package.json with "type": "module", so node runs a `.js` file as a module as jsn
+# does, and a `.cjs` file as CommonJS.
+#
+#   $1  the folder
+#   $2  the test's path
+#   $3  the test's kind: module, script or cjs
+#   $4  the module file written for the test
+#
+make_work() {
+  local work=$1 path=$2 kind=$3 module=$4 entry
+  rm -rf "$work"
+  mkdir -p "$work"
+  case "$kind" in
+    module)
+      cp -r "$(dirname "$path")/." "$work/"
+      entry="$work/$(basename "$path")"
+      ;;
+    cjs) entry="$work/test.cjs" ;;
+    *) entry="$work/test.js" ;;
+  esac
+  # A script test may import the fixture files beside it with import(), so they are copied too.
+  if [ "$kind" != "module" ]; then
+    find "$(dirname "$path")" -maxdepth 1 -type f -name '*_FIXTURE*' -exec cp {} "$work/" \;
+  fi
+  cp "$module" "$entry"
+  printf '{ "type": "module" }\n' > "$work/package.json"
+  printf '%s\n' "$entry"
+}
+
+#
+# Runs one job and prints jsn's result, node's result, the path and, for a failure, jsn's reason,
+# then node's, separated by tabs. Each result is `PASS` or `FAIL`. Each side's result is cached
+# under the hash of the module, the files beside a module test and, for jsn, the compiler and the
+# runtime library files, or, for node, node's version, and a cached result is used without
+# running again.
+#
+#   $1  the job's line from jobs.tsv
+#
+check_one_test() {
+  local path expectation kind name
+  IFS=$'\t' read -r path expectation kind name <<< "$1"
+  local module="$modules_directory/$name.js"
+  if [ "$kind" = "cjs" ]; then
+    module="$modules_directory/$name.cjs"
+  fi
+  local source_hash
+  if [ "$kind" = "module" ]; then
+    source_hash=$( (cat "$module"; find "$(dirname "$path")" -type f -print0 | sort -z |
+      xargs -0 cat; printf '%s %s' "$kind" "$expectation") | sha1sum | cut -d ' ' -f 1)
+  else
+    source_hash=$( (cat "$module"; find "$(dirname "$path")" -maxdepth 1 -type f \
+      -name '*_FIXTURE*' -print0 | sort -z | xargs -0 -r cat; printf '%s %s' "$kind" \
+      "$expectation") | sha1sum | cut -d ' ' -f 1)
+  fi
+  local jsn_cached="$cache_directory/$(printf '%s%s' "$source_hash" "$compiler_hash" |
+    sha1sum | cut -d ' ' -f 1)"
+  local node_cached="$cache_directory/node-$(printf '%s%s' "$source_hash" "$node_version" |
+    sha1sum | cut -d ' ' -f 1)"
+  local work="$work_directory/$name"
+  local entry message
+  if [ ! -f "$jsn_cached" ]; then
+    entry=$(make_work "$work" "$path" "$kind" "$module")
+    local compile_code=0 run_code=0
+    : > "$work/stdout"
+    : > "$work/stderr"
+    (cd "$work" && timeout "$test_timeout" "$compiler" "$entry" "$work/program" \
+      > "$work/compile.out" 2>&1) || compile_code=$?
+    if [ "$compile_code" -eq 0 ]; then
+      (cd "$work" && timeout "$test_timeout" "$work/program" > "$work/stdout" \
+        2> "$work/stderr" < /dev/null) || run_code=$?
+    fi
+    message=$( (head -n 1 "$work/compile.out"; head -n 1 "$work/stderr") |
+      tr -d '\0' | tr '\t' ' ' | head -n 1 | cut -c 1-300)
+    classify_run "$expectation" "$compile_code" "$run_code" "$work/stdout" "$work/stderr" \
+      "$message" jsn > "$jsn_cached.tmp"
+    mv "$jsn_cached.tmp" "$jsn_cached"
+  fi
+  if [ ! -f "$node_cached" ]; then
+    entry=$(make_work "$work" "$path" "$kind" "$module")
+    local node_code=0
+    (cd "$work" && timeout "$test_timeout" node "$entry" > "$work/stdout" 2> "$work/stderr" \
+      < /dev/null) || node_code=$?
+    message=$(grep -a -m 1 -E '^[A-Za-z]*Error|^Test262' "$work/stderr" | tr -d '\0' |
+      tr '\t' ' ' | cut -c 1-300)
+    classify_run "$expectation" 0 "$node_code" "$work/stdout" "$work/stderr" "$message" node \
+      > "$node_cached.tmp"
+    mv "$node_cached.tmp" "$node_cached"
+  fi
+  rm -rf "$work"
+  local jsn_outcome jsn_reason node_outcome node_reason
+  IFS=$'\t' read -r jsn_outcome jsn_reason < "$jsn_cached"
+  IFS=$'\t' read -r node_outcome node_reason < "$node_cached"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$jsn_outcome" "$node_outcome" "$path" "$jsn_reason" \
+    "$node_reason"
+}
+# The compiled programs link the runtime library files beside the compiler, in ../lib, so a
+# rebuilt runtime must rerun the tests even when the compiler binary is the same.
+compiler_hash=$( (sha1sum "$compiler"; find "$(dirname "$compiler")/../lib" -type f -print0 2>/dev/null |
+  sort -z | xargs -0 -r sha1sum) | sha1sum | cut -d ' ' -f 1)
+node_version=$(node --version)
+export -f check_one_test classify_run make_work
+export compiler compiler_hash node_version modules_directory cache_directory work_directory \
+  test_timeout
+
+job_count=$(wc -l < "$jobs_file")
+parallel_count=${PARALLEL_COUNT:-$(getconf _NPROCESSORS_ONLN)}
+echo "Compiling and running $job_count tests with jsn and with node $node_version," \
+  "$parallel_count at a time..."
+start_seconds=$(date +%s)
+runs_file="$result_directory/runs.tsv"
+tr '\n' '\0' < "$jobs_file" |
+  xargs -0 -n 1 -P "$parallel_count" bash -c 'check_one_test "$1"' _ > "$runs_file"
+elapsed_seconds=$(( $(date +%s) - start_seconds ))
+rm -rf "$work_directory"
+# TEST262_KEEP_MODULES=1 keeps the modules, so a failing test can be run again, or run with node.
+if [ "${TEST262_KEEP_MODULES:-0}" != "1" ]; then
+  rm -rf "$modules_directory"
+fi
+
+#
+# A test that jsn fails with an EvalError, and whose source names eval or a Function
+# constructor, reached eval or a Function constructor in a way the listing cannot see, such as
+# `(0, eval)(...)` or `Reflect.construct(Function, ...)`. jsn bans code made at run time and gives
+# an EvalError there, as it must, so the test is left out with the other tests of code made at
+# run time.
+#
+awk -F '\t' -v skipped="$skipped_file" '
+    $1 == "FAIL" && $4 ~ /EvalError/ {
+      path = $3
+      source = ""
+      while ((getline line < path) > 0) {
+        source = source line "\n"
+      }
+      close(path)
+      if (source ~ /eval|Function/) {
+        print path "\tneeds code made at run time: reaches eval or a Function constructor" \
+          >> skipped
+        next
+      }
+    }
+    { print }
+  ' "$runs_file" > "$runs_file.kept"
+mv "$runs_file.kept" "$runs_file"
+
+#
+# results.tsv has the compatibility checks' columns, so write-compat-completion.sh counts it as
+# it counts the other checklists: a number for the folder and one for the test, jsn's result,
+# node's (`REF` when node passes, `FAIL` when it fails the test itself), the folder under test/,
+# such as built-ins/Array, the test's path under test/, then jsn's reason for a failure.
+#
+awk -F '\t' '{
+    relative = substr($3, index($3, "/test/") + 6)
+    split(relative, parts, "/")
+    print parts[1] "/" parts[2] "\t" relative "\t" $1 "\t" ($2 == "PASS" ? "REF" : "FAIL") "\t" \
+      $4 "\t" $5
+  }' "$runs_file" | LC_ALL=C sort -t $'\t' -k 2,2 | awk -F '\t' '{
+    if ($1 != directory) {
+      directory = $1
+      directory_number++
+      test_number = 0
+    }
+    test_number++
+    print directory_number "\t" test_number "\t" $3 "\t" $4 "\t" $1 "\t" $2 "\t" $5
+  }' > "$results_file"
+
+#
+# The counts of each folder: jsn's passes and failures among the tests node passes, the tests
+# node fails, and the tests left out.
+#
+echo
+printf '%-48s %8s %8s %8s %8s\n' "Directory" "Passed" "Failed" "Node"" fails" "Skipped"
+{
+  awk -F '\t' '{ print $5 "\t" ($4 == "FAIL" ? "NODE" : $3) }' "$results_file"
+  awk -F '\t' '{
+      relative = substr($1, index($1, "/test/") + 6)
+      split(relative, parts, "/")
+      print parts[1] "/" parts[2] "\tSKIP"
+    }' "$skipped_file"
+} | awk -F '\t' '{
+    count[$1 "\t" $2]++
+    seen[$1] = 1
+  }
+  END {
+    for (directory in seen) {
+      printf "%-48s %8d %8d %8d %8d\n", directory, count[directory "\tPASS"],
+        count[directory "\tFAIL"], count[directory "\tNODE"], count[directory "\tSKIP"]
+    }
+  }' | sort > "$result_directory/directories.txt"
+cat "$result_directory/directories.txt"
+counted=$(awk -F '\t' '$4 != "FAIL"' "$results_file" | wc -l | tr -d ' ')
+passed=$(awk -F '\t' '$3 == "PASS" && $4 != "FAIL"' "$results_file" | wc -l | tr -d ' ')
+failed=$((counted - passed))
+node_failed=$(awk -F '\t' '$4 == "FAIL"' "$results_file" | wc -l | tr -d ' ')
+node_failed_passed=$(awk -F '\t' '$4 == "FAIL" && $3 == "PASS"' "$results_file" | wc -l |
+  tr -d ' ')
+skipped=$(wc -l < "$skipped_file" | tr -d ' ')
+printf '%-48s %8d %8d %8d %8d\n' "Total" "$passed" "$failed" "$node_failed" "$skipped"
+echo "Ran $job_count tests in $elapsed_seconds s."
+
+awk -F '\t' '$3 == "FAIL" && $4 != "FAIL" {
+    directory = $6
+    sub(/\/[^\/]*$/, "", directory)
+    print directory "\t" $6 "\t" $7
+  }' "$results_file" | sort | awk -F '\t' '{
+    if ($1 != current) {
+      if (current != "") {
+        print ""
+      }
+      current = $1
+      print current
+    }
+    print "  " $2 "\t" $3
+  }' > "$failures_file"
+
+#
+# The checklist: a heading, the counts, what is run and what is left out, then a table of the
+# folders, closed, with jsn's passes among the counted tests of each. It lists folders rather
+# than tests, since the tests number tens of thousands, more than a run summary holds.
+#
+percent=0
+if [ "$counted" -gt 0 ]; then
+  percent=$((passed * 100 / counted))
+fi
+exclusions=$(awk -F '\t' '{
+    reason = $2
+    sub(/: .*/, "", reason)
+    count[reason]++
+  }
+  END {
+    for (reason in count) {
+      printf "%d tests %s; ", count[reason], reason
+    }
+  }' "$skipped_file" | sed 's/; $//')
+{
+  echo "### JavaScript conformance"
+  echo
+  echo "jsn passes **$passed of $counted** checks ($percent%)."
+  if [ "$node_failed" -gt 0 ]; then
+    echo "Node v26 fails $node_failed more tests itself, so they are listed but not counted." \
+      "jsn passes $node_failed_passed of them."
+  fi
+  echo
+  echo "The checks are the tests of the JavaScript language standard, ECMA-262, from" \
+    "[Test262](https://github.com/tc39/test262), its official test suite: every test under" \
+    "test/language and test/built-ins, at commit" \
+    "$(git -C "$test262_directory" rev-parse --short HEAD 2>/dev/null || echo unknown)." \
+    "jsn compiles and runs each test with the Test262 harness, and node v26 runs the same file" \
+    "as the reference. A test that must fail to parse passes only when jsn's compiler rejects it." \
+    "Left out: $exclusions, as [compatibility.md](docs/compatibility.md) explains."
+  echo
+  echo "<details>"
+  echo "<summary>Folders: $passed of $counted pass</summary>"
+  echo
+  echo "| Folder | Passed | Node fails | Left out |"
+  echo "| --- | --- | --- | --- |"
+  awk '$1 != "Total" {
+      counted = $2 + $3
+      mark = (counted == 0) ? "⚪" : ($3 == 0 ? "✅" : ($2 > 0 ? "🟡" : "❌"))
+      printf "| %s %s | %d of %d | %d | %d |\n", mark, $1, $2, counted, $4, $5
+    }' "$result_directory/directories.txt"
+  echo
+  echo "</details>"
+  echo
+} > "$results_file.md"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  cat "$results_file.md" >> "$GITHUB_STEP_SUMMARY"
+fi
+echo
+echo "Failures: $failures_file"
+echo "Skipped: $skipped_file"
+echo "Results: $results_file"
+echo "Checklist: $results_file.md"
+echo "jsn passes $passed of $counted checks ($percent%)."

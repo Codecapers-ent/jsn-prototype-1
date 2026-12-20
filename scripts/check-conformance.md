@@ -1,0 +1,63 @@
+# check-conformance.sh
+
+Runs the JavaScript conformance checklist: the tests of the JavaScript language standard, ECMA-262, from [Test262](https://github.com/tc39/test262), its official test suite, the `test/language` and `test/built-ins` folders. Each test runs through jsn and through node v26, the reference, and the checklist counts toward the project's completion, as [compatibility.md](../docs/compatibility.md) explains. The parser has its own local check, [check-test262-parser.sh](check-test262-parser.md).
+
+```sh
+zig build
+scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
+scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance built-ins/Array language/statements/for-of
+```
+
+| Argument | Required | What it does |
+| --- | --- | --- |
+| `<compiler>` | Yes | The path of the jsn compiler to check. |
+| `<result-directory>` | Yes | The directory to write the results to. It is made if it does not exist, and its `cache` folder is kept between runs. |
+| `<directory>...` | No | Paths under Test262's `test/`, such as `built-ins/JSON`, that limit the run to the tests in them. The default is `language` and `built-ins`. |
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `TEST262_DIRECTORY` | `/tmp/test262` | The clone of Test262. When the folder does not exist, the script fetches the commit it pins (`test262_commit` in the script) into it, so a local run and CI run the same tests. A clone at another commit is used as it is, with a note that the counts may differ. |
+| `TEST262_TIMEOUT` | `10` | The seconds each compile and each run of a test may take. A test that takes longer fails. |
+| `TEST262_KEEP_MODULES` | `0` | `1` keeps the file written for each test in `<result-directory>/modules`, named as in `jobs.tsv`, so a failing test can be run again. |
+| `PARALLEL_COUNT` | the CPUs | How many tests run at once. |
+
+It needs `node` v26 on the PATH, which lists the tests, writes the files and runs every test as the reference, `timeout`, and `git` to fetch Test262.
+
+For each test it writes one file: a `print` function and a `$262` object, the harness files `assert.js` and `sta.js`, `doneprintHandle.js` for an `async` test, the files the test's `includes:` lists, then the test. `$262` has `global` and `detachArrayBuffer`, which detaches the buffer by calling `ArrayBuffer.prototype.transfer` on it. The file goes in a folder of its own with a `package.json` of `"type": "module"`, so node runs a `.js` file as a module, as jsn does. jsn compiles it with `<compiler> <file> <program>` and runs the program; node runs the file. Each result is classified the same way:
+
+- A test passes when the program exits with code 0. An `async` test must also print `Test262:AsyncTestComplete`.
+- A test with `negative:` and `phase: parse` passes in jsn when the compiler rejects it, and in node when node fails to load it with the named error, before printing anything.
+- A test with `negative:` and `phase: runtime` passes when the program fails and its error output names the expected error type. With `phase: resolution` it also passes when the compiler rejects the module.
+
+How a test runs depends on its flags:
+
+- A test flagged `module` runs as a module, from a copy of its folder, so the files it imports are beside it.
+- A test flagged `noStrict` runs as a CommonJS file, `test.cjs`, which is sloppy code, as a script is. A test flagged `raw` does too, with no harness and nothing added.
+- Any other test runs as a module, so in strict mode. Test262 runs such a test in both modes; the checklist runs it in strict mode only.
+- A test that is not a module, and that must not fail to parse, runs inside a function called with `globalThis` as `this`, so its top-level `this` is the global object, as a script's is. Its top-level declarations then stay inside that function instead of becoming properties of the global object, so a test that needs them fails in node too and is not counted.
+
+A test node fails itself is listed but not counted, as in the other checklists, so the tests of a feature node v26 does not ship, such as `decorators`, `ShadowRealm` or `Math.sumPrecise`, count for nothing either way. Left out, each with its reason in `skipped.txt`:
+
+- tests of code made at run time, which jsn bans: every test under `built-ins/eval` and `language/eval-code`; any test whose source calls `eval` directly (`eval(` not after `.` or a name character); any test that calls a `Function` constructor (`Function`, `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction`, as `Function(` not after `.` or a name character); and any test jsn fails with an `EvalError` whose source names `eval` or a Function constructor, which reached one in a way the listing cannot see, such as `(0, eval)(...)`;
+- tests that need a host hook a compiled program cannot provide: the features `cross-realm`, `IsHTMLDDA` and `host-gc-required`, and the `$262` hooks `createRealm`, `evalScript`, `agent`, `IsHTMLDDA`, `gc` and `AbstractModuleSource`.
+
+Until December 2026 the check ran jsn alone, did not count toward the completion, and also skipped the tests that must fail to parse, the `noStrict` and `raw` tests and the tests of features past ECMAScript 2025 that jsn did not ship. Node now decides which of those count.
+
+The harness file `fnGlobalObject.js` finds the global object with `Function("return this;")()`, so the check gives tests that include it `globalThis` in its place, which is the same object. The harness file `resizableArrayBufferUtils.js` makes its subclasses `MyUint8Array`, `MyFloat32Array` and `MyBigInt64Array` with `new Function`, inside a `try` that leaves them undefined when that throws, so its list of constructors held `undefined` and about 170 Array and TypedArray tests failed for that alone until December 2026. The check writes the three classes out in its place.
+
+One known difference from a Test262 host remains: `wellKnownIntrinsicObjects.js` looks each intrinsic up with `new Function`, so every lookup gives undefined; it is included by 75 tests.
+
+Each test becomes its own program, so it runs the tests in parallel with `xargs -P`, as many at once as there are CPUs. It caches each side's result in `<result-directory>/cache`: jsn's under a hash of the file, the files beside a module test, the compiler binary and the runtime library files in the `lib` folder beside the compiler's folder, and node's under a hash of the file and node's version. A second run with the same build takes seconds, and a new compiler or runtime reruns jsn's side only.
+
+It prints jsn's passes and failures among the counted tests, the tests node fails and the tests left out, for each folder under `language` and `built-ins`, such as `built-ins/Array`, with the total and the run time. It writes these files to the result directory:
+
+| File | What it holds |
+| --- | --- |
+| `results.tsv` | One line for each test run, in the columns of the other checklists: a number for the folder, a number for the test, jsn's `PASS` or `FAIL`, node's `REF` (passed) or `FAIL`, the folder, the test's path under `test/`, then jsn's reason for a failure and node's. [write-compat-completion.sh](write-compat-completion.md) counts it. |
+| `results.tsv.md` | The checklist, headed "JavaScript conformance": the counts, what runs and what is left out, and a table of the folders. It lists folders rather than tests, since tens of thousands of lines would not fit in a run summary. It is appended to `$GITHUB_STEP_SUMMARY` when that is set. |
+| `failures.txt` | The counted failures grouped by the folder that holds them, with the reason of each. |
+| `skipped.txt` | One line for each test left out, with the reason. |
+| `directories.txt` | The counts of each folder. |
+| `jobs.tsv` | The tests run, with the expected result and kind of each. |
+
+Like the other compatibility checks, it exits with code 0 once the checklist is written, whatever the tests gave, and with code 1 only when it cannot run, such as when node is missing.

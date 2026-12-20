@@ -57,16 +57,15 @@ zig build -Doptimize=ReleaseFast --prefix tmp/release
 scripts/test-performance.sh tmp/release/bin/jsn tmp/performance
 ```
 
-## Test262 and acorn checks
+## Parser check
 
-Two scripts measure jsn against the published references. They run locally, because they need Test262 and acorn installed in `/tmp`, and each reports a pass rate.
+One script measures the parser against the published references. It runs locally, because it needs Test262 and acorn installed in `/tmp`, and reports a pass rate.
 
 | Command | What it checks |
 | --- | --- |
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | The parser, with `jsn --parse`, against the Test262 parser tests and the syntax tests of Test262. Each file that must parse must print acorn's exact tree, and each file that must fail must be rejected. |
-| `scripts/check-test262.sh tmp/release/bin/jsn tmp/test262` | The compiler and the runtime, against the runtime tests of Test262. It compiles each test with the Test262 harness, runs the executable and counts the tests that finish without an uncaught error. |
 
-Each script's `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. Node v26, run live by every smoke test, is the reference for every example, and acorn gives the tree of every syntax example, so a difference from either is a bug in jsn. The syntax tests need acorn, which `scripts/install-acorn.sh` installs.
+Its `.md` file gives the commands that install acorn and clone Test262 into `/tmp`. The JavaScript conformance checklist, below, runs the rest of Test262. Node v26, run live by every smoke test, is the reference for every example, and acorn gives the tree of every syntax example, so a difference from either is a bug in jsn. The syntax tests need acorn, which `scripts/install-acorn.sh` installs.
 
 ## Compatibility checks
 
@@ -77,6 +76,7 @@ The compatibility checks measure jsn against what a complete implementation give
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | ECMAScript, ES5 to ES2025 run as ES modules: every test of the [ECMAScript compatibility table](https://github.com/compat-table/compat-table), and the ES module checks in `compat/esm`. |
 | `scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib` | The JavaScript standard library: every built-in object, constructor, function, method and property that [MDN's browser compatibility data](https://github.com/mdn/browser-compat-data) lists as standard, including `Intl`, found where the specification puts it with the same kind as in node. |
 | `scripts/check-compat-node.sh zig-out/bin/jsn tmp/compat-node` | Node.js v26 as an ES module sees it: every module, class, method and property that [node's API documentation](https://nodejs.org/docs/latest-v26.x/api/) names, checked to exist with node's type, and the behaviour checks in `compat/node`. |
+| `scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance` | JavaScript conformance: every test of the JavaScript language standard, ECMA-262, under `test/language` and `test/built-ins` of [Test262](https://github.com/tc39/test262), its official test suite, at a pinned commit that the script fetches into `/tmp/test262` when that folder is missing. jsn compiles and runs each test, node runs the same file, and the tests of code made at run time and of host hooks are left out. The first run takes about 25 minutes on four CPUs, a run with nothing changed seconds; `tmp/compat-conformance/results.tsv.md` is the checklist and `failures.txt` the failures. [compatibility.md](compatibility.md#running-the-javascript-conformance-checklist-locally) explains it. |
 | `scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript` | TypeScript, which jsn compiles in part, with its TypeScript parser: the checks in `compat/typescript`, one folder per chapter of the [TypeScript Handbook](https://www.typescriptlang.org/docs/handbook/), and every single-file [conformance test](https://github.com/microsoft/TypeScript/tree/v6.0.3/tests/cases/conformance) of TypeScript 6.0.3 that its compiler accepts and that is not plain JavaScript. TypeScript's compiler makes the JavaScript node runs as the reference. |
 
 [compatibility.md](compatibility.md) explains how the checklists decide that a check passes, what they leave out and what a completion of 100% guarantees. [compat/README.md](../compat/README.md) explains how to write an ES module check, a Node.js behaviour check or a TypeScript check.
