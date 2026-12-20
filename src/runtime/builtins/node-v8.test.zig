@@ -7,7 +7,9 @@
 
 const std = @import("std");
 const define = @import("define.zig");
+const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
+const gc = @import("../gc.zig");
 const heap_module = @import("../heap.zig");
 const node_modules_test = @import("node-modules.test.zig");
 const node_shared = @import("node-shared.zig");
@@ -297,4 +299,158 @@ test "queryObjects counts and inspects the live objects whose prototype chain ho
     try object.set_property(rt, bad, define.key_of(rt, "format"), text(rt, "list"));
     try expect_code(rt, function.call(rt, query, undefined_value, &.{ constructor, bad }), "ERR_INVALID_ARG_VALUE");
     try testing.expect(!node_v8.prototype_chain_has(prototype, prototype));
+}
+
+fn call_method(rt: *Runtime, target: Value, name: []const u8, arguments: []const Value) !Value {
+    return function.call(rt, try get(rt, target, name), target, arguments);
+}
+
+// A Set and its add method bound to it, which records the first argument of each call.
+fn recorder(rt: *Runtime) ![2]Value {
+    const set_class = test_runtime.lookup(rt, "Set");
+    const seen = try function.construct(rt, set_class, &.{}, set_class);
+    return .{ seen, try call_method(rt, try get(rt, seen, "add"), "bind", &.{seen}) };
+}
+
+fn size_of(rt: *Runtime, set: Value) !f64 {
+    return number_of(rt, set, "size");
+}
+
+test "promiseHooks calls its hooks as promises are made and settle, until they are stopped" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const hooks = modules.export_of("node:v8", "promiseHooks");
+    const init = try recorder(rt);
+    const before = try recorder(rt);
+    const after = try recorder(rt);
+    const settled = try recorder(rt);
+    const second = try recorder(rt);
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "init", init[1]);
+    try node_shared.set_property(rt, options, "before", before[1]);
+    try node_shared.set_property(rt, options, "after", after[1]);
+    try node_shared.set_property(rt, options, "settled", settled[1]);
+    const stop_all = try call_method(rt, hooks, "createHook", &.{options});
+    // A second init hook makes the run-all path call both.
+    const stop_second = try call_method(rt, hooks, "onInit", &.{second[1]});
+    const promise_class = test_runtime.lookup(rt, "Promise");
+    const resolved = try call_method(rt, promise_class, "resolve", &.{value_module.from_number(1)});
+    const chained = try call_method(rt, resolved, "then", &.{try get(rt, test_runtime.lookup(rt, "Number"), "isFinite")});
+    _ = chained;
+    try testing.expectEqual(event_loop.Outcome.completed, event_loop.drain_microtasks(rt));
+    try testing.expect(try size_of(rt, init[0]) >= 2);
+    try testing.expect(try size_of(rt, second[0]) >= 2);
+    try testing.expect(try size_of(rt, before[0]) >= 1);
+    try testing.expect(try size_of(rt, after[0]) >= 1);
+    try testing.expect(try size_of(rt, settled[0]) >= 1);
+    _ = try function.call(rt, stop_second, undefined_value, &.{});
+    _ = try function.call(rt, stop_second, undefined_value, &.{});
+    _ = try function.call(rt, stop_all, undefined_value, &.{});
+    const counted = try size_of(rt, init[0]);
+    _ = try call_method(rt, promise_class, "resolve", &.{value_module.from_number(2)});
+    try testing.expectEqual(counted, try size_of(rt, init[0]));
+    // Each use function gives its own stop function.
+    for ([_][]const u8{ "onBefore", "onAfter", "onSettled" }) |name| {
+        const stop = try call_method(rt, hooks, name, &.{init[1]});
+        _ = try function.call(rt, stop, undefined_value, &.{});
+    }
+    try expect_code(rt, call_method(rt, hooks, "onInit", &.{value_module.from_number(1)}), "ERR_INVALID_ARG_TYPE");
+    const bad = object.create_plain_object(rt);
+    try node_shared.set_property(rt, bad, "before", text(rt, "no"));
+    try expect_code(rt, call_method(rt, hooks, "createHook", &.{bad}), "ERR_INVALID_ARG_TYPE");
+    _ = try function.call(rt, try call_method(rt, hooks, "createHook", &.{}), undefined_value, &.{});
+}
+
+test "GCProfiler records the collections between start and stop" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const profiler_class = modules.export_of("node:v8", "GCProfiler");
+    const profiler = try function.construct(rt, profiler_class, &.{}, profiler_class);
+    try testing.expectEqual(undefined_value, try call_method(rt, profiler, "stop", &.{}));
+    _ = try call_method(rt, profiler, "start", &.{});
+    _ = try call_method(rt, profiler, "start", &.{});
+    gc.collect_garbage(rt);
+    const data = try call_method(rt, profiler, "stop", &.{});
+    try testing.expect(value_module.is_object(data));
+    const statistics = try get(rt, data, "statistics");
+    try testing.expect(try number_of(rt, statistics, "length") >= 1);
+    const first = try get(rt, statistics, "0");
+    try testing.expect(value_module.is_object(try get(rt, first, "beforeGC")));
+    try testing.expect(try number_of(rt, data, "endTime") >= try number_of(rt, data, "startTime"));
+    // [Symbol.dispose] stops a running profiler.
+    _ = try call_method(rt, profiler, "start", &.{});
+    const symbol_class = test_runtime.lookup(rt, "Symbol");
+    const dispose = try get(rt, symbol_class, "dispose");
+    const dispose_method = try object.get_property(rt, profiler, dispose);
+    _ = try function.call(rt, dispose_method, profiler, &.{});
+    // A method called on an object the class did not make throws reading #profiler.
+    const outcome = test_runtime.outcome_of(rt, function.call(rt, try get(rt, profiler, "start"), object.create_plain_object(rt), &.{}));
+    try testing.expect(outcome == .thrown);
+}
+
+test "startupSnapshot is not building a snapshot, and its setters throw ERR_NOT_BUILDING_SNAPSHOT" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const snapshot = modules.export_of("node:v8", "startupSnapshot");
+    try testing.expectEqual(value_module.from_number(0), try call_method(rt, snapshot, "isBuildingSnapshot", &.{}));
+    for ([_][]const u8{ "addSerializeCallback", "addDeserializeCallback", "setDeserializeMainFunction" }) |name| {
+        try expect_code(rt, call_method(rt, snapshot, name, &.{undefined_value}), "ERR_NOT_BUILDING_SNAPSHOT");
+    }
+}
+
+test "writeHeapSnapshot writes the heap's nodes and edges as a V8 heap snapshot file" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    var temporary = testing.tmpDir(.{});
+    defer temporary.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/tmp/{s}/t.heapsnapshot", .{temporary.sub_path});
+    const write = modules.export_of("node:v8", "writeHeapSnapshot");
+    // Values of each kind the snapshot names, kept alive by an array.
+    const keep = try function.call(rt, test_runtime.lookup(rt, "Array"), undefined_value, &.{
+        text(rt, "a string"),
+        try function.call(rt, test_runtime.lookup(rt, "Symbol"), undefined_value, &.{text(rt, "s")}),
+        try function.call(rt, test_runtime.lookup(rt, "BigInt"), undefined_value, &.{value_module.from_number(5)}),
+        object.create_plain_object(rt),
+    });
+    const global = test_runtime.lookup(rt, "globalThis");
+    try node_shared.set_property(rt, global, "__snapshotValues", keep);
+    const written = try function.call(rt, write, undefined_value, &.{text(rt, path)});
+    try testing.expect(string.equals_latin1(rt, written, path));
+    const fs = modules.export_of("node:fs", "default");
+    const contents = try call_method(rt, fs, "readFileSync", &.{ text(rt, path), text(rt, "utf8") });
+    const json = try get(rt, test_runtime.lookup(rt, "JSON"), "parse");
+    const parsed = try function.call(rt, json, undefined_value, &.{contents});
+    try testing.expect(try number_of(rt, try get(rt, parsed, "nodes"), "length") > 0);
+    try expect_code(rt, function.call(rt, write, undefined_value, &.{ text(rt, path), value_module.from_number(1) }), "ERR_INVALID_ARG_TYPE");
+    const bad = object.create_plain_object(rt);
+    try node_shared.set_property(rt, bad, "exposeInternals", text(rt, "yes"));
+    try expect_code(rt, function.call(rt, write, undefined_value, &.{ text(rt, path), bad }), "ERR_INVALID_ARG_TYPE");
+    // getHeapSnapshot gives a stream of the same JSON.
+    const stream = try function.call(rt, modules.export_of("node:v8", "getHeapSnapshot"), undefined_value, &.{});
+    const chunk = try call_method(rt, stream, "read", &.{});
+    _ = chunk;
+    try testing.expectEqual(event_loop.Outcome.completed, event_loop.drain_microtasks(rt));
+    _ = try call_method(rt, stream, "destroy", &.{});
+    try testing.expectEqual(event_loop.Outcome.completed, event_loop.drain_microtasks(rt));
 }

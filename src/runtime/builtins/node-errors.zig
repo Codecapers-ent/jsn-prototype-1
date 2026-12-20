@@ -740,7 +740,9 @@ pub fn format_of(rt: *Runtime, class_state: Value) Thrown!Format {
     assert(value_module.is_number(held));
     const number = value_module.to_number_unchecked(held);
     assert(number >= 0);
-    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.worker_invalid_exec_argv))));
+    // The last format is the largest, whichever was added last.
+    const last = @typeInfo(Format).@"enum".fields.len - 1;
+    assert(number <= @as(f64, @floatFromInt(last)));
     return @enumFromInt(@as(u8, @intFromFloat(number)));
 }
 
