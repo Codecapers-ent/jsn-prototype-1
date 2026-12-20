@@ -68,7 +68,7 @@ test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqualStrings("getaddrinfo", macos[113].name);
     try testing.expectEqualStrings("if_nametoindex", macos[115].name);
     try testing.expectEqualStrings("getgroups", macos[116].name);
-    try testing.expectEqualStrings("getgrnam", macos[macos.len - 1].name);
+    try testing.expectEqualStrings("pthread_threadid_np", macos[macos.len - 1].name);
     try testing.expectEqualStrings("stat", macos[79].name);
     try testing.expectEqualStrings("sigaction", macos[47].name);
     try testing.expectEqualStrings("_NSGetEnviron", macos[45].name);
@@ -109,7 +109,7 @@ test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqualStrings("if_nametoindex", windows[101].name);
     try testing.expectEqualStrings("iphlpapi.dll", windows[101].library);
     try testing.expectEqualStrings("CreateNamedPipeW", windows[102].name);
-    try testing.expectEqualStrings("GetStartupInfoW", windows[windows.len - 1].name);
+    try testing.expectEqualStrings("LocalFree", windows[windows.len - 1].name);
     try testing.expectEqualStrings("kernel32.dll", windows[windows.len - 1].library);
     try testing.expectEqualStrings("kernel32.dll", os_imports.windows_libraries[11].name);
     try testing.expectEqualStrings("iphlpapi.dll", os_imports.windows_libraries[10].name);

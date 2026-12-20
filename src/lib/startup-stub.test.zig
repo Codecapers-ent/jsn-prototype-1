@@ -98,7 +98,7 @@ test "encode_stub calls the runtime with adrp and add on aarch64" {
 //
 test "__encode_stub_x86_64 starts the macOS stub with the stack alignment" {
     var stub: Stub = .{};
-    startup_stub.__encode_stub_x86_64(&stub, .macos, 1);
+    startup_stub.__encode_stub_x86_64(&stub, .macos, 1, false);
     try testing.expectEqualSlices(u8, &.{ 0x48, 0x83, 0xE4, 0xF0 }, code_of(&stub)[0..4]);
     try testing.expectEqualSlices(u8, &.{ 0x0F, 0x0B }, code_of(&stub)[stub.length - 2 ..]);
     try testing.expectEqual(@as(u32, 4), stub.fixup_count);
@@ -110,7 +110,7 @@ test "__encode_stub_x86_64 starts the macOS stub with the stack alignment" {
 //
 test "__encode_stub_aarch64 clears the frame registers on Linux" {
     var stub: Stub = .{};
-    startup_stub.__encode_stub_aarch64(&stub, .linux, 0);
+    startup_stub.__encode_stub_aarch64(&stub, .linux, 0, false);
     try testing.expectEqualSlices(u8, &.{ 0x1D, 0x00, 0x80, 0xD2 }, code_of(&stub)[0..4]);
     try testing.expectEqualSlices(u8, &.{ 0x1E, 0x00, 0x80, 0xD2 }, code_of(&stub)[4..8]);
     try testing.expectEqualSlices(u8, &.{ 0xE4, 0x03, 0x00, 0x91 }, code_of(&stub)[8..12]);
