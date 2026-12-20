@@ -116,9 +116,16 @@ pub fn invalid_argument(rt: *Runtime, prefix: []const u8, value: Value, type_nam
 // ERR_INVALID_THIS, as undici sets it for node.
 //
 pub fn throw_illegal_invocation(rt: *Runtime) Thrown {
+    return runtime_state.throw_value(rt, try illegal_invocation_error(rt));
+}
+
+//
+// The error webidl.brandCheck throws, for a caller that rejects a promise with it.
+//
+pub fn illegal_invocation_error(rt: *Runtime) Thrown!Value {
     const made = errors.create_error(rt, .type_error, "Illegal invocation");
     try node_shared.set_property(rt, made, "code", node_shared.text_value(rt, "ERR_INVALID_THIS"));
-    return runtime_state.throw_value(rt, made);
+    return made;
 }
 
 //
@@ -494,4 +501,31 @@ pub fn string_contains_unit(rt: *Runtime, text: Value, unit: u16) bool {
         }
     }
     return false;
+}
+
+//
+// webidl.util.ConvertToInt without [EnforceRange] or [Clamp], as the unsigned short,
+// unsigned long and long long converters use it: NaN, zero and the infinities give 0,
+// anything else its integer part modulo 2^bits, made negative above the signed range.
+//
+pub fn convert_to_int(rt: *Runtime, value: Value, bits: u7, signed: bool) Thrown!f64 {
+    var x = try conversions.to_number(rt, value);
+    if (x == 0) x = 0;
+    if (std.math.isNan(x) or x == 0 or std.math.isInf(x)) {
+        return 0;
+    }
+    x = if (x < 0) -@floor(@abs(x)) else @floor(@abs(x));
+    const modulus = std.math.pow(f64, 2, @floatFromInt(bits));
+    x = @rem(x, modulus);
+    if (signed and x >= std.math.pow(f64, 2, @floatFromInt(bits - 1))) {
+        return x - modulus;
+    }
+    return x;
+}
+
+//
+// webidl.converters['unsigned short'].
+//
+pub fn unsigned_short(rt: *Runtime, value: Value) Thrown!f64 {
+    return convert_to_int(rt, value, 16, false);
 }

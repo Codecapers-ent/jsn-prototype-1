@@ -2014,6 +2014,32 @@ pub fn readable_get_reader(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 // chunk going to both, and this stream cancelled when both branches cancel.
 //
 pub fn readable_tee(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return tee_stream(rt, call, false);
+}
+
+//
+// node:stream/web's ReadableStreamTee(stream, cloneForBranch2): node's readableStreamTee,
+// which undici's cloneBody calls. With cloneForBranch2, the second branch gets its own copy
+// of each chunk that is an ArrayBufferView, as node's byte stream tee copies each chunk with
+// cloneAsUint8Array. A chunk of another kind goes to both branches as it is; node's default
+// stream tee would structuredClone it, which this module, having no dependency on
+// node:internal/globals/clone, does not do.
+//
+pub fn readable_stream_tee_function(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const forwarded = NativeCall{
+        .callee = call.callee,
+        .this = argument(call, 0),
+        .arguments = &.{},
+        .new_target = undefined_value,
+    };
+    return tee_stream(rt, &forwarded, conversions.to_boolean(argument(call, 1)));
+}
+
+//
+// The tee of ReadableStream.prototype.tee and ReadableStreamTee: two default branches fed
+// from one reader of the stream.
+//
+pub fn tee_stream(rt: *Runtime, call: *const NativeCall, clone_for_branch2: bool) Thrown!Value {
     const state = node_shared.state_of(call);
     const record = try readable_this(rt, call);
     if (field(rt, record, "reader") != undefined_value) {
@@ -2032,6 +2058,7 @@ pub fn readable_tee(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     set_field(rt, task, "reader", reader);
     set_field(rt, task, "readerRecord", reader_record);
     set_field(rt, task, "streamRecord", record);
+    set_field_bool(rt, task, "cloneForBranch2", clone_for_branch2);
     const class = try node_shared.state_get(rt, state, "ReadableStream");
     const prototype = try property(rt, class, "prototype");
     var branches: [2]Value = undefined;
@@ -2088,7 +2115,12 @@ pub fn tee_pull(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     set_field_bool(rt, task, "reading", true);
     const record = field(rt, task, "streamRecord");
     const reader_record = field(rt, task, "readerRecord");
-    const promised = try readable_read(rt, record, reader_record);
+    // A byte stream's default reader reads through the byte path, as the reader's read
+    // method does.
+    const promised = if (field_is_text(rt, record, "kind", "byte"))
+        try byte_default_read(rt, record, reader_record)
+    else
+        try readable_read(rt, record, reader_record);
     try attach_handlers(rt, promised, tee_read_fulfilled, tee_read_rejected, task);
     return undefined_value;
 }
@@ -2123,12 +2155,29 @@ pub fn tee_read_fulfilled(rt: *Runtime, call: *const NativeCall) Thrown!Value {
                 try readable_close(rt, branch_record);
             }
         } else {
-            readable_enqueue(rt, branch_record, chunk) catch {
+            var branch_chunk = chunk;
+            if (index == 2 and field_bool(rt, task, "cloneForBranch2")) {
+                branch_chunk = try copy_view_chunk(rt, chunk);
+            }
+            readable_enqueue(rt, branch_record, branch_chunk) catch {
                 _ = promise.take_exception(rt);
             };
         }
     }
     return undefined_value;
+}
+
+//
+// cloneAsUint8Array: a new Uint8Array of a view's bytes; any other chunk as it is.
+//
+pub fn copy_view_chunk(rt: *Runtime, chunk: Value) Thrown!Value {
+    const array_buffer = try node_shared.read_global(rt, "ArrayBuffer");
+    if (!conversions.to_boolean(try call_method(rt, array_buffer, "isView", &.{chunk}))) {
+        return chunk;
+    }
+    const uint8 = try node_shared.read_global(rt, "Uint8Array");
+    const view = try function.construct(rt, uint8, &.{ try property(rt, chunk, "buffer"), try property(rt, chunk, "byteOffset"), try property(rt, chunk, "byteLength") }, uint8);
+    return call_method(rt, view, "slice", &.{});
 }
 
 //
@@ -3093,12 +3142,39 @@ pub fn readable_controller_close(rt: *Runtime, call: *const NativeCall) Thrown!V
             try readable_close(rt, record);
         } else {
             try byte_fill_waiting(rt, record);
+            // A default reader's read waiting on an empty byte stream is a read request in
+            // node, which closing the stream fulfils with done; only BYOB pull-intos, which
+            // hold a view, wait for the request's respond(0).
+            try settle_default_reads_on_close(rt, record);
             if (try list_length(rt, pull_intos) == 0) {
                 try readable_close(rt, record);
             }
         }
     }
     return undefined_value;
+}
+
+//
+// Fulfils with done every waiting default read of a closing byte stream, as node's
+// ReadableStreamClose fulfils the reader's read requests, keeping the BYOB pull-intos.
+//
+pub fn settle_default_reads_on_close(rt: *Runtime, record: Value) Thrown!void {
+    const pull_intos = field(rt, record, "pendingPullIntos");
+    const kept = node_shared.make_array(rt);
+    while (try list_length(rt, pull_intos) > 0) {
+        const request = try list_shift(rt, pull_intos);
+        if (field(rt, request, "view") != undefined_value) {
+            _ = try node_shared.array_push(rt, kept, request);
+            continue;
+        }
+        const resolve = field(rt, request, "resolve");
+        fulfill_if_pending(rt, resolve, make_read_result(rt, undefined_value, true));
+    }
+    const count = try list_length(rt, kept);
+    var index: u64 = 0;
+    while (index < count) : (index += 1) {
+        _ = try node_shared.array_push(rt, pull_intos, try list_at(rt, kept, index));
+    }
 }
 
 //
@@ -3172,6 +3248,11 @@ pub fn byte_controller_byob_request(rt: *Runtime, call: *const NativeCall) Throw
     assert(value_module.is_object(record));
     const pull_intos = field(rt, record, "pendingPullIntos");
     if (try list_length(rt, pull_intos) == 0) {
+        return null_value;
+    }
+    // Only a BYOB pull-into, which holds a view, makes a request; a default reader's read
+    // is a read request in node, for which byobRequest is null.
+    if (field(rt, try list_at(rt, pull_intos, 0), "view") == undefined_value) {
         return null_value;
     }
     const existing = field(rt, record, "byobRequest");
@@ -5145,6 +5226,89 @@ pub fn create_classes(rt: *Runtime, state: Value) Thrown!void {
     );
     try create_file_class(rt, state);
     try define_prototypes(rt, state);
+    try define_blob_inspect(rt, state);
+}
+
+//
+// The [kInspect] methods of node's lib/internal/blob.js and lib/internal/file.js: a Blob
+// shows its size and type, a File also its name and lastModified, formatted with the
+// options one level deeper, and a depth below zero gives the object itself.
+//
+pub fn define_blob_inspect(rt: *Runtime, state: Value) Thrown!void {
+    const key = @import("symbol.zig").registered_symbol(rt, string.string_from_latin1(rt, "nodejs.util.inspect.custom"));
+    const names = [_][]const u8{ "Blob", "File" };
+    inline for (names, 0..) |name, position| {
+        const class = try node_shared.state_get(rt, state, name);
+        const prototype = try property(rt, class, "prototype");
+        const body = if (position == 0) blob_inspect else file_inspect;
+        const made = define.create_function(rt, body, define.symbol_function_name(rt, key, ""), 2);
+        define.slots_of(made)[0] = state;
+        object.define_property_with_attributes(rt, prototype, key, made, attribute.writable | attribute.configurable);
+    }
+    const readable_class = try node_shared.state_get(rt, state, "ReadableStream");
+    const readable_prototype = try property(rt, readable_class, "prototype");
+    const readable_custom = define.create_function(rt, readable_inspect, define.symbol_function_name(rt, key, ""), 2);
+    define.slots_of(readable_custom)[0] = state;
+    object.define_property_with_attributes(rt, readable_prototype, key, readable_custom, attribute.writable | attribute.configurable);
+}
+
+//
+// ReadableStream's [kInspect], through lib/internal/webstreams/util.js's customInspect:
+// locked, the state and whether a byte controller (supportsBYOB) feeds it, formatted one
+// level deeper; a depth below zero gives customInspect's own this, undefined.
+//
+pub fn readable_inspect(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const depth = argument(call, 0);
+    if (value_module.is_number(depth) and value_module.to_number_unchecked(depth) < 0) {
+        return undefined_value;
+    }
+    const record = try instance_record(rt, state, "readables", call.this, "ReadableStream");
+    const data = object.create_plain_object(rt);
+    try node_shared.set_property(rt, data, "locked", try property(rt, call.this, "locked"));
+    try node_shared.set_property(rt, data, "state", field(rt, record, "state"));
+    try node_shared.set_property(rt, data, "supportsBYOB", if (field_is_text(rt, record, "kind", "byte")) value_module.true_value else value_module.false_value);
+    return format_inspected(rt, argument(call, 1), "ReadableStream ", data);
+}
+
+//
+// `${name} ${inspect(data, { ...options, depth: options.depth == null ? null :
+// options.depth - 1 })}`.
+//
+fn format_inspected(rt: *Runtime, options: Value, prefix: []const u8, data: Value) Thrown!Value {
+    const opts = object.create_plain_object(rt);
+    const object_constructor = try node_shared.read_global(rt, "Object");
+    _ = try call_method(rt, object_constructor, "assign", &.{ opts, options });
+    const given = try property(rt, options, "depth");
+    var next_depth = null_value;
+    if (given != null_value and given != undefined_value) {
+        next_depth = value_module.from_number(try conversions.to_number(rt, given) - 1);
+    }
+    try node_shared.set_property(rt, opts, "depth", next_depth);
+    var text: @import("../inspect.zig").Text = .empty;
+    defer text.deinit(runtime_state.system_allocator(rt));
+    try @import("../inspect.zig").inspect_with_options(rt, &text, data, opts);
+    return string.concat(rt, string.string_from_latin1(rt, prefix), string.string_from_wtf8(rt, text.items));
+}
+
+pub fn blob_inspect(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return inspect_blob_like(rt, call, "Blob ", &.{ "size", "type" });
+}
+
+pub fn file_inspect(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return inspect_blob_like(rt, call, "File ", &.{ "size", "type", "name", "lastModified" });
+}
+
+fn inspect_blob_like(rt: *Runtime, call: *const NativeCall, prefix: []const u8, names: []const []const u8) Thrown!Value {
+    const depth = argument(call, 0);
+    if (value_module.is_number(depth) and value_module.to_number_unchecked(depth) < 0) {
+        return call.this;
+    }
+    const shown = object.create_plain_object(rt);
+    for (names) |name| {
+        try node_shared.set_property(rt, shown, name, try property(rt, call.this, name));
+    }
+    return format_inspected(rt, argument(call, 1), prefix, shown);
 }
 
 //
@@ -5627,8 +5791,7 @@ pub fn evaluate_stream_web(rt: *Runtime, index: u64) Thrown!void {
         try node_modules.set_export(rt, index, name, class);
         node_modules.define_enumerable(rt, made, name, class);
         if (std.mem.eql(u8, name, "ReadableStream")) {
-            const tee = try property(rt, class, "prototype");
-            const tee_method = try property(rt, tee, "tee");
+            const tee_method = node_shared.make_plain_function(rt, readable_stream_tee_function, "readableStreamTee", 2, define.slots_of(class)[0]);
             try node_modules.set_export(rt, index, "ReadableStreamTee", tee_method);
             node_modules.define_enumerable(rt, made, "ReadableStreamTee", tee_method);
         }
@@ -5638,4 +5801,32 @@ pub fn evaluate_stream_web(rt: *Runtime, index: u64) Thrown!void {
 
 test {
     _ = @import("node-web-streams.test.zig");
+}
+
+//
+// What node's web streams give through their kIsDisturbed and kIsErrored getters, which
+// node:stream's isDisturbed and isErrored read: for a ReadableStream whether it was read
+// or cancelled and whether it errored, for a WritableStream whether it errored, or null
+// for a value that is neither. `class` is a class of this module, whose first slot holds
+// the module's state.
+//
+pub const WebStreamFlags = struct { disturbed: ?bool, errored: bool };
+
+pub fn web_stream_flags(rt: *Runtime, class: Value, stream: Value) Thrown!?WebStreamFlags {
+    if (!value_module.is_object(stream) or !value_module.is_object(class)) {
+        return null;
+    }
+    const state = define.slots_of(class)[0];
+    const readable = try record_of(rt, state, "readables", stream);
+    if (readable != undefined_value) {
+        return .{
+            .disturbed = field_bool(rt, readable, "disturbed"),
+            .errored = field_is_text(rt, readable, "state", "errored"),
+        };
+    }
+    const writable = try record_of(rt, state, "writables", stream);
+    if (writable != undefined_value) {
+        return .{ .disturbed = null, .errored = field_is_text(rt, writable, "state", "errored") };
+    }
+    return null;
 }

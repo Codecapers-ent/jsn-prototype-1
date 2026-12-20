@@ -687,9 +687,8 @@ const table_modules = [_]struct {
     .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
         .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/errors" } },
-    .{ .path = "node:internal/globals/fetch", .exports = &.{ "Headers", "FormData" },
-        .dependencies = &.{ "node:internal/errors", "node:util",
-        "node:internal/globals/web-streams" } },
+    .{ .path = "node:internal/globals/fetch", .exports = &.{ "Headers", "FormData", "Response" },
+        .dependencies = &.{ "node:internal/errors", "node:util", "node:internal/globals/web-streams", "node:stream", "node:stream/web", "node:internal/globals/encoding", "node:internal/globals/url", "node:buffer", "node:assert" } },
     .{ .path = "node:internal/globals/buffer", .exports = &.{  }, .dependencies = &.{ "node:buffer"
         } },
     .{ .path = "node:internal/globals/crypto", .exports = &.{ "default", "Crypto", "SubtleCrypto",
