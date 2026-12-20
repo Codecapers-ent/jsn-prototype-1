@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const node_modules = @import("node-modules.zig");
 const syntax_tree = @import("syntax-tree.zig");
 
 const assert = std.debug.assert;
@@ -224,6 +225,10 @@ pub fn required_specifiers(
             continue;
         }
         const call = node.data.call_expression;
+        if (builtin_module_literal(tree, call)) |specifier| {
+            try __add_unique(gpa, specifiers, specifier);
+            continue;
+        }
         if (!__is_identifier(tree, call.callee, "require")) {
             continue;
         }
@@ -237,6 +242,43 @@ pub fn required_specifiers(
             try __add_unique(gpa, specifiers, specifier);
         }
     }
+}
+
+//
+// Returns the string literal of a `getBuiltinModule("...")` call, as `process.getBuiltinModule`
+// or a `getBuiltinModule` imported from node:process, when it names a built-in module jsn gives,
+// with or without the `node:` scheme, or null for any other call. process.getBuiltinModule finds
+// at run time only the built-in modules compiled into the program, so the compiler compiles in
+// what these name, as it does for a `require("...")` call; a literal that names a file or no
+// module brings nothing in, since getBuiltinModule gives only built-in modules.
+//
+pub fn builtin_module_literal(tree: *const Tree, call: syntax_tree.Call) ?[]const u8 {
+    const callee = syntax_tree.node_at(tree, call.callee);
+    const is_named = switch (callee.data) {
+        .identifier => |text| std.mem.eql(u8, syntax_tree.string_bytes(tree, text),
+            "getBuiltinModule"),
+        .member_expression => |member| if (__member_name(tree, member)) |name|
+            std.mem.eql(u8, name, "getBuiltinModule")
+        else
+            false,
+        else => false,
+    };
+    if (!is_named) {
+        return null;
+    }
+    const arguments = syntax_tree.node_list_items(tree, call.arguments);
+    if (arguments.len == 0) {
+        return null;
+    }
+    const argument = syntax_tree.node_at(tree, arguments[0]);
+    if (argument.data != .string_literal) {
+        return null;
+    }
+    const specifier = syntax_tree.string_bytes(tree, argument.data.string_literal);
+    if (node_modules.module_path(specifier) == null) {
+        return null;
+    }
+    return specifier;
 }
 
 //
@@ -332,6 +374,10 @@ pub fn __analyse_call(
     analysis: *Analysis,
 ) Allocator.Error!void {
     const arguments = syntax_tree.node_list_items(tree, call.arguments);
+    if (builtin_module_literal(tree, call)) |specifier| {
+        try __add_unique(gpa, &analysis.require_specifiers, specifier);
+        return;
+    }
     if (__is_identifier(tree, call.callee, "require")) {
         if (arguments.len >= 1) {
             const argument = syntax_tree.node_at(tree, arguments[0]);

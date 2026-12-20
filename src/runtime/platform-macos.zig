@@ -1215,6 +1215,132 @@ pub fn set_group_id(imports: [*]const u64, id: u32, effective: bool) ?i32 {
 }
 
 //
+// The struct group getgrnam returns, as macOS lays it out.
+//
+pub const Group = extern struct {
+    name: ?[*:0]const u8,
+    password: ?[*:0]const u8,
+    group_id: u32,
+    members: ?[*]?[*:0]const u8,
+};
+
+comptime {
+    assert(@sizeOf(Group) == 32);
+}
+
+//
+// The signature of getgroups and setgroups.
+//
+pub const GroupsFunction = *const fn (i32, [*]u32) callconv(.c) i32;
+
+//
+// The signature of initgroups.
+//
+pub const InitgroupsFunction = *const fn ([*:0]const u8, i32) callconv(.c) i32;
+
+//
+// The signature of getpwnam.
+//
+pub const GetpwnamFunction = *const fn ([*:0]const u8) callconv(.c) ?*Passwd;
+
+//
+// The signature of getgrnam.
+//
+pub const GetgrnamFunction = *const fn ([*:0]const u8) callconv(.c) ?*Group;
+
+//
+// Reads the supplementary group ids into `out` with getgroups, as many as fit. Returns their
+// count, or the errno that stopped the read.
+//
+pub fn get_groups(imports: [*]const u64, out: []u32) platform.GroupsResult {
+    assert(out.len > 0);
+    const function = imported(GroupsFunction, imports, macos_index.getgroups);
+    const capacity: i32 = @intCast(@min(out.len, std.math.maxInt(i32)));
+    const result = function(capacity, out.ptr);
+    if (result < 0) {
+        return .{
+            .system_error = read_errno(imports),
+        };
+    }
+    return .{
+        .count = @intCast(result),
+    };
+}
+
+//
+// Sets the supplementary group ids to `ids` with setgroups. Returns null when libSystem set
+// them, or the errno that stopped it.
+//
+pub fn set_groups(imports: [*]const u64, ids: []const u32) ?i32 {
+    if (ids.len > std.math.maxInt(i32)) {
+        return 22;
+    }
+    const function = imported(GroupsFunction, imports, macos_index.setgroups);
+    if (function(@intCast(ids.len), @constCast(ids.ptr)) == 0) {
+        return null;
+    }
+    return read_errno(imports);
+}
+
+//
+// Returns the user id of the user named `name`, from getpwnam, or null when there is none or
+// the name does not fit the stack buffer with its zero byte.
+//
+pub fn user_id_by_name(imports: [*]const u64, name: []const u8) ?u32 {
+    assert(name.len > 0);
+    var name_buffer: [1024]u8 = undefined;
+    const name_text = __c_string_in(name, &name_buffer) orelse return null;
+    const function = imported(GetpwnamFunction, imports, macos_index.getpwnam);
+    const entry = function(name_text) orelse return null;
+    return entry.user_id;
+}
+
+//
+// Copies the name of the user whose id is `id`, from getpwuid, into `out` and returns it, or
+// null when there is none or the name does not fit.
+//
+pub fn user_name_by_id(imports: [*]const u64, id: u32, out: []u8) ?[]u8 {
+    assert(out.len > 0);
+    const function = imported(GetpwuidFunction, imports, macos_index.getpwuid);
+    const entry = function(id) orelse return null;
+    const name = std.mem.span(entry.name orelse return null);
+    if (name.len > out.len) {
+        return null;
+    }
+    @memcpy(out[0..name.len], name);
+    return out[0..name.len];
+}
+
+//
+// Returns the group id of the group named `name`, from getgrnam, or null when there is none or
+// the name does not fit the stack buffer with its zero byte.
+//
+pub fn group_id_by_name(imports: [*]const u64, name: []const u8) ?u32 {
+    assert(name.len > 0);
+    var name_buffer: [1024]u8 = undefined;
+    const name_text = __c_string_in(name, &name_buffer) orelse return null;
+    const function = imported(GetgrnamFunction, imports, macos_index.getgrnam);
+    const entry = function(name_text) orelse return null;
+    return entry.group_id;
+}
+
+//
+// Sets the supplementary groups of `user` and `extra_group` with initgroups. Returns null
+// when libSystem set them, or the errno that stopped it; a user name that does not fit the
+// stack buffer is ENAMETOOLONG, 63 on macOS.
+//
+pub fn init_groups(imports: [*]const u64, user: []const u8, extra_group: u32) ?i32 {
+    assert(user.len > 0);
+    var name_buffer: [1024]u8 = undefined;
+    const name_text = __c_string_in(user, &name_buffer) orelse return 63;
+    const function = imported(InitgroupsFunction, imports, macos_index.initgroups);
+    if (function(name_text, @bitCast(extra_group)) == 0) {
+        return null;
+    }
+    return read_errno(imports);
+}
+
+//
 // Changes the current directory to `path` with chdir. Returns null when libSystem
 // changed it, or the errno that stopped it. A path that does not fit the stack buffer
 // with its zero byte is ENAMETOOLONG, 63 on macOS.

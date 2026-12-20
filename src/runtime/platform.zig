@@ -280,6 +280,15 @@ pub const PriorityResult = union(enum) {
 };
 
 //
+// The result of get_groups: how many supplementary group ids it read, or the error number that
+// stopped the read.
+//
+pub const GroupsResult = union(enum) {
+    count: u32,
+    system_error: i32,
+};
+
+//
 // The file status file_stat_path and file_stat_fd fill, for the fs.Stats node:fs builds.
 // The mode holds the file type bits and the permission bits in POSIX form on every
 // operating system. Windows has no such mode, so the platform code builds one from the
@@ -1391,6 +1400,11 @@ pub const macos_index = struct {
     pub const getaddrinfo: u32 = 113;
     pub const freeaddrinfo: u32 = 114;
     pub const if_nametoindex: u32 = 115;
+    pub const getgroups: u32 = 116;
+    pub const setgroups: u32 = 117;
+    pub const initgroups: u32 = 118;
+    pub const getpwnam: u32 = 119;
+    pub const getgrnam: u32 = 120;
 };
 
 //
@@ -1858,6 +1872,26 @@ pub const macos_imports = [_]ImportedFunction{
     .{
         .library = libsystem_path,
         .name = "if_nametoindex",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getgroups",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setgroups",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "initgroups",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getpwnam",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getgrnam",
     },
 };
 
@@ -2385,7 +2419,7 @@ pub const windows_imports = [_]ImportedFunction{
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.if_nametoindex + 1);
+    assert(macos_imports.len == macos_index.getgrnam + 1);
     assert(windows_imports.len == windows_index.if_nametoindex + 1);
 }
 
@@ -4037,6 +4071,122 @@ pub fn set_group_id(platform: *const Platform, id: u32, effective: bool) ?i32 {
         },
         .macos => {
             return platform_macos.set_group_id(platform.imports, id, effective);
+        },
+        .windows => {
+            return 38;
+        },
+    }
+}
+
+//
+// Reads the supplementary group ids of the process into `out`, for process.getgroups. Windows
+// has no such ids and gives ENOSYS, 38; node leaves process.getgroups undefined there.
+//
+pub fn get_groups(platform: *const Platform, out: []u32) GroupsResult {
+    assert(out.len > 0);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.get_groups(out);
+        },
+        .macos => {
+            return platform_macos.get_groups(platform.imports, out);
+        },
+        .windows => {
+            return .{
+                .system_error = 38,
+            };
+        },
+    }
+}
+
+//
+// Sets the supplementary group ids of the process, for process.setgroups. Returns null when
+// the system set them, or the errno that stopped it, ENOSYS, 38, on Windows.
+//
+pub fn set_groups(platform: *const Platform, ids: []const u32) ?i32 {
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.set_groups(ids);
+        },
+        .macos => {
+            return platform_macos.set_groups(platform.imports, ids);
+        },
+        .windows => {
+            return 38;
+        },
+    }
+}
+
+//
+// Returns the user id of the user named `name` from the system's user database, or null when
+// it has none, as getpwnam_r finds none: /etc/passwd on Linux and getpwnam on macOS.
+//
+pub fn user_id_by_name(platform: *const Platform, name: []const u8) ?u32 {
+    assert(name.len > 0);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.user_id_by_name(name);
+        },
+        .macos => {
+            return platform_macos.user_id_by_name(platform.imports, name);
+        },
+        .windows => {
+            return null;
+        },
+    }
+}
+
+//
+// Copies the name of the user whose id is `id` from the system's user database into `out`
+// and returns it, or null when it has none, as getpwuid_r finds none.
+//
+pub fn user_name_by_id(platform: *const Platform, id: u32, out: []u8) ?[]u8 {
+    assert(out.len > 0);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.user_name_by_id(id, out);
+        },
+        .macos => {
+            return platform_macos.user_name_by_id(platform.imports, id, out);
+        },
+        .windows => {
+            return null;
+        },
+    }
+}
+
+//
+// Returns the group id of the group named `name` from the system's group database, or null
+// when it has none, as getgrnam_r finds none: /etc/group on Linux and getgrnam on macOS.
+//
+pub fn group_id_by_name(platform: *const Platform, name: []const u8) ?u32 {
+    assert(name.len > 0);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.group_id_by_name(name);
+        },
+        .macos => {
+            return platform_macos.group_id_by_name(platform.imports, name);
+        },
+        .windows => {
+            return null;
+        },
+    }
+}
+
+//
+// Sets the supplementary groups to those `user` belongs to and `extra_group`, as initgroups
+// does, for process.initgroups. Returns null when the system set them, or the errno that
+// stopped it, ENOSYS, 38, on Windows.
+//
+pub fn init_groups(platform: *const Platform, user: []const u8, extra_group: u32) ?i32 {
+    assert(user.len > 0);
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.init_groups(user, extra_group);
+        },
+        .macos => {
+            return platform_macos.init_groups(platform.imports, user, extra_group);
         },
         .windows => {
             return 38;

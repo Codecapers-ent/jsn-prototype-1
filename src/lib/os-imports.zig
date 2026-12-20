@@ -516,6 +516,26 @@ pub const macos_imports = [_]ImportedFunction{
         .library = libsystem_path,
         .name = "if_nametoindex",
     },
+    .{
+        .library = libsystem_path,
+        .name = "getgroups",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "setgroups",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "initgroups",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getpwnam",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getgrnam",
+    },
 };
 
 //
