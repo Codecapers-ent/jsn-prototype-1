@@ -150,18 +150,18 @@ Some legacy features were in jsn before this rule and stay, since the rule is fo
 
 ## Left out of the compatibility checklists
 
-Each compatibility check counts only what jsn means to give. A check that node v26 fails itself is listed with the note "node v26 fails this too" and left out of the count in every checklist. Beyond that, each checklist leaves out:
+Each compatibility check counts only what jsn means to give, as [compatibility.md](compatibility.md) explains. A check that node v26 fails itself is listed with the note "node v26 fails this too" and left out of the count in every checklist. Beyond that, each checklist leaves out:
 
 | Checklist | What it leaves out |
 | --- | --- |
 | [ECMAScript](../scripts/check-compat-esm.md) | The tests of the compatibility table that run source text with `eval` or a `Function` constructor, which jsn bans, and its tests past ES2025. Tests that need sloppy mode fail in node too, since every program is a module. |
 | [JavaScript standard library](../scripts/check-compat-stdlib.md) | Every entry of MDN's browser compatibility data that is not on the standards track, and every member node v26 does not have, such as one of a proposal node does not ship yet. |
 | [Node.js](../scripts/check-compat-node.md) | Every name node itself cannot reach from an ES module, such as `require` and `__dirname`, every API node deprecates, as [Left out because Node.js deprecates them](#left-out-because-nodejs-deprecates-them) lists, and the names of `node:vm`, `node:repl`, `WebAssembly`, `node:wasi` and `module.stripTypeScriptTypes`, which need code made while a program runs and are [skipped on purpose](#skipped-on-purpose). The run page's completion table counts the checks taken out. |
-| [TypeScript](../scripts/check-compat-typescript.md) | The conformance tests that expect a compile error, that are more than one file, that test JavaScript files, helper libraries or output files, that are plain JavaScript, which measure nothing of TypeScript, and that turn on the experimental decorators, as [Left out because they are legacy](#left-out-because-they-are-legacy) lists, and `additionOperatorWithAnyAndEveryType`, which prints a function's source text, [skipped on purpose](#skipped-on-purpose). |
+| [TypeScript](../scripts/check-compat-typescript.md) | The conformance tests in which TypeScript's compiler finds a syntax error, that are more than one file, that test JavaScript files, helper libraries or output files, that are plain JavaScript, which measure nothing of TypeScript, and that turn on the experimental decorators, as [Left out because they are legacy](#left-out-because-they-are-legacy) lists, and `additionOperatorWithAnyAndEveryType`, which prints a function's source text, [skipped on purpose](#skipped-on-purpose). |
 
 ## What comes next for Node.js
 
-The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 19 December 2026 jsn passed 1367 of its 1682 checks, up from 50 when the work began. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
+The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 20 December 2026 jsn passed 1507 of its 1707 checks, up from 50 when the work began. That count fails the 66 functions that jsn gives with node's name but that throw `ERR_NOT_IMPLEMENTED`, which the check counted as passes until then. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
 1. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
 2. Networking: `node:tls` (which completes `node:https`), `node:http2`, and the HTTP proxy, WebSocket client and diagnostics pieces [http.md](http.md) lists.

@@ -75,7 +75,7 @@ echo "Listing the API that node's documentation names..."
 node --input-type=module - "$documentation_file" "$programs_directory" <<'EOF'
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const [documentationFile, programsDirectory] = process.argv.slice(2);
 const documentation = JSON.parse(readFileSync(documentationFile, "utf8"));
@@ -131,6 +131,18 @@ async function resolve(name, pageModule, context) {
   const parts = name.split(".");
   if (parts[0] === "import" && parts[1] === "meta" && parts.length > 2) {
     return { kind: "meta", root: "", path: parts.slice(2), how: "typeof", display: name };
+  }
+  // Inside a class, a two-part name that starts in lower case, such as hash.digest in
+  // crypto.Hash, names a member of an instance, even when the module also exports a function of
+  // that name, such as crypto.hash, or a module has that name, such as url.toString in URL. A
+  // global of that name, such as console.log in Console, is still the global. A name that
+  // starts with the class's own name, such as ECDH.convertKey, is a static member, which the
+  // module's namespace finds below.
+  if (context?.how === "class" && parts.length === 2 && /^[a-z_$]/.test(parts[0]) &&
+    parts[0] !== context.path[context.path.length - 1] && !(parts[0] in globalThis)) {
+    return {
+      ...context, path: [...context.path, "prototype", parts[1]], how: "in", display: name,
+    };
   }
   const moduleId = aliases[parts[0]] ?? (builtins.has(parts[0]) ? parts[0] : null);
   if (moduleId && parts.length > 1 && await namespaceOf(moduleId)) {
@@ -249,8 +261,9 @@ const banned = [
   },
 ];
 // Each program reads every item and prints `<name> <tab> <typeof or true/false>`, or `throws`
-// when reading it throws. Its import() calls name their modules with string literals.
-function programSource(items) {
+// when reading it throws. Its import() calls name their modules with string literals. With
+// `probe` set, it is the stub probe of the same items instead, which probeSource describes.
+function programSource(items, probe = false) {
   const modules = [...new Set(items.filter(item => item[1] === "module").map(item => item[2]))];
   return `const loaders = {
 ${modules.map(id => `  ${JSON.stringify(id)}: () => import(${JSON.stringify("node:" + id)}),`)
@@ -271,7 +284,11 @@ async function root(kind, id) {
   return kind === "meta" ? import.meta : globalThis;
 }
 const items = ${JSON.stringify(items, null, 0).replaceAll("],[", "],\n  [")};
-for (const [name, kind, id, path, how] of items) {
+${probe ? probeLoop : typeofLoop}`;
+}
+
+// The loop of a program that prints the type of each item.
+const typeofLoop = `for (const [name, kind, id, path, how] of items) {
   let result;
   try {
     let value = await root(kind, id);
@@ -291,7 +308,69 @@ for (const [name, kind, id, path, how] of items) {
 }
 globalThis.process?.exit?.(0);
 `;
+
+// The loop of a stub probe. A name that exists with node's type can still be a stub: a function
+// jsn defines with node's name and length that throws ERR_NOT_IMPLEMENTED whenever it is called,
+// such as crypto.generateKeyPair until jsn has asymmetric keys. Such a name must not pass, so
+// jsn runs this probe too, and never node. It calls each item that is a function with no
+// arguments, and constructs it with none, and prints `STUB <tab> <name>` when either throws an
+// error whose code is ERR_NOT_IMPLEMENTED, or gives a promise that rejects with one within a
+// moment. A member of a class is called on the class's prototype. jsn's stubs throw before they
+// look at their arguments, so a call with none reaches them, and a function that works throws an
+// argument error or returns, whatever its arguments. Before each call it prints `TRY <tab>
+// <name>`, and it prints `DONE` at the end, so a probe that ends early shows where. It skips the
+// few functions that end or copy the program when called with no arguments. It writes through
+// the standard output's own write method, kept before any call, since a call such as
+// console.group changes what console.log writes.
+const probeLoop = `const skip = new Set(["process.exit", "process.abort", "process.reallyExit",
+  "cluster.fork"]);
+const write = process.stdout.write.bind(process.stdout);
+const say = line => write(line + "\\n");
+process.on("unhandledRejection", () => {});
+process.on("uncaughtException", () => {});
+const notImplemented = error => error !== null && typeof error === "object" &&
+  error.code === "ERR_NOT_IMPLEMENTED";
+async function stubbed(run) {
+  try {
+    const result = run();
+    if (result !== null && typeof result === "object" && typeof result.then === "function") {
+      let reason;
+      await Promise.race([Promise.resolve(result).then(() => {}, error => { reason = error; }),
+        new Promise(resolve => setTimeout(resolve, 20))]);
+      return notImplemented(reason);
+    }
+  } catch (error) {
+    return notImplemented(error);
+  }
+  return false;
 }
+for (const [name, kind, id, path] of items) {
+  if (skip.has(name)) {
+    continue;
+  }
+  let holder;
+  let value;
+  try {
+    value = await root(kind, id);
+    for (const key of path) {
+      holder = value;
+      value = Object(value)[key];
+    }
+  } catch {
+    continue;
+  }
+  if (typeof value !== "function") {
+    continue;
+  }
+  say("TRY\\t" + name);
+  if (await stubbed(() => Reflect.apply(value, holder, [])) ||
+    await stubbed(() => Reflect.construct(value, []))) {
+    say("STUB\\t" + name);
+  }
+}
+say("DONE");
+process.exit(0);
+`;
 
 // Takes the banned features' items out of their programs and writes them to one program per
 // feature in removed/, which node runs below only to count the names it gives, as for the rest.
@@ -310,6 +389,7 @@ for (const [category, program] of programs) {
   });
 }
 mkdirSync(join(programsDirectory, "removed"));
+mkdirSync(join(programsDirectory, "probes"));
 banned.forEach(({ feature }, index) => {
   const file = join(programsDirectory, "removed", String(index + 1).padStart(3, "0"));
   writeFileSync(file + ".js", programSource(removedItems[index]));
@@ -329,6 +409,8 @@ for (const [category, { items }] of [...programs].sort(([a], [b]) => {
   const file = join(programsDirectory, String(count).padStart(3, "0"));
   writeFileSync(file + ".js", programSource(items));
   writeFileSync(file + ".category", category + "\n");
+  writeFileSync(join(programsDirectory, "probes", basename(file) + ".js"),
+    programSource(items, true));
 }
 writeFileSync(join(programsDirectory, "deprecated.count"), deprecated.size + "\n");
 console.log("Listed " + programs.size + " docs pages in " + count + " programs, leaving out " +
@@ -384,6 +466,68 @@ for entry in "$repository_root"/compat/node/*/*.js; do
 done
 
 compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
+
+#
+# Runs the stub probe of each program with jsn, never node, and fails every name it finds that
+# throws ERR_NOT_IMPLEMENTED, which otherwise passes for having node's name and type. A probe that
+# does not reach its end is run again without the name it stopped at, which is listed as left
+# unprobed, so one bad call does not hide the rest of its module.
+#
+echo "Probing the API for stubs that throw ERR_NOT_IMPLEMENTED..."
+probes_directory="$programs_directory/probes"
+cp "$programs_directory/package.json" "$probes_directory/package.json"
+stubs_file="$result_directory/stubs.tsv"
+unprobed_file="$result_directory/unprobed.tsv"
+: > "$stubs_file"
+: > "$unprobed_file"
+run_probe() {
+  local probe=$1 category skips="" attempt output stopped
+  category=$(cat "${probe%/probes/*}/$(basename "${probe%.js}").category")
+  output="${probe%.js}.out"
+  for attempt in 1 2 3 4 5; do
+    (cd "$(dirname "$probe")" &&
+      timeout "$compat_time_limit" "$compat_compiler" "$(basename "$probe")" "${probe%.js}.bin" \
+      > /dev/null 2>&1 &&
+      timeout "$compat_time_limit" "${probe%.js}.bin" > "$output" 2> /dev/null < /dev/null) || true
+    if grep -qx 'DONE' "$output" 2> /dev/null || [ ! -s "$output" ]; then
+      break
+    fi
+    stopped=$(grep '^TRY' "$output" | tail -n 1 | cut -f 2)
+    printf '%s\t%s\n' "$category" "$stopped"
+    sed -i "s|^const skip = new Set(\[|const skip = new Set([\"$stopped\", |" "$probe"
+    if [ "$attempt" -eq 5 ]; then
+      : > "$output"
+    fi
+  done > "${probe%.js}.unprobed"
+  if ! grep -qx 'DONE' "$output" 2> /dev/null; then
+    printf '%s\t%s\n' "$category" "the whole module: its probe did not run" >> \
+      "${probe%.js}.unprobed"
+  fi
+  grep '^STUB' "$output" 2> /dev/null | cut -f 2 | sed "s|^|$category\t|" > "${probe%.js}.stubs" ||
+    true
+  rm -f "${probe%.js}.bin"
+}
+export -f run_probe
+export compat_compiler="$compiler" compat_time_limit
+find "$probes_directory" -maxdepth 1 -name '[0-9]*.js' -print0 |
+  xargs -0 -n 1 -P "$(getconf _NPROCESSORS_ONLN)" bash -c 'run_probe "$1"' _
+cat "$probes_directory"/*.stubs > "$stubs_file" 2> /dev/null || true
+cat "$probes_directory"/*.unprobed > "$unprobed_file" 2> /dev/null || true
+awk -F '\t' -v OFS='\t' '
+  NR == FNR { stub[$1 "\t" $2] = 1; next }
+  $3 == "PASS" && ($5 "\t" $6) in stub {
+    $3 = "FAIL"
+    $7 = "a stub: jsn gives it with node'"'"'s name and type, but it throws ERR_NOT_IMPLEMENTED"
+  }
+  { print }' "$stubs_file" "$results_file" > "$results_file.part"
+mv "$results_file.part" "$results_file"
+stub_count=$(wc -l < "$stubs_file" | tr -d ' ')
+echo "Found $stub_count stubs that throw ERR_NOT_IMPLEMENTED, now counted as failures."
+if [ -s "$unprobed_file" ]; then
+  echo "These names stopped their probe, so they were not probed:"
+  sed 's/^/  /' "$unprobed_file"
+fi
+
 docs_url="https://nodejs.org/docs/$node_version/api/"
 repository_url=$(compat_repository_url compat/node)
 description="The checks are every module, class, method and property that the"
@@ -396,4 +540,8 @@ description+=" modules and names the documentation marks deprecated, such as \`n
 description+=" because jsn leaves out what node deprecates. The checks of $(awk -F '\t' '{ total += $2 } END { print total + 0 }' "$removed_file")"
 description+=" names that need code made while a program runs, which jsn bans, such as \`node:vm\`,"
 description+=" are taken out too, as [scope.md]($(compat_repository_url docs/scope.md)) explains."
+description+=" A name passes only when it works: $stub_count names that jsn gives with node's name"
+description+=" and type but that throw \`ERR_NOT_IMPLEMENTED\` when called, such as"
+description+=" \`crypto.generateKeyPair\` before jsn had asymmetric keys, fail, as a probe that"
+description+=" calls each function with no arguments in jsn finds."
 compat_write_checklist "Node.js compatibility" "$description" "$results_file"

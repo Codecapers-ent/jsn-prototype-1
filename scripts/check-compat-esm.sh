@@ -7,7 +7,8 @@
 #   commit COMPAT_TABLE_COMMIT names: every test of its ES5, ES6 (ES2015) and ES2016+ pages, with
 #   its categories, up to the 2025 features. It is cloned into the result directory, and its data
 #   files are read with acorn, never run. Each test becomes one program that prints PASS when the
-#   test returns true or calls asyncTestPassed, and node v26 runs it too, so the checklist marks
+#   test returns true or calls asyncTestPassed, and passes when it also ends with exit code 0 or
+#   node's exit code. Node v26 runs it too, so the checklist marks
 #   the tests node fails itself, such as those that need sloppy mode, which no module has. Tests
 #   that run source text, with eval or a Function constructor, are left out: jsn bans both.
 # - The ES module checks in compat/esm, one folder per check, whose main.js node runs as the
@@ -310,7 +311,8 @@ description="The checks are every test of the [ECMAScript compatibility table]($
 description+=" for ES5 to ES2025, run as an ES module, and the ES module checks in"
 description+=" [compat/esm]($(compat_repository_url compat/esm)), each run under node"
 description+=" v$compat_node_major_version and compiled with jsn. A test of the table passes when"
-description+=" it returns true; a module check passes when jsn's output and exit code match node's."
+description+=" it returns true and the program ends as node's does; a module check passes when jsn's"
+description+=" output and exit code match node's."
 description+=" The table's tests that run source text, with eval or a Function constructor, are left"
 description+=" out, because jsn bans both ([docs/scope.md]($(compat_repository_url docs/scope.md)))."
 compat_write_checklist "ESM JavaScript compatibility" "$description" "$results_file"

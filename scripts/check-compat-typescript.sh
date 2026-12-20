@@ -10,9 +10,10 @@
 # - TypeScript's own conformance tests, tests/cases/conformance in microsoft/TypeScript at the
 #   commit TYPESCRIPT_COMMIT names, the release whose compiler install-typescript.sh installs,
 #   grouped by the language area of their folder, such as classes or es6. It takes each test that
-#   is a single TypeScript file the compiler accepts without an error, since a test with an error
-#   baseline checks that the compiler rejects the program, and uses TypeScript's own syntax. It
-#   leaves out the tests that acorn parses as plain JavaScript, which jsn would compile as
+#   is a single TypeScript file in which the compiler finds no syntax or grammar error, and uses
+#   TypeScript's own syntax. A test whose only errors are type errors stays, since the compiler
+#   still makes its JavaScript, and jsn, like node, erases types without checking them. It leaves
+#   out the tests that acorn parses as plain JavaScript, which jsn would compile as
 #   JavaScript and so measure nothing of TypeScript, those that test JavaScript files, helper
 #   libraries or output files, and those that turn on a legacy feature, experimentalDecorators or
 #   emitDecoratorMetadata, which jsn leaves out, as docs/scope.md lists.
@@ -20,8 +21,10 @@
 # For each check, the TypeScript compiler's transpileModule makes the JavaScript, to ES2022 and ES
 # modules, and node v26 runs it as the reference. jsn compiles the TypeScript file itself, and
 # passes when its executable prints the same output and ends with the same exit code. A program
-# node cannot run to the end, such as a conformance test that only declares types for values
-# that do not exist, is listed as one node fails too and left out of the count.
+# node cannot load, because its JavaScript does not parse or link, is listed as one node fails too
+# and left out of the count. A program that node loads and that then throws, such as a
+# conformance test that uses a value it only declares a type for, stays a check: jsn passes it by
+# throwing too, after the same output, with the same exit code.
 #
 # Most conformance tests print nothing, so a check of their output alone would pass whenever jsn
 # compiled the test and ran it to exit code 0. Each conformance test therefore has code appended,
@@ -79,8 +82,8 @@ fi
 #
 # Fetches TypeScript's conformance tests at the pinned commit, unless the result directory has
 # them from an earlier run. It fetches the commit's file tree without file contents, which keeps
-# the fetch small, then checks out only tests/cases/conformance, and lists the names of the
-# baselines, so a test that has an error baseline can be left out.
+# the fetch small, then checks out only tests/cases/conformance and the error baselines,
+# tests/baselines/reference/*.errors.txt, which list the errors the compiler reports for each test.
 #
 if [ "$(git -C "$typescript_directory" rev-parse HEAD 2> /dev/null)" != \
   "$typescript_commit" ]; then
@@ -89,12 +92,10 @@ if [ "$(git -C "$typescript_directory" rev-parse HEAD 2> /dev/null)" != \
   git init --quiet "$typescript_directory"
   git -C "$typescript_directory" fetch --quiet --depth 1 --filter=blob:none \
     https://github.com/microsoft/TypeScript "$typescript_commit"
-  git -C "$typescript_directory" sparse-checkout set --no-cone /tests/cases/conformance/
   git -C "$typescript_directory" checkout --quiet FETCH_HEAD
 fi
-baselines_file="$result_directory/baselines.txt"
-git -C "$typescript_directory" ls-tree --name-only HEAD tests/baselines/reference/ |
-  sed 's|.*/||' > "$baselines_file"
+git -C "$typescript_directory" sparse-checkout set --no-cone /tests/cases/conformance/ \
+  '/tests/baselines/reference/*.errors.txt'
 
 programs_directory="$result_directory/programs"
 jobs_file="$result_directory/jobs.tsv"
@@ -112,13 +113,14 @@ echo "Listing the TypeScript checks and conformance tests..."
 node --input-type=module - "$tools_directory/node_modules/typescript/lib/typescript.js" \
   "$tools_directory/node_modules/acorn/dist/acorn.mjs" \
   "$repository_root/compat/typescript" "$typescript_directory/tests/cases/conformance" \
-  "$baselines_file" "$programs_directory" "$jobs_file" "$result_directory/removed.tsv" <<'EOF'
+  "$typescript_directory/tests/baselines/reference" \
+  "$programs_directory" "$jobs_file" "$result_directory/removed.tsv" <<'EOF'
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [typescriptPath, acornPath, checksDirectory, conformanceDirectory, baselinesFile,
+const [typescriptPath, acornPath, checksDirectory, conformanceDirectory, baselinesDirectory,
   programsDirectory, jobsFile, removedFile] = process.argv.slice(2);
 const ts = createRequire(import.meta.url)(typescriptPath);
 const acorn = await import(pathToFileURL(acornPath).href);
@@ -307,6 +309,25 @@ function observation(source, javaScript) {
   return "\n" + observer + lines.join("\n") + "\n}\n";
 }
 
+// The JavaScript the compiler makes from a TypeScript source, with the syntax errors it finds,
+// or null when the compiler itself throws on the source.
+function transpile(source, compilerOptions, fileName) {
+  try {
+    return ts.transpileModule(source, { compilerOptions, fileName, reportDiagnostics: true });
+  } catch {
+    return null;
+  }
+}
+
+// Whether the compiler finds a syntax error in a source, or cannot make its JavaScript. A type
+// error is no reason to leave a test out: the compiler still makes the JavaScript, which runs the
+// same, and jsn, which erases types without checking them as node does, compiles the source.
+function hasSyntaxError(source, fileName) {
+  const result = transpile(source,
+    { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }, fileName);
+  return result === null || (result.diagnostics ?? []).length > 0;
+}
+
 const jobs = [];
 const clean = text => text.replace(/[\t\r\n]+/g, " ").trim();
 let count = 0;
@@ -339,7 +360,7 @@ function addCheck(category, name, file, source, observe = false) {
   for (const option of Object.keys(compilerOptions)) {
     if (compilerOptions[option] === undefined) delete compilerOptions[option];
   }
-  const result = ts.transpileModule(source, { compilerOptions, fileName: basename(file) });
+  const result = transpile(source, compilerOptions, basename(file));
   const observed = observe ? observation(source, result.outputText) : "";
   if (observed !== "") observedCount++;
   writeFileSync(entry, source + observed);
@@ -367,13 +388,28 @@ for (const [folder, title] of chapters) {
 }
 const handbookCount = count;
 
-// The conformance tests, sorted by folder. A test is left out when it has an error baseline,
-// under its own name or one of its variants such as `name(target=es5).errors.txt`, when it is
-// more than one file, or when it tests JavaScript files, a helper library or output files.
-const baselines = new Set(readFileSync(baselinesFile, "utf8").split("\n"));
-const withErrors = new Set([...baselines]
-  .filter(name => name.endsWith(".errors.txt"))
-  .map(name => name.replace(/(\(.*\))?\.errors\.txt$/, "")));
+// The conformance tests, sorted by folder. A test is left out when the compiler finds a syntax
+// or grammar error in it, when it is more than one file, or when it tests JavaScript files, a
+// helper library or output files. A test with only type errors stays: TypeScript checks that its
+// checker reports them, and the compiler still makes the JavaScript, whose run time behaviour jsn
+// must match. A grammar error, such as a decorator on a function or a parameter property outside
+// a constructor, makes the program one that is not TypeScript, which jsn may reject, though the
+// compiler still makes JavaScript from it. The test's error baselines, `name.errors.txt` and its
+// variants such as `name(target=es5).errors.txt`, give the codes of its errors: those below 2000
+// and from 17000 on are syntax and grammar errors, and the rest type and option errors.
+const errorCodes = new Map();
+for (const file of readdirSync(baselinesDirectory)) {
+  if (!file.endsWith(".errors.txt")) continue;
+  const name = file.replace(/(\(.*\))?\.errors\.txt$/, "");
+  const codes = errorCodes.get(name) ?? new Set();
+  for (const match of readFileSync(join(baselinesDirectory, file), "utf8")
+    .matchAll(/error TS(\d+):/g)) {
+    codes.add(Number(match[1]));
+  }
+  errorCodes.set(name, codes);
+}
+const hasGrammarError = name =>
+  [...(errorCodes.get(name) ?? [])].some(code => code < 2000 || code >= 17000);
 const leftOutSettings = ["filename", "allowjs", "checkjs", "importhelpers", "noemithelpers",
   "outfile", "out", "emitdeclarationonly"];
 // A setting that turns on a legacy feature, which jsn leaves out, so a test that sets it to true
@@ -396,6 +432,7 @@ const bannedTests = new Map([
 ]);
 const removedCounts = new Map();
 let leftOut = 0;
+let syntaxErrors = 0;
 let javaScript = 0;
 let legacy = 0;
 let random = 0;
@@ -409,9 +446,13 @@ for (const path of files) {
   const source = readFileSync(path, "utf8");
   const settings = [...source.matchAll(/^\/\/\s*@(\w+)\s*:/gm)]
     .map(match => match[1].toLowerCase());
-  if (withErrors.has(name) || settings.some(setting => leftOutSettings.includes(setting)) ||
+  if (settings.some(setting => leftOutSettings.includes(setting)) ||
     /^\/\/\/\s*<reference\s+path=/m.test(source)) {
     leftOut++;
+    continue;
+  }
+  if (hasGrammarError(name) || hasSyntaxError(source, basename(path))) {
+    syntaxErrors++;
     continue;
   }
   if (isJavaScript(source)) {
@@ -437,12 +478,15 @@ writeFileSync(jobsFile, jobs.join("\n") + "\n");
 writeFileSync(removedFile, [...removedCounts].map(([feature, removed]) =>
   feature + "\t" + removed + "\n").join(""));
 writeFileSync(join(programsDirectory, "left-out.txt"),
-  leftOut + "\t" + javaScript + "\t" + legacy + "\t" + observedCount + "\t" + random + "\n");
+  leftOut + "\t" + javaScript + "\t" + legacy + "\t" + observedCount + "\t" + random + "\t" +
+  syntaxErrors + "\n");
 console.log("Listed " + handbookCount + " Handbook checks and " + (count - handbookCount) +
-  " conformance tests, and left out " + leftOut + " conformance tests, " + javaScript +
-  " that are plain JavaScript and " + legacy + " that turn on a legacy feature.");
+  " conformance tests, and left out " + leftOut + " conformance tests, " + syntaxErrors +
+  " with a syntax or grammar error, " + javaScript + " that are plain JavaScript and " + legacy +
+  " that turn on a legacy feature.");
 EOF
-IFS=$'\t' read -r left_out plain_javascript legacy_tests observed_tests random_tests < \
+IFS=$'\t' read -r left_out plain_javascript legacy_tests observed_tests random_tests \
+  syntax_error_tests < \
   "$programs_directory/left-out.txt"
 
 compat_run_jobs "$compiler" "$jobs_file" "$results_file" "$result_directory/work"
@@ -452,12 +496,14 @@ description="The checks are the TypeScript checks in"
 description+=" [compat/typescript]($(compat_repository_url compat/typescript)), one folder per"
 description+=" chapter of the [TypeScript Handbook]($handbook_url), and every single-file"
 description+=" [conformance test of TypeScript $typescript_version]($tests_url) that the compiler"
-description+=" accepts without an error. TypeScript's compiler makes the JavaScript of each, which"
-description+=" node v$compat_node_major_version runs, and jsn compiles the TypeScript itself and"
-description+=" passes when its output and exit code match node's. Every check uses TypeScript's"
-description+=" own syntax: $plain_javascript conformance tests that are plain JavaScript, which"
-description+=" measure nothing of TypeScript, are left out, and so are $left_out that expect a"
-description+=" compile error or test JavaScript files, helpers or output files, and $legacy_tests that"
+description+=" finds no syntax or grammar error in, including those whose only errors are type"
+description+=" errors, since the compiler still makes their JavaScript. TypeScript's compiler makes"
+description+=" the JavaScript of each, which node v$compat_node_major_version runs, and jsn compiles the TypeScript"
+description+=" itself and passes when its output and exit code match node's, also when the program"
+description+=" throws. Every check uses TypeScript's own syntax: $plain_javascript conformance tests"
+description+=" that are plain JavaScript, which measure nothing of TypeScript, are left out, and so"
+description+=" are $syntax_error_tests with a syntax or grammar error, $left_out that test JavaScript"
+description+=" files, helpers or output files or are more than one file, and $legacy_tests that"
 description+=" turn on TypeScript's legacy experimental decorators, which jsn leaves out, and"
 description+=" $random_tests that call \`Math.random\`, whose output differs from run to run, as"
 description+=" [scope.md]($(compat_repository_url docs/scope.md)) lists. Most conformance tests"
