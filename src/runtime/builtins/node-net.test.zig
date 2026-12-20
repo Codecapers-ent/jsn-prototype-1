@@ -1175,7 +1175,7 @@ test "BoundSocket ipv6 and connect validation edges" {
     defer harness.deinit();
     const rt = harness.rt;
     const constructor = harness.export_named("BoundSocket");
-    const bound = try function.construct(
+    const made = test_runtime.outcome_of(rt, function.construct(
         rt,
         constructor,
         &.{try options_of(rt, &.{
@@ -1183,7 +1183,19 @@ test "BoundSocket ipv6 and connect validation edges" {
             .{ .name = "port", .value = number(0) },
         })},
         constructor,
-    );
+    ));
+    // A machine with no IPv6, such as some containers, cannot bind ::1: the test is skipped
+    // there, rather than failing the unit and coverage runs, which print a note saying so.
+    if (made == .thrown) {
+        const code = try prop(rt, made.thrown, "code");
+        if (value_module.is_string(code) and (string.equals_latin1(rt, code, "EADDRNOTAVAIL") or
+            string.equals_latin1(rt, code, "EAFNOSUPPORT")))
+        {
+            return error.SkipZigTest;
+        }
+    }
+    try testing.expect(made == .value);
+    const bound = made.value;
     const address = harness.call_method(bound, "address", &.{}).value;
     try expect_text(rt, try prop(rt, address, "family"), "IPv6");
     _ = harness.call_method(bound, "close", &.{});

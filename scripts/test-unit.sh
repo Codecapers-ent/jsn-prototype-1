@@ -67,6 +67,12 @@ run_tests jsn-runtime-tests src/runtime
 bash "$repository_root/scripts/write-test-overview.sh" "Unit tests" \
   "Every function in src/, the compiler and the runtime, each called directly by its own tests." "$results_file"
 echo "Log: $log_file"
+#
+# The IPv6 test of node:net skips itself on a machine with no IPv6, such as some containers.
+#
+if grep -q 'BoundSocket ipv6 and connect validation edges\.\.\.SKIP' "$log_file"; then
+  echo "Note: this machine has no IPv6, so the node:net test \"BoundSocket ipv6 and connect validation edges\" was skipped."
+fi
 if [ "$exit_code" -ne 0 ]; then
   cat "$log_file" >&2
   echo "FAIL: The unit tests failed. The test runner's output is above." >&2
