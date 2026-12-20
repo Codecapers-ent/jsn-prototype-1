@@ -48,9 +48,10 @@ const undefined_value = value_module.undefined_value;
 // no socket or a closed one, EINVAL for an address that does not parse, EISCONN,
 // ENOTCONN and EDESTADDRREQ for a send or connect that does not fit the connected state,
 // EAGAIN for a send that must wait in the queue, and ECANCELED for a queued send a close
-// cancels.
+// cancels, and ENOTSOCK for a buffer size asked of a handle with no socket on Windows.
 //
 pub const error_bad_descriptor: i32 = -9;
+pub const error_not_socket: i32 = -88;
 pub const error_again: i32 = -11;
 pub const error_invalid_argument: i32 = -22;
 pub const error_destination_required: i32 = -89;
@@ -939,7 +940,8 @@ pub const BufferSize = struct {
 // handle.bufferSize(size, isReceive, ctx): reads the buffer size when `size` is zero and
 // sets it otherwise, as UDPWrap::BufferSize does: a size past the largest 32-bit signed
 // integer is EINVAL before any call, and a handle with no socket EBADF, as getsockopt on
-// libuv's -1 descriptor gives.
+// libuv's -1 descriptor gives, or on Windows ENOTSOCK, as getsockopt on libuv's
+// INVALID_SOCKET gives there.
 //
 pub fn buffer_size(rt: *Runtime, holder: Value, size: u32, receive: bool) BufferSize {
     assert(value_module.is_object(holder));
@@ -948,7 +950,8 @@ pub fn buffer_size(rt: *Runtime, holder: Value, size: u32, receive: bool) Buffer
     }
     const handle = descriptor_of(rt, holder);
     if (handle < 0) {
-        return .{ .size = 0, .code = uv_code(rt, error_bad_descriptor) };
+        const no_socket = if (rt.platform.os == .windows) error_not_socket else error_bad_descriptor;
+        return .{ .size = 0, .code = uv_code(rt, no_socket) };
     }
     var value: i32 = @intCast(size);
     const code = platform_module.datagram_buffer_size(&rt.platform, handle, receive, &value);

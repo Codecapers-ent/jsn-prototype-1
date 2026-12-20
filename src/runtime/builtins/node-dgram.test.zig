@@ -249,21 +249,27 @@ test "an unbound socket's methods give node's errors" {
         "EINVAL",
         "dropSourceSpecificMembership EINVAL",
     );
+    //
+    // A buffer size asked of a handle with no socket is EBADF, -9, on Linux and macOS,
+    // and ENOTSOCK, -4050, on Windows, as libuv gives them.
+    //
+    const windows = builtin.os.tag == .windows;
+    const no_socket_code = if (windows) "ENOTSOCK" else "EBADF";
+    const no_socket_errno: f64 = if (windows) -4050 else -9;
     const buffer_error = harness.call(socket, "getRecvBufferSize", &.{});
     try expect_thrown(
         rt,
         buffer_error,
         "ERR_SOCKET_BUFFER_SIZE",
-        "Could not get or set buffer size: uv_recv_buffer_size returned EBADF (bad file descriptor)",
+        if (windows)
+            "Could not get or set buffer size: uv_recv_buffer_size returned ENOTSOCK (socket operation on non-socket)"
+        else
+            "Could not get or set buffer size: uv_recv_buffer_size returned EBADF (bad file descriptor)",
     );
     try expect_text(rt, try prop(rt, buffer_error.thrown, "name"), "SystemError");
-    //
-    // EBADF is -9 to libuv on Linux and macOS and -4083 on Windows.
-    //
-    const ebadf: f64 = if (builtin.os.tag == .windows) -4083 else -9;
-    try testing.expectEqual(number(ebadf), try prop(rt, buffer_error.thrown, "errno"));
+    try testing.expectEqual(number(no_socket_errno), try prop(rt, buffer_error.thrown, "errno"));
     try expect_text(rt, try prop(rt, buffer_error.thrown, "syscall"), "uv_recv_buffer_size");
-    try expect_text(rt, try prop(rt, try prop(rt, buffer_error.thrown, "info"), "code"), "EBADF");
+    try expect_text(rt, try prop(rt, try prop(rt, buffer_error.thrown, "info"), "code"), no_socket_code);
     try testing.expect(harness.call(socket, "getSendBufferSize", &.{}) == .thrown);
     try expect_thrown(rt, harness.call(socket, "setRecvBufferSize", &.{number(-5)}), "ERR_SOCKET_BAD_BUFFER_SIZE", "Buffer size must be a positive integer");
     try expect_thrown(rt, harness.call(socket, "setSendBufferSize", &.{number(2147483648)}), "ERR_SOCKET_BUFFER_SIZE", "Could not get or set buffer size: uv_send_buffer_size returned EINVAL (invalid argument)");
