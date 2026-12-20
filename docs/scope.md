@@ -85,6 +85,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 - ✅ `node:net`, with `Server`, `Socket`, `createServer`, `connect`, the `isIP` family, `BlockList`, `SocketAddress`, `BoundSocket` and the `autoSelectFamily` defaults, over TCP and unix sockets, as [networking.md](networking.md) explains.
 - ✅ `node:http`, with `createServer`, `Server`, `IncomingMessage`, `ServerResponse`, `ClientRequest`, `request`, `get`, `Agent`, `globalAgent`, `METHODS`, `STATUS_CODES` and the header checks, over `node:net`, as [http.md](http.md) explains. Proxying from the environment, the WebSocket client, the diagnostics channels and the performance hooks are not there yet, header and request timeouts run as socket idle timeouts, and the parser does not pause a socket for backpressure.
 - ✅ `node:https`, with `Agent`, `globalAgent`, `Server`, `createServer`, `get` and `request`, as [http.md](http.md) explains. TLS is not in jsn yet, so listening and connecting throw `ERR_NOT_IMPLEMENTED`, the server extends `http.Server` where node's extends `tls.Server`, and certificate material is stored without being checked.
+- ✅ `node:http2`, with `connect`, `createServer`, `Http2Server`, the session and stream classes, `Http2ServerRequest`, `Http2ServerResponse`, `constants`, `getDefaultSettings`, `getPackedSettings`, `getUnpackedSettings`, `performServerHandshake` and `sensitiveHeaders`, over plain-text TCP (h2c), as [http2.md](http2.md) explains. TLS is not in jsn yet, so `createSecureServer` is not there and `connect` to an `https:` authority throws `ERR_HTTP2_UNSUPPORTED_PROTOCOL`.
 - ✅ `node:os`, with the identity functions, the processor, memory and network readings, `userInfo`, the constants tables and process priority, as [node-modules.md](node-modules.md#nodejs) explains.
 - ✅ `node:path`, with `node:path/posix` and `node:path/win32`.
 - ✅ `node:process`, the `process` global as a module.
@@ -118,6 +119,8 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 | Left out | Node.js deprecation | What jsn does instead |
 | --- | --- | --- |
 | `node:punycode` | DEP0040 | No module. A program that imports it does not compile, `require("node:punycode")` throws `ERR_UNKNOWN_BUILTIN_MODULE`, and `require("punycode")` throws `MODULE_NOT_FOUND`. `url.domainToASCII` and `url.domainToUnicode` are node's replacements, in `node:url`. |
+| `Http2Stream.prototype.priority()` and the `weight` stream option | DEP0194 | Not there; the option is ignored without a warning, as RFC 9113 dropped HTTP/2 priorities. |
+| `http2.createServer()`'s top-level `Http1IncomingMessage` and `Http1ServerResponse` options | DEP0201 | Not moved into `http1Options`; give them in `http1Options`. |
 | `fs.exists()` | DEP0013 | Not there. `fs.existsSync()` and `fs.access()` do the same. |
 | `path._makeLong()` | DEP0080 | Not there. `path.toNamespacedPath()` does the same. |
 | `require.extensions` and `Module._extensions` | DEP0039 | Not there. jsn compiles every module ahead of time, so there is no loader to extend either. |
@@ -164,7 +167,7 @@ Each compatibility check counts only what jsn means to give, as [compatibility.m
 The [Node.js compatibility check](../scripts/check-compat-node.md) gives the count: on 20 December 2026 jsn passed 1507 of its 1707 checks, up from 50 when the work began. That count fails the 66 functions that jsn gives with node's name but that throw `ERR_NOT_IMPLEMENTED`, which the check counted as passes until then. These are the areas left, in the order to take them, easy wins and what unblocks the most first. The number is how many of the area's checks fail now.
 
 1. The asymmetric half of `node:crypto`: key generation, signing, verification, Diffie-Hellman, ECDH and X.509 certificates, which throw `ERR_NOT_IMPLEMENTED` for now.
-2. Networking: `node:tls` (which completes `node:https`), `node:http2`, and the HTTP proxy, WebSocket client and diagnostics pieces [http.md](http.md) lists.
+2. Networking: `node:tls` (which completes `node:https` and gives `node:http2` its `createSecureServer`), and the HTTP proxy, WebSocket client and diagnostics pieces [http.md](http.md) lists.
 3. The rest: the serialiser, heap snapshots and profilers of `node:v8`, `node:inspector`, `node:wasi`, `node:trace_events`.
 
 `node:vm` and `node:repl` run source text, which jsn bans, so they stay out, as the next section says.

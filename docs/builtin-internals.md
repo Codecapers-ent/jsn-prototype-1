@@ -148,6 +148,14 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-crypto-core.zig` | The algorithm core: hashes, HMAC, key derivation, AES, the cipher modes and ChaCha20-Poly1305 as pure functions over byte slices. |
 | `node-dgram.zig` | `node:dgram`: `createSocket` and the `Socket` class, a translation of node's `lib/dgram.js` and `lib/internal/dgram.js`, as [dgram.md](dgram.md) explains. |
 | `node-udp-wrap.zig` | The UDP handle under `node:dgram`, what node's `udp_wrap.cc` and libuv do, serviced by `node-net.zig`'s poll hook, as [dgram.md](dgram.md) explains. |
+| `node-http2.zig` | `node:http2`: evaluates the module and makes core.js's top-level symbols, as [http2.md](http2.md) explains. |
+| `node-http2-util.zig` | `node:http2`: node's `lib/internal/http2/util.js` and the session-less part of `internalBinding('http2')`, as [http2.md](http2.md) explains. |
+| `node-http2-compat.zig` | `node:http2`: node's `lib/internal/http2/compat.js`, `Http2ServerRequest` and `Http2ServerResponse`, as [http2.md](http2.md) explains. |
+| `node-http2-stream.zig` | `node:http2`: the Http2Stream classes of `core.js` and the parts of `stream_base_commons.js` they use, as [http2.md](http2.md) explains. |
+| `node-http2-session.zig` | `node:http2`: the session classes and callbacks of `core.js`, as [http2.md](http2.md) explains. |
+| `node-http2-server.zig` | `node:http2`: `Http2Server`, `connect`, `createServer` and the SETTINGS functions of `core.js`, as [http2.md](http2.md) explains. |
+| `node-http2-binding.zig` | `node:http2`: the Http2Session and Http2Stream handles, what node's `src/node_http2.cc` does, as [http2.md](http2.md) explains. |
+| `node-nghttp2.zig` | The HTTP/2 protocol engine under `node:http2`, what nghttp2 1.71.0 does, as [http2.md](http2.md) explains. |
 | `node-dns.zig` | `node:dns` and `node:dns/promises`: lookup, the typed queries, the `Resolver` class and the module surface, as [dns.md](dns.md) explains. |
 | `node-dns-core.zig` | The DNS wire format: building a query, reading a response and decoding each record type, the hosts and resolver configuration readers, as pure functions over byte slices. |
 | `node-sqlite.zig` | `node:sqlite`: the `DatabaseSync`, `StatementSync` and `Session` classes, `constants`, `backup`, file persistence and sessions, as [sqlite.md](sqlite.md) explains. |

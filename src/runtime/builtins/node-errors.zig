@@ -117,6 +117,7 @@ pub const export_names = [_][]const u8{
     "ERR_WORKER_INIT_FAILED",
     "ERR_WORKER_INVALID_EXEC_ARGV",
     "ERR_NOT_BUILDING_SNAPSHOT",
+    "codes",
 };
 
 //
@@ -177,6 +178,10 @@ pub const Format = enum(u8) {
     worker_init_failed,
     worker_invalid_exec_argv,
     not_building_snapshot,
+    message_template,
+    http2_invalid_setting_value,
+    http2_stream_cancel,
+    invalid_char,
 };
 
 //
@@ -187,7 +192,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 74);
+    assert(export_names.len == 75);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -563,6 +568,7 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
     // startup snapshot adds a snapshot callback.
     const not_building = try make_node_error(rt, state, "Error", "ERR_NOT_BUILDING_SNAPSHOT", .not_building_snapshot);
     node_shared.state_set(rt, state, "ERR_NOT_BUILDING_SNAPSHOT", not_building);
+    try create_codes(rt, state);
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
     assert(!object.is_constructor(inspect_fn));
@@ -691,7 +697,11 @@ pub fn node_error_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     try node_shared.require_new(rt, call, "NodeError");
     const class_state = node_shared.state_of(call);
     const format = try format_of(rt, class_state);
-    const message = try format_message(rt, format, call.arguments);
+    const code = try node_shared.state_get(rt, class_state, "code");
+    const message = switch (format) {
+        .message_template => try template_message(rt, code, call.arguments),
+        else => try format_message(rt, format, call.arguments),
+    };
     const base = try node_shared.state_get(rt, class_state, "base");
     const made = try function.construct(rt, base, &.{message}, call.new_target);
     if (!value_module.is_object(made)) {
@@ -700,7 +710,7 @@ pub fn node_error_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Valu
             "Derived constructors may only return object or undefined",
         );
     }
-    const code = try node_shared.state_get(rt, class_state, "code");
+    try set_message_function_properties(rt, format, call.arguments, made);
     try node_shared.set_property(rt, made, "code", code);
     try set_url_property(rt, format, call.arguments, made);
     assert(value_module.is_object(made));
@@ -743,6 +753,7 @@ pub fn format_of(rt: *Runtime, class_state: Value) Thrown!Format {
     // The last format is the largest, whichever was added last.
     const last = @typeInfo(Format).@"enum".fields.len - 1;
     assert(number <= @as(f64, @floatFromInt(last)));
+    assert(number <= @as(f64, @floatFromInt(@intFromEnum(Format.invalid_char))));
     return @enumFromInt(@as(u8, @intFromFloat(number)));
 }
 
@@ -1540,6 +1551,49 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
                 try to_text(rt, second),
             });
         },
+        .message_template => {
+            // The template formats read the error's code, so node_error_constructor
+            // builds their message with template_message instead.
+            unreachable;
+        },
+        .http2_invalid_setting_value => {
+            // `Invalid value for setting "${name}": ${actual}`
+            return join_pieces(rt, &.{
+                text(rt, "Invalid value for setting \""),
+                try to_text(rt, first),
+                text(rt, "\": "),
+                try to_text(rt, second),
+            });
+        },
+        .http2_stream_cancel => {
+            // 'The pending stream has been canceled', with ` (caused by: ${error.message})`
+            // when the error's message is a string.
+            if (!conversions.to_boolean(first)) {
+                return text(rt, "The pending stream has been canceled");
+            }
+            const cause_message = try node_shared.property(rt, first, "message");
+            if (!value_module.is_string(cause_message)) {
+                return text(rt, "The pending stream has been canceled");
+            }
+            return join_pieces(rt, &.{
+                text(rt, "The pending stream has been canceled (caused by: "),
+                cause_message,
+                text(rt, ")"),
+            });
+        },
+        .invalid_char => {
+            // `Invalid character in ${name}`, with ` ["${field}"]` when field is given.
+            if (second == undefined_value) {
+                return join_pieces(rt, &.{ text(rt, "Invalid character in "), try to_text(rt, first) });
+            }
+            return join_pieces(rt, &.{
+                text(rt, "Invalid character in "),
+                try to_text(rt, first),
+                text(rt, " [\""),
+                try to_text(rt, second),
+                text(rt, "\"]"),
+            });
+        },
         .unsupported_resolve_request => {
             // 'Failed to resolve module specifier "%s" from "%s": ...', which the loader
             // formats with two strings.
@@ -1636,7 +1690,7 @@ pub fn starts_with_text(rt: *Runtime, value: Value, prefix: []const u8) bool {
 // fewer, as a parameter with no argument reads.
 //
 pub fn argument_at(arguments: []const Value, index: usize) Value {
-    assert(index <= 2);
+    assert(index <= 3);
     if (index < arguments.len) {
         return arguments[index];
     }
@@ -2467,6 +2521,153 @@ pub fn join_pieces(rt: *Runtime, pieces: []const Value) Thrown!Value {
     }
     assert(value_module.is_string(joined));
     return joined;
+}
+
+//
+// The messages of the coded errors node's lib/internal/errors.js gives as a string with
+// %s placeholders, keyed by code. node formats such a message with util.format, passing
+// the error's arguments.
+//
+pub const message_templates = [_]struct { code: []const u8, base: []const u8, template: []const u8 }{
+    .{ .code = "ERR_HTTP2_ALTSVC_INVALID_ORIGIN", .base = "TypeError", .template = "HTTP/2 ALTSVC frames require a valid origin" },
+    .{ .code = "ERR_HTTP2_ALTSVC_LENGTH", .base = "TypeError", .template = "HTTP/2 ALTSVC frames are limited to 16382 bytes" },
+    .{ .code = "ERR_HTTP2_CONNECT_AUTHORITY", .base = "Error", .template = ":authority header is required for CONNECT requests" },
+    .{ .code = "ERR_HTTP2_CONNECT_PATH", .base = "Error", .template = "The :path header is forbidden for CONNECT requests" },
+    .{ .code = "ERR_HTTP2_CONNECT_SCHEME", .base = "Error", .template = "The :scheme header is forbidden for CONNECT requests" },
+    .{ .code = "ERR_HTTP2_GOAWAY_SESSION", .base = "Error", .template = "New streams cannot be created after receiving a GOAWAY" },
+    .{ .code = "ERR_HTTP2_HEADERS_AFTER_RESPOND", .base = "Error", .template = "Cannot specify additional headers after response initiated" },
+    .{ .code = "ERR_HTTP2_HEADERS_SENT", .base = "Error", .template = "Response has already been initiated." },
+    .{ .code = "ERR_HTTP2_HEADER_SINGLE_VALUE", .base = "TypeError", .template = "Header field \"%s\" must only have a single value" },
+    .{ .code = "ERR_HTTP2_INFO_STATUS_NOT_ALLOWED", .base = "RangeError", .template = "Informational status codes cannot be used" },
+    .{ .code = "ERR_HTTP2_INVALID_CONNECTION_HEADERS", .base = "TypeError", .template = "HTTP/1 Connection specific headers are forbidden: \"%s\"" },
+    .{ .code = "ERR_HTTP2_INVALID_HEADER_VALUE", .base = "TypeError", .template = "Invalid value \"%s\" for header \"%s\"" },
+    .{ .code = "ERR_HTTP2_INVALID_INFO_STATUS", .base = "RangeError", .template = "Invalid informational status code: %s" },
+    .{ .code = "ERR_HTTP2_INVALID_ORIGIN", .base = "TypeError", .template = "HTTP/2 ORIGIN frames require a valid origin" },
+    .{ .code = "ERR_HTTP2_INVALID_PACKED_SETTINGS_LENGTH", .base = "RangeError", .template = "Packed settings length must be a multiple of six" },
+    .{ .code = "ERR_HTTP2_INVALID_PSEUDOHEADER", .base = "TypeError", .template = "\"%s\" is an invalid pseudoheader or is used incorrectly" },
+    .{ .code = "ERR_HTTP2_INVALID_SESSION", .base = "Error", .template = "The session has been destroyed" },
+    .{ .code = "ERR_HTTP2_INVALID_STREAM", .base = "Error", .template = "The stream has been destroyed" },
+    .{ .code = "ERR_HTTP2_MAX_PENDING_SETTINGS_ACK", .base = "Error", .template = "Maximum number of pending settings acknowledgements" },
+    .{ .code = "ERR_HTTP2_NESTED_PUSH", .base = "Error", .template = "A push stream cannot initiate another push stream." },
+    .{ .code = "ERR_HTTP2_NO_MEM", .base = "Error", .template = "Out of memory" },
+    .{ .code = "ERR_HTTP2_NO_SOCKET_MANIPULATION", .base = "Error", .template = "HTTP/2 sockets should not be directly manipulated (e.g. read and written)" },
+    .{ .code = "ERR_HTTP2_ORIGIN_LENGTH", .base = "TypeError", .template = "HTTP/2 ORIGIN frames are limited to 16382 bytes" },
+    .{ .code = "ERR_HTTP2_OUT_OF_STREAMS", .base = "Error", .template = "No stream ID is available because maximum stream ID has been reached" },
+    .{ .code = "ERR_HTTP2_PAYLOAD_FORBIDDEN", .base = "Error", .template = "Responses with %s status must not have a payload" },
+    .{ .code = "ERR_HTTP2_PING_CANCEL", .base = "Error", .template = "HTTP2 ping cancelled" },
+    .{ .code = "ERR_HTTP2_PING_LENGTH", .base = "RangeError", .template = "HTTP2 ping payload must be 8 bytes" },
+    .{ .code = "ERR_HTTP2_PSEUDOHEADER_NOT_ALLOWED", .base = "TypeError", .template = "Cannot set HTTP/2 pseudo-headers" },
+    .{ .code = "ERR_HTTP2_PUSH_DISABLED", .base = "Error", .template = "HTTP/2 client has disabled push streams" },
+    .{ .code = "ERR_HTTP2_SEND_FILE", .base = "Error", .template = "Directories cannot be sent" },
+    .{ .code = "ERR_HTTP2_SEND_FILE_NOSEEK", .base = "Error", .template = "Offset or length can only be specified for regular files" },
+    .{ .code = "ERR_HTTP2_SESSION_ERROR", .base = "Error", .template = "Session closed with error code %s" },
+    .{ .code = "ERR_HTTP2_SETTINGS_CANCEL", .base = "Error", .template = "HTTP2 session settings canceled" },
+    .{ .code = "ERR_HTTP2_SOCKET_BOUND", .base = "Error", .template = "The socket is already bound to an Http2Session" },
+    .{ .code = "ERR_HTTP2_SOCKET_UNBOUND", .base = "Error", .template = "The socket has been disconnected from the Http2Session" },
+    .{ .code = "ERR_HTTP2_STATUS_101", .base = "Error", .template = "HTTP status code 101 (Switching Protocols) is forbidden in HTTP/2" },
+    .{ .code = "ERR_HTTP2_STATUS_INVALID", .base = "RangeError", .template = "Invalid status code: %s" },
+    .{ .code = "ERR_HTTP2_STREAM_ERROR", .base = "Error", .template = "Stream closed with error code %s" },
+    .{ .code = "ERR_HTTP2_STREAM_SELF_DEPENDENCY", .base = "Error", .template = "A stream cannot depend on itself" },
+    .{ .code = "ERR_HTTP2_TOO_MANY_CUSTOM_SETTINGS", .base = "Error", .template = "Number of custom settings exceeds MAX_ADDITIONAL_SETTINGS" },
+    .{ .code = "ERR_HTTP2_TOO_MANY_INVALID_FRAMES", .base = "Error", .template = "Too many invalid HTTP/2 frames" },
+    .{ .code = "ERR_HTTP2_TOO_MANY_ORIGINS", .base = "Error", .template = "The server sent more ORIGIN frames than the allowed number of %s" },
+    .{ .code = "ERR_HTTP2_TRAILERS_ALREADY_SENT", .base = "Error", .template = "Trailing headers have already been sent" },
+    .{ .code = "ERR_HTTP2_TRAILERS_NOT_READY", .base = "Error", .template = "Trailing headers cannot be sent until after the wantTrailers event is emitted" },
+    .{ .code = "ERR_HTTP2_UNSUPPORTED_PROTOCOL", .base = "Error", .template = "protocol \"%s\" is unsupported." },
+    .{ .code = "ERR_INVALID_HTTP_TOKEN", .base = "TypeError", .template = "%s must be a valid HTTP token [\"%s\"]" },
+    .{ .code = "ERR_SOCKET_CLOSED", .base = "Error", .template = "Socket is closed" },
+    .{ .code = "ERR_STREAM_WRITE_AFTER_END", .base = "Error", .template = "write after end" },
+};
+
+//
+// Builds the message of an error whose message is a template: the template alone when
+// no arguments are given, and otherwise util.format(template, ...arguments), as node's
+// getMessage builds it.
+//
+pub fn template_message(rt: *Runtime, code: Value, arguments: []const Value) Thrown!Value {
+    const node_util = @import("node-util.zig");
+    var code_bytes: std.ArrayList(u8) = .empty;
+    defer code_bytes.deinit(runtime_state.system_allocator(rt));
+    string.append_utf8(rt, &code_bytes, runtime_state.system_allocator(rt), code, true) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    for (message_templates) |entry| {
+        if (!std.mem.eql(u8, entry.code, code_bytes.items)) {
+            continue;
+        }
+        if (arguments.len == 0) {
+            return text(rt, entry.template);
+        }
+        var with_template: std.ArrayList(Value) = .empty;
+        defer with_template.deinit(runtime_state.system_allocator(rt));
+        with_template.append(runtime_state.system_allocator(rt), text(rt, entry.template)) catch {
+            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        };
+        with_template.appendSlice(runtime_state.system_allocator(rt), arguments) catch {
+            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        };
+        return node_util.format_arguments_value(rt, with_template.items);
+    }
+    unreachable;
+}
+
+//
+// Sets what the message functions of ERR_HTTP2_INVALID_SETTING_VALUE and
+// ERR_HTTP2_STREAM_CANCEL set on the error they build: actual, then min and max when min
+// is given, and the cause when the error given is truthy.
+//
+pub fn set_message_function_properties(rt: *Runtime, format: Format, arguments: []const Value, made: Value) Thrown!void {
+    switch (format) {
+        .http2_invalid_setting_value => {
+            try node_shared.set_property(rt, made, "actual", argument_at(arguments, 1));
+            if (argument_at(arguments, 2) != undefined_value) {
+                try node_shared.set_property(rt, made, "min", argument_at(arguments, 2));
+                try node_shared.set_property(rt, made, "max", argument_at(arguments, 3));
+            }
+        },
+        .http2_stream_cancel => {
+            const cause = argument_at(arguments, 0);
+            if (conversions.to_boolean(cause)) {
+                try node_shared.set_property(rt, made, "cause", cause);
+            }
+        },
+        else => {},
+    }
+}
+
+//
+// Makes node's codes object: every coded error class of the module by code, with the
+// classes node:http2 throws, which the module gives only through codes. An error node
+// defines with a second base class, ERR_HTTP2_INVALID_SETTING_VALUE with RangeError and
+// ERR_STREAM_WRITE_AFTER_END with TypeError, holds that class under the base's name, as
+// node's makeNodeErrorWithCode gives it.
+//
+pub fn create_codes(rt: *Runtime, state: Value) Thrown!void {
+    const codes = object.create_plain_object(rt);
+    for (export_names) |name| {
+        if (!std.mem.startsWith(u8, name, "ERR_")) {
+            continue;
+        }
+        const held = try node_shared.state_get(rt, state, name);
+        node_shared.define_data(rt, codes, name, held, attribute.default_data);
+    }
+    for (message_templates) |entry| {
+        const made = try make_node_error(rt, state, entry.base, entry.code, .message_template);
+        node_shared.define_data(rt, codes, entry.code, made, attribute.default_data);
+        if (std.mem.eql(u8, entry.code, "ERR_STREAM_WRITE_AFTER_END")) {
+            const variant = try make_node_error(rt, state, "TypeError", entry.code, .message_template);
+            node_shared.define_data(rt, made, "TypeError", variant, attribute.default_data);
+        }
+    }
+    const setting = try make_node_error(rt, state, "TypeError", "ERR_HTTP2_INVALID_SETTING_VALUE", .http2_invalid_setting_value);
+    const setting_range = try make_node_error(rt, state, "RangeError", "ERR_HTTP2_INVALID_SETTING_VALUE", .http2_invalid_setting_value);
+    node_shared.define_data(rt, setting, "RangeError", setting_range, attribute.default_data);
+    node_shared.define_data(rt, codes, "ERR_HTTP2_INVALID_SETTING_VALUE", setting, attribute.default_data);
+    const cancel = try make_node_error(rt, state, "Error", "ERR_HTTP2_STREAM_CANCEL", .http2_stream_cancel);
+    node_shared.define_data(rt, codes, "ERR_HTTP2_STREAM_CANCEL", cancel, attribute.default_data);
+    const invalid_char = try make_node_error(rt, state, "TypeError", "ERR_INVALID_CHAR", .invalid_char);
+    node_shared.define_data(rt, codes, "ERR_INVALID_CHAR", invalid_char, attribute.default_data);
+    node_shared.state_set(rt, state, "codes", codes);
 }
 
 test {

@@ -26,6 +26,7 @@ scripts/test-node-cluster.sh zig-out/bin/jsn
 scripts/test-node-console.sh zig-out/bin/jsn
 scripts/test-node-crypto.sh zig-out/bin/jsn
 scripts/test-node-dgram.sh zig-out/bin/jsn
+scripts/test-node-http2.sh zig-out/bin/jsn
 scripts/test-node-diagnostics-channel.sh zig-out/bin/jsn
 scripts/test-node-dns.sh zig-out/bin/jsn
 scripts/test-node-events.sh zig-out/bin/jsn
