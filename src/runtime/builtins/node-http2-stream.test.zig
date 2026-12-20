@@ -708,7 +708,12 @@ test "respondWithFile pipes the file to the handle and closes it" {
     defer harness.deinit();
     const rt = harness.rt;
     const fs = harness.get("fs");
-    const path = text(rt, "/tmp/jsn-http2-stream-test.txt");
+    // A folder of the test's own under .zig-cache, since Windows has no /tmp.
+    var temporary = testing.tmpDir(.{});
+    defer temporary.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    const path_text = try std.fmt.bufPrint(&path_buffer, ".zig-cache/tmp/{s}/stream.txt", .{temporary.sub_path});
+    const path = text(rt, path_text);
     _ = try node_shared.call_method(rt, fs, "writeFileSync", &.{ path, text(rt, "hello file") });
     const session = try harness.session(0);
     const stream = try harness.server_stream(session, 15, object.create_plain_object(rt));
