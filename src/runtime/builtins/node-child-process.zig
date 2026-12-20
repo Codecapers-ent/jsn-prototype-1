@@ -18,6 +18,8 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const event_loop = @import("../event-loop.zig");
 const function = @import("../function.zig");
+const node_buffer = @import("node-buffer.zig");
+const node_globals_process = @import("node-globals-process.zig");
 const node_uv_errors = @import("node-uv-errors.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
@@ -1068,7 +1070,9 @@ pub fn read_env_option(
 }
 
 //
-// Reads the cwd option, a string, Buffer or URL, as node validates it.
+// Reads the cwd option as node's normalizeSpawnArguments does: a cwd that is not null or
+// undefined goes through getValidatedPath(cwd, 'options.cwd'), and the path it gives, a
+// string or a Uint8Array, is kept as bytes.
 //
 pub fn read_cwd_option(
     rt: *Runtime,
@@ -1081,41 +1085,61 @@ pub fn read_cwd_option(
         return;
     }
     const given = try property(rt, options, "cwd");
-    if (given == undefined_value) {
+    if (given == undefined_value or given == null_value) {
         return;
     }
-    if (value_module.is_string(given)) {
-        if (!is_clean_text(rt, given)) {
-            return throw_invalid_arg_value(
-                rt,
-                state,
-                "options.cwd",
-                "must be a string without null bytes",
-                given,
-            );
-        }
-        normalized.cwd = try text_bytes(rt, given);
+    const path = try validated_path(rt, state, given, "options.cwd");
+    if (value_module.is_string(path)) {
+        normalized.cwd = try text_bytes(rt, path);
         return;
     }
-    const bytes = try view_bytes(rt, state, given);
-    if (bytes) |held| {
-        normalized.cwd = held;
-        return;
-    }
-    if (value_module.is_object(given)) {
+    const gpa = runtime_state.system_allocator(rt);
+    var bytes: std.ArrayList(u8) = .empty;
+    const held = try node_buffer.bytes_argument(rt, path);
+    bytes.appendSlice(gpa, held) catch out_of_memory(rt);
+    normalized.cwd = bytes;
+}
+
+//
+// node's getValidatedPath(fileURLOrPath, propName), from lib/internal/fs/utils.js: a file URL,
+// as node's isURL tells one, becomes its path through fileURLToPath, whose errors are thrown as
+// they are (toPathIfFileURL), and validatePath then takes only a string or a Uint8Array, with
+// ERR_INVALID_ARG_TYPE for another value and ERR_INVALID_ARG_VALUE for a path holding a null
+// byte. Returns the path, a string or a Uint8Array.
+//
+pub fn validated_path(
+    rt: *Runtime,
+    state: Value,
+    file_url_or_path: Value,
+    prop_name: []const u8,
+) Thrown!Value {
+    assert(value_module.is_object(state));
+    assert(prop_name.len > 0);
+    var path = file_url_or_path;
+    if (try node_globals_process.is_url_like(rt, file_url_or_path)) {
         const file_url_to_path = try node_shared.state_get(rt, state, "fileURLToPath");
-        const path = call_value(rt, file_url_to_path, undefined_value, &.{given}) catch {
-            _ = promise.take_exception(rt);
-            const expected = try text_array_of(rt, &.{ "string", "Buffer", "URL" });
-            return throw_invalid_arg_type(rt, state, "options.cwd", expected, given);
-        };
-        if (value_module.is_string(path)) {
-            normalized.cwd = try text_bytes(rt, path);
-            return;
-        }
+        path = try call_value(rt, file_url_to_path, undefined_value, &.{file_url_or_path});
     }
-    const expected = try text_array_of(rt, &.{ "string", "Buffer", "URL" });
-    return throw_invalid_arg_type(rt, state, "options.cwd", expected, given);
+    const path_is_string = value_module.is_string(path);
+    const path_is_uint8_array = node_globals_process.is_uint8_array_value(path);
+    if (!path_is_string and !path_is_uint8_array) {
+        const expected = try text_array_of(rt, &.{ "string", "Buffer", "URL" });
+        return throw_invalid_arg_type(rt, state, prop_name, expected, path);
+    }
+    const has_null = if (path_is_string)
+        !is_clean_text(rt, path)
+    else
+        std.mem.indexOfScalar(u8, try node_buffer.bytes_argument(rt, path), 0) != null;
+    if (!has_null) {
+        return path;
+    }
+    return throw_invalid_arg_value(
+        rt,
+        state,
+        prop_name,
+        "must be a string, Uint8Array, or URL without null bytes",
+        path,
+    );
 }
 
 //
@@ -3270,36 +3294,28 @@ pub fn fork_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const module_path = argument(call, 0);
     var args = argument(call, 1);
     var options = argument(call, 2);
-    if (options == undefined_value and node_shared.has_object_type(args) and
-        !try is_array_value(rt, args))
-    {
+    //
+    // node's fork: modulePath = getValidatedPath(modulePath, 'modulePath'), before the
+    // other arguments are looked at. A Uint8Array path becomes the string of its bytes, as
+    // spawn later takes each argument.
+    //
+    const validated = try validated_path(rt, state, module_path, "modulePath");
+    var module_text: Value = validated;
+    if (!value_module.is_string(validated)) {
+        module_text = string.string_from_wtf8(rt, try node_buffer.bytes_argument(rt, validated));
+    }
+    //
+    // args == null is no arguments; an object that is not an array is the options, and
+    // anything else must be an array (validateArray).
+    //
+    if (args == undefined_value or args == null_value) {
+        args = undefined_value;
+    } else if (node_shared.has_object_type(args) and !try is_array_value(rt, args)) {
         options = args;
         args = undefined_value;
-    }
-    if (args != undefined_value and !try is_array_value(rt, args)) {
+    } else if (!try is_array_value(rt, args)) {
         const expected = try text_array_of(rt, &.{"Array"});
         return throw_invalid_arg_type(rt, state, "args", expected, args);
-    }
-    var module_text: Value = undefined;
-    if (value_module.is_string(module_path)) {
-        module_text = module_path;
-    } else {
-        const bytes = try view_bytes(rt, state, module_path);
-        if (bytes) |held| {
-            var owned = held;
-            defer owned.deinit(runtime_state.system_allocator(rt));
-            module_text = string.string_from_wtf8(rt, owned.items);
-        } else if (value_module.is_object(module_path)) {
-            const file_url_to_path = try node_shared.state_get(rt, state, "fileURLToPath");
-            module_text = call_value(rt, file_url_to_path, undefined_value, &.{module_path}) catch {
-                _ = promise.take_exception(rt);
-                const expected = try text_array_of(rt, &.{ "string", "Buffer", "URL" });
-                return throw_invalid_arg_type(rt, state, "modulePath", expected, module_path);
-            };
-        } else {
-            const expected = try text_array_of(rt, &.{ "string", "Buffer", "URL" });
-            return throw_invalid_arg_type(rt, state, "modulePath", expected, module_path);
-        }
     }
     const held_options = try fork_options(rt, state, options);
     const process = try node_shared.state_get(rt, state, "process");

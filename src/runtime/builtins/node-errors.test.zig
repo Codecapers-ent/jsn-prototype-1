@@ -271,6 +271,8 @@ test "the exports are made in the JavaScript module's order with its names and l
         "ERR_AMBIGUOUS_ARGUMENT",              "ERR_PERFORMANCE_INVALID_TIMESTAMP",
         "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS", "inspect",
         "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION", "ERR_TRACE_EVENTS_CATEGORY_REQUIRED",
+        "ERR_WORKER_MESSAGING_ERRORED",        "ERR_WORKER_MESSAGING_FAILED",
+        "ERR_WORKER_MESSAGING_SAME_THREAD",    "ERR_WORKER_MESSAGING_TIMEOUT",
     };
     try testing.expectEqual(expected_names.len, node_errors.export_names.len);
     for (expected_names, node_errors.export_names) |expected, actual| {

@@ -54,7 +54,8 @@ smoke_test_require_node() {
 # did not end with such a report, which is when its output does not end with its version line.
 #
 # A report starts at its first line that names a place in a file (file:///...:12 or
-# node:events:497) or that starts with "Uncaught " (jsn), and runs to the end of the output.
+# node:events:497) or that starts with "Uncaught " (jsn), and runs to the end of the output. node
+# for Windows prints its report with CRLF line endings, so a line may end in a carriage return.
 #
 #   $1  node's output file
 #   $2  the executable's matching output file
@@ -68,14 +69,15 @@ smoke_test_remove_crash_reports() {
   local file
   local start
   for file in "$node_file" "$executable_file"; do
-    start=$(grep -nE '^(Uncaught |file:///[^ ]*:[0-9]+$|node:[^ ]*:[0-9]+$)' "$file" | head -n 1 \
+    start=$(grep -nE $'^(Uncaught |file:///[^ ]*:[0-9]+\r?$|node:[^ ]*:[0-9]+\r?$)' "$file" \
+      | head -n 1 \
       | cut -d: -f1)
     if [ -n "$start" ]; then
       #
       # Empty lines just before a report belong to it, as node prints one before some reports.
       #
       awk -v last="$((start - 1))" 'NR <= last' "$file" \
-        | awk '/^$/ { empty = empty "\n"; next } { printf "%s%s\n", empty, $0; empty = "" }' \
+        | awk '/^\r?$/ { empty = empty $0 "\n"; next } { printf "%s%s\n", empty, $0; empty = "" }' \
         > "$file.kept"
       mv "$file.kept" "$file"
     fi

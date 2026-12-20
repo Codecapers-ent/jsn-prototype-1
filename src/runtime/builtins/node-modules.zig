@@ -25,6 +25,7 @@ const node_module_hooks = @import("node-module-hooks.zig");
 const node_navigator = @import("node-navigator.zig");
 const node_sea = @import("node-sea.zig");
 const node_trace_events = @import("node-trace-events.zig");
+const node_worker_threads = @import("node-worker-threads.zig");
 const node_typescript_decorators = @import("node-typescript-decorators.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
 const node_events = @import("node-events.zig");
@@ -226,6 +227,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_sea.evaluate_sea(rt, index);
     } else if (std.mem.eql(u8, path, "node:trace_events")) {
         try node_trace_events.evaluate_trace_events(rt, index);
+    } else if (std.mem.eql(u8, path, "node:worker_threads")) {
+        try node_worker_threads.evaluate_worker_threads(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/messaging")) {
         try node_messaging.evaluate_messaging(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/webstorage")) {

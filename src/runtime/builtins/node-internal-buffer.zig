@@ -263,13 +263,15 @@ pub fn capture_names(
 
 //
 // Creates the values the JavaScript module made at its top level and keeps each in the
-// shared state: the WeakSet of untransferable objects, the temporary float arrays
+// shared state: the WeakSet of untransferable objects, which is the runtime's own (see
+// node_shared.marked_objects) so structuredClone and postMessage see the same marks, as
+// they see node's private symbol, the temporary float arrays
 // number conversions go through and whether the machine is big-endian, which the
 // module worked out from the bytes of -1 as a float.
 //
 pub fn create_module_values(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
-    const weak_set = try construct_global(rt, "WeakSet", &.{});
+    const weak_set = try node_shared.marked_objects(rt, .untransferable);
     set_state_value(rt, state, "untransferableObjects", weak_set);
     const float32_array = try construct_state(rt, state, "Float32Array", &.{number_value(1)});
     set_state_value(rt, state, "float32Array", float32_array);
@@ -2827,7 +2829,7 @@ pub fn wrapper_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// markAsUntransferable(obj): marks `obj` as untransferable in the module's WeakSet,
+// markAsUntransferable(obj): marks `obj` as untransferable in the runtime's WeakSet,
 // and gives an ArrayBuffer the detach key through node:internal/buffer-binding. A
 // primitive is already untransferable, so it returns without marking one.
 //
@@ -2838,8 +2840,7 @@ pub fn mark_as_untransferable_body(rt: *Runtime, call: *const NativeCall) Thrown
     if (!value_module.is_object(obj)) {
         return node_shared.finish_construct(made, undefined_value);
     }
-    const objects = try state_value(rt, state, "untransferableObjects");
-    _ = try node_shared.call_method(rt, objects, "add", &.{obj});
+    _ = try node_shared.call_marked(rt, .untransferable, "add", obj);
     const is_array_buffer = try call_state(rt, state, "isArrayBuffer", undefined_value, &.{obj});
     if (conversions.to_boolean(is_array_buffer)) {
         const detach_key = try state_value(rt, state, "kDetachKey");
@@ -2855,13 +2856,11 @@ pub fn mark_as_untransferable_body(rt: *Runtime, call: *const NativeCall) Thrown
 //
 pub fn is_marked_as_untransferable_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
     const obj = argument(call, 0);
     if (value_module.is_nullish(obj)) {
         return node_shared.finish_construct(made, value_module.false_value);
     }
-    const objects = try state_value(rt, state, "untransferableObjects");
-    const result = try node_shared.call_method(rt, objects, "has", &.{obj});
+    const result = try node_shared.call_marked(rt, .untransferable, "has", obj);
     assert(result != value_module.empty_value);
     return node_shared.finish_construct(made, result);
 }

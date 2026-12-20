@@ -2,10 +2,16 @@
 // Implements node:internal/globals/clone in Zig: the structuredClone global, as node
 // gives it, a deep copy of a value through the HTML structured clone algorithm, which
 // keeps cycles and shared references and throws a DataCloneError for a value it cannot
-// copy, such as a function. Its transfer option moves ArrayBuffers. What kind of object
-// a value is is told by calling the prototype methods that read its internal slots, as
-// the JavaScript module did. node-modules.zig evaluates the module by calling
-// evaluate_clone here. docs/node-modules.md explains how native modules work.
+// copy, such as a function. Its transfer option moves ArrayBuffers, checked as node's C++
+// StructuredClone and Message::Serialize check them, and clone_for_message is the same
+// serialization for postMessage. An object marked with markAsUncloneable or
+// markAsUntransferable is refused as node refuses it; the marks are the runtime's WeakSets
+// (node_shared.marked_objects), standing in for node's private symbols. What kind of
+// object a value is is told by calling the prototype methods that read its internal
+// slots, as the JavaScript module did. Departure: node transfers a MessagePort and its
+// other transferable host objects, which jsn does not have yet, so they are refused as
+// any other object is. node-modules.zig evaluates the module by calling evaluate_clone
+// here. docs/node-modules.md explains how native modules work.
 //
 
 const std = @import("std");
@@ -13,6 +19,7 @@ const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
 const iteration = @import("../iteration.zig");
+const node_crypto = @import("node-crypto.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
@@ -198,6 +205,35 @@ pub fn throw_cannot_clone(rt: *Runtime, state: Value, text: Value) Thrown {
 }
 
 //
+// Throws the DataCloneError node's serializer delegate throws for an object marked with
+// markAsUncloneable, whose transfer mode has lost kCloneable: "Cannot clone object of
+// unsupported type.", node's clone_unsupported_type_str. V8 asks the delegate about a
+// plain object (one made by a class or Object.create included) and an error before it
+// reads any of their properties, and never about an array, a Date, a RegExp, a wrapped
+// primitive, a buffer or view, a Map or a Set, which clone as ever when marked, as node
+// v26 shows; clone_value and clone_object call this just before cloning one of the two.
+//
+pub fn check_cloneable(rt: *Runtime, state: Value, value: Value) Thrown!void {
+    assert(value_module.is_object(value));
+    if (!try node_shared.is_marked(rt, .uncloneable, value)) {
+        return;
+    }
+    const text = node_shared.text_value(rt, "Cannot clone object of unsupported type.");
+    return throw_data_clone(rt, state, text);
+}
+
+//
+// Throws a DataCloneError DOMException with node's whole message `message`, as node's
+// ThrowDataCloneException makes one.
+//
+pub fn throw_data_clone(rt: *Runtime, state: Value, message: Value) Thrown {
+    assert(value_module.is_string(message));
+    const dom_exception = try node_shared.state_get(rt, state, "DOMException");
+    const name = node_shared.text_value(rt, "DataCloneError");
+    return node_shared.throw_node_error(rt, dom_exception, &.{ message, name });
+}
+
+//
 // Returns the name V8 gives an object it cannot clone: #<Name>, from its constructor, or
 // #<Object> when the constructor has no usable name or reading it throws.
 //
@@ -277,6 +313,7 @@ pub fn clone_value(rt: *Runtime, state: Value, value: Value, memory: Value) Thro
     }
     const copy = try clone_object(rt, state, value, memory);
     if (copy == undefined_value) {
+        try check_cloneable(rt, state, value);
         return clone_plain_object(rt, state, value, memory);
     }
     _ = try node_shared.call_map(rt, memory, "set", &.{ value, copy });
@@ -386,6 +423,7 @@ pub fn clone_object(
     const error_constructor = try node_shared.read_global(rt, "Error");
     const is_error = try node_shared.call_method(rt, error_constructor, "isError", &.{value});
     if (conversions.to_boolean(is_error)) {
+        try check_cloneable(rt, state, value);
         return clone_error(rt, state, value, memory);
     }
     if (try cannot_clone_object(rt, value)) {
@@ -720,41 +758,78 @@ pub fn structured_clone(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         transfer = try node_shared.property(rt, options, "transfer");
     }
     if (transfer != undefined_value) {
-        try move_transferred(rt, state, transfer, memory);
+        const list = try transfer_sequence(rt, state, transfer);
+        try move_transferred(rt, state, list, memory);
     }
     const cloned = try clone_value(rt, state, argument(call, 0), memory);
     return node_shared.finish_construct(made, cloned);
 }
 
 //
-// Moves the ArrayBuffers in the transfer option into `memory`, each mapped to the buffer
-// its transfer() gives, so the clone holds their bytes and the originals are left
-// detached. A value that is not an ArrayBuffer, or one listed twice, throws a
-// DataCloneError, and a transfer that is not iterable throws ERR_INVALID_ARG_TYPE.
+// Converts the transfer option as node's StructuredClone converts it, a WebIDL
+// sequence<object>: an array of the values its iterator gives, read before any is checked
+// further. A value that is not an object with a Symbol.iterator method throws node's
+// ERR_INVALID_ARG_TYPE "Failed to execute 'structuredClone': transfer in Options cannot be
+// converted to sequence.", and an entry that is not an object throws "... transfer in
+// Options[i] is not an object.", naming its index.
 //
-pub fn move_transferred(
-    rt: *Runtime,
-    state: Value,
-    transfer: Value,
-    memory: Value,
-) Thrown!void {
+pub fn transfer_sequence(rt: *Runtime, state: Value, transfer: Value) Thrown!Value {
     assert(value_module.is_object(state));
-    assert(value_module.is_object(memory));
-    if (!node_shared.has_object_type(transfer)) {
-        return throw_transfer_type_error(rt, state, transfer);
+    if (!value_module.is_object(transfer)) {
+        return throw_transfer_type_error(rt, state, "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence.");
     }
     const iterator_key = runtime_state.well_known_symbol(rt, .iterator);
     const iterator_method = try object.get(rt, transfer, iterator_key, transfer);
     if (!node_shared.is_function_value(rt, iterator_method)) {
-        return throw_transfer_type_error(rt, state, transfer);
+        return throw_transfer_type_error(rt, state, "Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence.");
     }
-    const moved = node_shared.make_array(rt);
+    const list = node_shared.make_array(rt);
     const record = try iteration.get_iterator(rt, transfer, false);
     while (true) {
         const item = try iteration.step(rt, record);
         if (item == value_module.empty_value) {
             break;
         }
+        if (!value_module.is_object(item)) {
+            const index = try node_shared.array_length(rt, list);
+            var buffer: [128]u8 = undefined;
+            const message = std.fmt.bufPrint(&buffer, "Failed to execute 'structuredClone': transfer in Options[{d}] is not an object.", .{index}) catch unreachable;
+            return throw_transfer_type_error(rt, state, message);
+        }
+        _ = try node_shared.array_push(rt, list, item);
+    }
+    return list;
+}
+
+//
+// Throws node's C++ ERR_INVALID_ARG_TYPE, a TypeError with code ERR_INVALID_ARG_TYPE and
+// node's whole message `message`, for a transfer option it cannot read.
+//
+pub fn throw_transfer_type_error(rt: *Runtime, state: Value, message: []const u8) Thrown {
+    assert(value_module.is_object(state));
+    assert(message.len > 0);
+    return node_crypto.throw_coded_error(rt, "TypeError", "ERR_INVALID_ARG_TYPE", message);
+}
+
+//
+// Moves the ArrayBuffers of the transfer list `list`, an array, into `memory`, each
+// mapped to the buffer its transfer() gives, so the clone holds their bytes and the
+// originals are left detached. Every entry is checked first, in order, as node's
+// Message::Serialize checks them, so a refused entry leaves every buffer as it was.
+//
+pub fn move_transferred(
+    rt: *Runtime,
+    state: Value,
+    list: Value,
+    memory: Value,
+) Thrown!void {
+    assert(value_module.is_object(state));
+    assert(value_module.is_object(memory));
+    const moved = node_shared.make_array(rt);
+    const count = try node_shared.array_length(rt, list);
+    var at: u64 = 0;
+    while (at < count) : (at += 1) {
+        const item = try node_shared.array_at(rt, list, at);
         try check_transferred(rt, state, item, moved);
         _ = try node_shared.array_push(rt, moved, item);
     }
@@ -768,19 +843,14 @@ pub fn move_transferred(
 }
 
 //
-// Throws the ERR_INVALID_ARG_TYPE for a transfer option that is not an iterable object.
-//
-pub fn throw_transfer_type_error(rt: *Runtime, state: Value, transfer: Value) Thrown {
-    assert(value_module.is_object(state));
-    const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
-    const name = node_shared.text_value(rt, "options.transfer");
-    const kind = node_shared.text_value(rt, "Array");
-    return node_shared.throw_node_error(rt, constructor, &.{ name, kind, transfer });
-}
-
-//
-// Checks one value of the transfer option: an ArrayBuffer not listed before, throwing a
-// DataCloneError naming it when it is not, as the JavaScript checked each in order.
+// Checks one entry of a transfer list as node's Message::Serialize does, in its order: a
+// value that is not an object, "Found invalid value in transferList." (node's
+// ERR_INVALID_TRANSFER_OBJECT, a DataCloneError); an object marked with
+// markAsUntransferable, "Cannot transfer object of unsupported type."; for an
+// ArrayBuffer, a detached one, the same, and one listed before, "Transfer list contains
+// duplicate ArrayBuffer". Any other object is "Found invalid value in transferList.":
+// node also transfers a MessagePort and the other transferable host objects, which jsn
+// does not have yet, as docs/node-modules.md says.
 //
 pub fn check_transferred(
     rt: *Runtime,
@@ -790,31 +860,46 @@ pub fn check_transferred(
 ) Thrown!void {
     assert(value_module.is_object(state));
     assert(value_module.is_object(moved));
-    const index = try node_shared.array_length(rt, moved);
+    if (!value_module.is_object(item)) {
+        return throw_data_clone(rt, state, node_shared.text_value(rt, "Found invalid value in transferList."));
+    }
+    if (try node_shared.is_marked(rt, .untransferable, item)) {
+        return throw_data_clone(rt, state, node_shared.text_value(rt, "Cannot transfer object of unsupported type."));
+    }
     const buffer_length = try node_shared.state_get(rt, state, "arrayBufferByteLength");
     if (!has_slots(rt, buffer_length, item)) {
-        var text: Value = undefined;
-        if (node_shared.has_object_type(item)) {
-            text = try object_name(rt, item);
-        } else {
-            text = try string_of_value(rt, item);
-        }
-        return throw_cannot_clone(rt, state, text);
+        return throw_data_clone(rt, state, node_shared.text_value(rt, "Found invalid value in transferList."));
+    }
+    const array_buffer = try node_shared.read_global(rt, "ArrayBuffer");
+    const buffer_prototype = try node_shared.property(rt, array_buffer, "prototype");
+    const detached_getter = try getter_of(rt, buffer_prototype, "detached", false);
+    const detached = try function.call(rt, detached_getter, item, &.{});
+    if (conversions.to_boolean(detached)) {
+        return throw_data_clone(rt, state, node_shared.text_value(rt, "Cannot transfer object of unsupported type."));
     }
     const includes = try node_shared.call_method(rt, moved, "includes", &.{item});
     if (conversions.to_boolean(includes)) {
-        const dom_exception = try node_shared.state_get(rt, state, "DOMException");
-        const head = node_shared.text_value(rt, "ArrayBuffer at index ");
-        const number = try string_of_value(rt, value_module.from_number(@floatFromInt(index)));
-        const joined = try string.concat(rt, head, number);
-        const tail = node_shared.text_value(
-            rt,
-            " is a duplicate of an earlier ArrayBuffer.",
-        );
-        const message = try string.concat(rt, joined, tail);
-        const name = node_shared.text_value(rt, "DataCloneError");
-        return node_shared.throw_node_error(rt, dom_exception, &.{ message, name });
+        return throw_data_clone(rt, state, node_shared.text_value(rt, "Transfer list contains duplicate ArrayBuffer"));
     }
+}
+
+//
+// Clones `value` as node's MessagePort::PostMessage serializes a message: the transfer
+// list `list`, an array or undefined, is checked and its ArrayBuffers moved, without the
+// sequence conversion structuredClone's option goes through, so an entry that is not an
+// object is node's "Found invalid value in transferList.". `clone` is the structuredClone
+// function, whose first slot holds this module's state; node:internal/globals/messaging
+// calls this for postMessage.
+//
+pub fn clone_for_message(rt: *Runtime, clone: Value, value: Value, list: Value) Thrown!Value {
+    const state = define.slots_of(clone)[0];
+    assert(value_module.is_object(state));
+    const map_constructor = try node_shared.read_global(rt, "Map");
+    const memory = try function.construct(rt, map_constructor, &.{}, map_constructor);
+    if (list != undefined_value) {
+        try move_transferred(rt, state, list, memory);
+    }
+    return clone_value(rt, state, value, memory);
 }
 
 test {

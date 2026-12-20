@@ -93,8 +93,8 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-event-target.zig` | `node:internal/globals/event-target`: the `Event`, `EventTarget` and `CustomEvent` globals. |
 | `node-abort.zig` | `node:internal/globals/abort`: the `AbortController` and `AbortSignal` globals. |
 | `node-navigator.zig` | `node:internal/globals/navigator`: the `navigator` and `Navigator` globals and the Web Locks API of `navigator.locks`. |
-| `node-clone.zig` | `node:internal/globals/clone`: the `structuredClone` global. |
-| `node-messaging.zig` | `node:internal/globals/messaging`: the `MessageChannel`, `MessagePort` and `BroadcastChannel` globals, `NodeEventTarget`, and the message hook the event loop calls to deliver port messages and close events. |
+| `node-clone.zig` | `node:internal/globals/clone`: the `structuredClone` global, and `clone_for_message`, the serialization `postMessage` goes through, with node's transfer list checks and the `markAsUncloneable` mark. |
+| `node-messaging.zig` | `node:internal/globals/messaging`: the `MessageChannel`, `MessagePort` and `BroadcastChannel` globals, `NodeEventTarget`, and the message hook the event loop calls to deliver port messages and close events. The module also exports io.js's `markAsUncloneable`, `moveMessagePortToContext` and `receiveMessageOnPort` for `node:worker_threads`. |
 | `node-webstorage.zig` | `node:internal/globals/webstorage`: the `Storage` class, the exotic object class `object.zig` dispatches a `Storage`'s internal methods to, and the `sessionStorage` and `localStorage` globals. |
 | `node-compile-cache.zig` | `node:module`'s `constants`, `enableCompileCache`, `flushCompileCache` and `getCompileCacheDir`, which report the compile cache as disabled. |
 | `node-module-hooks.zig` | `node:module`'s `registerHooks` and its `ModuleHooks` handle; the hooks are kept but never called. |
@@ -112,6 +112,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-events.zig` | `node:events`: `EventEmitter`, `once`, `on`, `addAbortListener` and the listener helpers. |
 | `node-sea.zig` | `node:sea`: `isSea` and the asset functions, which throw outside a single executable application. |
 | `node-trace-events.zig` | `node:trace_events`: `createTracing`, its `Tracing` objects and `getEnabledCategories`. |
+| `node-worker-threads.zig` | `node:worker_threads` for the main thread: its constants, the environment data, `postMessageToThread`, and the exports it takes from `node-messaging.zig`, `node-internal-buffer.zig` and `node-navigator.zig`. |
 | `node-querystring.zig` | `node:querystring`: `parse`, `stringify`, `escape`, `unescape` and `unescapeBuffer`. |
 | `node-fs.zig` | `node:fs` and `node:fs/promises`: the file operations in their three forms, `Stats`, `Dirent`, `Dir`, `FileHandle`, the file streams, `Utf8Stream`, `constants`, `glob` and watching. |
 | `node-net.zig` | `node:net`: `Server`, `Socket`, `BlockList`, `SocketAddress`, the connect and listen paths and the poll hook, as [networking.md](networking.md) explains. |
