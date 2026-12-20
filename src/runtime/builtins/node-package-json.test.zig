@@ -304,13 +304,12 @@ test "to_namespaced_path gives the long path prefix on Windows, as node's ToName
     defer host.deinit();
     const rt = host.rt;
     const allocator = node_package_json.allocator_of(rt);
-    const saved = rt.platform.os;
-    defer rt.platform.os = saved;
-    rt.platform.os = .linux;
-    const posix = node_package_json.to_namespaced_path(rt, "/a/b");
+    const posix = node_package_json.namespaced_path_for(rt, "/a/b", false);
     defer allocator.free(posix);
     try testing.expectEqualStrings("/a/b", posix);
-    try testing.expectEqual(@as(u8, '/'), node_package_json.native_separator(rt));
+    const host_path = node_package_json.to_namespaced_path(rt, "");
+    defer allocator.free(host_path);
+    try testing.expectEqualStrings("", host_path);
     const cases = [_][2][]const u8{
         .{ "", "" },
         .{ "C:\\a\\b", "\\\\?\\C:\\a\\b" },
@@ -327,9 +326,13 @@ test "to_namespaced_path gives the long path prefix on Windows, as node's ToName
         try testing.expectEqualStrings(case[1], namespaced);
     }
     //
-    // Only the helpers that allocate nothing run with the system set to Windows, since
-    // the runtime's allocator would then call Windows to map its memory.
+    // Only the helpers that allocate nothing run with the system set to another one, since
+    // the runtime's allocator would then make that system's calls to map its memory.
     //
+    const saved = rt.platform.os;
+    defer rt.platform.os = saved;
+    rt.platform.os = .linux;
+    try testing.expectEqual(@as(u8, '/'), node_package_json.native_separator(rt));
     rt.platform.os = .windows;
     try testing.expectEqual(@as(u8, '\\'), node_package_json.native_separator(rt));
     try testing.expectEqual(@as(usize, 7), node_package_json.root_length_of(rt, "\\\\?\\C:\\a"));
