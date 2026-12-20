@@ -55,7 +55,7 @@ test "encode_stub passes the __got on macOS and copies the import tables on Wind
     try testing.expectEqualSlices(u8, &.{ 0x48, 0x8D, 0x3D }, code[4..7]);
     try testing.expectEqualSlices(u8, &.{ 0xB9, 0x0E, 0x00, 0x00, 0x00 }, code[18..23]);
     try testing.expectEqualSlices(u8, &.{ 0xF3, 0x48, 0xA5 }, code[23..26]);
-    try testing.expectEqual(@as(u32, 16), windows.fixup_count);
+    try testing.expectEqual(@as(u32, 17), windows.fixup_count);
     try testing.expectEqual(startup_stub.StubTarget.imports_table, windows.fixups[0].target);
     try testing.expectEqual(
         startup_stub.StubTarget{ .import_library = 1 },
