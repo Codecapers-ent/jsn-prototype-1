@@ -70,6 +70,18 @@ pub const SystemMemory = struct {
     // How many blocks are allocated and not freed, so tests can check every block was freed.
     //
     live_block_count: u64,
+
+    //
+    // The bytes of the blocks allocated and not freed, each counted at its block size or its
+    // large mapping's length, which v8.getHeapStatistics reports as malloced_memory.
+    //
+    live_bytes: u64,
+
+    //
+    // The most live_bytes has been, which v8.getHeapStatistics reports as
+    // peak_malloced_memory.
+    //
+    peak_bytes: u64,
 };
 
 //
@@ -89,6 +101,8 @@ pub fn init_system_memory(memory: *SystemMemory, platform: *const Platform) void
         .page_ends = @splat(0),
         .newest_page = 0,
         .live_block_count = 0,
+        .live_bytes = 0,
+        .peak_bytes = 0,
     };
     assert(memory.live_block_count == 0);
 }
@@ -165,6 +179,7 @@ pub fn __allocator_of_alloc(context: *anyopaque, length: usize, alignment: Align
             return null;
         };
         memory.live_block_count += 1;
+        __count_live_bytes(memory, large_mapping_length_of(length));
         return mapped;
     };
     const free_address = memory.free_lists[size_class];
@@ -172,6 +187,7 @@ pub fn __allocator_of_alloc(context: *anyopaque, length: usize, alignment: Align
         const link: *const u64 = @ptrFromInt(free_address);
         memory.free_lists[size_class] = link.*;
         memory.live_block_count += 1;
+        __count_live_bytes(memory, block_length_of(size_class));
         const block: [*]u8 = @ptrFromInt(free_address);
         @memset(block[0..block_length_of(size_class)], 0);
         return block;
@@ -189,8 +205,18 @@ pub fn __allocator_of_alloc(context: *anyopaque, length: usize, alignment: Align
     const address = memory.next_addresses[size_class];
     memory.next_addresses[size_class] = address + block_length_of(size_class);
     memory.live_block_count += 1;
+    __count_live_bytes(memory, block_length_of(size_class));
     assert(address % alignment.toByteUnits() == 0);
     return @ptrFromInt(address);
+}
+
+//
+// Adds `length` bytes to the live bytes of `memory` and raises the peak when they pass it.
+//
+pub fn __count_live_bytes(memory: *SystemMemory, length: u64) void {
+    assert(length > 0);
+    memory.live_bytes += length;
+    memory.peak_bytes = @max(memory.peak_bytes, memory.live_bytes);
 }
 
 //
@@ -245,9 +271,14 @@ pub fn __allocator_of_free(context: *anyopaque, memory_bytes: []u8, alignment: A
     assert(memory.live_block_count > 0);
     memory.live_block_count -= 1;
     const size_class = size_class_of(memory_bytes.len, alignment) orelse {
+        const mapping_length = large_mapping_length_of(memory_bytes.len);
+        assert(memory.live_bytes >= mapping_length);
+        memory.live_bytes -= mapping_length;
         platform_module.unmap_pages(memory.platform, memory_bytes.ptr, large_mapping_length_of(memory_bytes.len));
         return;
     };
+    assert(memory.live_bytes >= block_length_of(size_class));
+    memory.live_bytes -= block_length_of(size_class);
     const link: *u64 = @ptrCast(@alignCast(memory_bytes.ptr));
     link.* = memory.free_lists[size_class];
     memory.free_lists[size_class] = @intFromPtr(memory_bytes.ptr);

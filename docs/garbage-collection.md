@@ -155,6 +155,8 @@ So a program whose live data stays under 8 MiB collects once every 8 MiB of allo
 
 No JavaScript API starts a collection, and the runtime has no other trigger. `collection_count` counts collections for the tests.
 
+The heap also counts what `node:v8`'s statistics report, as [v8.md](v8.md) explains: `total_allocated_bytes` adds up the size every `allocate_cell` call asks for, and `heap_figures` walks every block given to a size class to add up the cells that are not free, with the chunks and large cells. System memory keeps `live_bytes` and `peak_bytes`, the bytes of its live blocks, each counted at its block size or mapping length, which a resize never changes, since a block is resized only within its size.
+
 ## A collection
 
 `gc.collect_garbage` runs a whole collection while the program waits:

@@ -22,9 +22,11 @@ const node_debounce = @import("node-debounce.zig");
 const node_errors = @import("node-errors.zig");
 const node_mime = @import("node-mime.zig");
 const node_module_hooks = @import("node-module-hooks.zig");
+const node_package_json = @import("node-package-json.zig");
 const node_navigator = @import("node-navigator.zig");
 const node_sea = @import("node-sea.zig");
 const node_trace_events = @import("node-trace-events.zig");
+const node_v8 = @import("node-v8.zig");
 const node_worker_threads = @import("node-worker-threads.zig");
 const node_typescript_decorators = @import("node-typescript-decorators.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
@@ -250,6 +252,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_readline.evaluate_readline_promises(rt, index);
     } else if (std.mem.eql(u8, path, "node:util/types")) {
         try evaluate_util_types(rt, index);
+    } else if (std.mem.eql(u8, path, "node:v8")) {
+        try node_v8.evaluate_v8(rt, index);
     } else {
         return errors.throw_type_error(
             rt,
@@ -440,7 +444,8 @@ pub fn colors_refresh(rt: *Runtime, call: *const define.NativeCall) Thrown!Value
 // settings functions come from the process global, which keeps the settings that
 // process.sourceMapsEnabled reads, and are on the class and exported by name too, as
 // SourceMap, findSourceMap, syncBuiltinESMExports, the compile cache functions and their
-// constants (node-compile-cache.zig) and registerHooks (node-module-hooks.zig) are. The
+// constants (node-compile-cache.zig), registerHooks (node-module-hooks.zig) and
+// findPackageJSON (node-package-json.zig) are. The
 // compile cache reads process.env from the process global, node:os' tmpdir and node:path's
 // join, as node's helpers did.
 //
@@ -501,6 +506,18 @@ pub fn evaluate_module(rt: *Runtime, index: u64) Thrown!void {
     const register_hooks = try node_module_hooks.make_register_hooks(rt, validate_function);
     try set_property_of(rt, module_class, "registerHooks", register_hooks);
     try set_export(rt, index, "registerHooks", register_hooks);
+    const find_package_json = try node_package_json.make_find_package_json(rt, .{
+        .validate_string = try dependency_export(rt, index, 2, "validateString"),
+        .missing_args = try dependency_export(rt, index, 2, "ERR_MISSING_ARGS"),
+        .invalid_arg_type = try dependency_export(rt, index, 2, "ERR_INVALID_ARG_TYPE"),
+        .invalid_module_specifier = try dependency_export(rt, index, 2, "ERR_INVALID_MODULE_SPECIFIER"),
+        .module_not_found = try dependency_export(rt, index, 2, "ERR_MODULE_NOT_FOUND"),
+        .unsupported_dir_import = try dependency_export(rt, index, 2, "ERR_UNSUPPORTED_DIR_IMPORT"),
+        .unsupported_resolve_request = try dependency_export(rt, index, 2, "ERR_UNSUPPORTED_RESOLVE_REQUEST"),
+        .dirname = try dependency_export(rt, index, 4, "dirname"),
+    });
+    try set_property_of(rt, module_class, "findPackageJSON", find_package_json);
+    try set_export(rt, index, "findPackageJSON", find_package_json);
 }
 
 //

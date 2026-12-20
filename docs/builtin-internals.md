@@ -112,6 +112,8 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-events.zig` | `node:events`: `EventEmitter`, `once`, `on`, `addAbortListener` and the listener helpers. |
 | `node-sea.zig` | `node:sea`: `isSea` and the asset functions, which throw outside a single executable application. |
 | `node-trace-events.zig` | `node:trace_events`: `createTracing`, its `Tracing` objects and `getEnabledCategories`. |
+| `node-v8.zig` | `node:v8`: the heap, space, code and C++ heap statistics measured on jsn's heap, `cachedDataVersionTag`, `setFlagsFromString`, `queryObjects` and `isStringOneByteRepresentation`, as [v8.md](v8.md) explains. |
+| `node-package-json.zig` | `module.findPackageJSON`, with the package.json reading, caching and searching node's C++ does and the parts of node's ES module resolver it calls. |
 | `node-worker-threads.zig` | `node:worker_threads` for the main thread: its constants, the environment data, `postMessageToThread`, and the exports it takes from `node-messaging.zig`, `node-internal-buffer.zig` and `node-navigator.zig`. |
 | `node-querystring.zig` | `node:querystring`: `parse`, `stringify`, `escape`, `unescape` and `unescapeBuffer`. |
 | `node-fs.zig` | `node:fs` and `node:fs/promises`: the file operations in their three forms, `Stats`, `Dirent`, `Dir`, `FileHandle`, the file streams, `Utf8Stream`, `constants`, `glob` and watching. |

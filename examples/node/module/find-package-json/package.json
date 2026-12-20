@@ -1,0 +1,5 @@
+{
+  "name": "fixture-root",
+  "exports": "./index.cjs",
+  "private": true
+}
