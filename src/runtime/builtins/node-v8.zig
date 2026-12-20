@@ -8,9 +8,13 @@
 // over hooks the runtime's promises call), queryObjects (lib/internal/heap_utils.js, with
 // node's internal_only_v8 binding walking jsn's heap), GCProfiler (over a binding profiler
 // the collector reports to), isStringOneByteRepresentation, startupSnapshot
-// (lib/internal/v8/startup_snapshot.js), getHeapSnapshot and writeHeapSnapshot (a V8
-// .heapsnapshot of jsn's heap), takeCoverage, stopCoverage, the near-heap-limit setters, and
-// startCpuProfile and startHeapProfile, in the order lib/v8.js's module.exports lists them.
+// (lib/internal/v8/startup_snapshot.js), and getHeapSnapshot and writeHeapSnapshot (a V8
+// .heapsnapshot of jsn's heap), in the order lib/v8.js's module.exports lists them. The names
+// jsn cannot yet give as node does are left out of the exports, so a program reading one gets
+// undefined rather than a function that only pretends: takeCoverage and stopCoverage, which
+// need NODE_V8_COVERAGE's source coverage, setHeapSnapshotNearHeapLimit and
+// setHeapProfileNearHeapLimit, which need a heap limit to come near, and startCpuProfile and
+// startHeapProfile, which need a sampling profiler.
 //
 // There is no V8 in a jsn executable. Each figure comes from jsn's garbage-collected heap
 // (heap.zig) and the runtime's own allocator (system-memory.zig) where it has a meaning
@@ -73,19 +77,13 @@ pub const export_names = [_][]const u8{
     "DefaultSerializer",
     "DefaultDeserializer",
     "deserialize",
-    "takeCoverage",
-    "stopCoverage",
     "serialize",
     "writeHeapSnapshot",
     "promiseHooks",
     "queryObjects",
     "startupSnapshot",
-    "setHeapSnapshotNearHeapLimit",
-    "setHeapProfileNearHeapLimit",
     "GCProfiler",
     "isStringOneByteRepresentation",
-    "startCpuProfile",
-    "startHeapProfile",
 };
 
 //
@@ -137,8 +135,7 @@ pub fn evaluate_v8(rt: *Runtime, index: u64) Thrown!void {
     const error_names = [_][]const u8{
         "validateString",        "validateOneOf",       "validateFunction", "validateObject",
         "ERR_INVALID_ARG_VALUE", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_STATE", "inspect",
-        "ERR_OUT_OF_RANGE",      "ERR_NOT_BUILDING_SNAPSHOT", "validateNumber", "validateInteger",
-        "validateBoolean",
+        "ERR_NOT_BUILDING_SNAPSHOT", "validateBoolean",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 0, name);
@@ -149,17 +146,7 @@ pub fn evaluate_v8(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "FastBuffer", try node_modules.dependency_export(rt, index, 3, "FastBuffer"));
     node_shared.state_set(rt, state, "queryObjectsWarned", value_module.false_value);
     node_shared.state_set(rt, state, "Readable", try node_modules.dependency_export(rt, index, 4, "Readable"));
-    const flags = [_][]const u8{ "heapSnapshotNearHeapLimitCallbackAdded", "heapProfileNearHeapLimitAdded", "heapProfileRunning" };
-    for (flags) |name| {
-        node_shared.state_set(rt, state, name, value_module.false_value);
-    }
     node_shared.state_set(rt, state, "diagnosticSequence", as_number(0));
-    node_shared.state_set(rt, state, "nextCpuProfileId", as_number(1));
-    node_shared.state_set(rt, state, "cpuProfilesRunning", as_number(0));
-    node_shared.state_set(rt, state, "cpuProfileStarts", node_shared.make_state(rt));
-    node_shared.state_set(rt, state, "profileHandles", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, state, "SyncCPUProfileHandle", make_profile_handle(rt, state, "SyncCPUProfileHandle", profile_handle_body, stop_cpu_profile));
-    node_shared.state_set(rt, state, "SyncHeapProfileHandle", make_profile_handle(rt, state, "SyncHeapProfileHandle", profile_handle_body, stop_heap_profile));
     node_shared.state_set(rt, state, "HeapSnapshotStream", try make_heap_snapshot_stream(rt, state, try node_shared.state_get(rt, state, "Readable")));
     for (array_buffer_view_types) |name| {
         node_shared.state_set(rt, state, name, try node_shared.read_global(rt, name));
@@ -191,19 +178,13 @@ pub fn evaluate_v8(rt: *Runtime, index: u64) Thrown!void {
         .{ .name = "DefaultSerializer", .value = default_serializer },
         .{ .name = "DefaultDeserializer", .value = default_deserializer },
         .{ .name = "deserialize", .value = make_function(rt, deserialize, "deserialize", 1, state) },
-        .{ .name = "takeCoverage", .value = make_function(rt, coverage_noop, "takeCoverage", 0, state) },
-        .{ .name = "stopCoverage", .value = make_function(rt, coverage_noop, "stopCoverage", 0, state) },
         .{ .name = "serialize", .value = make_function(rt, serialize, "serialize", 1, state) },
         .{ .name = "writeHeapSnapshot", .value = make_function(rt, write_heap_snapshot, "writeHeapSnapshot", 2, state) },
         .{ .name = "promiseHooks", .value = promise_hooks },
         .{ .name = "queryObjects", .value = make_function(rt, query_objects, "queryObjects", 1, state) },
         .{ .name = "startupSnapshot", .value = make_startup_snapshot(rt, state) },
-        .{ .name = "setHeapSnapshotNearHeapLimit", .value = make_function(rt, set_heap_snapshot_near_heap_limit, "setHeapSnapshotNearHeapLimit", 1, state) },
-        .{ .name = "setHeapProfileNearHeapLimit", .value = make_function(rt, set_heap_profile_near_heap_limit, "setHeapProfileNearHeapLimit", 1, state) },
         .{ .name = "GCProfiler", .value = gc_profiler },
         .{ .name = "isStringOneByteRepresentation", .value = make_function(rt, is_string_one_byte_representation, "isStringOneByteRepresentation", 1, state) },
-        .{ .name = "startCpuProfile", .value = make_function(rt, start_cpu_profile, "startCpuProfile", 1, state) },
-        .{ .name = "startHeapProfile", .value = make_function(rt, start_heap_profile, "startHeapProfile", 1, state) },
     };
     comptime assert(functions.len == export_names.len);
     const exports = object.create_plain_object(rt);
@@ -1436,62 +1417,8 @@ pub fn not_building_snapshot(rt: *Runtime, call: *const NativeCall) Thrown!Value
 }
 
 // --------------------------------------------------------------------------------------
-// Validators lib/v8.js and its helpers use that node:internal/errors does not export
+// Calling node:internal/errors' validators
 // --------------------------------------------------------------------------------------
-
-//
-// Throws ERR_OUT_OF_RANGE(name, range, value) with `range` as text.
-//
-pub fn throw_out_of_range(rt: *Runtime, state: Value, name: []const u8, range: []const u8, value: Value) Thrown {
-    const constructor = try node_shared.state_get(rt, state, "ERR_OUT_OF_RANGE");
-    return node_shared.throw_node_error(rt, constructor, &.{ node_shared.text_value(rt, name), string.string_from_wtf8(rt, range), value });
-}
-
-//
-// Throws ERR_INVALID_ARG_TYPE(name, 'number', value).
-//
-pub fn throw_not_number(rt: *Runtime, state: Value, name: []const u8, value: Value) Thrown {
-    const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
-    return node_shared.throw_node_error(rt, constructor, &.{ node_shared.text_value(rt, name), node_shared.text_value(rt, "number"), value });
-}
-
-//
-// node's validateUint32(value, name, positive): a number, an integer, and from 0, or 1 when
-// positive, to 4294967295.
-//
-pub fn validate_uint32(rt: *Runtime, state: Value, value: Value, name: []const u8, positive: bool) Thrown!void {
-    if (!value_module.is_number(value)) {
-        return throw_not_number(rt, state, name, value);
-    }
-    const given = value_module.to_number_unchecked(value);
-    if (!std.math.isFinite(given) or given != @trunc(given)) {
-        return throw_out_of_range(rt, state, name, "an integer", value);
-    }
-    const min: f64 = if (positive) 1 else 0;
-    if (given < min or given > 4294967295) {
-        const range = if (positive) ">= 1 && <= 4294967295" else ">= 0 && <= 4294967295";
-        return throw_out_of_range(rt, state, name, range, value);
-    }
-}
-
-//
-// node's validateInt32(value, name, min): a number, an integer, and from `min` to
-// 2147483647.
-//
-pub fn validate_int32(rt: *Runtime, state: Value, value: Value, name: []const u8, min: i64) Thrown!void {
-    if (!value_module.is_number(value)) {
-        return throw_not_number(rt, state, name, value);
-    }
-    const given = value_module.to_number_unchecked(value);
-    if (!std.math.isFinite(given) or given != @trunc(given)) {
-        return throw_out_of_range(rt, state, name, "an integer", value);
-    }
-    if (given < @as(f64, @floatFromInt(min)) or given > 2147483647) {
-        var buffer: [64]u8 = undefined;
-        const range = std.fmt.bufPrint(&buffer, ">= {d} && <= 2147483647", .{min}) catch unreachable;
-        return throw_out_of_range(rt, state, name, range, value);
-    }
-}
 
 //
 // Calls one of node:internal/errors' validators the module state holds.
@@ -1499,257 +1426,6 @@ pub fn validate_int32(rt: *Runtime, state: Value, value: Value, name: []const u8
 pub fn call_validator(rt: *Runtime, state: Value, validator: []const u8, arguments: []const Value) Thrown!void {
     const function_value = try node_shared.state_get(rt, state, validator);
     _ = try function.call(rt, function_value, undefined_value, arguments);
-}
-
-// --------------------------------------------------------------------------------------
-// setHeapSnapshotNearHeapLimit, setHeapProfileNearHeapLimit, takeCoverage, stopCoverage
-// --------------------------------------------------------------------------------------
-
-//
-// setHeapSnapshotNearHeapLimit(limit): checks limit with validateUint32(limit, 'limit',
-// true), then, the first time and when --heapsnapshot-near-heap-limit gave none, asks for
-// up to `limit` snapshots near the heap limit. jsn's heap has no limit of its own, so the
-// callback that would write them never runs; the request is kept in the module state.
-//
-pub fn set_heap_snapshot_near_heap_limit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const limit = argument(call, 0);
-    try validate_uint32(rt, state, limit, "limit", true);
-    // getOptionValue('--heapsnapshot-near-heap-limit') is 0: jsn takes no such option.
-    if (try node_shared.state_get(rt, state, "heapSnapshotNearHeapLimitCallbackAdded") == value_module.true_value) {
-        return node_shared.finish_construct(made, undefined_value);
-    }
-    node_shared.state_set(rt, state, "heapSnapshotNearHeapLimitCallbackAdded", value_module.true_value);
-    node_shared.state_set(rt, state, "heapSnapshotNearHeapLimit", limit);
-    return node_shared.finish_construct(made, undefined_value);
-}
-
-//
-// setHeapProfileNearHeapLimit(limit): checks limit as setHeapSnapshotNearHeapLimit does and,
-// the first time, asks for a heap profile near the heap limit, which jsn, whose heap has
-// no limit, keeps but never takes.
-//
-pub fn set_heap_profile_near_heap_limit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const limit = argument(call, 0);
-    try validate_uint32(rt, state, limit, "limit", true);
-    if (try node_shared.state_get(rt, state, "heapProfileNearHeapLimitAdded") == value_module.true_value) {
-        return node_shared.finish_construct(made, undefined_value);
-    }
-    node_shared.state_set(rt, state, "heapProfileNearHeapLimit", limit);
-    node_shared.state_set(rt, state, "heapProfileNearHeapLimitAdded", value_module.true_value);
-    return node_shared.finish_construct(made, undefined_value);
-}
-
-//
-// takeCoverage() and stopCoverage(): node's profiler binding writes the coverage V8 has
-// gathered when NODE_V8_COVERAGE names a directory, and does nothing otherwise. A jsn
-// executable gathers no source coverage, so both do nothing.
-//
-pub fn coverage_noop(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    return node_shared.finish_construct(made, undefined_value);
-}
-
-// --------------------------------------------------------------------------------------
-// startCpuProfile and startHeapProfile
-// --------------------------------------------------------------------------------------
-
-//
-// V8's kMaxSimultaneousProfiles: starting one more CPU profile throws
-// ERR_CPU_PROFILE_TOO_MANY.
-//
-pub const cpu_profiles_max: u32 = 100;
-
-//
-// Makes a class of a profile handle: a constructor and stop and [Symbol.dispose] on its
-// prototype, its private fields kept in a WeakMap of the module state.
-//
-pub fn make_profile_handle(
-    rt: *Runtime,
-    state: Value,
-    name: []const u8,
-    comptime body: define.NativeBody,
-    comptime stop: define.NativeBody,
-) Value {
-    const prototype = object.create_plain_object(rt);
-    const made = node_shared.create_class(rt, body, name, 0, prototype, 0, state);
-    _ = node_shared.define_method_on(rt, prototype, "stop", stop, 0, state, false);
-    const dispose_key = runtime_state.well_known_symbol(rt, .dispose);
-    const dispose = define.create_function(rt, gc_profiler_dispose, define.symbol_function_name(rt, dispose_key, ""), 0);
-    define.slots_of(dispose)[0] = state;
-    object.define_property_with_attributes(rt, prototype, dispose_key, dispose, attribute.writable | attribute.configurable);
-    return made;
-}
-
-//
-// The SyncCPUProfileHandle and SyncHeapProfileHandle constructors: the handle, with
-// #stopped false and, for a CPU profile, #id the profile's id.
-//
-pub fn profile_handle_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    try node_shared.require_new(rt, call, "SyncProfileHandle");
-    const state = node_shared.state_of(call);
-    const prototype = try node_shared.prototype_from_new_target(rt, call, runtime_state.intrinsic(rt, .object_prototype));
-    const made = object.create_object(rt, prototype);
-    const fields = node_shared.make_state(rt);
-    node_shared.state_set(rt, fields, "id", argument(call, 0));
-    node_shared.state_set(rt, fields, "stopped", value_module.false_value);
-    const handles = try node_shared.state_get(rt, state, "profileHandles");
-    _ = try node_shared.call_weak_map(rt, handles, "set", &.{ made, fields });
-    return made;
-}
-
-//
-// Reads a handle's private fields, throwing what reading #stopped throws on an object the
-// class did not make.
-//
-pub fn handle_fields(rt: *Runtime, state: Value, this: Value) Thrown!Value {
-    const handles = try node_shared.state_get(rt, state, "profileHandles");
-    if (value_module.is_object(this)) {
-        const held = try node_shared.call_weak_map(rt, handles, "get", &.{this});
-        if (held != undefined_value) {
-            return held;
-        }
-    }
-    return @import("../errors.zig").throw_type_error(rt, "Cannot read private member #stopped from an object whose class did not declare it");
-}
-
-//
-// startCpuProfile(options): normalizeCpuProfileOptions checks options.sampleInterval, in
-// milliseconds from 0 to 0x7FFFFFFF microseconds, and options.maxBufferSize, from 1 to
-// 0xFFFFFFFF samples, then the binding starts a profile, throwing
-// ERR_CPU_PROFILE_TOO_MANY past V8's hundred at once, and the id goes into a
-// SyncCPUProfileHandle.
-//
-pub fn start_cpu_profile(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    var options = argument(call, 0);
-    if (options == undefined_value) {
-        options = object.create_plain_object(rt);
-    }
-    try call_validator(rt, state, "validateObject", &.{ options, node_shared.text_value(rt, "options") });
-    const sample_interval = try node_shared.property(rt, options, "sampleInterval");
-    const max_buffer_size = try node_shared.property(rt, options, "maxBufferSize");
-    if (sample_interval != undefined_value) {
-        try call_validator(rt, state, "validateNumber", &.{ sample_interval, node_shared.text_value(rt, "options.sampleInterval"), as_number(0), as_number(@as(f64, 0x7FFFFFFF) / 1000) });
-    }
-    if (max_buffer_size != undefined_value) {
-        try call_validator(rt, state, "validateNumber", &.{ max_buffer_size, node_shared.text_value(rt, "options.maxBufferSize"), as_number(1), as_number(0xFFFF_FFFF) });
-    }
-    const running: u32 = @intFromFloat(value_module.to_number_unchecked(try node_shared.state_get(rt, state, "cpuProfilesRunning")));
-    if (running >= cpu_profiles_max) {
-        return node_crypto.throw_coded_error(rt, "Error", "ERR_CPU_PROFILE_TOO_MANY", "There are too many CPU profiles");
-    }
-    const id = value_module.to_number_unchecked(try node_shared.state_get(rt, state, "nextCpuProfileId"));
-    node_shared.state_set(rt, state, "nextCpuProfileId", as_number(id + 1));
-    node_shared.state_set(rt, state, "cpuProfilesRunning", as_number(@floatFromInt(running + 1)));
-    const starts = try node_shared.state_get(rt, state, "cpuProfileStarts");
-    const now = platform_module.monotonic_nanoseconds(&rt.platform) / std.time.ns_per_us;
-    try object.set_property(rt, starts, object.key_from_number(rt, id), as_number(@floatFromInt(now)));
-    const handle_class = try node_shared.state_get(rt, state, "SyncCPUProfileHandle");
-    const handle = try function.construct(rt, handle_class, &.{as_number(id)}, handle_class);
-    return node_shared.finish_construct(made, handle);
-}
-
-//
-// SyncCPUProfileHandle.prototype.stop(): undefined once stopped, and otherwise the JSON
-// of the profile V8's CpuProfile::Serialize writes: nodes, startTime, endTime, samples
-// and timeDeltas, in microseconds. jsn has no sampling profiler, so the profile holds
-// the root node only and no samples.
-//
-pub fn stop_cpu_profile(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const fields = try handle_fields(rt, state, call.this);
-    if (try node_shared.state_get(rt, fields, "stopped") == value_module.true_value) {
-        return undefined_value;
-    }
-    node_shared.state_set(rt, fields, "stopped", value_module.true_value);
-    const id = try node_shared.state_get(rt, fields, "id");
-    const starts = try node_shared.state_get(rt, state, "cpuProfileStarts");
-    const key = object.key_from_number(rt, value_module.to_number_unchecked(id));
-    const start = try object.get_property(rt, starts, key);
-    if (start == undefined_value) {
-        return node_crypto.throw_coded_error(rt, "Error", "ERR_CPU_PROFILE_NOT_STARTED", "CPU profile not started");
-    }
-    _ = try object.delete(rt, starts, key);
-    const running = value_module.to_number_unchecked(try node_shared.state_get(rt, state, "cpuProfilesRunning"));
-    node_shared.state_set(rt, state, "cpuProfilesRunning", as_number(running - 1));
-    const end = platform_module.monotonic_nanoseconds(&rt.platform) / std.time.ns_per_us;
-    var buffer: [512]u8 = undefined;
-    const text = std.fmt.bufPrint(
-        &buffer,
-        "{{\"nodes\":[{{\"id\":1,\"hitCount\":0,\"callFrame\":{{\"functionName\":\"(root)\",\"lineNumber\":-1,\"columnNumber\":-1,\"scriptId\":0,\"url\":\"\"}},\"children\":[]}}],\"startTime\":{d},\"endTime\":{d},\"samples\":[],\"timeDeltas\":[]}}",
-        .{ value_module.to_number_unchecked(start), end },
-    ) catch unreachable;
-    return string.string_from_latin1(rt, text);
-}
-
-//
-// startHeapProfile(options): normalizeHeapProfileOptions checks sampleInterval (an integer
-// from 1, 512 KiB by default), stackDepth (an int32 from 0, 16 by default), forceGC,
-// includeObjectsCollectedByMajorGC and includeObjectsCollectedByMinorGC (booleans, false
-// by default), then the binding starts the sampling heap profiler, throwing
-// ERR_HEAP_PROFILE_HAVE_BEEN_STARTED when it runs already, and gives a
-// SyncHeapProfileHandle.
-//
-pub fn start_heap_profile(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    var options = argument(call, 0);
-    if (options == undefined_value) {
-        options = object.create_plain_object(rt);
-    }
-    try call_validator(rt, state, "validateObject", &.{ options, node_shared.text_value(rt, "options") });
-    const defaults = [_]struct { name: []const u8, value: Value }{
-        .{ .name = "sampleInterval", .value = as_number(512 * 1024) },
-        .{ .name = "stackDepth", .value = as_number(16) },
-        .{ .name = "forceGC", .value = value_module.false_value },
-        .{ .name = "includeObjectsCollectedByMajorGC", .value = value_module.false_value },
-        .{ .name = "includeObjectsCollectedByMinorGC", .value = value_module.false_value },
-    };
-    var given: [defaults.len]Value = undefined;
-    for (defaults, 0..) |entry, index| {
-        given[index] = try node_shared.property(rt, options, entry.name);
-        if (given[index] == undefined_value) {
-            given[index] = entry.value;
-        }
-    }
-    try call_validator(rt, state, "validateInteger", &.{ given[0], node_shared.text_value(rt, "options.sampleInterval"), as_number(1) });
-    try validate_int32(rt, state, given[1], "options.stackDepth", 0);
-    try call_validator(rt, state, "validateBoolean", &.{ given[2], node_shared.text_value(rt, "options.forceGC") });
-    try call_validator(rt, state, "validateBoolean", &.{ given[3], node_shared.text_value(rt, "options.includeObjectsCollectedByMajorGC") });
-    try call_validator(rt, state, "validateBoolean", &.{ given[4], node_shared.text_value(rt, "options.includeObjectsCollectedByMinorGC") });
-    if (try node_shared.state_get(rt, state, "heapProfileRunning") == value_module.true_value) {
-        return node_crypto.throw_coded_error(rt, "Error", "ERR_HEAP_PROFILE_HAVE_BEEN_STARTED", "Heap profile has been started");
-    }
-    node_shared.state_set(rt, state, "heapProfileRunning", value_module.true_value);
-    const handle_class = try node_shared.state_get(rt, state, "SyncHeapProfileHandle");
-    const handle = try function.construct(rt, handle_class, &.{}, handle_class);
-    return node_shared.finish_construct(made, handle);
-}
-
-//
-// SyncHeapProfileHandle.prototype.stop(): undefined once stopped, and otherwise the JSON
-// node's SerializeHeapProfile writes of V8's sampling heap profile: the samples and the
-// head of the allocation tree. jsn takes no allocation samples, so the tree is the root
-// alone, as V8's is when nothing was sampled; with no profile running it throws
-// ERR_HEAP_PROFILE_NOT_STARTED.
-//
-pub fn stop_heap_profile(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const fields = try handle_fields(rt, state, call.this);
-    if (try node_shared.state_get(rt, fields, "stopped") == value_module.true_value) {
-        return undefined_value;
-    }
-    node_shared.state_set(rt, fields, "stopped", value_module.true_value);
-    if (try node_shared.state_get(rt, state, "heapProfileRunning") != value_module.true_value) {
-        return node_crypto.throw_coded_error(rt, "Error", "ERR_HEAP_PROFILE_NOT_STARTED", "heap profile not started");
-    }
-    node_shared.state_set(rt, state, "heapProfileRunning", value_module.false_value);
-    return string.string_from_latin1(rt, "{\"samples\":[],\"head\":{\"selfSize\":0,\"selfCount\":0,\"id\":1,\"callFrame\":{\"scriptId\":0,\"lineNumber\":-1,\"columnNumber\":-1,\"functionName\":\"(root)\",\"url\":\"\"},\"children\":[]}}");
 }
 
 // --------------------------------------------------------------------------------------
