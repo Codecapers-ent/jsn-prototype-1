@@ -170,7 +170,7 @@ pub fn make_response(rt: *Runtime, init: Value) Thrown!Value {
     const object_constructor = try node_shared.read_global(rt, "Object");
     _ = try node_shared.call_method(rt, object_constructor, "assign", &.{ response, init });
     const init_list = try node_shared.property(rt, init, "headersList");
-    try node_shared.set_property(rt, response, "headersList", if (value_module.is_object(init_list)) try node_fetch_headers.copy_list(rt, init_list) else try node_fetch_headers.make_list(rt));
+    try node_shared.set_property(rt, response, "headersList", if (conversions.to_boolean(init_list)) try node_fetch_headers.construct_list(rt, init_list) else try node_fetch_headers.make_list(rt));
     const url_list = try node_shared.property(rt, init, "urlList");
     try node_shared.set_property(rt, response, "urlList", if (value_module.is_object(url_list)) try node_shared.array_copy(rt, url_list) else node_shared.make_array(rt));
     return response;

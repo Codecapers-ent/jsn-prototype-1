@@ -3,7 +3,8 @@
 // (deps/undici, version 8.14.1, built from index-fetch.js), translated from undici's
 // JavaScript into Zig. Each part lives in the file named after undici's: the Web IDL
 // conversions in node-webidl.zig, Headers in node-fetch-headers.zig and FormData in
-// node-fetch-formdata.zig. node-modules.zig
+// node-fetch-formdata.zig, Response in node-fetch-response.zig and Request in
+// node-fetch-request.zig. node-modules.zig
 // evaluates the module by calling evaluate_fetch here. docs/fetch.md explains the design.
 //
 
@@ -11,6 +12,11 @@ const std = @import("std");
 const node_fetch_formdata = @import("node-fetch-formdata.zig");
 const node_fetch_formdata_parser = @import("node-fetch-formdata-parser.zig");
 const node_fetch_headers = @import("node-fetch-headers.zig");
+const node_fetch_index = @import("node-fetch-index.zig");
+const node_fetch_request = @import("node-fetch-request.zig");
+const node_fetch_sri = @import("node-fetch-sri.zig");
+const node_undici = @import("node-undici.zig");
+const node_undici_errors = @import("node-undici-errors.zig");
 const node_fetch_response = @import("node-fetch-response.zig");
 const function = @import("../function.zig");
 const object = @import("../object.zig");
@@ -28,8 +34,10 @@ const Value = value_module.Value;
 // Defines the globals, writable, not enumerable and configurable, as node defines the
 // ones it takes from undici, and fills the module's exports. The dependencies are
 // node:internal/errors, node:util, node:internal/globals/web-streams, node:stream,
-// node:stream/web, node:internal/globals/encoding, node:internal/globals/url, node:buffer
-// and node:assert, in that order.
+// node:stream/web, node:internal/globals/encoding, node:internal/globals/url, node:buffer,
+// node:assert, node:events, node:internal/globals/abort, node:zlib, node:http,
+// node:perf_hooks, node:crypto, node:net, node:async_hooks, node:diagnostics_channel and
+// node:querystring, in that order.
 //
 pub fn evaluate_fetch(rt: *Runtime, index: u64) Thrown!void {
     const state = node_shared.make_state(rt);
@@ -39,7 +47,7 @@ pub fn evaluate_fetch(rt: *Runtime, index: u64) Thrown!void {
     for ([_][]const u8{ "Blob", "File", "ReadableStream", "TextDecoderStream" }) |name| {
         node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 2, name));
     }
-    for ([_][]const u8{ "isDisturbed", "isErrored" }) |name| {
+    for ([_][]const u8{ "isDisturbed", "isErrored", "isReadable", "Readable", "Transform", "pipeline", "finished" }) |name| {
         node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 3, name));
     }
     node_shared.state_set(rt, state, "ReadableStreamTee", try node_modules.dependency_export(rt, index, 4, "ReadableStreamTee"));
@@ -55,6 +63,24 @@ pub fn evaluate_fetch(rt: *Runtime, index: u64) Thrown!void {
     }
     node_shared.state_set(rt, state, "Buffer", try node_modules.dependency_export(rt, index, 7, "Buffer"));
     node_shared.state_set(rt, state, "assert", try node_modules.dependency_export(rt, index, 8, "default"));
+    node_shared.state_set(rt, state, "addAbortListener", try node_modules.dependency_export(rt, index, 9, "addAbortListener"));
+    node_shared.state_set(rt, state, "AbortSignal", try node_modules.dependency_export(rt, index, 10, "AbortSignal"));
+    node_shared.state_set(rt, state, "EventEmitter", try node_modules.dependency_export(rt, index, 9, "EventEmitter"));
+    node_shared.state_set(rt, state, "kStringMaxLength", try node_modules.dependency_export(rt, index, 7, "kStringMaxLength"));
+    node_shared.state_set(rt, state, "resolveObjectURL", try node_modules.dependency_export(rt, index, 7, "resolveObjectURL"));
+    node_shared.state_set(rt, state, "zlib", try node_modules.dependency_export(rt, index, 11, "default"));
+    node_shared.state_set(rt, state, "STATUS_CODES", try node_modules.dependency_export(rt, index, 12, "STATUS_CODES"));
+    node_shared.state_set(rt, state, "http", try node_modules.dependency_export(rt, index, 12, "default"));
+    node_shared.state_set(rt, state, "perfHooksPerformance", try node_modules.dependency_export(rt, index, 13, "performance"));
+    node_shared.state_set(rt, state, "fallbackDispatcher", value_module.undefined_value);
+    node_shared.state_set(rt, state, "util", try node_modules.dependency_export(rt, index, 1, "default"));
+    node_shared.state_set(rt, state, "streamModule", try node_modules.dependency_export(rt, index, 3, "default"));
+    node_shared.state_set(rt, state, "net", try node_modules.dependency_export(rt, index, 15, "default"));
+    node_shared.state_set(rt, state, "AsyncResource", try node_modules.dependency_export(rt, index, 16, "AsyncResource"));
+    node_shared.state_set(rt, state, "diagnosticsChannel", try node_modules.dependency_export(rt, index, 17, "default"));
+    node_shared.state_set(rt, state, "querystring", try node_modules.dependency_export(rt, index, 18, "default"));
+    try node_fetch_sri.setup(rt, state, try node_modules.dependency_export(rt, index, 14, "default"));
+    try node_undici_errors.create_error_classes(rt, state);
     node_shared.state_set(rt, state, "multipartFormDataParser", node_shared.make_plain_function(rt, node_fetch_formdata_parser.multipart_form_data_parser, "multipartFormDataParser", 2, state));
     const headers = try node_fetch_headers.create_headers_class(rt, state);
     node_shared.define_global(rt, "Headers", headers, false);
@@ -65,5 +91,13 @@ pub fn evaluate_fetch(rt: *Runtime, index: u64) Thrown!void {
     const response = try node_fetch_response.create_response_class(rt, state);
     node_shared.define_global(rt, "Response", response, false);
     try node_modules.set_export(rt, index, "Response", response);
+    const request = try node_fetch_request.create_request_class(rt, state);
+    node_shared.define_global(rt, "Request", request, false);
+    try node_modules.set_export(rt, index, "Request", request);
+    try node_fetch_index.create_inflate_class(rt, state);
+    try node_undici.install(rt, state);
+    const fetch = try node_fetch_index.create_fetch(rt, state);
+    node_shared.define_global(rt, "fetch", fetch, true);
+    try node_modules.set_export(rt, index, "fetch", fetch);
     assert(value_module.is_object(headers));
 }

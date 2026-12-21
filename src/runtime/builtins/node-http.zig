@@ -9545,7 +9545,7 @@ pub fn render_header_line(
 }
 
 //
-// Renders one header, joining cookie arrays with '; ' and rendering other
+// Renders one header, joining a cookie array with '; ' and rendering other
 // arrays as one line each, as processHeader in lib/internal/http/outgoing.js
 // does, with the uniqueHeaders join.
 //
@@ -9569,8 +9569,8 @@ pub fn process_header(
         for (name_bytes.items) |*byte| {
             byte.* = core.ascii_lower_byte(byte.*);
         }
-        const is_cookie = std.mem.eql(u8, name_bytes.items, "cookie") or
-            std.mem.eql(u8, name_bytes.items, "set-cookie");
+        // isCookieField: only the cookie field joins; set-cookie keeps a line per value.
+        const is_cookie = std.mem.eql(u8, name_bytes.items, "cookie");
         var is_unique = false;
         const unique = field(rt, holder, "uniqueHeaders");
         if (is_array_value(rt, unique)) {

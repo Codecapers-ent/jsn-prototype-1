@@ -33,7 +33,10 @@ explains.
 - `ServerResponse` and `ClientRequest`, both `OutgoingMessage` streams
   with the header methods `setHeader`, `setHeaders`, `appendHeader`,
   `getHeader`, `getHeaderNames`, `getRawHeaderNames`, `getHeaders`,
-  `hasHeader` and `removeHeader`, and `write`, `addTrailers`, `end`,
+  `hasHeader` and `removeHeader` (an array value goes out as one line
+  per value, except a `cookie` array, which joins with `; `, as node's
+  `processHeader` and `isCookieField` have it; `set-cookie` keeps its
+  lines), and `write`, `addTrailers`, `end`,
   `cork`, `uncork`, `flushHeaders`, `setTimeout`, `destroy` and the
   `headersSent`, `writableEnded`, `writableFinished`, `finished`,
   `destroyed` and `closed` properties. A response adds `statusCode`,

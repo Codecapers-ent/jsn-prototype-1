@@ -472,6 +472,10 @@ pub fn refresh_timer(rt: *Runtime, handle: Value) void {
     const slot = find_timer(rt, handle) orelse return;
     const list_index = rt.timer_slots.items[slot].list;
     if (list_index == no_index) {
+        // A timer refreshed from its own callback is in no list while the callback runs.
+        // node's refresh puts it back, and listOnTimeout then keeps it rather than
+        // destroying it, so it fires again a duration later.
+        insert_timer(rt, slot, rt.loop_milliseconds);
         return;
     }
     unlink_timer(rt, slot);

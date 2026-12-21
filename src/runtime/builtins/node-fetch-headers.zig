@@ -140,6 +140,23 @@ pub fn copy_list(rt: *Runtime, init: Value) Thrown!Value {
 }
 
 //
+// new HeadersList(init): a copy of another HeadersList, or a list whose map is new
+// Map(init) for anything else, such as an array of [name, entry] pairs. jsn's header lists
+// are plain objects, so a HeadersList is told by its headersMap.
+//
+pub fn construct_list(rt: *Runtime, init: Value) Thrown!Value {
+    if (value_module.is_object(init) and try object.has_property(rt, init, define.key_of(rt, "headersMap"))) {
+        return copy_list(rt, init);
+    }
+    const list = object.create_plain_object(rt);
+    try node_shared.set_property(rt, list, "cookies", null_value);
+    const map_constructor = try node_shared.read_global(rt, "Map");
+    try node_shared.set_property(rt, list, "headersMap", try function.construct(rt, map_constructor, &.{init}, map_constructor));
+    try node_shared.set_property(rt, list, "sortedMap", null_value);
+    return list;
+}
+
+//
 // The list's headersMap.
 //
 pub fn map_of(rt: *Runtime, list: Value) Thrown!Value {

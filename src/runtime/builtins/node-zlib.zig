@@ -979,30 +979,48 @@ pub fn stream_transform_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
 }
 
 //
-// A zlib stream's flush: runs the operation over the gathered input,
-// pushes the output and calls the flush callback, or gives it the
-// error the operation met.
+// A zlib stream's flush: queues the operation over the gathered input on
+// the immediate queue, so its output or error comes in a later turn, as
+// node's does when its thread pool work calls back.
 //
 pub fn stream_flush_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const holder = held_of(call);
     const state = field(rt, holder, "state");
-    const callback = argument(call, 0);
+    const task = make_record(rt);
+    set_field(rt, task, "holder", holder);
+    set_field(rt, task, "stream", call.this);
+    set_field(rt, task, "callback", argument(call, 0));
+    try queue_callback(rt, state, make_closure(rt, stream_flush_run, "", 0, task), &.{});
+    return undefined_value;
+}
+
+//
+// The queued flush: runs the operation over the gathered input, pushes
+// the output and calls the flush callback, or gives it the error the
+// operation met.
+//
+pub fn stream_flush_run(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const task = held_of(call);
+    const holder = field(rt, task, "holder");
+    const stream = field(rt, task, "stream");
+    const state = field(rt, holder, "state");
+    const callback = field(rt, task, "callback");
     const data = try joined_chunks(rt, holder);
     defer runtime_state.system_allocator(rt).free(data);
     const result = run_operation(rt, holder, data) catch {
         const thrown = promise.take_exception(rt);
         if (is_function(callback)) {
-            _ = try call_value(rt, callback, call.this, &.{thrown});
+            _ = try call_value(rt, callback, stream, &.{thrown});
         }
         return undefined_value;
     };
     defer runtime_state.system_allocator(rt).free(result);
     if (result.len > 0) {
         const held = try buffer_from_bytes(rt, state, result);
-        _ = try call_method(rt, call.this, "push", &.{held});
+        _ = try call_method(rt, stream, "push", &.{held});
     }
     if (is_function(callback)) {
-        _ = try call_value(rt, callback, call.this, &.{});
+        _ = try call_value(rt, callback, stream, &.{});
     }
     assert(value_module.is_object(state));
     return undefined_value;

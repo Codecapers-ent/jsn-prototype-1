@@ -13,9 +13,23 @@ Node's `fetch`, `Headers`, `Request`, `Response`, `FormData` and `WebSocket` glo
 | `lib/web/fetch/response.js` | `src/runtime/builtins/node-fetch-response.zig` |
 | `lib/web/fetch/data-url.js`, `lib/web/infra/index.js`, and `gettingDecodingSplitting` and `extractMimeType` of `lib/web/fetch/util.js` | `src/runtime/builtins/node-fetch-data-url.zig` |
 | `lib/web/fetch/formdata-parser.js` | `src/runtime/builtins/node-fetch-formdata-parser.zig` |
+| `lib/web/fetch/request.js` | `src/runtime/builtins/node-fetch-request.zig` |
+| `lib/web/fetch/index.js`, and the referrer, origin, range and decoder helpers of `lib/web/fetch/util.js` | `src/runtime/builtins/node-fetch-index.zig` |
+| `lib/web/subresource-integrity/subresource-integrity.js` | `src/runtime/builtins/node-fetch-sri.zig` |
+| `lib/core/errors.js` | `src/runtime/builtins/node-undici-errors.zig` |
+| `lib/core/symbols.js`, `lib/global.js`, `lib/dispatcher/dispatcher.js`, `dispatcher-base.js`, `agent.js` and `dispatcher1-wrapper.js`, and `lib/handler/wrap-handler.js` | `src/runtime/builtins/node-undici.zig` |
+| `lib/dispatcher/pool-base.js`, `pool.js` and `fixed-queue.js`, and `lib/util/stats.js` | `src/runtime/builtins/node-undici-pool.zig` |
+| `lib/dispatcher/client.js` | `src/runtime/builtins/node-undici-client.zig` |
+| `lib/dispatcher/client-h1.js` | `src/runtime/builtins/node-undici-client-h1.zig` |
+| `lib/core/request.js` and `lib/core/diagnostics.js` | `src/runtime/builtins/node-undici-request.zig` |
+| `lib/core/connect.js`, and `setupConnectTimeout` of `lib/core/util.js` | `src/runtime/builtins/node-undici-connect.zig` |
+| `lib/core/util.js` | `src/runtime/builtins/node-undici-util.zig` |
+| `lib/util/timers.js` | `src/runtime/builtins/node-undici-timers.zig` |
 | `index-fetch.js` | `src/runtime/builtins/node-fetch.zig` |
 
-`node-fetch.zig` evaluates `node:internal/globals/fetch`, which defines the globals, writable, not enumerable and configurable, as node defines them. The compiler adds the module to a program that names one of its globals, through `global_modules` in `src/lib/node-modules.zig`. The module depends on `node:internal/errors`, `node:util`, `node:internal/globals/web-streams`, `node:stream`, `node:stream/web`, `node:internal/globals/encoding`, `node:internal/globals/url`, `node:buffer` and `node:assert`, the modules undici's files require, and keeps what it takes from them in its state: `util.formatWithOptions` and `util.types`, the `Blob`, `File`, `ReadableStream` and `TextDecoderStream` classes, `stream.isDisturbed` and `stream.isErrored`, `ReadableStreamTee`, a `TextEncoder` and two `TextDecoder`s, `URL`, `URLSearchParams`, `Buffer` and `assert`.
+`node-undici-shared.zig` holds the shorthands the dispatcher files share: reads and writes by name and by one of `symbols.js`'s symbols, calls, the frame of an async function, its `await` and making a class that extends another.
+
+`node-fetch.zig` evaluates `node:internal/globals/fetch`, which defines the globals, writable, not enumerable and configurable, as node defines them. The compiler adds the module to a program that names one of its globals, through `global_modules` in `src/lib/node-modules.zig`. The module depends on `node:internal/errors`, `node:util`, `node:internal/globals/web-streams`, `node:stream`, `node:stream/web`, `node:internal/globals/encoding`, `node:internal/globals/url`, `node:buffer`, `node:assert`, `node:events`, `node:internal/globals/abort`, `node:zlib`, `node:http`, `node:perf_hooks`, `node:crypto`, `node:net`, `node:async_hooks`, `node:diagnostics_channel` and `node:querystring`, the modules undici's files require, and keeps what it takes from them in its state: `util.formatWithOptions` and `util.types`, the `Blob`, `File`, `ReadableStream` and `TextDecoderStream` classes, `stream.isDisturbed` and `stream.isErrored`, `ReadableStreamTee`, a `TextEncoder` and two `TextDecoder`s, `URL`, `URLSearchParams`, `Buffer` and `assert`.
 
 ```mermaid
 flowchart LR
@@ -59,6 +73,43 @@ Making Response match node took three changes outside the fetch files. `node:str
 
 One difference from node remains in the Blob stream that a Blob body reads from. Node's Blob stream comes from its C++ blob reader, which delivers the second and later chunks through the event loop and calls back through `MakeCallback`, which runs the tick queue. jsn's Blob stream delivers every chunk in promise jobs. The chunks and their order are the same; what differs is when process.nextTick callbacks run relative to the reads, which a program sees only through that ordering, such as when a write error on standard output reaches its `error` event.
 
+## Request
+
+A `Request` keeps undici's `#state` (its inner request), `#signal`, `#dispatcher` and `#headers` in a record in a WeakMap, as Response does. The constructor follows undici's steps in order: the input as a URL or a Request, the RequestInit conversion, the window, mode, credentials, cache, redirect, integrity, keepalive and method checks, the signal that follows the input's and the init's (through `createDependentSignal`, whose followers a `FinalizationRegistry` drops), the headers, the body and the duplex check. The settings object's base URL reads `globalThis[Symbol.for('undici.globalOrigin.1')]`, as undici's `getGlobalOrigin` does. `new Request(request)` pipes the old body into the new one with `pipeTo`, which marks the old stream disturbed at once, as node's `readableStreamPipeTo` does.
+
+## fetch and the dispatcher
+
+`fetch(input, init)` is undici's: it makes a Request, starts `fetching` and settles its promise from `processResponse`. `fetching` and `mainFetch` decide the response by scheme: `about:blank`, `blob:` (with Range requests), `data:` and `http:` or `https:`; `file:` and any other scheme give a network error. `httpFetch` follows redirects as the request's `redirect` mode says, `httpNetworkOrCacheFetch` adds the request's headers (Origin, Referer, fetch metadata, Accept-Encoding and the rest), and `httpNetworkFetch` dispatches the request to the dispatcher (the request's own, from `init.dispatcher`, or the global one) with a handler whose callbacks build the Response, decode its body with zlib's decoders and feed it to its stream.
+
+The global dispatcher is an `Agent`, which `lib/global.js` installs under `Symbol.for('undici.globalDispatcher.2')`, with a `Dispatcher1Wrapper` under the older key. The Agent keeps a `Pool` for each origin, and a Pool keeps `Client`s, each with one connection. A Client queues its requests and hands each one, as a core `Request`, to its HTTP/1.1 context.
+
+```mermaid
+flowchart LR
+  fetch["fetch()<br>node-fetch-index.zig"] --> agent["Agent<br>node-undici.zig"]
+  agent --> pool["Pool for the origin<br>node-undici-pool.zig"]
+  pool --> client["Client<br>node-undici-client.zig"]
+  client --> connector["connect()<br>node-undici-connect.zig"]
+  connector --> socket["net.connect"]
+  client --> h1["HTTP/1.1 context<br>node-undici-client-h1.zig"]
+  h1 --> parser["native HTTP/1.1 parser<br>node-http-core.zig"]
+  h1 --> handler["the request's handler<br>back in fetch"]
+```
+
+Private fields of undici's classes are kept under Symbols in the state, by their undici names, or, for a class whose `#fields` no other file reads (RequestController), in a record in a WeakMap. An `async function` is a frame object that holds its promise and the values it keeps across awaits, and each `await` is `PerformPromiseThen` on `PromiseResolve(%Promise%, value)` with native continuations, so its steps run in the jobs undici's would.
+
+The HTTP/1.1 parser is the one place where undici's JavaScript calls into native code: undici runs llhttp compiled to WebAssembly, which calls the Parser's `onMessageBegin`, `onStatus`, `onHeaderField`, `onHeaderValue`, `onHeadersComplete`, `onBody` and `onMessageComplete`. jsn reads the events of its own native HTTP/1.1 parser from `node-http-core.zig` and calls the same methods, with the same return codes: a method that returns llhttp's PAUSED stops the reading, and the bytes not read go back on the socket with `unshift`, as undici puts them back from llhttp's error position, so the socket's `'end'` waits for them and `resume` feeds them to the parser again. An upgrade or a CONNECT tunnel takes the parser's leftover bytes and puts them back on the socket, as llhttp's error position does. Because the native parser reports a whole head at once, `onMessageBegin` runs when the head is complete, not at its first byte. A parse error becomes undici's `HTTPParserError` with llhttp's reason; its code stays undefined, as node's does, because undici looks it up with the error's number in a table keyed by name.
+
+Undici's fast timers (`lib/util/timers.js`) share one Node.js timer that ticks every 499 milliseconds and refreshes itself from its own callback, which needs `Timeout.prototype.refresh` to re-arm a timer that is firing, as node's does (`refresh_timer` in `src/runtime/event-loop.zig`).
+
+Two of undici's files are left out for now, with a note at each place that would use them:
+
+- `lib/dispatcher/client-h2.js`: a socket that negotiates HTTP/2 fails with a `NotSupportedError` where undici calls `connectH2`. It is reached only through TLS ALPN or an h2c connection.
+- `node:tls`: an `https:` connection fails with a `NotSupportedError` where `connect.js` calls `tls.connect`, so `fetch('https://…')` rejects with `TypeError: fetch failed` and that cause.
+
+Undici's optional Milo parser (`useMilo`) is in undici's npm package and not in node's bundle, so it is left out as node leaves it out.
+
+Making fetch match node took fixes outside the fetch files, each now as node's source has it. `node:net` ends a socket's readable side at end of file with `push(null)` and `read(0)` and leaves ending the write side and destroying the socket to the stream, once `'end'` is emitted, rather than ending and destroying it at once; a falsy `localAddress` binds nothing. `node:stream` emits `'end'` from a task that checks the stream has not errored or closed since (`endReadableNT`), emits a destroy's `'error'` only when `_destroy` calls back with an error (`onDestroy`), so a server request aborted with nobody listening for `'error'` no longer throws, and `finished` takes a web stream, waiting on its closed promise (`eosWeb`). `node:stream/web`'s streams keep that closed promise, as node's `kIsClosedPromise` getter materializes it.
+
 ## Testing
 
-`src/runtime/builtins/node-fetch-headers.test.zig` checks the list operations, the value and name checks, the guard and brand check, and the Web IDL messages, `node-fetch-formdata.test.zig` FormData through the module harness, `node-fetch-response.test.zig` Response with every kind of body and conversion, its statics, clone, errors and filtered responses and the multipart parser's errors, `node-fetch-body.test.zig` async iterable bodies and safelyExtractBody, and `node-fetch-data-url.test.zig` the MIME type, base64, percent decoding and header splitting algorithms. `examples/node/globals/headers.js`, `form-data.js`, `response.js` and `response-form-data.js`, run by [test-node-globals.sh](../scripts/test-node-globals.md), print what every method returns and every error it throws, which must match node's output.
+`src/runtime/builtins/node-fetch-headers.test.zig` checks the list operations, the value and name checks, the guard and brand check, and the Web IDL messages, `node-fetch-formdata.test.zig` FormData through the module harness, `node-fetch-response.test.zig` Response with every kind of body and conversion, its statics, clone, errors and filtered responses and the multipart parser's errors, `node-fetch-body.test.zig` async iterable bodies and safelyExtractBody, `node-fetch-data-url.test.zig` the MIME type, base64, percent decoding and header splitting algorithms, `node-fetch-request.test.zig` Request's constructor steps, getters, clone and signals, `node-fetch-index.test.zig` fetch against a `node:http` server on the loopback address (every kind of body, compressed, chunked and empty responses, redirects, trailers, aborts, a server that does not speak HTTP and a refused connection) and fetch of data:, blob:, about:, file: and unknown URLs, blob ranges, integrity metadata, every referrer policy, stacked and unknown codings, Set-Cookie, a body that fails to decode, the redirect limit and an abort mid-body, and `node-undici.test.zig` the option checks of Agent, Pool and Client, the core Request's header checks, util.js's helpers, the session cache, the fast timers, the error classes with their extra fields and instanceof checks, requests dispatched straight to a Client and a Pool, and an Agent with its stats, compose with its interceptor checks, the legacy handler wrapper, and requests cancelled through the queued-abort hook while they wait in a Pool or a Client. Each expected log there is what node v26.15.0, or undici 8.14.1 itself for the dispatcher tests, gives for the same program. `examples/node/globals/headers.js`, `form-data.js`, `response.js` and `response-form-data.js`, run by [test-node-globals.sh](../scripts/test-node-globals.md), print what every method returns and every error it throws, which must match node's output.
