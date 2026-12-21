@@ -335,6 +335,115 @@ test "parse_import_declaration refuses a broken clause" {
     );
 }
 
+test "parse_import_declaration parses a source phase import" {
+    const import = parse_modules.parse_import_declaration;
+    try expect_parse("import source a from \"m\";", import,
+        \\ImportDeclaration source
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier a
+        \\  source: Literal "m"
+        \\
+    );
+    try expect_parse("import source from from \"m\";", import,
+        \\ImportDeclaration source
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier from
+        \\  source: Literal "m"
+        \\
+    );
+    try expect_parse("import source source from \"m\";", import,
+        \\ImportDeclaration source
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier source
+        \\  source: Literal "m"
+        \\
+    );
+    try expect_parse("import\n\n  source\n\n  y from \"m\";", import,
+        \\ImportDeclaration source
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier y
+        \\  source: Literal "m"
+        \\
+    );
+}
+
+test "parse_import_declaration reads `source` as an ordinary binding where it is one" {
+    const import = parse_modules.parse_import_declaration;
+    try expect_parse("import source from \"m\";", import,
+        \\ImportDeclaration
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier source
+        \\  source: Literal "m"
+        \\
+    );
+    try expect_parse("import source, { a } from \"m\";", import,
+        \\ImportDeclaration
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier source
+        \\    ImportSpecifier
+        \\      imported: Identifier a
+        \\      local: Identifier a
+        \\  source: Literal "m"
+        \\
+    );
+    try expect_parse("import s\\u006furce from \"m\";", import,
+        \\ImportDeclaration
+        \\  specifiers:
+        \\    ImportDefaultSpecifier
+        \\      local: Identifier source
+        \\  source: Literal "m"
+        \\
+    );
+}
+
+test "parse_import_declaration refuses a broken source phase import" {
+    const import = parse_modules.parse_import_declaration;
+    try expect_parse_error("import source * as a from \"m\";", import, 1, 15, "Expected `from` here.");
+    try expect_parse_error("import source { a } from \"m\";", import, 1, 15, "Expected `from` here.");
+    try expect_parse_error("import source a, b from \"m\";", import, 1, 16, "Expected `from` here.");
+    try expect_parse_error(
+        "import source await from \"m\";",
+        import,
+        1,
+        15,
+        "`await` is a reserved word in a module.",
+    );
+}
+
+test "__parse_import_source_binding tells a source phase import from a default import" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct {
+        source: []const u8,
+        expected: parse_modules.ImportSourceBinding,
+        scratch: usize,
+        name: []const u8,
+    }{
+        .{ .source = "a from", .expected = .not_source, .scratch = 0, .name = "" },
+        .{ .source = "source, { a } from", .expected = .not_source, .scratch = 0, .name = "" },
+        .{ .source = "source b from", .expected = .source_phase, .scratch = 1, .name = "b" },
+        .{ .source = "source from from", .expected = .source_phase, .scratch = 1, .name = "from" },
+        .{ .source = "source from \"m\"", .expected = .default_source, .scratch = 1, .name = "source" },
+    };
+    for (cases) |case| {
+        var fixture: Fixture = undefined;
+        try init_fixture(gpa, &fixture, case.source);
+        defer deinit_fixture(gpa, &fixture);
+        const found = try parse_modules.__parse_import_source_binding(gpa, &fixture.parser);
+        try expectEqual(case.expected, found);
+        try expectEqual(case.scratch, fixture.parser.scratch.items.len);
+        if (case.name.len > 0) {
+            try expect(parse_scopes.is_module_name(&fixture.parser, case.name));
+            try expect(parser_module.is_keyword(&fixture.parser, .from));
+        }
+    }
+}
+
 test "__parse_import_declaration_clause pushes the specifiers on the scratch stack" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;

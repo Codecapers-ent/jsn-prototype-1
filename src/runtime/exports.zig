@@ -687,6 +687,11 @@ pub export fn jsn_dynamic_import(rt: *Runtime, module_index: u64, specifier: Val
     return result_of(module_records.dynamic_import(rt, module_index, specifier));
 }
 
+pub export fn jsn_dynamic_import_source(rt: *Runtime, module_index: u64, specifier: Value, options: Value) callconv(.c) Value {
+    _ = options;
+    return result_of(module_records.dynamic_import_source(rt, module_index, specifier));
+}
+
 //
 // Iteration, generators and async functions.
 //

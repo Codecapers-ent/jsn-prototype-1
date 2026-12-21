@@ -6,18 +6,27 @@ This file is for the next agent who picks up jsn's work toward 100% completion. 
 
 As of 21 December 2026:
 
-- **Pushed earlier:** d3eab87, which added the what-changed pre-commit hook; 56d205b, which turned it off and added the bans on skipping tests; d6c6da0, batch 1, described below; 4274de4, which brought AGENTS.md in step with CLAUDE.md (Ashley's 8b088a4 asks for the two files to be changed together); and c083b04, which made CI green on all 17 jobs.
+- **Pushed earlier:** d3eab87, which added the what-changed pre-commit hook; 56d205b, which turned it off and added the bans on skipping tests; d6c6da0, batch 1, described below; 4274de4, which brought AGENTS.md in step with CLAUDE.md (Ashley's 8b088a4 asks for the two files to be changed together); c083b04, which made CI green on all 17 jobs; and 65144eb, batch 2, described below, whose CI run was green on all 17 jobs.
 - **The pre-commit hook is on again,** at Ashley's word on 21 December 2026. `.githooks/pre-commit` runs `scripts/run-changed.sh`, which runs every build and test target whose files changed since it last passed, as [what-changed.md](what-changed.md) explains. `mise.toml` pins what-changed 0.0.8, the first release with builds for Linux and Windows on ARM, so CI's aarch64 Linux jobs can install it, which 0.0.6 could not. Set it up in each clone with `mise install` and `scripts/install-hooks.sh`. The hook runs only what changed, so still run every test in full before a push, as CLAUDE.md says.
-- **Batch 2,** of 100 items at Ashley's word, is the commit that holds this text. It fixed one root cause, which passes 829 JavaScript conformance tests, as described below.
-- **Completion with batch 2:** 97.6% (49791 of 51005 checks), up from 96.0% (48962).
+- **Batch 3,** of 100 items at Ashley's word, is the commit that holds this text. It passes 101 JavaScript conformance tests with two features, as described below.
+- **Completion with batch 3:** 97.8% (49892 of 51005 checks), up from 97.6% (49791) with batch 2.
 
 | Checklist | Passed |
 | --- | --- |
 | ESM | 933 of 933 |
 | Stdlib | 909 of 909 |
 | Node | 1551 of 1686 |
-| JavaScript conformance | 44194 of 45205 |
+| JavaScript conformance | 44295 of 45205 |
 | TypeScript | 2204 of 2272 |
+
+### Batch 3: modules that cannot run, and source phase imports
+
+Each item counted is a JavaScript conformance test that failed on 65144eb and passes now, and no test that passed fails: a run of the whole checklist gave 44295, 101 more than 44194.
+
+- **Modules that cannot run (49 tests):** a module that only `import()` or `require` reaches, and that fails to load (a syntax error, a static import of a missing file) or to link (a missing, ambiguous or circular export), made the compile fail. Node rejects the `import()` when it runs, so jsn now does too: the compiler makes it a failure with a module index after the modules that run, the linker writes a `ModuleInfo` with no code, a failure flag and the message, and the runtime's `evaluate` rejects with a `SyntaxError`, or a `TypeError` for a missing file. An error in what the entry module imports statically is still a compile error. Code: `__compile_load_order`, `__compile_plan`, `__compile_link_failures` in `compiler.zig`, `find_link_errors` in `module-linker.zig`, `__write_program_failures` in `linker.zig`, `__fail_module` in `module-records.zig`. [front-end.md](front-end.md#modules-that-cannot-run) and [runtime-abi.md](runtime-abi.md#modules-that-cannot-run) explain it. `import()` of a module that fails to link is no longer in scope.md's skipped list, and its old example in `examples/skipped` is replaced by `examples/modules/dynamic-import-errors/load-and-link-failures.js`.
+- **Source phase imports (52 tests):** `import source name from "m"` and `import.source("m")`, which node v26 parses and refuses for a JavaScript module with `ERR_SOURCE_PHASE_NOT_DEFINED`. Both parsers read them (`__parse_import_source_binding`, `__parse_import_source_call`), the module linker refuses the declaration as a link error, and `dynamic_import_source` in `module-records.zig` rejects `import.source()` with node's `SyntaxError`. [front-end.md](front-end.md#source-phase-imports) explains it.
+- **Still failing in those folders:** 16 `import-source-specifier-tostring` tests and about 25 `assignment-expression` tests import a module through a computed specifier, which names a module the compiler never saw, as for any computed `import()`; and 7 `import-attributes` tests check `import()`'s second argument, which jsn still ignores (scope.md's skipped list, with its example in `examples/skipped/dynamic-import-errors`).
+- **TypeScript count on a small machine:** the TypeScript test `iteratorSpreadInArray5` spreads an endless iterator. Node ends it with a RangeError on a machine with enough memory, and fails it in CI, so a local run can count one more TypeScript check (2204 of 2273) than CI (2204 of 2272). jsn runs out of time on it either way.
 
 ### Batch 2: generators bind their parameters at the call
 
@@ -29,7 +38,7 @@ A generator, async generator, generator method or async generator method evaluat
 
 ### Next steps, in order
 
-1. Check that the CI run on the batch 2 commit is green on every job.
+1. Check that the CI run on the batch 3 commit is green on every job.
 2. Do the next batch, following the method of working, starting with the items listed below.
 
 ### Batch 1
@@ -48,7 +57,7 @@ fetch, the Request global and undici's dispatcher, translated from undici 8.14.1
 
 ## The rules for every batch
 
-- **Size:** a batch is the number of checklist items Ashley sets: 10 until 21 December 2026, then 100 for batch 2. One fix that passes more checks than that still counts in full. Do one batch at a time, and don't start the next while one is in CI.
+- **Size:** a batch is the number of checklist items Ashley sets: 10 until 21 December 2026, then 100 from batch 2. One fix that passes more checks than that still counts in full. Do one batch at a time, and don't start the next while one is in CI.
 - **Before each commit:** run the full unit suite with `scripts/test-unit.sh tmp/unit-tests` and coverage with `CI=true scripts/test-coverage.sh tmp/coverage`, which must print `PASS: Coverage` (at least 90%).
 - **Testing before a push:** the pre-commit hook runs the targets whose files changed at each commit; run every test in full as well before each push (the list is in CLAUDE.md, "Run every test before every push"). Never push with a test failing or not run.
 - **Pushing:** work on main only, with no branches, no pull requests and a flat history. Run `git fetch origin main && git rebase origin/main`, then `git push origin HEAD:main`. Never merge, force-push or use git revert.
@@ -114,7 +123,7 @@ From Ashley, for this project:
 - **Hacks:** no hacks, workarounds, faked results or tests changed to pass. Fix the code, never the tests or the checks.
 - **Branches and history:** no branches and no pull requests. Push to main only, keep the history flat, and never merge, force-push or `git revert`.
 - **Unready pushes:** never push code you know fails, and never leave finished work unpushed.
-- **Batch size:** a batch is the size Ashley sets (100 for batch 2). Never do more than one batch at a time, and never start the next batch while one is in CI.
+- **Batch size:** a batch is the size Ashley sets (100 from batch 2). Never do more than one batch at a time, and never start the next batch while one is in CI.
 - **Coverage:** never push without the full unit suite passing and coverage at 90% or more.
 - **Questions:** don't stop to ask questions that can be settled from the repository, this file or CLAUDE.md. Decide and keep going.
 
@@ -152,7 +161,7 @@ The parser check, `scripts/check-test262-parser.sh`, used to fail on 527 Test262
 
 ## The next items
 
-The batch 1 handover listed these 10 Node items as next; batch 2 took the generator root cause first, so they are still open. They come from `tmp/compat-node/results.tsv`, with the checklist and item for each:
+The batch 1 handover listed these 10 Node items as next; batches 2 and 3 took conformance root causes first, so they are still open. They come from `tmp/compat-node/results.tsv`, with the checklist and item for each:
 
 1. Globals: `WebSocket`
 2. node:http: `WebSocket`
@@ -190,7 +199,8 @@ After the WebSocket and inspector items, the rest of the failing node items are:
 - **http:** a client `req.destroy()` before the response sometimes gives no 'error' event.
 - **fetch:** `https:` URLs fail with NotSupportedError until node:tls exists, and HTTP/2 connections are not supported yet. [fetch.md](fetch.md) lists the departures.
 - **timers:** `start_timer`, `refresh_timer` and a repeating timer's restart in `event-loop.zig` start from `rt.loop_milliseconds`, the clock read at the start of the turn, where node's `insert` reads `getLibuvNow()`, which updates the loop's clock first (`Environment::GetNowUint64`). A timer set after a long stretch of JavaScript in one turn so fires early. The event-loop tests move `rt.loop_milliseconds` by hand, so a fix has to keep that clock from going backwards.
-- **Conformance:** 1011 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run. The largest groups on 21 December 2026:
+- **Conformance:** 910 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run. The largest groups on 22 December 2026:
   - about 450 need sloppy mode in the `noStrict` tests, which run as CommonJS files: a `with` statement, reserved words of strict mode used as names, `delete` of a name, the mapped `arguments` object, assignment to an undeclared name. jsn compiles CommonJS code in strict mode, as [module-formats.md](module-formats.md) says;
-  - 68 use source phase imports, `import.source(...)`, which node v26 parses and rejects with `ERR_SOURCE_PHASE_NOT_DEFINED` for a JavaScript module; jsn's parsers refuse the syntax;
-  - about 90 in `language/expressions/dynamic-import` load fixture modules that are not found or do not link.
+  - about 40 in `language/expressions/dynamic-import` import a module through a computed specifier that names a module the compiler never saw;
+  - 7 in `language/expressions/dynamic-import/import-attributes` check `import()`'s second argument, which jsn ignores; ECMA-262's EvaluateImportCall steps and node's attribute checks would pass them, and `examples/skipped/dynamic-import-errors/import-attribute-errors.js` is ready for them.
+- **Rejection order:** node loads the modules of an `import()` asynchronously, so when several broken modules are loaded at once its rejections can come in another order than jsn's, which rejects them in the order of the calls. [front-end.md](front-end.md#modules-that-cannot-run) records it.

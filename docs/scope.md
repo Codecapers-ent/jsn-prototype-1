@@ -34,7 +34,8 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 
 - ✅ Every form of `import` and `export`, live bindings and namespaces.
 - ✅ Module cycles and evaluation order, `import.meta` and JSON modules.
-- ✅ Dynamic `import()` of modules the compiler can see, and its rejections for a specifier that cannot be resolved.
+- ✅ Dynamic `import()` of modules the compiler can see, and its rejections for a specifier that cannot be resolved and for a module that fails to load or to link, as [front-end.md](front-end.md#modules-that-cannot-run) explains.
+- ✅ Source phase imports, `import source name from "m"` and `import.source("m")`, which node v26 refuses for a JavaScript module with `ERR_SOURCE_PHASE_NOT_DEFINED`, as jsn does.
 - ✅ CommonJS modules, `require`, `module.exports` and `createRequire`, mixed freely with ES modules and JSON, in `.js`, `.mjs`, `.cjs` and `.json` files, with a `package.json`'s `"type"`, packages in `node_modules` with `"exports"` and `"imports"`, and the format of a `.js` file detected from its syntax, all decided at compile time, as [module-formats.md](module-formats.md) explains.
 
 ### Built-ins of ECMAScript 2025
@@ -195,7 +196,6 @@ Parts of a module that jsn has otherwise, not done yet but planned, unlike the f
 | `Function.prototype.toString` giving a function's source text | CLAUDE.md bans JavaScript and TypeScript source text in a compiled program, and carrying it would put the text of every function into the executable. It gives a placeholder such as `function name() { [native code] }`, so the 10 Test262 tests under `Function/prototype/toString` that compare source text and the TypeScript test `additionOperatorWithAnyAndEveryType` stay failures. |
 | `Atomics.waitAsync` settling in node's order | Node settles a waiter in a task that runs after the due timers, so its promise settles later than jsn's, which settles in a microtask. |
 | `import()` with import attributes | jsn reads `with { type: "json" }` only in static imports. `import()` ignores its second argument. |
-| `import()` of a module that fails to link | jsn links every module when it compiles, so such a program does not compile, where node rejects the `import()` at run time. |
 | The depth at which deep recursion overflows | jsn throws the same `RangeError` as node, but its frames are a different size, so it throws after a different number of calls. |
 | Node's report of an uncaught error or a crash | It holds the absolute file path, source lines and node's version, so the smoke tests leave it out of the comparison. The exit code is still compared. |
 | Windows on aarch64 | Not a target yet. |

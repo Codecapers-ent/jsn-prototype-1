@@ -78,3 +78,35 @@ test "a lowered module notes the modules that define the globals it names" {
         try std.testing.expectEqual(case.mask, lowered.global_modules);
     }
 }
+
+//
+// Checks a source phase import, `import source a from "m"`, becomes a static request and an
+// import binding marked as one, with no name, which the module linker refuses, while an ordinary
+// default import keeps the name `default`.
+//
+test "a source phase import becomes a marked import binding of a static request" {
+    const std = @import("std");
+    const lower_module = @import("lower-module.zig");
+    const gpa = std.testing.allocator;
+    var lowered: lower_module.LoweredModule = undefined;
+    try fixture_module.lower_source(
+        gpa,
+        "import source a from \"./a.js\";\nimport b from \"./b.js\";\n",
+        &lowered,
+    );
+    defer lower_module.free_lowered_module(gpa, &lowered);
+    try std.testing.expectEqual(@as(usize, 2), lowered.import_bindings.len);
+    const source_binding = lowered.import_bindings[0];
+    try std.testing.expect(source_binding.is_source_phase);
+    try std.testing.expect(source_binding.import_name == null);
+    try std.testing.expectEqual(@as(u64, 1), source_binding.location.line);
+    try std.testing.expectEqual(@as(u64, 15), source_binding.location.column);
+    try std.testing.expect(lowered.requested_modules[source_binding.request].is_static);
+    try std.testing.expectEqualStrings(
+        "./a.js",
+        lowered.requested_modules[source_binding.request].specifier,
+    );
+    try std.testing.expect(!lowered.import_bindings[1].is_source_phase);
+    try std.testing.expectEqualStrings("default", lowered.import_bindings[1].import_name.?);
+    try check_allocation_failures("import source a from \"./a.js\";\n");
+}

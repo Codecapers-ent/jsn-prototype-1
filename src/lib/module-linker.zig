@@ -20,6 +20,7 @@ const lower_module = @import("lower-module.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const LoweredModule = lower_module.LoweredModule;
+const Diagnostic = diagnostic_module.Diagnostic;
 const ModuleDiagnostic = diagnostic_module.ModuleDiagnostic;
 const SourceLocation = diagnostic_module.SourceLocation;
 
@@ -36,6 +37,13 @@ pub const missing_export_message = "The requested module does not provide an exp
 //
 pub const ambiguous_export_message = "The requested module provides this name through more " ++
     "than one `export *`, so it is ambiguous.";
+
+//
+// The message of a source phase import, `import source name from "m"`, of any module: node's
+// ERR_SOURCE_PHASE_NOT_DEFINED, since a JavaScript module has no source object, and jsn compiles
+// every module it loads, JSON and CommonJS included, as one.
+//
+pub const source_phase_message = "Source phase import object is not defined for this module.";
 
 //
 // The local id that stands for a module's namespace object in a Binding, where a local id names a
@@ -257,6 +265,56 @@ pub fn link_modules(
 }
 
 //
+// Checks every module of `modules` as link_modules does, without stopping at the first error, and
+// sets each entry of `link_errors` to the first link error in that module, or null when every
+// name it imports or re-exports resolves. The compiler reads them to find the modules only
+// `import()` reaches that cannot be linked.
+//
+pub fn find_link_errors(
+    gpa: Allocator,
+    modules: []const ModuleInput,
+    link_errors: []?Diagnostic,
+) Allocator.Error!void {
+    assert(modules.len >= 1);
+    assert(link_errors.len == modules.len);
+
+    var link: ModuleLink = .{
+        .function_bases = &.{},
+        .data_bases = &.{},
+        .global_bases = &.{},
+        .import_starts = &.{},
+        .import_globals = &.{},
+        .export_starts = &.{},
+        .exports = &.{},
+    };
+    defer free_module_link(gpa, &link);
+    try __link_modules_bases(gpa, modules, &link);
+
+    var state: ResolveState = .{
+        .modules = modules,
+        .resolve_set = .empty,
+    };
+    defer state.resolve_set.deinit(gpa);
+
+    for (modules, 0..) |module, module_index| {
+        __link_modules_namespace_imports(&link, modules, @intCast(module_index), module);
+    }
+    for (link_errors, 0..) |*link_error, module_index| {
+        link_error.* = null;
+        var module_diagnostic: ModuleDiagnostic = undefined;
+        __link_modules_check(gpa, &state, &link, @intCast(module_index), &module_diagnostic) catch |err| {
+            switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidProgram => {
+                    assert(module_diagnostic.module_index == module_index);
+                    link_error.* = module_diagnostic.diagnostic;
+                },
+            }
+        };
+    }
+}
+
+//
 // Frees what link_modules allocated in `link`.
 //
 pub fn free_module_link(gpa: Allocator, link: *ModuleLink) void {
@@ -458,7 +516,7 @@ pub fn __link_modules_namespace_imports(
 
     const import_start = link.import_starts[module_index];
     for (module.lowered.import_bindings, 0..) |binding, index| {
-        if (binding.import_name == null) {
+        if (binding.import_name == null and !binding.is_source_phase) {
             const target = module.request_modules[binding.request];
             const namespace_local_id = modules[target].lowered.namespace_global;
             link.import_globals[import_start + index] =
@@ -482,6 +540,22 @@ pub fn __link_modules_check(
     const module = state.modules[module_index];
     assert(module.request_modules.len == module.lowered.requested_modules.len);
 
+    //
+    // V8 asks for each source phase import's object when it resolves the module's requests,
+    // before it resolves any name, so a source phase import is checked first.
+    //
+    for (module.lowered.import_bindings) |binding| {
+        if (binding.is_source_phase) {
+            module_diagnostic.* = .{
+                .module_index = module_index,
+                .diagnostic = .{
+                    .location = binding.location,
+                    .message = source_phase_message,
+                },
+            };
+            return error.InvalidProgram;
+        }
+    }
     for (module.lowered.indirect_exports) |entry| {
         state.resolve_set.clearRetainingCapacity();
         const resolution = try resolve_export(gpa, state, module_index, entry.export_name);

@@ -1047,3 +1047,90 @@ test "__link_modules_exports lists each module's resolvable names in order" {
     try testing.expectEqual(module_linker.program_global(&link, 0, 2), first[3].global);
     try testing.expectEqualStrings("default", module_linker.module_exports(&link, 1)[0].name);
 }
+
+//
+// Checks link_modules refuses a source phase import of any module, at its binding, before the
+// names the module imports.
+//
+test "link_modules refuses a source phase import before any name" {
+    const source_import: lower_module.ImportBinding = .{
+        .request = 0,
+        .import_name = null,
+        .location = at(3, 15),
+        .is_source_phase = true,
+    };
+    const modules = [_]LoweredModule{
+        lowered(.{
+            .global_count = 3,
+            .import_bindings = &.{ import_named(0, "missing", 2), source_import },
+            .requested_modules = &.{request("./b.js")},
+        }),
+        lowered(.{}),
+    };
+    var link: ModuleLink = undefined;
+    var module_diagnostic: ModuleDiagnostic = undefined;
+    try testing.expectError(
+        error.InvalidProgram,
+        link_all(&modules, &.{ &.{1}, &.{} }, &link, &module_diagnostic),
+    );
+    try testing.expectEqual(@as(u32, 0), module_diagnostic.module_index);
+    try testing.expectEqual(@as(u64, 3), module_diagnostic.diagnostic.location.line);
+    try testing.expectEqual(@as(u64, 15), module_diagnostic.diagnostic.location.column);
+    try testing.expectEqualStrings(
+        module_linker.source_phase_message,
+        module_diagnostic.diagnostic.message,
+    );
+}
+
+//
+// Checks find_link_errors gives each module its own first link error, goes on past a module that
+// fails, and gives null to a module whose names all resolve.
+//
+test "find_link_errors gives each module its first link error" {
+    const modules = [_]LoweredModule{
+        lowered(.{
+            .global_count = 2,
+            .import_bindings = &.{import_named(0, "present", 4)},
+            .requested_modules = &.{request("./b.js")},
+        }),
+        lowered(.{
+            .global_count = 2,
+            .local_exports = &.{export_local("present", 1)},
+        }),
+        lowered(.{
+            .global_count = 3,
+            .import_bindings = &.{ import_named(0, "missing", 5), import_named(0, "other", 6) },
+            .requested_modules = &.{request("./b.js")},
+        }),
+        lowered(.{
+            .global_count = 1,
+            .indirect_exports = &.{export_from("gone", 0, "nothing", 8)},
+            .requested_modules = &.{request("./b.js")},
+        }),
+    };
+    var inputs: [4]ModuleInput = undefined;
+    const requests = [_][]const u32{ &.{1}, &.{}, &.{1}, &.{1} };
+    for (&modules, requests, 0..) |*module, request_modules, index| {
+        inputs[index] = .{
+            .lowered = module,
+            .request_modules = request_modules,
+        };
+    }
+    var link_errors: [4]?diagnostic_module.Diagnostic = undefined;
+    try module_linker.find_link_errors(testing.allocator, &inputs, &link_errors);
+    try testing.expect(link_errors[0] == null);
+    try testing.expect(link_errors[1] == null);
+    try testing.expectEqual(@as(u64, 5), link_errors[2].?.location.line);
+    try testing.expectEqualStrings(module_linker.missing_export_message, link_errors[2].?.message);
+    try testing.expectEqual(@as(u64, 8), link_errors[3].?.location.line);
+    try testing.expectEqualStrings(module_linker.missing_export_message, link_errors[3].?.message);
+    try testing.checkAllAllocationFailures(testing.allocator, find_and_drop, .{inputs[0..]});
+}
+
+//
+// Calls find_link_errors on `inputs` with the allocator checkAllAllocationFailures gives.
+//
+fn find_and_drop(gpa: Allocator, inputs: []const ModuleInput) !void {
+    var link_errors: [4]?diagnostic_module.Diagnostic = undefined;
+    try module_linker.find_link_errors(gpa, inputs, link_errors[0..inputs.len]);
+}

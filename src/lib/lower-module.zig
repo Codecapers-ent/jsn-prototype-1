@@ -217,6 +217,12 @@ pub const ImportBinding = struct {
     // Where the import specifier stands, where a missing or ambiguous export is reported.
     //
     location: SourceLocation,
+
+    //
+    // Whether it is the binding of a source phase import, `import source name from "m"`, which
+    // binds the module's source object. Its import_name is null.
+    //
+    is_source_phase: bool = false,
 };
 
 //
@@ -512,7 +518,11 @@ pub fn gather_records(
         .import_declaration => |fields| {
             const request = try add_static_request(gpa, module, fields.source);
             for (syntax_tree.node_list_items(tree, fields.specifiers)) |specifier| {
-                try gather_import(gpa, module, specifier, request, records);
+                if (fields.is_source_phase) {
+                    try gather_source_import(gpa, module, specifier, request, records);
+                } else {
+                    try gather_import(gpa, module, specifier, request, records);
+                }
             }
         },
         .export_named_declaration => |fields| {
@@ -592,6 +602,29 @@ pub fn gather_import(
         .request = request,
         .import_name = copy,
         .location = node.location,
+    });
+}
+
+//
+// Adds the import binding of a source phase import, `import source name from "m"`, whose one
+// specifier, `specifier`, binds the source object of request `request`. The module linker refuses
+// it, since no module jsn compiles has a source object, as node refuses it for a JavaScript
+// module.
+//
+pub fn gather_source_import(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    specifier: NodeIndex,
+    request: u32,
+    records: *ModuleRecords,
+) Allocator.Error!void {
+    const node = syntax_tree.node_at(module.tree, specifier);
+    assert(node.data == .import_default_specifier);
+    try records.import_bindings.append(gpa, .{
+        .request = request,
+        .import_name = null,
+        .location = node.location,
+        .is_source_phase = true,
     });
 }
 

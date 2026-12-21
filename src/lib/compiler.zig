@@ -19,6 +19,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const executable_module = @import("executable.zig");
 const linker = @import("linker.zig");
 const lower_module = @import("lower-module.zig");
+const module_linker = @import("module-linker.zig");
 const module_resolver = @import("module-resolver.zig");
 const native_module = @import("native-module.zig");
 const node_modules = @import("node-modules.zig");
@@ -405,7 +406,7 @@ pub fn compile(
     }
 
     var module_diagnostic: ModuleDiagnostic = undefined;
-    const load_order = __compile_load_order(gpa, files, &module_diagnostic) catch |err| {
+    var plan = __compile_load_order(gpa, files, &module_diagnostic) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidSyntax, error.InvalidProgram => |compile_error| {
@@ -415,7 +416,17 @@ pub fn compile(
             },
         }
     };
-    defer gpa.free(load_order);
+    defer free_load_plan(gpa, &plan);
+    __compile_link_failures(gpa, &load_state, &plan, &module_diagnostic) catch |err| {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidSyntax, error.InvalidProgram => |compile_error| {
+                const path = files[module_diagnostic.module_index].path;
+                try __compile_fill_error_report(gpa, path, &module_diagnostic, error_report);
+                return compile_error;
+            },
+        }
+    };
 
     stage_clock_module.mark_stage_done(options.stage_clock, .load);
 
@@ -424,7 +435,7 @@ pub fn compile(
         gpa,
         io,
         &load_state,
-        load_order,
+        &plan,
         options,
         &executable,
         &module_diagnostic,
@@ -433,7 +444,7 @@ pub fn compile(
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidProgram => {
-                const path = files[load_order[module_diagnostic.module_index]].path;
+                const path = files[plan.order[module_diagnostic.module_index]].path;
                 try __compile_fill_error_report(gpa, path, &module_diagnostic, error_report);
                 return error.InvalidProgram;
             },
@@ -478,32 +489,29 @@ pub const WorkerSettings = struct {
 };
 
 //
-// Links the compiled modules of `load_state`, in the order `load_order` gives, into `executable`
-// for `options.target`, which the caller frees with executable_module.free_executable. It works
-// out the module each request of each module names, by resolving its specifier against the
-// module's path, the way the workers found the files. On an error it points `module_diagnostic`
-// at it, with the module's index in load order, and returns error.InvalidProgram.
+// Links the compiled modules of `load_state`, in the order `plan` gives, into `executable` for
+// `options.target`, which the caller frees with executable_module.free_executable, with the
+// modules of the plan that cannot run after them. It works out the module each request of each
+// module names, by resolving its specifier against the module's path, the way the workers found
+// the files. On an error it points `module_diagnostic` at it, with the module's index in load
+// order, and returns error.InvalidProgram.
 //
 pub fn __compile_link(
     gpa: Allocator,
     io: std.Io,
     load_state: *const LoadState,
-    load_order: []const u32,
+    plan: *const LoadPlan,
     options: CompileOptions,
     executable: *Executable,
     module_diagnostic: *ModuleDiagnostic,
 ) (Allocator.Error || diagnostic_module.ProgramError)!void {
+    const load_order = plan.order;
     assert(load_order.len >= 1);
     assert(load_order.len <= load_state.files.items.len);
 
     const files = load_state.files.items;
-    const positions = try gpa.alloc(u32, files.len);
+    const positions = try __compile_positions(gpa, files.len, plan);
     defer gpa.free(positions);
-
-    @memset(positions, linker.missing_module);
-    for (load_order, 0..) |file_index, position| {
-        positions[file_index] = @intCast(position);
-    }
 
     var request_modules: std.ArrayList(u32) = .empty;
     defer request_modules.deinit(gpa);
@@ -552,6 +560,37 @@ pub fn __compile_link(
     }
     assert(request_start == request_modules.items.len);
 
+    const failures = try gpa.alloc(linker.LinkFailure, plan.failures.len);
+    defer gpa.free(failures);
+    var failure_count: usize = 0;
+    defer for (failures[0..failure_count]) |failure| {
+        gpa.free(failure.message);
+    };
+    for (plan.failures, failures) |load_failure, *failure| {
+        const file = files[load_failure.file_index];
+        var link_path: []const u8 = file.path;
+        if (options.base_directory) |base_directory| {
+            if (!node_modules.is_builtin_path(file.path)) {
+                try absolute_paths.ensureUnusedCapacity(gpa, 1);
+                const absolute = try std.fs.path.resolvePosix(gpa, &.{ base_directory, file.path });
+                absolute_paths.appendAssumeCapacity(absolute);
+                link_path = absolute;
+            }
+        }
+        const location = load_failure.diagnostic.location;
+        failure.* = .{
+            .path = link_path,
+            .kind = load_failure.kind,
+            .message = try std.fmt.allocPrint(gpa, "{s}:{d}:{d}: {s}", .{
+                files[load_failure.error_file_index].path,
+                location.line,
+                location.column,
+                load_failure.diagnostic.message,
+            }),
+        };
+        failure_count += 1;
+    }
+
     try linker.link_program(
         gpa,
         link_modules,
@@ -560,6 +599,7 @@ pub fn __compile_link(
             .runtime = options.runtime,
             .io = io,
             .stage_clock = options.stage_clock,
+            .failures = failures,
         },
         executable,
         module_diagnostic,
@@ -2322,38 +2362,134 @@ pub const file_unreadable_message = "The file at this module path cannot be read
     "it is a file and can be read.";
 
 //
-// Puts the loaded files in load order: the entry file first, then breadth first through the
-// imports, in the order each file declares them, with the static imports of a file before the
-// files its `import()` calls name. Returns
-// the index in `files` of each file in load order, owned by the caller. A file only `import()`
-// names that could not be opened or read is left out, because its import rejects when it runs.
-// On the way it reports the first error in load order, pointing `module_diagnostic` at it with
-// the module's index in `files`: an import of a file that could not be opened or read, or a call
-// of a runtime function the runtime image does not have, in error.InvalidProgram, or a syntax
-// error, in error.InvalidSyntax. Within a file, each import it read comes before its syntax error,
-// so the imports are checked first.
+// A module only `import()` or `require` reaches that cannot run, because it or a module it
+// imports statically could not be loaded or linked. Node rejects the `import()` of such a module
+// when it runs, so the program still compiles: the module takes a module index after the modules
+// that run, with no code, and the runtime rejects with the error described here.
 //
-pub fn __compile_load_order(
+pub const LoadFailure = struct {
+    //
+    // The index in LoadState.files of the module that cannot run, the one a request names.
+    //
+    file_index: u32,
+
+    //
+    // The index in LoadState.files of the file the error is in: the module itself, or a module
+    // it imports statically, directly or through others.
+    //
+    error_file_index: u32,
+
+    //
+    // The error and where it is in that file.
+    //
+    diagnostic: Diagnostic,
+
+    //
+    // Why the module cannot run, which decides the error the runtime gives.
+    //
+    kind: linker.FailureKind,
+};
+
+//
+// The modules of the program as __compile_load_order and __compile_plan work them out: the
+// modules that run, in load order, and the modules only `import()` or `require` reaches that
+// cannot run, which take the module indexes after them. free_load_plan frees both lists.
+//
+pub const LoadPlan = struct {
+    //
+    // The index in LoadState.files of each module that runs, in load order, the entry file first.
+    //
+    order: []u32,
+
+    //
+    // The modules that cannot run, in the order the walk first reached them.
+    //
+    failures: []LoadFailure,
+};
+
+//
+// Frees the lists of `plan`.
+//
+pub fn free_load_plan(gpa: Allocator, plan: *LoadPlan) void {
+    gpa.free(plan.order);
+    gpa.free(plan.failures);
+    plan.* = undefined;
+}
+
+//
+// The first error __compile_first_load_error finds in the files a module imports statically.
+//
+pub const LoadError = struct {
+    //
+    // The index in `files` of the file the error is in.
+    //
+    file_index: u32,
+
+    //
+    // The error and where it is.
+    //
+    diagnostic: Diagnostic,
+
+    //
+    // What kind of error it is.
+    //
+    kind: LoadErrorKind,
+};
+
+//
+// What kind of error stops a file from loading.
+//
+pub const LoadErrorKind = enum {
+    //
+    // A static import names a file that does not exist or cannot be read.
+    //
+    resolution,
+
+    //
+    // The file breaks the grammar.
+    //
+    syntax,
+
+    //
+    // The file's code calls a runtime function the runtime image does not have, which is a fault
+    // of the compiler, so it fails the compile wherever the file is.
+    //
+    missing_runtime_function,
+};
+
+//
+// Returns the first error in the files the file at `root` imports statically, directly or through
+// other files, itself included, or null when every one of them loaded: breadth first from the
+// root, in the order each file declares its imports, and within a file each import it read before
+// the file's own syntax error, because the parser read those imports before it reached the error.
+// `is_queued` is scratch space of one flag for each file, which it leaves all false.
+//
+pub fn __compile_first_load_error(
     gpa: Allocator,
     files: []const *LoadedFile,
-    module_diagnostic: *ModuleDiagnostic,
-) (Allocator.Error || CompileError)![]u32 {
-    assert(files.len >= 1);
+    root: u32,
+    is_queued: []bool,
+) Allocator.Error!?LoadError {
+    assert(root < files.len);
+    assert(is_queued.len == files.len);
 
-    const is_ordered = try gpa.alloc(bool, files.len);
-    defer gpa.free(is_ordered);
-
-    @memset(is_ordered, false);
-    var load_order: std.ArrayList(u32) = try .initCapacity(gpa, files.len);
-    errdefer load_order.deinit(gpa);
-
-    load_order.appendAssumeCapacity(0);
-    is_ordered[0] = true;
-    var position: u32 = 0;
-    while (position < load_order.items.len) {
-        const file_index = load_order.items[position];
+    var queue: std.ArrayList(u32) = .empty;
+    defer {
+        for (queue.items) |file_index| {
+            is_queued[file_index] = false;
+        }
+        queue.deinit(gpa);
+    }
+    try queue.append(gpa, root);
+    is_queued[root] = true;
+    var position: usize = 0;
+    while (position < queue.items.len) : (position += 1) {
+        const file_index = queue.items[position];
         const file = files[file_index];
         for (file.imports.items) |import| {
+            if (import.is_dynamic) {
+                continue;
+            }
             const imported_file = files[import.file_index];
             var message: ?[]const u8 = null;
             if (imported_file.outcome == .not_found) {
@@ -2363,36 +2499,376 @@ pub fn __compile_load_order(
                 message = file_unreadable_message;
             }
             if (message) |import_message| {
-                if (import.is_dynamic) {
-                    continue;
-                }
-                __compile_load_order_report(module_diagnostic, file_index, .{
-                    .location = import.location,
-                    .message = import_message,
-                });
-                return error.InvalidProgram;
+                return .{
+                    .file_index = file_index,
+                    .diagnostic = .{
+                        .location = import.location,
+                        .message = import_message,
+                    },
+                    .kind = .resolution,
+                };
             }
-            if (!is_ordered[import.file_index]) {
-                is_ordered[import.file_index] = true;
-                load_order.appendAssumeCapacity(import.file_index);
+            if (!is_queued[import.file_index]) {
+                is_queued[import.file_index] = true;
+                try queue.append(gpa, import.file_index);
             }
         }
         switch (file.outcome) {
             .invalid_syntax => {
-                __compile_load_order_report(module_diagnostic, file_index, file.diagnostic);
-                return error.InvalidSyntax;
+                return .{
+                    .file_index = file_index,
+                    .diagnostic = file.diagnostic,
+                    .kind = .syntax,
+                };
             },
             .missing_runtime_function => {
-                __compile_load_order_report(module_diagnostic, file_index, file.diagnostic);
-                return error.InvalidProgram;
+                return .{
+                    .file_index = file_index,
+                    .diagnostic = file.diagnostic,
+                    .kind = .missing_runtime_function,
+                };
             },
             else => {},
         }
         assert(file.outcome == .compiled);
-        position += 1;
+    }
+    return null;
+}
+
+//
+// Points `module_diagnostic` at `load_error` and returns the compile error it gives: a syntax
+// error in error.InvalidSyntax, any other in error.InvalidProgram.
+//
+pub fn __compile_report_load_error(
+    module_diagnostic: *ModuleDiagnostic,
+    load_error: LoadError,
+) CompileError {
+    __compile_load_order_report(module_diagnostic, load_error.file_index, load_error.diagnostic);
+    if (load_error.kind == .syntax) {
+        return error.InvalidSyntax;
+    }
+    return error.InvalidProgram;
+}
+
+//
+// Works out the modules of the program from the loaded files: the entry file first, then breadth
+// first through the imports, in the order each file declares them, with the static imports of a
+// file before the files its `import()` calls name. A file only `import()` or `require` names that
+// could not be opened or read is left out, because its request fails when it runs. A file only
+// they name that cannot run, because it or a file it imports statically could not be loaded,
+// becomes a LoadFailure, as node rejects the `import()` when it runs, and the walk does not go
+// into it. Returns the plan, which the caller frees with free_load_plan.
+//
+// What the entry file imports statically must load, so the first error in it, breadth first as
+// __compile_first_load_error finds it, fails the compile, pointing `module_diagnostic` at it with
+// the module's index in `files`: an import of a file that could not be opened or read, or a call
+// of a runtime function the runtime image does not have, in error.InvalidProgram, or a syntax
+// error, in error.InvalidSyntax. A call of a missing runtime function fails the compile wherever
+// it is.
+//
+pub fn __compile_load_order(
+    gpa: Allocator,
+    files: []const *LoadedFile,
+    module_diagnostic: *ModuleDiagnostic,
+) (Allocator.Error || CompileError)!LoadPlan {
+    assert(files.len >= 1);
+
+    const is_queued = try gpa.alloc(bool, files.len);
+    defer gpa.free(is_queued);
+    @memset(is_queued, false);
+    if (try __compile_first_load_error(gpa, files, 0, is_queued)) |load_error| {
+        return __compile_report_load_error(module_diagnostic, load_error);
+    }
+    const failure_of = try gpa.alloc(?LoadFailure, files.len);
+    defer gpa.free(failure_of);
+    @memset(failure_of, null);
+    return __compile_plan(gpa, files, failure_of, module_diagnostic);
+}
+
+//
+// Walks the imports from the entry file, as __compile_load_order says, and returns the plan.
+// `failure_of` holds, for each file the caller already knows cannot run, its LoadFailure, and the
+// walk fills in the others it finds: each file a dynamic request reaches is checked once with
+// __compile_first_load_error. The entry file's static imports must already have been checked.
+//
+pub fn __compile_plan(
+    gpa: Allocator,
+    files: []const *LoadedFile,
+    failure_of: []?LoadFailure,
+    module_diagnostic: *ModuleDiagnostic,
+) (Allocator.Error || CompileError)!LoadPlan {
+    assert(files.len >= 1);
+    assert(failure_of.len == files.len);
+    assert(failure_of[0] == null);
+
+    const is_queued = try gpa.alloc(bool, files.len);
+    defer gpa.free(is_queued);
+    @memset(is_queued, false);
+    const is_checked = try gpa.alloc(bool, files.len);
+    defer gpa.free(is_checked);
+    @memset(is_checked, false);
+    const is_ordered = try gpa.alloc(bool, files.len);
+    defer gpa.free(is_ordered);
+    @memset(is_ordered, false);
+    const is_listed = try gpa.alloc(bool, files.len);
+    defer gpa.free(is_listed);
+    @memset(is_listed, false);
+
+    var load_order: std.ArrayList(u32) = try .initCapacity(gpa, files.len);
+    errdefer load_order.deinit(gpa);
+    var failures: std.ArrayList(LoadFailure) = .empty;
+    errdefer failures.deinit(gpa);
+
+    load_order.appendAssumeCapacity(0);
+    is_ordered[0] = true;
+    is_checked[0] = true;
+    var position: u32 = 0;
+    while (position < load_order.items.len) : (position += 1) {
+        const file_index = load_order.items[position];
+        const file = files[file_index];
+        assert(file.outcome == .compiled);
+        for (file.imports.items) |import| {
+            const target = import.file_index;
+            const imported_file = files[target];
+            if (imported_file.outcome == .not_found or imported_file.outcome == .unreadable) {
+                assert(import.is_dynamic);
+                continue;
+            }
+            if (import.is_dynamic and !is_checked[target] and !is_ordered[target] and
+                failure_of[target] == null)
+            {
+                is_checked[target] = true;
+                if (try __compile_first_load_error(gpa, files, target, is_queued)) |load_error| {
+                    const kind: linker.FailureKind = switch (load_error.kind) {
+                        .resolution => .resolution,
+                        .syntax => .syntax,
+                        .missing_runtime_function => {
+                            return __compile_report_load_error(module_diagnostic, load_error);
+                        },
+                    };
+                    failure_of[target] = .{
+                        .file_index = target,
+                        .error_file_index = load_error.file_index,
+                        .diagnostic = load_error.diagnostic,
+                        .kind = kind,
+                    };
+                }
+            }
+            if (failure_of[target]) |failure| {
+                assert(import.is_dynamic);
+                if (!is_listed[target]) {
+                    is_listed[target] = true;
+                    try failures.append(gpa, failure);
+                }
+                continue;
+            }
+            if (!is_ordered[target]) {
+                is_ordered[target] = true;
+                load_order.appendAssumeCapacity(target);
+            }
+        }
     }
     assert(load_order.items.len <= files.len);
-    return load_order.toOwnedSlice(gpa);
+    const order = try load_order.toOwnedSlice(gpa);
+    errdefer gpa.free(order);
+    return .{
+        .order = order,
+        .failures = try failures.toOwnedSlice(gpa),
+    };
+}
+
+//
+// Returns, for each file in `files_len` files, its module index in `plan`: its place in load
+// order, the place after the modules that run of a module that cannot run, or
+// linker.missing_module for a file that is not part of the program. The caller owns the list.
+//
+pub fn __compile_positions(
+    gpa: Allocator,
+    files_len: usize,
+    plan: *const LoadPlan,
+) Allocator.Error![]u32 {
+    assert(plan.order.len <= files_len);
+
+    const positions = try gpa.alloc(u32, files_len);
+    @memset(positions, linker.missing_module);
+    for (plan.order, 0..) |file_index, position| {
+        positions[file_index] = @intCast(position);
+    }
+    for (plan.failures, plan.order.len..) |failure, position| {
+        positions[failure.file_index] = @intCast(position);
+    }
+    return positions;
+}
+
+//
+// The first link error __compile_first_link_error finds in the modules a module imports
+// statically.
+//
+pub const LinkError = struct {
+    //
+    // The load order index of the module the error is in.
+    //
+    module_index: u32,
+
+    //
+    // The import or export whose name does not resolve, and the message.
+    //
+    diagnostic: Diagnostic,
+};
+
+//
+// Finds the modules of `plan` only `import()` or `require` reaches that cannot be linked, because
+// a name one of the modules it imports statically, or the module itself, imports or re-exports
+// does not resolve, and makes each a LoadFailure, as node rejects the `import()` of such a module
+// when it links it. Then it works out the plan again without them, so the modules only they reach
+// are left out too. A link error in what the entry module imports statically is left for
+// link_program to report, as a compile error, as before.
+//
+pub fn __compile_link_failures(
+    gpa: Allocator,
+    load_state: *const LoadState,
+    plan: *LoadPlan,
+    module_diagnostic: *ModuleDiagnostic,
+) (Allocator.Error || CompileError)!void {
+    const files = load_state.files.items;
+    const order = plan.order;
+    assert(order.len >= 1);
+
+    const positions = try __compile_positions(gpa, files.len, plan);
+    defer gpa.free(positions);
+    var request_modules: std.ArrayList(u32) = .empty;
+    defer request_modules.deinit(gpa);
+    for (order) |file_index| {
+        for (files[file_index].request_paths) |request_path| {
+            try request_modules.append(gpa, __compile_link_request(load_state, positions, request_path));
+        }
+    }
+    const inputs = try gpa.alloc(module_linker.ModuleInput, order.len);
+    defer gpa.free(inputs);
+    var request_start: usize = 0;
+    for (order, inputs) |file_index, *input| {
+        const module_code = files[file_index].module_code orelse unreachable;
+        const request_count = module_code.lowered.requested_modules.len;
+        input.* = .{
+            .lowered = &module_code.lowered,
+            .request_modules = request_modules.items[request_start..][0..request_count],
+        };
+        request_start += request_count;
+    }
+    assert(request_start == request_modules.items.len);
+
+    const link_errors = try gpa.alloc(?Diagnostic, order.len);
+    defer gpa.free(link_errors);
+    try module_linker.find_link_errors(gpa, inputs, link_errors);
+    const is_visited = try gpa.alloc(bool, order.len);
+    defer gpa.free(is_visited);
+    @memset(is_visited, false);
+    if (try __compile_first_link_error(gpa, inputs, link_errors, 0, is_visited) != null) {
+        return;
+    }
+
+    const failure_of = try gpa.alloc(?LoadFailure, files.len);
+    defer gpa.free(failure_of);
+    @memset(failure_of, null);
+    for (plan.failures) |failure| {
+        failure_of[failure.file_index] = failure;
+    }
+    var has_link_failure = false;
+    for (inputs) |input| {
+        for (input.lowered.requested_modules, input.request_modules) |request, target| {
+            if (request.is_static or target >= order.len or failure_of[order[target]] != null) {
+                continue;
+            }
+            const found = try __compile_first_link_error(gpa, inputs, link_errors, target, is_visited);
+            const link_error = found orelse continue;
+            failure_of[order[target]] = .{
+                .file_index = order[target],
+                .error_file_index = order[link_error.module_index],
+                .diagnostic = link_error.diagnostic,
+                .kind = .link,
+            };
+            has_link_failure = true;
+        }
+    }
+    if (!has_link_failure) {
+        return;
+    }
+    const new_plan = try __compile_plan(gpa, files, failure_of, module_diagnostic);
+    free_load_plan(gpa, plan);
+    plan.* = new_plan;
+}
+
+//
+// Returns the first link error in the modules module `root` imports statically, directly or
+// through others, itself included, in the order the specification's InnerModuleLinking initializes
+// their environments: depth first through the static requests, each module after the modules it
+// requests. `link_errors` holds each module's own first link error. `is_visited` is scratch space
+// of one flag for each module, which it leaves all false. Returns null when they all link.
+//
+pub fn __compile_first_link_error(
+    gpa: Allocator,
+    inputs: []const module_linker.ModuleInput,
+    link_errors: []const ?Diagnostic,
+    root: u32,
+    is_visited: []bool,
+) Allocator.Error!?LinkError {
+    assert(root < inputs.len);
+    assert(link_errors.len == inputs.len);
+
+    //
+    // Each stack entry is a module and the index of the next request to walk.
+    //
+    const Frame = struct {
+        module: u32,
+        next_request: u32,
+    };
+    var visited: std.ArrayList(u32) = .empty;
+    defer {
+        for (visited.items) |module_index| {
+            is_visited[module_index] = false;
+        }
+        visited.deinit(gpa);
+    }
+    var stack: std.ArrayList(Frame) = .empty;
+    defer stack.deinit(gpa);
+    try visited.append(gpa, root);
+    is_visited[root] = true;
+    try stack.append(gpa, .{
+        .module = root,
+        .next_request = 0,
+    });
+    while (stack.items.len > 0) {
+        const frame = &stack.items[stack.items.len - 1];
+        const input = inputs[frame.module];
+        const requests = input.lowered.requested_modules;
+        if (frame.next_request == requests.len) {
+            if (link_errors[frame.module]) |diagnostic| {
+                return .{
+                    .module_index = frame.module,
+                    .diagnostic = diagnostic,
+                };
+            }
+            _ = stack.pop();
+            continue;
+        }
+        const request = frame.next_request;
+        frame.next_request += 1;
+        if (!requests[request].is_static) {
+            continue;
+        }
+        const target = input.request_modules[request];
+        assert(target < inputs.len);
+        if (is_visited[target]) {
+            continue;
+        }
+        try visited.append(gpa, target);
+        is_visited[target] = true;
+        try stack.append(gpa, .{
+            .module = target,
+            .next_request = 0,
+        });
+    }
+    return null;
 }
 
 //

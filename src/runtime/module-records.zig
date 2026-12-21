@@ -216,13 +216,48 @@ pub fn call_module_function(rt: *Runtime, info_address: u64) Thrown!Value {
 
 //
 // Links the program: runs every module's instantiate function in order, which creates the
-// module environments and their hoisted functions.
+// module environments and their hoisted functions. A module that cannot run has no code, so
+// it has nothing to instantiate.
 //
 pub fn link_modules(rt: *Runtime) Thrown!void {
     const program = rt.program.?;
     for (program_info.modules_of(program)) |*module| {
+        if (is_failed(module)) {
+            continue;
+        }
         _ = try call_module_function(rt, module.instantiate_info);
     }
+}
+
+//
+// Returns whether `module` is one only `import()` or `require` reaches that cannot run: the
+// compiler could not load or link it, so it has no code, only the message of its error.
+//
+pub fn is_failed(module: *const program_info.ModuleInfo) bool {
+    return module.flags & program_info.module_flags_failed != 0;
+}
+
+//
+// Gives module `index`, one that cannot run, its [[EvaluationError]] the first time it is
+// evaluated: a TypeError of its failure message when a file of it could not be found or read,
+// otherwise a SyntaxError, as node's loader rejects with when loading or linking the module
+// fails. Marking it evaluated with that error makes every evaluation of it, through `import()`
+// or `require`, throw the same error object, as a module whose body threw does.
+//
+pub fn __fail_module(rt: *Runtime, index: u64) void {
+    const module = info_of(rt, index);
+    assert(is_failed(module));
+    const record = record_of(rt, index);
+    if (record.evaluation_error != empty_value) {
+        return;
+    }
+    var kind: errors.ErrorKind = .syntax_error;
+    if (module.flags & program_info.module_flag_failed_resolution != 0) {
+        kind = .type_error;
+    }
+    const reason = errors.create_error(rt, kind, program_info.failure_message_of(module));
+    record.status = .evaluated;
+    record.evaluation_error = reason;
 }
 
 //
@@ -250,6 +285,9 @@ pub fn evaluate_global_modules(rt: *Runtime) Thrown!void {
 //
 pub fn evaluate(rt: *Runtime, start: u64) Value {
     var index = start;
+    if (is_failed(info_of(rt, index))) {
+        __fail_module(rt, index);
+    }
     var record = record_of(rt, index);
     // A module whose evaluation threw keeps its own record: the stack members of a failed
     // evaluation have no [[CycleRoot]], and every later evaluation rejects with its
@@ -605,6 +643,52 @@ pub fn dynamic_import(rt: *Runtime, index: u64, specifier: Value) Thrown!Value {
     const on_fulfilled = function.create_native_function(rt, &__dynamic_import_fulfilled, empty, 1, .{});
     function.function_of(on_fulfilled).slots[0] = value_module.from_number(@floatFromInt(index));
     promise.perform_then(rt, evaluated, on_fulfilled, undefined_value, .{ .promise = result }, undefined_value);
+    return result;
+}
+
+//
+// import.source(): the source phase import of a module, a promise for its source object. No
+// module jsn compiles has one, as node gives none for a JavaScript module, so the promise rejects:
+// with the TypeError import() gives for a specifier that names no compiled-in module, with the
+// error of a module that could not be loaded, or otherwise with node's ERR_SOURCE_PHASE_NOT_DEFINED
+// SyntaxError. A module that loaded but could not be linked rejects with that SyntaxError too,
+// since a source phase import does not link the module. The module is never evaluated.
+//
+pub fn dynamic_import_source(rt: *Runtime, index: u64, specifier: Value) Thrown!Value {
+    if (index == missing_module) {
+        return dynamic_import(rt, index, specifier);
+    }
+    const module = info_of(rt, index);
+    const result = promise.create_intrinsic_promise(rt);
+    var reason: Value = undefined_value;
+    if (module.flags & (program_info.module_flag_failed_resolution |
+        program_info.module_flag_failed_syntax) != 0)
+    {
+        __fail_module(rt, index);
+        reason = record_of(rt, index).evaluation_error;
+    } else {
+        const gpa = runtime_state.system_allocator(rt);
+        var message: std.ArrayList(u8) = .empty;
+        defer message.deinit(gpa);
+        message.appendSlice(gpa, "Source phase import object is not defined for module '") catch {
+            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        };
+        const path = program_info.path_of(module);
+        if (std.mem.startsWith(u8, path, "node:")) {
+            message.appendSlice(gpa, path) catch {
+                runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+            };
+        } else {
+            append_file_url(rt, &message, path);
+        }
+        message.append(gpa, '\'') catch {
+            runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+        };
+        reason = errors.create_error(rt, .syntax_error, message.items);
+        const code = string.string_from_wtf8(rt, "ERR_SOURCE_PHASE_NOT_DEFINED");
+        object.add_property(rt, reason, define.key_of(rt, "code"), code, undefined_value, property_table.attribute.default_data);
+    }
+    promise.reject_promise(rt, result, reason);
     return result;
 }
 

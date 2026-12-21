@@ -1006,6 +1006,14 @@ test "parse_new_expression" {
         "`import()` cannot follow `new`.",
     );
     try expect_parse_error(
+        "new import.source(a)",
+        setup_module,
+        parse_new_expression,
+        1,
+        5,
+        "`import.source()` cannot follow `new`.",
+    );
+    try expect_parse_error(
         "new super()",
         setup_constructor,
         parse_new_expression,
@@ -1165,7 +1173,7 @@ test "parse_import_expression" {
         parse_import_expression,
         1,
         8,
-        "Expected `meta` after `import.`.",
+        "Expected `meta` or `source` after `import.`.",
     );
     try expect_parse_error(
         "import.m\\u0065ta",
@@ -1173,7 +1181,7 @@ test "parse_import_expression" {
         parse_import_expression,
         1,
         8,
-        "Expected `meta` after `import.`.",
+        "Expected `meta` or `source` after `import.`.",
     );
     try expect_parse_error(
         "import",
@@ -1222,6 +1230,81 @@ test "parse_import_expression" {
         1,
         11,
         "This `=` or second `__proto__` is only valid in a pattern, before `=` or `=>`.",
+    );
+}
+
+test "parse_import_expression parses a source phase import call" {
+    try expect_parse(
+        "import.source(a)",
+        setup_module,
+        parse_import_expression,
+        \\ImportExpression source
+        \\  source: Identifier a
+    );
+    try expect_parse(
+        "import.source(a = b)",
+        setup_module,
+        parse_import_expression,
+        \\ImportExpression source
+        \\  source: AssignmentExpression operator==
+        \\    left: Identifier a
+        \\    right: Identifier b
+    );
+    try expect_parse_error(
+        "import.source()",
+        setup_module,
+        parse_import_expression,
+        1,
+        15,
+        "Expected an expression here.",
+    );
+    try expect_parse_error(
+        "import.source(a,)",
+        setup_module,
+        parse_import_expression,
+        1,
+        16,
+        "Expected `)` here: `import.source(...)` takes one argument.",
+    );
+    try expect_parse_error(
+        "import.source(a, b)",
+        setup_module,
+        parse_import_expression,
+        1,
+        16,
+        "Expected `)` here: `import.source(...)` takes one argument.",
+    );
+    try expect_parse_error(
+        "import.source(...a)",
+        setup_module,
+        parse_import_expression,
+        1,
+        15,
+        "Expected an expression here.",
+    );
+    try expect_parse_error(
+        "import.source",
+        setup_module,
+        parse_import_expression,
+        1,
+        14,
+        "Expected `(` after `import.source`.",
+    );
+    try expect_parse_error(
+        "import.source`a`",
+        setup_module,
+        parse_import_expression,
+        1,
+        14,
+        "Expected `(` after `import.source`.",
+    );
+    try expect_parse_error(
+        "import.s\\u006furce(a)",
+        setup_module,
+        parse_import_expression,
+        1,
+        8,
+        "Expected `meta` or `source` after `import.`.",
     );
 }
 

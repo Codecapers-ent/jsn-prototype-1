@@ -512,6 +512,13 @@ pub fn parse_new_expression(gpa: Allocator, parser: *Parser) ParseError!NodeInde
             return parser_module.fail(parser, callee_location, "`import()` cannot follow `new`.");
         }
         callee = try parse_import_expression(gpa, parser);
+        if (syntax_tree.node_at(parser.tree, callee).data == .import_expression) {
+            return parser_module.fail(
+                parser,
+                callee_location,
+                "`import.source()` cannot follow `new`.",
+            );
+        }
     } else {
         callee = try parse_primary.parse_primary_expression(gpa, parser);
     }
@@ -616,11 +623,14 @@ pub fn parse_import_expression(gpa: Allocator, parser: *Parser) ParseError!NodeI
         {
             return __parse_require_index(gpa, parser, location);
         }
+        if (parser_module.is_keyword(parser, .source)) {
+            return __parse_import_source_call(gpa, parser, location);
+        }
         if (!parser_module.is_keyword(parser, .meta)) {
             return parser_module.fail(
                 parser,
                 parser.current.location,
-                "Expected `meta` after `import.`.",
+                "Expected `meta` or `source` after `import.`.",
             );
         }
         return __parse_meta_property(gpa, parser, "import", location);
@@ -644,6 +654,41 @@ pub fn parse_import_expression(gpa: Allocator, parser: *Parser) ParseError!NodeI
         .import_expression = .{
             .source = source,
             .options = options,
+        },
+    });
+}
+
+//
+// Parses a source phase import call, `import.source(source)`, from the `source`, with `location`
+// the location of the `import`, and returns its ImportExpression node. Its grammar is `import .
+// source ( AssignmentExpression )`: one argument, with no options and no trailing comma.
+//
+pub fn __parse_import_source_call(
+    gpa: Allocator,
+    parser: *Parser,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser_module.is_keyword(parser, .source));
+
+    try parser_module.advance(gpa, parser);
+    _ = try parser_module.expect(
+        gpa,
+        parser,
+        .left_parenthesis,
+        "Expected `(` after `import.source`.",
+    );
+    const source = try parse_operators.parse_assignment_expression(gpa, parser, true);
+    _ = try parser_module.expect(
+        gpa,
+        parser,
+        .right_parenthesis,
+        "Expected `)` here: `import.source(...)` takes one argument.",
+    );
+    return parser_module.add_node(gpa, parser, location, .{
+        .import_expression = .{
+            .source = source,
+            .options = null,
+            .is_source_phase = true,
         },
     });
 }

@@ -81,6 +81,7 @@ pub const Keyword = enum {
     set,
     target,
     using,
+    source,
     arguments,
     eval,
 };

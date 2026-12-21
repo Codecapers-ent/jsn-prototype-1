@@ -500,6 +500,7 @@ pub fn print_node_head(writer: *Writer, tree: *const Tree, node: *const Node) Wr
         .import_expression => |import| {
             try writer.writeAll("ImportExpression");
             try print_flag(writer, "require", import.is_require_index);
+            try print_flag(writer, "source", import.is_source_phase);
         },
         .update_expression => |update| {
             try writer.writeAll("UpdateExpression operator=");
@@ -582,7 +583,10 @@ pub fn print_node_head(writer: *Writer, tree: *const Tree, node: *const Node) Wr
             try writer.writeAll(@tagName(declaration.kind));
         },
         .variable_declarator => try writer.writeAll("VariableDeclarator"),
-        .import_declaration => try writer.writeAll("ImportDeclaration"),
+        .import_declaration => |import| {
+            try writer.writeAll("ImportDeclaration");
+            try print_flag(writer, "source", import.is_source_phase);
+        },
         .import_specifier => try writer.writeAll("ImportSpecifier"),
         .import_default_specifier => try writer.writeAll("ImportDefaultSpecifier"),
         .import_namespace_specifier => try writer.writeAll("ImportNamespaceSpecifier"),

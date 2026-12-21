@@ -74,6 +74,15 @@ test "import.meta, new.target and dynamic import with and without options" {
     try check_allocation_failures(source);
 }
 
+test "import.source() calls the source phase import functions" {
+    const source = "let s = \"./x.js\";\nimport.source(\"./y.js\");\nimport.source(s);\n";
+    try expect_calls_in_order(source, &.{
+        "jsn_dynamic_import_source",
+        "jsn_dynamic_import_source_specifier",
+    });
+    try check_allocation_failures(source);
+}
+
 test "unary operators on a local and typeof of a local" {
     const source = "let x = 1;\nconsole.log(!x, -x, +x, ~x, typeof x, void x);\n";
     try expect_calls_in_order(source, &.{

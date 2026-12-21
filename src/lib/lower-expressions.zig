@@ -1326,7 +1326,9 @@ pub fn append_await_location(
 //
 // Appends code for `import(source, options)` into `destination`: a string literal source names a
 // module compiled into the program by its index (jsn_dynamic_import); any other source is resolved
-// by the runtime against the importing module's path (jsn_dynamic_import_specifier).
+// by the runtime against the importing module's path (jsn_dynamic_import_specifier). A source
+// phase call, `import.source(...)`, calls jsn_dynamic_import_source or
+// jsn_dynamic_import_source_specifier instead, which ask for the module's source object.
 //
 pub fn lower_import_call(
     gpa: Allocator,
@@ -1360,17 +1362,16 @@ pub fn lower_import_call(
         );
         const data = try lower_context.request_index_blob(gpa, function.module, request);
         try lower_context.load_blob_word(gpa, function, index, data);
-        try call(gpa, function, destination, "jsn_dynamic_import", &.{ index, specifier, options });
+        const name = if (fields.is_source_phase) "jsn_dynamic_import_source" else "jsn_dynamic_import";
+        try call(gpa, function, destination, name, &.{ index, specifier, options });
     } else {
         const data = try lower_context.module_index_blob(gpa, function.module);
         try lower_context.load_blob_word(gpa, function, index, data);
-        try call(
-            gpa,
-            function,
-            destination,
-            "jsn_dynamic_import_specifier",
-            &.{ index, specifier, options },
-        );
+        const name = if (fields.is_source_phase)
+            "jsn_dynamic_import_source_specifier"
+        else
+            "jsn_dynamic_import_specifier";
+        try call(gpa, function, destination, name, &.{ index, specifier, options });
     }
     release_slots(function, mark);
 }
