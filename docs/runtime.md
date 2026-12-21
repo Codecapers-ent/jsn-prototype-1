@@ -87,7 +87,7 @@ Every generator, async function, async generator and async module body runs on a
 The event loop follows Node's, which is built on libuv, so a program prints its lines in the order Node prints them. [async.md](async.md#the-event-loop) explains each turn in full.
 
 - **Microtasks.** Promise jobs and `queueMicrotask` callbacks wait in one queue. The runtime drains it after the module graph has evaluated, and after every timer and immediate callback.
-- **Timers.** `setTimeout` and `setInterval` timers with the same duration wait in one list, in the order they started. The lists wait in a heap ordered by their next expiry. Each turn runs every timer that is due, list by list, as Node does.
+- **Timers.** `setTimeout` and `setInterval` timers with the same duration wait in one list, in the order they started. The lists wait in a heap ordered by their next expiry. Each turn runs every timer that is due, list by list, as Node does. `refresh()` moves a timer to the end of its list from now; a timer refreshed from its own callback, which is in no list while the callback runs, is put back and kept, as Node's `listOnTimeout` keeps it, so it fires again.
 - **Immediates.** `setImmediate` callbacks run after the timers of each turn, in the order they were queued. Callbacks queued while immediates run wait for the next turn.
 - **Waiting.** When no timer is due and no immediate is queued, the loop sleeps until the next timer expires. The loop ends when no job, timer or immediate is left. A timer after `unref()` lets the loop end while it waits.
 - **Rejections.** A promise rejected with no handler once the microtask queue drains ends the program, with `Uncaught` and the reason on standard error and exit code 1.

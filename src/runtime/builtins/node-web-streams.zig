@@ -620,8 +620,19 @@ pub fn readable_error(rt: *Runtime, record: Value, reason: Value) Thrown!void {
     }
     set_field_text(rt, record, "state", "errored");
     set_field(rt, record, "storedError", reason);
+    try settle_stream_closed_promise(rt, record, reason);
     set_field(rt, record, "queue", node_shared.make_array(rt));
     set_field_number(rt, record, "queueTotalSize", 0);
+    // A byte stream keeps its readers' waiting reads, default and BYOB, as its
+    // pending pull-intos, so they reject here as ReadableStreamError rejects the
+    // read requests and read-into requests.
+    const pull_intos = field(rt, record, "pendingPullIntos");
+    if (value_module.is_object(pull_intos)) {
+        while (try list_length(rt, pull_intos) > 0) {
+            const request = try list_shift(rt, pull_intos);
+            reject_if_pending(rt, field(rt, request, "reject"), reason);
+        }
+    }
     set_field(rt, record, "pendingPullIntos", node_shared.make_array(rt));
     set_field(rt, record, "byobRequest", null_value);
     const reader_record = field(rt, record, "readerRecord");
@@ -648,6 +659,7 @@ pub fn readable_close(rt: *Runtime, record: Value) Thrown!void {
         return;
     }
     set_field_text(rt, record, "state", "closed");
+    try settle_stream_closed_promise(rt, record, null);
     const reader_record = field(rt, record, "readerRecord");
     if (reader_record != undefined_value) {
         const requests = field(rt, reader_record, "readRequests");
@@ -1099,6 +1111,60 @@ pub fn writable_desired_size(rt: *Runtime, record: Value) f64 {
 
 
 //
+// The promise of a stream's [[closedPromise]] record, which node's ReadableStream and
+// WritableStream materialize lazily for end-of-stream (stream[kIsClosedPromise]): pending
+// while the stream is open, fulfilled once it closed, and rejected, marked handled, with
+// the stored error once it errored. The record keeps it as streamClosedPromise. A
+// writable stream's close counts once its close algorithm settled, as node's state is
+// 'closed' only then. Undefined for a value that is not a stream of this module.
+//
+pub fn is_closed_promise(rt: *Runtime, class: Value, stream: Value) Thrown!Value {
+    if (!value_module.is_object(stream) or !value_module.is_object(class)) return undefined_value;
+    const state = define.slots_of(class)[0];
+    var record = try record_of(rt, state, "readables", stream);
+    var writable = false;
+    if (record == undefined_value) {
+        record = try record_of(rt, state, "writables", stream);
+        writable = true;
+    }
+    if (record == undefined_value) return undefined_value;
+    const cached = field(rt, record, "streamClosedPromise");
+    if (cached != undefined_value) return cached;
+    const made = promise.create_intrinsic_promise(rt);
+    const open = if (writable)
+        field_is_text(rt, record, "state", "writable") or field_is_text(rt, record, "state", "erroring") or
+            (field_is_text(rt, record, "state", "closed") and !field_bool(rt, record, "closeSettled"))
+    else
+        field_is_text(rt, record, "state", "readable");
+    if (!open) {
+        if (field_is_text(rt, record, "state", "closed")) {
+            promise.fulfill_promise(rt, made, undefined_value);
+        } else {
+            try mark_handled(rt, made);
+            promise.reject_promise(rt, made, field(rt, record, "storedError"));
+        }
+    }
+    set_field(rt, record, "streamClosedPromise", made);
+    return made;
+}
+
+//
+// Settles a stream's closedPromise record where node's readableStreamClose and
+// readableStreamError, and the writable stream's close and error, settle it: fulfilled
+// when `reason` is null, otherwise rejected with it and marked handled.
+//
+pub fn settle_stream_closed_promise(rt: *Runtime, record: Value, reason: ?Value) Thrown!void {
+    const cached = field(rt, record, "streamClosedPromise");
+    if (cached == undefined_value or !promise.is_pending(cached)) return;
+    if (reason) |failure| {
+        try mark_handled(rt, cached);
+        promise.reject_promise(rt, cached, failure);
+    } else {
+        promise.fulfill_promise(rt, cached, undefined_value);
+    }
+}
+
+//
 // Rejects `promise_value` with `reason` when it is still pending, as settling
 // an already settled promise does nothing in JavaScript.
 //
@@ -1131,6 +1197,7 @@ pub fn writable_error(rt: *Runtime, record: Value, reason: Value) Thrown!void {
     }
     set_field_text(rt, record, "state", "errored");
     set_field(rt, record, "storedError", reason);
+    try settle_stream_closed_promise(rt, record, reason);
     const queue = field(rt, record, "queue");
     while (try list_length(rt, queue) > 0) {
         const entry = try list_shift(rt, queue);
@@ -1353,6 +1420,8 @@ pub fn writable_close_fulfilled(rt: *Runtime, call: *const NativeCall) Thrown!Va
     const task = held_of(call);
     const record = field(rt, task, "record");
     assert(value_module.is_object(record));
+    set_field_bool(rt, record, "closeSettled", true);
+    try settle_stream_closed_promise(rt, record, null);
     const writer_record = field(rt, record, "writerRecord");
     if (writer_record != undefined_value) {
         const closed = field(rt, writer_record, "closedPromise");
@@ -1384,6 +1453,7 @@ pub fn writable_close_rejected(rt: *Runtime, record: Value, reason: Value) Throw
     assert(value_module.is_object(record));
     set_field_text(rt, record, "state", "errored");
     set_field(rt, record, "storedError", reason);
+    try settle_stream_closed_promise(rt, record, reason);
     const writer_record = field(rt, record, "writerRecord");
     if (writer_record != undefined_value) {
         const closed = field(rt, writer_record, "closedPromise");
@@ -2308,6 +2378,9 @@ pub fn readable_pipe_to(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     );
     set_field(rt, task, "writer", writer);
     set_field(rt, task, "writerRecord", writer_record);
+    // readableStreamPipeTo marks the source disturbed as soon as it has its reader and
+    // writer, before the first read.
+    set_field_bool(rt, record, "disturbed", true);
     if (signal != undefined_value) {
         set_field(rt, task, "signal", signal);
         const aborted = optional_property(rt, signal, "aborted") catch undefined_value;

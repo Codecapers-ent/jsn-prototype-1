@@ -105,3 +105,28 @@ test "setImmediate, clearImmediate and queueMicrotask" {
     try test_runtime.expect_value(test_runtime.call(rt, "clearImmediate", undefined_value, &.{immediate}), undefined_value);
     try test_runtime.expect_value(test_runtime.call(rt, "queueMicrotask", undefined_value, &.{callback}), undefined_value);
 }
+
+var refresh_count: u32 = 0;
+var refresh_handle: Value = undefined_value;
+
+fn refresh_from_callback(rt: *Runtime, call: *const @import("define.zig").NativeCall) runtime_state.Thrown!Value {
+    _ = call;
+    refresh_count += 1;
+    if (refresh_count < 3) {
+        const refresh = try object.get_property(rt, refresh_handle, object.key_from_bytes(rt, "refresh"));
+        _ = try function.call(rt, refresh, refresh_handle, &.{});
+    }
+    return undefined_value;
+}
+
+test "a timeout refreshed from its own callback fires again, as node's does" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    refresh_count = 0;
+    const callback = @import("define.zig").create_function(rt, refresh_from_callback, test_runtime.text(rt, ""), 0);
+    refresh_handle = try test_runtime.call_value(rt, "setTimeout", undefined_value, &.{ callback, test_runtime.number(1) });
+    try testing.expectEqual(@import("../event-loop.zig").Outcome.completed, @import("../event-loop.zig").run_event_loop(rt));
+    try testing.expectEqual(@as(u32, 3), refresh_count);
+}

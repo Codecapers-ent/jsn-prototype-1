@@ -25,7 +25,7 @@ flowchart LR
 
 ## How it works
 
-The module surface is `src/runtime/builtins/node-zlib.zig`. Each operation is one entry in a table giving its kind, class name, factory name and mode number; the synchronous, callback and stream forms all run the one operation over the whole input. A stream gathers its input chunks and gives the whole output when it ends, and callback work runs on the immediate queue, as the file and crypto callback work does. `flush`, `params`, `reset` and `close` are on a shared prototype between the operation classes and `Transform`, as node's `ZlibBase` and `Zlib` prototypes sit there; `params` sets the level and strategy the operation runs with.
+The module surface is `src/runtime/builtins/node-zlib.zig`. Each operation is one entry in a table giving its kind, class name, factory name and mode number; the synchronous, callback and stream forms all run the one operation over the whole input. A stream gathers its input chunks and gives the whole output when it ends, running the operation on the immediate queue so the output or an error comes in a later turn, as node's thread pool callback does, and callback work runs on the immediate queue, as the file and crypto callback work does. `flush`, `params`, `reset` and `close` are on a shared prototype between the operation classes and `Transform`, as node's `ZlibBase` and `Zlib` prototypes sit there; `params` sets the level and strategy the operation runs with.
 
 The algorithms are in three files that import only the standard library, so their tests run without the runtime:
 

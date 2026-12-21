@@ -1689,6 +1689,54 @@ test "web byte streams and BYOB reader" {
 // node defaults, bad parts and a missing file name throw, and an object URL
 // resolves back through node:buffer until revoked.
 //
+test "erroring a byte stream rejects its waiting default and BYOB reads" {
+    //
+    // The reads wait on an empty byte stream whose pull does nothing; the
+    // controller's error then rejects each with the error, as node's does.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const web = modules.export_of("node:stream/web", "default");
+    const readable_class = try web_property(rt, web, "ReadableStream");
+    const uint8_array = try node_shared.read_global(rt, "Uint8Array");
+    const byob_options = web_options(rt, &.{.{ .name = "mode", .value = web_text(rt, "byob") }});
+    for ([_]bool{ false, true }) |byob| {
+        const start = web_recorder(rt, "start", "record");
+        const stream = try web_new(rt, readable_class, &.{
+            web_options(rt, &.{
+                .{ .name = "type", .value = web_text(rt, "bytes") },
+                .{ .name = "start", .value = start },
+            }),
+        });
+        const reader = if (byob)
+            try web_call_method(rt, stream, "getReader", &.{byob_options})
+        else
+            try web_call_method(rt, stream, "getReader", &.{});
+        const view = try web_new(rt, uint8_array, &.{web_number(4)});
+        const read = if (byob)
+            try web_call_method(rt, reader, "read", &.{view})
+        else
+            try web_call_method(rt, reader, "read", &.{});
+        const seen = web_recorder(rt, "seen", "record");
+        const failed = web_recorder(rt, "failed", "record");
+        try web_watch(rt, read, seen, failed);
+        try web_drain(rt);
+        try testing.expectEqual(@as(u64, 0), try web_call_count(rt, failed));
+        const controller = try web_held_get(rt, start, "lastArg");
+        const failure = try web_error(rt, "terminated");
+        _ = try web_call_method(rt, controller, "error", &.{failure});
+        try web_drain(rt);
+        try testing.expectEqual(@as(u64, 0), try web_call_count(rt, seen));
+        try testing.expectEqual(@as(u64, 1), try web_call_count(rt, failed));
+        try testing.expectEqual(failure, try web_call_element(rt, failed, 0, 1));
+    }
+}
+
 test "Blob and File" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();

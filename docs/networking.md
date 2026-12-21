@@ -60,6 +60,16 @@ a time, because the stream serialises writes; the rest wait in the stream's
 buffer. The idle timer from `setTimeout` is unref'd and restarts on reads
 and writes.
 
+At the end of the peer's data a read pushes null and calls `read(0)`, as
+Node's `onStreamRead` does at `UV_EOF`, and nothing more: a socket that
+does not allow half open ends its write side when `'end'` is emitted, as a
+`Duplex` does, and autoDestroy destroys it once `'end'` and `'finish'` are
+both emitted. The final step only shuts the write side down and calls back,
+as Node's `_final` does, so a program that still reads buffered data, or
+destroys the socket with an error, after the peer closed sees the events
+Node's sockets give. A falsy `localAddress` binds nothing, as Node's
+`lookupAndConnect` checks it.
+
 Referenced sockets and listening servers keep the event loop alive;
 `unref` takes a socket or server out of that count and `ref` puts it back.
 The poll hook waits no longer than the next timer or immediate allows, and

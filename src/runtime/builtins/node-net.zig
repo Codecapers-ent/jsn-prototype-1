@@ -1186,11 +1186,9 @@ pub fn finish_socket_final(rt: *Runtime, holder: Value) Thrown!void {
     if (handle >= 0 and field_bool(rt, holder, "connected")) {
         _ = platform_module.socket_shutdown(&rt.platform, handle, false, true);
     }
+    // node's _final shuts the write side down and calls back. The socket is destroyed
+    // later by autoDestroy, once its readable side has emitted 'end' too.
     _ = try call_value(rt, callback, field(rt, holder, "socket"), &.{});
-    if (field_bool(rt, holder, "readEnded") and !field_bool(rt, holder, "allowHalfOpen")) {
-        const socket = field(rt, holder, "socket");
-        _ = try call_method(rt, socket, "destroy", &.{});
-    }
 }
 
 //
@@ -1319,15 +1317,13 @@ pub fn read_socket(rt: *Runtime, holder: Value) Thrown!void {
             return;
         }
         if (count == 0) {
+            // onStreamRead at end of file: push(null) and read(0). The write side ends
+            // when 'end' is emitted, for a socket that does not allow half open, and
+            // autoDestroy destroys the socket once both sides are done.
             set_field_bool(rt, holder, "readEnded", true);
             set_field_bool(rt, holder, "wantRead", false);
             _ = try call_method(rt, socket, "push", &.{null_value});
-            if (!field_bool(rt, holder, "allowHalfOpen")) {
-                _ = try call_method(rt, socket, "end", &.{});
-                if (field_bool(rt, holder, "writeEnded")) {
-                    _ = try call_method(rt, socket, "destroy", &.{});
-                }
-            }
+            _ = try call_method(rt, socket, "read", &.{value_module.from_number(0)});
             return;
         }
         const total = field_number(rt, holder, "bytesRead") + @as(f64, @floatFromInt(count));
@@ -2778,7 +2774,9 @@ pub fn socket_connect_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             set_field(rt, holder, "lookup", lookup);
         }
         const local_address = try property(rt, options, "localAddress");
-        if (local_address != undefined_value) {
+        // lookupAndConnect: `if (localAddress && !isIP(localAddress))`, so a falsy
+        // localAddress, such as the null a Client passes, binds nothing.
+        if (conversions.to_boolean(local_address)) {
             var valid = false;
             if (value_module.is_string(local_address)) {
                 var local_bytes = text_bytes(rt, local_address);

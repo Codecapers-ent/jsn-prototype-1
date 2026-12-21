@@ -2803,6 +2803,10 @@ fn unique_server(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thr
     _ = try node_shared.array_push(rt, values, text(rt, "a"));
     _ = try node_shared.array_push(rt, values, text(rt, "b"));
     _ = try node_shared.call_method(rt, res, "setHeader", &.{ text(rt, "x-dup"), values });
+    const cookies = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, cookies, text(rt, "c=1"));
+    _ = try node_shared.array_push(rt, cookies, text(rt, "d=2"));
+    _ = try node_shared.call_method(rt, res, "setHeader", &.{ text(rt, "set-cookie"), cookies });
     _ = try node_shared.call_method(rt, res, "end", &.{});
     return undefined_value;
 }
@@ -2819,6 +2823,8 @@ fn unique_response(rt: *Runtime, call: *const define.NativeCall) runtime_state.T
     const raw = try prop(rt, res, "rawHeaders");
     try push_log(rt, state, try node_shared.array_at(rt, raw, 0));
     try push_log(rt, state, try prop(rt, try prop(rt, res, "headers"), "x-dup"));
+    const cookies = try prop(rt, try prop(rt, res, "headers"), "set-cookie");
+    try push_log(rt, state, try node_shared.call_method(rt, cookies, "join", &.{text(rt, ",")}));
     _ = try node_shared.call_method(rt, res, "resume", &.{});
     const on_end = node_shared.make_plain_function(rt, unique_end, "", 0, state);
     _ = try node_shared.call_method(rt, res, "on", &.{ text(rt, "end"), on_end });
@@ -2851,6 +2857,7 @@ test "uniqueHeaders joins a repeated header's values into one line as node's doe
     //
     // The server's and the request's uniqueHeaders take mixed-case names, which they
     // lower-case, and a header named there is sent once with its values joined by "; ".
+    // A set-cookie array is not joined: each value goes on a line of its own.
     //
     var harness: Harness = undefined;
     try harness.init();
@@ -2867,5 +2874,5 @@ test "uniqueHeaders joins a repeated header's values into one line as node's doe
     try harness.run_loop();
     const logged = try harness.log_text();
     defer testing.allocator.free(logged);
-    try testing.expectEqualStrings("x-dup,a; b", logged);
+    try testing.expectEqualStrings("x-dup,a; b,c=1,d=2", logged);
 }

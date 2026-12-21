@@ -1017,6 +1017,9 @@ pub fn make_readable_record(
     set_field_bool(rt, record, "needReadable", false);
     set_field_bool(rt, record, "emittedReadable", false);
     set_field_bool(rt, record, "resumeScheduled", false);
+    set_field_bool(rt, record, "readableListening", false);
+    set_field_bool(rt, record, "hasPaused", false);
+    set_field_bool(rt, record, "paused", false);
     set_field_bool(rt, record, "disturbed", false);
     set_field_bool(rt, record, "didRead", false);
     set_field_bool(rt, record, "aborted", false);
@@ -1474,11 +1477,10 @@ pub fn destroy_callback(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const holder = field(rt, task, "holder");
     const callback = field(rt, task, "callback");
     assert(value_module.is_object(holder));
-    var given = argument(call, 0);
-    if (value_module.is_nullish(given)) {
-        given = field(rt, task, "error");
-    }
-    try finish_destroy(rt, state, holder, given, callback);
+    // onDestroy(err) goes by the error _destroy called back with: a _destroy that calls
+    // back with none, as IncomingMessage's does when nobody listens for 'error', ends the
+    // destroy without an 'error' event.
+    try finish_destroy(rt, state, holder, argument(call, 0), callback);
     return undefined_value;
 }
 
@@ -1518,6 +1520,10 @@ pub fn finish_destroy(
         const stream = field(rt, holder, "self");
         _ = try call_value(rt, callback, stream, &.{given});
     }
+    // onDestroy queues emitErrorCloseNT with the error _destroy called back with, so a
+    // destroy whose _destroy drops the error, as IncomingMessage's does when nobody
+    // listens for 'error', emits only 'close'.
+    set_field(rt, holder, "destroyError", given);
     try queue_action(rt, state, holder, "emitErrorClose");
     if (!field_bool(rt, holder, "drainQueuedWrites")) {
         const writable = writable_record(rt, holder);
@@ -1572,7 +1578,8 @@ pub fn fail_queued_writes(rt: *Runtime, state: Value, holder: Value) Thrown!void
 pub fn emit_error_close(rt: *Runtime, state: Value, holder: Value) Thrown!void {
     _ = state;
     assert(value_module.is_object(holder));
-    const errored = field(rt, holder, "errored");
+    var errored = field(rt, holder, "destroyError");
+    if (errored == undefined_value) errored = null_value;
     if (errored != null_value and !field_bool(rt, holder, "errorEmitted")) {
         set_field_bool(rt, holder, "errorEmitted", true);
         _ = try emit_event(rt, holder, "error", &.{errored});
@@ -1581,7 +1588,7 @@ pub fn emit_error_close(rt: *Runtime, state: Value, holder: Value) Thrown!void {
         set_field_bool(rt, holder, "closeEmitted", true);
         _ = try emit_event(rt, holder, "close", &.{});
     }
-    try call_end_callbacks(rt, holder, errored);
+    try call_end_callbacks(rt, holder, field(rt, holder, "errored"));
 }
 
 //
@@ -1655,6 +1662,7 @@ pub fn undestroy_stream(rt: *Runtime, holder: Value) Thrown!void {
     if (readable != undefined_value) {
         set_field_bool(rt, readable, "ended", false);
         set_field_bool(rt, readable, "endEmitted", false);
+        set_field_bool(rt, readable, "endScheduled", false);
         set_field_bool(rt, readable, "aborted", false);
     }
     const writable = writable_record(rt, holder);
@@ -2282,7 +2290,10 @@ pub fn maybe_emit_end(rt: *Runtime, state: Value, holder: Value) Thrown!void {
     if (field_bool(rt, record, "endEmitted")) {
         return;
     }
-    set_field_bool(rt, record, "endEmitted", true);
+    if (field_bool(rt, record, "endScheduled")) {
+        return;
+    }
+    set_field_bool(rt, record, "endScheduled", true);
     if (field_bool(rt, record, "needReadable") and !field_bool(rt, record, "emittedReadable")) {
         try queue_action(rt, state, holder, "emitReadable");
     }
@@ -2298,6 +2309,15 @@ pub fn emit_end(rt: *Runtime, state: Value, holder: Value) Thrown!void {
     assert(value_module.is_object(holder));
     const record = readable_record(rt, holder);
     if (record != undefined_value) {
+        // endReadableNT: emits 'end' only when the stream has not errored or closed in
+        // the meantime and no data came back with unshift.
+        set_field_bool(rt, record, "endScheduled", false);
+        if (field(rt, holder, "errored") != null_value or field_bool(rt, holder, "closeEmitted") or
+            field_bool(rt, record, "endEmitted") or field_number(rt, record, "length") > 0)
+        {
+            return;
+        }
+        set_field_bool(rt, record, "endEmitted", true);
         set_field_bool(rt, record, "disturbed", true);
     }
     _ = try emit_event(rt, holder, "end", &.{});
@@ -2391,14 +2411,19 @@ pub fn readable_resume(rt: *Runtime, state: Value, holder: Value) Thrown!void {
     assert(value_module.is_object(holder));
     const record = readable_record(rt, holder);
     assert(record != undefined_value);
-    if (field(rt, record, "flowing") == true_value) {
+    if (field_bool(rt, holder, "destroyed")) {
         return;
     }
-    set_field(rt, record, "flowing", true_value);
-    if (!field_bool(rt, record, "resumeScheduled")) {
-        set_field_bool(rt, record, "resumeScheduled", true);
-        try queue_action(rt, state, holder, "resumeFlow");
+    if (field(rt, record, "flowing") != true_value) {
+        // resume(): the stream flows only when nobody listens for 'readable'.
+        set_field(rt, record, "flowing", if (field_bool(rt, record, "readableListening")) false_value else true_value);
+        if (!field_bool(rt, record, "resumeScheduled")) {
+            set_field_bool(rt, record, "resumeScheduled", true);
+            try queue_action(rt, state, holder, "resumeFlow");
+        }
     }
+    set_field_bool(rt, record, "hasPaused", true);
+    set_field_bool(rt, record, "paused", false);
 }
 
 //
@@ -2409,11 +2434,12 @@ pub fn readable_pause(rt: *Runtime, holder: Value) Thrown!void {
     assert(value_module.is_object(holder));
     const record = readable_record(rt, holder);
     assert(record != undefined_value);
-    if (field(rt, record, "flowing") == false_value) {
-        return;
+    if (field(rt, record, "flowing") != false_value) {
+        set_field(rt, record, "flowing", false_value);
+        _ = try emit_event(rt, holder, "pause", &.{});
     }
-    set_field(rt, record, "flowing", false_value);
-    _ = try emit_event(rt, holder, "pause", &.{});
+    set_field_bool(rt, record, "hasPaused", true);
+    set_field_bool(rt, record, "paused", true);
 }
 
 //
@@ -3316,6 +3342,8 @@ pub fn run_task(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         try emit_finish(rt, state, holder);
     } else if (field_is_text(rt, task, "action", "emitReadable")) {
         try emit_readable(rt, state, holder);
+    } else if (field_is_text(rt, task, "action", "updateReadableListening")) {
+        try update_readable_listening(rt, state, holder);
     } else if (field_is_text(rt, task, "action", "emitEnd")) {
         try emit_end(rt, state, holder);
     } else if (field_is_text(rt, task, "action", "emitErrorClose")) {
@@ -3887,7 +3915,7 @@ pub fn readable_remove_listener_method(rt: *Runtime, call: *const NativeCall) Th
     const state = node_shared.state_of(call);
     const holder = try holder_from_call(rt, call);
     try emitter_remove_listener(rt, state, call.this, argument(call, 0), argument(call, 1));
-    try readable_listener_removed(rt, state, holder);
+    try readable_listener_removed(rt, state, holder, argument(call, 0));
     return call.this;
 }
 
@@ -3903,7 +3931,7 @@ pub fn readable_remove_all_method(rt: *Runtime, call: *const NativeCall) Thrown!
     const prototype = try property(rt, emitter, "prototype");
     const method = try property(rt, prototype, "removeAllListeners");
     _ = try call_value(rt, method, call.this, call.arguments);
-    try readable_listener_removed(rt, state, holder);
+    try readable_listener_removed(rt, state, holder, argument(call, 0));
     return call.this;
 }
 
@@ -3968,14 +3996,22 @@ pub fn readable_listener_added(
     if (record == undefined_value) {
         return;
     }
+    const stream = field(rt, holder, "self");
     if (value_module.is_string(event) and string.equals_latin1(rt, event, "data")) {
-        if (field(rt, record, "flowing") == null_value) {
+        // Readable.prototype.on('data'): resume() unless the stream was paused, with
+        // readableListening brought up to date so resume() does not flow while a
+        // 'readable' listener is there.
+        if (try listener_count(rt, stream, "readable") > 0) set_field_bool(rt, record, "readableListening", true);
+        if (field(rt, record, "flowing") != false_value) {
             try readable_resume(rt, state, holder);
         }
     } else if (value_module.is_string(event) and string.equals_latin1(rt, event, "readable")) {
-        if (field(rt, record, "flowing") == null_value) {
-            set_field(rt, record, "flowing", false_value);
+        if (field_bool(rt, record, "endEmitted") or field_bool(rt, record, "readableListening")) {
+            return;
         }
+        set_field_bool(rt, record, "readableListening", true);
+        set_field(rt, record, "flowing", false_value);
+        set_field_bool(rt, record, "emittedReadable", false);
         set_field_bool(rt, record, "needReadable", true);
         const mark = field_number(rt, record, "highWaterMark");
         if (field_number(rt, record, "length") < mark) {
@@ -3993,23 +4029,40 @@ pub fn readable_listener_added(
 // Pauses a readable stream whose data listeners are gone and which has no pipes,
 // as node pauses it when the last data listener is removed.
 //
-pub fn readable_listener_removed(rt: *Runtime, state: Value, holder: Value) Thrown!void {
-    _ = state;
+pub fn readable_listener_removed(rt: *Runtime, state: Value, holder: Value, event: Value) Thrown!void {
     assert(value_module.is_object(holder));
     const record = readable_record(rt, holder);
     if (record == undefined_value) {
         return;
     }
+    // Readable.prototype.removeListener and removeAllListeners: taking a 'readable'
+    // listener off (or every listener) brings readableListening up to date on the next
+    // tick, so a once('readable') cycle keeps working. Taking 'data' listeners off does
+    // not pause the stream.
+    if (event == undefined_value or (value_module.is_string(event) and string.equals_latin1(rt, event, "readable"))) {
+        try queue_action(rt, state, holder, "updateReadableListening");
+    }
+}
+
+//
+// updateReadableListening(self): readableListening from the listener count, then the
+// stream flows if a resume is pending, resumes if 'data' listeners are there, or drops
+// its flowing mode when nobody listens for 'readable' either.
+//
+pub fn update_readable_listening(rt: *Runtime, state: Value, holder: Value) Thrown!void {
+    const record = readable_record(rt, holder);
+    if (record == undefined_value) {
+        return;
+    }
     const stream = field(rt, holder, "self");
-    if (try listener_count(rt, stream, "data") > 0) {
-        return;
-    }
-    const records = pipe_records(rt, record);
-    if (try node_shared.array_length(rt, records) > 0) {
-        return;
-    }
-    if (field(rt, record, "flowing") == true_value) {
-        try readable_pause(rt, holder);
+    const listening = try listener_count(rt, stream, "readable") > 0;
+    set_field_bool(rt, record, "readableListening", listening);
+    if (field_bool(rt, record, "hasPaused") and !field_bool(rt, record, "paused") and field_bool(rt, record, "resumeScheduled")) {
+        set_field(rt, record, "flowing", true_value);
+    } else if (try listener_count(rt, stream, "data") > 0) {
+        try readable_resume(rt, state, holder);
+    } else if (!listening) {
+        set_field(rt, record, "flowing", null_value);
     }
 }
 
@@ -6476,12 +6529,18 @@ pub fn finished_stream(
     callback: Value,
 ) Thrown!Value {
     assert(value_module.is_object(state));
-    if (!try is_stream_like(rt, state, stream)) {
-        return throw_invalid_stream(rt, state, stream);
-    }
+    // eos validates the callback, then hands a web stream to eosWeb, before it asks
+    // whether the stream is a node stream.
     if (!is_function(callback)) {
         const expected = try text_array(rt, &.{"function"});
         return throw_invalid_arg_type(rt, state, "callback", expected, callback);
+    }
+    const closed_promise = try @import("node-web-streams.zig").is_closed_promise(rt, try node_shared.state_get(rt, state, "WebReadableStream"), stream);
+    if (closed_promise != undefined_value) {
+        return eos_web(rt, state, stream, options, callback, closed_promise);
+    }
+    if (!try is_stream_like(rt, state, stream)) {
+        return throw_invalid_stream(rt, state, stream);
     }
     const task = make_record(rt);
     set_field(rt, task, "state", state);
@@ -6531,6 +6590,85 @@ pub fn finished_stream(
     const cleanup = make_closure(rt, finished_cleanup, "", 0, task);
     try finished_check_initial(rt, state, task, holder);
     return cleanup;
+}
+
+//
+// eosWeb(stream, options, callback): calls the callback once, on the next tick after the
+// web stream's closed promise settles, with its rejection reason if it errored, or
+// with an AbortError when options.signal aborts first. Gives a cleanup that does
+// nothing, as node's nop. node binds the callback to an AsyncResource only when async
+// context tracking or hooks are on, which jsn's finished does not track.
+//
+pub fn eos_web(rt: *Runtime, state: Value, stream: Value, options: Value, callback: Value, closed_promise: Value) Thrown!Value {
+    const task = make_record(rt);
+    set_field(rt, task, "state", state);
+    set_field(rt, task, "stream", stream);
+    set_field(rt, task, "callback", callback);
+    set_field_bool(rt, task, "called", false);
+    set_field_bool(rt, task, "aborted", false);
+    set_field(rt, task, "disposable", undefined_value);
+    const signal = try option_of(rt, options, "signal");
+    if (conversions.to_boolean(signal)) {
+        set_field(rt, task, "signal", signal);
+        const abort = make_closure(rt, eos_web_abort, "", 0, task);
+        if (conversions.to_boolean(try optional_property(rt, signal, "aborted"))) {
+            const process = try node_shared.state_get(rt, state, "process");
+            _ = try call_method(rt, process, "nextTick", &.{abort});
+        } else {
+            const add_abort_listener = try node_shared.state_get(rt, state, "addAbortListener");
+            set_field(rt, task, "disposable", try call_value(rt, add_abort_listener, undefined_value, &.{ signal, abort }));
+        }
+    }
+    const resolver = make_closure(rt, eos_web_resolver, "", 1, task);
+    _ = try call_method(rt, closed_promise, "then", &.{ resolver, resolver });
+    return make_closure(rt, eos_web_nop, "nop", 0, task);
+}
+
+pub fn eos_web_nop(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    _ = rt;
+    _ = call;
+    return undefined_value;
+}
+
+//
+// The once-wrapped callback, which first disposes of the abort listener when there is
+// one, then calls the program's callback with the stream as this.
+//
+fn eos_web_call(rt: *Runtime, task: Value, arguments: []const Value) Thrown!void {
+    if (field_bool(rt, task, "called")) return;
+    set_field_bool(rt, task, "called", true);
+    const disposable = field(rt, task, "disposable");
+    if (disposable != undefined_value) {
+        const dispose = try object.get_property(rt, disposable, runtime_state.well_known_symbol(rt, .dispose));
+        _ = try call_value(rt, dispose, disposable, &.{});
+    }
+    _ = try call_value(rt, field(rt, task, "callback"), field(rt, task, "stream"), arguments);
+}
+
+pub fn eos_web_abort(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const task = held_of(call);
+    set_field_bool(rt, task, "aborted", true);
+    const made = try make_abort_error(rt);
+    try set_property(rt, made, "cause", try optional_property(rt, field(rt, task, "signal"), "reason"));
+    try eos_web_call(rt, task, &.{made});
+    return undefined_value;
+}
+
+pub fn eos_web_resolver(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const task = held_of(call);
+    if (field_bool(rt, task, "aborted")) return undefined_value;
+    const tick = make_record(rt);
+    set_field(rt, tick, "task", task);
+    set_field(rt, tick, "argument", argument(call, 0));
+    const process = try node_shared.state_get(rt, field(rt, task, "state"), "process");
+    _ = try call_method(rt, process, "nextTick", &.{make_closure(rt, eos_web_tick, "", 0, tick)});
+    return undefined_value;
+}
+
+pub fn eos_web_tick(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const tick = held_of(call);
+    try eos_web_call(rt, field(rt, tick, "task"), &.{field(rt, tick, "argument")});
+    return undefined_value;
 }
 
 //
@@ -9133,6 +9271,7 @@ pub fn evaluate_stream(rt: *Runtime, index: u64) Thrown!void {
     const state = node_shared.make_state(rt);
     const emitter = try node_modules.dependency_export(rt, index, 0, "EventEmitter");
     node_shared.state_set(rt, state, "EventEmitter", emitter);
+    node_shared.state_set(rt, state, "addAbortListener", try node_modules.dependency_export(rt, index, 0, "addAbortListener"));
     const error_names = [_][]const u8{
         "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE", "inspect",
         "validateAbortSignal",  "validateFunction",      "validateObject",
