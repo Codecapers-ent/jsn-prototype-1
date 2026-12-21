@@ -8,8 +8,9 @@ As of 21 December 2026, when work stopped at Ashley's word:
 
 - **Pushed:**
   - d3eab87, which added the what-changed pre-commit hook;
-  - the commit that turns the hook off again, brings this file up to date and adds the bans to CLAUDE.md (no skipping tests, and the direct-eval Test262 files named as banned tests);
-  - batch 1, described below.
+  - 56d205b, which turns the hook off again, brings this file up to date and adds the bans to CLAUDE.md (no skipping tests, and the direct-eval Test262 files named as banned tests);
+  - d6c6da0, batch 1, described below;
+  - 4274de4, which brings AGENTS.md in step with CLAUDE.md. Ashley's 8b088a4 asks for the two files to be changed together.
 - **The pre-commit hook is turned off.** `.githooks/pre-commit`, the scripts that installed and drove it, `what-changed.yaml`, `docs/what-changed.md` and what-changed in `mise.toml` are gone, and so is every local hook. Before every push, run every test in full by hand, as CLAUDE.md's "Run every test before every push" says.
 - **Thrown away:** half-done work, at Ashley's word, including the start of batch 2 (a resumable zlib inflater for WebSocket). Start batch 2 from the plan below.
 - **Completion with batch 1:** 96.0% (48962 of 51005 checks).
@@ -22,19 +23,21 @@ As of 21 December 2026, when work stopped at Ashley's word:
 | JavaScript conformance | 43365 of 45205 |
 | TypeScript | 2204 of 2272 |
 
-### CI failures still open
+### CI on main
 
-- **aarch64 Linux** (unit, smoke and performance jobs on d3eab87): `mise install` failed because what-changed 0.0.6, then in `mise.toml`, has no linux-arm64 release build. What-changed is out of `mise.toml` now, so this should clear; check the latest run.
-- **x86_64 macOS unit tests** (on d3eab87): two http2 tests that log both ends of a loopback connection saw events in another order.
-  - `node-http2-session.test.zig`, "a client and a server session exchange a request and a response…": the server stream's `finish` came before `localSettings` and `end`.
-  - `node-http2-binding.test.zig`, "informational headers, a push promise and trailers…": the server's first `settingsAck` came in a later read.
-  - 2c19d61, which passed on every platform, has the same code, so this looks like timing on the Intel Mac runner. `loopback_settle` and `loopback_read_more` in `node-net.zig` wait at most `loopback_wait_milliseconds` (100) for a program's own loopback bytes, as [networking.md](networking.md) explains.
-  - Find out whether that cap is reached or a write misses `loopback_note_written`, and fix the code, never the test.
+The last CI run read, on 4274de4, has every job green on all five platforms but one: the x86_64 macOS unit tests. The Linux compatibility job was still running when work stopped, so check its result first.
+
+- **aarch64 Linux:** green again. The jobs had failed on d3eab87 because `mise install` could not install what-changed 0.0.6, which has no linux-arm64 build. what-changed is out of `mise.toml` now.
+- **x86_64 macOS unit tests:** still failing, on d3eab87 and again on 4274de4, in two http2 tests that log both ends of a loopback connection:
+  - `node-http2-session.test.zig`, "a client and a server session exchange a request and a response…": the server stream's `finish` comes before `localSettings` and `end`;
+  - `node-http2-binding.test.zig`, "informational headers, a push promise and trailers…": the server's first `settingsAck` comes in a later read.
+
+  Two failures in a row mean this is no one-off. 2c19d61 passed with the same code, so it is timing on the Intel Mac runner. Look at `loopback_settle` and `loopback_read_more` in `node-net.zig`, which wait at most `loopback_wait_milliseconds` (100) for a program's own loopback bytes, as [networking.md](networking.md) explains. Find out whether that cap is reached or a write misses `loopback_note_written`, and fix the code, never the tests.
 - **what-changed 0.0.7:** Ashley started work on a release with a linux-arm64 build, then stopped it. There is no 0.0.7, and the hook is off, so nothing waits on it.
 
 ### Next steps, in order
 
-1. Check the CI run of the last push. If any job fails, fix the cause in the code, run every test, push again and repeat until every job on all five platforms is green.
+1. Fix the x86_64 macOS http2 ordering described above, run every test, push, and repeat until every job on all five platforms is green.
 2. Do batch 2, the 10 items listed below, following the method of working.
 
 ### Batch 1
