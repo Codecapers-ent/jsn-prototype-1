@@ -92,8 +92,16 @@ sent itself, and every poll and read sees what it sees on Linux:
 - a connect to a listener of the program counts on the listener (`loopbackConnects`) and
   marks the connecting socket (`loopbackConnecting`);
 - after the poll, `loopback_settle` polls again until each socket that awaits the program's
-  own bytes, connect or accept is ready, and `read_socket` waits for the rest of those bytes
-  before it stops reading (`loopback_read_more`).
+  own bytes, connect or accept is ready;
+- after a read, `read_socket` waits for the rest of the bytes the program wrote to the socket
+  and reads them into the same chunk while the buffer has room (`loopback_fill`), since a
+  Linux read takes them all at once. macOS can deliver them a segment at a time, and a
+  consumer that handles a chunk at a time, such as an http2 session that drains its ticks
+  after each chunk, would otherwise see the rest after the ticks the first part queued. An
+  end of file or error found there is kept in the holder (`loopbackHeld`,
+  `loopbackHeldResult`) and handled after the chunk, as the next read would find it;
+- after a read found no more data, `read_socket` waits for the rest of those bytes before
+  it stops reading (`loopback_read_more`).
 
 Each wait gives up after `loopback_wait_milliseconds` (100), which only a miscount reaches.
 Data from another process is not waited for, as on every system.

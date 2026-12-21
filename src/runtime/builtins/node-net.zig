@@ -1289,7 +1289,18 @@ pub fn read_socket(rt: *Runtime, holder: Value) Thrown!void {
     assert(handle >= 0);
     var buffer: [65536]u8 = undefined;
     while (field_bool(rt, holder, "wantRead") and !field_bool(rt, holder, "closed")) {
-        const count = platform_module.socket_read(&rt.platform, handle, &buffer);
+        var count: i64 = undefined;
+        if (field_bool(rt, holder, "loopbackHeld")) {
+            // The end of file or error loopback_fill read after the last chunk's bytes,
+            // handled now, after that chunk, as the next read would have found it.
+            count = @intFromFloat(field_number(rt, holder, "loopbackHeldResult"));
+            set_field_bool(rt, holder, "loopbackHeld", false);
+        } else {
+            count = platform_module.socket_read(&rt.platform, handle, &buffer);
+            if (count > 0) {
+                count = @intCast(loopback_fill(rt, holder, handle, &buffer, @intCast(count)));
+            }
+        }
         if (count < 0) {
             const code: i32 = @intCast(-count);
             if (errno_number(rt, code) == 11) {
@@ -2164,6 +2175,59 @@ pub fn loopback_settle(rt: *Runtime, polls: []platform_module.SocketPoll, owners
         }
         _ = platform_module.socket_poll(&rt.platform, polls, 1);
     }
+}
+
+//
+// After a read put `first` bytes in `buffer`, waits for no longer than
+// loopback_wait_milliseconds for the rest of what this program wrote to `holder` and reads it
+// into the same buffer, while there is room, and returns how many bytes the buffer holds.
+// On Linux one read takes every byte the program wrote before it, so a consumer that handles
+// a chunk at a time, such as an http2 session draining its ticks after each, sees them in
+// one chunk; on macOS those bytes can arrive a segment at a time, and without this the rest
+// would come in a later chunk, after the ticks the first chunk queued. An end of file or an
+// error read here is held in the holder (`loopbackHeld`, `loopbackHeldResult`) for
+// read_socket to handle after this chunk.
+//
+pub fn loopback_fill(rt: *Runtime, holder: Value, handle: i64, buffer: []u8, first: usize) usize {
+    assert(value_module.is_object(holder));
+    assert(first > 0 and first <= buffer.len);
+    if (!loopback_wait(rt)) {
+        return first;
+    }
+    return loopback_fill_from(rt, holder, handle, buffer, first);
+}
+
+//
+// The wait and the reads of loopback_fill, on any system. pub so the tests can run it where
+// loopback_wait is false, since a socket on Linux holds every byte it was sent at once.
+//
+pub fn loopback_fill_from(rt: *Runtime, holder: Value, handle: i64, buffer: []u8, first: usize) usize {
+    assert(value_module.is_object(holder));
+    assert(first > 0 and first <= buffer.len);
+    var count = first;
+    var polls = [_]platform_module.SocketPoll{.{ .handle = handle, .wanted = platform_module.socket_poll_read, .ready = 0 }};
+    const started = platform_module.monotonic_nanoseconds(&rt.platform);
+    while (count < buffer.len and loopback_pending(rt, holder) > @as(f64, @floatFromInt(count))) {
+        _ = platform_module.socket_poll(&rt.platform, &polls, 1);
+        if (polls[0].ready != 0) {
+            const more = platform_module.socket_read(&rt.platform, handle, buffer[count..]);
+            if (more > 0) {
+                count += @intCast(more);
+                continue;
+            }
+            if (more == 0 or errno_number(rt, @intCast(-more)) != 11) {
+                set_field_bool(rt, holder, "loopbackHeld", true);
+                set_field_number(rt, holder, "loopbackHeldResult", @floatFromInt(more));
+                return count;
+            }
+        }
+        const now = platform_module.monotonic_nanoseconds(&rt.platform);
+        if (now - started > loopback_wait_milliseconds * std.time.ns_per_ms) {
+            return count;
+        }
+    }
+    assert(count <= buffer.len);
+    return count;
 }
 
 //
