@@ -6,7 +6,7 @@ It checks two sets of tests:
 
 - The [test262-parser-tests](https://github.com/tc39/test262-parser-tests) package. Each `pass` and `pass-explicit` file that acorn accepts as a module must print acorn's exact tree, and each `fail` and `early` file that acorn rejects as a module must be rejected.
 - The `test/language` and `test/built-ins` folders of [Test262](https://github.com/tc39/test262). A file whose frontmatter has `negative: phase: parse` must be rejected, and every other file must be accepted. A file whose flags hold `noStrict` or `raw` runs only as a script, and a file whose features come after ECMAScript 2025 tests syntax that jsn leaves out, so both are skipped. A file without the `module` flag is a script test, so it is skipped when acorn, parsing it as a module, disagrees with its expected result, such as a script that names a variable `await`.
-- In both sets, a file that must be accepted is skipped, not failed, when the one error jsn gives is its own refusal of direct eval, word for word: `<file>:<line>:<column>: eval is not supported: jsn compiles programs ahead of time`. jsn refuses direct eval on purpose ([CLAUDE.md](../CLAUDE.md), "No dynamically compiled code"), so these files test a feature jsn leaves out. Any other error, a second line of output, or an eval refusal in a file that must be rejected still fails. The skipped files are listed in `skipped.txt` with the reason "direct eval, which jsn refuses on purpose".
+- In both sets, a file that must be accepted and calls eval directly is a **banned test**, not a skipped one, because direct eval is banned in jsn ([CLAUDE.md](../CLAUDE.md), "No dynamically compiled code" and "Skipping tests is banned"). It counts as banned only when the one error jsn gives is its own refusal, word for word: `<file>:<line>:<column>: eval is not supported: jsn compiles programs ahead of time`. Any other error, a second line of output, or an eval refusal in a file that must be rejected still fails. The banned tests are counted in their own column and listed in `banned.txt` with the reason "calls eval directly, which is banned in jsn".
 
 ```sh
 mkdir -p /tmp/acorncheck && npm install --prefix /tmp/acorncheck acorn test262-parser-tests
@@ -31,5 +31,6 @@ It prints the passed, failed and skipped count of each group, then the failure c
 | `results.tsv` | One line for each file checked: `PASS` or `FAIL`, the group, the path and, for a failure, the reason, separated by tabs. |
 | `failures.txt` | The group, path and reason of each failed file, sorted by path. |
 | `skipped.txt` | One line for each file left out, with the reason. |
+| `banned.txt` | One line for each banned test, a file that calls eval directly, with the reason. |
 
 It exits with code 0 and prints `PASS` when every file checked gave the expected result, and exits with code 1 and prints `FAIL` with the number of failed files otherwise.

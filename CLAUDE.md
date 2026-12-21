@@ -34,6 +34,17 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, whet
 
 New work on jsn adds no legacy or deprecated feature of any language or platform jsn compiles: nothing that its own specification or documentation calls legacy, deprecated or kept only for old code. That covers the rest of Node.js's deprecations, which the section above lists, ECMAScript's legacy features, such as those of Annex B ("Additional ECMAScript Features for Web Browsers") that jsn does not have yet, and TypeScript's legacy and deprecated features, such as `experimentalDecorators` and `emitDecoratorMetadata`, decorators on parameters, the `module` keyword for a namespace and options TypeScript 6 deprecates. Implement the current feature that replaces one instead, such as ECMAScript's decorators. Leave such items out of the compatibility checklists rather than counting them as failures, and list each in the "Left out because they are legacy" table in `docs/scope.md`. This rule is for new work: a legacy feature jsn already has stays as it is, so don't take one out.
 
+## Skipping tests is banned
+
+Never skip a test to make a run pass. That rules out:
+
+- marking a test skipped or disabling it;
+- filtering failures out of a checklist or a suite;
+- taking a test, a check or a hook target out of a run;
+- letting a step stop running a test it ran before.
+
+A failing test is fixed in the code it tests. A test of a feature this file bans, such as a Test262 file that calls eval directly, is a banned test, not a skipped one. The parser check lists those files as banned, only when jsn's one error is its exact "eval is not supported" refusal.
+
 ## Keep the JavaScript and TypeScript parsers in sync
 
 jsn has two parsers: the JavaScript parser (`src/lib/parser.zig` and the `src/lib/parse-*.zig` files) and the TypeScript parser (`src/lib/ts-parser.zig` and the `src/lib/ts-parse-*.zig` files), which started as a copy of the JavaScript one. When a change to either parser also fits the other, such as a bug fix, a new JavaScript feature or a better error message, make the same change in both parsers, with their tests and docs, in the same commit, so the two stay in sync. Only changes that belong to one language alone, such as erasing TypeScript's types, go in one parser.
@@ -71,9 +82,19 @@ zig build test-file -Dtest-files=src/runtime/builtins/node-stream.test.zig,src/r
 
 `-Dtest-file=<path>` names one file, and `-Dtest-filter=<text>` runs only the tests whose names hold the text, for one failing test. Measured on the development machine, 18 December 2026, with `-j1`: the first build of the two-file binary above took about 75 seconds and an edit to `node-stream.test.zig` and a rerun took about 44 seconds, because the test files import much of the runtime and that module is recompiled. Only the named files' own tests run, unless `-Dtest-filter` names others. The full unit suite, `zig build test`, is for verifying a batch before it is reported ready to push, not for iteration: run the focused files while fixing, then the full suite once for the batch.
 
-## Run the changed tests before every commit
+## Run every test before every push
 
-Every commit goes through the pre-commit hook in `.githooks/pre-commit`, which runs `scripts/run-changed.sh`: it asks [what-changed](docs/what-changed.md) which build and test targets watch a file that changed since they last passed, runs each one, and refuses the commit when one fails. The targets are every test that runs locally: the compile, the unit tests, the coverage check (at least 90% of `src/`, as CI requires), the smoke tests, the performance tests, the parser check (which skips a Test262 file only when jsn's one error is its exact "eval is not supported" refusal of direct eval, and fails on any other error), the compatibility checklists and the JavaScript conformance checklist. Set it up once in each clone with `mise install` and `scripts/install-hooks.sh`, which links the hook into the clone's hooks directory without changing git's configuration. Don't bypass it with `--no-verify`. Each target's command ends with `&& what-changed baseline capture <target>`, so a baseline is recorded only when its target passed; never capture one by hand for a target that did not run and pass. When you add a test script or a folder of tests, add its paths to `what-changed.yaml` under the target that runs it, or add a target and its command in `scripts/run-changed.sh`, and keep [docs/what-changed.md](docs/what-changed.md) up to date.
+The what-changed pre-commit hook is turned off, at Ashley's word on 21 December 2026, and its files are gone. Before a batch is committed and pushed, run every local test in full and push only when all of them pass:
+
+- `zig build`;
+- the full unit suite, `scripts/test-unit.sh tmp/unit-tests`;
+- the coverage check, `CI=true scripts/test-coverage.sh tmp/coverage`, which must print `PASS: Coverage` (at least 90% of `src/`, as CI requires);
+- the smoke tests, `scripts/test-examples.sh zig-out/bin/jsn tmp/examples`;
+- the performance tests;
+- the parser check, `scripts/check-test262-parser.sh`, where a Test262 file that calls eval directly is a banned test, counted only when jsn's one error is its exact "eval is not supported" refusal, and any other error fails;
+- the compatibility checklists and the JavaScript conformance checklist.
+
+[docs/testing.md](docs/testing.md) gives each command. Never push with a test failing or not run.
 
 ## Handover
 

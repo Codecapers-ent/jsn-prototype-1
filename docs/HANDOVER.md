@@ -4,63 +4,141 @@ This file is for the next agent who picks up jsn's work toward 100% completion. 
 
 ## Where things stand
 
-As of 20 December 2026:
+As of 21 December 2026, when work stopped at Ashley's word:
 
-- **main:** CI green on every job at 2c19d61.
-- **Completion:** 96.0% (48958 of 51005 checks).
+- **Pushed:**
+  - d3eab87, which added the what-changed pre-commit hook;
+  - the commit that turns the hook off again, brings this file up to date and adds the bans to CLAUDE.md (no skipping tests, and the direct-eval Test262 files named as banned tests);
+  - batch 1, described below.
+- **The pre-commit hook is turned off.** `.githooks/pre-commit`, the scripts that installed and drove it, `what-changed.yaml`, `docs/what-changed.md` and what-changed in `mise.toml` are gone, and so is every local hook. Before every push, run every test in full by hand, as CLAUDE.md's "Run every test before every push" says.
+- **Thrown away:** half-done work, at Ashley's word, including the start of batch 2 (a resumable zlib inflater for WebSocket). Start batch 2 from the plan below.
+- **Completion with batch 1:** 96.0% (48962 of 51005 checks).
 
 | Checklist | Passed |
 | --- | --- |
 | ESM | 933 of 933 |
 | Stdlib | 909 of 909 |
-| Node | 1547 of 1686 (1551 with batch 1) |
+| Node | 1551 of 1686 |
 | JavaScript conformance | 43365 of 45205 |
 | TypeScript | 2204 of 2272 |
 
-- **This commit:** sets up [what-changed](what-changed.md) and the pre-commit hook.
-- **Batch 1:** fetch, the Request global and undici's dispatcher, translated from undici 8.14.1. It passes the full unit suite, coverage (90.05%), the smoke tests and the checklists locally, and it is the next commit.
+### CI failures still open
+
+- **aarch64 Linux** (unit, smoke and performance jobs on d3eab87): `mise install` failed because what-changed 0.0.6, then in `mise.toml`, has no linux-arm64 release build. What-changed is out of `mise.toml` now, so this should clear; check the latest run.
+- **x86_64 macOS unit tests** (on d3eab87): two http2 tests that log both ends of a loopback connection saw events in another order.
+  - `node-http2-session.test.zig`, "a client and a server session exchange a request and a response…": the server stream's `finish` came before `localSettings` and `end`.
+  - `node-http2-binding.test.zig`, "informational headers, a push promise and trailers…": the server's first `settingsAck` came in a later read.
+  - 2c19d61, which passed on every platform, has the same code, so this looks like timing on the Intel Mac runner. `loopback_settle` and `loopback_read_more` in `node-net.zig` wait at most `loopback_wait_milliseconds` (100) for a program's own loopback bytes, as [networking.md](networking.md) explains.
+  - Find out whether that cap is reached or a write misses `loopback_note_written`, and fix the code, never the test.
+- **what-changed 0.0.7:** Ashley started work on a release with a linux-arm64 build, then stopped it. There is no 0.0.7, and the hook is off, so nothing waits on it.
+
+### Next steps, in order
+
+1. Check the CI run of the last push. If any job fails, fix the cause in the code, run every test, push again and repeat until every job on all five platforms is green.
+2. Do batch 2, the 10 items listed below, following the method of working.
+
+### Batch 1
+
+fetch, the Request global and undici's dispatcher, translated from undici 8.14.1:
+
+- **Code:** `node-fetch-index.zig`, `node-fetch-request.zig`, `node-fetch-sri.zig` and the `node-undici*.zig` files. These cover util, request, timers, connect, Client, the HTTP/1.1 client, Pool, Agent, compose, the legacy handler wrapper and the error classes. [fetch.md](fetch.md) explains them.
+- **Node items now passing:** `fetch`, `Request`, "Behaviour: fetch, Response and Blob" and "Behaviour: an HTTP server and client".
+- **Fixes to other modules, each faithful to node:**
+  - streams: `'readable'` and `'data'` listener rules, end scheduling, and `finished` on web streams;
+  - net: end of input;
+  - timers: a timeout refreshed from its own callback fires again;
+  - http: a set-cookie array goes out one line per value;
+  - zlib: a stream's flush finishes in a later turn;
+  - web streams: erroring a byte stream rejects its waiting reads.
 
 ## The rules for every batch
 
 - **Size:** a batch is exactly 10 checklist items. Do one batch at a time, and don't start the next while one is in CI.
 - **Before each commit:** run the full unit suite with `scripts/test-unit.sh tmp/unit-tests` and coverage with `CI=true scripts/test-coverage.sh tmp/coverage`, which must print `PASS: Coverage` (at least 90%).
-- **Committing:** commit only through the pre-commit hook. Never use `--no-verify`, and never capture a what-changed baseline by hand.
+- **Testing before a push:** the pre-commit hook is turned off, so run every test in full by hand before each push (the list is in CLAUDE.md, "Run every test before every push"). Never push with a test failing or not run.
 - **Pushing:** work on main only, with no branches, no pull requests and a flat history. Run `git fetch origin main && git rebase origin/main`, then `git push origin HEAD:main`. Never merge, force-push or use git revert.
 - **After pushing:** watch the CI run until every job is green, then update this file in the next batch's commit.
 - **Commit messages** end with the `Co-Authored-By` line that the session's instructions give.
 - **Workflows:** never change anything in `.github/workflows`. If a CI fix seems to need a workflow change, stop and ask instead.
 - **Making things pass:** fix the code, never the tests or the checks. No hacks, workarounds or faked results.
-- **CLAUDE.md:** follow all of it, in particular:
-  - Every Node.js module is a faithful translation of node v26.15.0's `lib/`; undici 8.14.1 is the version for fetch.
-  - No eval or other dynamically compiled code.
-  - **No FFI:** no `node:ffi`, dlopen layer or native call trampolines, not even as groundwork.
-  - No embedded JavaScript, and no compiler code in the runtime.
-  - Leave out what is deprecated or legacy.
-  - Keep the two parsers in sync.
-  - Document every feature in `docs/`, with Mermaid for diagrams.
+- **The method and the bans:** follow the method of working and every ban below.
+
+## Method of working
+
+Work through one batch at a time, in these steps. Do not skip or shorten any of them.
+
+1. **Pick the batch.** Take the next 10 failing items from the checklist results (`tmp/compat-node/results.tsv` after a local run, or the list under "The next 10 items" below). Write them down in this file before starting.
+2. **Read the source you are translating.** For a node module, that is node v26.15.0's own JavaScript in `lib/`, and for fetch and WebSocket it is undici 8.14.1. Where that code calls into C++ (`internalBinding`), read what the C++ does.
+3. **Translate it faithfully into Zig**, as CLAUDE.md says:
+   - Keep each function's branches, argument checks, conversions and defaults in the same order.
+   - Use the same error classes, codes and messages, and emit the same events, warnings and callbacks in the same order.
+   - Don't simplify, skip, reorder or approximate anything, don't write a module from the documentation, and don't silently ignore an option.
+   - Where a rule in CLAUDE.md forces a departure, note it in a comment at that place and in the module's doc.
+4. **Check the behaviour against real node:**
+   - Write a small reference program that covers the items' normal cases, error cases and edge cases, and run it with node v26.15.0.
+   - Compile the same program with `zig-out/bin/jsn prog.mjs out`, run `./out`, and compare the output line for line.
+   - Fix jsn until the two outputs match, and never change the program to hide a difference.
+   - A difference that comes from another module (streams, net, http, zlib and so on) is a bug in that module: fix it there, faithfully to node's source, with its own test.
+5. **Write unit tests**, with the expected output taken from node's run:
+   - Put them in the module's `*.test.zig`.
+   - Import each new test file from its module with `test { _ = @import(...); }`.
+   - Cover the new code well enough that the total stays at 90% or more.
+6. **Document it.** Add the feature to `docs/`, explaining how it works, where the code is and what to know before changing it, and link it from [how-it-works.md](how-it-works.md) or [runtime.md](runtime.md). Diagrams are Mermaid.
+7. **Run everything before committing.** While you work, you may test single files with `zig build test-file`. Before the commit you must run, in full:
+   - the full unit suite: `scripts/test-unit.sh tmp/unit-tests`, which must print `PASS`;
+   - coverage: `CI=true scripts/test-coverage.sh tmp/coverage`, which must print `PASS: Coverage`;
+   - the smoke tests, the performance tests, the parser check, the compatibility checklists and conformance.
+   A quick or partial run is never enough before a push.
+8. **Update this file** with the new completion figures, what the batch did, the next 10 items and any new known problems.
+9. **Commit.** There is no hook, so the runs in step 7 are the check. If any of them failed, fix the code and run them all again before committing.
+10. **Push** with `git fetch origin main && git rebase origin/main`, then `git push origin HEAD:main`.
+11. **Watch CI** until every job on every platform is green. If a job fails, fix the cause in a new commit, run every test again, and push again. Don't start the next batch until CI is green.
+
+## What is banned
+
+[CLAUDE.md](../CLAUDE.md) is the source for the rules on the code, and this list must stay in step with it. If the two ever differ, CLAUDE.md wins: fix this file.
+
+From CLAUDE.md:
+
+- **Dynamically compiled code:** no `eval`, no `Function` or `new Function` with code strings, and no `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction` constructors. That also rules out any interpreter, JIT, run-time parser, writing machine code into memory, making memory executable, or importing functions for that. Each such call stays an error, and its compatibility checks are left out.
+- **FFI:** no `node:ffi`, no `dlopen`, `dlsym` or `LoadLibrary` layer, no native call or callback trampolines, and no dynamically linked executables, not even as groundwork. `process.dlopen` falls under this.
+- **Embedded JavaScript:** no JavaScript or TypeScript source text built into the compiler, the runtime or a compiled program. That means no `@embedFile` of `.js` or `.ts` files and no string literals holding source to parse. Everything is written in Zig or compiled ahead of time to native code.
+- **Compiler code in a generated binary:** none. The runtime in `src/runtime/` must never import from `src/main.zig` or `src/lib/`.
+- **Embedding the runtime in the compiler:** never. It is its own library file per processor in `zig-out/lib/`, and a compiler with no library file beside it stops.
+- **Deprecated Node.js APIs:** anything Node.js v26 deprecates is left out (for example `node:punycode`, `module.parent` and `require.extensions`). Such items are listed in `docs/scope.md`.
+- **Legacy features:** no new legacy or deprecated features of any language jsn compiles, such as Annex B additions, TypeScript's `experimentalDecorators`, parameter decorators and the `module` keyword for namespaces. Such items are listed in `docs/scope.md`.
+- **Unfaithful translations:** a Node.js module is never written from the documentation, simplified or approximated.
+- **Parsers out of step:** never change one of the two parsers without the other when the change fits both.
+- **Undocumented features:** never add a feature without documenting it in `docs/`.
+- **Skipping tests:** never skip a test to make a run pass. That rules out marking a test skipped or disabling it, filtering failures out of a checklist or a suite, and taking a test, a check or a hook target out of a run. Fix the code it tests. The direct-eval Test262 files are banned tests, not skipped ones, because direct eval itself is banned.
+- **Pushing untested work:** never push before every test has run in full and passed. The pre-commit hook that used to enforce this is turned off, so nothing stops a push but you.
+
+From Ashley, for this project:
+
+- **Workflows:** never change anything in `.github/workflows`. If a CI fix seems to need a workflow change, stop and ask.
+- **Hacks:** no hacks, workarounds, faked results or tests changed to pass. Fix the code, never the tests or the checks.
+- **Branches and history:** no branches and no pull requests. Push to main only, keep the history flat, and never merge, force-push or `git revert`.
+- **Unready pushes:** never push code you know fails, and never leave finished work unpushed.
+- **Batch size:** never do more than one batch of exactly 10 items at a time, and never start the next batch while one is in CI.
+- **Coverage:** never push without the full unit suite passing and coverage at 90% or more.
+- **Questions:** don't stop to ask questions that can be settled from the repository, this file or CLAUDE.md. Decide and keep going.
 
 ## Setting up a clone
 
-1. Run `mise install` and then `scripts/install-hooks.sh`, which symlinks `.githooks/pre-commit` into the clone. Never run `git config core.hooksPath`.
+1. Run `mise install`, which installs Zig, the one tool `mise.toml` pins.
 2. Install node v26.15.0 and put it on the PATH. The checklists and the conformance run compare against it.
 3. Run `zig build`.
 
-The hook runs `scripts/run-changed.sh`, which runs each target that watches a changed file:
+There is no pre-commit hook to install. It was turned off on 21 December 2026. Run every test before every push, as CLAUDE.md says. The full set takes about an hour and a half, since conformance alone takes about 20 minutes on four CPUs.
 
-- compile, the unit tests and coverage;
-- the smoke tests and the performance tests;
-- the parser check;
-- the compatibility checklists and conformance.
+## The parser check and the banned eval tests
 
-[what-changed.md](what-changed.md) lists the targets and the files each one watches. The first commit in a fresh clone runs every target, which takes about an hour, since conformance alone takes about 20 minutes on four CPUs.
+The parser check, `scripts/check-test262-parser.sh`, used to fail on 527 Test262 files that call eval directly. Direct eval is banned in jsn, so those files are **banned tests**: Ashley's ruling is that they are banned, not skipped. They don't break the ban on skipping tests.
 
-## The parser check and eval
-
-The parser check, `scripts/check-test262-parser.sh`, used to fail on 527 Test262 files that call eval directly, because jsn refuses direct eval on purpose. Ashley chose option 1:
-
-- A file that must be accepted is skipped only when jsn's one error is its exact message, `<file>:<line>:<column>: eval is not supported: jsn compiles programs ahead of time`.
+- A file that must be accepted counts as a banned test only when jsn's one error is its exact message, `<file>:<line>:<column>: eval is not supported: jsn compiles programs ahead of time`.
 - Any other error, or a second line of output, still fails.
 - So does an eval refusal in a file that must be rejected.
+- The banned tests are listed in `banned.txt` in the result directory and counted in their own column.
 
 [check-test262-parser.md](../scripts/check-test262-parser.md) explains it.
 
@@ -97,7 +175,7 @@ WebSocket is undici's `lib/web/websocket` (about 3400 lines). Its permessage-def
 
 jsn's zlib streams gather all their input and only inflate when the stream ends (see [zlib.md](zlib.md)), so they need two changes first:
 
-- A resumable inflater in `node-zlib-core.zig`. One has been written and tested on its own (`Inflater`, fed piece by piece, which redecodes a cut-off block once more bytes come), but it is not committed yet.
+- A resumable inflater in `node-zlib-core.zig`: an `Inflater` that takes input piece by piece and decodes a cut-off block again from its start once more bytes come. An early version was thrown away with the other half-done work, so write it fresh.
 - The ZlibBase streams of node's `lib/zlib.js`, translated over that inflater.
 
 After the WebSocket and inspector items, the rest of the failing node items are:
@@ -114,4 +192,5 @@ After the WebSocket and inspector items, the rest of the failing node items are:
 
 - **zlib:** streams emit their output only when they end or flush, and they compress each flush as independent blocks. [zlib.md](zlib.md) records both.
 - **http:** a client `req.destroy()` before the response sometimes gives no 'error' event.
+- **fetch:** `https:` URLs fail with NotSupportedError until node:tls exists, and HTTP/2 connections are not supported yet. [fetch.md](fetch.md) lists the departures.
 - **Conformance:** 1840 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run.
