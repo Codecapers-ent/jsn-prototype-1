@@ -13,9 +13,10 @@
 #   is skipped when acorn, parsing it as a module, disagrees with its expected result, such as a
 #   script that names a variable `await`.
 #
-# A file that should be accepted is skipped, rather than failed, when the one error jsn gives is
-# its own refusal of direct eval, "<file>:<line>:<column>: eval is not supported: jsn compiles
-# programs ahead of time", because CLAUDE.md bans eval. Any other error still fails it.
+# Direct eval is banned in jsn (CLAUDE.md), so a file that should be accepted and calls eval
+# directly is a banned test, not a skipped one, when the one error jsn gives is its own refusal,
+# "<file>:<line>:<column>: eval is not supported: jsn compiles programs ahead of time". Any other
+# error still fails it. Banned tests are counted apart and listed in banned.txt.
 #
 # It prints the passed, failed and skipped counts of each group and the failures of each area of
 # Test262, and writes every failure and every skipped file to lists in the result directory. It
@@ -57,6 +58,7 @@ jobs_file="$result_directory/jobs.tsv"
 results_file="$result_directory/results.tsv"
 failures_file="$result_directory/failures.txt"
 skipped_file="$result_directory/skipped.txt"
+banned_file="$result_directory/banned.txt"
 output_directory="$result_directory/output"
 rm -rf "$output_directory"
 mkdir -p "$output_directory"
@@ -191,15 +193,15 @@ check_one_file() {
   local message
   message=$(head -n 1 "$error_file" | cut -c 1-300)
   #
-  # jsn refuses direct eval on purpose (CLAUDE.md, "No dynamically compiled code"), so a file it
-  # should accept is skipped when the only error is jsn's own eval refusal, word for word, at a
+  # Direct eval is banned in jsn (CLAUDE.md, "No dynamically compiled code"), so a file it should
+  # accept is a banned test when the only error is jsn's own eval refusal, word for word, at a
   # position in that file. Any other error, or an eval refusal for a file that must be rejected,
-  # still counts.
+  # still fails.
   #
   if [ "$exit_code" -eq 1 ] && [ "$expectation" != reject ] &&
     [ "$(wc -l < "$error_file")" -eq 1 ] &&
     [[ "$message" =~ ^"$path":[0-9]+:[0-9]+:\ eval\ is\ not\ supported:\ jsn\ compiles\ programs\ ahead\ of\ time$ ]]; then
-    printf 'SKIP\t%s\t%s\tdirect eval, which jsn refuses on purpose\n' "$group" "$path"
+    printf 'BANNED\t%s\t%s\tcalls eval directly, which is banned in jsn\n' "$group" "$path"
     rm -f "$tree_file" "$error_file"
     return
   fi
@@ -257,9 +259,9 @@ tr '\n' '\0' < "$jobs_file" |
   xargs -0 -n 1 -P "$parallel_count" bash -c 'check_one_file "$1"' _ > "$results_file"
 
 #
-# The files skipped for direct eval join the skipped list, with their reason.
+# The banned tests, which call eval directly, go in their own list, with their reason.
 #
-awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "SKIP" { print $2, $3, $4 }' "$results_file" >> "$skipped_file"
+awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "BANNED" { print $2, $3, $4 }' "$results_file" > "$banned_file"
 
 #
 # The counts of each group, then the failures of each area: for Test262, the first three
@@ -267,12 +269,13 @@ awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "SKIP" { print $2, $3, $4 }' "$results_f
 # group.
 #
 echo
-printf '%-34s %8s %8s %8s\n' "Group" "Passed" "Failed" "Skipped"
+printf '%-34s %8s %8s %8s %8s\n' "Group" "Passed" "Failed" "Skipped" "Banned"
 cut -f 1 "$jobs_file" | sort -u | while read -r group; do
   passed=$(awk -F '\t' -v group="$group" '$1 == "PASS" && $2 == group' "$results_file" | wc -l)
   failed=$(awk -F '\t' -v group="$group" '$1 == "FAIL" && $2 == group' "$results_file" | wc -l)
   skipped=$(awk -F '\t' -v group="$group" '$1 == group' "$skipped_file" | wc -l)
-  printf '%-34s %8d %8d %8d\n' "$group" "$passed" "$failed" "$skipped"
+  banned=$(awk -F '\t' -v group="$group" '$1 == group' "$banned_file" | wc -l)
+  printf '%-34s %8d %8d %8d %8d\n' "$group" "$passed" "$failed" "$skipped" "$banned"
 done
 
 awk -F '\t' '$1 == "FAIL" { print $2 "\t" $3 "\t" $4 }' "$results_file" |
@@ -300,6 +303,7 @@ fi
 echo
 echo "Failures: $failures_file"
 echo "Skipped: $skipped_file"
+echo "Banned: $banned_file"
 echo "Results: $results_file"
 if [ "$failure_count" -gt 0 ]; then
   echo "FAIL: $failure_count of $job_count files gave the wrong result." >&2

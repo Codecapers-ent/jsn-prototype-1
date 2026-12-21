@@ -81,9 +81,9 @@ The compatibility checks measure jsn against what a complete implementation give
 
 [compatibility.md](compatibility.md) explains how the checklists decide that a check passes, what they leave out and what a completion of 100% guarantees. [compat/README.md](../compat/README.md) explains how to write an ES module check, a Node.js behaviour check or a TypeScript check.
 
-## Before every commit
+## Before every push
 
-The pre-commit hook runs [scripts/run-changed.sh](../scripts/run-changed.md), which runs every target above whose files changed since it last passed, as [what-changed](what-changed.md) decides, and refuses the commit when one fails. `scripts/install-hooks.sh` enables it in a clone.
+There is no pre-commit hook: the what-changed hook was turned off on 21 December 2026. Before pushing, run every test above in full, as [CLAUDE.md](../CLAUDE.md) says, and push only when all of them pass.
 
 ## Continuous integration
 

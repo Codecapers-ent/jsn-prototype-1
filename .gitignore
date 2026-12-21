@@ -2,4 +2,3 @@ tmp/
 .zig-cache/
 zig-out/
 /test-files-root.zig
-.what-changed/
