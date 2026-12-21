@@ -433,6 +433,12 @@ pub const generator_state = struct {
     pub const executing: u64 = 2;
     pub const completed: u64 = 3;
     pub const awaiting_return: u64 = 4;
+    //
+    // A generator or async generator whose parameters are not simple, while its call runs them
+    // on its coroutine up to jsn_generator_start (EvaluateGeneratorBody's
+    // FunctionDeclarationInstantiation, before the object is returned).
+    //
+    pub const starting: u64 = 5;
 };
 
 //
