@@ -1457,3 +1457,87 @@ test "a socket idle timeout fires" {
     defer testing.allocator.free(logged);
     try testing.expect(std.mem.indexOf(u8, logged, "timeout") != null);
 }
+
+//
+// Waits up to five seconds for `handle` to be ready for `wanted`.
+//
+fn wait_ready(platform: *const platform_module.Platform, handle: i64, wanted: u32) !void {
+    var polls = [_]platform_module.SocketPoll{.{ .handle = handle, .wanted = wanted, .ready = 0 }};
+    _ = platform_module.socket_poll(platform, &polls, 5000);
+    try testing.expect(polls[0].ready & wanted != 0);
+}
+
+test "loopback_fill_from reads the rest of the program's own bytes into the same chunk" {
+    //
+    // A loopback pair made with the platform calls. The receiving holder counts the
+    // bytes the program sent it (`loopbackInbound`) against those it read (`bytesRead`),
+    // as the macOS loopback wait keeps them.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const platform = &rt.platform;
+    const listener = platform_module.socket_open(platform, 4);
+    try testing.expect(listener >= 0);
+    defer _ = platform_module.socket_close(platform, listener);
+    var bind_endpoint = std.mem.zeroes(platform_module.SocketEndpoint);
+    bind_endpoint.family = 4;
+    bind_endpoint.bytes[0] = 127;
+    bind_endpoint.bytes[3] = 1;
+    try testing.expectEqual(@as(i32, 0), platform_module.socket_bind(platform, listener, &bind_endpoint, true, false));
+    try testing.expectEqual(@as(i32, 0), platform_module.socket_listen(platform, listener, 4));
+    var local: platform_module.SocketEndpoint = undefined;
+    try testing.expectEqual(@as(i32, 0), platform_module.socket_local_endpoint(platform, listener, &local));
+    const client = platform_module.socket_open(platform, 4);
+    try testing.expect(client >= 0);
+    defer _ = platform_module.socket_close(platform, client);
+    if (platform_module.socket_connect(platform, client, &local) != 0) {
+        try wait_ready(platform, client, platform_module.socket_poll_write);
+    }
+    try wait_ready(platform, listener, platform_module.socket_poll_read);
+    var accepted: platform_module.SocketEndpoint = undefined;
+    const server = platform_module.socket_accept(platform, listener, &accepted);
+    try testing.expect(server >= 0);
+    defer _ = platform_module.socket_close(platform, server);
+    const holder = node_net.make_record(rt);
+    var buffer: [16]u8 = undefined;
+
+    // Every byte is there: the rest is read into the same buffer.
+    try testing.expectEqual(@as(i64, 6), platform_module.socket_write(platform, client, "abcdef"));
+    node_net.set_field_number(rt, holder, "loopbackInbound", 6);
+    try wait_ready(platform, server, platform_module.socket_poll_read);
+    const first = platform_module.socket_read(platform, server, buffer[0..1]);
+    try testing.expectEqual(@as(i64, 1), first);
+    const whole = node_net.loopback_fill_from(rt, holder, server, &buffer, 1);
+    try testing.expectEqualStrings("abcdef", buffer[0..whole]);
+    try testing.expect(!node_net.field_bool(rt, holder, "loopbackHeld"));
+
+    // Two of the bytes the holder awaits never come: the wait gives up and keeps what came.
+    node_net.set_field_number(rt, holder, "bytesRead", 6);
+    node_net.set_field_number(rt, holder, "loopbackInbound", 10);
+    try testing.expectEqual(@as(i64, 2), platform_module.socket_write(platform, client, "gh"));
+    try wait_ready(platform, server, platform_module.socket_poll_read);
+    try testing.expectEqual(@as(i64, 1), platform_module.socket_read(platform, server, buffer[0..1]));
+    const partial = node_net.loopback_fill_from(rt, holder, server, &buffer, 1);
+    try testing.expectEqualStrings("gh", buffer[0..partial]);
+    try testing.expect(!node_net.field_bool(rt, holder, "loopbackHeld"));
+
+    // The other end finishes instead: the end of file is held for after the chunk.
+    node_net.set_field_number(rt, holder, "bytesRead", 8);
+    node_net.set_field_number(rt, holder, "loopbackInbound", 12);
+    try testing.expectEqual(@as(i64, 2), platform_module.socket_write(platform, client, "ij"));
+    try testing.expectEqual(@as(i32, 0), platform_module.socket_shutdown(platform, client, false, true));
+    try wait_ready(platform, server, platform_module.socket_poll_read);
+    try testing.expectEqual(@as(i64, 1), platform_module.socket_read(platform, server, buffer[0..1]));
+    const ended = node_net.loopback_fill_from(rt, holder, server, &buffer, 1);
+    try testing.expectEqualStrings("ij", buffer[0..ended]);
+    try testing.expect(node_net.field_bool(rt, holder, "loopbackHeld"));
+    try testing.expectEqual(@as(f64, 0), node_net.field_number(rt, holder, "loopbackHeldResult"));
+
+    // Off macOS, loopback_fill keeps what the first read gave.
+    try testing.expect(!node_net.loopback_wait(rt) or builtin.os.tag == .macos);
+    if (!node_net.loopback_wait(rt)) {
+        try testing.expectEqual(@as(usize, 3), node_net.loopback_fill(rt, holder, server, &buffer, 3));
+    }
+}

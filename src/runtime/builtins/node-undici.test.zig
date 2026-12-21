@@ -457,6 +457,8 @@ test "connect.js's session cache and its option check" {
 fn timer_fired(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
     const record = u.context_of(call_info);
     try u.put(rt, record, "fired", u.argument(call_info, 0));
+    // The fast timer fired: the timer that kept the loop running for it can go.
+    _ = try u.invoke(rt, try u.global(rt, "clearTimeout"), undefined_value, &.{try u.get(rt, record, "keep")});
     return undefined_value;
 }
 
@@ -473,9 +475,11 @@ test "the fast timers fire on the shared tick and can be cleared" {
     try timers.clear_timeout(rt, h.state, cleared);
     const native = try timers.set_timeout(rt, h.state, u.closure(rt, noop, "", 0, h.state, record), 10, undefined_value);
     try timers.clear_timeout(rt, h.state, native);
-    // The shared timer is unref'd, so a ref'd timer keeps the loop running until it ticks.
-    const keep = try u.invoke(rt, try u.global(rt, "setTimeout"), undefined_value, &.{ u.closure(rt, noop, "", 0, h.state, record), u.number(1600) });
-    _ = keep;
+    // The shared timer is unref'd, so a ref'd timer keeps the loop running until the fast
+    // timer fires on the third tick (fastNow 1497), however late the system wakes the loop
+    // for each tick; the callback clears it, and ten seconds is only a limit.
+    const keep = try u.invoke(rt, try u.global(rt, "setTimeout"), undefined_value, &.{ u.closure(rt, noop, "", 0, h.state, record), u.number(10000) });
+    try u.put(rt, record, "keep", keep);
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_event_loop(rt));
     try expect_text(rt, try u.get(rt, record, "fired"), "fast");
     try testing.expect(try timers.now(rt, h.state) >= 998);

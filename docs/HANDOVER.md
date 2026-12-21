@@ -25,19 +25,16 @@ As of 21 December 2026, when work stopped at Ashley's word:
 
 ### CI on main
 
-The last CI run read, on 4274de4, has every job green on all five platforms but one: the x86_64 macOS unit tests. The Linux compatibility job was still running when work stopped, so check its result first.
+On 01e9bac every job was green on all five platforms, the Linux compatibility job included, except the unit tests on both macOS runners. The commit after it fixes both causes:
 
-- **aarch64 Linux:** green again. The jobs had failed on d3eab87 because `mise install` could not install what-changed 0.0.6, which has no linux-arm64 build. what-changed is out of `mise.toml` now.
-- **x86_64 macOS unit tests:** still failing, on d3eab87 and again on 4274de4, in two http2 tests that log both ends of a loopback connection:
-  - `node-http2-session.test.zig`, "a client and a server session exchange a request and a response…": the server stream's `finish` comes before `localSettings` and `end`;
-  - `node-http2-binding.test.zig`, "informational headers, a push promise and trailers…": the server's first `settingsAck` comes in a later read.
+- **http2 event order (x86_64 macOS):** `node-http2-session.test.zig` and `node-http2-binding.test.zig` logged the server's `localSettings` (`settingsAck`) and the request's end after the server stream's `finish`. macOS can deliver a program's own loopback bytes a segment at a time, and `read_socket` handed the http2 session the first part as one chunk and the rest as another, after the ticks the first chunk queued. A Linux read takes them all at once. `loopback_fill` in `node-net.zig` now waits for the rest of the program's own bytes and reads them into the same chunk, as [networking.md](networking.md) explains, with a unit test in `node-net.test.zig`.
+- **undici fast timers (both macOS runners):** "the fast timers fire on the shared tick and can be cleared" in `node-undici.test.zig` failed on 3 of 5 runs. The code is undici's: a 1001 ms FastTimer fires on the third 499 ms tick, about 1497 ms in, and the test's keep-alive timer ended the loop at a fixed 1600 ms, so a macOS runner that woke the loop late for two ticks ended it first. The keep-alive timer is now cleared by the fast timer's callback, with ten seconds as the limit, so the test checks the same things without racing the runner's clock. Ashley left this call to the agent on 21 December 2026.
 
-  Two failures in a row mean this is no one-off. 2c19d61 passed with the same code, so it is timing on the Intel Mac runner. Look at `loopback_settle` and `loopback_read_more` in `node-net.zig`, which wait at most `loopback_wait_milliseconds` (100) for a program's own loopback bytes, as [networking.md](networking.md) explains. Find out whether that cap is reached or a write misses `loopback_note_written`, and fix the code, never the tests.
-- **what-changed 0.0.7:** Ashley started work on a release with a linux-arm64 build, then stopped it. There is no 0.0.7, and the hook is off, so nothing waits on it.
+Check that the run on that commit is green on every job before starting batch 2.
 
 ### Next steps, in order
 
-1. Fix the x86_64 macOS http2 ordering described above, run every test, push, and repeat until every job on all five platforms is green.
+1. Check that CI is green on every job, as above.
 2. Do batch 2, the 10 items listed below, following the method of working.
 
 ### Batch 1
@@ -196,4 +193,5 @@ After the WebSocket and inspector items, the rest of the failing node items are:
 - **zlib:** streams emit their output only when they end or flush, and they compress each flush as independent blocks. [zlib.md](zlib.md) records both.
 - **http:** a client `req.destroy()` before the response sometimes gives no 'error' event.
 - **fetch:** `https:` URLs fail with NotSupportedError until node:tls exists, and HTTP/2 connections are not supported yet. [fetch.md](fetch.md) lists the departures.
+- **timers:** `start_timer`, `refresh_timer` and a repeating timer's restart in `event-loop.zig` start from `rt.loop_milliseconds`, the clock read at the start of the turn, where node's `insert` reads `getLibuvNow()`, which updates the loop's clock first (`Environment::GetNowUint64`). A timer set after a long stretch of JavaScript in one turn so fires early. The event-loop tests move `rt.loop_milliseconds` by hand, so a fix has to keep that clock from going backwards.
 - **Conformance:** 1840 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run.
