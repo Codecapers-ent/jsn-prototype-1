@@ -318,6 +318,36 @@ pub export fn jsn_dynamic_import_specifier(rt: *Runtime, referrer: u64, specifie
 }
 
 //
+// import.source() of a computed specifier.
+//
+
+pub export fn jsn_dynamic_import_source_specifier(rt: *Runtime, referrer: u64, specifier: Value, options: Value) callconv(.c) Value {
+    _ = options;
+    return result_of(dynamic_import_source_specifier(rt, referrer, specifier));
+}
+
+//
+// ToString(specifier) (a throw rejects the promise), resolved against the referrer's directory,
+// then the source phase import of the compiled-in module of that path, as
+// module_records.dynamic_import_source gives it, or a rejected promise when none has it.
+//
+pub fn dynamic_import_source_specifier(rt: *Runtime, referrer: u64, specifier: Value) Thrown!Value {
+    const text = conversions.to_string(rt, specifier) catch {
+        const reason = promise.take_exception(rt);
+        const result = promise.create_intrinsic_promise(rt);
+        promise.reject_promise(rt, result, reason);
+        return result;
+    };
+    const gpa = runtime_state.system_allocator(rt);
+    var bytes: errors.MessageText = .empty;
+    defer bytes.deinit(gpa);
+    errors.append_string(rt, &bytes, text);
+    const referrer_path = program_info.path_of(module_records.info_of(rt, referrer));
+    const index = find_module(rt, referrer_path, bytes.items);
+    return module_records.dynamic_import_source(rt, index, text);
+}
+
+//
 // ToString(specifier) (a throw rejects the promise), resolved against the referrer's directory,
 // then the import of the compiled-in module of that path, or a rejected promise when none has it.
 //

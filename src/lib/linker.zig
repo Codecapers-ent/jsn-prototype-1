@@ -73,7 +73,7 @@ pub const program_info_size: u32 = 6 * 8;
 //
 // The size of one ModuleInfo record.
 //
-pub const module_info_size: u32 = 10 * 8;
+pub const module_info_size: u32 = 12 * 8;
 
 //
 // The size of one ExportInfo record.
@@ -114,6 +114,82 @@ pub const module_flag_async: u64 = 1 << 0;
 // module.
 //
 pub const module_flag_globals: u64 = 1 << 1;
+
+//
+// The ModuleInfo flag of a module that could not be loaded because a file it imports statically,
+// or the module itself, does not exist or cannot be read. The runtime rejects an `import()` of it,
+// or throws from a `require` of it, with a TypeError of its failure message.
+//
+pub const module_flag_failed_resolution: u64 = 1 << 2;
+
+//
+// The ModuleInfo flag of a module that could not be loaded because it, or a module it imports
+// statically, breaks the grammar. The runtime rejects with a SyntaxError of its failure message.
+//
+pub const module_flag_failed_syntax: u64 = 1 << 3;
+
+//
+// The ModuleInfo flag of a module that loaded but could not be linked, because a name it or a
+// module it imports statically imports or re-exports does not resolve. The runtime rejects with
+// a SyntaxError of its failure message.
+//
+pub const module_flag_failed_link: u64 = 1 << 4;
+
+//
+// Why a module that only `import()` or `require` reaches cannot run, which decides the error the
+// runtime gives for it.
+//
+pub const FailureKind = enum {
+    //
+    // A file it imports statically, or the module itself, does not exist or cannot be read.
+    //
+    resolution,
+
+    //
+    // It, or a module it imports statically, breaks the grammar.
+    //
+    syntax,
+
+    //
+    // A name it or a module it imports statically imports or re-exports does not resolve.
+    //
+    link,
+};
+
+//
+// A module that only `import()` or `require` reaches and that cannot run. It takes a module index
+// after the modules that run, and gets a ModuleInfo record with no code, its failure flag and the
+// message the runtime gives, so the `import()` that names it rejects as node's does, instead of
+// the program failing to compile.
+//
+pub const LinkFailure = struct {
+    //
+    // The module's path, which its ModuleInfo record holds, so the runtime finds it by path too.
+    //
+    path: []const u8,
+
+    //
+    // Why it cannot run.
+    //
+    kind: FailureKind,
+
+    //
+    // The message of the error the runtime gives: the compile error, after the path, line and
+    // column of the place it is in.
+    //
+    message: []const u8,
+};
+
+//
+// Returns the ModuleInfo flag of a module that failed for `kind`.
+//
+pub fn failure_flag(kind: FailureKind) u64 {
+    return switch (kind) {
+        .resolution => module_flag_failed_resolution,
+        .syntax => module_flag_failed_syntax,
+        .link => module_flag_failed_link,
+    };
+}
 
 //
 // Returns the ModuleInfo flags of the module at `path`: module_flag_async when it has top-level
@@ -626,6 +702,12 @@ pub const LinkOptions = struct {
     // the compile with --timings.
     //
     stage_clock: ?*StageClock = null,
+
+    //
+    // The modules only `import()` or `require` reaches that cannot run, which take the module
+    // indexes after `modules`, in this order.
+    //
+    failures: []const LinkFailure = &.{},
 };
 
 //
@@ -764,6 +846,12 @@ pub const Layout = struct {
     // The end of the global cells, the end of the image in memory.
     //
     image_end: u64,
+
+    //
+    // How many modules that cannot run follow the modules in the ModuleInfo records, from
+    // LinkOptions.failures.
+    //
+    failure_count: u64 = 0,
 };
 
 //
@@ -883,6 +971,7 @@ pub fn plan_layout(
         .data_file_end = 0,
         .globals_offset = 0,
         .image_end = 0,
+        .failure_count = options.failures.len,
     };
     errdefer free_layout(gpa, layout);
     if (writable_count > 0) {
@@ -900,7 +989,8 @@ pub fn plan_layout(
     // literals and other constants take nothing from the 128 MiB that `bl` reaches.
     //
     layout.rodata_offset = std.mem.alignForward(u64, layout.headers_size, block_alignment);
-    var offset = layout.rodata_offset + linker_rodata_size(modules, link);
+    var offset = layout.rodata_offset + linker_rodata_size(modules, link) +
+        failures_rodata_size(options.failures);
     for (modules, layout.module_rodata_offsets) |module, *rodata_offset| {
         offset = std.mem.alignForward(u64, offset, block_alignment);
         rodata_offset.* = offset;
@@ -997,11 +1087,13 @@ pub fn __plan_layout_data(
     }
     layout.program_info_offset = std.mem.alignForward(u64, offset, 8);
     const export_count = link.export_starts[modules.len];
-    offset = layout.program_info_offset + program_info_size + modules.len * module_info_size +
+    const record_count = modules.len + layout.failure_count;
+    offset = layout.program_info_offset + program_info_size + record_count * module_info_size +
         export_count * export_info_size;
     layout.relocation_table_offset = offset;
     if (layout.operating_system == .macos) {
-        var count: u64 = 2 + 5 * modules.len + export_count + runtime_relocation_count;
+        var count: u64 = 2 + 5 * modules.len + 4 * layout.failure_count + export_count +
+            runtime_relocation_count;
         for (modules) |module| {
             count += module.module_code.data_relocations.len;
         }
@@ -1055,6 +1147,19 @@ pub fn linker_rodata_size(modules: []const LinkModule, link: *const ModuleLink) 
     }
     for (link.exports) |entry| {
         size += entry.name.len;
+    }
+    return size;
+}
+
+//
+// Returns the size of the read-only data the records of the modules that cannot run take after
+// linker_rodata_size: each one's path, then its message.
+//
+pub fn failures_rodata_size(failures: []const LinkFailure) u64 {
+    var size: u64 = 0;
+    for (failures) |failure| {
+        assert(failure.path.len > 0);
+        size += failure.path.len + failure.message.len;
     }
     return size;
 }
@@ -1211,7 +1316,11 @@ pub fn write_program(writer: *LinkWriter) Allocator.Error!void {
     @memset(headers, 0);
     try executable_module.add_owned_part(gpa, executable, 0, headers);
 
-    const linker_rodata = try gpa.alloc(u8, linker_rodata_size(writer.modules, writer.link));
+    const linker_rodata = try gpa.alloc(
+        u8,
+        linker_rodata_size(writer.modules, writer.link) +
+            failures_rodata_size(writer.options.failures),
+    );
     try executable_module.add_owned_part(gpa, executable, layout.rodata_offset, linker_rodata);
     for (writer.modules, layout.module_rodata_offsets) |module, offset| {
         try executable_module.add_part(gpa, executable, offset, module.module_code.rodata);
@@ -1423,7 +1532,7 @@ pub fn __write_program_patch_module(
             if (target == missing_module) {
                 return missing_module_word;
             }
-            assert(target < writer.modules.len);
+            assert(target < writer.modules.len + writer.options.failures.len);
             return target;
         },
     }
@@ -1438,15 +1547,18 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
     const layout = writer.layout;
     const modules = writer.modules;
     const link = writer.link;
+    const failures = writer.options.failures;
     const base = layout.base;
-    assert(linker_rodata.len == linker_rodata_size(modules, link));
+    assert(linker_rodata.len == linker_rodata_size(modules, link) + failures_rodata_size(failures));
+    assert(layout.failure_count == failures.len);
 
     const info_offset = layout.program_info_offset;
     const info = writer.linker_data[info_offset..];
     const info_address = base + layout.data_offset + info_offset;
     const table_address = base + layout.data_offset + layout.relocation_table_offset;
+    const record_count = modules.len + failures.len;
     __write_program_words(info, 0, &.{
-        modules.len,
+        record_count,
         base + layout.globals_offset,
         link.global_bases[modules.len],
         table_address,
@@ -1457,7 +1569,7 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
     __write_program_table_entry(writer, info_address + 24);
 
     var rodata_cursor: u64 = 0;
-    const exports_start = program_info_size + modules.len * module_info_size;
+    const exports_start = program_info_size + record_count * module_info_size;
     for (modules, 0..) |module, index| {
         const lowered = &module.module_code.lowered;
         const requests_address = base + layout.rodata_offset + rodata_cursor;
@@ -1484,6 +1596,8 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
             0,
             info_address + exports_start + export_start * export_info_size,
             link.export_starts[index + 1] - export_start,
+            0,
+            0,
         });
         for ([_]u64{ 0, 8, 24, 40, 64 }) |field| {
             __write_program_table_entry(writer, info_address + record_offset + field);
@@ -1496,6 +1610,7 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
         const record_offset = program_info_size + index * module_info_size;
         std.mem.writeInt(u64, info[record_offset + 24 ..][0..8], path_address, .little);
     }
+    __write_program_failures(writer, linker_rodata, &rodata_cursor);
     for (link.exports, 0..) |entry, index| {
         const name_address = base + layout.rodata_offset + rodata_cursor;
         @memcpy(linker_rodata[rodata_cursor..][0..entry.name.len], entry.name);
@@ -1515,6 +1630,50 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
         __write_program_table_entry(writer, info_address + record_offset);
     }
     assert(rodata_cursor == linker_rodata.len);
+}
+
+//
+// Writes the ModuleInfo record of each module that cannot run, after the modules' records, and
+// its path and message into `linker_rodata` from `rodata_cursor`, which it moves past them. The
+// record has no code: its instantiate and body fields are zero, and it requests and exports
+// nothing, with its lists' addresses pointing at valid places so the runtime can make empty
+// slices of them. Only the export names come after the failures in the read-only data.
+//
+pub fn __write_program_failures(writer: *LinkWriter, linker_rodata: []u8, rodata_cursor: *u64) void {
+    const layout = writer.layout;
+    const modules = writer.modules;
+    const failures = writer.options.failures;
+    const base = layout.base;
+    const info = writer.linker_data[layout.program_info_offset..];
+    const info_address = base + layout.data_offset + layout.program_info_offset;
+    const exports_address = info_address + program_info_size +
+        (modules.len + failures.len) * module_info_size;
+    for (failures, modules.len..) |failure, index| {
+        const path_address = base + layout.rodata_offset + rodata_cursor.*;
+        @memcpy(linker_rodata[rodata_cursor.*..][0..failure.path.len], failure.path);
+        rodata_cursor.* += failure.path.len;
+        const message_address = base + layout.rodata_offset + rodata_cursor.*;
+        @memcpy(linker_rodata[rodata_cursor.*..][0..failure.message.len], failure.message);
+        rodata_cursor.* += failure.message.len;
+        const record_offset = program_info_size + index * module_info_size;
+        __write_program_words(info, record_offset, &.{
+            0,
+            0,
+            failure_flag(failure.kind),
+            path_address,
+            failure.path.len,
+            base + layout.rodata_offset,
+            0,
+            0,
+            exports_address,
+            0,
+            message_address,
+            failure.message.len,
+        });
+        for ([_]u64{ 24, 40, 64, 80 }) |field| {
+            __write_program_table_entry(writer, info_address + record_offset + field);
+        }
+    }
 }
 
 //

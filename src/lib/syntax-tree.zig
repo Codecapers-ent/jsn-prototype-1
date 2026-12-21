@@ -570,6 +570,13 @@ pub const ImportExpression = struct {
     // always null.
     //
     is_require_index: bool = false,
+
+    //
+    // Whether this is `import.source(source)`, a source phase import call, ESTree's `phase:
+    // "source"`, which asks for the module's source object instead of its namespace. Its options
+    // are always null.
+    //
+    is_source_phase: bool = false,
 };
 
 //
@@ -1058,6 +1065,12 @@ pub const ImportDeclaration = struct {
     // The ImportAttribute nodes after `with`.
     //
     attributes: NodeList,
+
+    //
+    // Whether it is a source phase import, `import source name from "m"`, ESTree's `phase:
+    // "source"`, whose one ImportDefaultSpecifier binds the module's source object.
+    //
+    is_source_phase: bool = false,
 };
 
 //

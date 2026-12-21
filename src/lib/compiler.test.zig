@@ -1897,13 +1897,14 @@ test "__compile_load_order puts the files in load order" {
     std.mem.swap(compiler.LoadedImport, &main_imports[0], &main_imports[1]);
 
     var module_diagnostic: ModuleDiagnostic = undefined;
-    const load_order = try compiler.__compile_load_order(
+    var plan = try compiler.__compile_load_order(
         gpa,
         load_state.files.items,
         &module_diagnostic,
     );
-    defer gpa.free(load_order);
-    try expectEqualSlices(u32, &.{ 0, 2, 1 }, load_order);
+    defer compiler.free_load_plan(gpa, &plan);
+    try expectEqualSlices(u32, &.{ 0, 2, 1 }, plan.order);
+    try expectEqual(@as(usize, 0), plan.failures.len);
 }
 
 //
@@ -1996,8 +1997,8 @@ test "__compile_load_order reports the first error in load order" {
 //
 fn load_order_example(gpa: Allocator, files: []const *compiler.LoadedFile) !void {
     var module_diagnostic: ModuleDiagnostic = undefined;
-    const load_order = try compiler.__compile_load_order(gpa, files, &module_diagnostic);
-    gpa.free(load_order);
+    var plan = try compiler.__compile_load_order(gpa, files, &module_diagnostic);
+    compiler.free_load_plan(gpa, &plan);
 }
 
 //
@@ -2538,4 +2539,245 @@ fn __check_load_global_modules(gpa: std.mem.Allocator, mask: u64) !void {
         load_result.imports.deinit(gpa);
     }
     try compiler.__compile_load_global_modules(gpa, &load_result, "/work/main.js", mask);
+}
+
+//
+// A program whose entry module loads, with import(), a module with a syntax error, a module that
+// imports a missing file statically, a module that imports a name its dependency does not export,
+// and a module that loads fine and is only reached through the module that fails to link.
+//
+const failing_import_files = [_]MemoryFile{
+    .{
+        .path = "main.js",
+        .source = "import(\"./broken.js\")\nimport(\"./missing-dependency.js\")\n" ++
+            "import(\"./unlinked.js\")\nimport(\"./fine.js\")\nimport(\"./absent.js\")\n",
+    },
+    .{
+        .path = "broken.js",
+        .source = "export function f() {\n  @\n}\n",
+    },
+    .{
+        .path = "missing-dependency.js",
+        .source = "import \"./nowhere.js\"\n",
+    },
+    .{
+        .path = "unlinked.js",
+        .source = "import { missing } from \"./dependency.js\"\n",
+    },
+    .{
+        .path = "dependency.js",
+        .source = "export const present = 1\n",
+    },
+    .{
+        .path = "fine.js",
+        .source = "export const value = 2\n",
+    },
+};
+
+//
+// Checks compile still writes the executable when modules that only import() reaches fail to
+// load or to link, since such an import() rejects when it runs, as node's does.
+//
+test "compile writes the executable when a module only import() reaches cannot run" {
+    for ([_]u32{ 1, 4 }) |parallel| {
+        _ = try expect_compile_loads(std.testing.io, "main.js", &failing_import_files, parallel);
+    }
+}
+
+//
+// Checks compile still refuses a program whose entry module imports statically a module that
+// fails to load or to link.
+//
+test "compile refuses a failing module that the entry module imports statically" {
+    try expect_compile_error(
+        "main.js",
+        &.{
+            .{
+                .path = "main.js",
+                .source = "import \"./broken.js\"\nimport(\"./fine.js\")\n",
+            },
+            .{
+                .path = "broken.js",
+                .source = "export function f() {\n  @\n}\n",
+            },
+            .{
+                .path = "fine.js",
+                .source = "export const value = 2\n",
+            },
+        },
+        1,
+        short_wait,
+        error.InvalidSyntax,
+        .{
+            .module_path = "broken.js",
+            .line = 2,
+            .column = 3,
+            .message = "This character starts no token of the language.",
+        },
+    );
+    try expect_compile_error(
+        "main.js",
+        &.{
+            .{
+                .path = "main.js",
+                .source = "import { missing } from \"./dependency.js\"\nimport(\"./fine.js\")\n",
+            },
+            .{
+                .path = "dependency.js",
+                .source = "export const present = 1\n",
+            },
+            .{
+                .path = "fine.js",
+                .source = "export const value = 2\n",
+            },
+        },
+        1,
+        short_wait,
+        error.InvalidProgram,
+        .{
+            .module_path = "main.js",
+            .line = 1,
+            .column = 10,
+            .message = "The requested module does not provide an export with this name.",
+        },
+    );
+}
+
+//
+// Returns the index in `files` of the file at `path`.
+//
+fn file_index_of(files: []const *compiler.LoadedFile, path: []const u8) u32 {
+    for (files, 0..) |file, index| {
+        if (std.mem.eql(u8, file.path, path)) {
+            return @intCast(index);
+        }
+    }
+    unreachable;
+}
+
+//
+// Checks __compile_load_order makes a LoadFailure of each module only import() reaches that cannot
+// load, pointing at the error in it or in what it imports statically, leaves out a missing file,
+// and keeps the rest in load order. Then __compile_link_failures makes one of the module that
+// fails to link and leaves out the module only it reaches.
+//
+test "__compile_load_order and __compile_link_failures find the modules that cannot run" {
+    const gpa = std.testing.allocator;
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "main.js", &failing_import_files);
+    const files = test_load.load_state.files.items;
+
+    var module_diagnostic: ModuleDiagnostic = undefined;
+    var plan = try compiler.__compile_load_order(gpa, files, &module_diagnostic);
+    defer compiler.free_load_plan(gpa, &plan);
+    try expectEqual(@as(usize, 2), plan.failures.len);
+    const broken = plan.failures[0];
+    try expectEqual(file_index_of(files, "broken.js"), broken.file_index);
+    try expectEqual(broken.file_index, broken.error_file_index);
+    try expectEqual(linker.FailureKind.syntax, broken.kind);
+    try expectEqual(@as(u64, 2), broken.diagnostic.location.line);
+    const missing = plan.failures[1];
+    try expectEqual(file_index_of(files, "missing-dependency.js"), missing.file_index);
+    try expectEqual(linker.FailureKind.resolution, missing.kind);
+    try expectEqualStrings(compiler.file_not_found_message, missing.diagnostic.message);
+    try expectEqualSlices(u32, &.{
+        0,
+        file_index_of(files, "unlinked.js"),
+        file_index_of(files, "fine.js"),
+        file_index_of(files, "dependency.js"),
+    }, plan.order);
+
+    const positions = try compiler.__compile_positions(gpa, files.len, &plan);
+    defer gpa.free(positions);
+    try expectEqual(@as(u32, 0), positions[0]);
+    try expectEqual(@as(u32, 4), positions[broken.file_index]);
+    try expectEqual(@as(u32, 5), positions[missing.file_index]);
+    try expectEqual(linker.missing_module, positions[file_index_of(files, "nowhere.js")]);
+
+    try compiler.__compile_link_failures(gpa, &test_load.load_state, &plan, &module_diagnostic);
+    try expectEqual(@as(usize, 3), plan.failures.len);
+    const unlinked = plan.failures[2];
+    try expectEqual(file_index_of(files, "unlinked.js"), unlinked.file_index);
+    try expectEqual(unlinked.file_index, unlinked.error_file_index);
+    try expectEqual(linker.FailureKind.link, unlinked.kind);
+    try expectEqual(@as(u64, 1), unlinked.diagnostic.location.line);
+    try expectEqualSlices(u32, &.{ 0, file_index_of(files, "fine.js") }, plan.order);
+    try std.testing.checkAllAllocationFailures(
+        gpa,
+        link_failures_example,
+        .{&test_load.load_state},
+    );
+}
+
+//
+// Works out the plan of `load_state` and its link failures with the allocator
+// checkAllAllocationFailures gives.
+//
+fn link_failures_example(gpa: Allocator, load_state: *const LoadState) !void {
+    var module_diagnostic: ModuleDiagnostic = undefined;
+    var plan = try compiler.__compile_load_order(gpa, load_state.files.items, &module_diagnostic);
+    defer compiler.free_load_plan(gpa, &plan);
+    try compiler.__compile_link_failures(gpa, load_state, &plan, &module_diagnostic);
+}
+
+//
+// Checks __compile_first_load_error finds the first error in what a module imports statically,
+// breadth first, the module's imports before its own syntax error, ignores what it only loads
+// with import(), and finds nothing in modules that load.
+//
+test "__compile_first_load_error finds the first error a module imports statically" {
+    const gpa = std.testing.allocator;
+    var test_load: TestLoad = .empty;
+    defer free_test_load(gpa, &test_load);
+    try load_files(gpa, &test_load, "main.js", &.{
+        .{
+            .path = "main.js",
+            .source = "import(\"./a.js\")\nimport(\"./c.js\")\n",
+        },
+        .{
+            .path = "a.js",
+            .source = "import \"./b.js\"\nimport(\"./broken.js\")\n",
+        },
+        .{
+            .path = "b.js",
+            .source = "import \"./gone.js\"\n@\n",
+        },
+        .{
+            .path = "broken.js",
+            .source = "@\n",
+        },
+        .{
+            .path = "c.js",
+            .source = "export const c = 1\n",
+        },
+    });
+    const files = test_load.load_state.files.items;
+    const is_queued = try gpa.alloc(bool, files.len);
+    defer gpa.free(is_queued);
+    @memset(is_queued, false);
+    const found = (try compiler.__compile_first_load_error(gpa, files, 1, is_queued)).?;
+    try expectEqual(file_index_of(files, "b.js"), found.file_index);
+    try expectEqual(compiler.LoadErrorKind.resolution, found.kind);
+    try expectEqual(@as(u64, 1), found.diagnostic.location.line);
+    for (is_queued) |queued| {
+        try expect(!queued);
+    }
+    try expect(try compiler.__compile_first_load_error(
+        gpa,
+        files,
+        file_index_of(files, "c.js"),
+        is_queued,
+    ) == null);
+    try expect(try compiler.__compile_first_load_error(gpa, files, 0, is_queued) == null);
+    var module_diagnostic: ModuleDiagnostic = undefined;
+    const report = compiler.__compile_report_load_error(&module_diagnostic, found);
+    try expectEqual(error.InvalidProgram, report);
+    try expectEqual(found.file_index, module_diagnostic.module_index);
+    const syntax: compiler.LoadError = .{
+        .file_index = 0,
+        .diagnostic = found.diagnostic,
+        .kind = .syntax,
+    };
+    try expectEqual(error.InvalidSyntax, compiler.__compile_report_load_error(&module_diagnostic, syntax));
 }

@@ -84,9 +84,42 @@ A path that ends in `.json` is read whole and wrapped as the module `export defa
 
 ### Load order
 
-When every file is loaded, `__compile_load_order` walks the imports breadth first from the entry file, in the order each file declares them, with a file's static imports before the files its `import()` calls name. Workers finish in any order, but the modules are linked in this order, so the executable is the same byte for byte for any `--parallel` count.
+When every file is loaded, `__compile_load_order` in `compiler.zig` works out the program's `LoadPlan`: the modules that run, in load order, and the modules only `import()` or `require` reaches that cannot run. It walks the imports breadth first from the entry file, in the order each file declares them, with a file's static imports before the files its `import()` calls name. Workers finish in any order, but the modules are linked in this order, so the executable is the same byte for byte for any `--parallel` count.
 
-The same walk finds the error to report. It reports the first problem in load order, and within a file it checks the file's imports before the file's own syntax error, because the parser recorded those imports before it reached the error. A static import of a file that doesn't exist or can't be read is a compile error at the import. A file that only `import()` names and that can't be loaded is left out instead, and the `import()` rejects when it runs.
+What the entry file imports statically must load. `__compile_first_load_error` walks those files breadth first and reports the first problem, and within a file it checks the file's imports before the file's own syntax error, because the parser recorded those imports before it reached the error. A static import of a file that doesn't exist or can't be read is a compile error at the import. A file that only `import()` or `require` names and that can't be opened or read is left out, and its request fails when it runs.
+
+### Modules that cannot run
+
+Node loads and links the module graph of an `import()` when the call runs, so a broken module that only `import()` reaches makes that `import()` reject, and the rest of the program runs. jsn compiles the program ahead of time and keeps that behaviour: such a module becomes a failure instead of a compile error.
+
+```mermaid
+flowchart TD
+    entry["entry module's static imports"] -->|an error| compile_error["compile error, as before"]
+    walk["__compile_plan walks the imports"] -->|"a file a dynamic request names"| check["__compile_first_load_error<br>on that file's static imports"]
+    check -->|"a syntax error or a missing file"| failure["LoadFailure: syntax or resolution"]
+    check -->|"all load"| kept["kept in load order"]
+    kept --> link["__compile_link_failures:<br>find_link_errors on every module"]
+    link -->|"a dynamic root whose static imports<br>hold a link error"| link_failure["LoadFailure: link,<br>and the plan is worked out again without it"]
+    failure --> record["linker: a ModuleInfo with no code,<br>a failure flag and the message"]
+    link_failure --> record
+    record --> runtime["runtime: evaluate rejects with<br>a SyntaxError or TypeError"]
+```
+
+- **Load failures.** `__compile_plan` checks each file a dynamic request reaches once, with `__compile_first_load_error` over the files it imports statically, itself included. A syntax error makes a `LoadFailure` of kind `syntax`, and a static import of a missing or unreadable file one of kind `resolution`, pointing at the file and place of the error. The walk does not go into a failed file, so what only it imports is left out. A call of a runtime function the image lacks is a fault of the compiler and still fails the compile wherever it is.
+- **Link failures.** `__compile_link_failures` then builds the module linker's inputs for the plan and calls `find_link_errors` in `module-linker.zig`, which checks every module as `link_modules` does without stopping at the first error. For each module a dynamic request names, `__compile_first_link_error` walks its static imports depth first, each module after the ones it requests, as InnerModuleLinking initializes their environments, and takes the first module with a link error. Such a module becomes a `LoadFailure` of kind `link`, and `__compile_plan` runs again with it marked, so the modules only it reaches drop out. A link error in what the entry module imports statically is left for `link_modules` to report as a compile error, as before.
+- **Module indexes.** `__compile_positions` gives each module that runs its place in load order, each failure the next indexes after them, and every other file `linker.missing_module`. A request names its target's index, so the `import()` of a failed module passes the failure's index to the runtime.
+- **Records.** `__compile_link` turns each failure into a `linker.LinkFailure` whose message is the compile error after the path, line and column it is at, and `link_program` writes a `ModuleInfo` record for each after the modules' records, as [runtime-abi.md](runtime-abi.md#modules-that-cannot-run) explains.
+- **Order of errors.** Node loads the modules of an `import()` asynchronously, so when several broken modules are loaded at once, its rejections can come in another order than jsn's, which rejects in the order of the calls.
+- **Tests.** `compiler.test.zig` checks the plan, the failures and the link failures of a program with one module of each kind, and that an error in what the entry module imports statically still fails the compile. `examples/modules/dynamic-import-errors/load-and-link-failures.js` checks the behaviour against node.
+
+### Source phase imports
+
+`import source name from "m"` and `import.source("m")` ask for a module's source object, which node v26 parses and refuses for a JavaScript module with `ERR_SOURCE_PHASE_NOT_DEFINED`.
+
+- **Parsing.** `source` is a contextual keyword in `tokenizer.zig`. `__parse_import_source_binding` in `parse-modules.zig` and `ts-parse-modules.zig` reads the binding of `import source name from "m"` and marks the `ImportDeclaration` with `is_source_phase`, printed `ImportDeclaration source`. `source from` followed by a module specifier is an ordinary default import named `source`, and `source from from "m"` a source phase import of the name `from`: one token of lookahead tells them apart, since the token after `source` is the name either way. `__parse_import_source_call` in `parse-member-call.zig` and `ts-parse-member-call.zig` reads `import.source(argument)`, one assignment expression with no options and no trailing comma, into an `ImportExpression` with `is_source_phase`, and `new import.source(...)` is refused.
+- **Lowering.** `gather_source_import` in `lower-module.zig` makes the binding an `ImportBinding` with `is_source_phase` and no name, on a static request, so the module is loaded. `lower_import_call` in `lower-expressions.zig` calls `jsn_dynamic_import_source`, or `jsn_dynamic_import_source_specifier` for a computed specifier.
+- **Linking.** `__link_modules_check` in `module-linker.zig` refuses such a binding with `source_phase_message` before it resolves any name, as V8 asks for each source phase object when it resolves the module's requests. The message cannot name the module's URL, which node's does, since diagnostic messages are fixed text.
+- **Tests.** The parser tests read both forms and the errors around them, `lower-module.test.zig` and `module-linker.test.zig` check the binding and its refusal, `examples/modules/link-errors/source-phase-import.js` checks that node and jsn both refuse a source phase import in the entry module, and `examples/modules/dynamic-import-errors/source-phase-imports.js` checks `import.source()` against node.
 
 ### Top-level await
 
@@ -196,6 +229,8 @@ When every module is lowered, `link_modules` in `module-linker.zig` runs on the 
 - **Program ids.** It gives each module a base for its functions, data blobs and global cells, so every module-local id maps to one program-wide id.
 - **Resolving names.** It resolves every import and re-export with ECMA-262's ResolveExport, through a module's own exports, its indirect exports and its `export *` entries. A name that resolves to nothing, or to two different bindings through `export *`, is the `SyntaxError` the specification throws when it links the module graph, so it is a compile error at the import or export that names it. An imported binding becomes the exporter's own cell, so the importer always sees the current value.
 - **Order.** It checks modules in the order the specification initializes their environments: depth first through the static imports from the entry module, each module after the modules it requests, then every module only `import()` reaches, in load order.
+- **Source phase imports.** It refuses the binding of a source phase import, `import source name from "m"`, before any name of the module, since no module jsn compiles has a source object.
+- **Finding link errors.** `find_link_errors` runs the same checks on every module without stopping, giving each module its first link error, so the compiler can make a module only `import()` reaches that fails to link a failure, as [Modules that cannot run](#modules-that-cannot-run) explains, before `link_modules` runs on the modules that remain.
 - **Namespaces.** It points each `import * as ns` at the namespace cell of the module it names before any name is resolved, because a module can re-export such a binding. It lists each module's namespace names, sorted by UTF-16 code units, leaving out a name that resolves to nothing or is ambiguous, as GetModuleNamespace does.
 
 [code-generation.md](code-generation.md) and [executables.md](executables.md) explain the rest of linking.

@@ -27,7 +27,7 @@ Each module goes through the same stages, in a load worker of its own:
 
 The compiler loads the entry module and every module it imports, directly or through other imports, in parallel. `--parallel` sets the most load workers that run at once, and the compiler starts no more workers than the machine has CPUs. The calling thread keeps the queue of files and hands each worker one module at a time. A worker parses, analyses, lowers and compiles its module to machine code, then reports the module's code and its list of imports back. Each worker allocates from an allocator of its own, so workers never wait on each other to allocate.
 
-The calling thread decides the load order: the entry module first, then breadth first through the imports in the order each module declares them. Workers finish in any order, but the linker places modules in load order, so the executable is the same byte for byte for any `--parallel` count. [front-end.md](front-end.md) explains loading, the tokenizer, the parser, scope analysis and the module linker in full.
+The calling thread decides the load order: the entry module first, then breadth first through the imports in the order each module declares them. Workers finish in any order, but the linker places modules in load order, so the executable is the same byte for byte for any `--parallel` count. A module only `import()` or `require` reaches that fails to load or to link does not stop the compile: it becomes a record with no code, and its `import()` rejects when it runs, as node's does. [front-end.md](front-end.md) explains loading, the tokenizer, the parser, scope analysis and the module linker in full.
 
 ### Linking
 

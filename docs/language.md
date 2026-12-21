@@ -145,8 +145,12 @@ property_name             = identifier_name | string_literal | numeric_literal
 
 ```ebnf
 import_declaration        = "import" , ( import_clause , "from" , module_specifier
+                                       | "source" , identifier , "from" , module_specifier
                                        | module_specifier ) ,
                             [ import_attributes ] , ";" ;
+                            (* The second form is a source phase import. "source" followed by
+                               "from" and a module specifier is an ordinary default import of
+                               the name "source". *)
 import_clause             = identifier , [ "," , ( namespace_import | named_imports ) ]
                           | namespace_import
                           | named_imports ;
@@ -204,7 +208,8 @@ left_hand_side_expression = { "new" } , member_expression , { call_part } ;
 member_expression         = ( primary_expression | "super" , property_part
                           | "new" , "." , "target" | "import" , "." , "meta"
                           | "import" , "(" , assignment_expression ,
-                            [ "," , [ assignment_expression , [ "," ] ] ] , ")" ) ,
+                            [ "," , [ assignment_expression , [ "," ] ] ] , ")"
+                          | "import" , "." , "source" , "(" , assignment_expression , ")" ) ,
                             { property_part | template_literal } ;
 call_part                 = arguments | property_part | template_literal
                           | "?." , ( arguments | "[" , expression , "]" | identifier_name
@@ -527,6 +532,8 @@ catch_clause              = "catch" , [ "(" , binding_target , [ type_annotation
 
 import_declaration        = "import" , [ "type" ] , import_clause , "from" , module_specifier ,
                             [ import_attributes ] , ";"
+                          | "import" , "source" , identifier , "from" , module_specifier ,
+                            [ import_attributes ] , ";"
                           | "import" , module_specifier , [ import_attributes ] , ";"
                           | [ "export" ] , "import" , [ "type" ] , identifier , "=" ,
                             ( type_name | "require" , "(" , string_literal , ")" ) , ";" ;
@@ -564,7 +571,8 @@ left_hand_side_expression = { "new" } , member_expression , { call_part } ;
 member_expression         = ( primary_expression | "super" , property_part
                           | "new" , "." , "target" | "import" , "." , "meta"
                           | "import" , "(" , assignment_expression ,
-                            [ "," , [ assignment_expression , [ "," ] ] ] , ")" ) ,
+                            [ "," , [ assignment_expression , [ "," ] ] ] , ")"
+                          | "import" , "." , "source" , "(" , assignment_expression , ")" ) ,
                             { property_part | template_literal | type_arguments | "!" } ;
                             (* Type arguments with no arguments after them make an
                                instantiation expression. "!" is a non-null assertion, with no
@@ -890,7 +898,9 @@ import_declaration        = "import" , "type" , type_only_import_clause , "from"
                             module_specifier , [ import_attributes ] , ";"
                           | import_alias
                           | "import" , [ import_clause_with_types , "from" ] ,
-                            module_specifier , [ import_attributes ] , ";" ;
+                            module_specifier , [ import_attributes ] , ";"
+                          | "import" , "source" , identifier , "from" , module_specifier ,
+                            [ import_attributes ] , ";" ;
                             (* A type-only import is erased and its module never loaded, and
                                so is one whose named imports are all marked "type". "type"
                                before "from" or "," is a default binding named "type". *)
@@ -936,7 +946,8 @@ jsx_child                 = jsx_text | jsx_element | "{" , [ assignment_expressi
 member_expression         = ( primary_expression | "super" , property_part
                           | "new" , "." , "target" | "import" , "." , "meta"
                           | "import" , "(" , assignment_expression ,
-                            [ "," , [ assignment_expression , [ "," ] ] ] , ")" ) ,
+                            [ "," , [ assignment_expression , [ "," ] ] ] , ")"
+                          | "import" , "." , "source" , "(" , assignment_expression , ")" ) ,
                             { property_part | template_literal | type_arguments | "!" } ;
                             (* Type arguments with no arguments after them make an
                                instantiation expression, which is erased to the expression
@@ -1002,6 +1013,8 @@ Program
 - Each file is loaded once and evaluated once, however many modules import it and by whatever path. Two paths name the same file when they are the same after resolving their `.` and `..` segments.
 - Every module that a static import or an `import()` with a string literal names is compiled into the executable. An `import()` with any other specifier returns a rejected promise.
 - Imported bindings are live: an importer sees the exporter's current value. The compiler reports a `SyntaxError` for an import of a name the exporter does not export, or exports ambiguously through `export *`.
+- A module that only `import()` or `require` reaches, and that cannot run because it or a module it imports statically breaks the grammar, imports a file that does not exist, or imports a name that does not resolve, does not stop the compile. The `import()` of it rejects when it runs, with a `SyntaxError`, or a `TypeError` for a missing file, as node's does, and a `require` of it throws that error. The error's message is the compile error, after the path, line and column it is at. What the entry module imports statically must load and link, so an error there is still a compile error.
+- A source phase import, `import source name from "m"` or `import.source("m")`, asks for a module's source object. A JavaScript module has none, as node says for one, so the declaration is a `SyntaxError` when the module graph links: a compile error in what the entry module imports statically, and a rejection of the `import()` that loads it otherwise. `import.source(...)` returns a promise that rejects with node's `SyntaxError` with the code `ERR_SOURCE_PHASE_NOT_DEFINED`, or with the error of a module that could not be loaded, and never runs the module. Its argument is one assignment expression, with no options and no trailing comma, and `source` is still an ordinary name everywhere else: `import source from "m"` is a default import named `source`.
 - Modules may import each other in a cycle. The runtime evaluates the module graph in the order the specification gives, and a module with top-level `await` delays the modules that import it until it finishes.
 - A program whose entry module is still waiting when nothing is left to run, because a top-level `await` never settled, prints node's `Warning: Detected unsettled top-level await at <file URL>:<line>` for each module still waiting, with the source line and a caret under the `await`, and exits with code 13.
 - A module namespace object answers `name in namespace` from the module's export names, without reading the binding, so it gives `true` for an exported `let` even before the exporting module has run. Reading that binding before then throws a `ReferenceError`.

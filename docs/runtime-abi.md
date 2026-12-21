@@ -53,7 +53,7 @@ flowchart LR
 ```
 
 - **ProgramInfo.** The module count, the address and count of the program's global cells, the address and count of the relocations, and the address the linker placed the runtime image at. The global cells are 8-byte words, zero at start, which hold every top-level binding of every module, every string constant cache and the modules' namespace cells. The collector marks them all as roots.
-- **ModuleInfo.** One per module, in load order, the entry module first: its instantiate and body `FunctionInfo` records, a flag for a module with top-level `await`, its path, the indexes of the modules it imports statically, in source order, and its `ExportInfo` records.
+- **ModuleInfo.** One per module, in load order, the entry module first: its instantiate and body `FunctionInfo` records, a flag for a module with top-level `await`, its path, the indexes of the modules it imports statically, in source order, and its `ExportInfo` records. The modules only `import()` or `require` reaches that cannot run follow the modules that run, each with no code, a failure flag and a failure message, as [Modules that cannot run](#modules-that-cannot-run) explains.
 - **ExportInfo.** One per exported name, resolved by the compiler's module linker through re-exports and `export *`: the name, a kind, a module index and a slot. The kind is `export_kind_global`, a program global cell whose index is the slot, or `export_kind_namespace`, the namespace of the module the index names.
 - **FunctionInfo.** One per compiled function, written by lowering: its code address, kind, flags, `length`, module index and name. [code-generation.md](code-generation.md#functions-and-closures) gives the layout. The kind decides whether a function can be constructed, how it binds `this` and whether it runs on a coroutine: the 17 kinds are normal, arrow, method, getter, setter, generator, async, async generator, async arrow, base and derived class constructors, class field initializer, generator, async and async generator methods, module body and async module body. Only normal functions and class constructors can be called with `new`.
 
@@ -105,6 +105,18 @@ A module body with top-level `await` has the kind async module body and runs on 
 
 - **A string literal.** The compiler loads and compiles every file an `import("...")` with a string literal names, so the call knows the module's index. `dynamic_import` evaluates the module and returns a promise for its namespace. A module that is still evaluating, because the call is in its own cycle, gets its namespace at once. A file the compiler couldn't load gives a promise rejected with `TypeError: Cannot find module '<specifier>'`.
 - **A computed specifier.** `jsn_dynamic_import_specifier` converts the specifier to a string, rejecting the promise if that throws, and looks for a compiled-in module at that path. A specifier that starts with `./`, `../` or `/` is resolved against the importing module's directory, with `.` and `..` segments folded, and compared with each module's path. Any other specifier matches nothing and rejects. So a computed `import()` reaches only modules the compiler saw through a static import or a literal `import()`.
+
+### Modules that cannot run
+
+A module only `import()` or `require` reaches that the compiler could not load or link, as [front-end.md](front-end.md#modules-that-cannot-run) explains, has a `ModuleInfo` record after the modules that run.
+
+- **The record.** `__write_program_failures` in `linker.zig` writes it: zero instantiate and body fields, no requests or exports, the module's path, the flag of its kind (`module_flag_failed_resolution`, `module_flag_failed_syntax` or `module_flag_failed_link` in `program-info.zig`) and the address and length of its message, the compile error after the path, line and column it is at. On macOS the path, request, export and message addresses are relocated. `ProgramInfo.module_count` counts these records too, so a computed specifier or a `require` by path finds such a module like any other.
+- **Linking.** `link_modules` in `module-records.zig` skips a record that `is_failed` marks, since it has nothing to instantiate.
+- **Evaluating.** `evaluate` first calls `__fail_module` for such a module, which gives it an `[[EvaluationError]]` the first time: a `TypeError` of its message for a missing or unreadable file, otherwise a `SyntaxError`, as node's loader rejects with. The module is then an evaluated module whose evaluation threw, so `import()` rejects with that error and `require` throws it, the same error object every time.
+
+### import.source()
+
+`jsn_dynamic_import_source` and `jsn_dynamic_import_source_specifier`, which converts and resolves a computed specifier as `jsn_dynamic_import_specifier` does, call `dynamic_import_source` in `module-records.zig`. A specifier that names no compiled-in module rejects as `import()` does. A module that could not be loaded rejects with its error. Any other module, one that could not be linked included, since a source phase import does not link the module, rejects with node's `SyntaxError` with the code `ERR_SOURCE_PHASE_NOT_DEFINED` and the message `Source phase import object is not defined for module '<file URL>'`, or the module's `node:` name for a built-in one. The module never runs. A computed specifier finds only modules the compiler saw, as for `import()`, so `import.source()` of one that only a computed specifier names rejects with the `TypeError` where node gives the `SyntaxError`.
 
 ### import.meta
 

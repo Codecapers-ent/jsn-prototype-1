@@ -61,6 +61,33 @@ pub const module_flag_async: u64 = 1 << 0;
 pub const module_flag_globals: u64 = 1 << 1;
 
 //
+// The ModuleInfo flag bit of a module that could not be loaded because a file it imports
+// statically, or the module itself, does not exist or cannot be read: an `import()` of it rejects
+// with a TypeError of its failure message.
+//
+pub const module_flag_failed_resolution: u64 = 1 << 2;
+
+//
+// The ModuleInfo flag bit of a module that could not be loaded because it, or a module it imports
+// statically, breaks the grammar: an `import()` of it rejects with a SyntaxError.
+//
+pub const module_flag_failed_syntax: u64 = 1 << 3;
+
+//
+// The ModuleInfo flag bit of a module that loaded but could not be linked, because a name it or a
+// module it imports statically imports or re-exports does not resolve: an `import()` of it
+// rejects with a SyntaxError.
+//
+pub const module_flag_failed_link: u64 = 1 << 4;
+
+//
+// The flag bits of a module that cannot run. Such a module has no code: its instantiate_info and
+// body_info are zero, it requests and exports nothing, and its failure message says why.
+//
+pub const module_flags_failed: u64 = module_flag_failed_resolution | module_flag_failed_syntax |
+    module_flag_failed_link;
+
+//
 // One module of the program, in load order, the entry module first.
 //
 pub const ModuleInfo = extern struct {
@@ -116,6 +143,18 @@ pub const ModuleInfo = extern struct {
     // How many names it exports.
     //
     export_count: u64,
+
+    //
+    // For a module that cannot run, the address of the message of the error an `import()` of it
+    // rejects with, WTF-8 bytes: the compile error after the path, line and column it is at.
+    // Zero for any other module.
+    //
+    failure_message_address: u64 = 0,
+
+    //
+    // The byte length of the failure message.
+    //
+    failure_message_length: u64 = 0,
 };
 
 //
@@ -166,7 +205,7 @@ pub const ExportInfo = extern struct {
 
 comptime {
     assert(@sizeOf(ProgramInfo) == 6 * 8);
-    assert(@sizeOf(ModuleInfo) == 10 * 8);
+    assert(@sizeOf(ModuleInfo) == 12 * 8);
     assert(@sizeOf(ExportInfo) == 5 * 8);
 }
 
@@ -228,6 +267,18 @@ pub fn requested_modules_of(module: *const ModuleInfo) []const u64 {
     }
     const indexes: [*]const u64 = @ptrFromInt(module.requested_modules_address);
     return indexes[0..module.requested_module_count];
+}
+
+//
+// Returns the message of the error an `import()` of a module that cannot run rejects with, or an
+// empty slice for any other module.
+//
+pub fn failure_message_of(module: *const ModuleInfo) []const u8 {
+    if (module.failure_message_length == 0) {
+        return "";
+    }
+    const bytes: [*]const u8 = @ptrFromInt(module.failure_message_address);
+    return bytes[0..module.failure_message_length];
 }
 
 //

@@ -52,8 +52,13 @@ pub fn parse_import_declaration(
     }
     const start = parser_module.begin_list(parser);
     var is_erased = false;
+    var is_source_phase = false;
     if (parser.current.kind != .string_literal) {
-        is_erased = try __parse_import_declaration_clause(gpa, parser);
+        switch (try __parse_import_source_binding(gpa, parser)) {
+            .not_source => is_erased = try __parse_import_declaration_clause(gpa, parser),
+            .source_phase => is_source_phase = true,
+            .default_source => {},
+        }
         _ = try parser_module.expect_keyword(gpa, parser, .from, "Expected `from` here.");
     }
     if (is_erased) {
@@ -72,6 +77,7 @@ pub fn parse_import_declaration(
             .specifiers = specifiers,
             .source = source,
             .attributes = attributes,
+            .is_source_phase = is_source_phase,
         },
     });
 }
@@ -221,6 +227,71 @@ pub fn __parse_import_declaration_clause(gpa: Allocator, parser: *Parser) ParseE
     _ = try parser_module.expect(gpa, parser, .right_brace, "Expected `,` or `}` here.");
     assert(parser.scratch.items.len >= list_start);
     return type_only_count > 0 and !has_default and parser.scratch.items.len == list_start;
+}
+
+//
+// What __parse_import_source_binding read at the start of an import's bindings.
+//
+pub const ImportSourceBinding = enum {
+    //
+    // The bindings do not start with `source`, or the `source` starts ordinary bindings, such as
+    // `import source, { a } from "m"`, and nothing was read.
+    //
+    not_source,
+
+    //
+    // A source phase import, `import source name from "m"`: the binding was read and declared,
+    // and the `from` is next.
+    //
+    source_phase,
+
+    //
+    // An ordinary default import named `source`, `import source from "m"`: the binding was read
+    // and declared, and the `from` is next.
+    //
+    default_source,
+};
+
+//
+// Reads a source phase import's binding, `import source name from "m"`, when the bindings of an
+// import start with `source`, pushing its ImportDefaultSpecifier onto the scratch stack and
+// declaring the name. `source` followed by `from` is a default import named `source`, unless a
+// second `from` follows, which makes the first one the name of a source phase import: `import
+// source from from "m"`. One token of lookahead tells them apart, since the name, `from`, is the
+// token after `source` either way.
+//
+pub fn __parse_import_source_binding(gpa: Allocator, parser: *Parser) ParseError!ImportSourceBinding {
+    if (!parser_module.is_keyword(parser, .source)) {
+        return .not_source;
+    }
+    const location = parser.current.location;
+    const after = try parser_module.peek(gpa, parser);
+    if (after.kind != .identifier) {
+        return .not_source;
+    }
+    if (after.keyword == .from and !after.is_escaped) {
+        try parser_module.advance(gpa, parser);
+        const next = try parser_module.peek(gpa, parser);
+        if (next.kind != .identifier or next.keyword != .from or next.is_escaped) {
+            const name = try syntax_tree.add_string(gpa, parser.tree, "source");
+            const local = try parser_module.add_node(gpa, parser, location, .{ .identifier = name });
+            try parse_scopes.declare(gpa, parser, "source", .import, location);
+            const specifier = try parser_module.add_node(gpa, parser, location, .{
+                .import_default_specifier = local,
+            });
+            try parser_module.push_list_item(gpa, parser, specifier);
+            return .default_source;
+        }
+    } else {
+        try parser_module.advance(gpa, parser);
+    }
+    const binding_location = parser.current.location;
+    const local = try parse_imported_binding(gpa, parser);
+    const specifier = try parser_module.add_node(gpa, parser, binding_location, .{
+        .import_default_specifier = local,
+    });
+    try parser_module.push_list_item(gpa, parser, specifier);
+    return .source_phase;
 }
 
 //

@@ -2033,3 +2033,107 @@ test "module_flags marks async modules and modules that define globals" {
     );
     try testing.expectEqual(@as(u64, 0), linker.module_flags(false, "node:events"));
 }
+
+//
+// The modules that cannot run that the failure tests link after the one module.
+//
+const test_failures = [_]linker.LinkFailure{
+    .{
+        .path = "lib/broken.js",
+        .kind = .syntax,
+        .message = "lib/broken.js:2:3: This character starts no token of the language.",
+    },
+    .{
+        .path = "lib/unlinked.js",
+        .kind = .link,
+        .message = "lib/unlinked.js:1:10: The requested module does not provide an export with " ++
+            "this name.",
+    },
+};
+
+//
+// Checks that link_program gives each module that cannot run a ModuleInfo record after the
+// modules, with no code, its failure flag, its path and its message, counts them in the program's
+// module count, and lists each address field of theirs in the relocation table on macOS.
+//
+test "link_program writes a record for each module that cannot run" {
+    const gpa = testing.allocator;
+    for (all_targets) |target| {
+        var program: LinkedProgram = undefined;
+        try init_linked_program(&program, target, true);
+        defer deinit_linked_program(&program);
+        var options = link_options(&program, target);
+        options.failures = &test_failures;
+        linker.free_layout(gpa, &program.layout);
+        try linker.plan_layout(gpa, &program.modules, &program.link, options, &program.layout);
+
+        var executable: executable_module.Executable = .{};
+        defer executable_module.free_executable(gpa, &executable);
+        var diagnostic: ModuleDiagnostic = undefined;
+        try linker.link_program(gpa, &program.modules, options, &executable, &diagnostic);
+        const layout = &program.layout;
+        try testing.expectEqual(@as(u64, test_failures.len), layout.failure_count);
+        try testing.expectEqual(expected_executable_size(layout), executable.size);
+        const bytes = try executable_module.executable_bytes(gpa, &executable);
+        defer gpa.free(bytes);
+
+        const info = bytes[layout.data_offset + layout.program_info_offset ..];
+        try testing.expectEqual(@as(u64, 3), std.mem.readInt(u64, info[0..8], .little));
+        for (test_failures, 1..) |failure, index| {
+            const record = info[linker.program_info_size + index * linker.module_info_size ..];
+            var words: [12]u64 = undefined;
+            for (&words, 0..) |*word, field| {
+                word.* = std.mem.readInt(u64, record[field * 8 ..][0..8], .little);
+            }
+            try testing.expectEqual(@as(u64, 0), words[0]);
+            try testing.expectEqual(@as(u64, 0), words[1]);
+            try testing.expectEqual(linker.failure_flag(failure.kind), words[2]);
+            const path_offset = words[3] - layout.base;
+            try testing.expectEqual(@as(u64, failure.path.len), words[4]);
+            try testing.expectEqualStrings(failure.path, bytes[path_offset..][0..failure.path.len]);
+            try testing.expectEqual(@as(u64, 0), words[6]);
+            try testing.expectEqual(@as(u64, 0), words[9]);
+            const message_offset = words[10] - layout.base;
+            try testing.expectEqual(@as(u64, failure.message.len), words[11]);
+            try testing.expectEqualStrings(
+                failure.message,
+                bytes[message_offset..][0..failure.message.len],
+            );
+        }
+        const exports_address = layout.base + layout.data_offset + layout.program_info_offset +
+            linker.program_info_size + 3 * linker.module_info_size;
+        const entry_record = info[linker.program_info_size..];
+        try testing.expectEqual(
+            exports_address,
+            std.mem.readInt(u64, entry_record[64..72], .little),
+        );
+        if (target_module.target_operating_system(target) == .macos) {
+            const export_count = program.link.exports.len;
+            const runtime_count = program.runtime.image.relocations.len;
+            var data_count: u64 = 0;
+            for (program.modules) |module| {
+                data_count += module.module_code.data_relocations.len;
+            }
+            try testing.expectEqual(
+                2 + 5 + 4 * test_failures.len + export_count + runtime_count + data_count,
+                layout.relocation_count,
+            );
+        }
+    }
+}
+
+//
+// Checks that failures_rodata_size counts each failure's path and message, and failure_flag gives
+// each kind its own flag.
+//
+test "failures_rodata_size and failure_flag describe the modules that cannot run" {
+    try testing.expectEqual(@as(u64, 0), linker.failures_rodata_size(&.{}));
+    var expected: u64 = 0;
+    for (test_failures) |failure| {
+        expected += failure.path.len + failure.message.len;
+    }
+    try testing.expectEqual(expected, linker.failures_rodata_size(&test_failures));
+    try testing.expectEqual(linker.module_flag_failed_resolution, linker.failure_flag(.resolution));
+    try testing.expectEqual(linker.module_flag_failed_syntax, linker.failure_flag(.syntax));
+    try testing.expectEqual(linker.module_flag_failed_link, linker.failure_flag(.link));
+}
