@@ -10,6 +10,7 @@ const conversions = @import("conversions.zig");
 const coroutine = @import("coroutine.zig");
 const errors = @import("errors.zig");
 const function = @import("function.zig");
+const function_info = @import("function-info.zig");
 const iteration = @import("iteration.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
@@ -34,9 +35,17 @@ const undefined_value = value_module.undefined_value;
 pub const request_words: u64 = 3;
 
 //
-// Calls a generator or async generator function: makes the generator object, whose prototype
-// is the function's `prototype` (or the intrinsic generator prototype). The body runs at the
-// first next().
+// Calls a generator or async generator function (EvaluateGeneratorBody and
+// EvaluateAsyncGeneratorBody): binds the parameters, then makes the generator object, whose
+// prototype is the function's `prototype` (or the intrinsic generator prototype). The rest of the
+// body runs at the first next().
+//
+// A function whose parameter list is simple has nothing to bind that anyone could see, so its
+// body starts at the first next(), parameters and all, and its object is made at once. Any other
+// starts its coroutine here and runs the prologue up to jsn_generator_start, which the compiler
+// puts after the parameters and the hoisted functions, so an error in a default or a pattern is
+// thrown by the call, and the `prototype` is read after the parameters, as the specification
+// orders them.
 //
 pub fn create_generator(rt: *Runtime, callee: Value, this: Value, arguments: []const Value, is_async: bool) Thrown!Value {
     var fallback: runtime_state.Intrinsic = .generator_prototype;
@@ -45,9 +54,66 @@ pub fn create_generator(rt: *Runtime, callee: Value, this: Value, arguments: []c
         fallback = .async_generator_prototype;
         class = .async_generator;
     }
-    const prototype = try function.prototype_from_constructor(rt, callee, fallback);
-    const made = async_function.create_coroutine_object(rt, class, prototype, callee, this, arguments);
-    return object_layout.value_of_object(&made.object);
+    if (!binds_parameters_at_call(callee)) {
+        const prototype = try function.prototype_from_constructor(rt, callee, fallback);
+        const made = async_function.create_coroutine_object(rt, class, prototype, callee, this, arguments);
+        return object_layout.value_of_object(&made.object);
+    }
+    const made = async_function.create_coroutine_object(rt, class, value_module.null_value, callee, this, arguments);
+    const owner = object_layout.value_of_object(&made.object);
+    made.state = generator_state.starting;
+    async_function.run_coroutine(rt, owner);
+    if (made.state == generator_state.completed) {
+        assert(made.transfer_kind == transfer_kind.throw);
+        const thrown = made.transfer;
+        made.transfer = undefined_value;
+        return runtime_state.throw_value(rt, thrown);
+    }
+    assert(made.state == generator_state.suspended_start);
+    made.object.prototype = try function.prototype_from_constructor(rt, callee, fallback);
+    return owner;
+}
+
+//
+// Returns whether a generator or async generator function binds its parameters at its call,
+// which every function whose parameter list is not simple does, as create_generator explains.
+//
+pub fn binds_parameters_at_call(callee: Value) bool {
+    const layout = function.function_of(callee);
+    assert(layout.info != 0);
+    const info: *const function_info.FunctionInfo = @ptrFromInt(layout.info);
+    return info.flags & function_info.flag_simple_parameters == 0;
+}
+
+//
+// jsn_generator_start: the end of the prologue of a generator or async generator whose
+// parameters were bound at its call. Suspends the coroutine create_generator started, and returns
+// when the first next() resumes it. A throw() or return() before then completes the generator
+// without resuming it.
+//
+pub fn generator_start(rt: *Runtime) void {
+    const owner = async_function.current_owner(rt) orelse unreachable;
+    const layout = object_layout.layout_of(CoroutineObject, owner);
+    assert(layout.state == generator_state.starting);
+    layout.state = generator_state.suspended_start;
+    coroutine.suspend_coroutine(rt);
+    assert(layout.state == generator_state.executing);
+    assert(layout.transfer_kind == transfer_kind.normal);
+    layout.transfer = undefined_value;
+}
+
+//
+// Completes a generator that has not started, for a throw() or return() that comes first. Its
+// coroutine, when create_generator started it, is suspended at jsn_generator_start and never runs
+// again, so its stack goes back to the pool.
+//
+pub fn __complete_unstarted(rt: *Runtime, layout: *CoroutineObject) void {
+    assert(layout.state == generator_state.suspended_start);
+    layout.state = generator_state.completed;
+    if (layout.coroutine != 0) {
+        coroutine.release_coroutine(rt, layout.coroutine);
+        layout.coroutine = 0;
+    }
 }
 
 //
@@ -78,7 +144,7 @@ pub fn generator_resume(rt: *Runtime, generator_value: Value, kind: u64, value: 
         return errors.throw_type_error(rt, "Generator is already running");
     }
     if (layout.state == generator_state.suspended_start and kind != transfer_kind.normal) {
-        layout.state = generator_state.completed;
+        __complete_unstarted(rt, layout);
     }
     if (layout.state == generator_state.completed) {
         if (kind == transfer_kind.throw) {
@@ -353,7 +419,7 @@ pub fn async_generator_drain(rt: *Runtime, generator_value: Value) void {
         const kind: u64 = @intFromFloat(value_module.to_number_unchecked(head[0]));
         const value = head[1];
         if (kind != transfer_kind.normal and layout.state == generator_state.suspended_start) {
-            layout.state = generator_state.completed;
+            __complete_unstarted(rt, layout);
         }
         if (layout.state == generator_state.completed) {
             if (kind == transfer_kind.@"return") {

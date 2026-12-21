@@ -5,8 +5,8 @@
 // created with when it uses captured bindings from outside, creates its own environment, keeps
 // `this`, `new.target`, the home object and the function itself where its arrow functions can read
 // them, creates the arguments object, binds the parameters (defaults, patterns and rest in their
-// own scope when they need one), creates its hoisted functions and, for a generator, suspends
-// until the first next(). `super(...)` is lowered here too.
+// own scope when they need one), creates its hoisted functions and, for a generator whose
+// parameters are not simple, suspends until the first next(). `super(...)` is lowered here too.
 //
 
 const std = @import("std");
@@ -274,7 +274,8 @@ pub fn compile_function(
 // Appends the prologue of the function `spec` describes: the closure environment, the function's
 // own scope with its hidden values, the arguments object and the parameters, then the body scope
 // and the hoisted functions. Returns the scopes it opened. A generator runs its prologue at its
-// first next(), as the runtime starts a generator's code there.
+// first next(), as the runtime starts a generator's code there, unless binds_parameters_at_call
+// says its call runs it.
 //
 pub fn emit_prologue(
     gpa: Allocator,
@@ -314,7 +315,26 @@ pub fn emit_prologue(
         }
     }
     try lower_statements.instantiate_functions(gpa, function, var_scope);
+    if (binds_parameters_at_call(function.module, spec)) {
+        try call_infallible(gpa, function, null, "jsn_generator_start", &.{});
+    }
     return scopes;
+}
+
+//
+// Returns whether the function `spec` describes is a generator or async generator whose
+// parameter list is not simple. Its call runs the prologue, which binds the parameters, on the
+// generator's coroutine up to the jsn_generator_start call at the prologue's end, so an error in
+// a default or a pattern is thrown by the call, as EvaluateGeneratorBody orders it; the runtime
+// decides the same from the FunctionInfo's simple-parameters flag. A simple parameter list binds
+// nothing anyone could see, so such a generator runs its whole prologue at its first next().
+//
+pub fn binds_parameters_at_call(module: *const ModuleLowering, spec: FunctionSpec) bool {
+    switch (spec.kind) {
+        .generator, .async_generator, .generator_method, .async_generator_method => {},
+        else => return false,
+    }
+    return !scope_analysis.is_simple_parameter_list(module.tree, spec.params);
 }
 
 //

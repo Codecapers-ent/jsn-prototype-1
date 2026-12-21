@@ -4,38 +4,33 @@ This file is for the next agent who picks up jsn's work toward 100% completion. 
 
 ## Where things stand
 
-As of 21 December 2026, when work stopped at Ashley's word:
+As of 21 December 2026:
 
-- **Pushed:**
-  - d3eab87, which added the what-changed pre-commit hook;
-  - 56d205b, which turns the hook off again, brings this file up to date and adds the bans to CLAUDE.md (no skipping tests, and the direct-eval Test262 files named as banned tests);
-  - d6c6da0, batch 1, described below;
-  - 4274de4, which brings AGENTS.md in step with CLAUDE.md. Ashley's 8b088a4 asks for the two files to be changed together.
-- **The pre-commit hook is turned off.** `.githooks/pre-commit`, the scripts that installed and drove it, `what-changed.yaml`, `docs/what-changed.md` and what-changed in `mise.toml` are gone, and so is every local hook. Before every push, run every test in full by hand, as CLAUDE.md's "Run every test before every push" says.
-- **Thrown away:** half-done work, at Ashley's word, including the start of batch 2 (a resumable zlib inflater for WebSocket). Start batch 2 from the plan below.
-- **Completion with batch 1:** 96.0% (48962 of 51005 checks).
+- **Pushed earlier:** d3eab87, which added the what-changed pre-commit hook; 56d205b, which turned it off and added the bans on skipping tests; d6c6da0, batch 1, described below; 4274de4, which brought AGENTS.md in step with CLAUDE.md (Ashley's 8b088a4 asks for the two files to be changed together); and c083b04, which made CI green on all 17 jobs.
+- **The pre-commit hook is on again,** at Ashley's word on 21 December 2026. `.githooks/pre-commit` runs `scripts/run-changed.sh`, which runs every build and test target whose files changed since it last passed, as [what-changed.md](what-changed.md) explains. `mise.toml` pins what-changed 0.0.8, the first release with builds for Linux and Windows on ARM, so CI's aarch64 Linux jobs can install it, which 0.0.6 could not. Set it up in each clone with `mise install` and `scripts/install-hooks.sh`. The hook runs only what changed, so still run every test in full before a push, as CLAUDE.md says.
+- **Batch 2,** of 100 items at Ashley's word, is the commit that holds this text. It fixed one root cause, which passes 829 JavaScript conformance tests, as described below.
+- **Completion with batch 2:** 97.6% (49791 of 51005 checks), up from 96.0% (48962).
 
 | Checklist | Passed |
 | --- | --- |
 | ESM | 933 of 933 |
 | Stdlib | 909 of 909 |
 | Node | 1551 of 1686 |
-| JavaScript conformance | 43365 of 45205 |
+| JavaScript conformance | 44194 of 45205 |
 | TypeScript | 2204 of 2272 |
 
-### CI on main
+### Batch 2: generators bind their parameters at the call
 
-On 01e9bac every job was green on all five platforms, the Linux compatibility job included, except the unit tests on both macOS runners. The commit after it fixes both causes:
+A generator, async generator, generator method or async generator method evaluated its parameters at its first `next()`, because the runtime started its coroutine there. The specification's EvaluateGeneratorBody and EvaluateAsyncGeneratorBody bind the parameters first, so an error in a default or a destructuring pattern is thrown by the call, and the call reads the function's `prototype` after them. That one difference failed 829 JavaScript conformance tests, nearly all the `dstr` and `dflt-params` tests of generator and async generator methods, functions and expressions in `language/expressions` and `language/statements`.
 
-- **http2 event order (x86_64 macOS):** `node-http2-session.test.zig` and `node-http2-binding.test.zig` logged the server's `localSettings` (`settingsAck`) and the request's end after the server stream's `finish`. macOS can deliver a program's own loopback bytes a segment at a time, and `read_socket` handed the http2 session the first part as one chunk and the rest as another, after the ticks the first chunk queued. A Linux read takes them all at once. `loopback_fill` in `node-net.zig` now waits for the rest of the program's own bytes and reads them into the same chunk, as [networking.md](networking.md) explains, with a unit test in `node-net.test.zig`.
-- **undici fast timers (both macOS runners):** "the fast timers fire on the shared tick and can be cleared" in `node-undici.test.zig` failed on 3 of 5 runs. The code is undici's: a 1001 ms FastTimer fires on the third 499 ms tick, about 1497 ms in, and the test's keep-alive timer ended the loop at a fixed 1600 ms, so a macOS runner that woke the loop late for two ticks ended it first. The keep-alive timer is now cleared by the fast timer's callback, with ten seconds as the limit, so the test checks the same things without racing the runner's clock. Ashley left this call to the agent on 21 December 2026.
-
-Check that the run on that commit is green on every job before starting batch 2.
+- **Code:** `binds_parameters_at_call` in `lower-functions.zig` ends the prologue of such a function whose parameter list is not simple with a call of `jsn_generator_start`. `create_generator` in `generator.zig` starts the coroutine at the call for those functions, in the new `starting` state, and throws what the prologue throws; `generator_start` suspends at the end of the prologue; `__complete_unstarted` gives back the stack of one that gets `throw()` or `return()` first. A simple parameter list binds nothing anyone could see, so those generators still start nothing at the call. [async.md](async.md) explains it.
+- **Tests:** `generator.test.zig` runs each case on a hand-made FunctionInfo, `lower-functions.test.zig` checks where the compiler puts the call, and `examples/language/generators/parameters-at-call.js` checks the behaviour against node.
+- **No item was counted that does not behave like node:** the 829 are the conformance tests that failed on c083b04 and pass now, and no test that passed fails.
 
 ### Next steps, in order
 
-1. Check that CI is green on every job, as above.
-2. Do batch 2, the 10 items listed below, following the method of working.
+1. Check that the CI run on the batch 2 commit is green on every job.
+2. Do the next batch, following the method of working, starting with the items listed below.
 
 ### Batch 1
 
@@ -53,9 +48,9 @@ fetch, the Request global and undici's dispatcher, translated from undici 8.14.1
 
 ## The rules for every batch
 
-- **Size:** a batch is exactly 10 checklist items. Do one batch at a time, and don't start the next while one is in CI.
+- **Size:** a batch is the number of checklist items Ashley sets: 10 until 21 December 2026, then 100 for batch 2. One fix that passes more checks than that still counts in full. Do one batch at a time, and don't start the next while one is in CI.
 - **Before each commit:** run the full unit suite with `scripts/test-unit.sh tmp/unit-tests` and coverage with `CI=true scripts/test-coverage.sh tmp/coverage`, which must print `PASS: Coverage` (at least 90%).
-- **Testing before a push:** the pre-commit hook is turned off, so run every test in full by hand before each push (the list is in CLAUDE.md, "Run every test before every push"). Never push with a test failing or not run.
+- **Testing before a push:** the pre-commit hook runs the targets whose files changed at each commit; run every test in full as well before each push (the list is in CLAUDE.md, "Run every test before every push"). Never push with a test failing or not run.
 - **Pushing:** work on main only, with no branches, no pull requests and a flat history. Run `git fetch origin main && git rebase origin/main`, then `git push origin HEAD:main`. Never merge, force-push or use git revert.
 - **After pushing:** watch the CI run until every job is green, then update this file in the next batch's commit.
 - **Commit messages** end with the `Co-Authored-By` line that the session's instructions give.
@@ -67,7 +62,7 @@ fetch, the Request global and undici's dispatcher, translated from undici 8.14.1
 
 Work through one batch at a time, in these steps. Do not skip or shorten any of them.
 
-1. **Pick the batch.** Take the next 10 failing items from the checklist results (`tmp/compat-node/results.tsv` after a local run, or the list under "The next 10 items" below). Write them down in this file before starting.
+1. **Pick the batch.** Take the next failing items from the checklist results (`tmp/compat-node/results.tsv` and `tmp/compat-conformance/failures.txt` after a local run, or the list under "The next items" below), as many as the batch size. Look for causes many failures share: one fix can pass hundreds of conformance tests. Write them down in this file before starting.
 2. **Read the source you are translating.** For a node module, that is node v26.15.0's own JavaScript in `lib/`, and for fetch and WebSocket it is undici 8.14.1. Where that code calls into C++ (`internalBinding`), read what the C++ does.
 3. **Translate it faithfully into Zig**, as CLAUDE.md says:
    - Keep each function's branches, argument checks, conversions and defaults in the same order.
@@ -89,8 +84,8 @@ Work through one batch at a time, in these steps. Do not skip or shorten any of 
    - coverage: `CI=true scripts/test-coverage.sh tmp/coverage`, which must print `PASS: Coverage`;
    - the smoke tests, the performance tests, the parser check, the compatibility checklists and conformance.
    A quick or partial run is never enough before a push.
-8. **Update this file** with the new completion figures, what the batch did, the next 10 items and any new known problems.
-9. **Commit.** There is no hook, so the runs in step 7 are the check. If any of them failed, fix the code and run them all again before committing.
+8. **Update this file** with the new completion figures, what the batch did, the next items and any new known problems.
+9. **Commit** through the pre-commit hook, which runs every target whose files changed and refuses the commit when one fails. Never use `--no-verify`. If a run failed, fix the code and run it again before committing.
 10. **Push** with `git fetch origin main && git rebase origin/main`, then `git push origin HEAD:main`.
 11. **Watch CI** until every job on every platform is green. If a job fails, fix the cause in a new commit, run every test again, and push again. Don't start the next batch until CI is green.
 
@@ -111,7 +106,7 @@ From CLAUDE.md:
 - **Parsers out of step:** never change one of the two parsers without the other when the change fits both.
 - **Undocumented features:** never add a feature without documenting it in `docs/`.
 - **Skipping tests:** never skip a test to make a run pass. That rules out marking a test skipped or disabling it, filtering failures out of a checklist or a suite, and taking a test, a check or a hook target out of a run. Fix the code it tests. The direct-eval Test262 files are banned tests, not skipped ones, because direct eval itself is banned.
-- **Pushing untested work:** never push before every test has run in full and passed. The pre-commit hook that used to enforce this is turned off, so nothing stops a push but you.
+- **Pushing untested work:** never push before every test has run in full and passed. The pre-commit hook runs the targets whose files changed; never bypass it with `--no-verify`, and never capture a what-changed baseline by hand.
 
 From Ashley, for this project:
 
@@ -119,17 +114,18 @@ From Ashley, for this project:
 - **Hacks:** no hacks, workarounds, faked results or tests changed to pass. Fix the code, never the tests or the checks.
 - **Branches and history:** no branches and no pull requests. Push to main only, keep the history flat, and never merge, force-push or `git revert`.
 - **Unready pushes:** never push code you know fails, and never leave finished work unpushed.
-- **Batch size:** never do more than one batch of exactly 10 items at a time, and never start the next batch while one is in CI.
+- **Batch size:** a batch is the size Ashley sets (100 for batch 2). Never do more than one batch at a time, and never start the next batch while one is in CI.
 - **Coverage:** never push without the full unit suite passing and coverage at 90% or more.
 - **Questions:** don't stop to ask questions that can be settled from the repository, this file or CLAUDE.md. Decide and keep going.
 
 ## Setting up a clone
 
-1. Run `mise install`, which installs Zig, the one tool `mise.toml` pins.
+1. Run `mise install`, which installs Zig and what-changed, the tools `mise.toml` pins.
 2. Install node v26.15.0 and put it on the PATH. The checklists and the conformance run compare against it.
 3. Run `zig build`.
+4. Run `scripts/install-hooks.sh` to turn on the pre-commit hook, which needs the what-changed that `mise install` put on the PATH. Its first commit in a clone runs every target, since none has passed there yet: about an hour and a half, since conformance alone takes about 25 minutes on four CPUs.
 
-There is no pre-commit hook to install. It was turned off on 21 December 2026. Run every test before every push, as CLAUDE.md says. The full set takes about an hour and a half, since conformance alone takes about 20 minutes on four CPUs.
+Run every test before every push, as CLAUDE.md says.
 
 ## The parser check and the banned eval tests
 
@@ -154,9 +150,9 @@ The parser check, `scripts/check-test262-parser.sh`, used to fail on 527 Test262
 - **The coverage margin is thin**, at about 100 lines over 90%. Write tests for the new code in the same batch.
 - **On loopback in containers,** listen on `127.0.0.1`. A bare `listen(0)` can fail there with EAFNOSUPPORT.
 
-## The next 10 items (batch 2)
+## The next items
 
-These come from `tmp/compat-node/results.tsv`, with the checklist and item for each:
+The batch 1 handover listed these 10 Node items as next; batch 2 took the generator root cause first, so they are still open. They come from `tmp/compat-node/results.tsv`, with the checklist and item for each:
 
 1. Globals: `WebSocket`
 2. node:http: `WebSocket`
@@ -194,4 +190,7 @@ After the WebSocket and inspector items, the rest of the failing node items are:
 - **http:** a client `req.destroy()` before the response sometimes gives no 'error' event.
 - **fetch:** `https:` URLs fail with NotSupportedError until node:tls exists, and HTTP/2 connections are not supported yet. [fetch.md](fetch.md) lists the departures.
 - **timers:** `start_timer`, `refresh_timer` and a repeating timer's restart in `event-loop.zig` start from `rt.loop_milliseconds`, the clock read at the start of the turn, where node's `insert` reads `getLibuvNow()`, which updates the loop's clock first (`Environment::GetNowUint64`). A timer set after a long stretch of JavaScript in one turn so fires early. The event-loop tests move `rt.loop_milliseconds` by hand, so a fix has to keep that clock from going backwards.
-- **Conformance:** 1840 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run.
+- **Conformance:** 1011 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run. The largest groups on 21 December 2026:
+  - about 450 need sloppy mode in the `noStrict` tests, which run as CommonJS files: a `with` statement, reserved words of strict mode used as names, `delete` of a name, the mapped `arguments` object, assignment to an undeclared name. jsn compiles CommonJS code in strict mode, as [module-formats.md](module-formats.md) says;
+  - 68 use source phase imports, `import.source(...)`, which node v26 parses and rejects with `ERR_SOURCE_PHASE_NOT_DEFINED` for a JavaScript module; jsn's parsers refuse the syntax;
+  - about 90 in `language/expressions/dynamic-import` load fixture modules that are not found or do not link.

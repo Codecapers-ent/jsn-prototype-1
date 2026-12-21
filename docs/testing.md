@@ -83,7 +83,7 @@ The compatibility checks measure jsn against what a complete implementation give
 
 ## Before every push
 
-There is no pre-commit hook: the what-changed hook was turned off on 21 December 2026. Before pushing, run every test above in full, as [CLAUDE.md](../CLAUDE.md) says, and push only when all of them pass.
+The pre-commit hook runs [scripts/run-changed.sh](../scripts/run-changed.md), which runs every target above whose files changed since it last passed, as [what-changed](what-changed.md) decides, and refuses the commit when one fails. `scripts/install-hooks.sh` enables it in a clone. Before pushing, run every test above in full as well, as [CLAUDE.md](../CLAUDE.md) says, and push only when all of them pass.
 
 ## Continuous integration
 

@@ -2,7 +2,7 @@
 
 A smoke test of generators. It runs each `.js` file in `examples/language/generators` and its subfolders with node v26, compiles it with the given compiler and runs the executable. Node and the executable both run from the file's folder. The executable must give exactly node's standard output, standard error, order of lines with both streams in one file, and exit codes, also when every write to standard output fails. A file that another example imports is checked as an entry too, since node runs it as one.
 
-The examples cover generator functions stepped with `next`, values sent in, `yield*` delegation, `return` and `throw` on generators with `finally` blocks inside, and infinite generators taken lazily.
+The examples cover generator functions stepped with `next`, values sent in, `yield*` delegation, `return` and `throw` on generators with `finally` blocks inside, infinite generators taken lazily, and parameters with defaults and patterns, which a generator, async generator or generator method binds at its call, so an error there is thrown by the call.
 
 ```sh
 zig build

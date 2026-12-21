@@ -7,6 +7,7 @@
 const fixture_module = @import("lower-fixture.test.zig");
 
 const expect_calls_in_order = fixture_module.expect_calls_in_order;
+const expect_no_call = fixture_module.expect_no_call;
 const check_allocation_failures = fixture_module.check_allocation_failures;
 
 test "a generator yields and delegates, and for-of steps and closes its iterator" {
@@ -81,4 +82,24 @@ test "parameters with patterns, defaults and duplicate-free closures" {
         "b + c + d + e + r; }\n" ++
         "function g(x = () => x) { var x; return x; }\nconsole.log(f(1), g());\n";
     try check_allocation_failures(source);
+}
+
+test "a generator whose parameters are not simple ends its prologue at jsn_generator_start" {
+    try expect_calls_in_order(
+        "function* g(a = f()) { yield a; }\n",
+        &.{ "jsn_call", "jsn_generator_start", "jsn_yield" },
+    );
+    try expect_calls_in_order(
+        "async function* h([b]) { yield b; }\n",
+        &.{ "jsn_get_iterator", "jsn_generator_start", "jsn_yield" },
+    );
+    try expect_calls_in_order(
+        "class C { async *n(...d) { yield d; } }\nconst o = { *p(e = 1) { yield e; } };\n",
+        &.{ "jsn_rest_array", "jsn_generator_start", "jsn_yield", "jsn_generator_start", "jsn_yield" },
+    );
+}
+
+test "a generator with a simple parameter list, or a function that is no generator, has no jsn_generator_start" {
+    try expect_no_call("function* g(a, b) { yield a + b; }\nasync function* h() {}\n", "jsn_generator_start");
+    try expect_no_call("function f(a = 1) {}\nasync function af({ b }) {}\nconst k = (c = 2) => c;\n", "jsn_generator_start");
 }

@@ -40,7 +40,7 @@ flowchart TB
 
 ## Coroutine objects
 
-Generator objects, async generator objects and the hidden object behind each async function call share one layout, `CoroutineObject`: the coroutine's address (0 before it starts and after it ends), a state (`suspended_start`, `suspended_yield`, `executing`, `completed`, `awaiting_return`), the function, `this` and a copy of the arguments, the promise, the async generator's request queue, and a transfer value and kind, which carry a value into the body when it resumes and out of it when it stops.
+Generator objects, async generator objects and the hidden object behind each async function call share one layout, `CoroutineObject`: the coroutine's address (0 before it starts and after it ends; a generator that binds its parameters at its call starts it then), a state (`suspended_start`, `suspended_yield`, `executing`, `completed`, `awaiting_return`, and `starting` while a call binds the parameters), the function, `this` and a copy of the arguments, the promise, the async generator's request queue, and a transfer value and kind, which carry a value into the body when it resumes and out of it when it stops.
 
 The coroutine is made the first time the body runs. `coroutine_entry` calls the compiled body through `invoke_code` with the saved `this` and arguments, then `finish_body` records how it ended: it settles an async function's promise, completes an async generator's current request, or leaves a generator's result in the transfer fields. The stack goes back to the pool as soon as the body ends.
 
@@ -66,7 +66,13 @@ sequenceDiagram
 
 ## Generators
 
-Calling a generator function makes the generator object, whose prototype is the function's `prototype` property, and runs nothing. The body starts at the first `next()`.
+Calling a generator function binds its parameters, then makes the generator object, whose prototype is the function's `prototype` property. The rest of the body starts at the first `next()`. The specification's EvaluateGeneratorBody and EvaluateAsyncGeneratorBody run FunctionDeclarationInstantiation before they make the object, so an error in a default or a pattern is thrown by the call, a default's side effects happen at the call, and the call reads `prototype` after the parameters. `create_generator` in `generator.zig` does this in one of two ways:
+
+- **A simple parameter list** (plain names, as the FunctionInfo's simple-parameters flag records) binds nothing anyone could see, so the call makes the object at once and runs nothing; the whole prologue, parameters included, runs at the first `next()`, and no stack is mapped for a generator that is never stepped.
+- **Any other parameter list.** The compiler ends the function's prologue, after the parameters and the hoisted functions, with a call of `jsn_generator_start` (`binds_parameters_at_call` in `lower-functions.zig`). The call makes the object with a null prototype in the `starting` state and starts its coroutine at once. The prologue runs to `jsn_generator_start`, which sets `suspended_start` and suspends, and the call then reads `prototype` and returns the object. When the prologue throws instead, `finish_body` leaves the error in the transfer fields, without touching an async generator's queue, and the call throws it. A `throw()` or `return()` before the first `next()` completes the generator without resuming it and gives its stack back to the pool (`__complete_unstarted`).
+
+The compiler and the runtime decide which way from the same test, so a change to one must change the other.
+
 
 - **next, throw and return.** `generator_resume` follows the specification's GeneratorResume and GeneratorResumeAbrupt: it puts the completion in the transfer fields, resumes the coroutine and returns the iterator result of where the body stopped. A generator that hasn't started and gets `throw()` or `return()` completes without running.
 - **yield.** `yield_value` puts the value in the transfer fields and suspends. When the generator resumes, `unwrap_resumption` turns the completion into the result of `yield`: the value of `next()`, a throw for `throw()`, or a return completion for `return()`.

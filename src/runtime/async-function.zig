@@ -114,7 +114,8 @@ pub fn coroutine_entry(rt: *Runtime, owner: u64) callconv(coroutine.switch_call)
 
 //
 // Records a body's completion: settles an async function's promise, completes an async
-// generator's current request, or leaves a generator's result in its transfer fields. A return
+// generator's current request, or leaves a generator's result in its transfer fields, as it
+// does for a generator whose parameters threw while its call bound them. A return
 // completion (generator return() reaching the end) counts as normal, without the await an async
 // generator's own `return` does.
 //
@@ -122,6 +123,14 @@ pub fn finish_body(rt: *Runtime, owner: Value, kind: u64, completion: Value) voi
     const layout = object_layout.layout_of(CoroutineObject, owner);
     var completion_kind = kind;
     var value = completion;
+    // A generator's parameters threw at its call, before any request: the call throws it.
+    if (layout.state == generator_state.starting) {
+        assert(completion_kind == transfer_kind.throw);
+        layout.state = generator_state.completed;
+        layout.transfer = value;
+        layout.transfer_kind = completion_kind;
+        return;
+    }
     switch (object_layout.class_of(owner)) {
         .async_function => {
             layout.state = generator_state.completed;

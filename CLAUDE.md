@@ -84,7 +84,9 @@ zig build test-file -Dtest-files=src/runtime/builtins/node-stream.test.zig,src/r
 
 ## Run every test before every push
 
-The what-changed pre-commit hook is turned off, at Ashley's word on 21 December 2026, and its files are gone. Before a batch is committed and pushed, run every local test in full and push only when all of them pass:
+Every commit goes through the what-changed pre-commit hook in `.githooks/pre-commit`, turned back on at Ashley's word on 21 December 2026. It runs `scripts/run-changed.sh`, which asks [what-changed](docs/what-changed.md) which build and test targets watch a file that changed since they last passed, runs each one, and refuses the commit when one fails. Set it up once in each clone with `mise install` and `scripts/install-hooks.sh`, which links the hook into the clone's hooks directory without changing git's configuration. Don't bypass it with `--no-verify`, and never capture a what-changed baseline by hand for a target that did not run and pass. When you add a test script or a folder of tests, add its paths to `what-changed.yaml` under the target that runs it, or add a target and its command in `scripts/run-changed.sh`, and keep [docs/what-changed.md](docs/what-changed.md) up to date.
+
+The hook runs only the targets whose files changed, so before a batch is pushed, run every local test in full as well and push only when all of them pass:
 
 - `zig build`;
 - the full unit suite, `scripts/test-unit.sh tmp/unit-tests`;
@@ -98,4 +100,4 @@ The what-changed pre-commit hook is turned off, at Ashley's word on 21 December 
 
 ## Handover
 
-[docs/HANDOVER.md](docs/HANDOVER.md) tells the next agent where the work stands, the rules for each batch of 10 checklist items, how to set up a clone and the next items to do. Update it in the same commit as every batch.
+[docs/HANDOVER.md](docs/HANDOVER.md) tells the next agent where the work stands, the rules for each batch of checklist items, how to set up a clone and the next items to do. Update it in the same commit as every batch.

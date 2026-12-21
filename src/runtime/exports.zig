@@ -759,6 +759,11 @@ pub export fn jsn_yield_delegate(rt: *Runtime, iterable: Value) callconv(.c) Val
     return result_of(generator.yield_delegate(rt, iterable));
 }
 
+pub export fn jsn_generator_start(rt: *Runtime) callconv(.c) Value {
+    generator.generator_start(rt);
+    return undefined_value;
+}
+
 //
 // Class elements and accessors.
 //
