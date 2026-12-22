@@ -11,6 +11,7 @@ Programs that mix ES modules, CommonJS modules and JSON, the way a Node.js progr
 | `errors` | `require` of a missing module, of a module that throws, and of one that throws again, with `require.resolve`. |
 | `mjs-entry` | An `.mjs` entry module in a CommonJS folder. |
 | `cjs-entry` | A `.cjs` entry module with a `#!` line in an ES module folder. |
+| `non-strict` | A CommonJS module's non-strict code: reserved words of strict mode as names, `this` in a plain call, an implicit global, ignored writes, `delete` results, `arguments.callee`, `let` as a name, and the strict mode of a `"use strict"` function and a class. |
 
 ## Adding an example
 

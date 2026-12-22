@@ -141,6 +141,10 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
 
     const location = parser.current.location;
     try parser_module.advance(gpa, parser);
+    // All of a class, its name and heritage included, is strict mode code.
+    const was_strict = parser.context.is_strict;
+    parser.context.is_strict = true;
+    defer parser.context.is_strict = was_strict;
     var id: ?NodeIndex = null;
     if (parser.current.kind == .identifier and !parser_module.is_keyword(parser, .extends)) {
         const name_location = parser.current.location;

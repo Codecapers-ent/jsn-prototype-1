@@ -41,10 +41,7 @@ pub fn parse_statement_list_item(
     if (parser_module.is_keyword(parser, .class)) {
         return parse_classes.parse_class(gpa, parser, .declaration);
     }
-    if (parser_module.is_keyword(parser, .let) or parser_module.is_keyword(parser, .@"const")) {
-        //
-        // `let` is a reserved word in strict mode code, so it always starts a declaration.
-        //
+    if (try is_let_declaration_start(gpa, parser) or parser_module.is_keyword(parser, .@"const")) {
         const declaration = try parse_variable_declaration(gpa, parser, true, false);
         try parser_module.consume_semicolon(gpa, parser);
         return declaration;
@@ -63,6 +60,29 @@ pub fn parse_statement_list_item(
         return parse_await_using_statement(gpa, parser);
     }
     return parse_statement(gpa, parser);
+}
+
+//
+// Returns whether the current token is `let` starting a `let` declaration. `let` is a reserved
+// word in strict mode code, so there it always does. In non-strict code it is a name, and starts
+// a declaration only when a binding follows it: a `[`, a `{` or a name, on the same line or not.
+// It peeks, so the caller calls it only where the current token starts a statement or a `for`
+// head.
+//
+pub fn is_let_declaration_start(gpa: Allocator, parser: *Parser) ParseError!bool {
+    if (!parser_module.is_keyword(parser, .let)) {
+        return false;
+    }
+    if (parser.context.is_strict) {
+        return true;
+    }
+    const after = try parser_module.peek(gpa, parser);
+    return switch (after.kind) {
+        .left_bracket, .left_brace => true,
+        .identifier => after.is_escaped or !parser_module.is_reserved_here(parser, after.keyword) or
+            after.keyword == .let,
+        else => false,
+    };
 }
 
 //
@@ -258,10 +278,17 @@ pub fn parse_statement(
                 return parser_module.add_node(gpa, parser, token.location, .debugger_statement);
             },
             .with => {
+                if (parser.context.is_strict) {
+                    return parser_module.fail(
+                        parser,
+                        token.location,
+                        "A module is strict mode code, which cannot use a `with` statement.",
+                    );
+                }
                 return parser_module.fail(
                     parser,
                     token.location,
-                    "A module is strict mode code, which cannot use a `with` statement.",
+                    "jsn does not support the `with` statement yet.",
                 );
             },
             .function => {
@@ -279,6 +306,14 @@ pub fn parse_statement(
                 );
             },
             .let, .@"const" => {
+                // In non-strict code `let` is a name, which can start an expression statement
+                // unless `[` follows it.
+                if (token.keyword == .let and !parser.context.is_strict) {
+                    const after = try parser_module.peek(gpa, parser);
+                    if (after.kind != .left_bracket) {
+                        return parse_expression_statement(gpa, parser);
+                    }
+                }
                 return parser_module.fail(
                     parser,
                     token.location,
@@ -321,7 +356,7 @@ pub fn parse_statement(
     // A name can be a label only when it is no reserved word. After any other name a `/` is
     // division, so peeking for the `:` cannot misread a regular expression.
     //
-    if (!tokenizer_module.is_reserved_word(token.keyword)) {
+    if (!parser_module.is_reserved_here(parser, token.keyword)) {
         const after = try parser_module.peek(gpa, parser);
         if (after.kind == .colon) {
             return parse_labeled_statement(gpa, parser);
@@ -360,7 +395,7 @@ pub fn parse_labeled_statement(gpa: Allocator, parser: *Parser) ParseError!NodeI
     defer parser.scratch.shrinkRetainingCapacity(list_start);
 
     while (parser.current.kind == .identifier and
-        !tokenizer_module.is_reserved_word(parser.current.keyword))
+        !parser_module.is_reserved_here(parser, parser.current.keyword))
     {
         const after = try parser_module.peek(gpa, parser);
         if (after.kind != .colon) {

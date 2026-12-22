@@ -292,6 +292,29 @@ pub export fn jsn_template_object(rt: *Runtime, cell: u64, info: u64) callconv(.
 //
 pub export fn jsn_arguments_create(rt: *Runtime, count: u64, values: u64, callee: Value) callconv(.c) Value {
     _ = callee;
+    const arguments = __arguments_create(rt, count, values);
+    const thrower = runtime_state.intrinsic(rt, .throw_type_error);
+    object.define_accessor_with_attributes(rt, arguments, object.key_from_bytes(rt, "callee"), thrower, thrower, 0);
+    return arguments;
+}
+
+//
+// The arguments object of a non-strict function: as CreateMappedArgumentsObject gives it, with
+// the indexed values, `length`, Symbol.iterator and `callee`, the function itself, as a writable
+// and configurable data property. Its indexed values do not yet follow the parameters, as a mapped
+// arguments object's do; docs/strict-mode.md records it.
+//
+pub export fn jsn_arguments_create_non_strict(rt: *Runtime, count: u64, values: u64, callee: Value) callconv(.c) Value {
+    const arguments = __arguments_create(rt, count, values);
+    const hidden = attribute.writable | attribute.configurable;
+    object.define_property_with_attributes(rt, arguments, object.key_from_bytes(rt, "callee"), callee, hidden);
+    return arguments;
+}
+
+//
+// The arguments object both kinds share: the indexed values, `length` and Symbol.iterator.
+//
+pub fn __arguments_create(rt: *Runtime, count: u64, values: u64) Value {
     const prototype = runtime_state.intrinsic(rt, .object_prototype);
     const made = object.allocate_object(rt, object_layout.Object, .arguments, prototype);
     const arguments = object_layout.value_of_object(made);
@@ -304,8 +327,6 @@ pub export fn jsn_arguments_create(rt: *Runtime, count: u64, values: u64, callee
     const iterator = runtime_state.well_known_symbol(rt, .iterator);
     const values_function = runtime_state.intrinsic(rt, .array_prototype_values);
     object.define_property_with_attributes(rt, arguments, iterator, values_function, hidden);
-    const thrower = runtime_state.intrinsic(rt, .throw_type_error);
-    object.define_accessor_with_attributes(rt, arguments, object.key_from_bytes(rt, "callee"), thrower, thrower, 0);
     return arguments;
 }
 

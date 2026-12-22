@@ -8,20 +8,29 @@ As of 22 December 2026:
 
 - **Pushed earlier:** d3eab87, which added the what-changed pre-commit hook; 56d205b, which turned it off and added the bans on skipping tests; d6c6da0, batch 1, described below; 4274de4, which brought AGENTS.md in step with CLAUDE.md (Ashley's 8b088a4 asks for the two files to be changed together); c083b04, which made CI green on all 17 jobs; 65144eb, batch 2, described below; and d51023a, batch 3, described below, whose CI run was green on all 17 jobs.
 - **The pre-commit hook is on again,** at Ashley's word on 21 December 2026. `.githooks/pre-commit` runs `scripts/run-changed.sh`, which runs every build and test target whose files changed since it last passed, as [what-changed.md](what-changed.md) explains. `mise.toml` pins what-changed 0.0.8, the first release with builds for Linux and Windows on ARM, so CI's aarch64 Linux jobs can install it, which 0.0.6 could not. Set it up in each clone with `mise install` and `scripts/install-hooks.sh`. The hook runs only what changed, so still run every test in full before a push, as CLAUDE.md says.
-- **Batch 4,** of about 100 items at Ashley's word, is the commit that holds this text. It passes 96 more JavaScript conformance tests, with the fixes described below, and one more TypeScript check, 2205 of 2272 (`iteratorSpreadInArray5`, which node fails, is still not counted).
-- **Completion with batch 4:** 98.0% (49989 of 51005 checks), up from 97.8% (49892 of 51005) with batch 3.
+- **Batch 4,** of about 100 items, is 1746e24, and 9b89000 made node:net run ticks after each socket callback as node does; CI on 9b89000 was green on all 17 jobs, the two aarch64 macOS jobs after a re-run, since GitHub had no runner for them the first time.
+- **Batch 5,** of 200 items at Ashley's word, is the commit that holds this text: non-strict mode for CommonJS modules, described below. It passes 468 more JavaScript conformance tests.
+- **Completion with batch 5:** 98.9% (50457 of 51005 checks), up from 98.0% (49989 of 51005) with batch 4.
 
 | Checklist | Passed |
 | --- | --- |
 | ESM | 933 of 933 |
 | Stdlib | 909 of 909 |
 | Node | 1551 of 1686 |
-| JavaScript conformance | 44391 of 45205 |
+| JavaScript conformance | 44859 of 45205 |
 | TypeScript | 2205 of 2272 |
+
+### Batch 5: non-strict mode for CommonJS modules
+
+Each item counted is a JavaScript conformance test that failed on 9b89000 and passes now, and no test that passed fails. Ashley named the mode: call it non-strict mode, ECMAScript's name, never "sloppy mode".
+
+- **Non-strict mode (468 tests):** a CommonJS module's code is non-strict code unless it says "use strict", as node runs it. The parsers track strictness (`Context.is_strict`, `Parser.commonjs_body`), mark each function `is_non_strict`, and the lowering calls non-strict runtime functions where the modes differ: `this` in a plain call, an assignment to an undeclared name, failed writes and deletes, `delete` of a name, a function expression's own name and `arguments.callee`. [strict-mode.md](strict-mode.md) explains both modes, with what is not done yet: `with`, a mapped arguments object, duplicate parameter names and `await` as a name in a CommonJS module.
+- **Tests:** `parser.test.zig` and `ts-parser.test.zig` check what each mode parses, `lower-references.test.zig` and `lower-context.test.zig` check the lowering, `exports.test.zig` and `exports-elements.test.zig` check the runtime functions, and `examples/module-formats/non-strict` checks the behaviour against node. One existing test changed its expectation: `function_info_blob lays out the record of runtime-abi.md` in `lower-context.test.zig` now passes the `is_strict` flag itself, because the record holds the flags it is given instead of always adding `is_strict`, so a non-strict function's record can leave it out.
+- **A faster CI run:** at Ashley's word on 22 December 2026, the Test Compiler workflow runs the JavaScript conformance checklist as eight jobs at once, `JavaScript conformance (x86_64-linux, share n of 8)`, each running every eighth test with `CONFORMANCE_SHARD`, and a `Project completion` job merges them with `check-conformance.sh --merge` and works out the completion. The merge writes the same checklist one run of every test does. [test-compiler.md](workflows/test-compiler.md) and [check-conformance.md](../scripts/check-conformance.md) explain it.
 
 ### Batch 4: import() attributes and ordering fixes
 
-Each item counted is a JavaScript conformance test that failed on d51023a and passes now, and no test that passed fails, counted or not: a run of the whole checklist gave 44391, 96 more than 44295. The strict-mode failures are now nearly all gone; what is left is mostly sloppy mode (see the next items).
+Each item counted is a JavaScript conformance test that failed on d51023a and passes now, and no test that passed fails, counted or not: a run of the whole checklist gave 44391, 96 more than 44295. The strict-mode failures are now nearly all gone; what is left is mostly non-strict mode (see the next items).
 
 - **import() attributes (7 tests):** `import(specifier, options)` checks its second argument as V8 does, then node's `validateAttributes` runs the first time a module is loaded with a given `type`, as node's load cache does, with node's `ERR_IMPORT_ATTRIBUTE_*` errors. Code: `src/runtime/import-attributes.zig`, `dynamic_import_with` in `module-records.zig`. [import-attributes.md](import-attributes.md) explains it, with its departures. The example moved from `examples/skipped` to `examples/modules/dynamic-import-errors/import-attribute-errors.js`.
 - **Iterator close after a generator's return (16 tests):** a destructuring pattern or `for-of` loop left by a generator's `return()` throws what the iterator's `return` throws, as IteratorClose does for a return completion (`jsn_iterator_close_completion`).
@@ -51,8 +60,8 @@ A generator, async generator, generator method or async generator method evaluat
 
 ### Next steps, in order
 
-1. Check that the CI run on the batch 4 commit is green on every job.
-2. Do the next batch, following the method of working, starting with the items listed below.
+1. Check that the CI run on the batch 5 commit is green on every job, the Apple silicon macOS jobs included; re-run a job GitHub found no runner for.
+2. Do the next batch, of 500 items at Ashley's word, following the method of working. Ashley allows it to start locally while batch 5 is in CI, but nothing of it may be pushed until that CI run has passed. The rest of non-strict mode is the largest group left (see the known problems).
 
 ### Batch 1
 
@@ -70,13 +79,13 @@ fetch, the Request global and undici's dispatcher, translated from undici 8.14.1
 
 ## The rules for every batch
 
-- **Size:** a batch is the number of checklist items Ashley sets: 10 until 21 December 2026, then 100 from batch 2. One fix that passes more checks than that still counts in full. Do one batch at a time, and don't start the next while one is in CI.
+- **Size:** a batch is the number of checklist items Ashley sets: 10 until 21 December 2026, then 100 from batch 2, 200 for batch 5 and 500 for batch 6. One fix that passes more checks than that still counts in full. Do one batch at a time; the next may start locally while one is in CI, but push none of it until that CI run has passed.
 - **Before each commit:** run the full unit suite with `scripts/test-unit.sh tmp/unit-tests` and coverage with `CI=true scripts/test-coverage.sh tmp/coverage`, which must print `PASS: Coverage` (at least 90%).
 - **Testing before a push:** the pre-commit hook runs the targets whose files changed at each commit; run every test in full as well before each push (the list is in CLAUDE.md, "Run every test before every push"). Never push with a test failing or not run.
 - **Pushing:** work on main only, with no branches, no pull requests and a flat history. Run `git fetch origin main && git rebase origin/main`, then `git push origin HEAD:main`. Never merge, force-push or use git revert.
 - **After pushing:** watch the CI run until every job is green, then update this file in the next batch's commit.
 - **Commit messages** end with the `Co-Authored-By` line that the session's instructions give.
-- **Workflows:** never change anything in `.github/workflows`. If a CI fix seems to need a workflow change, stop and ask instead.
+- **Workflows:** never change anything in `.github/workflows` without Ashley's word. If a CI fix seems to need a workflow change, stop and ask instead. Ashley asked for the split of the conformance job on 22 December 2026.
 - **Making things pass:** fix the code, never the tests or the checks. No hacks, workarounds or faked results.
 - **The method and the bans:** follow the method of working and every ban below.
 
@@ -132,11 +141,11 @@ From CLAUDE.md:
 
 From Ashley, for this project:
 
-- **Workflows:** never change anything in `.github/workflows`. If a CI fix seems to need a workflow change, stop and ask.
+- **Workflows:** never change anything in `.github/workflows` without Ashley's word. If a CI fix seems to need a workflow change, stop and ask.
 - **Hacks:** no hacks, workarounds, faked results or tests changed to pass. Fix the code, never the tests or the checks.
 - **Branches and history:** no branches and no pull requests. Push to main only, keep the history flat, and never merge, force-push or `git revert`.
 - **Unready pushes:** never push code you know fails, and never leave finished work unpushed.
-- **Batch size:** a batch is the size Ashley sets (100 from batch 2). Never do more than one batch at a time, and never start the next batch while one is in CI.
+- **Batch size:** a batch is the size Ashley sets (100 from batch 2, 200 for batch 5, 500 for batch 6). Never do more than one batch at a time. The next batch may start locally while one is in CI, at Ashley's word on 22 December 2026, but nothing of it is pushed until that CI run has passed on every job.
 - **Coverage:** never push without the full unit suite passing and coverage at 90% or more.
 - **Questions:** don't stop to ask questions that can be settled from the repository, this file or CLAUDE.md. Decide and keep going.
 
@@ -212,8 +221,8 @@ After the WebSocket and inspector items, the rest of the failing node items are:
 - **http:** a client `req.destroy()` before the response sometimes gives no 'error' event.
 - **fetch:** `https:` URLs fail with NotSupportedError until node:tls exists, and HTTP/2 connections are not supported yet. [fetch.md](fetch.md) lists the departures.
 - **timers:** `start_timer`, `refresh_timer` and a repeating timer's restart in `event-loop.zig` start from `rt.loop_milliseconds`, the clock read at the start of the turn, where node's `insert` reads `getLibuvNow()`, which updates the loop's clock first (`Environment::GetNowUint64`). A timer set after a long stretch of JavaScript in one turn so fires early. The event-loop tests move `rt.loop_milliseconds` by hand, so a fix has to keep that clock from going backwards.
-- **Conformance:** 814 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run. The groups on 22 December 2026, after batch 4:
-  - 738 are `noStrict` or `raw` tests, which run as CommonJS files and need sloppy mode: a `with` statement (137 in `language/statements/with`), reserved words of strict mode used as names, `delete` of a name, the mapped `arguments` object, assignment to an undeclared name, `this` as the global object in a plain function call, and writes to read-only properties that fail silently. jsn compiles CommonJS code in strict mode, as [module-formats.md](module-formats.md) says, because `commonjs.wrapper_source` puts the module's text inside a function of an ES module. Sloppy mode needs the parsers to track strictness, the analysis to know which functions are sloppy, and the lowering and runtime to follow sloppy rules where they differ. It is one large piece of work rather than many small ones. Whether `with` is left out as a legacy feature is Ashley's call: ECMA-262 does not call it legacy, though MDN marks it deprecated;
+- **Conformance:** 346 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run. The groups on 22 December 2026, after batch 5:
+  - most of the rest are `noStrict` tests of non-strict mode that [strict-mode.md](strict-mode.md) lists as not done yet: a `with` statement (137 in `language/statements/with`), the mapped `arguments` object, duplicate parameter names and `await` as a name. Whether `with` is left out as a legacy feature is Ashley's call: ECMA-262 does not call it legacy, though MDN marks it deprecated;
   - 56 in `language/expressions/dynamic-import` import a module through a computed specifier that names a module the compiler never saw;
   - 10 in `built-ins/Function/prototype/toString` need the function's source text, which jsn does not embed, and 6 more use the Function constructor through the harness;
   - `language/module-code/verify-dfs.js` and `top-level-await/rejection-order.js` need `import()` to evaluate a module a turn later, after the static graph, as node's loader does (see the rejection order below);

@@ -1513,6 +1513,7 @@ pub fn __compile_lower_framed(
     worker_settings: *const WorkerSettings,
     head: []const u8,
     tail: []const u8,
+    commonjs_body: ?SourceLocation,
     lowered: *lower_module.LoweredModule,
 ) Allocator.Error!bool {
     var tree: syntax_tree.Tree = undefined;
@@ -1541,6 +1542,7 @@ pub fn __compile_lower_framed(
         .load_result = load_result,
         .worker_settings = worker_settings,
         .allows_internal = true,
+        .commonjs_body = commonjs_body,
     };
     if (!try __compile_parse_reader(gpa, &framed.interface, &tree, &items, &import_context, true)) {
         return false;
@@ -1685,7 +1687,20 @@ pub fn __compile_lower_wrapped(
     defer gpa.free(head);
     const tail = try commonjs.wrapper_tail(gpa, analysis);
     defer gpa.free(tail);
-    const is_lowered = try __compile_lower_framed(gpa, load_result, path, worker_settings, head, tail, lowered);
+    // The head is one line that ends with the `{` of the module's function.
+    assert(std.mem.indexOfScalar(u8, head, '\n') == null);
+    assert(std.mem.endsWith(u8, head, "{"));
+    const commonjs_body: SourceLocation = .{ .line = 1, .column = head.len };
+    const is_lowered = try __compile_lower_framed(
+        gpa,
+        load_result,
+        path,
+        worker_settings,
+        head,
+        tail,
+        commonjs_body,
+        lowered,
+    );
     if (is_lowered) {
         lowered.is_commonjs = true;
     }
@@ -1752,7 +1767,8 @@ pub fn __compile_check_commonjs(
 
 //
 // Parses every item `tokenizer` reads into `tree` and `items` with a new parser, filling in
-// `diagnostic` on a syntax error.
+// `diagnostic` on a syntax error. The source is a CommonJS module inside check_prefix, so the
+// parser reads the body of check_prefix's function as non-strict code, as node runs it.
 //
 pub fn __compile_parse_all(
     gpa: Allocator,
@@ -1765,6 +1781,9 @@ pub fn __compile_parse_all(
 ) parser_module.ParseError!void {
     try parser_module.init_parser(gpa, parser, tokenizer, tree, diagnostic, listener);
     defer parser_module.deinit_parser(gpa, parser);
+    // check_prefix ends with the `{` of the function the module's code is the body of.
+    comptime assert(std.mem.endsWith(u8, commonjs.check_prefix, "{"));
+    parser.commonjs_body = .{ .line = 1, .column = commonjs.check_prefix.len };
     while (try parser_module.parse_module_item(gpa, parser)) |item| {
         try items.append(gpa, item);
     }
@@ -1900,7 +1919,7 @@ pub fn __compile_lower_with_requires(
     defer gpa.free(head);
     __compile_free_imports(gpa, load_result);
     is_wrapped.* = true;
-    return try __compile_lower_framed(gpa, load_result, path, worker_settings, head, "", lowered);
+    return try __compile_lower_framed(gpa, load_result, path, worker_settings, head, "", null, lowered);
 }
 
 //
@@ -2008,6 +2027,7 @@ pub fn __compile_load_file_parse(
     );
     defer parser_module.deinit_parser(gpa, &parser);
     parser.allows_internal_syntax = allows_internal_syntax;
+    parser.commonjs_body = import_context.commonjs_body;
 
     while (try parser_module.parse_module_item(gpa, &parser)) |item| {
         assert(item < tree.nodes.items.len);
@@ -2046,6 +2066,7 @@ pub fn __compile_load_file_parse_typescript(
     );
     defer ts_parser_module.deinit_parser(gpa, &parser);
     parser.allows_internal_syntax = allows_internal_syntax;
+    parser.commonjs_body = import_context.commonjs_body;
 
     while (try ts_parser_module.parse_module_item(gpa, &parser)) |item| {
         assert(item < tree.nodes.items.len);
@@ -2180,6 +2201,13 @@ pub const ImportContext = struct {
     // internal built-in modules.
     //
     allows_internal: bool = false,
+
+    //
+    // Where the `{` that opens the function the compiler wraps a CommonJS module in stands in
+    // the file, or null for any other file. The parser reads that function's body as non-strict mode
+    // code, as node runs a CommonJS module.
+    //
+    commonjs_body: ?SourceLocation = null,
 };
 
 //

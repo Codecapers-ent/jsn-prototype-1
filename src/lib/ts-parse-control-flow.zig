@@ -278,7 +278,7 @@ pub fn __parse_for_statement_after_parenthesis(
         return parse_for_rest(gpa, parser, location, null);
     }
     const is_declaration = parser_module.is_keyword(parser, .@"var") or
-        parser_module.is_keyword(parser, .let) or
+        try parse_statements.is_let_declaration_start(gpa, parser) or
         parser_module.is_keyword(parser, .@"const");
     if (is_declaration) {
         const declaration = try parse_statements.parse_variable_declaration(

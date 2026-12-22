@@ -850,7 +850,7 @@ pub fn compile_module_function(
     try lower_functions.emit_function_return(gpa, &function, result);
     try lower_context.finish_function(gpa, &function, id);
     is_built = true;
-    return lower_context.function_info_blob(gpa, module, id, kind, 0, 0, "");
+    return lower_context.function_info_blob(gpa, module, id, kind, lower_context.function_flags.is_strict, 0, "");
 }
 
 //

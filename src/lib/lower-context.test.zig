@@ -478,7 +478,9 @@ test "function_info_blob lays out the record of runtime-abi.md" {
     try fixture_module.init_function_fixture(gpa, "1;\n", &fixture);
     defer fixture_module.deinit_function_fixture(gpa, &fixture);
     const module = &fixture.module;
-    const flags = lower_context.function_flags.has_simple_parameters;
+    // The record holds the flags it is given: strict mode code passes is_strict, and a
+    // non-strict function leaves it out.
+    const flags = lower_context.function_flags.is_strict | lower_context.function_flags.has_simple_parameters;
     const data = try lower_context.function_info_blob(gpa, module, 3, .generator, flags, 2, "gen");
     const blob = module.data_blobs.items[data];
     try expectEqual(@as(usize, 56), blob.bytes.len);
@@ -495,6 +497,18 @@ test "function_info_blob lays out the record of runtime-abi.md" {
     const patch = module.data_patches.items[module.data_patches.items.len - 1];
     try expectEqual(data, patch.data);
     try expectEqual(@as(u32, 24), patch.offset);
+}
+
+test "function_info_blob leaves the strict flag off for non-strict code" {
+    const gpa = std.testing.allocator;
+    var fixture: FunctionFixture = undefined;
+    try fixture_module.init_function_fixture(gpa, "1;\n", &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    const module = &fixture.module;
+    const flags = lower_context.function_flags.has_simple_parameters;
+    const data = try lower_context.function_info_blob(gpa, module, 3, .normal, flags, 0, "f");
+    const blob = module.data_blobs.items[data];
+    try expectEqual(@as(u32, 2), std.mem.readInt(u32, blob.bytes[12..16], .little));
 }
 
 test "reserve_function and finish_function store the finished function under its id" {

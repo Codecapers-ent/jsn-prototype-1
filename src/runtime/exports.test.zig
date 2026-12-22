@@ -259,3 +259,43 @@ test "throw helper and global binding exports" {
     const words: [*]const u64 = @ptrFromInt(environment);
     try testing.expectEqual(value_module.undefined_value, words[3]);
 }
+
+//
+// Checks the exports non-strict code calls: a write to a frozen object is ignored, a delete of a
+// property that cannot be deleted gives false, a write to an undeclared name makes a global
+// property that a delete of the name removes, and `this` becomes the global object for undefined
+// and null and a wrapper for a primitive.
+//
+test "non-strict mode exports ignore failed writes and bind this" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const key = test_runtime.text(rt, "k");
+    const frozen = exports.jsn_object_create(rt);
+    _ = exports.jsn_set_property(rt, frozen, key, n(1));
+    _ = try object.set_integrity_level(rt, frozen, true);
+    try testing.expectEqual(n(2), exports.jsn_set_property_non_strict(rt, frozen, key, n(2)));
+    try testing.expectEqual(n(1), exports.jsn_get_property(rt, frozen, key));
+    try testing.expectEqual(n(3), exports.jsn_set_property_non_strict(rt, n(5), key, n(3)));
+    try expect_throws(rt, exports.jsn_set_property_non_strict(rt, value_module.undefined_value, key, n(1)));
+    try testing.expectEqual(false_value, exports.jsn_delete_property_non_strict(rt, frozen, key));
+    const plain = exports.jsn_object_create(rt);
+    _ = exports.jsn_set_property(rt, plain, key, n(1));
+    try testing.expectEqual(true_value, exports.jsn_delete_property_non_strict(rt, plain, key));
+    try expect_throws(rt, exports.jsn_delete_property_non_strict(rt, value_module.null_value, key));
+
+    const name = exports.jsn_to_property_key(rt, test_runtime.text(rt, "made_by_non_strict_code"));
+    try testing.expectEqual(n(4), exports.jsn_set_global_non_strict(rt, name, n(4)));
+    try testing.expectEqual(n(4), exports.jsn_get_global(rt, name));
+    try testing.expectEqual(true_value, exports.jsn_delete_global(rt, name));
+    try expect_throws(rt, exports.jsn_get_global(rt, name));
+    const nan = exports.jsn_to_property_key(rt, test_runtime.text(rt, "NaN"));
+    try testing.expectEqual(false_value, exports.jsn_delete_global(rt, nan));
+
+    const global_this = exports.jsn_get_global(rt, exports.jsn_to_property_key(rt, test_runtime.text(rt, "globalThis")));
+    try testing.expectEqual(global_this, exports.jsn_non_strict_this(rt, value_module.undefined_value));
+    try testing.expectEqual(global_this, exports.jsn_non_strict_this(rt, value_module.null_value));
+    try testing.expectEqual(frozen, exports.jsn_non_strict_this(rt, frozen));
+    try testing.expect(value_module.is_object(exports.jsn_non_strict_this(rt, n(5))));
+}

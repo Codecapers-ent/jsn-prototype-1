@@ -281,6 +281,12 @@ pub const Function = struct {
     is_generator: bool,
 
     //
+    // Whether it is non-strict code, which only the code of a CommonJS module can be, rather
+    // than strict mode code. The lowering gives such a function the rules of non-strict mode.
+    //
+    is_non_strict: bool = false,
+
+    //
     // The byte offsets in the module's source of the first byte of the function's source text and of
     // the byte after its last, for Function.prototype.toString. Both are 0 for one the parser
     // made up, which has no source text.
@@ -312,6 +318,11 @@ pub const ArrowFunction = struct {
     // Whether the body is an expression rather than a block.
     //
     is_expression: bool,
+
+    //
+    // Whether it is non-strict code, as for Function.
+    //
+    is_non_strict: bool = false,
 
     //
     // The byte offsets in the module's source of the first byte of the arrow function's source text and of

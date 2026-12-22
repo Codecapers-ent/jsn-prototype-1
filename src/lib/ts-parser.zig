@@ -139,6 +139,15 @@ pub const Context = struct {
     // outside the function cannot be the target of a `break` or `continue` in it.
     //
     label_base: u32,
+
+    //
+    // Whether the code here is strict mode code: all of a module and of a class, and a function
+    // whose body starts with a "use strict" directive or that stands in strict mode code. Only
+    // the code of a CommonJS module, in the function Parser.commonjs_body opens, starts out as
+    // non-strict code, as node runs it. Non-strict code may use the words strict mode reserves
+    // as names, bind and assign `eval` and `arguments` and `delete` a name.
+    //
+    is_strict: bool = true,
 };
 
 //
@@ -345,6 +354,15 @@ pub const Parser = struct {
     // module, so a program's own code can never name it.
     //
     allows_internal_syntax: bool = false,
+
+    //
+    // Where the `{` that opens the body of the function the compiler wraps a CommonJS module in
+    // stands, or null for any other module. That body is non-strict code unless it starts with a
+    // "use strict" directive, as node's CommonJS wrapper is, so the parser parses it so. The
+    // compiler sets it after init_parser, so a program's own code can never be read as non-strict
+    // through it.
+    //
+    commonjs_body: ?SourceLocation = null,
 
     //
     // The identifier references read while an enum's members or a namespace's body are read, so
@@ -887,9 +905,9 @@ pub fn parse_identifier_name(gpa: Allocator, parser: *Parser) ParseError!NodeInd
 }
 
 //
-// Checks that the current token can name a binding or a reference here, in a module, which is
-// strict mode code: an identifier that is no reserved word, nor `arguments` where class fields
-// and static blocks forbid it. With `is_binding`, `eval` and `arguments` cannot be declared either.
+// Checks that the current token can name a binding or a reference here: an identifier that is no
+// reserved word of the code here, nor `arguments` where class fields and static blocks forbid
+// it. With `is_binding`, `eval` and `arguments` cannot be declared either in strict mode code.
 //
 pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
     const token = parser.current;
@@ -902,7 +920,7 @@ pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
         }
         return fail(parser, token.location, "`await` is a reserved word in a module.");
     }
-    if (tokenizer_module.is_reserved_word(token.keyword)) {
+    if (is_reserved_here(parser, token.keyword)) {
         return fail(parser, token.location, "This reserved word cannot be a name.");
     }
     if (token.keyword == .arguments and parser.context.forbids_arguments) {
@@ -911,9 +929,31 @@ pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
         }
         return fail(parser, token.location, "A class field cannot use `arguments`.");
     }
-    if (is_binding and (token.keyword == .eval or token.keyword == .arguments)) {
+    if (is_binding and parser.context.is_strict and
+        (token.keyword == .eval or token.keyword == .arguments))
+    {
         return fail(parser, token.location, "A module cannot declare `eval` or `arguments`.");
     }
+}
+
+//
+// Returns whether `keyword` is a reserved word in the code at the parser's place, so it cannot
+// be a name there. Strict mode code reserves every word is_reserved_word names. Non-strict mode
+// code leaves `implements`, `interface`, `let`, `package`, `private`, `protected`, `public` and
+// `static` free as names, and `yield` outside a generator, as ECMAScript does.
+//
+pub fn is_reserved_here(parser: *const Parser, keyword: tokenizer_module.Keyword) bool {
+    if (!tokenizer_module.is_reserved_word(keyword)) {
+        return false;
+    }
+    if (parser.context.is_strict) {
+        return true;
+    }
+    return switch (keyword) {
+        .implements, .interface, .let, .package, .private, .protected, .public, .static => false,
+        .yield => parser.context.is_generator,
+        else => true,
+    };
 }
 
 //

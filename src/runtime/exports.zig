@@ -285,6 +285,39 @@ pub fn __set_property(rt: *Runtime, target: Value, key: Value, value: Value) Thr
     return value;
 }
 
+//
+// PutValue of a property reference in non-strict code: as __set_property, except that a write the
+// object refuses, such as to a read-only property, is ignored rather than thrown.
+//
+pub export fn jsn_set_property_non_strict(rt: *Runtime, target: Value, key: Value, value: Value) callconv(.c) Value {
+    return result_of(__set_property_non_strict(rt, target, key, value));
+}
+
+pub fn __set_property_non_strict(rt: *Runtime, target: Value, key: Value, value: Value) Thrown!Value {
+    if (value_module.is_nullish(target)) {
+        return errors.throw_property_of_nullish(rt, target, key, "set");
+    }
+    const property_key = try conversions.to_property_key(rt, key);
+    const receiver_object = if (value_module.is_object(target)) target else try conversions.to_object(rt, target);
+    _ = try object.set(rt, receiver_object, property_key, value, target);
+    return value;
+}
+
+//
+// The delete operator on a property reference in non-strict code: true when the property is
+// gone, false when it cannot be deleted, where strict mode code throws.
+//
+pub export fn jsn_delete_property_non_strict(rt: *Runtime, target: Value, key: Value) callconv(.c) Value {
+    return result_of(__delete_property_non_strict(rt, target, key));
+}
+
+pub fn __delete_property_non_strict(rt: *Runtime, target: Value, key: Value) Thrown!Value {
+    const wrapper = try conversions.to_object(rt, target);
+    const property_key = try conversions.to_property_key(rt, key);
+    const deleted = try object.delete(rt, wrapper, property_key);
+    return value_module.from_boolean(deleted);
+}
+
 pub export fn jsn_delete_property(rt: *Runtime, target: Value, key: Value) callconv(.c) Value {
     return result_of(__delete_property(rt, target, key));
 }
@@ -622,6 +655,46 @@ pub fn __set_global(rt: *Runtime, name: Value, value: Value) Thrown!Value {
     }
     try object.set_property(rt, global, name, value);
     return value;
+}
+
+//
+// PutValue of a name in non-strict code that no scope declares: a property of the global object,
+// made when it does not exist, as an unresolvable reference is, and a write the global object
+// refuses is ignored.
+//
+pub export fn jsn_set_global_non_strict(rt: *Runtime, name: Value, value: Value) callconv(.c) Value {
+    return result_of(__set_global_non_strict(rt, name, value));
+}
+
+pub fn __set_global_non_strict(rt: *Runtime, name: Value, value: Value) Thrown!Value {
+    const global = runtime_state.intrinsic(rt, .global_object);
+    _ = try object.set(rt, global, name, value, global);
+    return value;
+}
+
+//
+// The delete operator on a name in non-strict code that no scope declares: the property of the
+// global object of that name is deleted, giving true when it is gone, also when there was none,
+// and false when it cannot be deleted.
+//
+pub export fn jsn_delete_global(rt: *Runtime, name: Value) callconv(.c) Value {
+    const global = runtime_state.intrinsic(rt, .global_object);
+    const deleted = object.delete(rt, global, name) catch return exception_value;
+    return value_module.from_boolean(deleted);
+}
+
+//
+// OrdinaryCallBindThis for a non-strict function: undefined and null give the global object, any
+// other primitive gives its wrapper object, and an object stays as it is.
+//
+pub export fn jsn_non_strict_this(rt: *Runtime, this: Value) callconv(.c) Value {
+    if (value_module.is_nullish(this)) {
+        return runtime_state.intrinsic(rt, .global_object);
+    }
+    if (value_module.is_object(this)) {
+        return this;
+    }
+    return result_of(conversions.to_object(rt, this));
 }
 
 pub export fn jsn_typeof_global(rt: *Runtime, name: Value) callconv(.c) Value {

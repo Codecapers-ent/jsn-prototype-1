@@ -908,7 +908,7 @@ pub fn update_operator_of(kind: Token.Kind) ?syntax_tree.UpdateOperator {
 
 //
 // Reports a `delete` at `location` whose operand, `argument`, is a name, which strict mode code
-// cannot delete, or a private member such as `this.#x`, which no code can, in parentheses or an
+// cannot delete though non-strict code can, or a private member such as `this.#x`, which no code can, in parentheses or an
 // optional chain or not.
 //
 pub fn check_delete_operand(
@@ -919,7 +919,7 @@ pub fn check_delete_operand(
     assert(location.line >= 1);
 
     var node = syntax_tree.node_at(parser.tree, argument);
-    if (node.data == .identifier) {
+    if (node.data == .identifier and parser.context.is_strict) {
         return parser_module.fail(parser, location, "A module cannot delete a name.");
     }
     if (node.data == .chain_expression) {
