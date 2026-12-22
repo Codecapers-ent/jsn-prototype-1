@@ -138,18 +138,6 @@ test "jsn_iterator_close_completion closes after a return or a throw completion"
     try testing.expectEqual(value_module.undefined_value, exports.jsn_iterator_close_completion(rt, other, saved_throw));
 }
 
-test "jsn_reference_key checks the base, then converts the key once" {
-    var harness: test_runtime.TestRuntime = undefined;
-    harness.init();
-    defer harness.deinit();
-    const rt = harness.rt;
-    const base = try test_runtime.call_value(rt, "Object", value_module.undefined_value, &.{});
-    try testing.expectEqual(object.index_key(1), exports.jsn_reference_key(rt, base, test_runtime.text(rt, "1")));
-    try testing.expect(value_module.is_string(exports.jsn_reference_key(rt, base, n(1.5))));
-    try expect_throws(rt, exports.jsn_reference_key(rt, value_module.null_value, test_runtime.text(rt, "p")));
-    try expect_throws(rt, exports.jsn_reference_key(rt, value_module.undefined_value, base));
-}
-
 test "jsn_initialize_fields runs nothing for a constructor with no field initializer" {
     var harness: test_runtime.TestRuntime = undefined;
     harness.init();

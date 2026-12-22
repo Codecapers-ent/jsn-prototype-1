@@ -783,6 +783,21 @@ pub const Runtime = struct {
     io_referenced: u32 = 0,
 
     //
+    // The socket close hook, set by node:net when it loads: the event loop calls it in the
+    // close phase, after the immediates, while io_closing is above zero, and it emits the
+    // 'close' event of each socket destroyed since, as libuv calls a closed handle's close
+    // callback in its close phase. It has a default so the Runtime literal in realm.zig need
+    // not name it.
+    //
+    io_close_hook: Value = value_module.undefined_value,
+
+    //
+    // How many destroyed sockets wait for the close phase to emit their 'close', which keep
+    // the event loop alive and keep the poll from waiting, as closing handles do in libuv.
+    //
+    io_closing: u32 = 0,
+
+    //
     // The message port hook, set by node:internal/globals/messaging once it has
     // loaded and undefined before: the event loop calls it with 0 to start a pass
     // over the ports with messages waiting and 1 to deliver the next message of the

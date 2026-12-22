@@ -962,13 +962,10 @@ fn forward_listening(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
 }
 
 //
-// node logs the same lines, but the server session's 'close' comes before the client's
-// 'close': the server session closes when its socket does, after finishSessionClose's
-// socket.end callback destroys it on an immediate, and node's server socket closes before
-// the client's socket sees the end of the connection. jsn's node:net and the binding close
-// the client's socket first; the session code emits each 'close' on its socket's 'close'
-// as node does. node's last lines are:
-//   client:goaway,0,1,undefined / server:session:close,0 / client:close / server:closed
+// The server session's 'close' comes before the client's 'close', as in node: the server
+// session closes when its socket does, after finishSessionClose's socket.end callback
+// destroys it on an immediate, and node:net emits each socket's 'close' in the close phase,
+// as libuv calls the close callbacks, so the server's socket closes before the client's.
 //
 test "a server session forwards its streams to the server and is destroyed when it times out" {
     var harness: Harness = undefined;
@@ -995,9 +992,9 @@ test "a server session forwards its streams to the server and is destroyed when 
         \\client:end
         \\client:req:close,0
         \\client:goaway,0,1,undefined
+        \\server:session:close,0
         \\client:close
         \\server:closed
-        \\server:session:close,0
     );
 }
 

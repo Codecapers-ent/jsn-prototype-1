@@ -237,24 +237,22 @@ pub fn __step_sync_as_async(rt: *Runtime, record_value: Value) Thrown!Value {
 
 //
 // The part of %AsyncFromSyncIteratorPrototype%.next that can throw, which the caller turns into a
-// rejection of `capability`: IteratorNext on the sync iterator, then
-// AsyncFromSyncIteratorContinuation with closeOnRejection true. The value is resolved as a promise
+// rejection of `capability`: IteratorNext on the sync iterator, which closes the sync iterator
+// when it throws, as V8 does, then AsyncFromSyncIteratorContinuation with closeOnRejection true. The value is resolved as a promise
 // (PromiseResolve, which closes the sync iterator when it throws and the result is not done) and
 // `capability` settles a turn after it, with `{ value, done }`, or, closing the sync iterator
 // first when the result was not done, with its rejection.
 //
 pub fn __sync_as_async_next(rt: *Runtime, record_value: Value, capability: Value) Thrown!void {
     const record = object_layout.layout_of(IteratorRecordObject, record_value);
-    const result = try function.call(rt, record.next_method, record.iterator, &.{});
-    if (!value_module.is_object(result)) {
-        var message: errors.MessageText = .empty;
-        errors.append_text(rt, &message, "Iterator result ");
-        errors.append_value(rt, &message, result);
-        errors.append_text(rt, &message, " is not an object");
-        return errors.throw_built(rt, .type_error, &message);
-    }
-    const done = conversions.to_boolean(try object.get_named(rt, result, .done));
-    const value = try object.get_named(rt, result, .value);
+    var done = false;
+    var value = undefined_value;
+    // V8 closes the sync iterator when its next throws, gives no object, or reading `done` or
+    // `value` throws, where the specification only rejects; jsn does what node does.
+    __sync_as_async_result(rt, record, &done, &value) catch {
+        __close_sync_on_throw(rt, record.iterator);
+        return error.Thrown;
+    };
     const constructor = runtime_state.intrinsic(rt, .promise_constructor);
     const wrapper = promise.promise_resolve(rt, constructor, value) catch {
         if (!done) {
@@ -271,6 +269,23 @@ pub fn __sync_as_async_next(rt: *Runtime, record_value: Value, capability: Value
         function.function_of(on_rejected).slots[0] = record.iterator;
     }
     promise.perform_then(rt, wrapper, on_fulfilled, on_rejected, .{ .promise = capability }, undefined_value);
+}
+
+//
+// The IteratorNext, IteratorComplete and IteratorValue of __sync_as_async_next: calls the sync
+// iterator's next and reads `done` and `value` of its result into `done` and `value`.
+//
+pub fn __sync_as_async_result(rt: *Runtime, record: *IteratorRecordObject, done: *bool, value: *Value) Thrown!void {
+    const result = try function.call(rt, record.next_method, record.iterator, &.{});
+    if (!value_module.is_object(result)) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Iterator result ");
+        errors.append_value(rt, &message, result);
+        errors.append_text(rt, &message, " is not an object");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    done.* = conversions.to_boolean(try object.get_named(rt, result, .done));
+    value.* = try object.get_named(rt, result, .value);
 }
 
 //

@@ -755,6 +755,9 @@ pub fn is_alive(rt: *const Runtime) bool {
     if (rt.message_referenced > 0 or rt.message_closing > 0) {
         return true;
     }
+    if (rt.io_closing > 0) {
+        return true;
+    }
     return has_pending_immediates(rt);
 }
 
@@ -764,7 +767,7 @@ pub fn is_alive(rt: *const Runtime) bool {
 // or a handle closing.
 //
 pub fn has_port_work(rt: *const Runtime) bool {
-    return rt.message_pending > 0 or rt.message_closing > 0;
+    return rt.message_pending > 0 or rt.message_closing > 0 or rt.io_closing > 0;
 }
 
 //
@@ -815,6 +818,21 @@ pub fn run_port_closes(rt: *Runtime) Outcome {
         return .completed;
     }
     return run_port_pass(rt, 2);
+}
+
+//
+// The close phase for sockets: calls node:net's close hook, which emits the 'close' event of
+// each socket destroyed since the last close phase, draining the ticks and microtasks after
+// each, as libuv calls each closed handle's close callback through node's MakeCallback.
+//
+pub fn run_socket_closes(rt: *Runtime) Outcome {
+    if (rt.io_close_hook == undefined_value or rt.io_closing == 0) {
+        return .completed;
+    }
+    _ = function.call(rt, rt.io_close_hook, undefined_value, &.{}) catch {
+        return .{ .uncaught = promise.take_exception(rt) };
+    };
+    return drain_microtasks(rt);
 }
 
 //
@@ -901,6 +919,10 @@ pub fn run_event_loop(rt: *Runtime) Outcome {
             break;
         }
         outcome = run_port_closes(rt);
+        if (outcome != .completed) {
+            break;
+        }
+        outcome = run_socket_closes(rt);
         if (outcome != .completed) {
             break;
         }

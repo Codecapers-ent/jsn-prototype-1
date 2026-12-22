@@ -229,19 +229,6 @@ pub export fn jsn_to_property_key(rt: *Runtime, a: Value) callconv(.c) Value {
     return result_of(conversions.to_property_key(rt, a));
 }
 
-//
-// The key of a property reference that is read and then written, as in `base[key] += 1`: checks
-// that `base` is not null or undefined, a TypeError that names the unconverted key as a read
-// does, and then converts `key` with ToPropertyKey once, as GetValue does, so the write that
-// follows uses the same key without converting it again.
-//
-pub export fn jsn_reference_key(rt: *Runtime, base: Value, key: Value) callconv(.c) Value {
-    if (value_module.is_nullish(base)) {
-        return result_of(errors.throw_property_of_nullish(rt, base, key, "read"));
-    }
-    return result_of(conversions.to_property_key(rt, key));
-}
-
 pub export fn jsn_to_string(rt: *Runtime, a: Value) callconv(.c) Value {
     return result_of(conversions.to_string(rt, a));
 }

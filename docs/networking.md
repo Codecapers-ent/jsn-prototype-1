@@ -75,6 +75,25 @@ Referenced sockets and listening servers keep the event loop alive;
 The poll hook waits no longer than the next timer or immediate allows, and
 no longer than the earliest connect attempt deadline.
 
+### Ticks after each callback, and the close phase
+
+node calls every callback it makes from libuv through MakeCallback, which runs the tick queue
+and the microtasks before it returns. So the poll hook runs them (`udp_wrap.after_callback`)
+after each ready socket or server it services (`__poll_hook_service`), after each connection
+`accept_connections` emits, and after each chunk `read_socket` pushes, so a
+`process.nextTick` or a promise that a 'connection', 'connect' or 'data' listener queues runs
+before the next socket's callback, as in node.
+
+A destroyed socket does not emit 'close' at once. node's `_destroy` closes the handle and
+emits 'close' from the handle's close callback, which libuv calls in its close phase, after
+the poll and check phases. So `socket_destroy_body` adds the socket to the state's `closing`
+list and counts it in `rt.io_closing`, and the event loop's close phase
+(`run_socket_closes` in `event-loop.zig`, after the immediates) calls `close_hook_body`,
+which emits each 'close', running the ticks and microtasks after each. libuv adds each closed
+handle at the front of its list, so the socket destroyed last emits first. A socket waiting
+for its 'close' keeps the loop alive and keeps the poll from waiting, as a closing handle
+does in libuv.
+
 ### Loopback delivery on macOS
 
 On Linux, a write to a loopback socket is readable at the other end, and a loopback connect

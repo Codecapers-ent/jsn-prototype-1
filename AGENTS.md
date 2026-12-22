@@ -18,6 +18,14 @@ Embedded JavaScript code is banned. jsn's job is to convert JavaScript code to m
 
 Every built-in Node.js module in Zig must be a faithful translation of Node.js's own JavaScript for the version jsn targets (Node.js v26.15.0, `lib/` in the Node.js repository), kept as close to the original JavaScript as possible. Translate each function from Node.js's source, keeping its branches, argument checks, conversions and defaults in the same order, with the same error classes, codes and messages, the same events, warnings and callbacks in the same order, and the same results. Don't simplify, skip, reorder or approximate behaviour, don't silently ignore an option Node.js accepts, and don't write a module from Node.js's documentation instead of its source. Where Node.js's JavaScript calls into C++ (`internalBinding`), implement what that C++ does natively, matching its behaviour. The only departures allowed are the ones the other rules here require, such as leaving out what Node.js deprecates or legacy features; note each departure in a comment at that place and in the module's docs. This holds for new modules and for changes to existing ones, so a module that does not yet match Node.js's source is brought into line when it is next changed.
 
+## Whatever works in node works the same in jsn
+
+Ashley's rule: "What ever works in node, besides banned features, must work the same in jsn." Node v26 is the reference for everything jsn runs. Where node and the ECMAScript specification, or Test262, differ, jsn does what node does, even when that fails a conformance test that node fails too; only a feature this file bans is left out. Check each behaviour against node v26 itself, not against the specification alone.
+
+## Commit messages
+
+Title every commit by what it changes, like "Bound the parameters of a generator or async generator at its call". Never put a batch name or number in a commit message.
+
 ## No compiler code in a generated binary
 
 Compiler code must never be included in a generated binary. A generated executable holds only the program's compiled code and data, the startup stub, and the runtime library for the target processor. No parser, lowering, code generation, linker, command line or other compiler code from `src/main.zig` or `src/lib/` may be built into it, and the runtime in `src/runtime/` must not import compiler code. A change that would put compiler code in a generated binary is wrong however it is reached, such as a runtime file importing a compiler file for a shared helper: move the helper into the runtime, or copy what the runtime needs there, instead.
