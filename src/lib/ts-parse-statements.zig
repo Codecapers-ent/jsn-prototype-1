@@ -268,6 +268,24 @@ pub fn is_abstract_class_start(gpa: Allocator, parser: *Parser) ParseError!bool 
 }
 
 //
+// Reads a definite assignment assertion, the `!` in `let x!: number`, after `id`, a declared
+// name, when a type annotation follows it on the same line. It only tells TypeScript's checker
+// that the variable is assigned before it is read, so it is erased like the type.
+//
+pub fn __parse_definite_assignment_assertion(gpa: Allocator, parser: *Parser, id: NodeIndex) ParseError!void {
+    if (parser.current.kind != .bang or parser.current.newline_before) {
+        return;
+    }
+    if (syntax_tree.node_at(parser.tree, id).data != .identifier) {
+        return;
+    }
+    const after = try parser_module.peek(gpa, parser);
+    if (after.kind == .colon) {
+        try parser_module.advance(gpa, parser);
+    }
+}
+
+//
 // Returns whether the current token is `async` followed by `function` with no line terminator in
 // between, which starts an async function rather than an expression. It peeks, so the caller calls
 // it only where the current token is `async` or another name, after which no regular expression
@@ -633,6 +651,7 @@ pub fn parse_variable_declaration(
     while (true) {
         const declarator_location = parser.current.location;
         const id = try parse_patterns.parse_binding_target(gpa, parser, binding_kind);
+        try __parse_definite_assignment_assertion(gpa, parser, id);
         if (parser.current.kind == .colon) {
             try parse_types.parse_type_annotation(gpa, parser);
         }

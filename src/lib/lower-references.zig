@@ -220,11 +220,15 @@ pub fn put_reference(
                 .super => {
                     const home = new_slot(function);
                     try lower_expressions.lower_home_object(gpa, function, home);
+                    const set_super = if (function.is_non_strict)
+                        "jsn_set_super_property_non_strict"
+                    else
+                        "jsn_set_super_property";
                     try call(
                         gpa,
                         function,
                         null,
-                        "jsn_set_super_property",
+                        set_super,
                         &.{ home, fields.object, fields.key, value },
                     );
                 },

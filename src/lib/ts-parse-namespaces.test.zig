@@ -447,6 +447,34 @@ test "parse_namespace_statement leaves a name the body declares again alone" {
     );
 }
 
+test "parse_namespace_statement renames the object when the body declares the namespace's name" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    try expectEqualStrings(
+        "variable_declaration{ kind=var declarations=[variable_declarator{ id=identifier:A " ++
+            "init=call_expression{ callee=function_expression{ params=[identifier:A_2] " ++
+            "body=block_statement[class_declaration{ id=identifier:A body=[] } " ++
+            "expression_statement(assignment_expression{ operator== " ++
+            "left=member_expression{ object=identifier:A_2 property=identifier:A } " ++
+            "right=identifier:A }) expression_statement(identifier:A_1) " ++
+            "return_statement(identifier:A_2)] } arguments=[object_expression[]] } }] }",
+        try parse_namespace_source(
+            gpa,
+            "namespace A { export class A {} A_1; }",
+            0,
+            &buffer,
+        ),
+    );
+    var nested_buffer: [4096]u8 = undefined;
+    const nested = try parse_namespace_source(
+        gpa,
+        "namespace B { function f() { let B; } }",
+        0,
+        &nested_buffer,
+    );
+    try std.testing.expect(std.mem.indexOf(u8, nested, "params=[identifier:B_1]") != null);
+}
+
 test "parse_namespace_declaration declares the name, a `let` in a function" {
     const gpa = std.testing.allocator;
     var test_parser: TestParser = undefined;

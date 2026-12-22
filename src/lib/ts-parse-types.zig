@@ -11,6 +11,7 @@
 //
 
 const std = @import("std");
+const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
 const parse_type_declarations = @import("ts-parse-type-declarations.zig");
 const parser_module = @import("ts-parser.zig");
 const tokenizer_module = @import("tokenizer.zig");
@@ -279,7 +280,7 @@ pub fn parse_postfix_type(gpa: Allocator, parser: *Parser) ParseError!void {
 //
 // Parses a primary type and erases it: a parenthesized or function type, a generic function
 // type, a constructor type, an object type, a tuple type, a literal type, `typeof` with a name,
-// `void`, `null`, `this`, `true`, `false` or a type reference.
+// an import type, `void`, `null`, `this`, `true`, `false` or a type reference.
 //
 pub fn parse_primary_type(gpa: Allocator, parser: *Parser) ParseError!void {
     const token = parser.current;
@@ -299,6 +300,9 @@ pub fn parse_primary_type(gpa: Allocator, parser: *Parser) ParseError!void {
     }
     if (parser_module.is_keyword(parser, .typeof)) {
         return parse_type_query(gpa, parser);
+    }
+    if (parser_module.is_keyword(parser, .import)) {
+        return parse_import_type(gpa, parser);
     }
     if (parser_module.is_keyword(parser, .new)) {
         return parse_constructor_type(gpa, parser);
@@ -372,6 +376,28 @@ pub fn parse_type_reference(gpa: Allocator, parser: *Parser) ParseError!void {
         try parse_type_arguments(gpa, parser);
     }
     assert(parser.current.kind != .period);
+}
+
+//
+// Parses one type reference of an `implements` list or an interface's `extends` list and erases
+// it. TypeScript's own parser reads such a reference as an expression with type arguments, so it
+// also takes `?.` between the names, as in `implements A?.B`. Its checker reports that as an
+// error, but its compiler erases the reference and makes the JavaScript, which node runs, so jsn
+// takes the `?.` too.
+//
+pub fn parse_heritage_type_reference(gpa: Allocator, parser: *Parser) ParseError!void {
+    const start = parser.current.end;
+    try parse_type_name(gpa, parser);
+    while (try parser_module.eat(gpa, parser, .question_period)) {
+        _ = try parser_module.expect(gpa, parser, .identifier, "Expected a name here.");
+        while (try parser_module.eat(gpa, parser, .period)) {
+            _ = try parser_module.expect(gpa, parser, .identifier, "Expected a name here.");
+        }
+    }
+    if (parser.current.kind == .less and !parser.current.newline_before) {
+        try parse_type_arguments(gpa, parser);
+    }
+    assert(parser.previous_end >= start);
 }
 
 //
@@ -467,7 +493,8 @@ pub fn expect_greater(gpa: Allocator, parser: *Parser) ParseError!void {
 }
 
 //
-// Parses a type query, `typeof` and the name of a value with any type arguments, and erases it.
+// Parses a type query, `typeof` and the name of a value with any type arguments, or `typeof`
+// and an import type, and erases it.
 //
 pub fn parse_type_query(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser_module.is_keyword(parser, .typeof));
@@ -477,6 +504,9 @@ pub fn parse_type_query(gpa: Allocator, parser: *Parser) ParseError!void {
     if (token.kind != .identifier) {
         return parser_module.fail(parser, token.location, "Expected a name here.");
     }
+    if (parser_module.is_keyword(parser, .import)) {
+        return parse_import_type(gpa, parser);
+    }
     try parser_module.advance(gpa, parser);
     while (try parser_module.eat(gpa, parser, .period)) {
         _ = try parser_module.expect(gpa, parser, .identifier, "Expected a name here.");
@@ -485,6 +515,43 @@ pub fn parse_type_query(gpa: Allocator, parser: *Parser) ParseError!void {
         try parse_type_arguments(gpa, parser);
     }
     assert(parser.previous_end >= token.end);
+}
+
+//
+// Parses an import type, `import("module")` with an optional second argument for import
+// attributes, as in `import("module", { with: { "resolution-mode": "import" } })`, then any
+// number of `.` and names and optional type arguments, and erases it. It names a type a module
+// exports, and loads no module: TypeScript erases it with the rest of the type, so jsn reads the
+// module path as text and never resolves it. The attributes read as an object type.
+//
+pub fn parse_import_type(gpa: Allocator, parser: *Parser) ParseError!void {
+    assert(parser_module.is_keyword(parser, .import));
+
+    const start = parser.current.end;
+    try parser_module.advance(gpa, parser);
+    _ = try parser_module.expect(gpa, parser, .left_parenthesis, "Expected `(` here.");
+    if (parser.current.kind != .string_literal) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "Expected the module's path as a string here.",
+        );
+    }
+    try parser_module.advance(gpa, parser);
+    if (try parser_module.eat(gpa, parser, .comma)) {
+        if (parser.current.kind != .right_parenthesis) {
+            try parse_type(gpa, parser);
+            _ = try parser_module.eat(gpa, parser, .comma);
+        }
+    }
+    _ = try parser_module.expect(gpa, parser, .right_parenthesis, "Expected `)` here.");
+    while (try parser_module.eat(gpa, parser, .period)) {
+        _ = try parser_module.expect(gpa, parser, .identifier, "Expected a name here.");
+    }
+    if (parser.current.kind == .less and !parser.current.newline_before) {
+        try parse_type_arguments(gpa, parser);
+    }
+    assert(parser.previous_end > start);
 }
 
 //
@@ -553,7 +620,7 @@ pub fn __parse_function_type_rest(gpa: Allocator, parser: *Parser) ParseError!vo
 
 //
 // Parses the parameters of a signature, between `(` and `)`, and erases them. Each parameter is
-// an optional `...`, a name, `this` or a pattern, an optional `?` and an optional type
+// optional modifiers, which skip_signature_modifiers erases, an optional `...`, a name, `this` or a pattern, an optional `?` and an optional type
 // annotation. A pattern reads like an object or tuple type, so each parameter is read as a type.
 // Returns whether the parameters could also be a parenthesized type: one type with nothing else.
 //
@@ -583,12 +650,15 @@ pub fn parse_signature_parameters(gpa: Allocator, parser: *Parser) ParseError!bo
 
 //
 // Parses one signature parameter for parse_signature_parameters and returns whether it was a
-// type with nothing else, no `...`, `?` or type annotation.
+// type with nothing else, no modifier, `...`, `?` or type annotation.
 //
 pub fn __parse_signature_parameters_one(gpa: Allocator, parser: *Parser) ParseError!bool {
     assert(parser.current.kind != .right_parenthesis);
 
     var is_type = true;
+    if (try parse_parameter_properties.skip_signature_modifiers(gpa, parser)) {
+        is_type = false;
+    }
     if (try parser_module.eat(gpa, parser, .ellipsis)) {
         is_type = false;
     }

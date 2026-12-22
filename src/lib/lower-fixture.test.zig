@@ -66,6 +66,38 @@ pub fn parse_source_with(
     allows_internal_syntax: bool,
     parsed: *ParsedModule,
 ) !void {
+    return __parse_source(gpa, source, allows_internal_syntax, null, parsed);
+}
+
+//
+// The start of the source parse_source_non_strict parses: a function whose body is the code
+// under test, as the compiler wraps a CommonJS module.
+//
+pub const non_strict_prefix = "(function () {";
+
+//
+// Parses `body` into `parsed` as the body of the function at non_strict_prefix, which the parser
+// reads as non-strict code, as it reads a CommonJS module's body. The caller frees it with
+// deinit_parsed.
+//
+pub fn parse_source_non_strict(gpa: Allocator, body: []const u8, parsed: *ParsedModule) !void {
+    const source = try std.mem.concat(gpa, u8, &.{ non_strict_prefix, body, "\n});\n" });
+    defer gpa.free(source);
+    const brace: SourceLocation = .{ .line = 1, .column = non_strict_prefix.len };
+    return __parse_source(gpa, source, false, brace, parsed);
+}
+
+//
+// Parses `source` for parse_source_with and parse_source_non_strict, with the parser's
+// commonjs_body set to `commonjs_body`.
+//
+pub fn __parse_source(
+    gpa: Allocator,
+    source: []const u8,
+    allows_internal_syntax: bool,
+    commonjs_body: ?SourceLocation,
+    parsed: *ParsedModule,
+) !void {
     parsed.source = try gpa.alloc(u8, source.len + 4);
     @memcpy(parsed.source[0..source.len], source);
     @memset(parsed.source[source.len..], ' ');
@@ -92,6 +124,7 @@ pub fn parse_source_with(
     try parser_module.init_parser(gpa, &parser, tokenizer, &parsed.tree, diagnostic, listener);
     defer parser_module.deinit_parser(gpa, &parser);
     parser.allows_internal_syntax = allows_internal_syntax;
+    parser.commonjs_body = commonjs_body;
     while (true) {
         const item = parser_module.parse_module_item(gpa, &parser) catch |err| {
             std.debug.print("parse error {s} at {d}:{d}: {s}\n", .{

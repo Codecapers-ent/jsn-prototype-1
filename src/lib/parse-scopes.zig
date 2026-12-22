@@ -561,6 +561,12 @@ pub fn __declare_in_current_scope(
         },
         .parameter => {
             assert(scope_kind == .function);
+            if (is_declared and parser.context.allows_duplicate_parameters) {
+                if (parser.duplicate_parameter_location == null) {
+                    parser.duplicate_parameter_location = location;
+                }
+                return;
+            }
             if (is_declared) {
                 return parser_module.fail(
                     parser,

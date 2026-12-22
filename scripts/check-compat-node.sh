@@ -260,8 +260,9 @@ const banned = [
     names: [["node:module", "module.stripTypeScriptTypes"]],
   },
   {
-    feature: "`node:ffi`, which loads native libraries and calls into them, which jsn bans",
-    categories: ["node:ffi"],
+    feature: "`node:ffi` and `process.dlopen`, which load native libraries and call into them, " +
+      "which jsn bans",
+    categories: ["node:ffi"], names: [["node:process", "process.dlopen"]],
   },
 ];
 // Each program reads every item and prints `<name> <tab> <typeof or true/false>`, or `throws`

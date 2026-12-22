@@ -10,9 +10,11 @@ const std = @import("std");
 const commonjs = @import("commonjs.zig");
 const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_classes = @import("ts-parse-classes.zig");
+const parse_decorators = @import("ts-parse-decorators.zig");
 const parse_enums = @import("ts-parse-enums.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_namespaces = @import("ts-parse-namespaces.zig");
+const parse_import_aliases = @import("ts-parse-import-aliases.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
@@ -516,7 +518,8 @@ pub fn module_export_name_text(parser: *Parser, node_index: NodeIndex) []const u
 // as name from`, `export default`, `export { names }` with or without `from`, or `export` and a
 // declaration. Each export name is noted, so one used twice is a syntax error. An exported
 // interface, type alias, ambient declaration or overload signature is erased with its `export`,
-// and an empty statement takes its place, as is a type-only export, `export type { A }`.
+// and an empty statement takes its place, as is a type-only export, `export type { A }`, and an
+// export assignment, `export = value`.
 //
 pub fn parse_export_declaration(
     gpa: Allocator,
@@ -537,11 +540,30 @@ pub fn parse_export_declaration(
     if (parser.current.kind == .star) {
         return parse_export_all_declaration(gpa, parser, location);
     }
+    // An export assignment, `export = value;`, is CommonJS's `module.exports = value` written as
+    // TypeScript. In an ES module TypeScript's checker reports it, and its compiler leaves it out
+    // of the JavaScript, value and all, which node then runs, so it is erased here too.
+    if (parser.current.kind == .equal) {
+        try parser_module.advance(gpa, parser);
+        _ = try parse_operators.parse_assignment_expression(gpa, parser, true);
+        try parser_module.consume_semicolon(gpa, parser);
+        return parser_module.add_node(gpa, parser, location, .empty_statement);
+    }
     if (parser_module.is_keyword(parser, .default)) {
         return parse_export_default_declaration(gpa, parser, location);
     }
     if (parser.current.kind == .left_brace) {
         return parse_export_named_specifiers(gpa, parser, location);
+    }
+    if (parse_decorators.is_decorator_start(parser)) {
+        const decorators = try parse_decorators.parse_decorators(gpa, parser);
+        return parse_decorators.parse_exported_decorated_class(
+            gpa,
+            parser,
+            decorators,
+            false,
+            location,
+        );
     }
     if (parser.current.kind == .identifier) {
         if (try parse_type_declarations.is_type_declaration_start(gpa, parser)) {
@@ -563,7 +585,11 @@ pub fn parse_export_declaration(
         try parse_enums.is_enum_declaration_start(gpa, parser) or
         (parser.current.kind == .identifier and
             try parse_namespaces.is_namespace_declaration_start(gpa, parser));
-    if (!is_declaration) {
+    // `export import a = A.B;` exports the alias's variable, `export var a = A.B;` as TypeScript
+    // emits it.
+    const is_alias = parser_module.is_keyword(parser, .import) and
+        try parse_import_aliases.is_import_alias_start(gpa, parser);
+    if (!is_declaration and !is_alias) {
         return parser_module.fail(
             parser,
             parser.current.location,
@@ -574,7 +600,10 @@ pub fn parse_export_declaration(
     assert(!state.is_exporting);
     state.is_exporting = true;
     defer state.is_exporting = false;
-    const declaration = try parse_statements.parse_statement_list_item(gpa, parser);
+    const declaration = if (is_alias)
+        try parse_import_aliases.parse_import_alias(gpa, parser)
+    else
+        try parse_statements.parse_statement_list_item(gpa, parser);
     const declaration_node = parser_module.node_pointer(parser, declaration);
     if (declaration_node.data == .empty_statement) {
         // An exported overload signature, which is erased and exports nothing.
@@ -668,7 +697,10 @@ pub fn parse_export_all_declaration(
 //
 // Parses `export default` from the `default`: a function, class or abstract class declaration
 // whose name can be left out, or an assignment expression and its `;`. `location` is where its
-// `export` is.
+// `export` is. A function with no body is an overload signature, which is erased: it returns an
+// EmptyStatement node and exports nothing. A decorated class, `export default @dec class C {}`,
+// is built by parse_exported_decorated_class, which returns the class and leaves its export for
+// the next item.
 //
 pub fn parse_export_default_declaration(
     gpa: Allocator,
@@ -677,9 +709,19 @@ pub fn parse_export_default_declaration(
 ) ParseError!NodeIndex {
     assert(parser_module.is_keyword(parser, .default));
 
-    try parse_scopes.add_export_name(gpa, parser, "default", parser.current.location);
+    const default_location = parser.current.location;
     try parser_module.advance(gpa, parser);
     const start = parser.current.location;
+    if (parse_decorators.is_decorator_start(parser)) {
+        const decorators = try parse_decorators.parse_decorators(gpa, parser);
+        return parse_decorators.parse_exported_decorated_class(
+            gpa,
+            parser,
+            decorators,
+            true,
+            location,
+        );
+    }
     var declaration: NodeIndex = undefined;
     if (parser_module.is_keyword(parser, .function)) {
         declaration = try parse_functions.parse_function(
@@ -707,6 +749,12 @@ pub fn parse_export_default_declaration(
         declaration = try parse_operators.parse_assignment_expression(gpa, parser, true);
         try parser_module.consume_semicolon(gpa, parser);
     }
+    // An overload signature, `export default function f(x: string);`, exports nothing and is
+    // erased, as TypeScript erases it, so only the function with a body adds the export.
+    if (syntax_tree.node_at(parser.tree, declaration).data == .empty_statement) {
+        return declaration;
+    }
+    try parse_scopes.add_export_name(gpa, parser, "default", default_location);
     return parser_module.add_node(gpa, parser, location, .{
         .export_default_declaration = declaration,
     });

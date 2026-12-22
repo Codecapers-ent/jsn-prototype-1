@@ -83,3 +83,27 @@ test "Function.prototype call, apply, bind and toString" {
     try test_runtime.expect_text(rt, call(rt, "Function.prototype.toString", map_constructor, &.{}), "function Map() { [native code] }");
     try test_runtime.expect_thrown(rt, call(rt, "Function.prototype.toString", number(1), &.{}), "TypeError");
 }
+
+test "__native_function_name keeps only names that read as NativeFunction's PropertyName" {
+    var platform: platform_module.Platform = undefined;
+    const rt = json_test.create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const kept = [_][]const u8{ "", "max", "$_a1", "get x", "set value", "[Symbol.iterator]", "[a[b]]", "get [q]" };
+    for (kept) |name| {
+        try testing.expect(function.__native_function_name(rt, string.string_from_latin1(rt, name)));
+    }
+    const left_out = [_][]const u8{ "a b", "a(){}", "1a", "[a] [b]", "[x", "get ", "[\"q\"]", "bound max" };
+    for (left_out) |name| {
+        try testing.expect(!function.__native_function_name(rt, string.string_from_latin1(rt, name)));
+    }
+}
+
+test "__in_table finds a code point in a table of sorted ranges" {
+    const start = function.id_start_table;
+    const continue_table = function.id_continue_table;
+    try testing.expect(function.__in_table('a', start));
+    try testing.expect(!function.__in_table('1', start));
+    try testing.expect(function.__in_table('1', continue_table));
+    try testing.expect(function.__in_table(0x4e00, start));
+    try testing.expect(!function.__in_table(' ', continue_table));
+}

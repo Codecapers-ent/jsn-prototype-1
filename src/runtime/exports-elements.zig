@@ -19,6 +19,7 @@ const property_table = @import("property-table.zig");
 const runtime_state = @import("runtime-state.zig");
 const string = @import("string.zig");
 const symbol = @import("symbol.zig");
+const value_array = @import("value-array.zig");
 const value_module = @import("value.zig");
 
 const assert = std.debug.assert;
@@ -239,6 +240,22 @@ pub fn set_super_property(rt: *Runtime, home_object: Value, this: Value, key: Va
     return value;
 }
 
+pub export fn jsn_set_super_property_non_strict(rt: *Runtime, home_object: Value, this: Value, key: Value, value: Value) callconv(.c) Value {
+    return result_of(set_super_property_non_strict(rt, home_object, this, key, value));
+}
+
+//
+// A super property assignment in non-strict code: [[Set]] on the super base with `this` as the
+// receiver, where a refused write is ignored, as PutValue does when the reference is not strict.
+// Returns the value.
+//
+pub fn set_super_property_non_strict(rt: *Runtime, home_object: Value, this: Value, key: Value, value: Value) Thrown!Value {
+    const base = try super_base(rt, home_object);
+    const property_key = try conversions.to_property_key(rt, key);
+    _ = try object.set(rt, base, property_key, value, this);
+    return value;
+}
+
 //
 // Tagged templates.
 //
@@ -299,15 +316,46 @@ pub export fn jsn_arguments_create(rt: *Runtime, count: u64, values: u64, callee
 }
 
 //
-// The arguments object of a non-strict function: as CreateMappedArgumentsObject gives it, with
-// the indexed values, `length`, Symbol.iterator and `callee`, the function itself, as a writable
-// and configurable data property. Its indexed values do not yet follow the parameters, as a mapped
-// arguments object's do; docs/strict-mode.md records it.
+// CreateMappedArgumentsObject, the arguments object of a non-strict function with a simple
+// parameter list: the indexed values, `length`, Symbol.iterator and `callee`, the function
+// itself, as a writable and configurable data property, and a map that ties each index below
+// both the argument count and the parameter count to its parameter, so a write to either shows
+// in the other. `environment` is the function's environment, which holds the parameters, and
+// `map` the address of little-endian u32s: the parameter count, then the environment index of
+// each parameter, 0xFFFFFFFF for one that maps nothing because a later parameter repeats its
+// name. arguments-object.zig gives the object its exotic behaviour.
 //
-pub export fn jsn_arguments_create_non_strict(rt: *Runtime, count: u64, values: u64, callee: Value) callconv(.c) Value {
+pub export fn jsn_arguments_create_mapped(
+    rt: *Runtime,
+    count: u64,
+    values: u64,
+    callee: Value,
+    environment: u64,
+    map: u64,
+) callconv(.c) Value {
     const arguments = __arguments_create(rt, count, values);
     const hidden = attribute.writable | attribute.configurable;
     object.define_property_with_attributes(rt, arguments, object.key_from_bytes(rt, "callee"), callee, hidden);
+    if (map == 0) {
+        return arguments;
+    }
+    const words: [*]const u8 = @ptrFromInt(map);
+    const parameter_count = std.mem.readInt(u32, words[0..4], .little);
+    const mapped_count = @min(count, parameter_count);
+    if (mapped_count == 0) {
+        return arguments;
+    }
+    const indexes = words + 4;
+    const entries = value_array.allocate_value_array(rt, mapped_count);
+    const slots = value_array.values_of(entries);
+    for (0..mapped_count) |index| {
+        const slot = std.mem.readInt(u32, indexes[4 * index ..][0..4], .little);
+        slots[index] = if (slot == 0xFFFFFFFF) undefined_value else value_module.from_number(@floatFromInt(slot));
+    }
+    const layout = object_layout.layout_of(object_layout.ArgumentsObject, arguments);
+    layout.environment = environment;
+    layout.map = entries;
+    layout.map_length = mapped_count;
     return arguments;
 }
 
@@ -316,8 +364,11 @@ pub export fn jsn_arguments_create_non_strict(rt: *Runtime, count: u64, values: 
 //
 pub fn __arguments_create(rt: *Runtime, count: u64, values: u64) Value {
     const prototype = runtime_state.intrinsic(rt, .object_prototype);
-    const made = object.allocate_object(rt, object_layout.Object, .arguments, prototype);
-    const arguments = object_layout.value_of_object(made);
+    const made = object.allocate_object(rt, object_layout.ArgumentsObject, .arguments, prototype);
+    made.environment = 0;
+    made.map = 0;
+    made.map_length = 0;
+    const arguments = object_layout.value_of_object(&made.object);
     for (exports.values_of(count, values), 0..) |value, index| {
         object.add_property(rt, arguments, object.index_key(@intCast(index)), value, undefined_value, attribute.default_data);
     }

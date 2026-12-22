@@ -73,7 +73,7 @@ An environment is a heap cell with a header, a pointer to its parent environment
 
 A runtime function or compiled function that throws stores the thrown value in the runtime state and returns the exception value. Its caller checks the result and jumps to its handler, or returns the exception value to its own caller. `catch` takes the pending value out of the runtime state. A `finally` block runs for a normal completion, a thrown exception, a `return`, a `break` and a `continue`, and so does the `return()` of a generator, which the runtime delivers as a special pending completion. Error objects have a `stack` accessor that builds the text on its first read, which `Uncaught` output prints. [code-generation.md](code-generation.md#exceptions) explains how compiled code checks for an exception after each call and how it lowers `try`, `catch` and `finally`.
 
-A CommonJS module's non-strict code calls its own runtime functions where non-strict mode differs from strict mode, such as `jsn_non_strict_this` for `this` and `jsn_set_property_non_strict` for a write that fails without an error; [strict-mode.md](strict-mode.md) lists them.
+A CommonJS module's non-strict code calls its own runtime functions where non-strict mode differs from strict mode, such as `jsn_non_strict_this` for `this` and `jsn_set_property_non_strict` for a write that fails without an error; [strict-mode.md](strict-mode.md) lists them, and explains the mapped arguments object of `arguments-object.zig`, whose indexes are a non-strict function's parameters.
 
 ## Coroutines: generators and async functions
 

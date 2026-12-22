@@ -36,7 +36,8 @@ flowchart LR
 | `delete o.p` where `p` cannot be deleted | TypeError | false |
 | `this` in a function called with `undefined`, `null` or a primitive | as given | the global object, or the primitive's wrapper object |
 | assignment to a function expression's own name | TypeError | ignored |
-| `arguments.callee` | an accessor that throws | the function |
+| the arguments object | unmapped, `callee` throws | mapped, with `callee` the function, when the parameter list is simple |
+| a parameter name used twice | a syntax error | allowed in a function with a simple parameter list |
 | `with` | a syntax error | not supported yet (see below) |
 
 ## Parsing
@@ -62,17 +63,38 @@ The parser records the result on each Function and ArrowFunction node as `is_non
 | `this` in a function called with `undefined`, `null` or a primitive | as given | the global object, or the primitive's wrapper object: the prologue calls `jsn_non_strict_this` (`emit_prologue` in `lower-functions.zig`) |
 | `x = 1` where no scope declares `x` | ReferenceError (`jsn_set_global`) | makes a property of the global object (`jsn_set_global_non_strict`) |
 | `o.p = 1` where the write fails | TypeError (`jsn_set_property`) | ignored (`jsn_set_property_non_strict`) |
+| `super.p = 1` where the write fails | TypeError (`jsn_set_super_property`) | ignored (`jsn_set_super_property_non_strict`) |
 | `delete o.p` where `p` cannot be deleted | TypeError (`jsn_delete_property`) | false (`jsn_delete_property_non_strict`) |
 | `delete x` | a syntax error | false for a declared binding, otherwise the global object's property is deleted (`jsn_delete_global`) |
 | assignment to a function expression's own name | TypeError | ignored (`assign_binding` in `lower-context.zig`) |
-| `arguments.callee` | an accessor that throws (`jsn_arguments_create`) | the function (`jsn_arguments_create_non_strict`) |
+| the arguments object | unmapped, its `callee` an accessor that throws (`jsn_arguments_create`) | mapped when the parameter list is simple: its indexes read and write the parameters and its `callee` is the function (`jsn_arguments_create_mapped`); unmapped otherwise |
+| a parameter name used twice | a syntax error | allowed in a function with a simple parameter list, the last one winning |
 
 `put_reference` and `lower_delete` in `lower-references.zig` pick the functions, and the runtime functions are in `src/runtime/exports.zig` and `src/runtime/exports-elements.zig`.
+
+## The mapped arguments object
+
+A non-strict function with a simple parameter list gets a mapped arguments object, whose indexes are its parameters: writing `arguments[0]` changes the first parameter and the other way round, until a delete, an accessor or a non-writable definition ends the mapping of an index. `capture_mapped_parameters` in `scope-analysis.zig` puts such a function's parameters in its environment, `emit_mapped_arguments` in `lower-functions.zig` passes the environment and a data blob with each parameter's environment index to `jsn_arguments_create_mapped` in `exports-elements.zig`, and `arguments-object.zig` gives the object the [[GetOwnProperty]], [[DefineOwnProperty]] and [[Delete]] of ECMA-262's arguments exotic object (10.4.4), which [[Get]] and [[Set]] in `object.zig` go through. An `ArgumentsObject` in `object-layout.zig` holds the environment and the map, a value array of environment indexes, undefined for an index that no longer maps. A repeated parameter name maps only its last parameter.
+
+A repeated parameter name, `function f(a, a)`, is one binding (`declare_name` in `scope-analysis.zig`), which each parameter writes in turn. The parsers let it through with `Context.allows_duplicate_parameters`, set for a plain function in non-strict code, and refuse it with `__check_duplicate_parameters` when the parameter list is not simple, or at a "use strict" directive.
+
+## `await` in a CommonJS module
+
+A CommonJS module is a script, as node runs it, and a script reserves `await` only in an async function and a class static block, in strict mode code too; an ES module reserves it everywhere. `check_identifier` and `is_reserved_here` in `parser.zig` read `await` as a name when `Parser.commonjs_body` is set and the code here is no async function or static block, so `var await = 1;`, `{ await }`, `await: ;` and `function f(await) {}` work in a CommonJS module. An async arrow function's parameters cannot use it, but the parser reads them as a call's arguments first, `async(await)`, where it is still a name, so `check_identifier` notes where the first such name stands in `Parser.await_name_location`, and `__parse_subscripts_async_call` in `parse-member-call.zig` refuses the arguments when `=>` follows, as `__parse_primary_or_arrow_name_arrow` in `parse-primary.zig` refuses `async await => 1`. A function, a class field and a static block start the note afresh, so `async (x = function () { var await; }) => 1` is allowed, as node allows it.
+
+A function expression's name is read as the function's own code reads it, as ECMA-262's grammar gives it, so `parse_function` reads it with the function's own `is_generator` and `is_async`: `(function yield() {})` inside a generator and `(function await() {})` inside an async function are allowed, and `function* yield() {}` as an expression is not. A declaration's name is read as the code around it reads it.
+
+The TypeScript parser does the same.
+
+## How `arguments` binds
+
+`arguments` names the arguments object of the nearest function that is not an arrow function, unless a binding of that name inside that function hides it. `resolve_reference` in `scope-analysis.zig` checks with `__resolve_reference_is_inside` that the binding it found belongs to that function or a scope inside it; a binding around the function, such as an outer function's `var arguments`, does not hide the function's own object.
+
+`var arguments` in a function does not make a new binding: as ECMA-262's FunctionDeclarationInstantiation leaves a var alone when a parameter binding has its name, it is the binding that holds the arguments object, so `typeof arguments` before the var is still `"object"`. `declare_name` gives such a var the binding kind `arguments_object`, which `initialize_function_values` in `lower-functions.zig` fills with the object. A parameter named `arguments` takes the object's place, and a function declaration named `arguments` replaces it, as `declare_name`'s sharing of var-like bindings already arranges.
+
+A function declaration with a parameter's name, `function f(x) { function x() {} }`, shares the parameter's binding, and the function is its value from the start, since FunctionDeclarationInstantiation creates the functions after it binds the parameters. `instantiate_functions` in `lower-statements.zig` creates it, through `is_function_declaration_binding`, for a parameter binding whose declaration is a function declaration. A parameter list with expressions has a body scope of its own, where the function declaration gets its own binding.
 
 ## Not done yet
 
 - A `with` statement is refused with "jsn does not support the `with` statement yet." ECMA-262 does not call `with` legacy, though MDN marks it deprecated, so whether to leave it out as a legacy feature is not decided yet.
-- A non-strict function's arguments object is not mapped: writing `arguments[0]` does not change the first parameter, and the other way round, as it does in node.
-- Non-strict code cannot yet name two parameters the same, which ECMAScript allows for a function with a simple parameter list.
-- `await` is still a reserved word in a CommonJS module, where node reads it as a name outside an async function.
 - A legacy octal literal such as `010` and an octal escape such as `"\01"` are refused, since they are legacy features (Annex B) that CLAUDE.md leaves out.

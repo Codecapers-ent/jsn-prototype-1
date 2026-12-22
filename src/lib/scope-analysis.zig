@@ -414,6 +414,7 @@ pub fn analyse_module(
         try analyse_node(gpa, &analyser, item);
     }
     close_scope(&analyser);
+    capture_mapped_parameters(analyser.tree, analysis);
     assign_environment_slots(analysis);
     assert(analyser.scope == no_index);
 }
@@ -616,11 +617,24 @@ pub fn declare_name(
     const name = syntax_tree.string_bytes(analyser.tree, node.data.identifier);
     assert(name.len > 0);
 
+    // A function of non-strict code may repeat a parameter's name, which the parser allows only
+    // there: every parameter of that name is the one binding, the last one's value winning.
+    if (kind == .parameter) {
+        if (analyser.names.get(name)) |existing| {
+            const record = &analysis.bindings.items[existing];
+            if (record.scope == analyser.scope and record.kind == .parameter) {
+                analysis.node_map[identifier] = existing;
+                return existing;
+            }
+        }
+    }
     if (kind == .var_binding or kind == .function_declaration) {
         if (analyser.names.get(name)) |existing| {
             const record = &analysis.bindings.items[existing];
             if (record.scope == analyser.scope and __declare_name_is_var_like(record.kind)) {
-                if (kind == .function_declaration and record.kind == .var_binding) {
+                const is_overridden = record.kind == .var_binding or
+                    record.kind == .arguments_object;
+                if (kind == .function_declaration and is_overridden) {
                     record.kind = .function_declaration;
                 }
                 analysis.node_map[identifier] = existing;
@@ -628,7 +642,17 @@ pub fn declare_name(
             }
         }
     }
-    const binding = try add_binding(gpa, analyser, name, kind, identifier);
+    // `var arguments` in a function is the binding that holds the function's arguments object,
+    // which the var does not reset, as ECMA-262's FunctionDeclarationInstantiation leaves a var
+    // of a parameter binding's name alone. A parameter or function declaration of the name, which
+    // the branches above reuse, takes the binding's place instead.
+    var declared_kind = kind;
+    if (kind == .var_binding and std.mem.eql(u8, name, "arguments") and
+        __declare_name_is_arguments_scope(analyser))
+    {
+        declared_kind = .arguments_object;
+    }
+    const binding = try add_binding(gpa, analyser, name, declared_kind, identifier);
     analysis.node_map[identifier] = binding;
     return binding;
 }
@@ -638,7 +662,17 @@ pub fn declare_name(
 // the same scope shares.
 //
 pub fn __declare_name_is_var_like(kind: BindingKind) bool {
-    return kind == .var_binding or kind == .function_declaration or kind == .parameter;
+    return kind == .var_binding or kind == .function_declaration or kind == .parameter or
+        kind == .arguments_object;
+}
+
+//
+// Returns whether the current scope is the scope of a function that has an arguments object: a
+// function that is not an arrow function, whose var declarations it holds.
+//
+pub fn __declare_name_is_arguments_scope(analyser: *const Analyser) bool {
+    const scope = analyser.analysis.scopes.items[analyser.scope];
+    return scope.kind == .function and !scope.is_arrow and scope.function == analyser.scope;
 }
 
 //
@@ -991,9 +1025,13 @@ pub fn resolve_reference(
     const node = syntax_tree.node_at(analyser.tree, identifier);
     const name = syntax_tree.string_bytes(analyser.tree, node.data.identifier);
     var binding = lookup_name(analyser, name);
-    if (binding == no_index and std.mem.eql(u8, name, "arguments")) {
+    if (std.mem.eql(u8, name, "arguments")) {
+        // `arguments` names the arguments object of the nearest function that is not an arrow
+        // function, unless a binding of that name inside that function hides it. A binding of
+        // the name around the function does not.
         const function = this_function_scope(analyser);
-        if (analyser.analysis.scopes.items[function].kind == .function) {
+        const is_function = analyser.analysis.scopes.items[function].kind == .function;
+        if (is_function and !__resolve_reference_is_inside(analyser, binding, function)) {
             binding = try function_value_binding(gpa, analyser, function, .arguments_object);
         }
     }
@@ -1002,6 +1040,29 @@ pub fn resolve_reference(
     }
     analyser.analysis.node_map[identifier] = binding;
     use_binding(analyser, binding);
+}
+
+//
+// Returns whether `binding`, no_index for none, belongs to a scope from the current one out to
+// the scope `function`, which holds the current one.
+//
+pub fn __resolve_reference_is_inside(analyser: *const Analyser, binding: u32, function: u32) bool {
+    if (binding == no_index) {
+        return false;
+    }
+    const scopes = analyser.analysis.scopes.items;
+    const target = analyser.analysis.bindings.items[binding].scope;
+    var scope = analyser.scope;
+    while (true) {
+        if (scope == target) {
+            return true;
+        }
+        if (scope == function) {
+            return false;
+        }
+        assert(scopes[scope].parent != no_index);
+        scope = scopes[scope].parent;
+    }
 }
 
 //
@@ -1847,6 +1908,50 @@ pub fn __analyse_class_initializer_use_private(analyser: *Analyser, key: NodeInd
     if (binding != no_index) {
         use_binding(analyser, binding);
     }
+}
+
+//
+// Marks captured the parameters of each function whose arguments object is a mapped one: a
+// function of non-strict code with a simple parameter list that has an arguments object. Such an
+// object reads and writes the parameters themselves, so they must live in the function's
+// environment, where the runtime can reach them (jsn_arguments_create_mapped).
+//
+pub fn capture_mapped_parameters(tree: *const Tree, analysis: *Analysis) void {
+    for (analysis.bindings.items) |binding| {
+        if (binding.kind != .arguments_object) {
+            continue;
+        }
+        const scope = analysis.scopes.items[binding.scope];
+        if (mapped_arguments_function(tree, scope.node) == null) {
+            continue;
+        }
+        var parameter = scope.first_binding;
+        while (parameter != no_index) {
+            const record = &analysis.bindings.items[parameter];
+            if (record.kind == .parameter) {
+                record.is_captured = true;
+            }
+            parameter = record.next_in_scope;
+        }
+    }
+}
+
+//
+// Returns the Function of the function at `node` when its arguments object is a mapped one: a
+// function of non-strict code with a simple parameter list. Returns null for any other node.
+//
+pub fn mapped_arguments_function(tree: *const Tree, node: NodeIndex) ?syntax_tree.Function {
+    if (node == no_index) {
+        return null;
+    }
+    const fields = switch (syntax_tree.node_at(tree, node).data) {
+        .function_expression, .function_declaration => |fields| fields,
+        else => return null,
+    };
+    if (!fields.is_non_strict or !is_simple_parameter_list(tree, fields.params)) {
+        return null;
+    }
+    return fields;
 }
 
 //

@@ -928,12 +928,58 @@ test "the CommonJS function's body is non-strict code" {
     try expect_non_strict_parses("for (let in {}) {} for (let [a] of []) {} for (let x = 0; ;) break;");
     try expect_non_strict_parses("yield: for (;;) break yield;");
     try expect_non_strict_parses("var f = yield => yield; var o = { static() { var let; } };");
+    try expect_non_strict_parses("function f(a, b, a) { return a; } var g = function (x, x) {};");
+}
+
+//
+// Checks that only a function of non-strict code with a simple parameter list and no "use strict"
+// directive may repeat a parameter's name: an arrow function, a method and a strict function
+// may not.
+//
+test "non-strict code allows a repeated parameter name only in a plain function" {
+    const message = "A function cannot have two parameters of the same name.";
+    try expect_non_strict_error("function f(a, a) { \"use strict\"; }", message);
+    try expect_non_strict_error("function f(a, a = 1) {}", message);
+    try expect_non_strict_error("var f = (a, a) => 1;", message);
+    try expect_non_strict_error("var o = { m(a, a) {} };", message);
+    try expect_non_strict_error("function f(a = (b, b) => 1) {}", message);
 }
 
 //
 // Checks what stays an error in non-strict code: a `with` statement, which jsn does not support
 // yet, `let [` where a statement must stand, and `yield` in a generator.
 //
+//
+// Checks that a CommonJS module, a script as node runs it, can use `await` as a name outside an
+// async function, a class static block and an async arrow function's parameters, and that a
+// function expression's name is read as the function's own code reads it.
+//
+test "non-strict code can use `await` as a name outside an async function" {
+    try expect_non_strict_parses("var await = 1; await: ; var o = { await }; o.await;");
+    try expect_non_strict_parses("var f = await => await; function g(await) { return await; }");
+    try expect_non_strict_parses("async function h() { return () => { var await; }; }");
+    try expect_non_strict_parses("async function h() { return function await() {}; }");
+    try expect_non_strict_parses("async (x = function () { var await; }) => 1;");
+    try expect_non_strict_parses("function* g() { (function yield() {}); }");
+    try expect_non_strict_parses("\"use strict\"; var await;");
+    try expect_non_strict_error(
+        "async function f() { var await; }",
+        "An async function cannot use `await` as a name.",
+    );
+    try expect_non_strict_error(
+        "var g = async function await() {};",
+        "An async function cannot use `await` as a name.",
+    );
+    const arrow_message = "An async arrow function's parameters cannot use `await` as a name.";
+    try expect_non_strict_error("async (await) => 1;", arrow_message);
+    try expect_non_strict_error("async (x = await) => 1;", arrow_message);
+    try expect_non_strict_error("async await => 1;", arrow_message);
+    try expect_non_strict_error(
+        "class C { static { var await; } }",
+        "A class static block cannot use `await`.",
+    );
+}
+
 test "non-strict code still refuses what ECMAScript refuses there" {
     try expect_non_strict_error("with (a) {}", "jsn does not support the `with` statement yet.");
     try expect_non_strict_error(
@@ -941,7 +987,6 @@ test "non-strict code still refuses what ECMAScript refuses there" {
         "A `let` or `const` declaration cannot be the body of a statement. Put it in a block.",
     );
     try expect_non_strict_error("function* g() { var yield; }", "This reserved word cannot be a name.");
-    try expect_non_strict_error("var await;", "`await` is a reserved word in a module.");
     try expect_non_strict_error(
         "for (let let in {}) {}",
         "A `let` or `const` declaration cannot bind the name `let`.",

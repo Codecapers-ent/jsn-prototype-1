@@ -349,6 +349,13 @@ pub const ScopeState = struct {
     remembered_members: std.ArrayList(RememberedMember) = .empty,
 
     //
+    // The namespaces whose bodies are being read, innermost last, each watching for a
+    // declaration of its own name inside its body, which makes its object's parameter need
+    // another name, as watch_namespace_name says.
+    //
+    namespace_watches: std.ArrayList(NamespaceWatch) = .empty,
+
+    //
     // The bytes of the names of remembered_members.
     //
     remembered_bytes: std.ArrayList(u8) = .empty,
@@ -421,6 +428,70 @@ pub fn init_scope_state(state: *ScopeState) void {
 }
 
 //
+// One namespace body watch_namespace_name watches.
+//
+pub const NamespaceWatch = struct {
+    //
+    // The namespace's name, owned by the parser's allocator.
+    //
+    name: []u8,
+
+    //
+    // How many scopes were open when its body's scope opened: a declaration made with at least
+    // this many open is inside the body.
+    //
+    depth: usize,
+
+    //
+    // Whether the body declared the name.
+    //
+    is_declared: bool,
+};
+
+//
+// Starts watching for a declaration of `name` in the body of the namespace whose scope was just
+// opened. TypeScript names the parameter of a namespace's function after the namespace unless a
+// scope inside its body declares that name as a value, and then it takes a new name, such as
+// `N_1`, so the body's own `N` stays the body's. end_namespace_watch says whether one did.
+//
+pub fn watch_namespace_name(gpa: Allocator, parser: *Parser, name: []const u8) ParseError!void {
+    assert(name.len > 0);
+    const state = &parser.scope_state;
+    const owned = try gpa.dupe(u8, name);
+    errdefer gpa.free(owned);
+    try state.namespace_watches.append(gpa, .{
+        .name = owned,
+        .depth = state.scopes.items.len,
+        .is_declared = false,
+    });
+}
+
+//
+// Stops the innermost watch watch_namespace_name started and returns whether the body declared
+// the name.
+//
+pub fn end_namespace_watch(gpa: Allocator, parser: *Parser) bool {
+    const state = &parser.scope_state;
+    assert(state.namespace_watches.items.len > 0);
+    const watch = state.namespace_watches.pop().?;
+    gpa.free(watch.name);
+    return watch.is_declared;
+}
+
+//
+// Marks each watched namespace body that holds the current scope and is named `name` as
+// declaring its name, for declare.
+//
+pub fn note_namespace_name(parser: *Parser, name: []const u8) void {
+    const state = &parser.scope_state;
+    for (state.namespace_watches.items) |*watch| {
+        if (state.scopes.items.len >= watch.depth and std.mem.eql(u8, watch.name, name)) {
+            watch.is_declared = true;
+        }
+    }
+}
+
+//
 // Frees the memory of `state`.
 //
 pub fn deinit_scope_state(gpa: Allocator, state: *ScopeState) void {
@@ -439,6 +510,10 @@ pub fn deinit_scope_state(gpa: Allocator, state: *ScopeState) void {
     state.pending_export_bytes.deinit(gpa);
     state.remembered_members.deinit(gpa);
     state.remembered_bytes.deinit(gpa);
+    for (state.namespace_watches.items) |watch| {
+        gpa.free(watch.name);
+    }
+    state.namespace_watches.deinit(gpa);
 }
 
 //
@@ -573,6 +648,7 @@ pub fn declare(
     } else {
         try __declare_in_current_scope(gpa, parser, name, kind, location);
     }
+    note_namespace_name(parser, name);
     const state = &parser.scope_state;
     if (state.is_exporting and state.scopes.items.len == 0) {
         try add_export_name(gpa, parser, name, location);
@@ -623,6 +699,12 @@ pub fn __declare_in_current_scope(
         },
         .parameter => {
             assert(scope_kind == .function);
+            if (is_declared and parser.context.allows_duplicate_parameters) {
+                if (parser.duplicate_parameter_location == null) {
+                    parser.duplicate_parameter_location = location;
+                }
+                return;
+            }
             if (is_declared) {
                 return parser_module.fail(
                     parser,
@@ -843,7 +925,10 @@ pub fn add_remembered_members(
     const state = &parser.scope_state;
 
     const depth: u32 = @intCast(state.scopes.items.len);
-    const owner_bytes = syntax_tree.string_bytes(parser.tree, owner);
+    // A copy, because add_string below can move the tree's strings and leave a slice of them
+    // pointing at freed memory.
+    const owner_bytes = try gpa.dupe(u8, syntax_tree.string_bytes(parser.tree, owner));
+    defer gpa.free(owner_bytes);
     var index: usize = 0;
     while (index < state.remembered_members.items.len) : (index += 1) {
         const member = state.remembered_members.items[index];

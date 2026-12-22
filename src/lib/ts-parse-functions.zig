@@ -81,8 +81,9 @@ pub const FunctionParts = struct {
 // Parses a function declaration or expression, with the current token at `function` and, when
 // `is_async`, the `async` before it already read. `location` is where the function starts: the
 // `async` or the `function`. A declaration needs a name and declares it in the scope around it; a
-// function expression and an exported default function can leave it out. A declaration with no
-// body is an overload signature, which declares nothing and is erased. Returns a
+// function expression and an exported default function can leave it out. A declaration or an
+// exported default function with no body is an overload signature, which declares nothing and is
+// erased. Returns a
 // FunctionDeclaration node, or a FunctionExpression node for an expression, or an EmptyStatement
 // node for an overload signature.
 //
@@ -102,12 +103,22 @@ pub fn parse_function(
     var name_location = parser.current.location;
     if (parser.current.kind == .identifier) {
         name_location = parser.current.location;
-        // A generator expression's name is read in the generator, where `yield` is reserved
-        // also in non-strict code.
-        if (kind == .expression and is_generator and parser_module.is_keyword(parser, .yield)) {
-            return parser_module.fail(parser, name_location, "This reserved word cannot be a name.");
+        // A function expression's name is read as the function's own code reads it, so
+        // `yield` is reserved in a generator expression's name and free in a plain function
+        // expression's, even inside a generator, and `await` likewise for an async function
+        // expression. A declaration's name is read as the code around it reads it.
+        var name_context = parser.context;
+        if (kind == .expression) {
+            name_context.is_generator = is_generator;
+            name_context.is_async = is_async;
         }
-        id = try parser_module.parse_binding_identifier(gpa, parser);
+        id = try parser_module.with_context(
+            gpa,
+            parser,
+            name_context,
+            parser_module.parse_binding_identifier,
+            .{},
+        );
     } else {
         if (kind == .declaration) {
             return parser_module.fail(
@@ -131,13 +142,14 @@ pub fn parse_function(
         .in_switch = false,
         .label_base = @intCast(parser.labels.items.len),
         .is_strict = parser.context.is_strict,
+        .allows_duplicate_parameters = !parser.context.is_strict,
     };
     const parts = try parser_module.with_context(
         gpa,
         parser,
         context,
         __parse_function_parts,
-        .{ null, kind == .declaration },
+        .{ null, kind != .expression },
     );
     const body = parts.body orelse {
         return parser_module.add_node(gpa, parser, location, .empty_statement);
@@ -204,6 +216,7 @@ pub fn parse_arrow_function(
     context.in_iteration = false;
     context.in_switch = false;
     context.label_base = @intCast(parser.labels.items.len);
+    context.allows_duplicate_parameters = false;
     return parser_module.with_context(
         gpa,
         parser,
@@ -234,10 +247,13 @@ pub fn __parse_arrow_function_body(
     // noted does not reach into it, and what it notes does not reach out.
     const saved_cover_initializer = parser.cover_initializer_location;
     const saved_yield_or_await = parser.yield_or_await_location;
+    const saved_await_name = parser.await_name_location;
     defer parser.cover_initializer_location = saved_cover_initializer;
     defer parser.yield_or_await_location = saved_yield_or_await;
+    defer parser.await_name_location = saved_await_name;
     parser.cover_initializer_location = null;
     parser.yield_or_await_location = null;
+    parser.await_name_location = null;
 
     try parser_module.advance(gpa, parser);
     var body: NodeIndex = undefined;
@@ -372,10 +388,13 @@ pub fn __parse_function_parts(
 
     const saved_cover_initializer = parser.cover_initializer_location;
     const saved_yield_or_await = parser.yield_or_await_location;
+    const saved_await_name = parser.await_name_location;
     defer parser.cover_initializer_location = saved_cover_initializer;
     defer parser.yield_or_await_location = saved_yield_or_await;
+    defer parser.await_name_location = saved_await_name;
     parser.cover_initializer_location = null;
     parser.yield_or_await_location = null;
+    parser.await_name_location = null;
 
     try parse_scopes.enter_scope(gpa, parser, .function);
     const takes_type_parameters = __parse_function_parts_takes_type_parameters(method_kind);
@@ -383,11 +402,16 @@ pub fn __parse_function_parts(
         try parse_type_declarations.parse_type_parameters(gpa, parser);
     }
     const parenthesis_location = parser.current.location;
+    const saved_duplicate = parser.duplicate_parameter_location;
+    defer parser.duplicate_parameter_location = saved_duplicate;
+    parser.duplicate_parameter_location = null;
     const params = try parse_parameters(gpa, parser);
     if (method_kind) |kind| {
         try __parse_function_parts_check_accessor(parser, kind, params, parenthesis_location);
     }
+    try __check_duplicate_parameters(gpa, parser, params);
     parser.context.in_parameters = false;
+    parser.context.allows_duplicate_parameters = false;
     if (parser.current.kind == .colon) {
         try parse_types.parse_return_type_annotation(gpa, parser);
     }
@@ -431,6 +455,25 @@ pub fn __parse_function_parts_takes_type_parameters(method_kind: ?MethodKind) bo
     assert(!takes or kind != .constructor);
     assert(!takes or kind != .get);
     return takes;
+}
+
+//
+// Reports the parameter at Parser.duplicate_parameter_location, one that repeats an earlier
+// parameter's name, when `params` is not a simple parameter list, since only a function with
+// plain names for parameters may repeat one in non-strict code.
+//
+pub fn __check_duplicate_parameters(gpa: Allocator, parser: *Parser, params: NodeList) ParseError!void {
+    _ = gpa;
+    const location = parser.duplicate_parameter_location orelse return;
+    for (syntax_tree.node_list_items(parser.tree, params)) |item| {
+        if (syntax_tree.node_at(parser.tree, item).data != .identifier) {
+            return parser_module.fail(
+                parser,
+                location,
+                "A function cannot have two parameters of the same name.",
+            );
+        }
+    }
 }
 
 //
@@ -666,6 +709,13 @@ pub fn parse_function_body(gpa: Allocator, parser: *Parser, params: NodeList) Pa
             if (!parser.context.is_strict) {
                 parser.context.is_strict = true;
                 try parse_patterns.check_strict_parameter_names(parser, params);
+                if (parser.duplicate_parameter_location) |duplicate| {
+                    return parser_module.fail(
+                        parser,
+                        duplicate,
+                        "A function cannot have two parameters of the same name.",
+                    );
+                }
             }
         }
     }

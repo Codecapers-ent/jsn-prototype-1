@@ -79,6 +79,13 @@ test "super property get and set use the home object's prototype" {
     _ = try object.set_integrity_level(rt, this, true);
     try testing.expectEqual(value_module.exception_value, elements.jsn_set_super_property(rt, home, this, key, one));
     _ = promise.take_exception(rt);
+    // Non-strict code ignores the refused write, and a null super base still throws.
+    const two = value_module.from_number(2);
+    try testing.expectEqual(two, elements.jsn_set_super_property_non_strict(rt, home, this, key, two));
+    try testing.expectEqual(one, try object.get(rt, this, key, this));
+    _ = try object.set_prototype_of(rt, home, value_module.null_value);
+    try testing.expectEqual(value_module.exception_value, elements.jsn_set_super_property_non_strict(rt, home, this, key, two));
+    _ = promise.take_exception(rt);
 }
 
 test "template objects are made once with cooked, undefined and raw parts" {
@@ -106,16 +113,16 @@ test "arguments objects hold the values and a length" {
 }
 
 //
-// Checks a non-strict function's arguments object: the values and the length, with `callee` the
-// function itself, where a strict mode function's `callee` throws.
+// Checks a mapped arguments object, a non-strict function's: the values and the length, with
+// `callee` the function itself, where an unmapped one's `callee` throws.
 //
-test "a non-strict function's arguments object has the function as callee" {
+test "a mapped arguments object has the function as callee" {
     var platform: platform_module.Platform = undefined;
     const rt = create_test_runtime(&platform);
     defer _ = realm.destroy_runtime(rt);
     const values = [_]value_module.Value{ value_module.from_number(4), value_module.from_number(5) };
     const callee = object.create_object(rt, value_module.null_value);
-    const arguments = elements.jsn_arguments_create_non_strict(rt, 2, @intFromPtr(&values), callee);
+    const arguments = elements.jsn_arguments_create_mapped(rt, 2, @intFromPtr(&values), callee, 0, 0);
     try testing.expectEqual(values[0], try object.get(rt, arguments, object.index_key(0), arguments));
     const length = try object.get(rt, arguments, runtime_state.name_value(rt, .length), arguments);
     try testing.expectEqual(value_module.from_number(2), length);

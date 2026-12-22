@@ -427,6 +427,8 @@ pub fn __parse_subscripts_async_call(
     assert(syntax_tree.node_at(parser.tree, callee).data == .identifier);
 
     const saved_yield_or_await = parser.yield_or_await_location;
+    const saved_await_name = parser.await_name_location;
+    parser.await_name_location = null;
     const saved_parameter_type = parser.parameter_type_location;
     defer parser.parameter_type_location = saved_parameter_type;
     parser.yield_or_await_location = null;
@@ -446,7 +448,11 @@ pub fn __parse_subscripts_async_call(
                 "The parameters of an arrow function cannot hold `await` or `yield`.",
             );
         }
+        if (parser.await_name_location) |where| {
+            return parser_module.fail(parser, where, "An async arrow function's parameters cannot use `await` as a name.");
+        }
         parser.yield_or_await_location = saved_yield_or_await;
+        parser.await_name_location = saved_await_name;
         return parse_functions.parse_arrow_function(gpa, parser, arguments, true, location);
     }
     if (parser.parameter_type_location) |where| {
@@ -459,6 +465,9 @@ pub fn __parse_subscripts_async_call(
     try parse_operators.check_cover_initializer(parser);
     if (saved_yield_or_await != null) {
         parser.yield_or_await_location = saved_yield_or_await;
+    }
+    if (saved_await_name != null) {
+        parser.await_name_location = saved_await_name;
     }
     return parser_module.add_node(gpa, parser, location, .{
         .call_expression = .{

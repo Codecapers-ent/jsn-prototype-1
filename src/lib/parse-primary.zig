@@ -194,7 +194,12 @@ pub fn __parse_primary_or_arrow_name_arrow(
 ) ParseError!NodeIndex {
     assert(parser.current.kind == .identifier);
 
+    const name_location = parser.current.location;
+    const is_await = parser_module.is_keyword(parser, .@"await");
     const parameter = try parser_module.parse_identifier_reference(gpa, parser);
+    if (is_async and is_await) {
+        return parser_module.fail(parser, name_location, "An async arrow function's parameters cannot use `await` as a name.");
+    }
     if (parser.current.kind != .arrow or parser.current.newline_before) {
         return parser_module.fail(
             parser,

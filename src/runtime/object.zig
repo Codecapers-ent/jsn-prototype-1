@@ -10,6 +10,7 @@
 //
 
 const std = @import("std");
+const arguments_object = @import("arguments-object.zig");
 const array = @import("array.zig");
 const conversions = @import("conversions.zig");
 const errors = @import("errors.zig");
@@ -383,6 +384,9 @@ pub fn get_own_property(rt: *Runtime, object: Value, key: Value, descriptor: *Pr
         .web_storage => {
             return node_webstorage.get_own_property(rt, object, key, descriptor);
         },
+        .arguments => {
+            return arguments_object.get_own_property(rt, object, key, descriptor);
+        },
         else => {},
     }
     return ordinary_get_own_property(rt, object, key, descriptor);
@@ -443,6 +447,9 @@ pub fn define_own_property(rt: *Runtime, object: Value, key: Value, descriptor: 
         },
         .web_storage => {
             return node_webstorage.define_own_property(rt, object, key, descriptor);
+        },
+        .arguments => {
+            return arguments_object.define_own_property(rt, object, key, descriptor);
         },
         else => {},
     }
@@ -834,6 +841,9 @@ pub fn delete(rt: *Runtime, object: Value, key: Value) Thrown!bool {
         },
         .web_storage => {
             return node_webstorage.delete(rt, object, key);
+        },
+        .arguments => {
+            return arguments_object.delete(rt, object, key);
         },
         else => {},
     }

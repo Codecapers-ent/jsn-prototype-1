@@ -61,9 +61,9 @@ pub fn parse_interface_declaration(gpa: Allocator, parser: *Parser) ParseError!v
     try parser_module.advance(gpa, parser);
     try __parse_type_declaration_name(gpa, parser);
     if (try parser_module.eat_keyword(gpa, parser, .extends)) {
-        try parse_types.parse_type_reference(gpa, parser);
+        try parse_types.parse_heritage_type_reference(gpa, parser);
         while (try parser_module.eat(gpa, parser, .comma)) {
-            try parse_types.parse_type_reference(gpa, parser);
+            try parse_types.parse_heritage_type_reference(gpa, parser);
         }
     }
     if (parser.current.kind != .left_brace) {

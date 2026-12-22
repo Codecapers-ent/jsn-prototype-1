@@ -676,6 +676,32 @@ test "remember_members keeps members apart by owner, kind and scope" {
     ));
 }
 
+test "add_remembered_members still matches its owner when the tree's strings move" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture);
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    var buffer: [128]u8 = undefined;
+
+    try remember(gpa, parser, .namespace_declaration, "N", &.{ "a", "b", "c", "d" });
+    const owner = try syntax_tree.add_string(gpa, parser.tree, "N");
+    // Fill the strings to their capacity, so each member the lookup adds moves them.
+    const strings = &parser.tree.strings;
+    try strings.appendNTimes(gpa, ' ', strings.capacity - strings.items.len);
+    var names: std.ArrayList(syntax_tree.StringReference) = .empty;
+    defer names.deinit(gpa);
+    try parse_scopes.add_remembered_members(gpa, parser, .namespace_declaration, owner, &names);
+    try expectEqual(4, names.items.len);
+    try expectEqualStrings("a b c d", try remembered_names(
+        gpa,
+        parser,
+        .namespace_declaration,
+        "N",
+        &buffer,
+    ));
+}
+
 test "forget_members drops the members of deeper scopes and their bytes" {
     const gpa = std.testing.allocator;
     var fixture: Fixture = undefined;

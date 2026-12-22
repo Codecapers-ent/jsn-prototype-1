@@ -219,6 +219,32 @@ pub const FunctionObject = extern struct {
 };
 
 //
+// An arguments object. A mapped one, the arguments object of a non-strict function with a
+// simple parameter list, ties its indexes to the function's parameters through `environment`
+// and `map`, as arguments-object.zig explains. An unmapped one has 0 in all three.
+//
+pub const ArgumentsObject = extern struct {
+    object: Object,
+
+    //
+    // The environment that holds the function's parameters, or 0.
+    //
+    environment: u64,
+
+    //
+    // The address of a value array with, for each index below map_length, the environment
+    // index of the parameter that index maps as a number, or undefined once the index no longer
+    // maps one, or 0.
+    //
+    map: u64,
+
+    //
+    // How many indexes the map covers: the fewer of the arguments and the parameters.
+    //
+    map_length: u64,
+};
+
+//
 // A bound function exotic object.
 //
 pub const BoundFunctionObject = extern struct {

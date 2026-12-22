@@ -170,6 +170,25 @@ fn expect_items(source: []const u8, expected: []const u8) !void {
 }
 
 //
+// Parses every item of `source` and checks that their trees, printed, hold each of `parts` in
+// order, for trees too long to spell out whole, such as a decorated class's.
+//
+fn expect_items_containing(source: []const u8, parts: []const []const u8) !void {
+    const gpa = std.testing.allocator;
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    try parse_items(gpa, source, &output);
+    var position: usize = 0;
+    for (parts) |part| {
+        const found = std.mem.indexOfPos(u8, output.written(), position, part) orelse {
+            std.debug.print("missing:\n{s}\nin:\n{s}\n", .{ part, output.written() });
+            return error.TestUnexpectedResult;
+        };
+        position = found + part.len;
+    }
+}
+
+//
 // Parses every item of `source` and checks that it fails with `message` at `line` and `column`.
 //
 fn expect_items_error(source: []const u8, line: u64, column: u64, message: []const u8) !void {
@@ -1123,12 +1142,58 @@ test "the CommonJS function's body is non-strict code" {
     try expect_non_strict_parses("for (let in {}) {} for (let [a] of []) {} for (let x = 0; ;) break;");
     try expect_non_strict_parses("yield: for (;;) break yield;");
     try expect_non_strict_parses("var f = yield => yield; var o = { static() { var let; } };");
+    try expect_non_strict_parses("function f(a, b, a) { return a; } var g = function (x, x) {};");
+}
+
+//
+// Checks that only a function of non-strict code with a simple parameter list and no "use strict"
+// directive may repeat a parameter's name: an arrow function, a method and a strict function
+// may not.
+//
+test "non-strict code allows a repeated parameter name only in a plain function" {
+    const message = "A function cannot have two parameters of the same name.";
+    try expect_non_strict_error("function f(a, a) { \"use strict\"; }", message);
+    try expect_non_strict_error("function f(a, a = 1) {}", message);
+    try expect_non_strict_error("var f = (a, a) => 1;", message);
+    try expect_non_strict_error("var o = { m(a, a) {} };", message);
+    try expect_non_strict_error("function f(a = (b, b) => 1) {}", message);
 }
 
 //
 // Checks what stays an error in non-strict code: a `with` statement, which jsn does not support
 // yet, `let [` where a statement must stand, and `yield` in a generator.
 //
+//
+// Checks that a CommonJS module, a script as node runs it, can use `await` as a name outside an
+// async function, a class static block and an async arrow function's parameters, and that a
+// function expression's name is read as the function's own code reads it.
+//
+test "non-strict code can use `await` as a name outside an async function" {
+    try expect_non_strict_parses("var await = 1; await: ; var o = { await }; o.await;");
+    try expect_non_strict_parses("var f = await => await; function g(await) { return await; }");
+    try expect_non_strict_parses("async function h() { return () => { var await; }; }");
+    try expect_non_strict_parses("async function h() { return function await() {}; }");
+    try expect_non_strict_parses("async (x = function () { var await; }) => 1;");
+    try expect_non_strict_parses("function* g() { (function yield() {}); }");
+    try expect_non_strict_parses("\"use strict\"; var await;");
+    try expect_non_strict_error(
+        "async function f() { var await; }",
+        "An async function cannot use `await` as a name.",
+    );
+    try expect_non_strict_error(
+        "var g = async function await() {};",
+        "An async function cannot use `await` as a name.",
+    );
+    const arrow_message = "An async arrow function's parameters cannot use `await` as a name.";
+    try expect_non_strict_error("async (await) => 1;", arrow_message);
+    try expect_non_strict_error("async (x = await) => 1;", arrow_message);
+    try expect_non_strict_error("async await => 1;", arrow_message);
+    try expect_non_strict_error(
+        "class C { static { var await; } }",
+        "A class static block cannot use `await`.",
+    );
+}
+
 test "non-strict code still refuses what ECMAScript refuses there" {
     try expect_non_strict_error("with (a) {}", "jsn does not support the `with` statement yet.");
     try expect_non_strict_error(
@@ -1136,7 +1201,6 @@ test "non-strict code still refuses what ECMAScript refuses there" {
         "A `let` or `const` declaration cannot be the body of a statement. Put it in a block.",
     );
     try expect_non_strict_error("function* g() { var yield; }", "This reserved word cannot be a name.");
-    try expect_non_strict_error("var await;", "`await` is a reserved word in a module.");
     try expect_non_strict_error(
         "for (let let in {}) {}",
         "A `let` or `const` declaration cannot bind the name `let`.",
@@ -1216,4 +1280,124 @@ test "functions in non-strict code are marked non-strict" {
     // The wrapper function, a, b and c are non-strict; d and E's method are strict.
     try expectEqual(@as(u32, 4), non_strict);
     try expectEqual(@as(u32, 2), strict);
+}
+
+//
+// Checks the declarations TypeScript's checker refuses but its compiler still turns into
+// JavaScript that node runs: a definite assignment assertion is erased, an export assignment is
+// left out, value and all, an exported import alias exports its `var`, and the modifiers of a
+// parameter outside a class constructor are erased with no property.
+//
+test "parse_module_item erases parameter modifiers in arrow functions and signatures" {
+    try expect_items(
+        "var f = (public x, private y = 1) => x;\n" ++
+            "interface I { (public a); new (private b); m(readonly c): void }",
+        \\VariableDeclaration kind=var
+        \\  declarations:
+        \\    VariableDeclarator
+        \\      id: Identifier f
+        \\      init: ArrowFunctionExpression expression
+        \\        params:
+        \\          Identifier x
+        \\          AssignmentPattern
+        \\            left: Identifier y
+        \\            right: Literal 1
+        \\        body: Identifier x
+        \\EmptyStatement
+        \\
+    );
+    try expect_items_error(
+        "(public x);",
+        1,
+        2,
+        "A parameter modifier in parentheses needs `=>` after it.",
+    );
+}
+
+test "parse_module_item erases the overload signatures of a default exported function" {
+    try expect_items(
+        "export default function f();\nexport default function f(x) {}",
+        \\EmptyStatement
+        \\ExportDefaultDeclaration
+        \\  declaration: FunctionDeclaration
+        \\    id: Identifier f
+        \\    params:
+        \\      Identifier x
+        \\    body: BlockStatement
+        \\
+    );
+}
+
+test "parse_module_item exports a decorated class from either side of its decorators" {
+    const export_c =
+        \\ExportNamedDeclaration
+        \\  specifiers:
+        \\    ExportSpecifier
+        \\      local: Identifier C
+        \\      exported: Identifier C
+        \\
+    ;
+    const export_d =
+        \\ExportNamedDeclaration
+        \\  specifiers:
+        \\    ExportSpecifier
+        \\      local: Identifier D
+        \\      exported: Identifier default
+        \\
+    ;
+    try expect_items_containing("@d export class C {}", &.{ "id: Identifier C\n", export_c });
+    try expect_items_containing(
+        "export @d class C {}\nexport default @e abstract class D {}",
+        &.{ export_c, "id: Identifier D\n", export_d },
+    );
+    try expect_items_error(
+        "@d export @e class C {}",
+        1,
+        11,
+        "Decorators cannot stand both before and after `export`.",
+    );
+    try expect_items_error(
+        "export default @d class {}",
+        1,
+        19,
+        "jsn reads decorators on an exported default class only with a name yet. " ++
+            "Give the class a name.",
+    );
+    try expect_items_error(
+        "{ @d export class C {} }",
+        1,
+        6,
+        "An export declaration can only stand at the top level of the module.",
+    );
+    try expect_items_error(
+        "@d export class C {}\nexport { C };",
+        2,
+        10,
+        "The module already exports this name.",
+    );
+}
+
+test "parse_module_item erases what TypeScript erases from declarations" {
+    try expect_items(
+        "let x!: number;\nexport = foo;\nexport import a = A.B;\nfunction f(public p) {}",
+        \\VariableDeclaration kind=let
+        \\  declarations:
+        \\    VariableDeclarator
+        \\      id: Identifier x
+        \\EmptyStatement
+        \\ExportNamedDeclaration
+        \\  declaration: VariableDeclaration kind=var
+        \\    declarations:
+        \\      VariableDeclarator
+        \\        id: Identifier a
+        \\        init: MemberExpression
+        \\          object: Identifier A
+        \\          property: Identifier B
+        \\FunctionDeclaration
+        \\  id: Identifier f
+        \\  params:
+        \\    Identifier p
+        \\  body: BlockStatement
+        \\
+    );
 }

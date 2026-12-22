@@ -208,7 +208,7 @@ pub fn instantiate_functions(
     var binding = lower_context.scope_at(function, scope).first_binding;
     while (binding != no_index) {
         const record = lower_context.binding_at(function, binding);
-        if (record.kind == .function_declaration) {
+        if (is_function_declaration_binding(function, record)) {
             const mark = slot_mark(function);
             const value = new_slot(function);
             var name: lower_expressions.NameSource = .none;
@@ -227,6 +227,26 @@ pub fn instantiate_functions(
         }
         binding = record.next_in_scope;
     }
+}
+
+//
+// Returns whether the binding `record` holds a function declaration that instantiate_functions
+// creates: a function declaration's own binding, or the binding of a parameter that a function
+// declaration of the same name shares, as non-strict code allows. FunctionDeclarationInstantiation
+// creates the function after it binds the parameters, so the function is the binding's value.
+//
+pub fn is_function_declaration_binding(
+    function: *const FunctionLowering,
+    record: *const scope_analysis.Binding,
+) bool {
+    if (record.kind == .function_declaration) {
+        return true;
+    }
+    if (record.kind != .parameter or record.declaration_node == no_index) {
+        return false;
+    }
+    const declaration = syntax_tree.node_at(function.module.tree, record.declaration_node);
+    return declaration.data == .function_declaration;
 }
 
 //
