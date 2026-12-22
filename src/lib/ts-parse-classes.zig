@@ -337,9 +337,9 @@ pub fn __parse_class_heritage(gpa: Allocator, parser: *Parser) ParseError!?NodeI
         }
     }
     if (try parser_module.eat_keyword(gpa, parser, .implements)) {
-        try parse_types.parse_type_reference(gpa, parser);
+        try parse_types.parse_heritage_type_reference(gpa, parser);
         while (try parser_module.eat(gpa, parser, .comma)) {
-            try parse_types.parse_type_reference(gpa, parser);
+            try parse_types.parse_heritage_type_reference(gpa, parser);
         }
     }
     assert(super_class == null or parser.previous_end > 0);
@@ -862,10 +862,13 @@ pub fn __parse_class_element_field_initializer(
 
     const saved_cover_initializer = parser.cover_initializer_location;
     const saved_yield_or_await = parser.yield_or_await_location;
+    const saved_await_name = parser.await_name_location;
     defer parser.cover_initializer_location = saved_cover_initializer;
     defer parser.yield_or_await_location = saved_yield_or_await;
+    defer parser.await_name_location = saved_await_name;
     parser.cover_initializer_location = null;
     parser.yield_or_await_location = null;
+    parser.await_name_location = null;
 
     return parse_operators.parse_assignment_expression(gpa, parser, true);
 }
@@ -995,10 +998,13 @@ pub fn __parse_static_block_statements(gpa: Allocator, parser: *Parser) ParseErr
 
     const saved_cover_initializer = parser.cover_initializer_location;
     const saved_yield_or_await = parser.yield_or_await_location;
+    const saved_await_name = parser.await_name_location;
     defer parser.cover_initializer_location = saved_cover_initializer;
     defer parser.yield_or_await_location = saved_yield_or_await;
+    defer parser.await_name_location = saved_await_name;
     parser.cover_initializer_location = null;
     parser.yield_or_await_location = null;
+    parser.await_name_location = null;
 
     try parser_module.advance(gpa, parser);
     try parse_scopes.enter_scope(gpa, parser, .static_block);

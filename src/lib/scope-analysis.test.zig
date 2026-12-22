@@ -39,6 +39,17 @@ fn init_analysed(gpa: Allocator, source: []const u8, analysed: *Analysed) !void 
 }
 
 //
+// As init_analysed, with `body` parsed as non-strict code, the body of a function as the compiler
+// wraps a CommonJS module.
+//
+fn init_analysed_non_strict(gpa: Allocator, body: []const u8, analysed: *Analysed) !void {
+    try fixture_module.parse_source_non_strict(gpa, body, &analysed.parsed);
+    errdefer fixture_module.deinit_parsed(gpa, &analysed.parsed);
+    const items = analysed.parsed.items.items;
+    try scope_analysis.analyse_module(gpa, &analysed.parsed.tree, items, &analysed.analysis);
+}
+
+//
 // Frees what init_analysed made.
 //
 fn deinit_analysed(gpa: Allocator, analysed: *Analysed) void {
@@ -96,6 +107,20 @@ fn expect_summary(source: []const u8, expected: []const u8) !void {
     const gpa = std.testing.allocator;
     var analysed: Analysed = undefined;
     try init_analysed(gpa, source, &analysed);
+    defer deinit_analysed(gpa, &analysed);
+    const text = try summary(gpa, &analysed.analysis);
+    defer gpa.free(text);
+    try expectEqualStrings(expected, text);
+}
+
+//
+// Analyses `body` as non-strict code, as init_analysed_non_strict does, and checks that its
+// summary is `expected`.
+//
+fn expect_summary_non_strict(body: []const u8, expected: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var analysed: Analysed = undefined;
+    try init_analysed_non_strict(gpa, body, &analysed);
     defer deinit_analysed(gpa, &analysed);
     const text = try summary(gpa, &analysed.analysis);
     defer gpa.free(text);
@@ -348,10 +373,11 @@ test "declare_name shares a var-like binding of the same scope and a function re
     scope_analysis.close_scope(analyser);
 }
 
-test "__declare_name_is_var_like accepts var, function and parameter bindings" {
+test "__declare_name_is_var_like accepts var, function, parameter and arguments bindings" {
     try expect(scope_analysis.__declare_name_is_var_like(.var_binding));
     try expect(scope_analysis.__declare_name_is_var_like(.function_declaration));
     try expect(scope_analysis.__declare_name_is_var_like(.parameter));
+    try expect(scope_analysis.__declare_name_is_var_like(.arguments_object));
     try expect(!scope_analysis.__declare_name_is_var_like(.let_binding));
     try expect(!scope_analysis.__declare_name_is_var_like(.function_name));
 }
@@ -629,6 +655,48 @@ test "resolve_reference resolves names, arguments of a function and leaves globa
         \\b2 g function_declaration s0 cell 1
         \\b3 _ arguments_object s1 captured 0
         \\b4 _ arguments_object s3 captured 0
+        \\
+    );
+}
+
+test "resolve_reference gives each function its own arguments object, past an outer binding" {
+    try expect_summary_non_strict(
+        \\function t() { var arguments; return function () { return arguments; }; }
+        \\var arguments; function u() { return arguments; }
+    ,
+        \\s0 module function 0
+        \\s1 function parent 0 function 1
+        \\s2 function parent 1 function 2
+        \\s3 function parent 2 function 3
+        \\s4 function parent 1 function 4
+        \\b0 arguments arguments_object s1
+        \\b1 t function_declaration s1
+        \\b2 u function_declaration s1
+        \\b3 arguments arguments_object s2
+        \\b4 _ arguments_object s3
+        \\b5 _ arguments_object s4
+        \\
+    );
+}
+
+test "declare_name makes `var arguments` the function's arguments object" {
+    try expect_summary_non_strict(
+        \\function f() { return arguments; var arguments = 1; }
+        \\function g(arguments) { var arguments; }
+        \\function h() { var arguments; function arguments() {} }
+    ,
+        \\s0 module function 0
+        \\s1 function parent 0 function 1
+        \\s2 function parent 1 function 2
+        \\s3 function parent 1 function 3
+        \\s4 function parent 1 function 4
+        \\s5 function parent 4 function 5
+        \\b0 f function_declaration s1
+        \\b1 g function_declaration s1
+        \\b2 h function_declaration s1
+        \\b3 arguments arguments_object s2
+        \\b4 arguments parameter s3
+        \\b5 arguments function_declaration s4
         \\
     );
 }

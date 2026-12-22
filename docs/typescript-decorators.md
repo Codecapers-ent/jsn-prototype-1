@@ -55,6 +55,10 @@ The body gets the two hooks only where they have work: the static blocks always,
 
 Only the class's own code can reach a private element, so `__build_record_private` gives a private element's record five more items: arrow functions for the context's `access.has`, `access.get` and `access.set`, `null` where the kind has none, and the element's functions. A decorated private method, getter or setter moves its function into the record, and `__build_record_private_method` leaves in its place a getter or setter that calls the function the decorators gave: a method becomes `get #m() { return H.privateMethod(state, i); }`, a getter calls `H.privateGet` and a setter `H.privateSet`. A private auto-accessor's getter and setter do the same. The function's `this` is the instance it is called on, but `super` would mean another class once the function is outside the class body, so `__note_element_check` refuses a decorated private method, getter or setter that uses `super`.
 
+## An exported decorated class
+
+The decorators may stand before `export` or after it, `@d export class C {}` or `export @d class C {}`, with or without `default`, and the two mean the same. Decorators on both sides are an error. The decorated class is a `let` that declares its state, `__jsn_decorated_N`, beside the class's name, so exporting the `let` as a declaration would export the state too. `parse_exported_decorated_class` in `ts-parse-decorators.zig` builds the class as a plain declaration instead, adds the export name, and leaves `export { C }` or `export { C as default }` in the parser's `pending_export`. `parse_module_item` in `ts-parser.zig` returns that export as the next module item, built by `build_pending_export`, before it reads on, so a module that ends with the class still exports it.
+
 ## The class's name inside its body
 
 In TypeScript's output the class's name inside the body, in a method or a static field, means the decorated class, which a class decorator may have replaced. `parse_class` records every identifier reference it reads in the body with `build_nodes.begin_recording`, as enums do, and `__build_class_references` rewrites each reference to the class's name that no nearer scope declares into `__jsn_decorated_N.value`. A recording that an outer enum or namespace started keeps the records that are not rewritten, so it can still rewrite its own names.
@@ -72,7 +76,7 @@ The helpers are an internal module, which a program cannot name. `parse_module_s
 
 ## What jsn does not do yet
 
-The parser refuses decorators on an exported class, `export @d class` or `@d export class`, and on a class expression, on an element with a computed name or a number for a name, and on a decorated private method, getter or setter that uses `super`. A decorator before a constructor's parameter is TypeScript's experimental kind, which needs `experimentalDecorators`; jsn erases it, and does not read the experimental decorators at all.
+The parser refuses decorators on a default exported class with no name, `export default @d class {}`, which TypeScript names `default_1`, and on a class expression, on an element with a computed name or a number for a name, and on a decorated private method, getter or setter that uses `super`. A decorator before a constructor's parameter is TypeScript's experimental kind, which needs `experimentalDecorators`; jsn erases it, and does not read the experimental decorators at all.
 
 ## Where jsn differs from tsc
 

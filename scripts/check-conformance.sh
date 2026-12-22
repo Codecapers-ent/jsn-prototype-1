@@ -172,6 +172,29 @@ else
   // time: a test that calls one, `Function(` or `new GeneratorFunction(` not after `.` or a name
   // character, is skipped.
   const functionConstructorCall = /(^|[^.\w$])(Async)?(Generator)?Function\s*\(/m;
+  // A test can also name a Function constructor itself, as the constructor of a function it
+  // writes, `var Generator = function*(){}.constructor;`, and call it, `Generator("...")`.
+  const constructorBinding =
+    /(?:var|let|const)\s+([\w$]+)\s*=\s*(?:Object\.getPrototypeOf\(\s*)?(?:async\s+)?function\s*\*?\s*\(\s*\)\s*\{\s*\}\s*\)?\s*\.constructor\b/g;
+  function callsNamedFunctionConstructor(source) {
+    for (const match of source.matchAll(constructorBinding)) {
+      const name = match[1].replaceAll("$", "\\$");
+      if (new RegExp("(^|[^.\\w$])" + name + "\\s*\\(", "m").test(source.slice(match.index + match[0].length))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  // A module test runs the fixtures it imports, so a fixture that calls a Function constructor
+  // makes the test need one too.
+  const fixtureImport = /(?:import|from)\s*['"]\.\/([\w.-]*_FIXTURE[\w.-]*)['"]/g;
+  function importedFixtures(path, source) {
+    const names = [];
+    for (const match of source.matchAll(fixtureImport)) {
+      names.push(join(path, "..", match[1]));
+    }
+    return names;
+  }
 
   // The `$262` hooks the shim leaves out; a test that names one is skipped.
   const missingHooks = ["createRealm", "evalScript", "agent", "IsHTMLDDA", "gc(",
@@ -268,7 +291,15 @@ else
         skipped.push(path + "\tneeds code made at run time: calls eval directly");
         continue;
       }
-      if (functionConstructorCall.test(source)) {
+      const fixtureCallsConstructor = importedFixtures(path, source).some(fixture => {
+        try {
+          return functionConstructorCall.test(readFileSync(fixture, "utf8"));
+        } catch {
+          return false;
+        }
+      });
+      if (functionConstructorCall.test(source) || callsNamedFunctionConstructor(source) ||
+        fixtureCallsConstructor) {
         skipped.push(path + "\tneeds code made at run time: calls a Function constructor");
         continue;
       }

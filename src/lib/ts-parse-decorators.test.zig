@@ -571,7 +571,7 @@ test "parse_parameter_decorators reads the decorators up to the parameter" {
 }
 
 test "decorators where none can stand are refused" {
-    try expect_class_error("@a export class C {}", 1, 4);
+    try expect_class_error("@a export @b class C {}", 1, 11);
     try expect_class_error("@a function f() {}", 1, 4);
     try expect_class_error("@a let x = 1;", 1, 4);
     try expect_class_error("class C { @a; }", 1, 11);

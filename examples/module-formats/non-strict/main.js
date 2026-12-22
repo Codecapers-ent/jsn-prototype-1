@@ -66,3 +66,49 @@ class Strict {
   }
 }
 console.log("class write:", Strict.write());
+
+// A non-strict function with plain parameters may repeat a name, and the last one wins.
+function repeated(a, b, a) {
+  return [a, b];
+}
+console.log("repeated parameter:", repeated(1, 2, 3), repeated.length);
+
+// Its arguments object is mapped: an index and its parameter are one value, until a delete, an
+// accessor or a non-writable definition ends the mapping of that index.
+function mapped(a, b) {
+  arguments[0] = "written through arguments";
+  b = "written to the parameter";
+  const both = [a, arguments[1]];
+  delete arguments[0];
+  arguments[0] = "after the delete";
+  Object.defineProperty(arguments, "1", { writable: false });
+  b = "after the definition";
+  return [...both, a, arguments[1], arguments.length];
+}
+console.log("mapped arguments:", mapped(1, 2));
+
+// A default value makes the parameter list not simple, so the arguments object is not mapped.
+function unmapped(a = 0) {
+  arguments[0] = "only in arguments";
+  return [a, arguments[0]];
+}
+console.log("unmapped arguments:", unmapped(1));
+
+// A CommonJS module is a script, where `await` is a name outside an async function.
+var await = "await as a name";
+console.log({ await }.await);
+
+// `arguments` is each function's own arguments object, past an outer `var arguments`, and
+// `var arguments` in a function keeps the object.
+function outer() {
+  var arguments;
+  return [arguments.length, (function () { return arguments.length; })(1, 2, 3)];
+}
+console.log("own arguments:", outer("a"));
+
+// A function declaration with a parameter's name is the parameter's value from the start.
+function shadowed(value) {
+  return typeof value;
+  function value() {}
+}
+console.log("function over a parameter:", shadowed(1));

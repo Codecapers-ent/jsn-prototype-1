@@ -31,6 +31,7 @@ const diagnostic_module = @import("diagnostic.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_member_call = @import("ts-parse-member-call.zig");
 const parse_operators = @import("ts-parse-operators.zig");
+const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
 const parse_types = @import("ts-parse-types.zig");
 const parser_module = @import("ts-parser.zig");
@@ -218,11 +219,24 @@ pub fn parse_decorated_class(gpa: Allocator, parser: *Parser) ParseError!NodeInd
 
     const decorators = try parse_decorators(gpa, parser);
     if (parser_module.is_keyword(parser, .@"export")) {
-        return parser_module.fail(
-            parser,
-            parser.current.location,
-            "jsn reads decorators on an exported class not yet. Export the class by name.",
-        );
+        const location = parser.current.location;
+        if (parser.scope_state.scopes.items.len != 0 or parser.scope_state.is_exporting) {
+            return parser_module.fail(
+                parser,
+                location,
+                "An export declaration can only stand at the top level of the module.",
+            );
+        }
+        try parser_module.advance(gpa, parser);
+        const is_default = try parser_module.eat_keyword(gpa, parser, .default);
+        if (is_decorator_start(parser)) {
+            return parser_module.fail(
+                parser,
+                parser.current.location,
+                "Decorators cannot stand both before and after `export`.",
+            );
+        }
+        return parse_exported_decorated_class(gpa, parser, decorators, is_default, location);
     }
     if (try parse_statements.is_abstract_class_start(gpa, parser)) {
         try parser_module.advance(gpa, parser);
@@ -236,6 +250,111 @@ pub fn parse_decorated_class(gpa: Allocator, parser: *Parser) ParseError!NodeInd
     }
     parser.class_decorators = decorators;
     return parse_classes.parse_class(gpa, parser, .declaration);
+}
+
+//
+// The export an exported decorated class owes, for parse_module_item to build as the item after
+// the class.
+//
+pub const PendingExport = struct {
+    //
+    // The class's name, owned by the parser's allocator.
+    //
+    local: []u8,
+
+    //
+    // Whether the class is the module's default export, `export { C as default }`, rather than
+    // `export { C }`.
+    //
+    is_default: bool,
+
+    //
+    // Where the class's `export` stands.
+    //
+    location: SourceLocation,
+};
+
+//
+// Parses an exported decorated class after its `export`, and `default` when `is_default`, with
+// the current token at what follows: an optional `abstract`, which is erased, and the class,
+// which parse_class builds with `decorators`. The decorators stand before `export`, as in
+// `@dec export class C {}`, or after it, as in `export @dec class C {}`, which mean the same.
+// The class is built as a declaration, a `let` that also declares the class's state, and the
+// export of its name is left in parser.pending_export, for parse_module_item to return as the
+// next item, so the state is not exported with it. `location` is where `export` is. A default
+// export needs a name for now: TypeScript names an anonymous one `default_1`, and jsn does not
+// build that yet. Returns what parse_class returns.
+//
+pub fn parse_exported_decorated_class(
+    gpa: Allocator,
+    parser: *Parser,
+    decorators: NodeIndex,
+    is_default: bool,
+    location: SourceLocation,
+) ParseError!NodeIndex {
+    assert(parser.pending_export == null);
+    assert(parser.scope_state.scopes.items.len == 0);
+
+    if (try parse_statements.is_abstract_class_start(gpa, parser)) {
+        try parser_module.advance(gpa, parser);
+    }
+    if (!parser_module.is_keyword(parser, .class)) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "A decorator must stand before a class or a class element.",
+        );
+    }
+    const next = try parser_module.peek(gpa, parser);
+    const is_named = next.kind == .identifier and next.keyword != .extends and
+        next.keyword != .implements;
+    if (!is_named) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "jsn reads decorators on an exported default class only with a name yet. " ++
+                "Give the class a name.",
+        );
+    }
+    const local = try gpa.dupe(u8, next.text);
+    errdefer gpa.free(local);
+    try parse_scopes.add_export_name(gpa, parser, if (is_default) "default" else local, location);
+    parser.class_decorators = decorators;
+    const class = try parse_classes.parse_class(gpa, parser, .declaration);
+    parser.pending_export = .{ .local = local, .is_default = is_default, .location = location };
+    return class;
+}
+
+//
+// Builds the export that an exported decorated class left in parser.pending_export,
+// `export { C }` or `export { C as default }`, as an ExportNamedDeclaration node.
+//
+pub fn build_pending_export(
+    gpa: Allocator,
+    parser: *Parser,
+    pending: PendingExport,
+) ParseError!NodeIndex {
+    assert(pending.local.len > 0);
+
+    const location = pending.location;
+    const local_name = try syntax_tree.add_string(gpa, parser.tree, pending.local);
+    const local = try build_nodes.build_identifier(gpa, parser, location, local_name);
+    var exported = local;
+    if (pending.is_default) {
+        const default_name = try syntax_tree.add_string(gpa, parser.tree, "default");
+        exported = try build_nodes.build_identifier(gpa, parser, location, default_name);
+    }
+    const specifier = try parser_module.add_node(gpa, parser, location, .{
+        .export_specifier = .{ .local = local, .exported = exported },
+    });
+    return parser_module.add_node(gpa, parser, location, .{
+        .export_named_declaration = .{
+            .declaration = null,
+            .specifiers = try __build_list(gpa, parser, &.{specifier}),
+            .source = null,
+            .attributes = syntax_tree.empty_node_list,
+        },
+    });
 }
 
 //

@@ -189,7 +189,7 @@ Parts of a module that jsn has otherwise, not done yet but planned, unlike the f
 | `node:vm` and `node:repl` | They compile and run source text at run time, as `eval` does. |
 | `WebAssembly` and `node:wasi` | They compile WebAssembly code while a program runs, which would need an interpreter or code written into memory at run time, both banned. |
 | `module.stripTypeScriptTypes` | It needs a parser for source text in the runtime, which CLAUDE.md bans along with the features that would use one. |
-| `node:ffi` | Loading native libraries and calling into them is banned, as CLAUDE.md says: jsn has no `node:ffi` module, no dynamic library loading and no native call or callback layer. |
+| `node:ffi` and `process.dlopen` | Loading native libraries and calling into them is banned, as CLAUDE.md says: jsn has no `node:ffi` module, no `process.dlopen`, no dynamic library loading and no native call or callback layer. |
 | The rest of the Node.js standard library | Not done yet. jsn gives the ECMAScript built-ins above, the Node globals that programs use most and the Node modules listed above. There is no Node module such as `fs` yet. |
 | `require` of a file the compiler cannot see | jsn compiles every module ahead of time, so `require` with a specifier computed at run time finds only a module the program also names with a literal, and never reads a file from disk, as [module-formats.md](module-formats.md) explains. |
 | Locale data for languages other than English | It would put large data in every executable. `Intl` and the `toLocaleString` family give node's English (`en-US`) output for every locale, as [intl.md](intl.md) explains. `Intl.Locale`, which only describes tags, knows every locale. |

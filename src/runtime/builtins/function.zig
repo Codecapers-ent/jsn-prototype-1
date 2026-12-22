@@ -16,6 +16,7 @@ const operators = @import("../operators.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const unicode_properties = @import("../unicode-properties.zig");
 const value_array = @import("../value-array.zig");
 const value_module = @import("../value.zig");
 
@@ -230,8 +231,11 @@ pub fn bind(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 //
 // Function.prototype.toString(): the exact source text of a compiled function or class whose
-// FunctionInfo carries it (ECMA-262 20.2.3.5 step 2), else `class Name { }` for a class
-// constructor and `function name() { [native code] }` for any other function.
+// FunctionInfo carries it (ECMA-262 20.2.3.5 step 2), else `function name() { [native code] }`,
+// which a class constructor gets too, since ECMA-262 steps 3 and 4 say that a function without
+// source text gives a string with the syntax of a NativeFunction. The name goes in only when it
+// reads as NativeFunction's optional `get` or `set` and PropertyName, as
+// __native_function_name decides.
 //
 pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const target = call.this;
@@ -247,13 +251,132 @@ pub fn to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         }
         name = try function.name_of(rt, target);
     }
-    const flags = object_layout.object_of(target).header.flags;
-    if (flags & object_layout.object_flag.class_constructor != 0) {
-        const opened = try string.concat(rt, string.string_from_latin1(rt, "class "), name);
-        return string.concat(rt, opened, string.string_from_latin1(rt, " { }"));
+    if (!__native_function_name(rt, name)) {
+        name = runtime_state.name_value(rt, .empty);
     }
     const opened = try string.concat(rt, string.string_from_latin1(rt, "function "), name);
     return string.concat(rt, opened, string.string_from_latin1(rt, "() { [native code] }"));
+}
+
+//
+// The unicode-properties table of each code point that may start an identifier, ID_Start. pub so
+// the tests can name it.
+//
+pub const id_start_table = __binary_property_table("ID_Start");
+
+//
+// The unicode-properties table of each code point that may continue an identifier, ID_Continue.
+// pub so the tests can name it.
+//
+pub const id_continue_table = __binary_property_table("ID_Continue");
+
+//
+// Returns the table index of the binary Unicode property `name`, at compile time.
+//
+fn __binary_property_table(comptime name: []const u8) u16 {
+    @setEvalBranchQuota(100000);
+    for (unicode_properties.binary_properties) |entry| {
+        if (std.mem.eql(u8, entry.name, name)) {
+            return entry.table;
+        }
+    }
+    @compileError("no binary property " ++ name);
+}
+
+//
+// Returns whether the code point `code_point` is in the unicode-properties table `table`, whose
+// ranges are sorted.
+//
+pub fn __in_table(code_point: u21, table: u16) bool {
+    const ranges = unicode_properties.tables[table];
+    var low: usize = 0;
+    var high: usize = ranges.len;
+    while (low < high) {
+        const middle = low + (high - low) / 2;
+        if (code_point < ranges[middle].low) {
+            high = middle;
+        } else if (code_point > ranges[middle].high) {
+            low = middle + 1;
+        } else {
+            return true;
+        }
+    }
+    return false;
+}
+
+//
+// Returns whether the units of a name from `start` to `count` are a computed name in brackets
+// that a reader of NativeFunction can step over: the `[` at `start` closes only at the last
+// unit, and no quote or line break stands between them, as `[Symbol.iterator]` does.
+//
+pub fn __is_bracketed_name(units: string.Units, start: usize, count: usize) bool {
+    assert(start < count);
+    var depth: usize = 0;
+    var index = start;
+    while (index < count) : (index += 1) {
+        switch (string.unit_at(units, index)) {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if (depth == 0) {
+                    return index == count - 1;
+                }
+            },
+            '\'', '"', '`', '\n', '\r', 0x2028, 0x2029 => return false,
+            else => {},
+        }
+    }
+    return false;
+}
+
+//
+// Returns whether the function name `name`, a string, can stand in a NativeFunction after
+// `function`: an IdentifierName, a computed name in brackets such as `[Symbol.iterator]`, the
+// name a symbol-keyed method gets, or `get ` or `set ` and one of those, the name of an accessor.
+// Any other name, such as one a computed key gave that holds spaces, is left out.
+//
+pub fn __native_function_name(rt: *Runtime, name: Value) bool {
+    const units = string.units_of(rt, name);
+    const count = string.units_length(units);
+    if (count == 0) {
+        return true;
+    }
+    var start: usize = 0;
+    if (count > 4 and string.unit_at(units, 3) == ' ') {
+        const first = string.unit_at(units, 0);
+        const is_accessor = (first == 'g' or first == 's') and string.unit_at(units, 1) == 'e' and
+            string.unit_at(units, 2) == 't';
+        if (is_accessor) {
+            start = 4;
+        }
+    }
+    if (string.unit_at(units, start) == '[') {
+        return __is_bracketed_name(units, start, count);
+    }
+    var index = start;
+    while (index < count) {
+        var code_point: u21 = string.unit_at(units, index);
+        var width: usize = 1;
+        const is_high = code_point >= 0xd800 and code_point <= 0xdbff;
+        if (is_high and index + 1 < count) {
+            const low = string.unit_at(units, index + 1);
+            if (low >= 0xdc00 and low <= 0xdfff) {
+                code_point = 0x10000 + ((code_point - 0xd800) << 10) + (low - 0xdc00);
+                width = 2;
+            }
+        }
+        const is_special = code_point == '$' or code_point == '_';
+        const is_part = if (index == start)
+            is_special or __in_table(code_point, id_start_table)
+        else
+            is_special or code_point == 0x200c or code_point == 0x200d or
+                __in_table(code_point, id_continue_table);
+        if (!is_part) {
+            return false;
+        }
+        index += width;
+    }
+    return true;
 }
 
 //

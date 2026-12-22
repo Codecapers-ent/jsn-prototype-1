@@ -355,11 +355,9 @@ test "a modifier word followed by something else is the parameter's name" {
     );
 }
 
-test "a parameter property outside a constructor or with a pattern fails" {
+test "a parameter property with a pattern fails" {
     try expect_class_error("class R { constructor(public { a }) {} }", 1, 30);
-    try expect_class_error("function f(public x) {}", 1, 12);
-    try expect_class_error("class S { m(public x) {} }", 1, 13);
-    try expect_class_error("class S { constructor(f = (public x) => x) {} }", 1, 28);
+    try expect_class_error("function f(public { a }) {}", 1, 19);
 }
 
 test "is_modifier_start and is_modifier_word read the word and what follows it" {
@@ -403,16 +401,22 @@ test "parse_parameter_property skips every modifier and records the name" {
     try expectEqual(17, property.location.column);
 }
 
-test "parse_parameter_property fails where it is not allowed" {
+//
+// Checks that outside a class constructor the modifiers are erased and no property is made, as
+// TypeScript's compiler emits such a parameter, which its checker reports as an error.
+//
+test "parse_parameter_property erases the modifiers where they make no property" {
     const gpa = std.testing.allocator;
     var test_parser: TestParser = undefined;
-    try init_test_parser(gpa, &test_parser, "public x");
+    try init_test_parser(gpa, &test_parser, "public readonly x");
     defer deinit_test_parser(gpa, &test_parser);
     const parser = &test_parser.parser;
 
-    const result = parse_parameter_properties.parse_parameter_property(gpa, parser, false);
-    try expectError(error.InvalidSyntax, result);
-    try expect_location(&test_parser, 1, 1);
+    try parse_scopes.enter_scope(gpa, parser, .function);
+    const name = try parse_parameter_properties.parse_parameter_property(gpa, parser, false);
+    try parse_scopes.exit_scope(gpa, parser);
+    try expect_tree(&test_parser, name, "identifier:x");
+    try expectEqual(0, parser.parameter_properties.items.len);
 }
 
 //

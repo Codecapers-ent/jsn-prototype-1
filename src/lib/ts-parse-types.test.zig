@@ -377,6 +377,48 @@ test "parse_type reads every kind of type and erases it" {
     try expect_erased("keyof typeof value;", function, .semicolon, 1, 19);
 }
 
+test "parse_type reads import types and erases them without loading the module" {
+    const function = parse_types.parse_type;
+    try expect_erased("import(\"m\");", function, .semicolon, 1, 12);
+    try expect_erased("import(\"m\").A.B<string>;", function, .semicolon, 1, 24);
+    try expect_erased(
+        "import(\"m\", { with: { \"resolution-mode\": \"import\" } }).A;",
+        function,
+        .semicolon,
+        1,
+        57,
+    );
+    try expect_erased("typeof import(\"m\").A;", function, .semicolon, 1, 21);
+    try expect_type_error(
+        "import(m)",
+        function,
+        1,
+        8,
+        "Expected the module's path as a string here.",
+    );
+    try expect_type_error("import \"m\"", function, 1, 8, "Expected `(` here.");
+}
+
+test "parse_type erases parameter modifiers in function and constructor types" {
+    const function = parse_types.parse_type;
+    try expect_erased("(public x, private y: T) => void;", function, .semicolon, 1, 33);
+    try expect_erased("(readonly x: string) => void;", function, .semicolon, 1, 29);
+    try expect_erased("new (protected x) => C;", function, .semicolon, 1, 23);
+    try expect_erased("(override readonly x?) => void;", function, .semicolon, 1, 31);
+    // `readonly` before a type with no `:`, `,`, `?`, `=` or `)` after its name is the readonly
+    // type operator, so the parentheses hold a type.
+    try expect_erased("(readonly string[]);", function, .semicolon, 1, 20);
+    try expect_type_error("(public x);", function, 1, 11, "Expected `=>` here.");
+}
+
+test "parse_heritage_type_reference takes `?.` between names, as TypeScript's parser does" {
+    const function = parse_types.parse_heritage_type_reference;
+    try expect_erased("A.B {", function, .left_brace, 1, 5);
+    try expect_erased("A?.B.C<T> {", function, .left_brace, 1, 11);
+    try expect_type_error("A?. {", function, 1, 5, "Expected a name here.");
+    try expect_type_error("class {", function, 1, 1, "This reserved word cannot name a type.");
+}
+
 test "parse_type refuses what is not a type" {
     try expect_type_error(")", parse_types.parse_type, 1, 1, "Expected a type here.");
     try expect_type_error("=>", parse_types.parse_type, 1, 1, "Expected a type here.");

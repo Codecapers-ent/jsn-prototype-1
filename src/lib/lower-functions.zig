@@ -408,14 +408,18 @@ pub fn initialize_function_values(
             },
             .arguments_object => {
                 const object = new_slot(function);
-                // A non-strict function's arguments object has `callee`, the function itself,
-                // where a strict mode function's throws.
-                const create = if (function.is_non_strict) "jsn_arguments_create_non_strict" else "jsn_arguments_create";
-                try call_infallible(gpa, function, object, create, &.{
-                    ir.parameter_slots.argument_count,
-                    ir.parameter_slots.arguments,
-                    ir.parameter_slots.callee,
-                });
+                const node = lower_context.scope_at(function, scope).node;
+                if (scope_analysis.mapped_arguments_function(function.module.tree, node)) |fields| {
+                    try emit_mapped_arguments(gpa, function, scope, fields.params, object);
+                } else {
+                    // Any other function's arguments object is unmapped, and its `callee`
+                    // throws, in non-strict code too when the parameter list is not simple.
+                    try call_infallible(gpa, function, object, "jsn_arguments_create", &.{
+                        ir.parameter_slots.argument_count,
+                        ir.parameter_slots.arguments,
+                        ir.parameter_slots.callee,
+                    });
+                }
                 try lower_context.initialize_binding(gpa, function, binding, object);
             },
             else => {},
@@ -423,6 +427,73 @@ pub fn initialize_function_values(
         release_slots(function, mark);
         binding = record.next_in_scope;
     }
+}
+
+//
+// Appends the creation of the mapped arguments object of the function of scope `scope`, whose
+// simple parameter list is `params`, into `destination`, with jsn_arguments_create_mapped. Its
+// map, a data blob of little-endian u32s, holds the parameter count, then for each parameter the
+// index of the parameter's binding in the function's environment, where
+// capture_mapped_parameters put it. A parameter whose name a later parameter repeats maps
+// nothing (0xFFFFFFFF), since CreateMappedArgumentsObject maps each name to the last parameter of
+// that name.
+//
+pub fn emit_mapped_arguments(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    scope: u32,
+    params: NodeList,
+    destination: ir.Slot,
+) Allocator.Error!void {
+    const items = syntax_tree.node_list_items(function.module.tree, params);
+    const mark = slot_mark(function);
+    if (items.len == 0) {
+        // With no parameter there is nothing to map, and no environment holds the parameters.
+        const none = new_slot(function);
+        try constant(gpa, function, none, 0);
+        try call_infallible(gpa, function, destination, "jsn_arguments_create_mapped", &.{
+            ir.parameter_slots.argument_count,
+            ir.parameter_slots.arguments,
+            ir.parameter_slots.callee,
+            none,
+            none,
+        });
+        release_slots(function, mark);
+        return;
+    }
+    const bytes = try gpa.alloc(u8, 4 + 4 * items.len);
+    defer gpa.free(bytes);
+    @memset(bytes, 0xFF);
+    std.mem.writeInt(u32, bytes[0..4], @intCast(items.len), .little);
+    for (items, 0..) |param, index| {
+        const binding = function.module.analysis.node_map[param];
+        assert(binding != no_index);
+        var is_repeated = false;
+        for (items[index + 1 ..]) |later| {
+            if (function.module.analysis.node_map[later] == binding) {
+                is_repeated = true;
+            }
+        }
+        if (is_repeated) {
+            continue;
+        }
+        const record = lower_context.binding_at(function, binding);
+        assert(record.is_captured);
+        std.mem.writeInt(u32, bytes[4 + 4 * index ..][0..4], record.environment_index, .little);
+    }
+    const data = try lower_context.byte_blob(gpa, function.module, bytes);
+    const map = new_slot(function);
+    try lower_context.load_data_address(gpa, function, map, data);
+    const environment = function.module.environment_slots[scope];
+    assert(environment != no_index);
+    try call_infallible(gpa, function, destination, "jsn_arguments_create_mapped", &.{
+        ir.parameter_slots.argument_count,
+        ir.parameter_slots.arguments,
+        ir.parameter_slots.callee,
+        environment,
+        map,
+    });
+    release_slots(function, mark);
 }
 
 //

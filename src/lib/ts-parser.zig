@@ -148,6 +148,13 @@ pub const Context = struct {
     // as names, bind and assign `eval` and `arguments` and `delete` a name.
     //
     is_strict: bool = true,
+
+    //
+    // Whether a parameter may share its name with an earlier one: in the parameters of a
+    // function, not an arrow function or a method, in non-strict code, as long as the parameter
+    // list turns out simple and the body has no "use strict" directive.
+    //
+    allows_duplicate_parameters: bool = false,
 };
 
 //
@@ -365,6 +372,21 @@ pub const Parser = struct {
     commonjs_body: ?SourceLocation = null,
 
     //
+    // Where the first `await` read as a name since the start of the current function, class
+    // field or static block stands, or null. A CommonJS module can name a binding `await`
+    // outside an async function, but an async arrow function's parameters cannot, and they are
+    // read as a call's arguments first, so the async arrow function checks this.
+    //
+    await_name_location: ?SourceLocation = null,
+
+    //
+    // Where the first parameter of the function being parsed that repeats an earlier one's name
+    // stands, which Context.allows_duplicate_parameters let through, or null. The function
+    // refuses it once its parameter list is not simple or its body says "use strict".
+    //
+    duplicate_parameter_location: ?SourceLocation = null,
+
+    //
     // The identifier references read while an enum's members or a namespace's body are read, so
     // the rule can turn those that name a member or an export into member expressions once it
     // knows every name. ts-build-nodes.zig's begin_recording and rewrite_references use it.
@@ -417,6 +439,14 @@ pub const Parser = struct {
     // Whether parse_module_item has added the import of the decorator helpers.
     //
     has_decorators_import: bool = false,
+
+    //
+    // The export that an exported decorated class still owes, `export { C }` or
+    // `export { C as default }`, or null. A decorated class becomes a `let` that also declares
+    // the class's state, so it cannot be exported as a declaration, which would export the state
+    // too. parse_module_item returns the class first and this export as the next item.
+    //
+    pending_export: ?parse_decorators.PendingExport = null,
 
     //
     // The tokens peek_at read after `peeked`, in order. advance takes them one at a time, so
@@ -484,6 +514,11 @@ pub fn init_parser(
 pub fn deinit_parser(gpa: Allocator, parser: *Parser) void {
     assert(parser.labels.items.len <= parser.labels.capacity);
 
+    if (parser.pending_export) |pending| {
+        gpa.free(pending.local);
+        parser.pending_export = null;
+    }
+
     parser.scratch.deinit(gpa);
     __free_lookahead_texts(gpa, parser);
     parser.lookahead_texts.deinit(gpa);
@@ -507,6 +542,11 @@ pub fn parse_module_item(gpa: Allocator, parser: *Parser) ParseError!?NodeIndex 
     assert(parser.labels.items.len == 0);
     assert(parser.scope_state.scopes.items.len == 0);
 
+    if (parser.pending_export) |pending| {
+        parser.pending_export = null;
+        defer gpa.free(pending.local);
+        return try parse_decorators.build_pending_export(gpa, parser, pending);
+    }
     if (parser.current.kind == .end_of_file) {
         try parse_scopes.check_module_end(parser);
         if (parser.decorators_location != null and !parser.has_decorators_import) {
@@ -918,7 +958,17 @@ pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
         if (parser.context.in_static_block) {
             return fail(parser, token.location, "A class static block cannot use `await`.");
         }
-        return fail(parser, token.location, "`await` is a reserved word in a module.");
+        // A CommonJS module is a script, as node runs it, where `await` is a name outside an
+        // async function. An ES module reserves it everywhere.
+        if (parser.commonjs_body == null) {
+            return fail(parser, token.location, "`await` is a reserved word in a module.");
+        }
+        if (parser.context.is_async) {
+            return fail(parser, token.location, "An async function cannot use `await` as a name.");
+        }
+        if (parser.await_name_location == null) {
+            parser.await_name_location = token.location;
+        }
     }
     if (is_reserved_here(parser, token.keyword)) {
         return fail(parser, token.location, "This reserved word cannot be a name.");
@@ -938,13 +988,20 @@ pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
 
 //
 // Returns whether `keyword` is a reserved word in the code at the parser's place, so it cannot
-// be a name there. Strict mode code reserves every word is_reserved_word names. Non-strict mode
+// be a name there. Strict mode code reserves every word is_reserved_word names but `await`,
+// which only an ES module, an async function and a class static block reserve. Non-strict mode
 // code leaves `implements`, `interface`, `let`, `package`, `private`, `protected`, `public` and
 // `static` free as names, and `yield` outside a generator, as ECMAScript does.
 //
 pub fn is_reserved_here(parser: *const Parser, keyword: tokenizer_module.Keyword) bool {
     if (!tokenizer_module.is_reserved_word(keyword)) {
         return false;
+    }
+    // `await` is reserved in an ES module, an async function and a class static block. A
+    // CommonJS module is a script, where it is a name elsewhere, in strict mode code too.
+    if (keyword == .@"await") {
+        return parser.commonjs_body == null or parser.context.is_async or
+            parser.context.in_static_block;
     }
     if (parser.context.is_strict) {
         return true;

@@ -592,7 +592,7 @@ test "is_string_valued tells strings TypeScript knows from other values" {
     const gpa = std.testing.allocator;
     try expect(try is_string_source(gpa, "\"a\"", &.{}));
     try expect(try is_string_source(gpa, "`a`", &.{}));
-    try expect(!try is_string_source(gpa, "`a${b}`", &.{}));
+    try expect(try is_string_source(gpa, "`a${b}`", &.{}));
     try expect(try is_string_source(gpa, "1 + \"a\"", &.{}));
     try expect(try is_string_source(gpa, "\"a\" + 1", &.{}));
     try expect(!try is_string_source(gpa, "1 - \"a\"", &.{}));

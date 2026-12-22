@@ -160,7 +160,8 @@ pub fn parse_namespace_body(
     const name_bytes = syntax_tree.string_bytes(parser.tree, name);
     const is_merge = parse_scopes.is_declared_in_current_scope(parser, name_bytes);
     const is_module_scope = parse_scopes.current_scope_kind(parser) == .module;
-    const body = try __parse_namespace_body_statements(gpa, parser, names, !is_merge);
+    var object_name: StringReference = name;
+    const body = try __parse_namespace_body_statements(gpa, parser, names, !is_merge, &object_name);
     const statements = body orelse return null;
     if (!is_merge) {
         var binding_kind: parse_scopes.BindingKind = .lexical;
@@ -188,7 +189,7 @@ pub fn parse_namespace_body(
         gpa,
         parser,
         location,
-        name,
+        object_name,
         statements,
         argument,
     );
@@ -207,17 +208,27 @@ pub fn parse_namespace_body(
 // own, turns each reference to an exported variable, or to a member an earlier declaration of the
 // namespace exported, into a property of the namespace's object and adds `return name;` when
 // `returns_object` is set. It remembers the members this body exports for a later declaration.
-// It returns the statements as a list in the tree, or null when the body holds only types.
+// It returns the statements as a list in the tree, or null when the body holds only types, and
+// sets `object_name` to the name the body reads the namespace's object by, the parameter of its
+// function: the namespace's name, or a new one when the body declares that name itself, as
+// __rename_namespace_object explains.
 //
 pub fn __parse_namespace_body_statements(
     gpa: Allocator,
     parser: *Parser,
     names: []const NamespaceName,
     returns_object: bool,
+    object_name: *StringReference,
 ) ParseError!?syntax_tree.NodeList {
     assert(names.len > 0);
 
     const name = names[0].name;
+    // The body's own references to the object get a string of their own, so a new name can
+    // replace them later without touching the program's own references to the name.
+    const name_bytes = try gpa.dupe(u8, syntax_tree.string_bytes(parser.tree, name));
+    defer gpa.free(name_bytes);
+    var object = try syntax_tree.add_string(gpa, parser.tree, name_bytes);
+    const nodes_start = parser.tree.nodes.items.len;
     var merged: std.ArrayList(StringReference) = .empty;
     defer merged.deinit(gpa);
     try parse_scopes.add_remembered_members(gpa, parser, .namespace_declaration, name, &merged);
@@ -226,6 +237,7 @@ pub fn __parse_namespace_body_statements(
     parser.context = namespace_context;
     parser.context.label_base = @intCast(parser.labels.items.len);
     try parse_scopes.enter_scope(gpa, parser, .function);
+    try parse_scopes.watch_namespace_name(gpa, parser, name_bytes);
     const depth: u32 = @intCast(parser.scope_state.scopes.items.len);
     var exported: std.ArrayList(StringReference) = .empty;
     defer exported.deinit(gpa);
@@ -238,7 +250,7 @@ pub fn __parse_namespace_body_statements(
         defer build_nodes.end_recording(parser);
         if (names.len > 1) {
             const inner_location = names[1].location;
-            const inner = try parse_namespace_body(gpa, parser, inner_location, names[1..], name);
+            const inner = try parse_namespace_body(gpa, parser, inner_location, names[1..], object);
             if (inner) |statement| {
                 try parser_module.push_list_item(gpa, parser, statement);
                 try members.append(gpa, names[1].name);
@@ -247,7 +259,7 @@ pub fn __parse_namespace_body_statements(
         } else {
             _ = try parser_module.expect(gpa, parser, .left_brace, "Expected `{` here.");
             while (parser.current.kind != .right_brace) {
-                count += try parse_namespace_element(gpa, parser, name, &exported, &members);
+                count += try parse_namespace_element(gpa, parser, object, &exported, &members);
             }
             try parser_module.advance(gpa, parser);
         }
@@ -257,10 +269,14 @@ pub fn __parse_namespace_body_statements(
             references_start,
             depth - 1,
             merged.items,
-            name,
+            object,
         );
     }
-    try build_nodes.rewrite_references(gpa, parser, references_start, depth, exported.items, name);
+    try build_nodes.rewrite_references(gpa, parser, references_start, depth, exported.items, object);
+    if (parse_scopes.end_namespace_watch(gpa, parser)) {
+        object = try __rename_namespace_object(gpa, parser, nodes_start, object, name_bytes);
+    }
+    object_name.* = object;
     try parse_scopes.exit_scope(gpa, parser);
     try members.appendSlice(gpa, exported.items);
     try parse_scopes.remember_members(gpa, parser, .namespace_declaration, name, members.items);
@@ -270,13 +286,71 @@ pub fn __parse_namespace_body_statements(
     }
     if (returns_object) {
         const location = names[0].location;
-        const object = try build_nodes.build_identifier(gpa, parser, location, name);
+        const returned = try build_nodes.build_identifier(gpa, parser, location, object);
         const statement = try parser_module.add_node(gpa, parser, location, .{
-            .return_statement = object,
+            .return_statement = returned,
         });
         try parser_module.push_list_item(gpa, parser, statement);
     }
     return try parser_module.finish_list(gpa, parser, start);
+}
+
+//
+// Gives the namespace object's references in the body, the identifiers since `nodes_start` that
+// hold the string `object`, a new name, and returns it: `base_1`, or `base_2` and on when the body
+// uses that name already. TypeScript does this when a scope in the body declares the namespace's
+// own name, `base`, as in `namespace A { class A {} }`, so the body's `A` is the class while the
+// function's parameter, the object, is `A_1`.
+//
+pub fn __rename_namespace_object(
+    gpa: Allocator,
+    parser: *Parser,
+    nodes_start: usize,
+    object: StringReference,
+    base: []const u8,
+) ParseError!StringReference {
+    assert(nodes_start <= parser.tree.nodes.items.len);
+    assert(base.len > 0);
+
+    var candidate: std.ArrayList(u8) = .empty;
+    defer candidate.deinit(gpa);
+    var suffix: u32 = 1;
+    while (true) : (suffix += 1) {
+        candidate.clearRetainingCapacity();
+        try candidate.print(gpa, "{s}_{d}", .{ base, suffix });
+        if (!__body_uses_name(parser, nodes_start, candidate.items)) {
+            break;
+        }
+    }
+    const renamed = try syntax_tree.add_string(gpa, parser.tree, candidate.items);
+    for (parser.tree.nodes.items[nodes_start..]) |*node| {
+        switch (node.data) {
+            .identifier => |reference| {
+                if (reference.start == object.start and reference.length == object.length) {
+                    node.data = .{ .identifier = renamed };
+                }
+            },
+            else => {},
+        }
+    }
+    return renamed;
+}
+
+//
+// Returns whether an identifier since `nodes_start` spells `name`.
+//
+pub fn __body_uses_name(parser: *const Parser, nodes_start: usize, name: []const u8) bool {
+    for (parser.tree.nodes.items[nodes_start..]) |node| {
+        switch (node.data) {
+            .identifier => |reference| {
+                if (std.mem.eql(u8, syntax_tree.string_bytes(parser.tree, reference), name)) {
+                    return true;
+                }
+            },
+            else => {},
+        }
+    }
+    return false;
 }
 
 //

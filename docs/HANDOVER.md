@@ -9,16 +9,28 @@ As of 22 December 2026:
 - **Pushed earlier:** d3eab87, which added the what-changed pre-commit hook; 56d205b, which turned it off and added the bans on skipping tests; d6c6da0, batch 1, described below; 4274de4, which brought AGENTS.md in step with CLAUDE.md (Ashley's 8b088a4 asks for the two files to be changed together); c083b04, which made CI green on all 17 jobs; 65144eb, batch 2, described below; and d51023a, batch 3, described below, whose CI run was green on all 17 jobs.
 - **The pre-commit hook is on again,** at Ashley's word on 21 December 2026. `.githooks/pre-commit` runs `scripts/run-changed.sh`, which runs every build and test target whose files changed since it last passed, as [what-changed.md](what-changed.md) explains. `mise.toml` pins what-changed 0.0.8, the first release with builds for Linux and Windows on ARM, so CI's aarch64 Linux jobs can install it, which 0.0.6 could not. Set it up in each clone with `mise install` and `scripts/install-hooks.sh`. The hook runs only what changed, so still run every test in full before a push, as CLAUDE.md says.
 - **Batch 4,** of about 100 items, is 1746e24, and 9b89000 made node:net run ticks after each socket callback as node does; CI on 9b89000 was green on all 17 jobs, the two aarch64 macOS jobs after a re-run, since GitHub had no runner for them the first time.
-- **Batch 5,** of 200 items at Ashley's word, is the commit that holds this text: non-strict mode for CommonJS modules, described below. It passes 468 more JavaScript conformance tests.
-- **Completion with batch 5:** 98.9% (50457 of 51005 checks), up from 98.0% (49989 of 51005) with batch 4.
+- **Batch 5,** of 200 items at Ashley's word, is fe28bf7: non-strict mode for CommonJS modules, described below. Its CI run was green on all 25 jobs, the aarch64 macOS smoke job after six re-runs: the first failed on the http2 ordering race below, and GitHub found no Apple silicon runner for four of the re-runs.
+- **Batch 6,** the start of a batch of 500 at Ashley's word, is the commit that holds this text, described below: 59 more JavaScript conformance tests and 51 more TypeScript checks, with no loss. Only about 430 items fail in all now, and most of the rest wait on Ashley's calls or on large work (see the next steps), so this part was pushed once batch 5's CI had passed.
+- **Completion with batch 6:** 99.1% (50567 of 51001 checks), up from 98.9% (50457 of 51005) with batch 5. Two checks left the count as banned: `process.dlopen`, which loads a native library, is FFI, and three conformance tests that call the Function constructor through a `_FIXTURE` module they import.
 
 | Checklist | Passed |
 | --- | --- |
 | ESM | 933 of 933 |
 | Stdlib | 909 of 909 |
-| Node | 1551 of 1686 |
-| JavaScript conformance | 44859 of 45205 |
-| TypeScript | 2205 of 2272 |
+| Node | 1551 of 1685 |
+| JavaScript conformance | 44918 of 45202 |
+| TypeScript | 2256 of 2272 |
+
+### Batch 6: the rest of non-strict mode, and TypeScript syntax
+
+Each item counted is a check that failed on fe28bf7 and passes now, and no check that passed fails: a run of the whole conformance checklist gave 59 gains and no losses against fe28bf7's.
+
+- **Mapped arguments objects (25 tests):** a non-strict function with a simple parameter list gets an arguments object whose indexes alias its parameters, as ECMAScript's CreateMappedArgumentsObject and node do. Code: `src/runtime/arguments-object.zig` (`ArgumentsObject` in `object-layout.zig`, `jsn_arguments_create_mapped`), `emit_mapped_arguments` in `lower-functions.zig` and `capture_mapped_parameters` in `scope-analysis.zig`. [strict-mode.md](strict-mode.md) explains it.
+- **Duplicate parameter names, `await` as a name and how `arguments` binds (about 20 tests):** both parsers take `function f(a, a)` in non-strict code with a simple parameter list, and `await` as a name in a CommonJS module outside async functions and static blocks; `var arguments` and a parameter or function named `arguments` bind as node does (`declare_name` and `resolve_reference` in `scope-analysis.zig`); a function declaration that shares a parameter's name replaces it at the function's start (`is_function_declaration_binding` in `lower-statements.zig`); `super.x = v` in non-strict code fails quietly where strict code throws (`jsn_set_super_property_non_strict`).
+- **`Function.prototype.toString` (9 tests):** every function, class or built-in gives `function name() { [native code] }`, the form ECMAScript allows when there is no source text, with the name only when it is an identifier or a bracketed symbol name; jsn embeds no source text, as CLAUDE.md requires. [builtin-internals.md](builtin-internals.md) explains it.
+- **TypeScript (51 checks):** `import("m").T` types, `typeof import("m")`, `?.` in `implements` and interface `extends`, parameter modifiers outside constructors (erased, as TypeScript does), overloads of `export default function`, decorators after `export` or `export default`, template literal enum members, `let x!: T`, `export =`, `export import`, and a namespace whose body declares the namespace's own name, which gets a new parameter name such as `A_1`, as TypeScript's emit does (`__rename_namespace_object` in `ts-parse-namespaces.zig`). [language.md](language.md) and [typescript-decorators.md](typescript-decorators.md) explain them. `add_remembered_members` in `ts-parse-scopes.zig` now copies the owner's name before it adds strings to the tree, because adding them can move the tree's strings; the namespace rename added enough strings to show that bug in `examples/typescript/namespaces`.
+- **Banned, not skipped:** `check-compat-node.sh` lists `process.dlopen` with the banned `node:ffi`, and `check-conformance.sh` counts a test as banned when a `_FIXTURE` module it imports calls the Function constructor, as it already did for the test's own code. [scope.md](scope.md), [check-compat-node.md](../scripts/check-compat-node.md) and [check-conformance.md](../scripts/check-conformance.md) say so.
+- **Tests:** unit tests beside each change (`arguments-object.test.zig`, `scope-analysis.test.zig`, `lower-fixture.test.zig`, `parser.test.zig`, `ts-parser.test.zig`, `ts-parse-types.test.zig`, `ts-parse-namespaces.test.zig`, `ts-parse-scopes.test.zig`, `function.test.zig`, `exports-elements.test.zig`), and `examples/module-formats/non-strict` checks the behaviour against node. Old tests that expected the earlier errors changed: in `ts-parse-functions.test.zig` an overload of `export default function` parses, `(public a)` outside a constructor is erased, and in `ts-parse-decorators.test.zig` `@a export @b class C {}` fails where both decorator positions meet; `ts-parse-enums.test.zig` counts `` `a${b}` `` as a string member, as TypeScript does.
 
 ### Batch 5: non-strict mode for CommonJS modules
 
@@ -60,8 +72,9 @@ A generator, async generator, generator method or async generator method evaluat
 
 ### Next steps, in order
 
-1. Check that the CI run on the batch 5 commit is green on every job, the Apple silicon macOS jobs included; re-run a job GitHub found no runner for.
-2. Do the next batch, of 500 items at Ashley's word, following the method of working. Ashley allows it to start locally while batch 5 is in CI, but nothing of it may be pushed until that CI run has passed. The rest of non-strict mode is the largest group left (see the known problems).
+1. Check that the CI run on the batch 6 commit is green on every job, the Apple silicon macOS jobs included; re-run a job GitHub found no runner for.
+2. Ashley has three calls to make, asked on 22 December 2026, before the largest groups left can be done or left out: whether to add the `with` statement (about 195 conformance tests; ECMA-262 does not call it legacy, MDN marks it deprecated), whether `Function.prototype.caller` and `arguments` on functions, a V8 extension (23 tests), are left out as legacy, and whether `import()` of a computed path that names a module the compiler never saw (about 50 tests) is left out, since it needs a module chosen at run time.
+3. Go on with the batch of 500: node's `import()` timing (a new module evaluates a turn later, after the static graph, as node's loader does), crypto's `checkPrime` and `generatePrime`, then the node items below.
 
 ### Batch 1
 
@@ -213,7 +226,7 @@ After the WebSocket and inspector items, the rest of the failing node items are:
 - v8's profiler functions;
 - `process.report.writeReport`.
 
-`process.dlopen` loads native addons, which is FFI, so it should be left out and listed in `docs/scope.md`, not implemented.
+`process.dlopen` loads native addons, which is FFI, so it is listed with `node:ffi` as banned in `docs/scope.md`, and `check-compat-node.sh` leaves it out.
 
 ## Known problems
 
@@ -221,10 +234,12 @@ After the WebSocket and inspector items, the rest of the failing node items are:
 - **http:** a client `req.destroy()` before the response sometimes gives no 'error' event.
 - **fetch:** `https:` URLs fail with NotSupportedError until node:tls exists, and HTTP/2 connections are not supported yet. [fetch.md](fetch.md) lists the departures.
 - **timers:** `start_timer`, `refresh_timer` and a repeating timer's restart in `event-loop.zig` start from `rt.loop_milliseconds`, the clock read at the start of the turn, where node's `insert` reads `getLibuvNow()`, which updates the loop's clock first (`Environment::GetNowUint64`). A timer set after a long stretch of JavaScript in one turn so fires early. The event-loop tests move `rt.loop_milliseconds` by hand, so a fix has to keep that clock from going backwards.
-- **Conformance:** 346 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run. The groups on 22 December 2026, after batch 5:
-  - most of the rest are `noStrict` tests of non-strict mode that [strict-mode.md](strict-mode.md) lists as not done yet: a `with` statement (137 in `language/statements/with`), the mapped `arguments` object, duplicate parameter names and `await` as a name. Whether `with` is left out as a legacy feature is Ashley's call: ECMA-262 does not call it legacy, though MDN marks it deprecated;
-  - 56 in `language/expressions/dynamic-import` import a module through a computed specifier that names a module the compiler never saw;
-  - 10 in `built-ins/Function/prototype/toString` need the function's source text, which jsn does not embed, and 6 more use the Function constructor through the harness;
+- **Conformance:** 284 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run. The groups on 22 December 2026, after batch 6:
+  - 137 in `language/statements/with` need the `with` statement, which waits on Ashley's call (see the next steps). Non-strict mode is otherwise done;
+  - 64 in `language/expressions/dynamic-import` import a module through a computed specifier that names a module the compiler never saw, which also waits on Ashley's call;
+  - the tests of `Function.prototype.caller` and `arguments` on a function, a V8 extension, wait on Ashley's call too;
+  - 11 in `language/expressions/compound-assignment` and a few others in `language/statements/function` and `language/literals` are single causes still to look at;
   - `language/module-code/verify-dfs.js` and `top-level-await/rejection-order.js` need `import()` to evaluate a module a turn later, after the static graph, as node's loader does (see the rejection order below);
   - `language/import/import-attributes` checks a static import's attributes, which jsn does not check yet.
+- **http2 smoke test on macOS:** `examples/node/http2/request.js` can still print the client's and the server's first lines in another order than node on a busy machine, because jsn's event loop polls sockets with `poll`, which reports ready sockets in no order of readiness. It failed the aarch64 macOS smoke job on fe28bf7 once and passed on a re-run. The fix is an epoll or kqueue loop that services sockets in the order libuv does; servicing connecting sockets first was tried and is wrong, since node on Linux prints the server first.
 - **Rejection order:** node loads the modules of an `import()` asynchronously, so when several broken modules are loaded at once its rejections can come in another order than jsn's, which rejects them in the order of the calls. [front-end.md](front-end.md#modules-that-cannot-run) records it.

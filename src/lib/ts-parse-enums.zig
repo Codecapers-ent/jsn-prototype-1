@@ -321,7 +321,7 @@ pub fn build_enum_member(
 
 //
 // Returns whether TypeScript would know the initializer `node` to be a string: a string, a
-// template with no substitutions, `name.member` for an earlier member of the enum `name` whose
+// template, `name.member` for an earlier member of the enum `name` whose
 // value is a string, one of `string_names`, or `+` with such an operand.
 //
 pub fn is_string_valued(
@@ -335,7 +335,9 @@ pub fn is_string_valued(
 
     switch (syntax_tree.node_at(parser.tree, node).data) {
         .string_literal => return true,
-        .template_literal => |template| return template.expressions.count == 0,
+        // A template is a string whatever its substitutions hold, as TypeScript's evaluator
+        // marks every template expression as syntactically a string.
+        .template_literal => return true,
         .binary_expression => |binary| {
             if (binary.operator != .@"+") {
                 return false;

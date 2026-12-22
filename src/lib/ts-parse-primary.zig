@@ -19,6 +19,7 @@ const parse_classes = @import("ts-parse-classes.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_member_call = @import("ts-parse-member-call.zig");
 const parse_operators = @import("ts-parse-operators.zig");
+const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
 const parse_patterns = @import("ts-parse-patterns.zig");
 const parse_types = @import("ts-parse-types.zig");
 const syntax_tree = @import("syntax-tree.zig");
@@ -197,7 +198,12 @@ pub fn __parse_primary_or_arrow_name_arrow(
 ) ParseError!NodeIndex {
     assert(parser.current.kind == .identifier);
 
+    const name_location = parser.current.location;
+    const is_await = parser_module.is_keyword(parser, .@"await");
     const parameter = try parser_module.parse_identifier_reference(gpa, parser);
+    if (is_async and is_await) {
+        return parser_module.fail(parser, name_location, "An async arrow function's parameters cannot use `await` as a name.");
+    }
     if (parser.current.kind != .arrow or parser.current.newline_before) {
         return parser_module.fail(
             parser,
@@ -590,6 +596,7 @@ pub fn parse_parenthesized_or_arrow(
     try parser_module.advance(gpa, parser);
     const start = parser_module.begin_list(parser);
     var arrow_only_location: ?SourceLocation = null;
+    var modifier_location: ?SourceLocation = null;
     while (parser.current.kind != .right_parenthesis) {
         if (parser.current.kind == .ellipsis) {
             arrow_only_location = parser.current.location;
@@ -607,6 +614,13 @@ pub fn parse_parenthesized_or_arrow(
                 );
             }
             break;
+        }
+        // Modifiers, as in `(public x) => x`, make the parentheses an arrow function's
+        // parameters. They make no property there and are erased, as TypeScript's compiler
+        // erases them.
+        const element_location = parser.current.location;
+        if (try parse_parameter_properties.skip_signature_modifiers(gpa, parser)) {
+            modifier_location = modifier_location orelse element_location;
         }
         parser.cover_parameter_start = parser.current.start;
         const element = try parse_operators.parse_assignment_expression_cover(gpa, parser, true);
@@ -630,7 +644,8 @@ pub fn parse_parenthesized_or_arrow(
     try parser_module.advance(gpa, parser);
     // Where a `:` after `)` may end a conditional's consequent, it starts a return type only
     // when the parentheses can only be an arrow function's parameters.
-    const is_arrow_only = arrow_only_location != null or parser.parameter_type_location != null;
+    const is_arrow_only = arrow_only_location != null or modifier_location != null or
+        parser.parameter_type_location != null;
     const may_read_return_type = may_have_return_type or is_arrow_only;
     if (can_be_arrow and may_read_return_type and parser.current.kind == .colon) {
         try parse_arrow_return_type(gpa, parser);
@@ -663,6 +678,13 @@ pub fn parse_parenthesized_or_arrow(
             parser,
             where,
             "A trailing comma or rest element in parentheses needs `=>` after them.",
+        );
+    }
+    if (modifier_location) |where| {
+        return parser_module.fail(
+            parser,
+            where,
+            "A parameter modifier in parentheses needs `=>` after it.",
         );
     }
     if (parser.parameter_type_location) |where| {

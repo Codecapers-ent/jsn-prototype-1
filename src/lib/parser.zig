@@ -143,6 +143,13 @@ pub const Context = struct {
     // as names, bind and assign `eval` and `arguments` and `delete` a name.
     //
     is_strict: bool = true,
+
+    //
+    // Whether a parameter may share its name with an earlier one: in the parameters of a
+    // function, not an arrow function or a method, in non-strict code, as long as the parameter
+    // list turns out simple and the body has no "use strict" directive.
+    //
+    allows_duplicate_parameters: bool = false,
 };
 
 //
@@ -283,6 +290,21 @@ pub const Parser = struct {
     // through it.
     //
     commonjs_body: ?SourceLocation = null,
+
+    //
+    // Where the first `await` read as a name since the start of the current function, class
+    // field or static block stands, or null. A CommonJS module can name a binding `await`
+    // outside an async function, but an async arrow function's parameters cannot, and they are
+    // read as a call's arguments first, so the async arrow function checks this.
+    //
+    await_name_location: ?SourceLocation = null,
+
+    //
+    // Where the first parameter of the function being parsed that repeats an earlier one's name
+    // stands, which Context.allows_duplicate_parameters let through, or null. The function
+    // refuses it once its parameter list is not simple or its body says "use strict".
+    //
+    duplicate_parameter_location: ?SourceLocation = null,
 };
 
 //
@@ -665,7 +687,17 @@ pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
         if (parser.context.in_static_block) {
             return fail(parser, token.location, "A class static block cannot use `await`.");
         }
-        return fail(parser, token.location, "`await` is a reserved word in a module.");
+        // A CommonJS module is a script, as node runs it, where `await` is a name outside an
+        // async function. An ES module reserves it everywhere.
+        if (parser.commonjs_body == null) {
+            return fail(parser, token.location, "`await` is a reserved word in a module.");
+        }
+        if (parser.context.is_async) {
+            return fail(parser, token.location, "An async function cannot use `await` as a name.");
+        }
+        if (parser.await_name_location == null) {
+            parser.await_name_location = token.location;
+        }
     }
     if (is_reserved_here(parser, token.keyword)) {
         return fail(parser, token.location, "This reserved word cannot be a name.");
@@ -685,13 +717,20 @@ pub fn check_identifier(parser: *Parser, is_binding: bool) SyntaxError!void {
 
 //
 // Returns whether `keyword` is a reserved word in the code at the parser's place, so it cannot
-// be a name there. Strict mode code reserves every word is_reserved_word names. Non-strict mode
+// be a name there. Strict mode code reserves every word is_reserved_word names but `await`,
+// which only an ES module, an async function and a class static block reserve. Non-strict mode
 // code leaves `implements`, `interface`, `let`, `package`, `private`, `protected`, `public` and
 // `static` free as names, and `yield` outside a generator, as ECMAScript does.
 //
 pub fn is_reserved_here(parser: *const Parser, keyword: tokenizer_module.Keyword) bool {
     if (!tokenizer_module.is_reserved_word(keyword)) {
         return false;
+    }
+    // `await` is reserved in an ES module, an async function and a class static block. A
+    // CommonJS module is a script, where it is a name elsewhere, in strict mode code too.
+    if (keyword == .@"await") {
+        return parser.commonjs_body == null or parser.context.is_async or
+            parser.context.in_static_block;
     }
     if (parser.context.is_strict) {
         return true;

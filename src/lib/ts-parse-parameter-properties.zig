@@ -62,6 +62,49 @@ pub fn is_modifier_start(gpa: Allocator, parser: *Parser) ParseError!bool {
 }
 
 //
+// Returns whether the current token is a parameter's modifier in a place where a type could
+// also start, the parameters of a function type, a call, construct or method signature, or the
+// parenthesized parameters of an arrow function. `public`, `private`, `protected` and
+// `override` cannot start a type, so is_modifier_start settles them. `readonly` also starts a
+// readonly array or tuple type, as in `(readonly string[])`, so it is a modifier only with a name
+// after it and then a `:`, `,`, `?`, `=` or `)`, the way TypeScript's own parser tells a function
+// type's parameters from a parenthesized type.
+//
+pub fn is_signature_modifier_start(gpa: Allocator, parser: *Parser) ParseError!bool {
+    if (!try is_modifier_start(gpa, parser)) {
+        return false;
+    }
+    if (!parse_types.is_contextual_word(&parser.current, "readonly")) {
+        return true;
+    }
+    const next = try parser_module.peek_at(gpa, parser, 1);
+    if (next.kind != .identifier) {
+        return false;
+    }
+    const after = try parser_module.peek_at(gpa, parser, 2);
+    return switch (after.kind) {
+        .colon, .comma, .question, .equal, .right_parenthesis => true,
+        else => false,
+    };
+}
+
+//
+// Skips the modifiers before a parameter where they make no property, the parameters of a
+// function type, a signature or an arrow function. TypeScript's checker reports them there as
+// an error, but its compiler erases them and makes the JavaScript, which node runs, so jsn
+// erases them too. Returns whether there were any.
+//
+pub fn skip_signature_modifiers(gpa: Allocator, parser: *Parser) ParseError!bool {
+    var skipped = false;
+    while (try is_signature_modifier_start(gpa, parser)) {
+        try parser_module.advance(gpa, parser);
+        skipped = true;
+    }
+    assert(!skipped or !is_modifier_word(parser) or !try is_signature_modifier_start(gpa, parser));
+    return skipped;
+}
+
+//
 // Returns whether the current token spells one of modifier_words, with no escape.
 //
 pub fn is_modifier_word(parser: *const Parser) bool {
@@ -77,9 +120,10 @@ pub fn is_modifier_word(parser: *const Parser) bool {
 //
 // Reads the modifiers before a parameter for parse_parameter, with the current token at the
 // first, and the name after them, which must be a name and not a pattern, and declares the name
-// as a parameter. `allowed` says
-// whether the parameter belongs to a class constructor. Records the property for
-// build_constructor_parts and returns the name's Identifier node. The modifiers are erased.
+// as a parameter. `allowed` says whether the parameter belongs to a class constructor, where it
+// makes a property: then it records the property for build_constructor_parts. Elsewhere the
+// modifiers are erased with no property, as TypeScript's compiler emits them. Returns the name's
+// Identifier node.
 //
 pub fn parse_parameter_property(
     gpa: Allocator,
@@ -88,14 +132,6 @@ pub fn parse_parameter_property(
 ) ParseError!NodeIndex {
     assert(is_modifier_word(parser));
 
-    const location = parser.current.location;
-    if (!allowed) {
-        return parser_module.fail(
-            parser,
-            location,
-            "A parameter property is only allowed in a constructor.",
-        );
-    }
     while (try is_modifier_start(gpa, parser)) {
         try parser_module.advance(gpa, parser);
     }
@@ -108,6 +144,12 @@ pub fn parse_parameter_property(
     }
     const name_location = parser.current.location;
     const name = try parse_patterns.parse_bound_identifier(gpa, parser, .parameter);
+    // Outside a class constructor, TypeScript's checker reports the modifiers as an error, but
+    // its compiler still makes the JavaScript, with the modifiers erased and no property, which
+    // node runs. jsn does the same.
+    if (!allowed) {
+        return name;
+    }
     const reference = parser_module.node_pointer(parser, name).data.identifier;
     try parser.parameter_properties.append(gpa, .{
         .name = reference,

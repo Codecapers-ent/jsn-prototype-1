@@ -376,7 +376,10 @@ test "parse_function erases an overload signature of a declaration" {
         try parse_function_source(gpa, "async function f()\n", .declaration, &buffer),
     );
     try expect_function_error("function f();", .expression, 1, 13);
-    try expect_function_error("function f();", .export_default, 1, 13);
+    try expectEqualStrings(
+        "empty_statement",
+        try parse_function_source(gpa, "function f(a: string);", .export_default, &buffer),
+    );
     try expect_function_error("function f() a", .declaration, 1, 14);
 }
 
@@ -1546,7 +1549,9 @@ test "parse_parameter reads a parameter property only where it is allowed" {
     const name = try parse_functions.parse_parameter(gpa, parser, true);
     try expect_tree(&test_parser, name, "identifier:readonly");
     try expectEqual(1, parser.parameter_properties.items.len);
-    try expect_parameter_error("public a", 1, 1);
+    // Outside a class constructor the modifiers make no property and are erased, as
+    // TypeScript's compiler emits them.
+    try expect_parameter("public a)", "identifier:a", .right_parenthesis);
 }
 
 test "parse_parameters passes the constructor's flag on once and clears it" {
@@ -1562,6 +1567,6 @@ test "parse_parameters passes the constructor's flag on once and clears it" {
     _ = try parse_functions.parse_parameters(gpa, parser);
     try expect(!parser.reads_constructor_parameters);
     try expectEqual(1, parser.parameter_properties.items.len);
-    try expectError(error.InvalidSyntax, parse_functions.parse_parameters(gpa, parser));
-    try expect_location(&test_parser, 1, 14);
+    _ = try parse_functions.parse_parameters(gpa, parser);
+    try expectEqual(1, parser.parameter_properties.items.len);
 }
