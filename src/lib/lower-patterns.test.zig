@@ -87,7 +87,7 @@ test "bind_pattern initializes the bindings of an array pattern with holes and a
         \\  jump L5
         \\L1:
         \\  s10 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s8)
+        \\  jsn_iterator_close_completion(s0, s8, s10) except L0
         \\  jsn_rethrow(s0, s10) except L0
         \\L5:
         \\
@@ -148,7 +148,7 @@ test "assign_pattern assigns to bindings and members" {
         \\  jump L4
         \\L1:
         \\  s10 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s8)
+        \\  jsn_iterator_close_completion(s0, s8, s10) except L0
         \\  jsn_rethrow(s0, s10) except L0
         \\L4:
         \\
@@ -290,7 +290,7 @@ test "bind_array_pattern assigns nested patterns and a rest member" {
         \\  jump L5
         \\L3:
         \\  s12 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s10)
+        \\  jsn_iterator_close_completion(s0, s10, s12) except L1
         \\  jsn_rethrow(s0, s12) except L1
         \\L5:
         \\  s10 = global 1
@@ -311,7 +311,7 @@ test "bind_array_pattern assigns nested patterns and a rest member" {
         \\  jump L8
         \\L1:
         \\  s10 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s8)
+        \\  jsn_iterator_close_completion(s0, s8, s10) except L0
         \\  jsn_rethrow(s0, s10) except L0
         \\L8:
         \\
@@ -330,7 +330,7 @@ test "emit_close_on_throw closes the iterator and throws the completion again" {
     try fixture_module.expect_text(&fixture,
         \\L1:
         \\  s8 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s7)
+        \\  jsn_iterator_close_completion(s0, s7, s8) except L0
         \\  jsn_rethrow(s0, s8) except L0
         \\
     );

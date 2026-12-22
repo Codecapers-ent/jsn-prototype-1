@@ -4,29 +4,41 @@ This file is for the next agent who picks up jsn's work toward 100% completion. 
 
 ## Where things stand
 
-As of 21 December 2026:
+As of 22 December 2026:
 
-- **Pushed earlier:** d3eab87, which added the what-changed pre-commit hook; 56d205b, which turned it off and added the bans on skipping tests; d6c6da0, batch 1, described below; 4274de4, which brought AGENTS.md in step with CLAUDE.md (Ashley's 8b088a4 asks for the two files to be changed together); c083b04, which made CI green on all 17 jobs; and 65144eb, batch 2, described below, whose CI run was green on all 17 jobs.
+- **Pushed earlier:** d3eab87, which added the what-changed pre-commit hook; 56d205b, which turned it off and added the bans on skipping tests; d6c6da0, batch 1, described below; 4274de4, which brought AGENTS.md in step with CLAUDE.md (Ashley's 8b088a4 asks for the two files to be changed together); c083b04, which made CI green on all 17 jobs; 65144eb, batch 2, described below; and d51023a, batch 3, described below, whose CI run was green on all 17 jobs.
 - **The pre-commit hook is on again,** at Ashley's word on 21 December 2026. `.githooks/pre-commit` runs `scripts/run-changed.sh`, which runs every build and test target whose files changed since it last passed, as [what-changed.md](what-changed.md) explains. `mise.toml` pins what-changed 0.0.8, the first release with builds for Linux and Windows on ARM, so CI's aarch64 Linux jobs can install it, which 0.0.6 could not. Set it up in each clone with `mise install` and `scripts/install-hooks.sh`. The hook runs only what changed, so still run every test in full before a push, as CLAUDE.md says.
-- **Batch 3,** of 100 items at Ashley's word, is the commit that holds this text. It passes 101 JavaScript conformance tests with two features, as described below.
-- **Completion with batch 3:** 97.8% (49892 of 51005 checks), up from 97.6% (49791) with batch 2.
+- **Batch 4,** of about 100 items at Ashley's word, is the commit that holds this text. It passes 96 more JavaScript conformance tests, with the fixes described below, and one more TypeScript check, 2205 of 2272 (`iteratorSpreadInArray5`, which node fails, is still not counted).
+- **Completion with batch 4:** 98.0% (49989 of 51005 checks), up from 97.8% (49892 of 51005) with batch 3.
 
 | Checklist | Passed |
 | --- | --- |
 | ESM | 933 of 933 |
 | Stdlib | 909 of 909 |
 | Node | 1551 of 1686 |
-| JavaScript conformance | 44295 of 45205 |
-| TypeScript | 2204 of 2272 |
+| JavaScript conformance | 44391 of 45205 |
+| TypeScript | 2205 of 2272 |
+
+### Batch 4: import() attributes and ordering fixes
+
+Each item counted is a JavaScript conformance test that failed on d51023a and passes now, and no test that passed fails, counted or not: a run of the whole checklist gave 44391, 96 more than 44295. The strict-mode failures are now nearly all gone; what is left is mostly sloppy mode (see the next items).
+
+- **import() attributes (7 tests):** `import(specifier, options)` checks its second argument as V8 does, then node's `validateAttributes` runs the first time a module is loaded with a given `type`, as node's load cache does, with node's `ERR_IMPORT_ATTRIBUTE_*` errors. Code: `src/runtime/import-attributes.zig`, `dynamic_import_with` in `module-records.zig`. [import-attributes.md](import-attributes.md) explains it, with its departures. The example moved from `examples/skipped` to `examples/modules/dynamic-import-errors/import-attribute-errors.js`.
+- **Iterator close after a generator's return (16 tests):** a destructuring pattern or `for-of` loop left by a generator's `return()` throws what the iterator's `return` throws, as IteratorClose does for a return completion (`jsn_iterator_close_completion`).
+- **`using` in loop heads (20 tests):** `for (using x = ...; ;)`, `for (using x of ...)` and `for (await using x of ...)` parse in both parsers and dispose of their values at the loop's end or at each turn's end. [using-declarations.md](using-declarations.md) explains it, and `examples/language/block-scope/using-in-loops.js` checks it.
+- **Property keys and base checks (about 45 tests):** a property access with a computed key checks the base for null or undefined before it converts the key, as GetValue and PutValue do, naming the key as V8 does when it can without running code; a compound assignment, an update or a logical assignment converts the key once, after that check (`jsn_reference_key`), as the specification says. V8 converts it twice there, so node fails the `topropertykey-once` tests that jsn passes. [code-generation.md](code-generation.md#calls-and-operators) explains it.
+- **Map and WeakMap calls inside built-in modules (7 tests):** `call_map` and `call_weak_map` in `node-shared.zig` call the native methods directly, as node's primordials do, so a program that replaces `Map.prototype.set` no longer breaks them.
+- **Smaller fixes (9 tests):** `super()` binds `this` before it runs field initializers (`jsn_initialize_fields`), and its message matches V8's; `(f) = function () {}` names no function; `(a?.b)()` keeps `a` as `this` (`__lower_callee_chain`); a namespace finds an export named like an array index; `import * as ns; export { ns }` resolves to the namespace it names, so two such re-exports through `export *` are not ambiguous; `for await` over a sync iterator takes the async-from-sync iterator's turns (`__step_sync_as_async` in `iteration.zig`); an async generator's `return value` awaits where the statement stands, and a bare `return` awaits nothing. [async.md](async.md), [front-end.md](front-end.md) and [code-generation.md](code-generation.md) explain them.
+- **Tests:** each change has unit tests beside its code and an example checked against node: `examples/language/optional-chaining/parenthesized-calls.js`, `examples/language/class-semantics/super-call-order.js`, `examples/async/async-generator-edges/return-awaits.js`, `examples/async/async-iteration/sync-iterator-turns.js` and `examples/language/modules/namespace-reexports`. One existing test changed its expectation: `__compile_load_order and __compile_link_failures find the modules that cannot run` in `compiler.test.zig` now expects `node:internal/errors` in the load plan of a program that calls `import()`, because the runtime builds node's `ERR_IMPORT_ATTRIBUTE_*` errors from that module's error classes, as node's loader does, so the compiler loads it for every module that uses `import()` (`__compile_load_import_errors`); the plan's other modules and failures are as before.
+- **Known departures from node that these left:** V8 converts a computed key twice in `o[k] += 1` and calls a sync iterator's `return` when its `next` throws inside `for await`; jsn follows the specification in both. Writing to or deleting from a module namespace object gives jsn's general message, not V8's "Cannot assign to property 'x' of [object Module]". A static `import ... with { type: "json" }` is still not checked (see [import-attributes.md](import-attributes.md)).
 
 ### Batch 3: modules that cannot run, and source phase imports
 
 Each item counted is a JavaScript conformance test that failed on 65144eb and passes now, and no test that passed fails: a run of the whole checklist gave 44295, 101 more than 44194.
 
-- **Modules that cannot run (49 tests):** a module that only `import()` or `require` reaches, and that fails to load (a syntax error, a static import of a missing file) or to link (a missing, ambiguous or circular export), made the compile fail. Node rejects the `import()` when it runs, so jsn now does too: the compiler makes it a failure with a module index after the modules that run, the linker writes a `ModuleInfo` with no code, a failure flag and the message, and the runtime's `evaluate` rejects with a `SyntaxError`, or a `TypeError` for a missing file. An error in what the entry module imports statically is still a compile error. Code: `__compile_load_order`, `__compile_plan`, `__compile_link_failures` in `compiler.zig`, `find_link_errors` in `module-linker.zig`, `__write_program_failures` in `linker.zig`, `__fail_module` in `module-records.zig`. [front-end.md](front-end.md#modules-that-cannot-run) and [runtime-abi.md](runtime-abi.md#modules-that-cannot-run) explain it. `import()` of a module that fails to link is no longer in scope.md's skipped list, and its old example in `examples/skipped` is replaced by `examples/modules/dynamic-import-errors/load-and-link-failures.js`.
-- **Source phase imports (52 tests):** `import source name from "m"` and `import.source("m")`, which node v26 parses and refuses for a JavaScript module with `ERR_SOURCE_PHASE_NOT_DEFINED`. Both parsers read them (`__parse_import_source_binding`, `__parse_import_source_call`), the module linker refuses the declaration as a link error, and `dynamic_import_source` in `module-records.zig` rejects `import.source()` with node's `SyntaxError`. [front-end.md](front-end.md#source-phase-imports) explains it.
-- **Still failing in those folders:** 16 `import-source-specifier-tostring` tests and about 25 `assignment-expression` tests import a module through a computed specifier, which names a module the compiler never saw, as for any computed `import()`; and 7 `import-attributes` tests check `import()`'s second argument, which jsn still ignores (scope.md's skipped list, with its example in `examples/skipped/dynamic-import-errors`).
-- **TypeScript count on a small machine:** the TypeScript test `iteratorSpreadInArray5` spreads an endless iterator. Node ends it with a RangeError on a machine with enough memory, and fails it in CI, so a local run can count one more TypeScript check (2204 of 2273) than CI (2204 of 2272). jsn runs out of time on it either way.
+- **Modules that cannot run (49 tests):** a module that only `import()` or `require` reaches, and that fails to load (a syntax error, a static import of a missing file) or to link (a missing, ambiguous or circular export), made the compile fail. Node rejects the `import()` when it runs, so jsn now does too. [front-end.md](front-end.md#modules-that-cannot-run) and [runtime-abi.md](runtime-abi.md#modules-that-cannot-run) explain it.
+- **Source phase imports (52 tests):** `import source name from "m"` and `import.source("m")`, which node v26 parses and refuses for a JavaScript module with `ERR_SOURCE_PHASE_NOT_DEFINED`. [front-end.md](front-end.md#source-phase-imports) explains it.
+- **TypeScript count on a small machine:** the TypeScript test `iteratorSpreadInArray5` spreads an endless iterator. Node ends it with a RangeError on a machine with enough memory, and fails it in CI, so a local run can count one more TypeScript check than CI. jsn runs out of time on it either way.
 
 ### Batch 2: generators bind their parameters at the call
 
@@ -38,7 +50,7 @@ A generator, async generator, generator method or async generator method evaluat
 
 ### Next steps, in order
 
-1. Check that the CI run on the batch 3 commit is green on every job.
+1. Check that the CI run on the batch 4 commit is green on every job.
 2. Do the next batch, following the method of working, starting with the items listed below.
 
 ### Batch 1
@@ -199,8 +211,10 @@ After the WebSocket and inspector items, the rest of the failing node items are:
 - **http:** a client `req.destroy()` before the response sometimes gives no 'error' event.
 - **fetch:** `https:` URLs fail with NotSupportedError until node:tls exists, and HTTP/2 connections are not supported yet. [fetch.md](fetch.md) lists the departures.
 - **timers:** `start_timer`, `refresh_timer` and a repeating timer's restart in `event-loop.zig` start from `rt.loop_milliseconds`, the clock read at the start of the turn, where node's `insert` reads `getLibuvNow()`, which updates the loop's clock first (`Environment::GetNowUint64`). A timer set after a long stretch of JavaScript in one turn so fires early. The event-loop tests move `rt.loop_milliseconds` by hand, so a fix has to keep that clock from going backwards.
-- **Conformance:** 910 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run. The largest groups on 22 December 2026:
-  - about 450 need sloppy mode in the `noStrict` tests, which run as CommonJS files: a `with` statement, reserved words of strict mode used as names, `delete` of a name, the mapped `arguments` object, assignment to an undeclared name. jsn compiles CommonJS code in strict mode, as [module-formats.md](module-formats.md) says;
-  - about 40 in `language/expressions/dynamic-import` import a module through a computed specifier that names a module the compiler never saw;
-  - 7 in `language/expressions/dynamic-import/import-attributes` check `import()`'s second argument, which jsn ignores; ECMA-262's EvaluateImportCall steps and node's attribute checks would pass them, and `examples/skipped/dynamic-import-errors/import-attribute-errors.js` is ready for them.
+- **Conformance:** 814 JavaScript conformance tests fail. `tmp/compat-conformance/failures.txt` lists them by area after a local run. The groups on 22 December 2026, after batch 4:
+  - 738 are `noStrict` or `raw` tests, which run as CommonJS files and need sloppy mode: a `with` statement (137 in `language/statements/with`), reserved words of strict mode used as names, `delete` of a name, the mapped `arguments` object, assignment to an undeclared name, `this` as the global object in a plain function call, and writes to read-only properties that fail silently. jsn compiles CommonJS code in strict mode, as [module-formats.md](module-formats.md) says, because `commonjs.wrapper_source` puts the module's text inside a function of an ES module. Sloppy mode needs the parsers to track strictness, the analysis to know which functions are sloppy, and the lowering and runtime to follow sloppy rules where they differ. It is one large piece of work rather than many small ones. Whether `with` is left out as a legacy feature is Ashley's call: ECMA-262 does not call it legacy, though MDN marks it deprecated;
+  - 56 in `language/expressions/dynamic-import` import a module through a computed specifier that names a module the compiler never saw;
+  - 10 in `built-ins/Function/prototype/toString` need the function's source text, which jsn does not embed, and 6 more use the Function constructor through the harness;
+  - `language/module-code/verify-dfs.js` and `top-level-await/rejection-order.js` need `import()` to evaluate a module a turn later, after the static graph, as node's loader does (see the rejection order below);
+  - `language/import/import-attributes` checks a static import's attributes, which jsn does not check yet.
 - **Rejection order:** node loads the modules of an `import()` asynchronously, so when several broken modules are loaded at once its rejections can come in another order than jsn's, which rejects them in the order of the calls. [front-end.md](front-end.md#modules-that-cannot-run) records it.

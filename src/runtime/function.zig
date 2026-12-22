@@ -536,6 +536,18 @@ pub fn __default_class_constructor(rt: *Runtime, callee: Value, arguments: []con
 // and new.target, then defines the class's fields on the result, which becomes `this`.
 //
 pub fn super_call(rt: *Runtime, active_function: Value, new_target: Value, arguments: []const Value) Thrown!Value {
+    const result = try super_construct(rt, active_function, new_target, arguments);
+    try initialize_fields(rt, active_function, result);
+    return result;
+}
+
+//
+// The first steps of SuperCall: constructs with the parent of the active function and
+// new.target, and gives the new object without defining the class's fields on it. Compiled
+// `super(...)` binds `this` to the result first, so a second call throws its ReferenceError
+// before any field initializer runs, and then defines the fields with jsn_initialize_fields.
+//
+pub fn super_construct(rt: *Runtime, active_function: Value, new_target: Value, arguments: []const Value) Thrown!Value {
     const parent = try object.get_prototype_of(rt, active_function);
     if (!object.is_constructor(parent)) {
         var message: errors.MessageText = .empty;
@@ -544,9 +556,7 @@ pub fn super_call(rt: *Runtime, active_function: Value, new_target: Value, argum
         errors.append_text(rt, &message, " of anonymous class is not a constructor");
         return errors.throw_built(rt, .type_error, &message);
     }
-    const result = try construct(rt, parent, arguments, new_target);
-    try initialize_fields(rt, active_function, result);
-    return result;
+    return construct(rt, parent, arguments, new_target);
 }
 
 //

@@ -160,3 +160,29 @@ test "a `using` declaration disposes on break, continue, return and a thrown err
     try expect_no_call("{ let a = 1; console.log(a); }\n", "jsn_using_stack");
     try check_allocation_failures(source);
 }
+
+test "an async generator's return of a value awaits it there, and a bare return awaits nothing" {
+    try expect_calls_in_order(
+        "async function* g() { try { return f(); } catch (e) {} }\nclass C { async *m() { return 1; } }\n",
+        &.{ "jsn_call", "jsn_await", "jsn_await" },
+    );
+    try expect_no_call("async function* g() { return; }\nasync function* h() {}\n", "jsn_await");
+    try expect_no_call("function* g() { return 1; }\nasync function h() { return 1; }\n", "jsn_await");
+    try check_allocation_failures("async function* g() { return 1; }\ng().next();\n");
+}
+
+test "a `using` declaration in a for head disposes at the loop's end, and in a for-of head each turn" {
+    try expect_calls_in_order(
+        "for (using a = b, c = d; a; ) { break; }\n",
+        &.{ "jsn_using_stack", "jsn_using_add", "jsn_using_add", "jsn_catch_completion", "jsn_using_dispose" },
+    );
+    try expect_calls_in_order(
+        "for (using a of b) { console.log(a); }\n",
+        &.{ "jsn_get_iterator", "jsn_iterator_step", "jsn_using_stack", "jsn_using_add", "jsn_using_dispose" },
+    );
+    try expect_calls_in_order(
+        "async function f() { for (await using a of b) {} for await (using c of d) {} }\nf();\n",
+        &.{ "jsn_using_stack", "jsn_using_add", "jsn_using_dispose", "jsn_await" },
+    );
+    try check_allocation_failures("for (using a = b; ; ) break;\nfor (using c of d) continue;\nouter: for (using e of f) { for (;;) continue outer; }\n");
+}

@@ -229,6 +229,19 @@ pub export fn jsn_to_property_key(rt: *Runtime, a: Value) callconv(.c) Value {
     return result_of(conversions.to_property_key(rt, a));
 }
 
+//
+// The key of a property reference that is read and then written, as in `base[key] += 1`: checks
+// that `base` is not null or undefined, a TypeError that names the unconverted key as a read
+// does, and then converts `key` with ToPropertyKey once, as GetValue does, so the write that
+// follows uses the same key without converting it again.
+//
+pub export fn jsn_reference_key(rt: *Runtime, base: Value, key: Value) callconv(.c) Value {
+    if (value_module.is_nullish(base)) {
+        return result_of(errors.throw_property_of_nullish(rt, base, key, "read"));
+    }
+    return result_of(conversions.to_property_key(rt, key));
+}
+
 pub export fn jsn_to_string(rt: *Runtime, a: Value) callconv(.c) Value {
     return result_of(conversions.to_string(rt, a));
 }
@@ -252,7 +265,14 @@ pub export fn jsn_get_property(rt: *Runtime, target: Value, key: Value) callconv
     return result_of(__get_property(rt, target, key));
 }
 
+//
+// GetValue of a property reference: the base is checked for undefined and null before the key is
+// converted with ToPropertyKey, so a key's toString does not run for a read that throws.
+//
 pub fn __get_property(rt: *Runtime, target: Value, key: Value) Thrown!Value {
+    if (value_module.is_nullish(target)) {
+        return errors.throw_property_of_nullish(rt, target, key, "read");
+    }
     const property_key = try conversions.to_property_key(rt, key);
     return conversions.get_value_property(rt, target, property_key);
 }
@@ -365,7 +385,18 @@ pub export fn jsn_construct(rt: *Runtime, callee: Value, count: u64, values: u64
 }
 
 pub export fn jsn_super_call(rt: *Runtime, active: Value, new_target: Value, count: u64, values: u64) callconv(.c) Value {
-    return result_of(function.super_call(rt, active, new_target, values_of(count, values)));
+    return result_of(function.super_construct(rt, active, new_target, values_of(count, values)));
+}
+
+//
+// The last step of `super(...)`: once `this` is bound to the object the parent constructor made,
+// runs the class's field initializers on it, as InitializeInstanceElements does.
+//
+pub export fn jsn_initialize_fields(rt: *Runtime, active: Value, this: Value) callconv(.c) Value {
+    function.initialize_fields(rt, active, this) catch {
+        return exception_value;
+    };
+    return undefined_value;
 }
 
 pub export fn jsn_class_create(rt: *Runtime, info: u64, parent: Value, constructor_info: u64, environment: u64) callconv(.c) Value {
@@ -410,7 +441,7 @@ pub export fn jsn_construct_spread(rt: *Runtime, callee: Value, arguments_array:
 }
 
 pub export fn jsn_super_call_spread(rt: *Runtime, active: Value, new_target: Value, arguments_array: Value) callconv(.c) Value {
-    return result_of(function.super_call(rt, active, new_target, __spread_values(arguments_array)));
+    return result_of(function.super_construct(rt, active, new_target, __spread_values(arguments_array)));
 }
 
 pub export fn jsn_copy_data_properties(rt: *Runtime, target: Value, source: Value) callconv(.c) Value {
@@ -683,8 +714,7 @@ pub export fn jsn_module_index_number(rt: *Runtime, module_index: u64) callconv(
 }
 
 pub export fn jsn_dynamic_import(rt: *Runtime, module_index: u64, specifier: Value, options: Value) callconv(.c) Value {
-    _ = options;
-    return result_of(module_records.dynamic_import(rt, module_index, specifier));
+    return result_of(module_records.dynamic_import(rt, module_index, specifier, options));
 }
 
 pub export fn jsn_dynamic_import_source(rt: *Runtime, module_index: u64, specifier: Value, options: Value) callconv(.c) Value {
@@ -715,7 +745,19 @@ pub export fn jsn_iterator_close(rt: *Runtime, record: Value) callconv(.c) Value
     return undefined_value;
 }
 
-pub export fn jsn_iterator_close_on_throw(rt: *Runtime, record: Value) callconv(.c) Value {
+//
+// Closes the iterator in `record` when a destructuring pattern or a for-of loop that uses it ends
+// abruptly with `completion`, which jsn_catch_completion took, as IteratorClose(record, completion)
+// does: after an exception, what return() throws is ignored; after a generator's return
+// completion, what return() throws, or a result that is not an object, is thrown.
+//
+pub export fn jsn_iterator_close_completion(rt: *Runtime, record: Value, completion: Value) callconv(.c) Value {
+    if (value_module.is_object(completion) and object_layout.class_of(completion) == .return_completion) {
+        iteration.close_iterator(rt, record) catch {
+            return exception_value;
+        };
+        return undefined_value;
+    }
     iteration.close_on_throw(rt, record);
     return undefined_value;
 }

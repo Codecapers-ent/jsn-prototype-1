@@ -122,7 +122,7 @@ pub fn coroutine_entry(rt: *Runtime, owner: u64) callconv(coroutine.switch_call)
 pub fn finish_body(rt: *Runtime, owner: Value, kind: u64, completion: Value) void {
     const layout = object_layout.layout_of(CoroutineObject, owner);
     var completion_kind = kind;
-    var value = completion;
+    const value = completion;
     // A generator's parameters threw at its call, before any request: the call throws it.
     if (layout.state == generator_state.starting) {
         assert(completion_kind == transfer_kind.throw);
@@ -141,14 +141,8 @@ pub fn finish_body(rt: *Runtime, owner: Value, kind: u64, completion: Value) voi
             }
         },
         .async_generator => {
-            if (completion_kind == transfer_kind.normal) {
-                if (await_value(rt, value)) |awaited| {
-                    value = awaited;
-                } else |_| {
-                    value = promise.take_exception(rt);
-                    completion_kind = transfer_kind.throw;
-                }
-            }
+            // A `return value` statement has already awaited its value, as compiled code does
+            // it where the statement stands, so the body's completion settles the request as it is.
             layout.state = generator_state.completed;
             if (completion_kind == transfer_kind.@"return") {
                 completion_kind = transfer_kind.normal;

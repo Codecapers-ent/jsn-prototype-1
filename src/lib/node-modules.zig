@@ -542,6 +542,13 @@ pub const global_modules = [_]GlobalModule{
 };
 
 //
+// The path of node:internal/errors, which the compiler compiles into every program whose code
+// calls `import()` or `import.source()`, for the runtime's import attribute checks to make
+// node's errors with.
+//
+pub const internal_errors_path = "node:internal/errors";
+
+//
 // A mask with the bit of every module in global_modules.
 //
 pub const all_global_modules: u64 = (1 << global_modules.len) - 1;

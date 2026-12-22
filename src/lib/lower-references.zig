@@ -95,14 +95,17 @@ pub const MemberReference = struct {
 
 //
 // Appends code that evaluates the assignment target `node`, an Identifier or member expression,
-// into a Reference, using new slots the caller releases. With `convert_key`, a computed key is
-// converted with ToPropertyKey now, so a reference read and then written converts it once.
+// into a Reference, using new slots the caller releases. A computed key is kept as its value, so
+// a plain write converts it with ToPropertyKey only after the right-hand side and the check of the
+// base. With `read_first`, for a reference read and then written such as `base[key] += 1`, an
+// ordinary computed key is converted now, after the check of the base, as GetValue does: once,
+// and before the read, so `null[key] += 1` throws its TypeError before the key's toString runs.
 //
 pub fn evaluate_reference(
     gpa: Allocator,
     function: *FunctionLowering,
     node: NodeIndex,
-    convert_key: bool,
+    read_first: bool,
 ) Allocator.Error!Reference {
     const data = lower_context.node_of(function, node).data;
     if (data == .identifier) {
@@ -127,8 +130,8 @@ pub fn evaluate_reference(
     } else if (lower_expressions.is_private_member(function, fields)) {
         kind = .private;
     }
-    if (convert_key and fields.is_computed) {
-        try call(gpa, function, key, "jsn_to_property_key", &.{key});
+    if (read_first and kind == .ordinary and fields.is_computed) {
+        try call(gpa, function, key, "jsn_reference_key", &.{ object, key });
     }
     assert(object != key);
     return .{
@@ -240,9 +243,11 @@ pub fn target_name(
     function: *const FunctionLowering,
     target: NodeIndex,
 ) lower_expressions.NameSource {
-    const data = lower_context.node_of(function, target).data;
-    if (data == .identifier) {
-        return .{ .static = lower_context.string_of(function, data.identifier) };
+    const node = lower_context.node_of(function, target);
+    // `(f) = function () {}` names no function: a parenthesized target is no IdentifierRef, so
+    // the assignment does no NamedEvaluation.
+    if (node.data == .identifier and !node.is_parenthesized) {
+        return .{ .static = lower_context.string_of(function, node.data.identifier) };
     }
     return .none;
 }

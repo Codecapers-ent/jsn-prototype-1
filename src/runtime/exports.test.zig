@@ -4,6 +4,8 @@
 
 const std = @import("std");
 const exports = @import("exports.zig");
+const iteration = @import("iteration.zig");
+const object = @import("object.zig");
 const promise = @import("promise.zig");
 const string = @import("string.zig");
 const test_runtime = @import("test-runtime.zig");
@@ -114,6 +116,47 @@ test "a saved return completion survives jsn_catch_completion and jsn_rethrow" {
     try testing.expectEqual(exception_value, exports.jsn_catch(rt));
     rt.pending_is_return = 0;
     try testing.expectEqual(n(3), exports.jsn_catch(rt));
+}
+
+test "jsn_iterator_close_completion closes after a return or a throw completion" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const array = try test_runtime.call_value(rt, "Array.of", value_module.undefined_value, &.{n(1)});
+    // A return completion closes the iterator and reports what return() throws.
+    _ = exports.jsn_throw(rt, n(3));
+    rt.pending_is_return = 1;
+    const saved_return = exports.jsn_catch_completion(rt);
+    const values = try test_runtime.call_value(rt, "Array.prototype.values", array, &.{});
+    const record = try iteration.get_iterator(rt, values, false);
+    try testing.expectEqual(value_module.undefined_value, exports.jsn_iterator_close_completion(rt, record, saved_return));
+    // A throw completion closes it and keeps the pending exception.
+    _ = exports.jsn_throw(rt, n(4));
+    const saved_throw = exports.jsn_catch_completion(rt);
+    const other = try iteration.get_iterator(rt, try test_runtime.call_value(rt, "Array.prototype.values", array, &.{}), false);
+    try testing.expectEqual(value_module.undefined_value, exports.jsn_iterator_close_completion(rt, other, saved_throw));
+}
+
+test "jsn_reference_key checks the base, then converts the key once" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const base = try test_runtime.call_value(rt, "Object", value_module.undefined_value, &.{});
+    try testing.expectEqual(object.index_key(1), exports.jsn_reference_key(rt, base, test_runtime.text(rt, "1")));
+    try testing.expect(value_module.is_string(exports.jsn_reference_key(rt, base, n(1.5))));
+    try expect_throws(rt, exports.jsn_reference_key(rt, value_module.null_value, test_runtime.text(rt, "p")));
+    try expect_throws(rt, exports.jsn_reference_key(rt, value_module.undefined_value, base));
+}
+
+test "jsn_initialize_fields runs nothing for a constructor with no field initializer" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const target = try test_runtime.call_value(rt, "Object", value_module.undefined_value, &.{});
+    try testing.expectEqual(value_module.undefined_value, exports.jsn_initialize_fields(rt, test_runtime.lookup(rt, "Object"), target));
 }
 
 fn expect_throws(rt: *@import("runtime-state.zig").Runtime, result: Value) !void {

@@ -1670,7 +1670,8 @@ pub fn __compile_lower_commonjs(
 
 //
 // Lowers the ES module commonjs.wrapper_source writes around the CommonJS module at `path`, with
-// what `analysis` found in it, streaming the module's text from its file again.
+// what `analysis` found in it, streaming the module's text from its file again, and marks the
+// lowered module as CommonJS, which the linker writes into its ModuleInfo flags.
 //
 pub fn __compile_lower_wrapped(
     gpa: Allocator,
@@ -1684,7 +1685,11 @@ pub fn __compile_lower_wrapped(
     defer gpa.free(head);
     const tail = try commonjs.wrapper_tail(gpa, analysis);
     defer gpa.free(tail);
-    return __compile_lower_framed(gpa, load_result, path, worker_settings, head, tail, lowered);
+    const is_lowered = try __compile_lower_framed(gpa, load_result, path, worker_settings, head, tail, lowered);
+    if (is_lowered) {
+        lowered.is_commonjs = true;
+    }
+    return is_lowered;
 }
 
 //
@@ -2097,6 +2102,26 @@ pub fn __compile_load_file_requests(
         });
     }
     try __compile_load_global_modules(gpa, load_result, importer_path, lowered.global_modules);
+    if (lowered.uses_dynamic_import) {
+        try __compile_load_import_errors(gpa, load_result);
+    }
+}
+
+//
+// Adds node:internal/errors to the imports of `load_result`, a module whose code holds an
+// `import()` or `import.source()` call, as a dynamic import, so the module is compiled into the
+// program. The runtime's import attribute checks make their errors with its classes, as node's
+// loader makes ERR_IMPORT_ATTRIBUTE_MISSING and the others with lib/internal/errors.js. The
+// program runs the module only when such a check fails.
+//
+pub fn __compile_load_import_errors(gpa: Allocator, load_result: *LoadResult) Allocator.Error!void {
+    try load_result.imports.ensureUnusedCapacity(gpa, 1);
+    const import_path = try gpa.dupe(u8, node_modules.internal_errors_path);
+    load_result.imports.appendAssumeCapacity(.{
+        .path = import_path,
+        .location = .{ .line = 1, .column = 1 },
+        .is_dynamic = true,
+    });
 }
 
 //

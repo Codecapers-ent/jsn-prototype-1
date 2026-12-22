@@ -1970,25 +1970,30 @@ pub fn append_message_value(rt: *Runtime, text: *Text, value: Value) void {
 }
 
 //
-// V8's NoSideEffectsToString, the text some messages give a value, such as DisposableStack's
-// "x is not a function": a primitive as String gives it (a symbol as Symbol(description)), an
-// error as "name: message", an object whose toString is Object.prototype.toString as
-// #<Constructor>, and any other object as [object Tag]. It reads only data properties, so it
+// V8's NoSideEffectsToMaybeString, the text some messages give a value, such as the key of a
+// property read from null: a primitive as String gives it (a symbol as Symbol(description)), a
+// function as its source, an error as "name: message", and an object whose toString is
+// Object.prototype.toString as #<Constructor>. Returns false, writing nothing, for any other
+// object, which V8 then names some other way or leaves out. It reads only data properties, so it
 // runs no getter and no proxy trap.
 //
-pub fn append_side_effect_free_string(rt: *Runtime, text: *Text, value: Value) void {
+pub fn append_side_effect_free_maybe_string(rt: *Runtime, text: *Text, value: Value) bool {
     if (!value_module.is_object(value)) {
         if (value_module.is_number(value) and value_module.to_number_unchecked(value) == 0) {
-            return append_bytes(rt, text, "0");
+            append_bytes(rt, text, "0");
+            return true;
         }
         if (value_module.is_bigint(value)) {
-            return append_string_units(rt, text, bigint.to_string(rt, value, 10));
+            append_string_units(rt, text, bigint.to_string(rt, value, 10));
+            return true;
         }
-        return append_primitive_text(rt, text, value);
+        append_primitive_text(rt, text, value);
+        return true;
     }
     const class = object_layout.class_of(value);
     if (object.is_callable(value) and class != .proxy) {
-        return append_function_source(rt, text, value);
+        append_function_source(rt, text, value);
+        return true;
     }
     const to_string = __data_property(rt, value, object.key_from_bytes(rt, "toString"));
     const error_to_string = __data_property(rt, runtime_state.intrinsic(rt, .error_prototype), object.key_from_bytes(rt, "toString"));
@@ -2006,7 +2011,7 @@ pub fn append_side_effect_free_string(rt: *Runtime, text: *Text, value: Value) v
         if (has_message) {
             append_string_units(rt, text, message);
         }
-        return;
+        return true;
     }
     const object_to_string = __data_property(rt, runtime_state.intrinsic(rt, .object_prototype), object.key_from_bytes(rt, "toString"));
     if (to_string == object_to_string) {
@@ -2017,10 +2022,23 @@ pub fn append_side_effect_free_string(rt: *Runtime, text: *Text, value: Value) v
                 append_bytes(rt, text, "#<");
                 append_string_units(rt, text, name);
                 append_bytes(rt, text, ">");
-                return;
+                return true;
             }
         }
     }
+    return false;
+}
+
+//
+// V8's NoSideEffectsToString, the text some messages give a value, such as DisposableStack's
+// "x is not a function": what append_side_effect_free_maybe_string writes, else, for an object it
+// has no text for, `[object Tag]` with the object's toStringTag or its kind.
+//
+pub fn append_side_effect_free_string(rt: *Runtime, text: *Text, value: Value) void {
+    if (append_side_effect_free_maybe_string(rt, text, value)) {
+        return;
+    }
+    const class = object_layout.class_of(value);
     append_bytes(rt, text, "[object ");
     const tag = __data_property(rt, value, runtime_state.well_known_symbol(rt, .to_string_tag));
     if (value_module.is_string(tag)) {

@@ -289,19 +289,28 @@ pub fn throw_read_only_assignment(rt: *Runtime, key: Value, target: Value) Throw
 }
 
 //
-// Throws V8's TypeError for reading a property of undefined or null.
+// Throws V8's TypeError for reading ("read") or setting ("set") a property of undefined or null:
+// "Cannot read properties of null (reading 'x')". `key` is a property key, or the value of a
+// computed key not yet converted, which is never converted here, as V8 never runs code to write
+// the message: it is named as NoSideEffectsToMaybeString names it, and left out, with its
+// parentheses, when that gives no text.
 //
 pub fn throw_property_of_nullish(rt: *Runtime, target: Value, key: Value, verb: []const u8) Thrown {
+    assert(std.mem.eql(u8, verb, "read") or std.mem.eql(u8, verb, "set"));
     var message: MessageText = .empty;
     append_text(rt, &message, "Cannot ");
     append_text(rt, &message, verb);
     append_text(rt, &message, " properties of ");
     append_value(rt, &message, target);
-    append_text(rt, &message, " (");
-    append_text(rt, &message, verb);
-    append_text(rt, &message, "ing '");
-    append_key(rt, &message, key);
-    append_text(rt, &message, "')");
+    var named: MessageText = .empty;
+    const gpa = runtime_state.system_allocator(rt);
+    defer named.deinit(gpa);
+    // A property key, a string, a symbol or an array index, names itself the same way.
+    if (inspect.append_side_effect_free_maybe_string(rt, &named, key)) {
+        append_text(rt, &message, if (std.mem.eql(u8, verb, "set")) " (setting '" else " (reading '");
+        append_text(rt, &message, named.items);
+        append_text(rt, &message, "')");
+    }
     return throw_built(rt, .type_error, &message);
 }
 

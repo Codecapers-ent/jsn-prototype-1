@@ -980,20 +980,36 @@ test "__parse_switch_check_using refuses a `using` declaration directly in a cla
     try expectEqual(@as(u32, 1), list.count);
 }
 
-test "__parse_for_statement_is_using refuses a `using` head and reads `using of` as a name" {
+test "__parse_for_using reads a `using` head of a for or for-of statement and reads `using of` as a name" {
     const statement = parse_control_flow.parse_for_statement;
-    const message = "jsn cannot read a `using` declaration in the head of a `for` statement yet. " ++
-        "Declare it in the loop's body.";
-    try expect_parse_error("for (using a of b) ;", statement, 1, 6, message);
-    try expect_parse_error("for (await using a of b) ;", statement, 1, 6, message);
-    try expect_parse_error("for (using a = b;;) ;", statement, 1, 6, message);
+    try expect_parse_error("for (using a in b) ;", statement, 1, 14, "A for-in statement cannot declare a `using` binding.");
+    try expect_parse_error("for (using a;;) ;", statement, 1, 12, "A `using` declaration needs an initializer, `= value`.");
+    try expect_parse_error("for (using a = b, [c] = d;;) ;", statement, 1, 19, "A `using` declaration binds a name, not a pattern.");
     const gpa = std.testing.allocator;
-    const sources = [_][]const u8{ "for (using of b) ;", "for (using.a of b) ;" };
-    for (sources) |source| {
+    const Case = struct { source: []const u8, is_for_of: bool, is_using: bool };
+    const cases = [_]Case{
+        .{ .source = "for (using a of b) ;", .is_for_of = true, .is_using = true },
+        .{ .source = "for (using a = b, c = d; a; ) ;", .is_for_of = false, .is_using = true },
+        .{ .source = "for (using of = b;;) ;", .is_for_of = false, .is_using = true },
+        .{ .source = "for (using of b) ;", .is_for_of = true, .is_using = false },
+        .{ .source = "for (using.a of b) ;", .is_for_of = true, .is_using = false },
+    };
+    for (cases) |case| {
         var fixture: Fixture = undefined;
-        try init_fixture(gpa, &fixture, source);
+        try init_fixture(gpa, &fixture, case.source);
         defer deinit_fixture(gpa, &fixture);
         const node = try statement(gpa, &fixture.parser);
-        try expect(fixture.parser.tree.nodes.items[node].data == .for_of_statement);
+        const data = fixture.parser.tree.nodes.items[node].data;
+        var left: syntax_tree.NodeIndex = undefined;
+        if (case.is_for_of) {
+            try expect(data == .for_of_statement);
+            left = data.for_of_statement.left;
+        } else {
+            try expect(data == .for_statement);
+            left = data.for_statement.init.?;
+        }
+        const left_data = fixture.parser.tree.nodes.items[left].data;
+        try expectEqual(case.is_using, left_data == .variable_declaration and
+            left_data.variable_declaration.kind == .using);
     }
 }

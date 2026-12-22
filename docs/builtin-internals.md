@@ -89,7 +89,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-primordials.zig` | `node:internal/primordials`: JavaScript's built-ins under node's primordial names, taken when the module evaluates. |
 | `node-warnings.zig` | `node:internal/warnings`: the warning line `process.emitWarning` writes on standard error. |
 | `node-diff.zig` | `node:internal/assert/myers_diff` and `node:internal/util/diff`: node's Myers diff and how it is printed. |
-| `node-shared.zig` | The helpers the native globals modules share: classes with WebIDL's enumerable methods and accessors, WeakMap instance state, globals, and node's errors. |
+| `node-shared.zig` | The helpers the native globals modules share: classes with WebIDL's enumerable methods and accessors, WeakMap instance state, globals, and node's errors. `call_map` and `call_weak_map` call the native `Map` and `WeakMap` methods directly, as node's code calls them through primordials such as `SafeMap` and `WeakMapPrototypeGet`, so a program that changes `Map.prototype` does not change the modules' own state. |
 | `node-event-target.zig` | `node:internal/globals/event-target`: the `Event`, `EventTarget` and `CustomEvent` globals. |
 | `node-fetch.zig`, `node-fetch-headers.zig`, `node-fetch-formdata.zig`, `node-fetch-body.zig`, `node-fetch-response.zig`, `node-fetch-data-url.zig`, `node-fetch-formdata-parser.zig`, `node-webidl.zig` | `node:internal/globals/fetch`: undici's `Headers`, `FormData`, `Response`, bodies, MIME types and multipart parser, and the Web IDL conversions behind it, as [fetch.md](fetch.md) explains. |
 | `node-abort.zig` | `node:internal/globals/abort`: the `AbortController` and `AbortSignal` globals. |

@@ -656,6 +656,20 @@ pub fn resolve_export(
     });
     for (module.lowered.local_exports) |entry| {
         if (std.mem.eql(u8, entry.export_name, name)) {
+            // `import * as ns from "m"; export { ns }` re-exports m's namespace object, so it
+            // resolves to that namespace, as `export * as ns from "m"` does, and two modules that
+            // re-export the same namespace through `export *` are not ambiguous.
+            if (entry.global < module.lowered.import_bindings.len) {
+                const import_binding = module.lowered.import_bindings[entry.global];
+                if (import_binding.import_name == null and !import_binding.is_source_phase) {
+                    return .{
+                        .binding = .{
+                            .module = module.request_modules[import_binding.request],
+                            .local = namespace_local,
+                        },
+                    };
+                }
+            }
             return .{
                 .binding = .{
                     .module = module_index,

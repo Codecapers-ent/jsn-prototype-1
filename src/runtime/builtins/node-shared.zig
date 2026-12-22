@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const array = @import("../array.zig");
+const collections = @import("collections.zig");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
@@ -142,7 +143,9 @@ pub fn make_map(rt: *Runtime) Thrown!Value {
 
 //
 // Calls the WeakMap prototype method `name` on `map` with `arguments` and returns what it
-// returns, as the JavaScript module called the map it held.
+// returns, as the JavaScript module called the map it held. node's lib/ reaches its maps
+// through primordials (SafeWeakMap and WeakMapPrototypeGet), which a program cannot change, so
+// this calls the built-in method itself, never what WeakMap.prototype holds now.
 //
 pub fn call_weak_map(
     rt: *Runtime,
@@ -152,15 +155,23 @@ pub fn call_weak_map(
 ) Thrown!Value {
     assert(name.len > 0);
     assert(value_module.is_object(map));
-    const prototype = runtime_state.intrinsic(rt, .weak_map_prototype);
-    const method = try object.get_property(rt, prototype, define.key_of(rt, name));
-    assert(value_module.is_object(method));
-    return function.call(rt, method, map, arguments);
+    const methods = [_]struct { name: []const u8, body: *const define.NativeBody }{
+        .{ .name = "get", .body = collections.weak_map_get },
+        .{ .name = "set", .body = collections.weak_map_set },
+        .{ .name = "has", .body = collections.weak_map_has },
+        .{ .name = "delete", .body = collections.weak_map_delete },
+    };
+    for (methods) |method| {
+        if (std.mem.eql(u8, method.name, name)) {
+            return call_primordial(rt, method.body, map, arguments);
+        }
+    }
+    unreachable;
 }
 
 //
 // Calls the Map prototype method `name` on `map` with `arguments` and returns what it
-// returns.
+// returns, the built-in method itself, as node's primordials (SafeMap) call it.
 //
 pub fn call_map(
     rt: *Runtime,
@@ -170,10 +181,42 @@ pub fn call_map(
 ) Thrown!Value {
     assert(name.len > 0);
     assert(value_module.is_object(map));
-    const prototype = runtime_state.intrinsic(rt, .map_prototype);
-    const method = try object.get_property(rt, prototype, define.key_of(rt, name));
-    assert(value_module.is_object(method));
-    return function.call(rt, method, map, arguments);
+    const methods = [_]struct { name: []const u8, body: *const define.NativeBody }{
+        .{ .name = "get", .body = collections.map_get },
+        .{ .name = "set", .body = collections.map_set },
+        .{ .name = "has", .body = collections.map_has },
+        .{ .name = "delete", .body = collections.map_delete },
+        .{ .name = "clear", .body = collections.map_clear },
+        .{ .name = "forEach", .body = collections.map_for_each },
+        .{ .name = "entries", .body = collections.map_entries },
+        .{ .name = "keys", .body = collections.map_keys },
+        .{ .name = "values", .body = collections.map_values },
+    };
+    for (methods) |method| {
+        if (std.mem.eql(u8, method.name, name)) {
+            return call_primordial(rt, method.body, map, arguments);
+        }
+    }
+    unreachable;
+}
+
+//
+// Runs the built-in method `body` with `this` and `arguments`, as calling its function object
+// would, without reading the function from a prototype a program can change.
+//
+pub fn call_primordial(
+    rt: *Runtime,
+    body: *const define.NativeBody,
+    this: Value,
+    arguments: []const Value,
+) Thrown!Value {
+    const call: define.NativeCall = .{
+        .callee = value_module.undefined_value,
+        .this = this,
+        .arguments = arguments,
+        .new_target = value_module.undefined_value,
+    };
+    return body(rt, &call);
 }
 
 //

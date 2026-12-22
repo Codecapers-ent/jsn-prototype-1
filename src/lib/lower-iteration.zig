@@ -177,8 +177,22 @@ pub fn lower_for_each(
     if (scope != no_index) {
         try __lower_for_each_iteration_scope(gpa, function, scope, target.pattern);
     }
-    try lower_patterns.bind_pattern(gpa, function, target.pattern, value, target.mode);
-    try lower_statements.lower_statement(gpa, function, body);
+    if (lower_statements.using_kind_of(function, left)) |using_kind| {
+        var first_await: ?NodeIndex = null;
+        if (using_kind == .@"await using") {
+            first_await = left;
+        }
+        const iteration: UsingIteration = .{
+            .target = target,
+            .kind = using_kind,
+            .value = value,
+            .body = body,
+        };
+        try lower_statements.lower_using_region(gpa, function, first_await, iteration, __lower_using_iteration);
+    } else {
+        try lower_patterns.bind_pattern(gpa, function, target.pattern, value, target.mode);
+        try lower_statements.lower_statement(gpa, function, body);
+    }
     try jump(gpa, function, step_label);
     lower_statements.pop_control(gpa, function);
     function.handler = outer_handler;
@@ -194,6 +208,48 @@ pub fn lower_for_each(
         lower_statements.close_scope(function, scope, scope_mark);
     }
     release_slots(function, mark);
+}
+
+//
+// One iteration of a for-of statement whose head declares a `using` or `await using` binding, for
+// __lower_using_iteration.
+//
+pub const UsingIteration = struct {
+    //
+    // The binding and how it is bound.
+    //
+    target: ForEachTarget,
+
+    //
+    // `using` or `await using`.
+    //
+    kind: syntax_tree.VariableKind,
+
+    //
+    // The slot that holds the iteration's value.
+    //
+    value: ir.Slot,
+
+    //
+    // The loop's body.
+    //
+    body: NodeIndex,
+};
+
+//
+// Appends the body of the using region of one iteration of a for-of statement whose head declares
+// a `using` or `await using` binding: the value added to the region's stack, the binding and the
+// loop's body, so the value is disposed of at the end of each iteration, however it ends, before
+// the loop goes on, breaks or closes its iterator.
+//
+pub fn __lower_using_iteration(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    iteration: UsingIteration,
+) Allocator.Error!void {
+    try lower_statements.__lower_variable_declaration_add_using(gpa, function, iteration.kind, iteration.value);
+    try lower_patterns.bind_pattern(gpa, function, iteration.target.pattern, iteration.value, iteration.target.mode);
+    try lower_statements.lower_statement(gpa, function, iteration.body);
 }
 
 //

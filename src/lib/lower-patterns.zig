@@ -317,8 +317,10 @@ pub fn bind_array_pattern(
 
 //
 // Appends, at `label`, the code an exception goes to while an iterator in `record` is in use: it
-// takes the exception (or a generator's return completion), closes the iterator ignoring what
-// return() throws, and throws the completion on to the current handler.
+// takes the exception (or a generator's return completion) and closes the iterator, as
+// IteratorClose does with that completion: after an exception what return() throws is ignored,
+// and after a generator's return completion what return() throws, or a result of return() that is
+// not an object, is thrown instead. Then it throws the completion on to the current handler.
 //
 pub fn emit_close_on_throw(
     gpa: Allocator,
@@ -330,7 +332,7 @@ pub fn emit_close_on_throw(
     const saved = new_slot(function);
     try place(gpa, function, label);
     try call_infallible(gpa, function, saved, "jsn_catch_completion", &.{});
-    try call_infallible(gpa, function, null, "jsn_iterator_close_on_throw", &.{record});
+    try call(gpa, function, null, "jsn_iterator_close_completion", &.{ record, saved });
     try call(gpa, function, null, "jsn_rethrow", &.{saved});
     release_slots(function, mark);
 }

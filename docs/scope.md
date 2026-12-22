@@ -195,7 +195,6 @@ Parts of a module that jsn has otherwise, not done yet but planned, unlike the f
 | Locale data for languages other than English | It would put large data in every executable. `Intl` and the `toLocaleString` family give node's English (`en-US`) output for every locale, as [intl.md](intl.md) explains. `Intl.Locale`, which only describes tags, knows every locale. |
 | `Function.prototype.toString` giving a function's source text | CLAUDE.md bans JavaScript and TypeScript source text in a compiled program, and carrying it would put the text of every function into the executable. It gives a placeholder such as `function name() { [native code] }`, so the 10 Test262 tests under `Function/prototype/toString` that compare source text and the TypeScript test `additionOperatorWithAnyAndEveryType` stay failures. |
 | `Atomics.waitAsync` settling in node's order | Node settles a waiter in a task that runs after the due timers, so its promise settles later than jsn's, which settles in a microtask. |
-| `import()` with import attributes | jsn reads `with { type: "json" }` only in static imports. `import()` ignores its second argument. |
 | The depth at which deep recursion overflows | jsn throws the same `RangeError` as node, but its frames are a different size, so it throws after a different number of calls. |
 | Node's report of an uncaught error or a crash | It holds the absolute file path, source lines and node's version, so the smoke tests leave it out of the comparison. The exit code is still compared. |
 | Windows on aarch64 | Not a target yet. |

@@ -2024,14 +2024,26 @@ test "__write_program_module patches aarch64 branches, pages and page offsets" {
 // each with its own bit, and gives 0 for any other module.
 //
 test "module_flags marks async modules and modules that define globals" {
-    try testing.expectEqual(@as(u64, 0), linker.module_flags(false, "/work/main.js"));
-    try testing.expectEqual(linker.module_flag_async, linker.module_flags(true, "/work/main.js"));
-    try testing.expectEqual(linker.module_flag_globals, linker.module_flags(false, "node:internal/globals/abort"));
+    try testing.expectEqual(@as(u64, 0), linker.module_flags(false, false, "/work/main.js"));
+    try testing.expectEqual(linker.module_flag_async, linker.module_flags(true, false, "/work/main.js"));
+    try testing.expectEqual(linker.module_flag_globals, linker.module_flags(false, false, "node:internal/globals/abort"));
     try testing.expectEqual(
         linker.module_flag_async | linker.module_flag_globals,
-        linker.module_flags(true, "node:internal/globals/abort"),
+        linker.module_flags(true, false, "node:internal/globals/abort"),
     );
-    try testing.expectEqual(@as(u64, 0), linker.module_flags(false, "node:events"));
+    try testing.expectEqual(@as(u64, 0), linker.module_flags(false, false, "node:events"));
+}
+
+//
+// Checks module_flags marks a module compiled from a CommonJS file with its own bit, beside the
+// bit of top-level await.
+//
+test "module_flags marks CommonJS modules" {
+    try testing.expectEqual(linker.module_flag_commonjs, linker.module_flags(false, true, "/work/main.cjs"));
+    try testing.expectEqual(
+        linker.module_flag_async | linker.module_flag_commonjs,
+        linker.module_flags(true, true, "/work/main.cjs"),
+    );
 }
 
 //

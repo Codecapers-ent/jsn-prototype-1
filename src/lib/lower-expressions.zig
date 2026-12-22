@@ -1019,11 +1019,44 @@ pub fn lower_callee(
             try emit_member_get(gpa, function, is_super, is_private, this, key, callee);
             release_slots(function, mark);
         },
+        .chain_expression => |inner| {
+            if (lower_context.node_of(function, inner).data != .member_expression) {
+                try lower_expression(gpa, function, node, callee);
+                try constant(gpa, function, this, values.undefined_value);
+                return;
+            }
+            try __lower_callee_chain(gpa, function, inner, callee, this);
+        },
         else => {
             try lower_expression(gpa, function, node, callee);
             try constant(gpa, function, this, values.undefined_value);
         },
     }
+}
+
+//
+// Appends the callee of a call whose callee is an optional chain that ends in a member, as in
+// `(a?.b)()`: a parenthesized expression keeps the chain's Reference, so the call gets the
+// member's object as `this`. When the chain short-circuits, the callee and `this` are undefined.
+//
+pub fn __lower_callee_chain(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    inner: NodeIndex,
+    callee: ir.Slot,
+    this: ir.Slot,
+) Allocator.Error!void {
+    const saved = function.optional_label;
+    defer function.optional_label = saved;
+    const short_circuit = new_label(function);
+    const done = new_label(function);
+    function.optional_label = short_circuit;
+    try lower_callee(gpa, function, inner, callee, this);
+    try jump(gpa, function, done);
+    try place(gpa, function, short_circuit);
+    try constant(gpa, function, callee, values.undefined_value);
+    try constant(gpa, function, this, values.undefined_value);
+    try place(gpa, function, done);
 }
 
 //
@@ -1340,6 +1373,7 @@ pub fn lower_import_call(
         try lower_require_index(gpa, function, fields, destination);
         return;
     }
+    function.module.uses_dynamic_import = true;
     const mark = slot_mark(function);
     const index = new_slot(function);
     const specifier = new_slot(function);

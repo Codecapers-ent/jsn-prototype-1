@@ -5,12 +5,14 @@
 //
 
 const std = @import("std");
+const array = @import("array.zig");
 const async_function = @import("async-function.zig");
 const conversions = @import("conversions.zig");
 const define = @import("builtins/define.zig");
 const errors = @import("errors.zig");
 const function = @import("function.zig");
 const gc = @import("gc.zig");
+const import_attributes = @import("import-attributes.zig");
 const inspect = @import("inspect.zig");
 const module_namespace = @import("module-namespace.zig");
 const object = @import("object.zig");
@@ -52,6 +54,12 @@ pub const ModuleRecord = struct {
     // Its evaluation status.
     //
     status: Status = .linked,
+
+    //
+    // The state of its job in node's ES module loader cache, which decides whether an `import()`
+    // checks its import attributes (import-attributes.zig).
+    //
+    job: import_attributes.Job = .none,
 
     //
     // [[DFSIndex]] and [[DFSAncestorIndex]] of InnerModuleEvaluation.
@@ -615,10 +623,37 @@ pub fn module_index_number(rt: *Runtime, index: u64) Value {
 }
 
 //
-// import(): a promise for the namespace of a compiled-in module, after evaluating it; a rejected
-// promise for a specifier that names no compiled-in module.
+// import(): a promise for the namespace of a compiled-in module, after evaluating it. The promise
+// rejects with what reading the import attributes of `options` throws, then for a specifier that
+// names no compiled-in module, then with what node's loader throws for the attributes.
 //
-pub fn dynamic_import(rt: *Runtime, index: u64, specifier: Value) Thrown!Value {
+pub fn dynamic_import(rt: *Runtime, index: u64, specifier: Value, options: Value) Thrown!Value {
+    const attributes = import_attributes.read_import_attributes(rt, options) catch {
+        return rejected_promise(rt);
+    };
+    return dynamic_import_with(rt, index, specifier, attributes);
+}
+
+//
+// Returns a promise rejected with the pending exception, which it takes.
+//
+pub fn rejected_promise(rt: *Runtime) Value {
+    const reason = promise.take_exception(rt);
+    const result = promise.create_intrinsic_promise(rt);
+    promise.reject_promise(rt, result, reason);
+    return result;
+}
+
+//
+// import() of module `index` with the import attributes `attributes` already read, as
+// import_attributes.read_import_attributes gives them.
+//
+pub fn dynamic_import_with(rt: *Runtime, index: u64, specifier: Value, attributes: Value) Thrown!Value {
+    if (index != missing_module) {
+        import_attributes.load_module(rt, index, attributes, .evaluation) catch {
+            return rejected_promise(rt);
+        };
+    }
     const result = promise.create_intrinsic_promise(rt);
     if (index == missing_module) {
         var message: errors.MessageText = .empty;
@@ -649,15 +684,21 @@ pub fn dynamic_import(rt: *Runtime, index: u64, specifier: Value) Thrown!Value {
 //
 // import.source(): the source phase import of a module, a promise for its source object. No
 // module jsn compiles has one, as node gives none for a JavaScript module, so the promise rejects:
-// with the TypeError import() gives for a specifier that names no compiled-in module, with the
+// with the TypeError import() gives for a specifier that names no compiled-in module, with what
+// node's loader throws for its import attributes, of which a source phase import has none (so a
+// JSON module rejects with ERR_IMPORT_ATTRIBUTE_MISSING), with the
 // error of a module that could not be loaded, or otherwise with node's ERR_SOURCE_PHASE_NOT_DEFINED
 // SyntaxError. A module that loaded but could not be linked rejects with that SyntaxError too,
 // since a source phase import does not link the module. The module is never evaluated.
 //
 pub fn dynamic_import_source(rt: *Runtime, index: u64, specifier: Value) Thrown!Value {
+    const attributes = array.create_array(rt, 0);
     if (index == missing_module) {
-        return dynamic_import(rt, index, specifier);
+        return dynamic_import_with(rt, index, specifier, attributes);
     }
+    import_attributes.load_module(rt, index, attributes, .source) catch {
+        return rejected_promise(rt);
+    };
     const module = info_of(rt, index);
     const result = promise.create_intrinsic_promise(rt);
     var reason: Value = undefined_value;

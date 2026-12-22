@@ -81,6 +81,12 @@ pub const module_flag_failed_syntax: u64 = 1 << 3;
 pub const module_flag_failed_link: u64 = 1 << 4;
 
 //
+// The ModuleInfo flag bit of a module compiled from a CommonJS file, which node runs with its
+// CommonJS loader rather than its ES module loader.
+//
+pub const module_flag_commonjs: u64 = 1 << 5;
+
+//
 // The flag bits of a module that cannot run. Such a module has no code: its instantiate_info and
 // body_info are zero, it requests and exports nothing, and its failure message says why.
 //

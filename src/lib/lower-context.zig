@@ -198,6 +198,13 @@ pub const ModuleLowering = struct {
     // module's code names, so the compiler compiles them into the program.
     //
     global_modules: u64 = 0,
+
+    //
+    // Whether the module's code holds an `import()` or `import.source()` call, whose import
+    // attributes the runtime checks with node's errors, so the compiler compiles in
+    // node:internal/errors.
+    //
+    uses_dynamic_import: bool = false,
 };
 
 //
