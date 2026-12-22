@@ -1377,7 +1377,9 @@ pub fn __compile_load_file_lower(
         .json => {},
     }
     // A JSON module (`with { type: "json" }`) is the module `export default (<the JSON text>);`:
-    // JSON text is a JavaScript expression with the same value.
+    // JSON text is a JavaScript expression with the same value. Text that is not JSON fails to
+    // load, as node's JSON.parse of it throws a SyntaxError when it loads the module, even text
+    // that is a JavaScript expression, such as `{ a: 0 }`.
     const source = json_module_source(gpa, reader) catch |err| {
         switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -1386,7 +1388,20 @@ pub fn __compile_load_file_lower(
         return false;
     };
     defer gpa.free(source);
-    return __compile_lower_source(gpa, load_result, load_job.path, worker_settings, source, false, lowered);
+    const text = source[json_module_prefix.len .. source.len - json_module_suffix.len];
+    if (try json_text_error(gpa, text)) |location| {
+        load_result.diagnostic = .{
+            .location = location,
+            .message = "This JSON module is not valid JSON, so it cannot be imported.",
+        };
+        load_result.outcome = .invalid_syntax;
+        return false;
+    }
+    // JSON.parse makes a "__proto__" key an own property, where an object literal's
+    // `"__proto__": v` sets the object's prototype, so each such key becomes `["__proto__"]`.
+    const literal = try json_module_bracket_proto_keys(gpa, source, json_module_prefix.len, source.len - json_module_suffix.len);
+    defer if (literal.ptr != source.ptr) gpa.free(literal);
+    return __compile_lower_source(gpa, load_result, load_job.path, worker_settings, literal, false, lowered);
 }
 
 //
@@ -1974,13 +1989,139 @@ pub fn __compile_load_file_read_source(
 fn json_module_source(gpa: Allocator, reader: *std.Io.Reader) (Allocator.Error || error{ReadFailed})![]u8 {
     var source: std.Io.Writer.Allocating = .init(gpa);
     errdefer source.deinit();
-    source.writer.writeAll("export default (") catch return error.OutOfMemory;
+    source.writer.writeAll(json_module_prefix) catch return error.OutOfMemory;
     _ = reader.streamRemaining(&source.writer) catch |err| switch (err) {
         error.ReadFailed => return error.ReadFailed,
         error.WriteFailed => return error.OutOfMemory,
     };
-    source.writer.writeAll("\n);\n") catch return error.OutOfMemory;
+    source.writer.writeAll(json_module_suffix) catch return error.OutOfMemory;
     return source.toOwnedSlice();
+}
+
+//
+// The text json_module_source writes before a JSON file's text.
+//
+pub const json_module_prefix = "export default (";
+
+//
+// The text json_module_source writes after a JSON file's text.
+//
+pub const json_module_suffix = "\n);\n";
+
+//
+// Returns the JSON module source `source`, whose JSON text runs from `text_start` to `text_end`
+// and is valid JSON, with every object key whose value is "__proto__", however it is escaped, written as the
+// computed key `["__proto__"]`. JSON.parse gives such a key an own property, as node does for a
+// JSON module, but in an object literal `"__proto__": v` sets the prototype, which ECMA-262's
+// __proto__ setter rule decides by the key's value, not its spelling. Returns `source` itself when
+// no key needs it, or new memory the caller owns.
+//
+pub fn json_module_bracket_proto_keys(gpa: Allocator, source: []const u8, text_start: usize, text_end: usize) Allocator.Error![]const u8 {
+    var start = text_start;
+    if (std.mem.startsWith(u8, source[start..text_end], "\xef\xbb\xbf")) {
+        start += 3;
+    }
+    const text = source[start..text_end];
+    var keys: std.ArrayList(usize) = .empty;
+    defer keys.deinit(gpa);
+    var states: std.ArrayList(JsonPlace) = .empty;
+    defer states.deinit(gpa);
+    var scanner = std.json.Scanner.initCompleteInput(gpa, text);
+    defer scanner.deinit();
+    while (true) {
+        const before = scanner.cursor;
+        const token = scanner.nextAlloc(gpa, .alloc_if_needed) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return source,
+        };
+        switch (token) {
+            .end_of_document => break,
+            .object_begin => try states.append(gpa, .key),
+            .array_begin => try states.append(gpa, .element),
+            .object_end, .array_end => {
+                _ = states.pop();
+                json_value_done(states.items);
+            },
+            .string, .allocated_string => |value| {
+                defer if (token == .allocated_string) gpa.free(value);
+                if (states.items.len > 0 and states.items[states.items.len - 1] == .key) {
+                    states.items[states.items.len - 1] = .value;
+                    if (std.mem.eql(u8, value, "__proto__")) {
+                        const quote = std.mem.indexOfScalarPos(u8, text, before, '"') orelse return source;
+                        try keys.append(gpa, start + quote);
+                        try keys.append(gpa, start + scanner.cursor);
+                    }
+                } else {
+                    json_value_done(states.items);
+                }
+            },
+            else => json_value_done(states.items),
+        }
+    }
+    if (keys.items.len == 0) {
+        return source;
+    }
+    var result: std.ArrayList(u8) = .empty;
+    errdefer result.deinit(gpa);
+    try result.ensureTotalCapacity(gpa, source.len + keys.items.len);
+    var copied: usize = 0;
+    for (keys.items, 0..) |offset, index| {
+        result.appendSliceAssumeCapacity(source[copied..offset]);
+        result.appendAssumeCapacity(if (index % 2 == 0) '[' else ']');
+        copied = offset;
+    }
+    result.appendSliceAssumeCapacity(source[copied..]);
+    return result.toOwnedSlice(gpa);
+}
+
+//
+// Where json_module_bracket_proto_keys is inside one object or array: before a key, before the
+// key's value, or among an array's elements. It needs to know which strings are keys.
+//
+const JsonPlace = enum { key, value, element };
+
+//
+// Marks that a value has ended inside the innermost of `states`, so an object next expects a key.
+//
+fn json_value_done(states: []JsonPlace) void {
+    if (states.len > 0 and states[states.len - 1] == .value) {
+        states[states.len - 1] = .key;
+    }
+}
+
+//
+// Returns where JSON text `text` stops being JSON, as JSON.parse reads it (a byte order mark at
+// the start is skipped, as node strips one from a JSON module), or null when it is one JSON value
+// with only whitespace around it. Lines and columns count from 1.
+//
+pub fn json_text_error(gpa: Allocator, text: []const u8) Allocator.Error!?diagnostic_module.SourceLocation {
+    var start: usize = 0;
+    if (std.mem.startsWith(u8, text, "\xef\xbb\xbf")) {
+        start = 3;
+    }
+    var scanner = std.json.Scanner.initCompleteInput(gpa, text[start..]);
+    defer scanner.deinit();
+    while (true) {
+        const token = scanner.next() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => break,
+        };
+        if (token == .end_of_document) {
+            return null;
+        }
+    }
+    const offset = @min(start + scanner.cursor, text.len);
+    var line: u32 = 1;
+    var column: u32 = 1;
+    for (text[0..offset]) |byte| {
+        if (byte == '\n') {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+    }
+    return .{ .line = line, .column = column };
 }
 
 //

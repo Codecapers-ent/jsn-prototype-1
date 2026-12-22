@@ -126,6 +126,12 @@ pub const BindingKind = enum {
     // `super(...)`.
     //
     active_function,
+
+    //
+    // The object a `with` statement looks names up in, its expression's value converted to an
+    // object, set before its body runs.
+    //
+    with_object,
 };
 
 //
@@ -245,6 +251,11 @@ pub const ScopeKind = enum {
     // A class static block, which runs as a function of its own.
     //
     static_block,
+
+    //
+    // The body of a `with` statement, whose one binding is the object it looks names up in.
+    //
+    with,
 };
 
 //
@@ -319,6 +330,15 @@ pub const Analysis = struct {
     node_map: []u32,
 
     //
+    // For each node of the tree, by index: for an Identifier that refers to a name from inside a
+    // `with` statement's body, the innermost such `with` scope between it and the scope that
+    // declares the name (or the module, for a name no scope declares), whose object the name is
+    // looked up in first; no_index otherwise. with_object_of gives the scope's object binding,
+    // and next_with the next `with` scope out.
+    //
+    with_map: []u32,
+
+    //
     // How many imported bindings the module has: their placeholder global ids are 0 to
     // import_count - 1, in source order.
     //
@@ -388,6 +408,7 @@ pub fn analyse_module(
         .scopes = .empty,
         .bindings = .empty,
         .node_map = &.{},
+        .with_map = &.{},
         .import_count = 0,
         .global_count = 0,
         .namespace_global = 0,
@@ -396,6 +417,8 @@ pub fn analyse_module(
     errdefer deinit_analysis(gpa, analysis);
     analysis.node_map = try gpa.alloc(u32, tree.nodes.items.len);
     @memset(analysis.node_map, no_index);
+    analysis.with_map = try gpa.alloc(u32, tree.nodes.items.len);
+    @memset(analysis.with_map, no_index);
 
     var analyser: Analyser = .{
         .analysis = analysis,
@@ -428,6 +451,7 @@ pub fn deinit_analysis(gpa: Allocator, analysis: *Analysis) void {
     analysis.scopes.deinit(gpa);
     analysis.bindings.deinit(gpa);
     gpa.free(analysis.node_map);
+    gpa.free(analysis.with_map);
     analysis.* = undefined;
 }
 
@@ -884,6 +908,7 @@ pub fn declare_var_names(
         },
         .while_statement => |fields| try declare_var_names(gpa, analyser, fields.body),
         .do_while_statement => |fields| try declare_var_names(gpa, analyser, fields.body),
+        .with_statement => |fields| try declare_var_names(gpa, analyser, fields.body),
         .labeled_statement => |fields| try declare_var_names(gpa, analyser, fields.body),
         .try_statement => |fields| {
             try declare_var_names(gpa, analyser, fields.block);
@@ -1035,11 +1060,81 @@ pub fn resolve_reference(
             binding = try function_value_binding(gpa, analyser, function, .arguments_object);
         }
     }
+    try __resolve_reference_note_with(analyser, identifier, binding);
     if (binding == no_index) {
         return;
     }
     analyser.analysis.node_map[identifier] = binding;
     use_binding(analyser, binding);
+}
+
+//
+// Records in with_map the innermost `with` scope between the current scope and the scope of
+// `binding` (the module for no_index, a name no scope declares), and marks the object binding of
+// every such `with` scope used, since the reference reads each of them, as ECMA-262's
+// ResolveBinding asks each object environment from the innermost out.
+//
+pub fn __resolve_reference_note_with(analyser: *Analyser, identifier: NodeIndex, binding: u32) Allocator.Error!void {
+    const analysis = analyser.analysis;
+    var target: u32 = no_index;
+    if (binding != no_index) {
+        target = analysis.bindings.items[binding].scope;
+    }
+    var scope = analyser.scope;
+    while (scope != no_index and scope != target) : (scope = analysis.scopes.items[scope].parent) {
+        if (analysis.scopes.items[scope].kind != .with) {
+            continue;
+        }
+        if (analysis.with_map[identifier] == no_index) {
+            analysis.with_map[identifier] = scope;
+        }
+        use_binding(analyser, with_object_of(analysis, scope));
+    }
+}
+
+//
+// Returns the object binding of the `with` scope `scope`, its only binding.
+//
+pub fn with_object_of(analysis: *const Analysis, scope: u32) u32 {
+    const record = analysis.scopes.items[scope];
+    assert(record.kind == .with);
+    const binding = record.first_binding;
+    assert(binding != no_index);
+    assert(analysis.bindings.items[binding].kind == .with_object);
+    return binding;
+}
+
+//
+// Returns the next `with` scope out from `scope`, stopping before the scope `target` (no_index for
+// none), or no_index when there is none.
+//
+pub fn next_with(analysis: *const Analysis, scope: u32, target: u32) u32 {
+    var current = analysis.scopes.items[scope].parent;
+    while (current != no_index and current != target) : (current = analysis.scopes.items[current].parent) {
+        if (analysis.scopes.items[current].kind == .with) {
+            return current;
+        }
+    }
+    return no_index;
+}
+
+//
+// Analyses a `with` statement: its object in the current scope, then its body in a `with` scope
+// holding the object binding, which is set before the body runs.
+//
+pub fn analyse_with(
+    gpa: Allocator,
+    analyser: *Analyser,
+    node: NodeIndex,
+    fields: syntax_tree.With,
+) Allocator.Error!void {
+    try analyse_node(gpa, analyser, fields.object);
+    const scope = try open_scope(gpa, analyser, .with, node);
+    analyser.analysis.node_map[node] = scope;
+    const binding = try add_binding(gpa, analyser, "", .with_object, node);
+    analyser.analysis.bindings.items[binding].initialized_after = fields.object;
+    try analyse_node(gpa, analyser, fields.body);
+    close_scope(analyser);
 }
 
 //
@@ -1254,6 +1349,7 @@ pub fn analyse_node(
             }
         },
         .catch_clause => |fields| try analyse_catch(gpa, analyser, node_index, fields),
+        .with_statement => |fields| try analyse_with(gpa, analyser, node_index, fields),
         .while_statement => |fields| {
             try analyse_node(gpa, analyser, fields.test_expression);
             try analyse_node(gpa, analyser, fields.body);

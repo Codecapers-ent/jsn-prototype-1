@@ -58,7 +58,7 @@ statement                 = block_statement | variable_statement | empty_stateme
                           | while_statement | for_statement | for_in_statement | for_of_statement
                           | continue_statement | break_statement | return_statement
                           | switch_statement | labeled_statement | throw_statement
-                          | try_statement | debugger_statement ;
+                          | try_statement | debugger_statement | with_statement ;
 
 block_statement           = "{" , { statement_list_item } , "}" ;
 variable_statement        = "var" , variable_declaration_list , ";" ;
@@ -84,6 +84,8 @@ expression_statement      = expression , ";" ;
 if_statement              = "if" , "(" , expression , ")" , statement , [ "else" , statement ] ;
 do_while_statement        = "do" , statement , "while" , "(" , expression , ")" , [ ";" ] ;
 while_statement           = "while" , "(" , expression , ")" , statement ;
+(* Non-strict code only; strict-mode.md explains how a with statement's body looks names up. *)
+with_statement            = "with" , "(" , expression , ")" , statement ;
 for_statement             = "for" , "(" , [ for_initializer ] , ";" , [ expression ] , ";" ,
                             [ expression ] , ")" , statement ;
 for_initializer           = ( "var" | "let" | "const" ) , variable_declaration_list

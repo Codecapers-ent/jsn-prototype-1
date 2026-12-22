@@ -167,6 +167,8 @@ pub fn initialize_scope_values(
                 }
             },
             .import_binding, .this_value, .new_target, .home_object, .active_function => {},
+            // lower_with sets the object as soon as the scope opens.
+            .with_object => {},
         }
         if (value) |first| {
             var slot = &undefined_slot;
@@ -479,6 +481,7 @@ pub fn lower_statement(
         .try_statement => |fields| try lower_try(gpa, function, fields),
         .while_statement => |fields| try lower_while(gpa, function, fields),
         .do_while_statement => |fields| try lower_do_while(gpa, function, fields),
+        .with_statement => |fields| try lower_with(gpa, function, node, fields),
         .for_statement => |fields| try lower_for(gpa, function, node, fields),
         .for_in_statement => |fields| try lower_iteration.lower_for_in(gpa, function, node, fields),
         .for_of_statement => |fields| try lower_iteration.lower_for_of(gpa, function, node, fields),
@@ -550,7 +553,17 @@ pub fn lower_variable_declaration(
         const mark = slot_mark(function);
         const declaration = lower_context.node_of(function, declarator).data.variable_declarator;
         const value = new_slot(function);
-        if (declaration.init) |init| {
+        const is_with_name = mode == .assign and
+            lower_context.node_of(function, declaration.id).data == .identifier and
+            function.module.analysis.with_map[declaration.id] != no_index;
+        if (declaration.init != null and is_with_name) {
+            // Inside a `with` statement the name is looked up before the initializer runs, as
+            // ECMA-262's ResolveBinding comes first, and the value goes where it found the name.
+            const reference = try lower_references.evaluate_reference(gpa, function, declaration.id);
+            const name = lower_references.target_name(function, declaration.id);
+            try lower_expressions.lower_named_expression(gpa, function, declaration.init.?, value, name);
+            try lower_references.put_reference(gpa, function, reference, value);
+        } else if (declaration.init) |init| {
             const name = lower_references.target_name(function, declaration.id);
             try lower_expressions.lower_named_expression(gpa, function, init, value, name);
             if (fields.kind == .using or fields.kind == .@"await using") {
@@ -608,6 +621,31 @@ pub fn lower_block(
     try instantiate_functions(gpa, function, scope);
     try lower_statement_list(gpa, function, statements);
     close_scope(function, scope, mark);
+}
+
+//
+// Appends a `with` statement: its expression converted to an object, which throws a TypeError for
+// null or undefined, stored in the object binding of its scope, then its body, whose names look
+// in the object first, as lower_references.lower_with_lookup does.
+//
+pub fn lower_with(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    node: NodeIndex,
+    fields: syntax_tree.With,
+) Allocator.Error!void {
+    const scope = function.module.analysis.node_map[node];
+    assert(scope != no_index);
+    const outer_mark = slot_mark(function);
+    const value = new_slot(function);
+    try lower_expressions.lower_expression(gpa, function, fields.object, value);
+    try call(gpa, function, value, "jsn_with_object", &.{value});
+    const mark = try open_scope(gpa, function, scope);
+    const binding = scope_analysis.with_object_of(function.module.analysis, scope);
+    try lower_context.initialize_binding(gpa, function, binding, value);
+    try lower_statement(gpa, function, fields.body);
+    close_scope(function, scope, mark);
+    release_slots(function, outer_mark);
 }
 
 //

@@ -18,6 +18,8 @@ const std = @import("std");
 const array_module = @import("../array.zig");
 const conversions = @import("../conversions.zig");
 const core = @import("node-crypto-core.zig");
+const crypto_argon2 = @import("node-crypto-argon2.zig");
+const crypto_prime = @import("node-crypto-prime.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
@@ -864,6 +866,18 @@ pub fn run_task_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         _ = try call_value(rt, callback, undefined_value, held[0..@intCast(count)]);
         return undefined_value;
     }
+    if (field_is_text(rt, task, "action", "prime_job")) {
+        // A prime job calls back as node's CryptoJob does: undefined and the
+        // result, or the error alone.
+        const callback = field(rt, task, "callback");
+        const result = crypto_prime.run_task(rt, task) catch {
+            const thrown = promise.take_exception(rt);
+            _ = try call_value(rt, callback, undefined_value, &.{thrown});
+            return undefined_value;
+        };
+        _ = try call_value(rt, callback, undefined_value, &.{ undefined_value, result });
+        return undefined_value;
+    }
     assert(field_is_text(rt, task, "action", "derive"));
     const callback = field(rt, task, "callback");
     const result = run_derive_task(rt, state, task) catch {
@@ -888,6 +902,9 @@ pub fn run_derive_task(rt: *Runtime, state: Value, task: Value) Thrown!Value {
     }
     if (field_is_text(rt, task, "op", "scrypt")) {
         return derive_scrypt(rt, state, task);
+    }
+    if (field_is_text(rt, task, "op", "argon2")) {
+        return crypto_argon2.run_task(rt, state, task);
     }
     assert(field_is_text(rt, task, "op", "hkdf"));
     return derive_hkdf(rt, state, task);
@@ -6957,10 +6974,10 @@ pub fn evaluate_crypto(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "process", process);
     try create_stream_classes(rt, state);
     const made = object.create_plain_object(rt);
-    define_unimplemented_function(rt, made, state, "argon2", "argon2", 3);
-    define_unimplemented_function(rt, made, state, "argon2Sync", "argon2Sync", 2);
-    define_unimplemented_function(rt, made, state, "checkPrime", "checkPrime", 1);
-    define_unimplemented_function(rt, made, state, "checkPrimeSync", "checkPrimeSync", 1);
+    _ = define_module_function(rt, made, state, "argon2", crypto_argon2.argon2_body, "argon2", 3);
+    _ = define_module_function(rt, made, state, "argon2Sync", crypto_argon2.argon2_sync_body, "argon2Sync", 2);
+    _ = define_module_function(rt, made, state, "checkPrime", crypto_prime.check_prime_body, "checkPrime", 1);
+    _ = define_module_function(rt, made, state, "checkPrimeSync", crypto_prime.check_prime_sync_body, "checkPrimeSync", 1);
     _ = define_module_function(
         rt,
         made,
@@ -7006,8 +7023,8 @@ pub fn evaluate_crypto(rt: *Runtime, index: u64) Thrown!void {
     define_unimplemented_function(rt, made, state, "createSign", "createSign", 2);
     define_unimplemented_function(rt, made, state, "createVerify", "createVerify", 2);
     define_unimplemented_function(rt, made, state, "diffieHellman", "diffieHellman", 2);
-    define_unimplemented_function(rt, made, state, "generatePrime", "generatePrime", 3);
-    define_unimplemented_function(rt, made, state, "generatePrimeSync", "generatePrimeSync", 1);
+    _ = define_module_function(rt, made, state, "generatePrime", crypto_prime.generate_prime_body, "generatePrime", 3);
+    _ = define_module_function(rt, made, state, "generatePrimeSync", crypto_prime.generate_prime_sync_body, "generatePrimeSync", 1);
     _ = define_module_function(rt, made, state, "getCiphers", get_ciphers_body, "", 0);
     _ = define_module_function(
         rt,

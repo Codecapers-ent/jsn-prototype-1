@@ -567,6 +567,7 @@ pub fn print_node_head(writer: *Writer, tree: *const Tree, node: *const Node) Wr
         .catch_clause => try writer.writeAll("CatchClause"),
         .while_statement => try writer.writeAll("WhileStatement"),
         .do_while_statement => try writer.writeAll("DoWhileStatement"),
+        .with_statement => try writer.writeAll("WithStatement"),
         .for_statement => try writer.writeAll("ForStatement"),
         .for_in_statement => try writer.writeAll("ForInStatement"),
         .for_of_statement => |for_of| {
@@ -839,6 +840,13 @@ pub fn node_children(node: *const Node, buffer: *[children_max]Child) []const Ch
         }, .{
             do_while.body,
             do_while.test_expression,
+        }),
+        .with_statement => |with_statement| __node_children_nodes(buffer, .{
+            "object",
+            "body",
+        }, .{
+            with_statement.object,
+            with_statement.body,
         }),
         .for_statement => |for_statement| count: {
             buffer[0] = __node_child("init", for_statement.init);

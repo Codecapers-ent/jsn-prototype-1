@@ -333,6 +333,28 @@ pub fn lower_identifier(
     node: NodeIndex,
     destination: ir.Slot,
 ) Allocator.Error!void {
+    if (function.module.analysis.with_map[node] != no_index) {
+        // A name inside a `with` statement's body is read from the object that holds it, or as
+        // any name is when none does.
+        const mark = slot_mark(function);
+        const reference = try lower_references.evaluate_reference(gpa, function, node);
+        try lower_references.get_reference(gpa, function, reference, destination);
+        release_slots(function, mark);
+        return;
+    }
+    try lower_identifier_outside_with(gpa, function, node, destination);
+}
+
+//
+// Appends a read of the name `node` refers to as if no `with` statement were around it, for
+// lower_identifier and the fallback of a `with` reference.
+//
+pub fn lower_identifier_outside_with(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    node: NodeIndex,
+    destination: ir.Slot,
+) Allocator.Error!void {
     const binding = function.module.analysis.node_map[node];
     if (binding != no_index) {
         try lower_context.read_binding(gpa, function, destination, binding, node);
@@ -1027,6 +1049,27 @@ pub fn lower_callee(
             }
             try __lower_callee_chain(gpa, function, inner, callee, this);
         },
+        .identifier => {
+            if (function.module.analysis.with_map[node] == no_index) {
+                try lower_identifier_outside_with(gpa, function, node, callee);
+                try constant(gpa, function, this, values.undefined_value);
+                return;
+            }
+            // A function a `with` object holds is called with the object as `this`, its
+            // environment's WithBaseObject; otherwise `this` is undefined.
+            const mark = slot_mark(function);
+            const key = new_slot(function);
+            const otherwise = new_label(function);
+            const done = new_label(function);
+            try lower_references.lower_with_lookup(gpa, function, node, this, key);
+            try lower_context.branch_if_equal(gpa, function, this, values.undefined_value, otherwise);
+            try call(gpa, function, callee, lower_references.with_get_function(function), &.{ this, key });
+            try lower_context.jump(gpa, function, done);
+            try place(gpa, function, otherwise);
+            try lower_identifier_outside_with(gpa, function, node, callee);
+            try place(gpa, function, done);
+            release_slots(function, mark);
+        },
         else => {
             try lower_expression(gpa, function, node, callee);
             try constant(gpa, function, this, values.undefined_value);
@@ -1487,6 +1530,38 @@ pub fn lower_typeof(
     destination: ir.Slot,
 ) Allocator.Error!void {
     const data = lower_context.node_of(function, argument).data;
+    if (data == .identifier and function.module.analysis.with_map[argument] != no_index) {
+        // A name a `with` object holds is read from it; otherwise the name is looked at as it
+        // would be outside the `with` statement.
+        const mark = slot_mark(function);
+        const object = new_slot(function);
+        const key = new_slot(function);
+        const otherwise = new_label(function);
+        const done = new_label(function);
+        try lower_references.lower_with_lookup(gpa, function, argument, object, key);
+        try lower_context.branch_if_equal(gpa, function, object, values.undefined_value, otherwise);
+        try call(gpa, function, destination, lower_references.with_get_function(function), &.{ object, key });
+        try call_infallible(gpa, function, destination, "jsn_typeof", &.{destination});
+        try lower_context.jump(gpa, function, done);
+        try place(gpa, function, otherwise);
+        try lower_typeof_outside_with(gpa, function, argument, destination);
+        try place(gpa, function, done);
+        release_slots(function, mark);
+        return;
+    }
+    try lower_typeof_outside_with(gpa, function, argument, destination);
+}
+
+//
+// Appends code for `typeof argument` as if no `with` statement were around it.
+//
+pub fn lower_typeof_outside_with(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    argument: NodeIndex,
+    destination: ir.Slot,
+) Allocator.Error!void {
+    const data = lower_context.node_of(function, argument).data;
     if (data == .identifier and function.module.analysis.node_map[argument] == no_index) {
         const name = lower_context.string_of(function, data.identifier);
         lower_context.note_global(function.module, name);
@@ -1497,7 +1572,11 @@ pub fn lower_typeof(
         release_slots(function, mark);
         return;
     }
-    try lower_expression(gpa, function, argument, destination);
+    if (data == .identifier) {
+        try lower_identifier_outside_with(gpa, function, argument, destination);
+    } else {
+        try lower_expression(gpa, function, argument, destination);
+    }
     try call_infallible(gpa, function, destination, "jsn_typeof", &.{destination});
 }
 

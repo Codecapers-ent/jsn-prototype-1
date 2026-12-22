@@ -56,6 +56,39 @@ pub const Reference = union(enum) {
     // A property of an object.
     //
     member: MemberReference,
+
+    //
+    // A name looked up first in the objects of the `with` statements around it.
+    //
+    with_name: WithReference,
+};
+
+//
+// A name inside the body of a `with` statement: the object found to hold it, if any, and what the
+// name refers to when none does.
+//
+pub const WithReference = struct {
+    //
+    // The slot holding the object of the innermost `with` statement that holds the name, or
+    // undefined when none does.
+    //
+    object: ir.Slot,
+
+    //
+    // The slot holding the name as a string.
+    //
+    key: ir.Slot,
+
+    //
+    // The binding the name refers to when no object holds it, or no_index for a property of the
+    // global object.
+    //
+    binding: u32,
+
+    //
+    // The Identifier that refers to the name.
+    //
+    node: NodeIndex,
 };
 
 //
@@ -109,6 +142,19 @@ pub fn evaluate_reference(
     const data = lower_context.node_of(function, node).data;
     if (data == .identifier) {
         const binding = function.module.analysis.node_map[node];
+        if (function.module.analysis.with_map[node] != no_index) {
+            const object = new_slot(function);
+            const key = new_slot(function);
+            try lower_with_lookup(gpa, function, node, object, key);
+            return .{
+                .with_name = .{
+                    .object = object,
+                    .key = key,
+                    .binding = binding,
+                    .node = node,
+                },
+            };
+        }
         if (binding == no_index) {
             return .{ .global = lower_context.string_of(function, data.identifier) };
         }
@@ -171,7 +217,80 @@ pub fn get_reference(
                 destination,
             );
         },
+        .with_name => |fields| {
+            const otherwise = new_label(function);
+            const done = new_label(function);
+            try lower_context.branch_if_equal(gpa, function, fields.object, values.undefined_value, otherwise);
+            try call(gpa, function, destination, with_get_function(function), &.{ fields.object, fields.key });
+            try lower_context.jump(gpa, function, done);
+            try place(gpa, function, otherwise);
+            try get_reference(gpa, function, fallback_of(function, fields), destination);
+            try place(gpa, function, done);
+        },
     }
+}
+
+//
+// Returns what a `with` reference refers to when no object holds its name: its binding, or the
+// global of that name.
+//
+pub fn fallback_of(function: *const FunctionLowering, fields: WithReference) Reference {
+    if (fields.binding == no_index) {
+        const data = lower_context.node_of(function, fields.node).data;
+        return .{ .global = lower_context.string_of(function, data.identifier) };
+    }
+    return .{
+        .binding = .{
+            .binding = fields.binding,
+            .node = fields.node,
+        },
+    };
+}
+
+//
+// Returns the runtime function that reads a name from the object of a `with` statement, the
+// object environment's GetBindingValue: strict mode code throws a ReferenceError for a property
+// gone since the lookup, and non-strict code gets undefined.
+//
+pub fn with_get_function(function: *const FunctionLowering) []const u8 {
+    if (function.is_non_strict) {
+        return "jsn_with_get_non_strict";
+    }
+    return "jsn_with_get";
+}
+
+//
+// Appends the lookup of the name `node` refers to in the objects of the `with` statements around
+// it, from the innermost out to the scope that declares the name: `object` gets the first object
+// that holds the name and does not hide it with Symbol.unscopables, as the HasBinding of an object
+// environment asks, or undefined when none does, and `key` gets the name.
+//
+pub fn lower_with_lookup(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    node: NodeIndex,
+    object: ir.Slot,
+    key: ir.Slot,
+) Allocator.Error!void {
+    const analysis = function.module.analysis;
+    var scope = analysis.with_map[node];
+    assert(scope != no_index);
+    const binding = analysis.node_map[node];
+    var target: u32 = no_index;
+    if (binding != no_index) {
+        target = analysis.bindings.items[binding].scope;
+    }
+    const data = lower_context.node_of(function, node).data;
+    try lower_context.load_string(gpa, function, key, lower_context.string_of(function, data.identifier));
+    try constant(gpa, function, object, values.undefined_value);
+    const mark = slot_mark(function);
+    const candidate = new_slot(function);
+    while (scope != no_index) : (scope = scope_analysis.next_with(analysis, scope, target)) {
+        const with_object = scope_analysis.with_object_of(analysis, scope);
+        try lower_context.read_binding(gpa, function, candidate, with_object, node);
+        try call(gpa, function, object, "jsn_with_lookup", &.{ object, candidate, key });
+    }
+    release_slots(function, mark);
 }
 
 //
@@ -233,6 +352,17 @@ pub fn put_reference(
                     );
                 },
             }
+        },
+        .with_name => |fields| {
+            const otherwise = new_label(function);
+            const done = new_label(function);
+            try lower_context.branch_if_equal(gpa, function, fields.object, values.undefined_value, otherwise);
+            const set_with = if (function.is_non_strict) "jsn_with_set_non_strict" else "jsn_with_set";
+            try call(gpa, function, null, set_with, &.{ fields.object, fields.key, value });
+            try lower_context.jump(gpa, function, done);
+            try place(gpa, function, otherwise);
+            try put_reference(gpa, function, fallback_of(function, fields), value);
+            try place(gpa, function, done);
         },
     }
     release_slots(function, mark);
@@ -437,14 +567,28 @@ pub fn lower_delete(
         .identifier => |name| {
             assert(function.is_non_strict);
             const binding = function.module.analysis.node_map[argument];
+            const mark = slot_mark(function);
+            const done = new_label(function);
+            if (function.module.analysis.with_map[argument] != no_index) {
+                // A name a `with` object holds is deleted from that object, as the DeleteBinding
+                // of its object environment does.
+                const object = new_slot(function);
+                const key = new_slot(function);
+                const otherwise = new_label(function);
+                try lower_with_lookup(gpa, function, argument, object, key);
+                try lower_context.branch_if_equal(gpa, function, object, values.undefined_value, otherwise);
+                try call(gpa, function, destination, "jsn_delete_property_non_strict", &.{ object, key });
+                try lower_context.jump(gpa, function, done);
+                try place(gpa, function, otherwise);
+            }
             if (binding != no_index) {
                 try constant(gpa, function, destination, values.false_value);
-                return;
+            } else {
+                const key = new_slot(function);
+                try lower_context.load_string(gpa, function, key, lower_context.string_of(function, name));
+                try call(gpa, function, destination, "jsn_delete_global", &.{key});
             }
-            const mark = slot_mark(function);
-            const key = new_slot(function);
-            try lower_context.load_string(gpa, function, key, lower_context.string_of(function, name));
-            try call(gpa, function, destination, "jsn_delete_global", &.{key});
+            try place(gpa, function, done);
             release_slots(function, mark);
         },
         else => {

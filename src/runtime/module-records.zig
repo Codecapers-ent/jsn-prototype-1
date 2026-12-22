@@ -530,7 +530,7 @@ pub fn gather_available_ancestors(rt: *Runtime, index: u64, ready: *std.ArrayLis
 
 //
 // AsyncModuleExecutionRejected: records the error on the module and every waiting ancestor and
-// rejects their capabilities.
+// rejects their capabilities, the module's own first.
 //
 pub fn async_module_rejected(rt: *Runtime, index: u64, reason: Value) void {
     const record = record_of(rt, index);
@@ -539,11 +539,13 @@ pub fn async_module_rejected(rt: *Runtime, index: u64, reason: Value) void {
     }
     record.evaluation_error = reason;
     record.status = .evaluated;
-    for (record.async_parent_modules.items) |parent_index| {
-        async_module_rejected(rt, parent_index, reason);
-    }
+    // The module's own capability is rejected before its waiting ancestors', as ECMA-262 now
+    // orders AsyncModuleExecutionRejected and V8 does.
     if (record.top_level_promise != undefined_value) {
         promise.reject_promise(rt, record.top_level_promise, reason);
+    }
+    for (record.async_parent_modules.items) |parent_index| {
+        async_module_rejected(rt, parent_index, reason);
     }
 }
 
@@ -673,12 +675,36 @@ pub fn dynamic_import_with(rt: *Runtime, index: u64, specifier: Value, attribute
         promise.fulfill_promise(rt, result, namespace_of(rt, index));
         return result;
     }
+    // The module is evaluated in a job after the code that called import(), as node's loader
+    // evaluates it once its module job resolves, so a module a static import also reaches is
+    // evaluated in the static graph's order first.
+    const empty = runtime_state.name_value(rt, .empty);
+    const on_start = function.create_native_function(rt, &__dynamic_import_start, empty, 1, .{});
+    function.function_of(on_start).slots[0] = value_module.from_number(@floatFromInt(index));
+    function.function_of(on_start).slots[1] = result;
+    const started = promise.create_intrinsic_promise(rt);
+    promise.fulfill_promise(rt, started, undefined_value);
+    promise.perform_then(rt, started, on_start, undefined_value, null, undefined_value);
+    return result;
+}
+
+//
+// The job dynamic_import_with queues: evaluates the module in the callee's first slot and settles
+// the promise in its second slot with the module's namespace, or with its evaluation error.
+//
+pub fn __dynamic_import_start(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = argument_count;
+    _ = arguments;
+    _ = new_target;
+    const index = __module_index_of(callee);
+    const result = function.function_of(callee).slots[1];
     const evaluated = evaluate(rt, index);
     const empty = runtime_state.name_value(rt, .empty);
     const on_fulfilled = function.create_native_function(rt, &__dynamic_import_fulfilled, empty, 1, .{});
     function.function_of(on_fulfilled).slots[0] = value_module.from_number(@floatFromInt(index));
     promise.perform_then(rt, evaluated, on_fulfilled, undefined_value, .{ .promise = result }, undefined_value);
-    return result;
+    return undefined_value;
 }
 
 //

@@ -112,3 +112,20 @@ function shadowed(value) {
   function value() {}
 }
 console.log("function over a parameter:", shadowed(1));
+
+// A `with` statement's body looks names up in its object first, unless Symbol.unscopables hides
+// them, and a function it holds is called with the object as `this`.
+var point = { x: 1, y: 2, sum: function () { return this.x + this.y; } };
+var x = "outer x";
+with (point) {
+  x = 10;
+  var y = 20;
+  console.log("with reads and writes:", x, y, sum(), typeof z);
+}
+console.log("with left the outer names:", x, point.x, point.y);
+var hidden = { x: "hidden", [Symbol.unscopables]: { x: true } };
+with (hidden) { console.log("unscopables hide:", x); }
+function closesOver() { with ({ value: "from the object" }) { return function () { return value; }; } }
+console.log("a closure keeps the object:", closesOver()());
+with ([1, 2, 3]) { console.log("an array's length:", length, typeof keys); }
+try { with (null) {} } catch (error) { console.log("with null:", error.constructor.name); }

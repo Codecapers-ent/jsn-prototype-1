@@ -54,9 +54,9 @@ When work on jsn turns up another design flaw or weird behaviour that the new mo
 
 ### Implicit globals and `with`
 
-**Problem.** Outside strict code, assigning to an undeclared name makes a global variable, and `with` makes what a name refers to depend on run-time values. Non-strict code also gets the global object as `this` in a plain call, ignores a write to a read-only property instead of throwing, and lets a word strict mode reserves be a name. ES modules are strict code, but a CommonJS module is non-strict code unless it says "use strict", and jsn runs it so, as node does ([strict-mode.md](strict-mode.md)), apart from `with`, which it refuses for now.
+**Problem.** Outside strict code, assigning to an undeclared name makes a global variable, and `with` makes what a name refers to depend on run-time values. Non-strict code also gets the global object as `this` in a plain call, ignores a write to a read-only property instead of throwing, and lets a word strict mode reserves be a name. ES modules are strict code, but a CommonJS module is non-strict code unless it says "use strict", and jsn runs it so, as node does ([strict-mode.md](strict-mode.md)), `with` included: every name in a `with` statement's body is looked up in its object at run time first (`lower_with_lookup` in `lower-references.zig`), so neither a reader nor the compiler can tell what the name means.
 
-**Fix.** The stricter mode could compile every CommonJS module as strict mode code, as if it started with "use strict", and refuse the program where that changes what it does: an assignment to an undeclared name, a `delete` of a name, a reserved word used as a name.
+**Fix.** The stricter mode could compile every CommonJS module as strict mode code, as if it started with "use strict", and refuse the program where that changes what it does: an assignment to an undeclared name, a `delete` of a name, a reserved word used as a name, a `with` statement.
 
 ### `arguments`
 

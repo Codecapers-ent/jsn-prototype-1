@@ -38,7 +38,7 @@ flowchart LR
 | assignment to a function expression's own name | TypeError | ignored |
 | the arguments object | unmapped, `callee` throws | mapped, with `callee` the function, when the parameter list is simple |
 | a parameter name used twice | a syntax error | allowed in a function with a simple parameter list |
-| `with` | a syntax error | not supported yet (see below) |
+| `with` | a syntax error | its body looks names up in the object first (see [The `with` statement](#the-with-statement)) |
 
 ## Parsing
 
@@ -69,6 +69,7 @@ The parser records the result on each Function and ArrowFunction node as `is_non
 | assignment to a function expression's own name | TypeError | ignored (`assign_binding` in `lower-context.zig`) |
 | the arguments object | unmapped, its `callee` an accessor that throws (`jsn_arguments_create`) | mapped when the parameter list is simple: its indexes read and write the parameters and its `callee` is the function (`jsn_arguments_create_mapped`); unmapped otherwise |
 | a parameter name used twice | a syntax error | allowed in a function with a simple parameter list, the last one winning |
+| a name inside a `with` statement's body | a syntax error | read, written, deleted and called through the `with` object when it holds the name (`jsn_with_lookup`, `jsn_with_get`, `jsn_with_set`) |
 
 `put_reference` and `lower_delete` in `lower-references.zig` pick the functions, and the runtime functions are in `src/runtime/exports.zig` and `src/runtime/exports-elements.zig`.
 
@@ -94,7 +95,27 @@ The TypeScript parser does the same.
 
 A function declaration with a parameter's name, `function f(x) { function x() {} }`, shares the parameter's binding, and the function is its value from the start, since FunctionDeclarationInstantiation creates the functions after it binds the parameters. `instantiate_functions` in `lower-statements.zig` creates it, through `is_function_declaration_binding`, for a parameter binding whose declaration is a function declaration. A parameter list with expressions has a body scope of its own, where the function declaration gets its own binding.
 
+## The `with` statement
+
+`with (object) body` runs `body` with the properties of `object` in scope: a name in the body refers to the object's property of that name when the object has one that its `Symbol.unscopables` object does not hide, and to whatever it would refer to outside the statement otherwise. Only non-strict code can hold one, but a strict function inside the body looks names up through it too. node runs it in a CommonJS module, and ECMA-262 does not call it legacy (MDN marks it deprecated), so jsn has it, as CLAUDE.md's rule that whatever works in node works in jsn asks. [design-flaws.md](design-flaws.md#implicit-globals-and-with) says what the stricter mode could do about it.
+
+```mermaid
+flowchart LR
+    parse["parse_with_statement: With node"] --> scope["analyse_with: with scope with one with_object binding"]
+    scope --> resolve["resolve_reference: with_map[identifier] = innermost with scope crossed"]
+    resolve --> lower["lower_with_lookup: jsn_with_lookup per with scope, innermost first"]
+    lower --> branch{"an object holds the name?"}
+    branch -->|yes| object["jsn_with_get / jsn_with_set / delete on the object"]
+    branch -->|no| fallback["the binding, or the global, as outside the with"]
+```
+
+- **Parsing.** `parse_with_statement` in `parse-statements.zig` (and its copy in `ts-parse-statements.zig`) reads `with ( Expression ) Statement` into a `With` node (`with_statement` in `syntax-tree.zig`). Strict mode code still refuses it in `parse_statement`, and the body, like any statement's body, cannot be a function or class declaration.
+- **Scopes.** `analyse_with` in `scope-analysis.zig` analyses the object in the scope around the statement, then opens a scope of kind `with` for the body, whose one binding, of kind `with_object`, holds the object. `declare_var_names` looks into the body, so a `var` there belongs to the function around it, as ECMAScript's VarDeclaredNames does.
+- **Which names.** `resolve_reference` resolves each name as before, then `__resolve_reference_note_with` walks from the reference's scope out to the scope of the binding it found (or out to the module for a name no scope declares). It records the innermost `with` scope on the way in `Analysis.with_map` and marks every such scope's object binding used, so a closure inside the body captures the object as it captures any binding. `next_with` gives the next `with` scope out, and `with_object_of` a `with` scope's object binding. A name declared inside the body, such as a `let` in a block there, crosses no `with` scope, so it is lowered as before. A `var x = 1` in the body is the name `x` of the function around it, so it crosses the `with` scope, and the assignment goes to the object when the object holds `x`, as ECMAScript's ResolveBinding gives.
+- **Lowering.** `lower_with` in `lower-statements.zig` evaluates the object, converts it with `jsn_with_object` (ToObject, which throws a TypeError for null and undefined), and stores it in the object binding before the body runs. For a name with a `with_map` entry, `lower_with_lookup` in `lower-references.zig` calls `jsn_with_lookup` once for each `with` scope from the innermost out, which leaves the first object that holds the name, or undefined. The read, write, `typeof`, `delete` or call then branches on that result. A Reference of kind `with_name` carries it through assignments, compound assignments and `++`, so the lookup happens once, before the right side runs, as ECMAScript's order is; `lower_variable_declaration` evaluates the name of a `var` with an initializer in the body before the initializer for the same reason. A call of a function the object holds gets the object as `this` (`lower_callee` in `lower-expressions.zig`), as an object environment's WithBaseObject gives it. When no object holds the name, the code is what it would be outside the statement (`lower_identifier_outside_with`, `lower_typeof_outside_with`, `fallback_of`), so `undefined`, a `let` binding or a global behave as usual.
+- **Runtime.** `src/runtime/exports.zig` gives the object environment's operations: `jsn_with_lookup` its HasBinding, with the `Symbol.unscopables` check (`with_has_binding`); `jsn_with_get` and `jsn_with_get_non_strict` its GetBindingValue, where strict mode code gets a ReferenceError for a property deleted since the lookup and non-strict code gets undefined; `jsn_with_set` and `jsn_with_set_non_strict` its SetMutableBinding, where strict mode code gets a ReferenceError for a property deleted since the lookup and a TypeError for a refused write, and non-strict code makes the property again and ignores a refused write. `delete x` of a name the object holds deletes the object's property with `jsn_delete_property_non_strict`, as its DeleteBinding does.
+- **A difference from node.** In a strict function inside the body, `x += 1` where reading `x` deletes it throws a ReferenceError at the write, as ECMAScript asks and as node does in an arrow function there. node does not throw when the strict function itself holds the statement; jsn throws in both, since node's own behaviour differs between the two.
+
 ## Not done yet
 
-- A `with` statement is refused with "jsn does not support the `with` statement yet." ECMA-262 does not call `with` legacy, though MDN marks it deprecated, so whether to leave it out as a legacy feature is not decided yet.
 - A legacy octal literal such as `010` and an octal escape such as `"\01"` are refused, since they are legacy features (Annex B) that CLAUDE.md leaves out.

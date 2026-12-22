@@ -1194,8 +1194,19 @@ test "non-strict code can use `await` as a name outside an async function" {
     );
 }
 
+test "non-strict code reads a with statement, and strict mode code refuses one" {
+    try expect_non_strict_parses("with (a) {}");
+    try expect_non_strict_parses("with (a.b, c) d = e;");
+    try expect_non_strict_parses("with (a) with (b) { var c = d; }");
+    try expect_non_strict_error(
+        "\"use strict\"; with (a) {}",
+        "A module is strict mode code, which cannot use a `with` statement.",
+    );
+}
+
 test "non-strict code still refuses what ECMAScript refuses there" {
-    try expect_non_strict_error("with (a) {}", "jsn does not support the `with` statement yet.");
+    try expect_non_strict_error("with (a) function f() {}", "A function declaration cannot be the body of a statement. Put it in a block.");
+    try expect_non_strict_error("with a {}", "Expected `(` here.");
     try expect_non_strict_error(
         "if (a) let [b] = c;",
         "A `let` or `const` declaration cannot be the body of a statement. Put it in a block.",
