@@ -47,3 +47,45 @@ for (let tick = 0; tick < 10; tick++) {
   ticks = ticks.then(() => log.push("tick " + tick));
 }
 ticks.then(() => console.log(log.join("\n")));
+
+// A sync iterator whose next throws, gives no object, or whose result's done or value
+// getter throws, is closed before the loop sees the error, as node does.
+function brokenIterable(name, next) {
+  return {
+    [Symbol.iterator]() {
+      return {
+        next,
+        return() {
+          log.push(name + " return");
+          return {};
+        },
+      };
+    },
+  };
+}
+
+async function broken(name, next) {
+  try {
+    for await (const value of brokenIterable(name, next)) {
+      log.push(name + " got " + value);
+    }
+  } catch (error) {
+    log.push(name + " caught " + error.constructor.name);
+  }
+}
+
+broken("throws", () => {
+  throw new Error("next");
+});
+broken("primitive", () => 5);
+broken("done getter", () => ({
+  get done() {
+    throw new Error("done");
+  },
+}));
+broken("value getter", () => ({
+  done: false,
+  get value() {
+    throw new Error("value");
+  },
+}));

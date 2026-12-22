@@ -95,17 +95,16 @@ pub const MemberReference = struct {
 
 //
 // Appends code that evaluates the assignment target `node`, an Identifier or member expression,
-// into a Reference, using new slots the caller releases. A computed key is kept as its value, so
-// a plain write converts it with ToPropertyKey only after the right-hand side and the check of the
-// base. With `read_first`, for a reference read and then written such as `base[key] += 1`, an
-// ordinary computed key is converted now, after the check of the base, as GetValue does: once,
-// and before the read, so `null[key] += 1` throws its TypeError before the key's toString runs.
+// into a Reference, using new slots the caller releases. A computed key is kept as its value:
+// the read and the write of the reference each check the base and then convert the key with
+// ToPropertyKey, as V8 does, so `null[key] += 1` throws its TypeError before the key's toString
+// runs, and a reference read and then written, as in `o[key] += 1`, converts the key twice, as
+// node does, where the specification converts it once.
 //
 pub fn evaluate_reference(
     gpa: Allocator,
     function: *FunctionLowering,
     node: NodeIndex,
-    read_first: bool,
 ) Allocator.Error!Reference {
     const data = lower_context.node_of(function, node).data;
     if (data == .identifier) {
@@ -129,9 +128,6 @@ pub fn evaluate_reference(
         kind = .super;
     } else if (lower_expressions.is_private_member(function, fields)) {
         kind = .private;
-    }
-    if (read_first and kind == .ordinary and fields.is_computed) {
-        try call(gpa, function, key, "jsn_reference_key", &.{ object, key });
     }
     assert(object != key);
     return .{
@@ -296,7 +292,7 @@ pub fn lower_assignment(
                     try lower_patterns.assign_pattern(gpa, function, fields.left, value);
                 },
                 else => {
-                    const reference = try evaluate_reference(gpa, function, fields.left, false);
+                    const reference = try evaluate_reference(gpa, function, fields.left);
                     const name = target_name(function, fields.left);
                     try lower_expressions.lower_named_expression(
                         gpa,
@@ -310,7 +306,7 @@ pub fn lower_assignment(
             }
         },
         .@"||=", .@"&&=", .@"??=" => {
-            const reference = try evaluate_reference(gpa, function, fields.left, true);
+            const reference = try evaluate_reference(gpa, function, fields.left);
             try get_reference(gpa, function, reference, value);
             const done = new_label(function);
             var operator: syntax_tree.LogicalOperator = .@"??";
@@ -326,7 +322,7 @@ pub fn lower_assignment(
             try place(gpa, function, done);
         },
         else => {
-            const reference = try evaluate_reference(gpa, function, fields.left, true);
+            const reference = try evaluate_reference(gpa, function, fields.left);
             const right = new_slot(function);
             try get_reference(gpa, function, reference, value);
             try lower_expressions.lower_expression(gpa, function, fields.right, right);
@@ -356,7 +352,7 @@ pub fn lower_update(
     destination: ir.Slot,
 ) Allocator.Error!void {
     const mark = slot_mark(function);
-    const reference = try evaluate_reference(gpa, function, fields.argument, true);
+    const reference = try evaluate_reference(gpa, function, fields.argument);
     const old = new_slot(function);
     const updated = new_slot(function);
     try get_reference(gpa, function, reference, old);

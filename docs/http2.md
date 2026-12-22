@@ -129,4 +129,4 @@ Each file has its unit tests in the matching `.test.zig`, run with `zig build te
 the session, server and binding tests run real sessions over loopback TCP and compare the
 order of events with node's for the same program. `examples/node/http2` is checked
 against node by [scripts/test-node-http2.sh](../scripts/test-node-http2.md), and
-`compat/node/http2/request.js` is the Node.js compatibility check's behaviour check. In `request.js`, `session.js` and `compat-api.js` the server and the client of one process log to their own lists and print them at the end, because on macOS the system delivers a loopback connect or write a moment later, so node itself logs the client's `'connect'` before or after the server's `'session'`, and the two ends' later events, in a different order from run to run; on Linux node and jsn both log the server's `'session'` first. Each end's own order is the same on every run, so that is what the examples compare.
+`compat/node/http2/request.js` is the Node.js compatibility check's behaviour check.

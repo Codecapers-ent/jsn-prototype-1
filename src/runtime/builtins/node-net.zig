@@ -1221,27 +1221,59 @@ pub fn socket_destroy_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (is_function(callback)) {
         _ = try call_value(rt, callback, call.this, &.{argument(call, 0)});
     }
-    // Node emits a socket's 'close' on the tick queue after its 'error',
-    // with hadError: true when an error closed a connecting or connected
-    // socket, false when a connected socket closed cleanly, and undefined
-    // when the socket never connected.
-    const process = try node_shared.state_get(rt, state, "process");
-    const emit_close = make_closure(rt, socket_emit_close_body, "emitClose", 0, holder);
-    _ = try call_method(rt, process, "nextTick", &.{emit_close});
+    // Node's _destroy closes the handle and emits 'close' from the handle's close
+    // callback, which libuv calls in its close phase, after the poll and check phases,
+    // with hadError: true when an error closed a connecting or connected socket, false
+    // when a connected socket closed cleanly, and undefined when the socket never
+    // connected. The socket waits in the state's closing list until then.
+    const closing = try node_shared.state_get(rt, state, "closing");
+    _ = try node_shared.array_push(rt, closing, holder);
+    rt.io_closing += 1;
     assert(field_bool(rt, holder, "closed"));
     return undefined_value;
 }
 
 //
-// Emits a destroyed socket's 'close' event with its hadError value, on the
-// tick queue socket_destroy_body queued it on.
+// The close hook the event loop calls in its close phase: emits the 'close' event of each
+// socket in the state's closing list, the one destroyed last first, with its hadError
+// value, and runs the ticks and microtasks after each, as node's MakeCallback does after a
+// handle's close callback. A socket destroyed by one of these listeners waits for the next
+// close phase, as libuv's does.
 //
-pub fn socket_emit_close_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+pub fn close_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(call.callee));
-    const holder = held_of(call);
-    const socket = field(rt, holder, "socket");
-    assert(value_module.is_object(socket));
-    _ = try emit(rt, socket, "close", &.{field(rt, holder, "closeHadError")});
+    const state = state_of(call);
+    const closing = try node_shared.state_get(rt, state, "closing");
+    const count = try node_shared.array_length(rt, closing);
+    const due = node_shared.make_array(rt);
+    var index: u64 = 0;
+    while (index < count) : (index += 1) {
+        _ = try node_shared.array_push(rt, due, try node_shared.array_at(rt, closing, index));
+    }
+    node_shared.state_set(rt, state, "closing", node_shared.make_array(rt));
+    // libuv puts each closed handle at the front of its closing list, so the close phase
+    // calls back the handle closed last first.
+    index = 0;
+    while (index < count) : (index += 1) {
+        const holder = try node_shared.array_at(rt, due, count - 1 - index);
+        assert(rt.io_closing > 0);
+        rt.io_closing -= 1;
+        const socket = field(rt, holder, "socket");
+        assert(value_module.is_object(socket));
+        _ = try emit(rt, socket, "close", &.{field(rt, holder, "closeHadError")});
+        if (!try udp_wrap.after_callback(rt)) {
+            // An unhandled rejection: the rest close in the next close phase, after the
+            // event loop has reported it.
+            const left = try node_shared.state_get(rt, state, "closing");
+            // The ones not called back yet are the first count - 1 - index, kept in the
+            // order they were destroyed.
+            var rest: u64 = 0;
+            while (rest < count - 1 - index) : (rest += 1) {
+                _ = try node_shared.array_push(rt, left, try node_shared.array_at(rt, due, rest));
+            }
+            return undefined_value;
+        }
+    }
     return undefined_value;
 }
 
@@ -1350,6 +1382,11 @@ pub fn read_socket(rt: *Runtime, holder: Value) Thrown!void {
         const wants_more = try call_method(rt, socket, "push", &.{chunk});
         if (wants_more == false_value) {
             set_field_bool(rt, holder, "wantRead", false);
+            return;
+        }
+        // node's onStreamRead runs through MakeCallback for each chunk libuv reads, so the
+        // ticks and microtasks the chunk's 'data' listeners queued run before the next read.
+        if (!try udp_wrap.after_callback(rt)) {
             return;
         }
     }
@@ -1771,6 +1808,11 @@ pub fn accept_connections(rt: *Runtime, holder: Value) Thrown!void {
             _ = try call_method(rt, socket, "pause", &.{});
         }
         _ = try emit(rt, server, "connection", &.{socket});
+        // node calls onconnection through MakeCallback for each socket it accepts, so the
+        // ticks and microtasks a 'connection' listener queued run before the next accept.
+        if (!try udp_wrap.after_callback(rt)) {
+            return;
+        }
     }
 }
 
@@ -2352,39 +2394,52 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         if (field_bool(rt, holder, "closed")) {
             continue;
         }
-        if (field_bool(rt, holder, "udp")) {
-            try udp_wrap.poll_ready(rt, holder, poll.ready);
-            continue;
-        }
-        if (field_bool(rt, holder, "listening")) {
-            try accept_connections(rt, holder);
-            continue;
-        }
-        if (field_bool(rt, holder, "connecting")) {
-            try finish_connect_attempt(rt, holder);
-            continue;
-        }
-        if (poll.ready & platform_module.socket_poll_write != 0) {
-            try flush_socket_write(rt, holder);
-            // http2 consumer: writes the rest of a consuming session's write.
-            if (!field_bool(rt, holder, "closed")) {
-                try http2_binding.socket_consumer_flush(rt, holder);
-            }
-        }
-        if (field_bool(rt, holder, "closed")) {
-            continue;
-        }
-        if (poll.ready & (platform_module.socket_poll_read |
-            platform_module.socket_poll_error) != 0)
-        {
-            if (field_bool(rt, holder, "wantRead")) {
-                try read_socket(rt, holder);
-            }
+        try __poll_hook_service(rt, holder, poll.ready);
+        // libuv calls each ready socket's callback through node's MakeCallback, which runs
+        // the ticks and microtasks it queued before the next socket's callback.
+        if (!try udp_wrap.after_callback(rt)) {
+            return undefined_value;
         }
     }
     try expire_connect_attempts(rt, state);
     assert(value_module.is_object(state));
     return undefined_value;
+}
+
+//
+// Services one socket or server the poll found ready, with the readiness bits `ready`:
+// accepts its connections, finishes its connect, writes what is waiting or reads, as
+// node's poll phase does.
+//
+pub fn __poll_hook_service(rt: *Runtime, holder: Value, ready: u32) Thrown!void {
+    assert(value_module.is_object(holder));
+    if (field_bool(rt, holder, "udp")) {
+        try udp_wrap.poll_ready(rt, holder, ready);
+        return;
+    }
+    if (field_bool(rt, holder, "listening")) {
+        try accept_connections(rt, holder);
+        return;
+    }
+    if (field_bool(rt, holder, "connecting")) {
+        try finish_connect_attempt(rt, holder);
+        return;
+    }
+    if (ready & platform_module.socket_poll_write != 0) {
+        try flush_socket_write(rt, holder);
+        // http2 consumer: writes the rest of a consuming session's write.
+        if (!field_bool(rt, holder, "closed")) {
+            try http2_binding.socket_consumer_flush(rt, holder);
+        }
+    }
+    if (field_bool(rt, holder, "closed")) {
+        return;
+    }
+    if (ready & (platform_module.socket_poll_read | platform_module.socket_poll_error) != 0) {
+        if (field_bool(rt, holder, "wantRead")) {
+            try read_socket(rt, holder);
+        }
+    }
 }
 
 //
@@ -6251,6 +6306,8 @@ pub fn evaluate_net(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "_TransferredBoundSocket", transferred);
     const hook = make_closure(rt, poll_hook_body, "pollSockets", 1, state);
     rt.io_hook = hook;
+    node_shared.state_set(rt, state, "closing", node_shared.make_array(rt));
+    rt.io_close_hook = make_closure(rt, close_hook_body, "closeSockets", 0, state);
     const made = object.create_plain_object(rt);
     node_shared.define_data(rt, made, "_jsnState", state, 0);
     const functions = [_]struct {

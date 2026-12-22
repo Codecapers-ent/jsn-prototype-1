@@ -123,7 +123,6 @@ pub fn prepare_target(
                     gpa,
                     function,
                     prepared.target,
-                    false,
                 );
             },
             else => {},
