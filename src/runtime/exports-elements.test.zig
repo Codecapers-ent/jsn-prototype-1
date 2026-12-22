@@ -266,6 +266,8 @@ test "computed specifiers that name no compiled-in module reject as node's resol
     var root_bytes: std.ArrayList(u8) = .empty;
     defer root_bytes.deinit(testing.allocator);
     try string.append_utf8(rt, &root_bytes, testing.allocator, real, false);
+    // The compiler joins module paths with slashes, which Windows takes too.
+    std.mem.replaceScalar(u8, root_bytes.items, '\\', '/');
     const root = root_bytes.items;
     var path_buffer: [4096]u8 = undefined;
     const recursive = object.create_plain_object(rt);
@@ -283,7 +285,11 @@ test "computed specifiers that name no compiled-in module reject as node's resol
     var expected_buffer: [4096]u8 = undefined;
     const there = try std.fmt.bufPrint(&expected_buffer, "{s}/app/src/there.js", .{root});
     try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, "./there.js").not_compiled);
-    try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, there).not_compiled);
+    // An absolute path is a specifier only where it starts with a slash. On Windows the folder
+    // starts with a drive letter, which node reads as a URL scheme, not as a path.
+    if (std.mem.startsWith(u8, there, "/")) {
+        try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, there).not_compiled);
+    }
     const gone = try std.fmt.bufPrint(&expected_buffer, "{s}/app/lib/gone.js", .{root});
     try testing.expectEqualStrings(gone, elements.find_unloadable(rt, &buffer, referrer, "../lib/gone.js").missing_file);
     try testing.expectEqualStrings("pkg/deep/file.js", elements.find_unloadable(rt, &buffer, referrer, "pkg/deep/file.js").not_compiled);
