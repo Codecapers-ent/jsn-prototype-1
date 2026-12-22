@@ -704,9 +704,10 @@ pub fn lower_method_value(
 
 //
 // Appends `super(arguments)` into `destination`: calls the parent constructor through the active
-// function with the current new.target, which runs the class's field initializers on the new
-// object, binds `this` to it (a ReferenceError when `this` was already bound) and gives it as the
-// value.
+// function with the current new.target, binds `this` to the new object (a ReferenceError when
+// `this` was already bound), then runs the class's field initializers on it and gives it as the
+// value. The fields come after the binding, as SuperCall orders them, so a second super() call
+// throws without running the initializers again.
 //
 pub fn lower_super_call(
     gpa: Allocator,
@@ -764,7 +765,7 @@ pub fn lower_super_call(
         gpa,
         function,
         "jsn_throw_reference_error",
-        "Super constructor may only be called once.",
+        "Super constructor may only be called once",
     );
     try place(gpa, function, unbound);
     const binding = lower_expressions.find_function_value_binding(function, target, .this_value);
@@ -773,6 +774,7 @@ pub fn lower_super_call(
     } else {
         try lower_context.initialize_binding(gpa, function, binding, result);
     }
+    try call(gpa, function, null, "jsn_initialize_fields", &.{ active, result });
     try move(gpa, function, destination, result);
     release_slots(function, mark);
 }

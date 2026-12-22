@@ -11,8 +11,10 @@ const async_function = @import("async-function.zig");
 const conversions = @import("conversions.zig");
 const errors = @import("errors.zig");
 const function = @import("function.zig");
+const generator = @import("generator.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
+const promise = @import("promise.zig");
 const runtime_state = @import("runtime-state.zig");
 const value_array = @import("value-array.zig");
 const value_module = @import("value.zig");
@@ -182,6 +184,9 @@ pub fn step(rt: *Runtime, record_value: Value) Thrown!Value {
         return object.get(rt, record.iterator, key, record.iterator);
     }
     record.done = 1;
+    if (record.is_async == record_sync_as_async) {
+        return __step_sync_as_async(rt, record_value);
+    }
     var result = try function.call(rt, record.next_method, record.iterator, &.{});
     if (record.is_async == record_async) {
         result = try async_function.await_value(rt, result);
@@ -196,20 +201,123 @@ pub fn step(rt: *Runtime, record_value: Value) Thrown!Value {
     if (conversions.to_boolean(try object.get_named(rt, result, .done))) {
         return empty_value;
     }
-    var value = try object.get_named(rt, result, .value);
-    if (record.is_async == record_sync_as_async) {
-        value = async_function.await_value(rt, value) catch {
-            //
-            // AsyncFromSyncIteratorContinuation closes the sync iterator when the value it
-            // yielded is a rejected promise, so the record is not done yet for close_on_throw.
-            //
-            record.done = 0;
-            close_on_throw(rt, record_value);
-            return error.Thrown;
-        };
-    }
+    const value = try object.get_named(rt, result, .value);
     record.done = 0;
     return value;
+}
+
+//
+// The step of a for-await loop over a sync iterator: %AsyncFromSyncIteratorPrototype%.next, then
+// the loop's Await of the promise it gives. next() calls the sync iterator's next and makes a
+// promise with AsyncFromSyncIteratorContinuation, which rejects, rather than throws, when next
+// throws or gives no object, or when reading `done` or `value` throws; the Await then throws
+// after a turn. The record stays done after a throw, so the loop does not close the iterator; the
+// continuation has already closed it when the value was a promise that rejected.
+//
+pub fn __step_sync_as_async(rt: *Runtime, record_value: Value) Thrown!Value {
+    const capability = promise.create_intrinsic_promise(rt);
+    if (__sync_as_async_next(rt, record_value, capability)) |_| {} else |_| {
+        promise.reject_promise(rt, capability, promise.take_exception(rt));
+    }
+    const result = try async_function.await_value(rt, capability);
+    if (!value_module.is_object(result)) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Iterator result ");
+        errors.append_value(rt, &message, result);
+        errors.append_text(rt, &message, " is not an object");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    if (conversions.to_boolean(try object.get_named(rt, result, .done))) {
+        return empty_value;
+    }
+    const value = try object.get_named(rt, result, .value);
+    object_layout.layout_of(IteratorRecordObject, record_value).done = 0;
+    return value;
+}
+
+//
+// The part of %AsyncFromSyncIteratorPrototype%.next that can throw, which the caller turns into a
+// rejection of `capability`: IteratorNext on the sync iterator, then
+// AsyncFromSyncIteratorContinuation with closeOnRejection true. The value is resolved as a promise
+// (PromiseResolve, which closes the sync iterator when it throws and the result is not done) and
+// `capability` settles a turn after it, with `{ value, done }`, or, closing the sync iterator
+// first when the result was not done, with its rejection.
+//
+pub fn __sync_as_async_next(rt: *Runtime, record_value: Value, capability: Value) Thrown!void {
+    const record = object_layout.layout_of(IteratorRecordObject, record_value);
+    const result = try function.call(rt, record.next_method, record.iterator, &.{});
+    if (!value_module.is_object(result)) {
+        var message: errors.MessageText = .empty;
+        errors.append_text(rt, &message, "Iterator result ");
+        errors.append_value(rt, &message, result);
+        errors.append_text(rt, &message, " is not an object");
+        return errors.throw_built(rt, .type_error, &message);
+    }
+    const done = conversions.to_boolean(try object.get_named(rt, result, .done));
+    const value = try object.get_named(rt, result, .value);
+    const constructor = runtime_state.intrinsic(rt, .promise_constructor);
+    const wrapper = promise.promise_resolve(rt, constructor, value) catch {
+        if (!done) {
+            __close_sync_on_throw(rt, record.iterator);
+        }
+        return error.Thrown;
+    };
+    const empty = runtime_state.name_value(rt, .empty);
+    const on_fulfilled = function.create_native_function(rt, &__sync_as_async_unwrap, empty, 1, .{});
+    function.function_of(on_fulfilled).slots[0] = value_module.from_boolean(done);
+    var on_rejected = undefined_value;
+    if (!done) {
+        on_rejected = function.create_native_function(rt, &__sync_as_async_close, empty, 1, .{});
+        function.function_of(on_rejected).slots[0] = record.iterator;
+    }
+    promise.perform_then(rt, wrapper, on_fulfilled, on_rejected, .{ .promise = capability }, undefined_value);
+}
+
+//
+// The unwrap closure of AsyncFromSyncIteratorContinuation: makes `{ value, done }` of the value
+// the promise fulfilled with and the `done` the closure keeps in its first slot.
+//
+pub fn __sync_as_async_unwrap(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = new_target;
+    const value = function.argument_at(function.arguments_slice(argument_count, arguments), 0);
+    const done = function.function_of(callee).slots[0] == value_module.true_value;
+    return generator.create_iter_result(rt, value, done);
+}
+
+//
+// The closeIterator closure of AsyncFromSyncIteratorContinuation: when the value the sync
+// iterator gave is a promise that rejects, closes the sync iterator the closure keeps in its first
+// slot, as IteratorClose with a throw completion does, and throws the rejection reason on.
+//
+pub fn __sync_as_async_close(rt: *Runtime, callee: Value, this: Value, argument_count: u64, arguments: [*]const Value, new_target: Value) callconv(.c) Value {
+    _ = this;
+    _ = new_target;
+    const reason = function.argument_at(function.arguments_slice(argument_count, arguments), 0);
+    __close_sync_on_throw(rt, function.function_of(callee).slots[0]);
+    return runtime_state.result_of(runtime_state.throw_value(rt, reason));
+}
+
+//
+// IteratorClose of a sync iterator for a throw completion: calls its `return`, if it has one, and
+// ignores what that gives or throws, keeping the pending exception.
+//
+pub fn __close_sync_on_throw(rt: *Runtime, iterator: Value) void {
+    const pending = rt.pending_exception;
+    const pending_is_return = rt.pending_is_return;
+    __close_sync(rt, iterator) catch {};
+    rt.pending_exception = pending;
+    rt.pending_is_return = pending_is_return;
+}
+
+//
+// The calls of __close_sync_on_throw, which may throw.
+//
+pub fn __close_sync(rt: *Runtime, iterator: Value) Thrown!void {
+    const method = try conversions.get_method(rt, iterator, runtime_state.name_value(rt, .@"return"));
+    if (method != undefined_value) {
+        _ = try function.call(rt, method, iterator, &.{});
+    }
 }
 
 //

@@ -77,7 +77,7 @@ test "lower_for_of closes the iterator on break and on a throw" {
         \\  jump L3
         \\L1:
         \\  s11 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s9)
+        \\  jsn_iterator_close_completion(s0, s9, s11) except L0
         \\  jsn_rethrow(s0, s11) except L0
         \\L3:
         \\
@@ -101,7 +101,7 @@ test "lower_for_of awaits each step of a for await loop" {
         \\  jump L3
         \\L1:
         \\  s11 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s9)
+        \\  jsn_iterator_close_completion(s0, s9, s11) except L0
         \\  jsn_rethrow(s0, s11) except L0
         \\L3:
         \\
@@ -153,7 +153,7 @@ test "lower_for_each makes an environment for each iteration whose binding a clo
         \\  jump L3
         \\L1:
         \\  s11 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s9)
+        \\  jsn_iterator_close_completion(s0, s9, s11) except L0
         \\  jsn_rethrow(s0, s11) except L0
         \\L3:
         \\
@@ -189,7 +189,7 @@ test "lower_for_each initializes the scope before a pattern target" {
         \\  jump L8
         \\L5:
         \\  s14 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s12)
+        \\  jsn_iterator_close_completion(s0, s12, s14) except L1
         \\  jsn_rethrow(s0, s14) except L1
         \\L8:
         \\  jump L2
@@ -198,7 +198,7 @@ test "lower_for_each initializes the scope before a pattern target" {
         \\  jump L3
         \\L1:
         \\  s12 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s10)
+        \\  jsn_iterator_close_completion(s0, s10, s12) except L0
         \\  jsn_rethrow(s0, s12) except L0
         \\L3:
         \\

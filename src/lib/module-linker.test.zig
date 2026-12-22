@@ -413,6 +413,56 @@ test "link_modules accepts one binding that two export * entries provide" {
     try testing.expectEqual(@as(usize, 1), module_linker.module_exports(&link, 1).len);
 }
 
+test "link_modules resolves a re-exported namespace import to the namespace it names" {
+    //
+    // a: export * from "./b.js"; export * from "./c.js"
+    // b, c: import * as ns from "./d.js"; export { ns }   d: (empty)
+    //
+    const namespace_import: lower_module.ImportBinding = .{
+        .request = 0,
+        .import_name = null,
+        .location = at(1, 8),
+    };
+    const modules = [_]LoweredModule{
+        lowered(.{
+            .requested_modules = &.{ request("./b.js"), request("./c.js") },
+            .star_exports = &.{ export_star(0), export_star(1) },
+        }),
+        lowered(.{
+            .global_count = 2,
+            .import_bindings = &.{namespace_import},
+            .requested_modules = &.{request("./d.js")},
+            .local_exports = &.{export_local("ns", 0)},
+        }),
+        lowered(.{
+            .global_count = 2,
+            .import_bindings = &.{namespace_import},
+            .requested_modules = &.{request("./d.js")},
+            .local_exports = &.{export_local("ns", 0)},
+        }),
+        lowered(.{}),
+    };
+    var inputs: [4]ModuleInput = undefined;
+    const requests = [_][]const u32{ &.{ 1, 2 }, &.{3}, &.{3}, &.{} };
+    for (&modules, requests, 0..) |*module, request_modules, index| {
+        inputs[index] = .{
+            .lowered = module,
+            .request_modules = request_modules,
+        };
+    }
+    var state: module_linker.ResolveState = .{
+        .modules = &inputs,
+        .resolve_set = .empty,
+    };
+    defer state.resolve_set.deinit(testing.allocator);
+    try testing.expectEqual(
+        module_linker.Resolution{
+            .binding = .{ .module = 3, .local = module_linker.namespace_local },
+        },
+        try module_linker.resolve_export(testing.allocator, &state, 0, "ns"),
+    );
+}
+
 test "link_modules ends a cycle of re-exports and checks every indirect export" {
     //
     // a: export { x } from "./b.js"   b: export { x } from "./a.js"; export * from "./a.js"

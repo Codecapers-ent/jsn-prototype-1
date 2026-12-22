@@ -45,7 +45,7 @@ fn method_expression(fixture: *const FunctionFixture, nth: usize) NodeIndex {
 // Evaluates reference `nth` of class_source's method in the method's lowering, reads it into a
 // new slot, writes that slot back, and checks the text.
 //
-fn expect_method_reference(nth: usize, convert_key: bool, expected: []const u8) !void {
+fn expect_method_reference(nth: usize, read_first: bool, expected: []const u8) !void {
     const gpa = std.testing.allocator;
     var fixture: FunctionFixture = undefined;
     try fixture_module.init_function_fixture(gpa, class_source, &fixture);
@@ -54,7 +54,7 @@ fn expect_method_reference(nth: usize, convert_key: bool, expected: []const u8) 
     const scope = fixture_module.nth_function_scope(&fixture, 2);
     try fixture_module.open_function(gpa, &fixture, &method, scope);
     const node = method_expression(&fixture, nth);
-    const reference = try lower_references.evaluate_reference(gpa, &method, node, convert_key);
+    const reference = try lower_references.evaluate_reference(gpa, &method, node, read_first);
     const value = lower_context.new_slot(&method);
     try lower_references.get_reference(gpa, &method, reference, value);
     try lower_references.put_reference(gpa, &method, reference, value);
@@ -76,7 +76,7 @@ test "evaluate_reference gives a bound name as a binding and an unbound one as a
     try fixture_module.expect_text(&fixture, "");
 }
 
-test "evaluate_reference evaluates a member's object and key and converts a computed key" {
+test "evaluate_reference evaluates a member's object and key and converts a computed key read first" {
     const gpa = std.testing.allocator;
     var fixture: FunctionFixture = undefined;
     try fixture_module.init_function_fixture(gpa, "let o, k; o[k]; o.p;\n", &fixture);
@@ -93,7 +93,7 @@ test "evaluate_reference evaluates a member's object and key and converts a comp
         \\  s7 = [s7+0]
         \\  s8 = global 1
         \\  s8 = [s8+0]
-        \\  s8 = jsn_to_property_key(s0, s8) except L0
+        \\  s8 = jsn_reference_key(s0, s7, s8) except L0
         \\  s9 = global 2
         \\  s9 = [s9+0]
         \\  s11 = global 3
@@ -121,13 +121,12 @@ test "evaluate_reference, get_reference and put_reference handle a super propert
     );
 }
 
-test "evaluate_reference converts the computed key of a super property once" {
+test "evaluate_reference leaves the computed key of a super property for the read and the write to convert" {
     try expect_method_reference(1, true,
         \\  s9 = 0xfffa000000000000
         \\  s8 = s9
         \\  s9 = s2
         \\  s10 = s8
-        \\  s10 = jsn_to_property_key(s0, s10) except L0
         \\  s12 = jsn_function_home_object(s0, s1)
         \\  s11 = jsn_get_super_property(s0, s12, s9, s10) except L0
         \\  s12 = jsn_function_home_object(s0, s1)
@@ -181,7 +180,7 @@ test "get_reference and put_reference read and write a computed property" {
         \\  jsn_throw_uninitialized(s0, s11, s12) except L0
         \\L1:
         \\  s10 = s8
-        \\  s10 = jsn_to_property_key(s0, s10) except L0
+        \\  s10 = jsn_reference_key(s0, s9, s10) except L0
         \\  s11 = jsn_get_property(s0, s9, s10) except L0
         \\  jsn_set_property(s0, s9, s10, s11) except L0
         \\
@@ -362,7 +361,7 @@ test "lower_assignment destructures an object or array pattern" {
         \\  jump L3
         \\L1:
         \\  s11 = jsn_catch_completion(s0)
-        \\  jsn_iterator_close_on_throw(s0, s9)
+        \\  jsn_iterator_close_completion(s0, s9, s11) except L0
         \\  jsn_rethrow(s0, s11) except L0
         \\L3:
         \\  s7 = s8
@@ -420,7 +419,7 @@ test "lower_assignment assigns with ?? only when the target is null or undefined
         \\  s9 = [s9+0]
         \\  s10 = global 1
         \\  s10 = [s10+0]
-        \\  s10 = jsn_to_property_key(s0, s10) except L0
+        \\  s10 = jsn_reference_key(s0, s9, s10) except L0
         \\  s8 = jsn_get_property(s0, s9, s10) except L0
         \\  if s8 == 0xfffa000000000000 goto L2
         \\  if s8 == 0xfffa000000000001 goto L2
@@ -575,4 +574,12 @@ test "lower_assignment writes a super property through the home object" {
         \\  s9 = s10
         \\
     );
+}
+
+test "a compound assignment, an update and a logical assignment convert a computed key once" {
+    try fixture_module.expect_calls_in_order(
+        "let o = {}, k = 'p';\no[k] += 1;\no[k]++;\no[k] ??= 2;\no[k] = 3;\n",
+        &.{ "jsn_reference_key", "jsn_get_property", "jsn_set_property", "jsn_reference_key", "jsn_get_property", "jsn_set_property", "jsn_reference_key", "jsn_get_property", "jsn_set_property" },
+    );
+    try fixture_module.expect_no_call("let o = {}, k = 'p';\no[k] = 3;\no.p += 1;\n", "jsn_reference_key");
 }

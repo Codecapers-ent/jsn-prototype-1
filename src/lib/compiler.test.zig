@@ -2681,18 +2681,21 @@ test "__compile_load_order and __compile_link_failures find the modules that can
     try expectEqual(file_index_of(files, "missing-dependency.js"), missing.file_index);
     try expectEqual(linker.FailureKind.resolution, missing.kind);
     try expectEqualStrings(compiler.file_not_found_message, missing.diagnostic.message);
+    // A module that calls import() also loads node:internal/errors, for the errors of its
+    // import attributes.
     try expectEqualSlices(u32, &.{
         0,
         file_index_of(files, "unlinked.js"),
         file_index_of(files, "fine.js"),
+        file_index_of(files, "node:internal/errors"),
         file_index_of(files, "dependency.js"),
     }, plan.order);
 
     const positions = try compiler.__compile_positions(gpa, files.len, &plan);
     defer gpa.free(positions);
     try expectEqual(@as(u32, 0), positions[0]);
-    try expectEqual(@as(u32, 4), positions[broken.file_index]);
-    try expectEqual(@as(u32, 5), positions[missing.file_index]);
+    try expectEqual(@as(u32, 5), positions[broken.file_index]);
+    try expectEqual(@as(u32, 6), positions[missing.file_index]);
     try expectEqual(linker.missing_module, positions[file_index_of(files, "nowhere.js")]);
 
     try compiler.__compile_link_failures(gpa, &test_load.load_state, &plan, &module_diagnostic);
@@ -2702,7 +2705,11 @@ test "__compile_load_order and __compile_link_failures find the modules that can
     try expectEqual(unlinked.file_index, unlinked.error_file_index);
     try expectEqual(linker.FailureKind.link, unlinked.kind);
     try expectEqual(@as(u64, 1), unlinked.diagnostic.location.line);
-    try expectEqualSlices(u32, &.{ 0, file_index_of(files, "fine.js") }, plan.order);
+    try expectEqualSlices(u32, &.{
+        0,
+        file_index_of(files, "fine.js"),
+        file_index_of(files, "node:internal/errors"),
+    }, plan.order);
     try std.testing.checkAllAllocationFailures(
         gpa,
         link_failures_example,

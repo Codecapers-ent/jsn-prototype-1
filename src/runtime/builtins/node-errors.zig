@@ -181,6 +181,7 @@ pub const Format = enum(u8) {
     message_template,
     http2_invalid_setting_value,
     http2_stream_cancel,
+    import_attribute_unsupported,
     invalid_char,
 };
 
@@ -1581,6 +1582,21 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
                 text(rt, ")"),
             });
         },
+        .import_attribute_unsupported => {
+            // `Import attribute "${attribute}" with value "${value}" is not supported`, with
+            // ` in ${url}` when the url is not undefined.
+            const head = try join_pieces(rt, &.{
+                text(rt, "Import attribute \""),
+                try to_text(rt, first),
+                text(rt, "\" with value \""),
+                try to_text(rt, second),
+                text(rt, "\" is not supported"),
+            });
+            if (third == undefined_value) {
+                return head;
+            }
+            return join_pieces(rt, &.{ head, text(rt, " in "), try to_text(rt, third) });
+        },
         .invalid_char => {
             // `Invalid character in ${name}`, with ` ["${field}"]` when field is given.
             if (second == undefined_value) {
@@ -2574,6 +2590,8 @@ pub const message_templates = [_]struct { code: []const u8, base: []const u8, te
     .{ .code = "ERR_HTTP2_TRAILERS_ALREADY_SENT", .base = "Error", .template = "Trailing headers have already been sent" },
     .{ .code = "ERR_HTTP2_TRAILERS_NOT_READY", .base = "Error", .template = "Trailing headers cannot be sent until after the wantTrailers event is emitted" },
     .{ .code = "ERR_HTTP2_UNSUPPORTED_PROTOCOL", .base = "Error", .template = "protocol \"%s\" is unsupported." },
+    .{ .code = "ERR_IMPORT_ATTRIBUTE_MISSING", .base = "TypeError", .template = "Module \"%s\" needs an import attribute of \"%s: %s\"" },
+    .{ .code = "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE", .base = "TypeError", .template = "Module \"%s\" is not of type \"%s\"" },
     .{ .code = "ERR_INVALID_HTTP_TOKEN", .base = "TypeError", .template = "%s must be a valid HTTP token [\"%s\"]" },
     .{ .code = "ERR_SOCKET_CLOSED", .base = "Error", .template = "Socket is closed" },
     .{ .code = "ERR_STREAM_WRITE_AFTER_END", .base = "Error", .template = "write after end" },
@@ -2665,6 +2683,8 @@ pub fn create_codes(rt: *Runtime, state: Value) Thrown!void {
     node_shared.define_data(rt, codes, "ERR_HTTP2_INVALID_SETTING_VALUE", setting, attribute.default_data);
     const cancel = try make_node_error(rt, state, "Error", "ERR_HTTP2_STREAM_CANCEL", .http2_stream_cancel);
     node_shared.define_data(rt, codes, "ERR_HTTP2_STREAM_CANCEL", cancel, attribute.default_data);
+    const unsupported = try make_node_error(rt, state, "TypeError", "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED", .import_attribute_unsupported);
+    node_shared.define_data(rt, codes, "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED", unsupported, attribute.default_data);
     const invalid_char = try make_node_error(rt, state, "TypeError", "ERR_INVALID_CHAR", .invalid_char);
     node_shared.define_data(rt, codes, "ERR_INVALID_CHAR", invalid_char, attribute.default_data);
     node_shared.state_set(rt, state, "codes", codes);

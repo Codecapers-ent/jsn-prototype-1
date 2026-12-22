@@ -238,3 +238,10 @@ test "import.require makes a require request and calls jsn_module_index_number" 
     defer gpa.free(calls);
     try std.testing.expect(std.mem.indexOf(u8, calls, "\njsn_module_index_number\n") != null);
 }
+
+test "a call of a parenthesized optional chain keeps the member's object as this" {
+    const source = "const a = { b() { return this; } };\n(a?.b)();\n(a?.b)?.();\n(a?.[\"b\"])();\n" ++
+        "(a?.b.call)(a);\nconst g = () => 1;\n(a?.b ?? g)();\n";
+    try expect_calls_in_order(source, &.{ "jsn_get_property", "jsn_call", "jsn_get_property", "jsn_call" });
+    try check_allocation_failures(source);
+}

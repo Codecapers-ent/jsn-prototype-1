@@ -1147,7 +1147,7 @@ test "loader state helpers read and write the state and properties" {
         nullish,
         "TypeError",
         null,
-        "Cannot set properties of undefined (seting 'id')",
+        "Cannot set properties of undefined (setting 'id')",
     );
     const primitive = outcome_of_void(
         rt,
@@ -1701,7 +1701,7 @@ test "Module constructor assigns its fields in order" {
         no_this,
         "TypeError",
         null,
-        "Cannot set properties of undefined (seting 'id')",
+        "Cannot set properties of undefined (setting 'id')",
     );
     const primitive_this = call_outcome(rt, constructor, text(rt, "x"), &.{text(rt, "/x.js")});
     switch (primitive_this) {

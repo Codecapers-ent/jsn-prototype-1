@@ -296,13 +296,49 @@ pub fn __parse_for_statement_after_parenthesis(
         }
         return parse_for_rest(gpa, parser, location, declaration);
     }
-    if (try __parse_for_statement_is_using(gpa, parser)) {
-        return parser_module.fail(
-            parser,
-            parser.current.location,
-            "jsn cannot read a `using` declaration in the head of a `for` statement yet. " ++
-                "Declare it in the loop's body.",
-        );
+    if (try parse_statements.is_await_using_start(gpa, parser)) {
+        //
+        // `await using` followed by a name that can be bound on the same line declares it;
+        // otherwise the head starts with an await expression of the name `using`, which the
+        // parser has one token of lookahead to read after the `await` it took.
+        //
+        const await_using_location = parser.current.location;
+        if (parser.context.in_parameters) {
+            return parser_module.fail(
+                parser,
+                await_using_location,
+                "An async function's parameters cannot hold an `await` expression.",
+            );
+        }
+        try parser_module.advance(gpa, parser);
+        if (try parse_statements.is_using_declaration_start(gpa, parser)) {
+            try parser_module.advance(gpa, parser);
+            return __parse_for_using(gpa, parser, location, await_using_location, .@"await using", await_location);
+        }
+        if (parser.yield_or_await_location == null) {
+            parser.yield_or_await_location = await_using_location;
+        }
+        parser.pending_await_location = await_using_location;
+    } else if (try parse_statements.is_using_declaration_start(gpa, parser)) {
+        const using_location = parser.current.location;
+        const after = try parser_module.peek(gpa, parser);
+        if (after.keyword != .of or after.is_escaped) {
+            try parser_module.advance(gpa, parser);
+            return __parse_for_using(gpa, parser, location, using_location, .using, await_location);
+        }
+        //
+        // `using of` declares `of` when `=` follows, as in `for (using of = x;;)`. Otherwise it
+        // is a for-of statement over the name `using`, since a for-of statement cannot start a
+        // `using` declaration with `using of`.
+        //
+        const name = try parser_module.add_token_text(gpa, parser);
+        try parser_module.advance(gpa, parser);
+        const next = try parser_module.peek(gpa, parser);
+        if (next.kind == .equal) {
+            return __parse_for_using(gpa, parser, location, using_location, .using, await_location);
+        }
+        const left = try parser_module.add_node(gpa, parser, using_location, .{ .identifier = name });
+        return parse_for_in_or_of_rest(gpa, parser, location, left, await_location);
     }
     if (await_location != null and parser_module.is_keyword(parser, .@"async")) {
         //
@@ -670,20 +706,92 @@ pub fn __parse_switch_check_using(parser: *Parser, item: NodeIndex) SyntaxError!
 }
 
 //
-// Returns whether the head of a `for` statement, at the current token, starts with a `using` or
-// `await using` declaration: `using` and a name other than `of` on the same line, or `await`,
-// where it is a keyword, and `using` on the same line. `for (using of x)` iterates into the
-// variable `using`.
+// Parses a `for` statement whose head starts with a `using` or `await using` declaration, which
+// starts at `declaration_location`, from its first binding, the current token, to the end of the
+// statement, which starts at `location`. One name followed by `of` makes a for-of statement whose
+// binding takes each value, disposed of at the end of each iteration; otherwise every declarator
+// needs an initializer and the statement is `for ( declaration ; test ; update )`, whose values
+// are disposed of when the loop ends. A for-in statement cannot declare a `using` binding, and
+// `for await` is a for-of statement only.
 //
-pub fn __parse_for_statement_is_using(gpa: Allocator, parser: *Parser) ParseError!bool {
-    if (try parse_statements.is_await_using_start(gpa, parser)) {
-        return true;
+pub fn __parse_for_using(
+    gpa: Allocator,
+    parser: *Parser,
+    location: SourceLocation,
+    declaration_location: SourceLocation,
+    kind: syntax_tree.VariableKind,
+    await_location: ?SourceLocation,
+) ParseError!NodeIndex {
+    assert(kind == .using or kind == .@"await using");
+    assert(parser.current.kind == .identifier);
+
+    const start = parser_module.begin_list(parser);
+    var declarator_location = parser.current.location;
+    var id = try parse_patterns.parse_binding_target(gpa, parser, .lexical);
+    if (parser_module.is_keyword(parser, .of)) {
+        const declarator = try parser_module.add_node(gpa, parser, declarator_location, .{
+            .variable_declarator = .{
+                .id = id,
+                .init = null,
+            },
+        });
+        try parser_module.push_list_item(gpa, parser, declarator);
+        const declarations = try parser_module.finish_list(gpa, parser, start);
+        const declaration = try parser_module.add_node(gpa, parser, declaration_location, .{
+            .variable_declaration = .{
+                .kind = kind,
+                .declarations = declarations,
+            },
+        });
+        return parse_for_in_or_of_rest(gpa, parser, location, declaration, await_location);
     }
-    if (!try parse_statements.is_using_declaration_start(gpa, parser)) {
-        return false;
+    if (parser_module.is_keyword(parser, .in)) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "A for-in statement cannot declare a `using` binding.",
+        );
     }
-    const after = try parser_module.peek(gpa, parser);
-    return after.keyword != .of or after.is_escaped;
+    if (await_location) |where| {
+        return __parse_for_statement_fail_await(parser, where);
+    }
+    while (true) {
+        if (!try parser_module.eat(gpa, parser, .equal)) {
+            return parser_module.fail(
+                parser,
+                declarator_location,
+                "A `using` declaration needs an initializer, `= value`.",
+            );
+        }
+        const init = try parse_operators.parse_assignment_expression(gpa, parser, false);
+        const declarator = try parser_module.add_node(gpa, parser, declarator_location, .{
+            .variable_declarator = .{
+                .id = id,
+                .init = init,
+            },
+        });
+        try parser_module.push_list_item(gpa, parser, declarator);
+        if (!try parser_module.eat(gpa, parser, .comma)) {
+            break;
+        }
+        declarator_location = parser.current.location;
+        if (parser.current.kind != .identifier) {
+            return parser_module.fail(
+                parser,
+                declarator_location,
+                "A `using` declaration binds a name, not a pattern.",
+            );
+        }
+        id = try parse_patterns.parse_binding_target(gpa, parser, .lexical);
+    }
+    const declarations = try parser_module.finish_list(gpa, parser, start);
+    const declaration = try parser_module.add_node(gpa, parser, declaration_location, .{
+        .variable_declaration = .{
+            .kind = kind,
+            .declarations = declarations,
+        },
+    });
+    return parse_for_rest(gpa, parser, location, declaration);
 }
 
 test {

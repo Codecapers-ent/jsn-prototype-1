@@ -136,6 +136,13 @@ pub const module_flag_failed_syntax: u64 = 1 << 3;
 pub const module_flag_failed_link: u64 = 1 << 4;
 
 //
+// The ModuleInfo flag of a module the compiler compiled from a CommonJS file. node runs such a
+// module with its CommonJS loader, so the runtime gives it no ES module loader job when it is the
+// entry module or a `require` reaches it.
+//
+pub const module_flag_commonjs: u64 = 1 << 5;
+
+//
 // Why a module that only `import()` or `require` reaches cannot run, which decides the error the
 // runtime gives for it.
 //
@@ -193,12 +200,16 @@ pub fn failure_flag(kind: FailureKind) u64 {
 
 //
 // Returns the ModuleInfo flags of the module at `path`: module_flag_async when it has top-level
-// await, module_flag_globals when it is one that defines globals.
+// await, module_flag_commonjs when it was compiled from a CommonJS file, module_flag_globals when
+// it is one that defines globals.
 //
-pub fn module_flags(has_top_level_await: bool, path: []const u8) u64 {
+pub fn module_flags(has_top_level_await: bool, is_commonjs: bool, path: []const u8) u64 {
     var flags: u64 = 0;
     if (has_top_level_await) {
         flags |= module_flag_async;
+    }
+    if (is_commonjs) {
+        flags |= module_flag_commonjs;
     }
     if (node_modules.defines_globals(path)) {
         flags |= module_flag_globals;
@@ -1581,7 +1592,7 @@ pub fn __write_program_program_info(writer: *LinkWriter, linker_rodata: []u8) vo
                 request_count += 1;
             }
         }
-        const flags = module_flags(lowered.has_top_level_await, module.path);
+        const flags = module_flags(lowered.has_top_level_await, lowered.is_commonjs, module.path);
         const module_index: u32 = @intCast(index);
         const record_offset = program_info_size + index * module_info_size;
         const export_start = link.export_starts[index];

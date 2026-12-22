@@ -163,3 +163,35 @@ test "create_require_facade puts __esModule last after names that sort first" {
     try testing.expectEqual(value_module.true_value, try object.get_property(rt, facade, define.key_of(rt, "__esModule")));
     try testing.expectEqual(test_runtime.number(2), try object.get_property(rt, facade, define.key_of(rt, "A")));
 }
+
+//
+// Checks an exported name that is an array index, as `export { a as "0" }` gives, is found by
+// its index key and listed as its name.
+//
+test "a namespace finds an exported name that is an array index" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const indexed = [_]ExportInfo{ global_export("0", 0), global_export("1", 1) };
+    var globals = [_]u64{ test_runtime.number(5), test_runtime.number(6), value_module.false_value };
+    var exports: Exports = undefined;
+    exports.init();
+    var program = three_modules(&globals, &exports);
+    program.modules[0] = module_exporting("/app/a.js", &indexed);
+    rt.program = &program.program;
+    module_records.init_module_records(rt);
+    defer module_records.deinit_module_records(rt);
+
+    const namespace = module_namespace.create_namespace(rt, 0);
+    // The names are index keys, which own_property_keys gives as they are.
+    const keys = object.keys_of(try object.own_property_keys(rt, namespace));
+    try testing.expectEqual(@as(usize, 3), keys.len);
+    try testing.expectEqual(object.index_key(0), keys[0]);
+    try testing.expectEqual(object.index_key(1), keys[1]);
+    try testing.expectEqual(test_runtime.number(5), try object.get_property(rt, namespace, object.index_key(0)));
+    try testing.expectEqual(test_runtime.number(6), try object.get_property(rt, namespace, define.key_of(rt, "1")));
+    try testing.expectEqual(value_module.undefined_value, try object.get_property(rt, namespace, object.index_key(2)));
+    try testing.expect(!try object.delete(rt, namespace, object.index_key(0)));
+    try testing.expect(try object.delete(rt, namespace, object.index_key(2)));
+}

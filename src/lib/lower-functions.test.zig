@@ -103,3 +103,14 @@ test "a generator with a simple parameter list, or a function that is no generat
     try expect_no_call("function* g(a, b) { yield a + b; }\nasync function* h() {}\n", "jsn_generator_start");
     try expect_no_call("function f(a = 1) {}\nasync function af({ b }) {}\nconst k = (c = 2) => c;\n", "jsn_generator_start");
 }
+
+test "super() binds this before it runs the class's field initializers" {
+    try expect_calls_in_order(
+        "class A {}\nclass B extends A { x = 1; constructor() { super(); } }\nnew B();\n",
+        &.{ "jsn_super_call", "jsn_throw_reference_error", "jsn_initialize_fields" },
+    );
+    try expect_calls_in_order(
+        "class A {}\nclass B extends A { constructor(...a) { super(...a); } }\nnew B();\n",
+        &.{ "jsn_super_call_spread", "jsn_throw_reference_error", "jsn_initialize_fields" },
+    );
+}

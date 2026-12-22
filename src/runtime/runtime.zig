@@ -10,6 +10,7 @@ const node_process = @import("builtins/node-process.zig");
 const event_loop = @import("event-loop.zig");
 const function = @import("function.zig");
 const inspect = @import("inspect.zig");
+const import_attributes = @import("import-attributes.zig");
 const module_records = @import("module-records.zig");
 const platform_module = @import("platform.zig");
 const program_info = @import("program-info.zig");
@@ -98,6 +99,9 @@ pub fn run_program_status(rt: *Runtime) u8 {
     };
     // The globals are ready and the entry module is next: nodeTiming's bootstrapComplete.
     rt.milestones.bootstrap_complete = platform_module.monotonic_nanoseconds(&rt.platform);
+    // node's ES module loader has made the jobs of an ES module entry and what it imports, which
+    // decides whether a later import() of one of them checks its import attributes.
+    import_attributes.mark_entry(rt, entry);
     const evaluation = module_records.evaluate(rt, entry);
     var entry_settled = false;
     // Node 26 evaluates an entry module whose graph has no top-level await synchronously, and

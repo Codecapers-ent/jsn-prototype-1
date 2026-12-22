@@ -306,6 +306,18 @@ pub const LoweredModule = struct {
     // module's code names.
     //
     global_modules: u64 = 0,
+
+    //
+    // Whether the module's code holds an `import()` or `import.source()` call, so the compiler
+    // compiles in node:internal/errors, whose errors the runtime's import attribute checks make.
+    //
+    uses_dynamic_import: bool = false,
+
+    //
+    // Whether the compiler compiled the module from a CommonJS file, wrapped as an ES module, so
+    // the runtime knows node would run it with its CommonJS loader, not its ES module loader.
+    //
+    is_commonjs: bool = false,
 };
 
 //
@@ -464,6 +476,7 @@ fn finish_lowered_module(
         .indirect_exports = &.{},
         .star_exports = &.{},
         .global_modules = module.global_modules,
+        .uses_dynamic_import = module.uses_dynamic_import,
     };
     errdefer free_lowered_module(gpa, lowered);
     lowered.functions = try module.functions.toOwnedSlice(gpa);

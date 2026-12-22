@@ -1468,3 +1468,48 @@ test "the module loader's errors give node's messages and url properties" {
     const unsupported = try construct_value(rt, request, &.{ text(rt, "./x"), text(rt, "data:") });
     try expect_error(rt, unsupported, "TypeError", "ERR_UNSUPPORTED_RESOLVE_REQUEST", "Failed to resolve module specifier \"./x\" from \"data:\": Invalid relative URL or base scheme is not hierarchical.");
 }
+
+//
+// Checks the import attribute errors in the codes object build node's messages, with and
+// without the URL that ERR_IMPORT_ATTRIBUTE_UNSUPPORTED's message function takes, and carry
+// their codes, with TypeError as their base.
+//
+test "the import attribute errors give node's messages" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_errors.create_errors(rt);
+    const codes = try export_of(rt, state, "codes");
+    const cases = [_]struct { code: []const u8, arguments: []const []const u8, message: []const u8 }{
+        .{
+            .code = "ERR_IMPORT_ATTRIBUTE_MISSING",
+            .arguments = &.{ "file:///a.json", "type", "json" },
+            .message = "Module \"file:///a.json\" needs an import attribute of \"type: json\"",
+        },
+        .{
+            .code = "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+            .arguments = &.{ "file:///a.js", "json" },
+            .message = "Module \"file:///a.js\" is not of type \"json\"",
+        },
+        .{
+            .code = "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+            .arguments = &.{ "mode", "fast", "file:///a.js" },
+            .message = "Import attribute \"mode\" with value \"fast\" is not supported in file:///a.js",
+        },
+        .{
+            .code = "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+            .arguments = &.{ "type", "css" },
+            .message = "Import attribute \"type\" with value \"css\" is not supported",
+        },
+    };
+    for (cases) |case| {
+        var arguments: [3]Value = undefined;
+        for (case.arguments, 0..) |argument_text, position| {
+            arguments[position] = text(rt, argument_text);
+        }
+        const constructor = try property(rt, codes, case.code);
+        const made = try construct_value(rt, constructor, arguments[0..case.arguments.len]);
+        try expect_error(rt, made, "TypeError", case.code, case.message);
+    }
+}

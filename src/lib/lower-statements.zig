@@ -277,9 +277,7 @@ pub fn using_kind_of(function: *FunctionLowering, node: NodeIndex) ?syntax_tree.
 
 //
 // Appends the statements `items` of a list from its first `using` or `await using` declaration
-// on, like a try statement with a finally block: however the statements end (falling off the end,
-// a throw, a break, continue or return), the values the declarations added to the list's stack
-// are disposed of, last first, then the list goes on the same way, unless disposing threw. A
+// on, in a using region (lower_using_region) whose stack the declarations add their values to. A
 // list with an `await using` declaration disposes with an async stack and awaits the disposal.
 //
 pub fn lower_using_items(
@@ -291,6 +289,40 @@ pub fn lower_using_items(
     assert(using_kind_of(function, items[0]) != null);
 
     const first_await = __lower_using_items_first_await(function, items);
+    try lower_using_region(gpa, function, first_await, items, __lower_using_items_body);
+}
+
+//
+// Appends the statements `items`, the body of lower_using_items' region.
+//
+pub fn __lower_using_items_body(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    items: []const NodeIndex,
+) Allocator.Error!void {
+    for (items) |item| {
+        try lower_statement(gpa, function, item);
+    }
+}
+
+//
+// Appends `body(gpa, function, context)` as a region with a stack of values to dispose of, like a
+// try statement with a finally block: however the region ends (falling off the end, a throw, a
+// break, continue or return), the values the region's `using` and `await using` declarations
+// added to the stack (function.using_stack while the body runs) are disposed of, last first, then
+// the region goes on the same way, unless disposing threw. `first_await` is the region's first
+// `await using` declaration, whose region disposes with an async stack and awaits the disposal at
+// that declaration's place, or null for a sync stack. A list of statements, a `for` statement whose
+// head declares `using` bindings and each iteration of a for-of statement that does are such
+// regions.
+//
+pub fn lower_using_region(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    first_await: ?NodeIndex,
+    context: anytype,
+    comptime body: fn (Allocator, *FunctionLowering, @TypeOf(context)) Allocator.Error!void,
+) Allocator.Error!void {
     const mark = slot_mark(function);
     const stack = new_slot(function);
     const is_async = new_slot(function);
@@ -302,7 +334,12 @@ pub fn lower_using_items(
     try call(gpa, function, stack, "jsn_using_stack", &.{is_async});
     const outer = function.handler;
     const after = new_label(function);
+    // The labels of a statement the region is the start of, such as a labeled `for` statement,
+    // belong to that statement's loop, not to the region.
+    const labels = function.pending_label_count;
+    function.pending_label_count = 0;
     const index = try push_control(gpa, function, .finally);
+    function.pending_label_count = labels;
     const finally_label = new_label(function);
     const throw_label = new_label(function);
     {
@@ -317,9 +354,7 @@ pub fn lower_using_items(
     const saved_stack = function.using_stack;
     function.using_stack = stack;
     function.handler = throw_label;
-    for (items) |item| {
-        try lower_statement(gpa, function, item);
-    }
+    try body(gpa, function, context);
     function.using_stack = saved_stack;
     try constant(gpa, function, completion, lower_context.completion_normal);
     try jump(gpa, function, finally_label);
@@ -384,6 +419,15 @@ pub fn lower_statement(
             const slot = new_slot(function);
             if (argument) |expression| {
                 try lower_expressions.lower_expression(gpa, function, expression, slot);
+                // An async generator's `return value` awaits the value there, inside any try
+                // block around it, as the return statement's evaluation does; a bare `return`
+                // and the end of the body await nothing.
+                switch (function.kind) {
+                    .async_generator, .async_generator_method => {
+                        try call(gpa, function, slot, "jsn_await", &.{slot});
+                    },
+                    else => {},
+                }
             } else {
                 try constant(gpa, function, slot, values.undefined_value);
             }
@@ -1011,6 +1055,18 @@ pub fn lower_for(
     }
     if (fields.init) |init| {
         const init_data = lower_context.node_of(function, init).data;
+        if (using_kind_of(function, init)) |kind| {
+            var first_await: ?NodeIndex = null;
+            if (kind == .@"await using") {
+                first_await = init;
+            }
+            const context: ForLoop = .{ .fields = fields, .scope = scope };
+            try lower_using_region(gpa, function, first_await, context, __lower_for_using_body);
+            if (scope != no_index) {
+                close_scope(function, scope, scope_mark);
+            }
+            return;
+        }
         if (init_data == .variable_declaration) {
             try lower_statement(gpa, function, init);
         } else {
@@ -1020,6 +1076,53 @@ pub fn lower_for(
             release_slots(function, mark);
         }
     }
+    try __lower_for_loop(gpa, function, fields, scope);
+    if (scope != no_index) {
+        close_scope(function, scope, scope_mark);
+    }
+}
+
+//
+// A `for` statement for __lower_for_using_body: its fields and its head's scope, or no_index.
+//
+pub const ForLoop = struct {
+    //
+    // The statement's head and body.
+    //
+    fields: syntax_tree.For,
+
+    //
+    // The scope of its head, open while the loop runs, or no_index.
+    //
+    scope: u32,
+};
+
+//
+// Appends the body of the using region of a `for` statement whose head declares `using` or
+// `await using` bindings: the declaration, which adds each value to the region's stack, then the
+// loop, so the values are disposed of once the loop ends, not at each iteration, as the bindings
+// are constant and get no copy per iteration.
+//
+pub fn __lower_for_using_body(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    loop: ForLoop,
+) Allocator.Error!void {
+    try lower_statement(gpa, function, loop.fields.init.?);
+    try __lower_for_loop(gpa, function, loop.fields, loop.scope);
+}
+
+//
+// Appends the loop of a `for` statement after its head's declaration or expression: the test,
+// the body and the update, with a copy of the head's environment for each iteration when its scope
+// `scope` has one.
+//
+pub fn __lower_for_loop(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    fields: syntax_tree.For,
+    scope: u32,
+) Allocator.Error!void {
     if (scope != no_index) {
         try copy_iteration_environment(gpa, function, scope);
     }
@@ -1047,9 +1150,6 @@ pub fn lower_for(
     try jump(gpa, function, test_label);
     pop_control(gpa, function);
     try place(gpa, function, done);
-    if (scope != no_index) {
-        close_scope(function, scope, scope_mark);
-    }
 }
 
 //

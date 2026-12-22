@@ -22,6 +22,7 @@ const define = @import("define.zig");
 const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const iteration = @import("../iteration.zig");
+const import_attributes = @import("../import-attributes.zig");
 const module_namespace = @import("../module-namespace.zig");
 const module_records = @import("../module-records.zig");
 const node_modules = @import("node-modules.zig");
@@ -1946,6 +1947,9 @@ pub fn require_from_inner(rt: *Runtime, state: Value, index: Value) Thrown!Requi
             .namespace = undefined_value,
         };
     }
+    // node's require of an ES module makes its job, and those of what it imports, in the ES
+    // module loader's cache before evaluating it.
+    import_attributes.mark_required(rt, try checked_module_index(rt, index));
     const namespace = try evaluate_module_value(rt, index);
     return RequireOutcome{
         .from_factory = false,

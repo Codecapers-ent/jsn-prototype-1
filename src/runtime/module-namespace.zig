@@ -88,7 +88,9 @@ pub fn __create(rt: *Runtime, index: u64, adds_es_module: bool) Value {
                 position += 1;
                 made.es_module_marker = position;
             }
-            value_array.values_of(names)[position] = intern.intern_wtf8(rt, name);
+            // An exported name that is an array index, as in `export { a as "0" }`, is kept
+            // as the index key, so a lookup by ns[0] or ns["0"], which give that key, finds it.
+            value_array.values_of(names)[position] = object.key_from_bytes(rt, name);
             position += 1;
         }
         if (adds_es_module and made.es_module_marker == 0) {
@@ -105,11 +107,12 @@ pub fn __create(rt: *Runtime, index: u64, adds_es_module: bool) Value {
 }
 
 //
-// Returns the position of an exported name among the namespace's names, or null.
+// Returns the position of an exported name among the namespace's names, or null. The names are
+// property keys, an array index as its index key, so a symbol key never matches.
 //
 pub fn export_position(namespace: Value, key: Value) ?u64 {
     const layout = object_layout.layout_of(ModuleNamespaceObject, namespace);
-    if (!value_module.is_string(key) or layout.names == 0) {
+    if (value_module.is_symbol(key) or layout.names == 0) {
         return null;
     }
     for (value_array.values_of(layout.names)[0..layout.name_count], 0..) |name, position| {
