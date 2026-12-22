@@ -164,7 +164,7 @@ pub fn __parse_primary_or_arrow_word(
         }
         return parser_module.parse_identifier_reference(gpa, parser);
     }
-    if (can_be_arrow and !tokenizer_module.is_reserved_word(parser.current.keyword)) {
+    if (can_be_arrow and !parser_module.is_reserved_here(parser, parser.current.keyword)) {
         const after = try parser_module.peek(gpa, parser);
         if (after.kind == .arrow and !after.newline_before) {
             return __parse_primary_or_arrow_name_arrow(gpa, parser, false, location);

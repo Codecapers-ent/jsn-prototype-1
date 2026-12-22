@@ -719,11 +719,12 @@ jobs:
         run: scripts/test-coverage.sh tmp/coverage
 
   #
-  # Builds the compiler and checks how much of ECMAScript, run as ES modules, jsn gives, on Linux
-  # on x86_64, the ubuntu-24.04 runner, and writes the result as a collapsible checklist to the run
-  # summary. Many checks are expected to fail until jsn covers more, so a failed check never fails
-  # the script, and continue-on-error keeps the run green even when the check itself cannot run,
-  # such as when GitHub cannot be reached. It needs no other job.
+  # Builds the compiler and checks how much of ECMAScript, run as ES modules, of its standard
+  # library, of Node.js and of TypeScript jsn gives, on Linux on x86_64, the ubuntu-24.04 runner,
+  # and writes each result as a collapsible checklist to the run summary. Many checks are expected
+  # to fail until jsn covers more, so a failed check never fails the script, and continue-on-error
+  # keeps the run green even when a check itself cannot run, such as when GitHub cannot be
+  # reached. It hands its four checklists to the completion job. It needs no other job.
   #
   compatibility-x86_64-linux:
     name: Compatibility (x86_64-linux)
@@ -802,20 +803,150 @@ jobs:
         run: scripts/check-compat-typescript.sh zig-out/bin/jsn tmp/compat-typescript
 
       #
-      # Runs the JavaScript conformance checklist: every test of the JavaScript language standard
-      # under Test262's test/language and test/built-ins, at the commit the script pins, through
-      # jsn and through node as the reference, and writes the checklist to the run summary.
+      # Hands the four checklists to the completion job, which counts them with the JavaScript
+      # conformance checklist. A checklist that was not written is left out, and the completion
+      # job names it.
       #
-      - name: Check JavaScript conformance
+      - name: Keep the checklists
         if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: compatibility-checklists
+          path: |
+            tmp/compat-esm/results.tsv
+            tmp/compat-esm/results.tsv.md
+            tmp/compat-esm/removed.tsv
+            tmp/compat-stdlib/results.tsv
+            tmp/compat-stdlib/results.tsv.md
+            tmp/compat-stdlib/removed.tsv
+            tmp/compat-node/results.tsv
+            tmp/compat-node/results.tsv.md
+            tmp/compat-node/removed.tsv
+            tmp/compat-typescript/results.tsv
+            tmp/compat-typescript/results.tsv.md
+            tmp/compat-typescript/removed.tsv
+          if-no-files-found: ignore
+          retention-days: 1
+
+  #
+  # Runs one of eight equal shares of the JavaScript conformance checklist on Linux on x86_64, the
+  # ubuntu-24.04 runner: every eighth test of the JavaScript language standard under Test262's
+  # test/language and test/built-ins, from the share's own, through jsn and through node as the
+  # reference. The eight shares run at the same time on eight machines, since one machine takes
+  # over half an hour for every test, and hand their results to the completion job, which writes
+  # the checklist. Like the compatibility job, a failed test never fails the job, and
+  # continue-on-error keeps the run green when the check itself cannot run. It needs no other job.
+  #
+  conformance-x86_64-linux:
+    name: JavaScript conformance (x86_64-linux, share ${{ matrix.share }} of 8)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Installs Zig at the version mise.toml locks, so CI builds with the same Zig as a local
+      # run.
+      #
+      - name: Install Zig
+        uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.7
+
+      - name: Build the compiler
+        run: zig build
+
+      #
+      # Installs node v26.15.0, the current LTS release, pinned so every runner compares with
+      # the same node. It runs every test as the reference.
+      #
+      - name: Install node
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.0'
+
+      #
+      # Runs this share of the tests at the Test262 commit the script pins. The share writes no
+      # checklist to the run summary; the completion job writes the one for every test.
+      #
+      - name: Check this share of JavaScript conformance
         env:
           TEST262_DIRECTORY: tmp/test262-source
+          CONFORMANCE_SHARD: ${{ matrix.share }}/8
         run: scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
 
       #
-      # Works out the project's completion from the five checklists above, the share of all their
-      # counted checks that jsn passes, and writes it to the run summary after them. It runs even
-      # when a check could not, and leaves out any checklist that was not written.
+      # Hands this share's results to the completion job: the tests it ran, their results and
+      # the tests the listing left out.
+      #
+      - name: Keep this share's results
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: conformance-share-${{ matrix.share }}
+          path: |
+            tmp/compat-conformance/jobs.tsv
+            tmp/compat-conformance/runs.tsv
+            tmp/compat-conformance/skipped.txt
+            tmp/compat-conformance/test262-commit.txt
+          retention-days: 1
+
+  #
+  # Writes the JavaScript conformance checklist from the eight shares' results, then works out the
+  # project's completion from it and the compatibility job's four checklists, the share of all
+  # their counted checks that jsn passes, and writes both to the run summary. It runs once those
+  # jobs end, even when one could not, and leaves out any checklist that was not written, naming
+  # it. A missing share leaves the conformance checklist out, since its count would be short.
+  #
+  completion-x86_64-linux:
+    name: Project completion (x86_64-linux)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    needs: [compatibility-x86_64-linux, conformance-x86_64-linux]
+    if: ${{ !cancelled() }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      #
+      # Fetches the compatibility job's checklists into tmp, where it wrote them.
+      #
+      - name: Fetch the checklists
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: compatibility-checklists
+          path: tmp
+
+      #
+      # Fetches each share's results into its own folder under tmp/conformance-shares.
+      #
+      - name: Fetch the conformance shares
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: conformance-share-*
+          path: tmp/conformance-shares
+
+      #
+      # Writes the JavaScript conformance checklist from every share's results, the same
+      # checklist one run of every test writes, and adds it to the run summary.
+      #
+      - name: Check JavaScript conformance
+        run: >-
+          scripts/check-conformance.sh --merge tmp/compat-conformance
+          tmp/conformance-shares/conformance-share-1 tmp/conformance-shares/conformance-share-2
+          tmp/conformance-shares/conformance-share-3 tmp/conformance-shares/conformance-share-4
+          tmp/conformance-shares/conformance-share-5 tmp/conformance-shares/conformance-share-6
+          tmp/conformance-shares/conformance-share-7 tmp/conformance-shares/conformance-share-8
+
+      #
+      # Works out the project's completion from the five checklists, and writes it to the run
+      # summary after them. It runs even when the conformance checklist could not be written.
       #
       - name: Write the project completion
         if: ${{ !cancelled() }}

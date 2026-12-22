@@ -63,6 +63,12 @@ pub const FunctionParts = struct {
     // The BlockStatement of the body.
     //
     body: NodeIndex,
+
+    //
+    // Whether the function is strict mode code: it stands in strict mode code or its body
+    // starts with a "use strict" directive.
+    //
+    is_strict: bool,
 };
 
 //
@@ -87,6 +93,11 @@ pub fn parse_function(
     var id: ?NodeIndex = null;
     if (parser.current.kind == .identifier) {
         const name_location = parser.current.location;
+        // A generator expression's name is read in the generator, where `yield` is reserved
+        // also in non-strict code.
+        if (kind == .expression and is_generator and parser_module.is_keyword(parser, .yield)) {
+            return parser_module.fail(parser, name_location, "This reserved word cannot be a name.");
+        }
         const name = try parser_module.parse_binding_identifier(gpa, parser);
         if (kind != .expression) {
             const name_reference = parser_module.node_pointer(parser, name).data.identifier;
@@ -116,6 +127,7 @@ pub fn parse_function(
         .in_iteration = false,
         .in_switch = false,
         .label_base = @intCast(parser.labels.items.len),
+        .is_strict = parser.context.is_strict,
     };
     const parts = try parser_module.with_context(
         gpa,
@@ -124,12 +136,19 @@ pub fn parse_function(
         __parse_function_parts,
         .{null},
     );
+    // A function whose body starts with "use strict" is strict mode code from its name on.
+    if (!parser.context.is_strict and parts.is_strict) {
+        if (id) |name| {
+            try parse_patterns.check_strict_binding_name(parser, name);
+        }
+    }
     const function: syntax_tree.Function = .{
         .id = id,
         .params = parts.params,
         .body = parts.body,
         .is_async = is_async,
         .is_generator = is_generator,
+        .is_non_strict = !parts.is_strict,
         .source_start = parser_module.source_offset(parser, location),
         .source_end = parser.previous_end,
     };
@@ -223,6 +242,7 @@ pub fn __parse_arrow_function_body(
             .body = body,
             .is_async = is_async,
             .is_expression = is_expression,
+            .is_non_strict = !parser.context.is_strict,
             .source_start = parser_module.source_offset(parser, location),
             .source_end = parser.previous_end,
         },
@@ -262,6 +282,9 @@ pub fn parse_method(
         .in_iteration = false,
         .in_switch = false,
         .label_base = @intCast(parser.labels.items.len),
+        // A class is strict mode code; a method of an object literal is as strict as the code
+        // around it.
+        .is_strict = parser.context.is_strict or !__is_object_method(kind),
     };
     const parts = try parser_module.with_context(
         gpa,
@@ -277,10 +300,21 @@ pub fn parse_method(
             .body = parts.body,
             .is_async = is_async,
             .is_generator = is_generator,
+            .is_non_strict = !parts.is_strict,
             .source_start = parser_module.source_offset(parser, location),
             .source_end = parser.previous_end,
         },
     });
+}
+
+//
+// Returns whether a method of `kind` belongs to an object literal rather than a class.
+//
+pub fn __is_object_method(kind: MethodKind) bool {
+    return switch (kind) {
+        .object_method, .object_get, .object_set => true,
+        .method, .get, .set, .constructor, .derived_constructor => false,
+    };
 }
 
 //
@@ -317,6 +351,7 @@ pub fn __parse_function_parts(
     return .{
         .params = params,
         .body = body,
+        .is_strict = parser.context.is_strict,
     };
 }
 
@@ -419,7 +454,9 @@ pub fn __parse_parameters_rest(gpa: Allocator, parser: *Parser) ParseError!NodeI
 // Parses a function body, from the `{` to past the `}`, with the function's context in place,
 // and returns its BlockStatement node. It reads the directive prologue, the string literal
 // statements at the start, and reports a "use strict" directive when `params`, the function's
-// parameters, are not all plain names, as such a function cannot have one.
+// parameters, are not all plain names, as such a function cannot have one. A "use strict"
+// directive makes the rest of the function strict mode code, and the body of the function the
+// compiler wraps a CommonJS module in, at Parser.commonjs_body, starts as non-strict code.
 //
 pub fn parse_function_body(gpa: Allocator, parser: *Parser, params: NodeList) ParseError!NodeIndex {
     assert(parser.context.in_function);
@@ -431,6 +468,11 @@ pub fn parse_function_body(gpa: Allocator, parser: *Parser, params: NodeList) Pa
         .left_brace,
         "Expected `{` to start the function body.",
     );
+    if (parser.commonjs_body) |commonjs_body| {
+        if (location.line == commonjs_body.line and location.column == commonjs_body.column) {
+            parser.context.is_strict = false;
+        }
+    }
     const start = parser_module.begin_list(parser);
     var in_prologue = true;
     while (parser.current.kind != .right_brace) {
@@ -452,6 +494,12 @@ pub fn parse_function_body(gpa: Allocator, parser: *Parser, params: NodeList) Pa
         in_prologue = __parse_function_body_is_directive(parser, statement);
         if (in_prologue and is_use_strict) {
             try parse_patterns.check_parameters(gpa, parser, params, true);
+            // The rest of the function is strict mode code. Its parameters, read as non-strict
+            // mode code, must also be what strict mode code allows.
+            if (!parser.context.is_strict) {
+                parser.context.is_strict = true;
+                try parse_patterns.check_strict_parameter_names(parser, params);
+            }
         }
     }
     const body = try parser_module.finish_list(gpa, parser, start);

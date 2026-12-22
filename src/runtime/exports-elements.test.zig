@@ -106,6 +106,26 @@ test "arguments objects hold the values and a length" {
 }
 
 //
+// Checks a non-strict function's arguments object: the values and the length, with `callee` the
+// function itself, where a strict mode function's `callee` throws.
+//
+test "a non-strict function's arguments object has the function as callee" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const values = [_]value_module.Value{ value_module.from_number(4), value_module.from_number(5) };
+    const callee = object.create_object(rt, value_module.null_value);
+    const arguments = elements.jsn_arguments_create_non_strict(rt, 2, @intFromPtr(&values), callee);
+    try testing.expectEqual(values[0], try object.get(rt, arguments, object.index_key(0), arguments));
+    const length = try object.get(rt, arguments, runtime_state.name_value(rt, .length), arguments);
+    try testing.expectEqual(value_module.from_number(2), length);
+    try testing.expectEqual(callee, try object.get(rt, arguments, object.key_from_bytes(rt, "callee"), arguments));
+    const strict = elements.jsn_arguments_create(rt, 2, @intFromPtr(&values), callee);
+    try testing.expectError(error.Thrown, object.get(rt, strict, object.key_from_bytes(rt, "callee"), strict));
+    _ = promise.take_exception(rt);
+}
+
+//
 // Checks import.source() of a computed specifier: a specifier whose conversion to a string throws
 // rejects with what it threw, a path finds the compiled-in module beside the importing module and
 // rejects with that module's error, and a path or bare specifier that names no compiled-in module

@@ -143,6 +143,11 @@ pub const FunctionSpec = struct {
     //
     source_start: u32 = 0,
     source_end: u32 = 0,
+
+    //
+    // Whether it is non-strict code, from its node's is_non_strict.
+    //
+    is_non_strict: bool = false,
 };
 
 //
@@ -200,11 +205,14 @@ pub fn expected_argument_count(tree: *const syntax_tree.Tree, params: NodeList) 
 }
 
 //
-// Returns the FunctionInfo flags of a function: always strict, whether its parameter list is
-// simple, whether it has an arguments object.
+// Returns the FunctionInfo flags of a function: whether it is strict mode code, whether its
+// parameter list is simple, whether it has an arguments object.
 //
 pub fn function_info_flags(module: *const ModuleLowering, spec: FunctionSpec) u32 {
-    var flags: u32 = lower_context.function_flags.is_strict;
+    var flags: u32 = 0;
+    if (!spec.is_non_strict) {
+        flags |= lower_context.function_flags.is_strict;
+    }
     if (scope_analysis.is_simple_parameter_list(module.tree, spec.params)) {
         flags |= lower_context.function_flags.has_simple_parameters;
     }
@@ -233,6 +241,7 @@ pub fn compile_function(
     const id = try lower_context.reserve_function(gpa, module);
     var function: FunctionLowering = undefined;
     lower_context.init_function_lowering(&function, module, spec.scope, spec.kind);
+    function.is_non_strict = spec.is_non_strict;
     defer lower_context.deinit_function_lowering(gpa, &function);
     var is_built = false;
     errdefer if (!is_built) lower_builder.deinit_builder(gpa, &function.builder);
@@ -296,6 +305,12 @@ pub fn emit_prologue(
     if (spec.kind == .derived_constructor) {
         try constant(gpa, function, ir.parameter_slots.this, values.empty_value);
         function.module.is_derived_constructor[spec.scope] = true;
+    }
+    // OrdinaryCallBindThis: a non-strict function called with undefined or null as `this` gets
+    // the global object, and with a primitive gets it as an object. An arrow function has no
+    // `this` of its own.
+    if (spec.is_non_strict and spec.kind != .arrow and spec.kind != .async_arrow) {
+        try call(gpa, function, ir.parameter_slots.this, "jsn_non_strict_this", &.{ir.parameter_slots.this});
     }
     var scopes: PrologueScopes = .{
         .function_mark = try lower_statements.open_scope(gpa, function, spec.scope),
@@ -393,7 +408,10 @@ pub fn initialize_function_values(
             },
             .arguments_object => {
                 const object = new_slot(function);
-                try call_infallible(gpa, function, object, "jsn_arguments_create", &.{
+                // A non-strict function's arguments object has `callee`, the function itself,
+                // where a strict mode function's throws.
+                const create = if (function.is_non_strict) "jsn_arguments_create_non_strict" else "jsn_arguments_create";
+                try call_infallible(gpa, function, object, create, &.{
                     ir.parameter_slots.argument_count,
                     ir.parameter_slots.arguments,
                     ir.parameter_slots.callee,
@@ -634,6 +652,7 @@ pub fn lower_function_value(
                 .body = .{ .block = fields.body },
                 .source_start = fields.source_start,
                 .source_end = fields.source_end,
+                .is_non_strict = fields.is_non_strict,
             };
         },
         .arrow_function_expression => |fields| {
@@ -653,6 +672,7 @@ pub fn lower_function_value(
                 .body = body,
                 .source_start = fields.source_start,
                 .source_end = fields.source_end,
+                .is_non_strict = fields.is_non_strict,
             };
         },
         else => unreachable,
@@ -698,6 +718,7 @@ pub fn lower_method_value(
         .body = .{ .block = fields.body },
         .source_start = fields.source_start,
         .source_end = fields.source_end,
+        .is_non_strict = fields.is_non_strict,
     });
     try emit_closure(gpa, function, info, options.home_object, options.name, destination);
 }

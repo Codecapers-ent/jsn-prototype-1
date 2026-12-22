@@ -175,7 +175,9 @@ pub fn get_reference(
 }
 
 //
-// Appends a write of `value` to `reference`, as an assignment (strict PutValue).
+// Appends a write of `value` to `reference`, as an assignment: PutValue, with the rules of the
+// function's code. In non-strict code a write to a name no scope declares makes a property of
+// the global object, and a write the object refuses is ignored; strict mode code throws for both.
 //
 pub fn put_reference(
     gpa: Allocator,
@@ -196,7 +198,8 @@ pub fn put_reference(
             lower_context.note_global(function.module, name);
             const key = new_slot(function);
             try lower_context.load_string(gpa, function, key, name);
-            try call(gpa, function, null, "jsn_set_global", &.{ key, value });
+            const set_global = if (function.is_non_strict) "jsn_set_global_non_strict" else "jsn_set_global";
+            try call(gpa, function, null, set_global, &.{ key, value });
         },
         .member => |fields| {
             switch (fields.kind) {
@@ -204,7 +207,7 @@ pub fn put_reference(
                     gpa,
                     function,
                     null,
-                    "jsn_set_property",
+                    if (function.is_non_strict) "jsn_set_property_non_strict" else "jsn_set_property",
                     &.{ fields.object, fields.key, value },
                 ),
                 .private => try call(
@@ -373,7 +376,9 @@ pub fn lower_update(
 
 //
 // Appends code for `delete argument` into `destination`: a member is deleted (TRUE, or a
-// TypeError for a property that cannot be deleted), `delete super.x` throws a ReferenceError,
+// TypeError for a property that cannot be deleted, FALSE in non-strict code), a name, which only
+// non-strict code can delete, gives FALSE for a binding and deletes a property of the global
+// object otherwise, `delete super.x` throws a ReferenceError,
 // a `?.` chain that short-circuits gives TRUE, and any other expression is evaluated and gives
 // TRUE.
 //
@@ -416,8 +421,26 @@ pub fn lower_delete(
                     "Unsupported reference to 'super'.",
                 );
             } else {
-                try call(gpa, function, destination, "jsn_delete_property", &.{ object, key });
+                // Non-strict code gets false for a property that cannot be deleted, where strict
+                // mode code throws.
+                const delete_property = if (function.is_non_strict) "jsn_delete_property_non_strict" else "jsn_delete_property";
+                try call(gpa, function, destination, delete_property, &.{ object, key });
             }
+            release_slots(function, mark);
+        },
+        // Only non-strict code can delete a name. A declared binding cannot be deleted, so it
+        // gives false. Any other name is a property of the global object, deleted as one.
+        .identifier => |name| {
+            assert(function.is_non_strict);
+            const binding = function.module.analysis.node_map[argument];
+            if (binding != no_index) {
+                try constant(gpa, function, destination, values.false_value);
+                return;
+            }
+            const mark = slot_mark(function);
+            const key = new_slot(function);
+            try lower_context.load_string(gpa, function, key, lower_context.string_of(function, name));
+            try call(gpa, function, destination, "jsn_delete_global", &.{key});
             release_slots(function, mark);
         },
         else => {

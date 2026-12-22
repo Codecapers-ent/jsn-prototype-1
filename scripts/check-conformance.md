@@ -6,6 +6,8 @@ Runs the JavaScript conformance checklist: the tests of the JavaScript language 
 zig build
 scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance
 scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance built-ins/Array language/statements/for-of
+CONFORMANCE_SHARD=2/8 scripts/check-conformance.sh zig-out/bin/jsn tmp/conformance-share-2
+scripts/check-conformance.sh --merge tmp/compat-conformance tmp/conformance-share-1 tmp/conformance-share-2
 ```
 
 | Argument | Required | What it does |
@@ -20,6 +22,9 @@ scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance built-ins/Ar
 | `TEST262_TIMEOUT` | `10` | The seconds each compile and each run of a test may take. A test that takes longer fails. |
 | `TEST262_KEEP_MODULES` | `0` | `1` keeps the file written for each test in `<result-directory>/modules`, named as in `jobs.tsv`, so a failing test can be run again. |
 | `PARALLEL_COUNT` | the CPUs | How many tests run at once. |
+| `CONFORMANCE_SHARD` | unset | `<i>/<n>` runs only the i-th of n equal shares of the tests: every n-th line of `jobs.tsv`, from the i-th on, so n runs, one for each share, run every test once between them. A share writes its own `results.tsv` and checklist, but adds nothing to the run summary. |
+
+`--merge <result-directory> <shard-directory>...`, in place of the compiler, runs no test. It reads each share's `runs.tsv`, `skipped.txt`, `jobs.tsv` and `test262-commit.txt`, puts their runs together, keeps each line the shares' `skipped.txt` files share once (each lists every test the listing left out), and writes the results, the failures and the checklist from them, with the checklist added to the run summary. Every table is sorted, so the merge writes the same files as one run of every test; it fails when a share's file is missing, since its count would be short. CI runs the checklist as eight shares on eight machines at once, then merges them, as [the Test Compiler workflow](../docs/workflows/test-compiler.md) describes. Each run writes the short Test262 commit it ran to `test262-commit.txt`, which the checklist names.
 
 It needs `node` v26 on the PATH, which lists the tests, writes the files and runs every test as the reference, `timeout`, and `git` to fetch Test262.
 
@@ -32,7 +37,7 @@ For each test it writes one file: a `print` function and a `$262` object, the ha
 How a test runs depends on its flags:
 
 - A test flagged `module` runs as a module, from a copy of its folder, so the files it imports are beside it.
-- A test flagged `noStrict` runs as a CommonJS file, `test.cjs`, which is sloppy code, as a script is. A test flagged `raw` does too, with no harness and nothing added.
+- A test flagged `noStrict` runs as a CommonJS file, `test.cjs`, which is non-strict code, as a script is. A test flagged `raw` does too, with no harness and nothing added.
 - Any other test runs as a module, so in strict mode. Test262 runs such a test in both modes; the checklist runs it in strict mode only.
 - A test that is not a module, and that must not fail to parse, runs inside a function called with `globalThis` as `this`, so its top-level `this` is the global object, as a script's is. Its top-level declarations then stay inside that function instead of becoming properties of the global object, so a test that needs them fails in node too and is not counted.
 

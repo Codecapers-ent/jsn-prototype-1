@@ -9,7 +9,7 @@
 #   files are read with acorn, never run. Each test becomes one program that prints PASS when the
 #   test returns true or calls asyncTestPassed, and passes when it also ends with exit code 0 or
 #   node's exit code. Node v26 runs it too, so the checklist marks
-#   the tests node fails itself, such as those that need sloppy mode, which no module has. Tests
+#   the tests node fails itself, such as those that need non-strict mode, which no module has. Tests
 #   that run source text, with eval or a Function constructor, are left out: jsn bans both.
 # - The ES module checks in compat/esm, one folder per check, whose main.js node runs as the
 #   reference. jsn passes one when its executable prints the same output and exit code.

@@ -73,6 +73,8 @@ An environment is a heap cell with a header, a pointer to its parent environment
 
 A runtime function or compiled function that throws stores the thrown value in the runtime state and returns the exception value. Its caller checks the result and jumps to its handler, or returns the exception value to its own caller. `catch` takes the pending value out of the runtime state. A `finally` block runs for a normal completion, a thrown exception, a `return`, a `break` and a `continue`, and so does the `return()` of a generator, which the runtime delivers as a special pending completion. Error objects have a `stack` accessor that builds the text on its first read, which `Uncaught` output prints. [code-generation.md](code-generation.md#exceptions) explains how compiled code checks for an exception after each call and how it lowers `try`, `catch` and `finally`.
 
+A CommonJS module's non-strict code calls its own runtime functions where non-strict mode differs from strict mode, such as `jsn_non_strict_this` for `this` and `jsn_set_property_non_strict` for a write that fails without an error; [strict-mode.md](strict-mode.md) lists them.
+
 ## Coroutines: generators and async functions
 
 Every generator, async function, async generator and async module body runs on a coroutine: a stack of its own, mapped from the platform with an inaccessible guard page below it. A small assembly routine switches stacks by saving the callee-saved registers and the stack pointer of one stack and loading those of another. [async.md](async.md) explains coroutines, generators, async functions, iteration, promises and the event loop in full.

@@ -54,9 +54,9 @@ When work on jsn turns up another design flaw or weird behaviour that the new mo
 
 ### Implicit globals and `with`
 
-**Problem.** Outside strict code, assigning to an undeclared name makes a global variable, and `with` makes what a name refers to depend on run-time values. ES modules, which is all jsn compiles, are already strict code, so jsn already rejects both.
+**Problem.** Outside strict code, assigning to an undeclared name makes a global variable, and `with` makes what a name refers to depend on run-time values. Non-strict code also gets the global object as `this` in a plain call, ignores a write to a read-only property instead of throwing, and lets a word strict mode reserves be a name. ES modules are strict code, but a CommonJS module is non-strict code unless it says "use strict", and jsn runs it so, as node does ([strict-mode.md](strict-mode.md)), apart from `with`, which it refuses for now.
 
-**Fix.** None needed while jsn compiles only modules. Keep it that way if scripts are ever added.
+**Fix.** The stricter mode could compile every CommonJS module as strict mode code, as if it started with "use strict", and refuse the program where that changes what it does: an assignment to an undeclared name, a `delete` of a name, a reserved word used as a name.
 
 ### `arguments`
 
@@ -181,7 +181,7 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 
 ### Two module systems
 
-**Problem.** Node.js has CommonJS and ES modules, and they meet with rules few people remember. `import` of a CommonJS module gives only the named exports a lexer guesses from its source, so `import { x } from "./a.cjs"` works when `a.cjs` writes `exports.x = 1` but not when it builds its exports in a loop. `require` of an ES module gives a namespace object with an extra `__esModule: true` when it has a default export, and code compiled from TypeScript reads `.default` or not by that flag. CommonJS code runs in sloppy mode and ES modules in strict mode. [module-formats.md](module-formats.md) explains how jsn follows each rule; jsn compiles CommonJS code in strict mode, so code that relies on sloppy mode fails there.
+**Problem.** Node.js has CommonJS and ES modules, and they meet with rules few people remember. `import` of a CommonJS module gives only the named exports a lexer guesses from its source, so `import { x } from "./a.cjs"` works when `a.cjs` writes `exports.x = 1` but not when it builds its exports in a loop. `require` of an ES module gives a namespace object with an extra `__esModule: true` when it has a default export, and code compiled from TypeScript reads `.default` or not by that flag. CommonJS code runs in non-strict mode and ES modules in strict mode. [module-formats.md](module-formats.md) explains how jsn follows each rule, and [strict-mode.md](strict-mode.md) how CommonJS code runs in non-strict mode.
 
 **Fix.** Compile every module as an ES module, and turn `require("x")` with a literal into a static import at compile time, so a program gets one module system and every export is a real binding.
 

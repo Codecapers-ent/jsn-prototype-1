@@ -186,6 +186,10 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
     const class_decorators = parser.class_decorators;
     parser.class_decorators = null;
     try parser_module.advance(gpa, parser);
+    // All of a class, its name and heritage included, is strict mode code.
+    const was_strict = parser.context.is_strict;
+    parser.context.is_strict = true;
+    defer parser.context.is_strict = was_strict;
     var id: ?NodeIndex = null;
     const is_name = parser.current.kind == .identifier and
         !parser_module.is_keyword(parser, .extends) and

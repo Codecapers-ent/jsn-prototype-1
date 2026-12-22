@@ -546,6 +546,14 @@ pub const FunctionLowering = struct {
     // being lowered, or no_index outside a list that holds such a declaration.
     //
     using_stack: ir.Slot,
+
+    //
+    // Whether the function is non-strict code, which only a CommonJS module's code can be, so
+    // its references follow non-strict mode's rules: an assignment to a name no scope declares makes
+    // a property of the global object, and a failed write or delete is ignored rather than
+    // thrown.
+    //
+    is_non_strict: bool = false,
 };
 
 //
@@ -1047,7 +1055,7 @@ pub fn function_info_blob(
     errdefer if (is_owned) gpa.free(bytes);
     @memset(bytes, 0);
     std.mem.writeInt(u32, bytes[offsets.kind..][0..4], @intFromEnum(kind), .little);
-    std.mem.writeInt(u32, bytes[offsets.flags..][0..4], flags | function_flags.is_strict, .little);
+    std.mem.writeInt(u32, bytes[offsets.flags..][0..4], flags, .little);
     std.mem.writeInt(u32, bytes[offsets.length..][0..4], length, .little);
     std.mem.writeInt(u32, bytes[offsets.name_length..][0..4], @intCast(name.len), .little);
     @memcpy(bytes[offsets.name..][0..name.len], name);
@@ -1479,7 +1487,13 @@ pub fn assign_binding(
         try check_initialized(gpa, function, current, binding);
     }
     switch (record.kind) {
-        .const_binding, .class_name, .import_binding, .function_name => {
+        // The name of a function expression is an immutable binding, which non-strict code
+        // assigns to without effect and strict mode code cannot assign to.
+        .function_name => if (!function.is_non_strict) {
+            const first = try load_bytes_arguments(gpa, function, record.name);
+            try call(gpa, function, null, "jsn_throw_const_assignment", &.{ first, first + 1 });
+        },
+        .const_binding, .class_name, .import_binding => {
             const first = try load_bytes_arguments(gpa, function, record.name);
             try call(gpa, function, null, "jsn_throw_const_assignment", &.{ first, first + 1 });
         },

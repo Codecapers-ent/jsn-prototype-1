@@ -1054,3 +1054,166 @@ test "the parser marks the source text of functions, methods, arrows and classes
         texts.items,
     );
 }
+
+//
+// The start of the source the non-strict mode tests parse: a function whose body is the code under
+// test, as the compiler wraps a CommonJS module, with the parser told where its `{` stands.
+//
+const non_strict_prefix = "(function () {";
+
+//
+// Parses `body` as the body of the function at non_strict_prefix, read as non-strict code as the
+// compiler reads a CommonJS module, and returns the error the parse gives, null when it parses.
+// `message` gets the diagnostic's message.
+//
+fn parse_non_strict(gpa: Allocator, body: []const u8, message: *[]const u8) !?anyerror {
+    const source = try std.mem.concat(gpa, u8, &.{ non_strict_prefix, body, "\n});\n" });
+    defer gpa.free(source);
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    fixture.parser.commonjs_body = .{ .line = 1, .column = non_strict_prefix.len };
+    while (true) {
+        const item = parser_module.parse_module_item(gpa, &fixture.parser) catch |err| {
+            message.* = fixture.diagnostic.message;
+            const failure: ?anyerror = err;
+            return failure;
+        };
+        if (item == null) {
+            return null;
+        }
+        syntax_tree.clear_tree(&fixture.tree);
+    }
+}
+
+//
+// Checks that `body` parses as non-strict code.
+//
+fn expect_non_strict_parses(body: []const u8) !void {
+    var message: []const u8 = "";
+    const result = try parse_non_strict(std.testing.allocator, body, &message);
+    if (result) |err| {
+        std.debug.print("{s}: {s}\n", .{ @errorName(err), message });
+        return error.TestUnexpectedResult;
+    }
+}
+
+//
+// Checks that `body` fails to parse as non-strict code with `expected`.
+//
+fn expect_non_strict_error(body: []const u8, expected: []const u8) !void {
+    var message: []const u8 = "";
+    const result = try parse_non_strict(std.testing.allocator, body, &message);
+    try expectEqual(@as(?anyerror, error.InvalidSyntax), result);
+    try expectEqualStrings(expected, message);
+}
+
+//
+// Checks that the body of the function at Parser.commonjs_body is non-strict code: the words
+// strict mode reserves are names, `eval` and `arguments` can be bound and assigned, a name can be
+// deleted and `let` before no binding is a name.
+//
+test "the CommonJS function's body is non-strict code" {
+    try expect_non_strict_parses("var yield = 1, static = 2, let = 3, implements, interface, package;");
+    try expect_non_strict_parses("var private, protected, public; function f(static) { return static; }");
+    try expect_non_strict_parses("var eval = 1; arguments = 2; eval++; function g(arguments) {}");
+    try expect_non_strict_parses("var x; delete x; delete (x);");
+    try expect_non_strict_parses("if (x) let\n;");
+    try expect_non_strict_parses("let = 1; let.a = 2; let\nx = 1;");
+    try expect_non_strict_parses("for (let in {}) {} for (let [a] of []) {} for (let x = 0; ;) break;");
+    try expect_non_strict_parses("yield: for (;;) break yield;");
+    try expect_non_strict_parses("var f = yield => yield; var o = { static() { var let; } };");
+}
+
+//
+// Checks what stays an error in non-strict code: a `with` statement, which jsn does not support
+// yet, `let [` where a statement must stand, and `yield` in a generator.
+//
+test "non-strict code still refuses what ECMAScript refuses there" {
+    try expect_non_strict_error("with (a) {}", "jsn does not support the `with` statement yet.");
+    try expect_non_strict_error(
+        "if (a) let [b] = c;",
+        "A `let` or `const` declaration cannot be the body of a statement. Put it in a block.",
+    );
+    try expect_non_strict_error("function* g() { var yield; }", "This reserved word cannot be a name.");
+    try expect_non_strict_error("var await;", "`await` is a reserved word in a module.");
+    try expect_non_strict_error(
+        "for (let let in {}) {}",
+        "A `let` or `const` declaration cannot bind the name `let`.",
+    );
+    try expect_non_strict_error(
+        "const [let] = [];",
+        "A `let` or `const` declaration cannot bind the name `let`.",
+    );
+    try expect_non_strict_error("var g = function* yield() {};", "This reserved word cannot be a name.");
+    try expect_non_strict_parses("function* yield() {} function yield2() { var yield; }");
+}
+
+//
+// Checks that a "use strict" directive, a class and module code are strict mode code: the words
+// strict mode reserves are refused there, also in the parameters a directive comes after.
+//
+test "a use strict directive, a class and module code are strict mode code" {
+    try expect_non_strict_error(
+        "function f() { \"use strict\"; var static; }",
+        "This reserved word cannot be a name.",
+    );
+    try expect_non_strict_error(
+        "function f(static) { \"use strict\"; }",
+        "This reserved word cannot be a name.",
+    );
+    try expect_non_strict_error(
+        "function arguments() { \"use strict\"; }",
+        "A module cannot assign to or declare `eval` or `arguments`.",
+    );
+    try expect_non_strict_error(
+        "var f = function static() { \"use strict\"; };",
+        "This reserved word cannot be a name.",
+    );
+    try expect_non_strict_error(
+        "function f(eval) { \"use strict\"; }",
+        "A module cannot assign to or declare `eval` or `arguments`.",
+    );
+    try expect_non_strict_error("class A { m() { var static; } }", "This reserved word cannot be a name.");
+    try expect_non_strict_error("class A extends (static = B) {}", "This reserved word cannot be a name.");
+    try expect_non_strict_error(
+        "var o = { m() { \"use strict\"; delete o; } };",
+        "A module cannot delete a name.",
+    );
+    try expect_items_error("var static;\n", 1, 5, "This reserved word cannot be a name.");
+}
+
+//
+// Checks the is_non_strict flag the parser puts on each function: set for a function, an arrow
+// function and an object literal's method in non-strict code, and clear for a function with a
+// "use strict" directive and a class's method.
+//
+test "functions in non-strict code are marked non-strict" {
+    const gpa = std.testing.allocator;
+    const body = "function a() {} var b = () => 1; var c = { m() {} };" ++
+        " function d() { \"use strict\"; } class E { m() {} }";
+    const source = try std.mem.concat(gpa, u8, &.{ non_strict_prefix, body, "\n});\n" });
+    defer gpa.free(source);
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, source);
+    defer deinit_fixture(gpa, &fixture);
+    fixture.parser.commonjs_body = .{ .line = 1, .column = non_strict_prefix.len };
+    const item = (try parser_module.parse_module_item(gpa, &fixture.parser)).?;
+    _ = item;
+    var non_strict: u32 = 0;
+    var strict: u32 = 0;
+    for (fixture.tree.nodes.items) |node| {
+        switch (node.data) {
+            .function_expression, .function_declaration => |fields| {
+                if (fields.is_non_strict) non_strict += 1 else strict += 1;
+            },
+            .arrow_function_expression => |fields| {
+                if (fields.is_non_strict) non_strict += 1 else strict += 1;
+            },
+            else => {},
+        }
+    }
+    // The wrapper function, a, b and c are non-strict; d and E's method are strict.
+    try expectEqual(@as(u32, 4), non_strict);
+    try expectEqual(@as(u32, 2), strict);
+}

@@ -553,7 +553,7 @@ pub fn compile_initializer(
     lower_functions.close_prologue(&function, scope, scopes);
     try lower_context.finish_function(gpa, &function, id);
     is_built = true;
-    return lower_context.function_info_blob(gpa, module, id, .class_field_initializer, 0, 0, "");
+    return lower_context.function_info_blob(gpa, module, id, .class_field_initializer, lower_context.function_flags.is_strict, 0, "");
 }
 
 //

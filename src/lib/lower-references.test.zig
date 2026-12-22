@@ -582,3 +582,58 @@ test "a compound assignment, an update and a logical assignment leave the key to
     );
     try fixture_module.expect_no_call("let o = {}, k = 'p';\no[k] += 1;\no[k]++;\no[k] ??= 2;\n", "jsn_to_property_key");
 }
+
+//
+// Lowers the assignment or delete that is the expression of the last statement of `source` as
+// non-strict code, with `lower` into a new slot, and checks the text.
+//
+fn expect_non_strict_expression_text(
+    source: []const u8,
+    comptime lower: fn (Allocator, *FunctionLowering, NodeIndex, ir.Slot) Allocator.Error!void,
+    expected: []const u8,
+) !void {
+    const gpa = std.testing.allocator;
+    var fixture: FunctionFixture = undefined;
+    try fixture_module.init_function_fixture(gpa, source, &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    fixture.function.is_non_strict = true;
+    const items = fixture.parsed.items.items.len;
+    const destination = lower_context.new_slot(&fixture.function);
+    try lower(gpa, &fixture.function, fixture_module.expression(&fixture, items - 1), destination);
+    try fixture_module.expect_text(&fixture, expected);
+}
+
+test "non-strict code writes and deletes with the non-strict runtime functions" {
+    try expect_non_strict_expression_text("let o; o.p = 1;\n", __lower_assignment_node,
+        \\  s9 = global 1
+        \\  s9 = [s9+0]
+        \\  s11 = global 2
+        \\  s12 = data 0
+        \\  s13 = 0x1
+        \\  s10 = jsn_string_constant(s0, s11, s12, s13)
+        \\  s8 = 0x3ff0000000000000
+        \\  jsn_set_property_non_strict(s0, s9, s10, s8) except L0
+        \\  s7 = s8
+        \\
+    );
+    try expect_non_strict_expression_text("undeclared = 1;\n", __lower_assignment_node,
+        \\  s8 = 0x3ff0000000000000
+        \\  s10 = global 1
+        \\  s11 = data 0
+        \\  s12 = 0xa
+        \\  s9 = jsn_string_constant(s0, s10, s11, s12)
+        \\  jsn_set_global_non_strict(s0, s9, s8) except L0
+        \\  s7 = s8
+        \\
+    );
+    try expect_non_strict_expression_text("let o; delete o.p;\n", __lower_delete_node,
+        \\  s8 = global 1
+        \\  s8 = [s8+0]
+        \\  s10 = global 2
+        \\  s11 = data 0
+        \\  s12 = 0x1
+        \\  s9 = jsn_string_constant(s0, s10, s11, s12)
+        \\  s7 = jsn_delete_property_non_strict(s0, s8, s9) except L0
+        \\
+    );
+}

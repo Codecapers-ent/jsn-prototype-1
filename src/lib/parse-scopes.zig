@@ -497,6 +497,15 @@ pub fn declare(
     assert(name.len > 0);
     assert(location.line >= 1);
 
+    // A `let` or `const` declaration cannot bind `let`, which non-strict code can otherwise use
+    // as a name.
+    if (kind == .lexical and std.mem.eql(u8, name, "let")) {
+        return parser_module.fail(
+            parser,
+            location,
+            "A `let` or `const` declaration cannot bind the name `let`.",
+        );
+    }
     if (kind == .var_binding) {
         try __declare_var(gpa, parser, name, location);
     } else {

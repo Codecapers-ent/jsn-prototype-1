@@ -18,6 +18,7 @@ const parse_operators = @import("parse-operators.zig");
 const parse_primary = @import("parse-primary.zig");
 const parse_scopes = @import("parse-scopes.zig");
 const syntax_tree = @import("syntax-tree.zig");
+const tokenizer_module = @import("tokenizer.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -301,7 +302,7 @@ pub fn check_simple_assignment_target(parser: *Parser, node: NodeIndex) SyntaxEr
 
 //
 // Reports an error when `name`, at `location`, is `eval` or `arguments`, which strict mode code
-// cannot assign to or bind.
+// cannot assign to or bind. Non-strict code can.
 //
 pub fn __check_assignable_name(
     parser: *Parser,
@@ -312,6 +313,9 @@ pub fn __check_assignable_name(
     assert(name.length > 0);
 
     const bytes = syntax_tree.string_bytes(parser.tree, name);
+    if (!parser.context.is_strict) {
+        return;
+    }
     if (std.mem.eql(u8, bytes, "eval") or std.mem.eql(u8, bytes, "arguments")) {
         return parser_module.fail(
             parser,
@@ -709,6 +713,47 @@ pub fn check_parameters(
             );
         }
     }
+}
+
+//
+// Reports an error at the first of `parameters`, a simple parameter list read as non-strict mode
+// code, whose name strict mode code cannot bind: a word strict mode reserves, `eval` or
+// `arguments`. A function whose body starts with "use strict" is strict mode code from its
+// parameters on.
+//
+pub fn check_strict_parameter_names(parser: *Parser, parameters: NodeList) SyntaxError!void {
+    assert(parser.context.is_strict);
+
+    for (syntax_tree.node_list_items(parser.tree, parameters)) |item| {
+        try __check_strict_name(parser, item);
+    }
+}
+
+//
+// Reports an error when `name`, the Identifier naming a function read in non-strict code, is a
+// name strict mode code cannot bind, because the function's body starts with "use strict".
+//
+pub fn check_strict_binding_name(parser: *Parser, name: NodeIndex) SyntaxError!void {
+    const was_strict = parser.context.is_strict;
+    parser.context.is_strict = true;
+    defer parser.context.is_strict = was_strict;
+    try __check_strict_name(parser, name);
+}
+
+//
+// Reports an error when the Identifier `item` is a word strict mode reserves, `eval` or
+// `arguments`, with strict mode code's rules in place.
+//
+pub fn __check_strict_name(parser: *Parser, item: NodeIndex) SyntaxError!void {
+    assert(parser.context.is_strict);
+
+    const node = syntax_tree.node_at(parser.tree, item);
+    assert(node.data == .identifier);
+    const bytes = syntax_tree.string_bytes(parser.tree, node.data.identifier);
+    if (tokenizer_module.is_reserved_word(tokenizer_module.keyword_of(bytes))) {
+        return parser_module.fail(parser, node.location, "This reserved word cannot be a name.");
+    }
+    try __check_assignable_name(parser, node.data.identifier, node.location);
 }
 
 test {
