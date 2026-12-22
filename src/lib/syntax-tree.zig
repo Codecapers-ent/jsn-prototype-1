@@ -186,6 +186,7 @@ pub const Data = union(enum) {
     catch_clause: CatchClause,
     while_statement: While,
     do_while_statement: DoWhile,
+    with_statement: With,
     for_statement: For,
     for_in_statement: ForIn,
     for_of_statement: ForOf,
@@ -943,6 +944,22 @@ pub const DoWhile = struct {
     // The condition.
     //
     test_expression: NodeIndex,
+};
+
+//
+// ESTree's WithStatement, which only non-strict code may hold: its body looks names up in the
+// object first, as strict-mode.md explains.
+//
+pub const With = struct {
+    //
+    // The expression whose value, converted to an object, the body looks names up in.
+    //
+    object: NodeIndex,
+
+    //
+    // The statement that runs with the object's properties in scope.
+    //
+    body: NodeIndex,
 };
 
 //

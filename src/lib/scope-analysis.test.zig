@@ -159,6 +159,7 @@ fn init_analyser_fixture(gpa: Allocator, source: []const u8, fixture: *AnalyserF
         .scopes = .empty,
         .bindings = .empty,
         .node_map = &.{},
+        .with_map = &.{},
         .import_count = 0,
         .global_count = 0,
         .namespace_global = 0,
@@ -166,6 +167,8 @@ fn init_analyser_fixture(gpa: Allocator, source: []const u8, fixture: *AnalyserF
     };
     fixture.analysis.node_map = try gpa.alloc(u32, fixture.parsed.tree.nodes.items.len);
     @memset(fixture.analysis.node_map, no_index);
+    fixture.analysis.with_map = try gpa.alloc(u32, fixture.parsed.tree.nodes.items.len);
+    @memset(fixture.analysis.with_map, no_index);
     fixture.analyser = .{
         .analysis = &fixture.analysis,
         .tree = &fixture.parsed.tree,
@@ -699,6 +702,48 @@ test "declare_name makes `var arguments` the function's arguments object" {
         \\b5 arguments function_declaration s4
         \\
     );
+}
+
+test "a with statement opens a scope whose object binding a closure in it captures" {
+    try expect_summary_non_strict(
+        \\var o; with (o) { let a; (function () { return a + b; }); }
+    ,
+        \\s0 module function 0
+        \\s1 function parent 0 function 1
+        \\s2 with parent 1 function 1 environment 1
+        \\s3 block parent 2 function 1 environment 1
+        \\s4 function parent 3 function 4 closure
+        \\b0 o var_binding s1
+        \\b1 _ with_object s2 captured 0
+        \\b2 a let_binding s3 captured 0
+        \\
+    );
+}
+
+test "resolve_reference notes the innermost with scope a name crosses, and none for an inner name" {
+    const gpa = std.testing.allocator;
+    var analysed: Analysed = undefined;
+    try init_analysed_non_strict(gpa, "var o, p; with (o) with (p) { let a; a; b; var c = 1; }", &analysed);
+    defer deinit_analysed(gpa, &analysed);
+    const analysis = &analysed.analysis;
+    const tree = &analysed.parsed.tree;
+    var crossing: std.ArrayList(u8) = .empty;
+    defer crossing.deinit(gpa);
+    for (tree.nodes.items, 0..) |node, index| {
+        if (node.data != .identifier or analysis.with_map[index] == no_index) {
+            continue;
+        }
+        const inner = analysis.with_map[index];
+        const outer = scope_analysis.next_with(analysis, inner, no_index);
+        try crossing.print(gpa, "{s} s{d} s{d}\n", .{
+            syntax_tree.string_bytes(tree, node.data.identifier),
+            inner,
+            outer,
+        });
+    }
+    // `p` stands in the outer `with` statement's body, so it crosses that one only; `b` and
+    // `c` cross both, innermost first; `a` is declared inside both.
+    try std.testing.expectEqualStrings("p s2 s4294967295\nb s3 s2\nc s3 s2\n", crossing.items);
 }
 
 test "resolve_private_name resolves a declared name and leaves an unknown one" {

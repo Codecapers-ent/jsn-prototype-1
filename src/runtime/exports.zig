@@ -643,6 +643,114 @@ pub fn __throw_not_defined(rt: *Runtime, name: Value) Thrown {
     return errors.throw_built(rt, .reference_error, &message);
 }
 
+//
+// The `with` statement: lowering keeps its object in a binding and looks every name in its body up
+// in that object first, through these functions, as ECMA-262's object environment records do.
+// strict-mode.md explains how a `with` statement is built.
+//
+
+//
+// The object of a `with` statement: its value converted with ToObject, which throws a TypeError
+// for undefined and null.
+//
+pub export fn jsn_with_object(rt: *Runtime, value: Value) callconv(.c) Value {
+    return result_of(conversions.to_object(rt, value));
+}
+
+//
+// One step of looking a name up in the `with` objects around it, from the innermost out: `found`
+// when an inner object already holds the name, otherwise `candidate` when it holds the name, as
+// its object environment's HasBinding asks, otherwise undefined.
+//
+pub export fn jsn_with_lookup(rt: *Runtime, found: Value, candidate: Value, name: Value) callconv(.c) Value {
+    return result_of(__with_lookup(rt, found, candidate, name));
+}
+
+pub fn __with_lookup(rt: *Runtime, found: Value, candidate: Value, name: Value) Thrown!Value {
+    if (found != undefined_value) {
+        return found;
+    }
+    if (try with_has_binding(rt, candidate, name)) {
+        return candidate;
+    }
+    return undefined_value;
+}
+
+//
+// HasBinding of the object environment of a `with` statement: whether `object` has the property
+// `name`, and its Symbol.unscopables object, when it has one, does not hide it.
+//
+pub fn with_has_binding(rt: *Runtime, target: Value, name: Value) Thrown!bool {
+    assert(value_module.is_object(target));
+    if (!try object.has_property(rt, target, name)) {
+        return false;
+    }
+    const unscopables_key = runtime_state.well_known_symbol(rt, .unscopables);
+    const unscopables = try object.get(rt, target, unscopables_key, target);
+    if (value_module.is_object(unscopables)) {
+        const blocked = try object.get(rt, unscopables, name, unscopables);
+        if (conversions.to_boolean(blocked)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+//
+// GetBindingValue of the object environment of a `with` statement for strict mode code: a
+// ReferenceError when the property is gone since the lookup, otherwise the property's value.
+//
+pub export fn jsn_with_get(rt: *Runtime, target: Value, name: Value) callconv(.c) Value {
+    return result_of(__with_get(rt, target, name, true));
+}
+
+//
+// GetBindingValue of the object environment of a `with` statement for non-strict code: undefined
+// when the property is gone since the lookup, otherwise the property's value.
+//
+pub export fn jsn_with_get_non_strict(rt: *Runtime, target: Value, name: Value) callconv(.c) Value {
+    return result_of(__with_get(rt, target, name, false));
+}
+
+pub fn __with_get(rt: *Runtime, target: Value, name: Value, is_strict: bool) Thrown!Value {
+    if (!try object.has_property(rt, target, name)) {
+        if (is_strict) {
+            return __throw_not_defined(rt, name);
+        }
+        return undefined_value;
+    }
+    return object.get(rt, target, name, target);
+}
+
+//
+// SetMutableBinding of the object environment of a `with` statement for strict mode code: a
+// ReferenceError when the property is gone since the lookup, otherwise [[Set]], where a refused
+// write throws a TypeError. Returns the value.
+//
+pub export fn jsn_with_set(rt: *Runtime, target: Value, name: Value, value: Value) callconv(.c) Value {
+    return result_of(__with_set(rt, target, name, value, true));
+}
+
+//
+// SetMutableBinding of the object environment of a `with` statement for non-strict code: [[Set]],
+// which makes the property again when it is gone, and a refused write is ignored. Returns the
+// value.
+//
+pub export fn jsn_with_set_non_strict(rt: *Runtime, target: Value, name: Value, value: Value) callconv(.c) Value {
+    return result_of(__with_set(rt, target, name, value, false));
+}
+
+pub fn __with_set(rt: *Runtime, target: Value, name: Value, value: Value, is_strict: bool) Thrown!Value {
+    const still_exists = try object.has_property(rt, target, name);
+    if (!still_exists and is_strict) {
+        return __throw_not_defined(rt, name);
+    }
+    if (!try object.set(rt, target, name, value, target) and is_strict) {
+        return errors.throw_type_error_key(rt, "Cannot assign to read only property '", name, "' of object");
+    }
+    return value;
+}
+
 pub export fn jsn_set_global(rt: *Runtime, name: Value, value: Value) callconv(.c) Value {
     return result_of(__set_global(rt, name, value));
 }

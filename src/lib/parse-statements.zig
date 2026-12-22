@@ -285,11 +285,7 @@ pub fn parse_statement(
                         "A module is strict mode code, which cannot use a `with` statement.",
                     );
                 }
-                return parser_module.fail(
-                    parser,
-                    token.location,
-                    "jsn does not support the `with` statement yet.",
-                );
+                return parse_with_statement(gpa, parser);
             },
             .function => {
                 return parser_module.fail(
@@ -458,6 +454,27 @@ pub fn parse_labeled_statement(gpa: Allocator, parser: *Parser) ParseError!NodeI
         });
     }
     return body;
+}
+
+//
+// Parses `with ( expression ) statement`, which only non-strict code reaches: parse_statement
+// refuses it in strict mode code first. The body is parsed as any statement's body is.
+//
+pub fn parse_with_statement(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    assert(!parser.context.is_strict);
+
+    try parser_module.advance(gpa, parser);
+    _ = try parser_module.expect(gpa, parser, .left_parenthesis, "Expected `(` here.");
+    const object = try parse_operators.parse_expression(gpa, parser, true);
+    _ = try parser_module.expect(gpa, parser, .right_parenthesis, "Expected `)` here.");
+    const body = try parse_statement(gpa, parser);
+    return parser_module.add_node(gpa, parser, location, .{
+        .with_statement = .{
+            .object = object,
+            .body = body,
+        },
+    });
 }
 
 //

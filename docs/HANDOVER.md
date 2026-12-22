@@ -10,7 +10,8 @@ As of 22 December 2026:
 - **The pre-commit hook is on again,** at Ashley's word on 21 December 2026. `.githooks/pre-commit` runs `scripts/run-changed.sh`, which runs every build and test target whose files changed since it last passed, as [what-changed.md](what-changed.md) explains. `mise.toml` pins what-changed 0.0.8, the first release with builds for Linux and Windows on ARM, so CI's aarch64 Linux jobs can install it, which 0.0.6 could not. Set it up in each clone with `mise install` and `scripts/install-hooks.sh`. The hook runs only what changed, so still run every test in full before a push, as CLAUDE.md says.
 - **Batch 4,** of about 100 items, is 1746e24, and 9b89000 made node:net run ticks after each socket callback as node does; CI on 9b89000 was green on all 17 jobs, the two aarch64 macOS jobs after a re-run, since GitHub had no runner for them the first time.
 - **Batch 5,** of 200 items at Ashley's word, is fe28bf7: non-strict mode for CommonJS modules, described below. Its CI run was green on all 25 jobs, the aarch64 macOS smoke job after six re-runs: the first failed on the http2 ordering race below, and GitHub found no Apple silicon runner for four of the re-runs.
-- **Batch 6,** the start of a batch of 500 at Ashley's word, is the commit that holds this text, described below: 59 more JavaScript conformance tests and 51 more TypeScript checks, with no loss. Only about 430 items fail in all now, and most of the rest wait on Ashley's calls or on large work (see the next steps), so this part was pushed once batch 5's CI had passed.
+- **Batch 6,** the start of a batch of 500 at Ashley's word, is 1194fe3, described below: 59 more JavaScript conformance tests and 51 more TypeScript checks, with no loss. Only about 430 items fail in all now, and most of the rest wait on Ashley's calls or on large work (see the next steps), so this part was pushed once batch 5's CI had passed.
+- **Batch 7,** the second part of the batch of 500, is the commit that holds this text, described below. Batch 6 is 1194fe3, whose CI run was green on all 26 jobs.
 - **Completion with batch 6:** 99.1% (50567 of 51001 checks), up from 98.9% (50457 of 51005) with batch 5. Two checks left the count as banned: `process.dlopen`, which loads a native library, is FFI, and three conformance tests that call the Function constructor through a `_FIXTURE` module they import.
 
 | Checklist | Passed |
@@ -20,6 +21,23 @@ As of 22 December 2026:
 | Node | 1551 of 1685 |
 | JavaScript conformance | 44918 of 45202 |
 | TypeScript | 2256 of 2272 |
+
+### Batch 7: the `with` statement, module loading fixes, primes and Argon2
+
+The second part of the batch of 500. Three calls were made here without asking, as Ashley asked; each is recorded in [scope.md](scope.md) and the docs named below, so Ashley can overrule it:
+
+- **The `with` statement is in.** Node runs it in non-strict code, and ECMA-262 does not call it legacy (it is in the main grammar, not Annex B), so it falls under "whatever works in node". [strict-mode.md](strict-mode.md#the-with-statement) explains it.
+- **`Function.prototype.caller` and legacy octal numbers are left out as legacy.** `caller` is V8's, kept only in TC39's legacy reflection proposal; legacy octal numbers and escapes are ECMA-262's Legacy… productions. Their Test262 tests are left out as legacy, listed in [scope.md](scope.md#left-out-because-they-are-legacy).
+- **A computed `import()` of a module jsn did not compile is banned.** It would need the module compiled while the program runs. jsn gives node's ERR_MODULE_NOT_FOUND when nothing is there, and an `EvalError` when a file node would load is there; the conformance check leaves out the tests that fail with that `EvalError`. [front-end.md](front-end.md) explains it.
+
+What changed:
+
+- **`with` (238 conformance tests in a targeted run):** both parsers read it in non-strict code and refuse it in strict mode code; `analyse_with` in `scope-analysis.zig` marks the names a `with` body looks up; `lower_with_lookup` in `lower-references.zig` and the `jsn_with_*` exports in `exports.zig` look a name up on the object first, minding `Symbol.unscopables`.
+- **Module loading (9 conformance tests):** a JSON module that is not JSON fails to load, as JSON.parse refuses it, and a `"__proto__"` key in one is an own property (`json_text_error` and `json_module_bracket_proto_keys` in `compiler.zig`); `import()` evaluates its module in a job after the call (`__dynamic_import_start` in `module-records.zig`); a module with top-level await that rejects rejects its own promise before its parents'.
+- **Computed `import()`:** `find_unloadable`, `reject_unloadable` and `reject_unloadable_source` in `exports-elements.zig`; `examples/modules/dynamic-import-errors/computed-specifiers.js` checks the errors against node.
+- **node:crypto primes and Argon2 (6 Node items):** `checkPrime`, `checkPrimeSync`, `generatePrime`, `generatePrimeSync`, `argon2` and `argon2Sync`, translated from node's `random.js` and `argon2.js`, over the new `node-crypto-bignum.zig`. [crypto.md](crypto.md#primes-and-argon2) explains them.
+- **Old tests changed:** `node-crypto.test.zig` no longer lists those six functions among the ones that throw ERR_NOT_IMPLEMENTED; the parser tests' line "jsn does not support the with statement yet" became a test that non-strict code reads a `with` statement and strict mode code refuses one. Many helpers in `node-crypto.test.zig` became `pub` so the new crypto test files can use them.
+- **Left:** `built-ins/Function/prototype/toString/method-computed-property-name.js` needs a method's source text, which jsn does not embed, as CLAUDE.md requires.
 
 ### Batch 6: the rest of non-strict mode, and TypeScript syntax
 
@@ -220,7 +238,7 @@ jsn's zlib streams gather all their input and only inflate when the stream ends 
 
 After the WebSocket and inspector items, the rest of the failing node items are:
 
-- node:crypto's asymmetric keys (Sign, Verify, DiffieHellman, ECDH, X509Certificate, key generation and prime functions);
+- node:crypto's asymmetric keys (Sign, Verify, DiffieHellman, ECDH, X509Certificate and key generation);
 - node:tls, https and `http2.createSecureServer`, which need TLS;
 - node:inspector's Network events;
 - v8's profiler functions;

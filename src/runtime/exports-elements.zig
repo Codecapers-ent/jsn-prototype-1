@@ -10,6 +10,7 @@ const errors = @import("errors.zig");
 const exports = @import("exports.zig");
 const function = @import("function.zig");
 const import_attributes = @import("import-attributes.zig");
+const platform_module = @import("platform.zig");
 const module_records = @import("module-records.zig");
 const object = @import("object.zig");
 const object_layout = @import("object-layout.zig");
@@ -416,6 +417,11 @@ pub fn dynamic_import_source_specifier(rt: *Runtime, referrer: u64, specifier: V
     errors.append_string(rt, &bytes, text);
     const referrer_path = program_info.path_of(module_records.info_of(rt, referrer));
     const index = find_module(rt, referrer_path, bytes.items);
+    if (index == module_records.missing_module) {
+        reject_unloadable_source(rt, referrer_path, bytes.items) catch {
+            return module_records.rejected_promise(rt);
+        };
+    }
     return module_records.dynamic_import_source(rt, index, text);
 }
 
@@ -438,7 +444,185 @@ pub fn dynamic_import_specifier(rt: *Runtime, referrer: u64, specifier: Value, o
     errors.append_string(rt, &bytes, text);
     const referrer_path = program_info.path_of(module_records.info_of(rt, referrer));
     const index = find_module(rt, referrer_path, bytes.items);
+    if (index == module_records.missing_module) {
+        reject_unloadable(rt, referrer_path, bytes.items) catch {
+            return module_records.rejected_promise(rt);
+        };
+    }
     return module_records.dynamic_import_with(rt, index, text, attributes);
+}
+
+//
+// Where node would find the module a computed specifier names, which no module compiled into the
+// program is: no file at a path, no package for a bare name, or a file or package that is there
+// but was not compiled in.
+//
+pub const Unloadable = union(enum) {
+    //
+    // No file at this resolved path.
+    //
+    missing_file: []const u8,
+
+    //
+    // No folder for this package name, the bare name's first part (or two, for a scoped name), in
+    // any node_modules folder above the importer.
+    //
+    missing_package: []const u8,
+
+    //
+    // A file at this resolved path, or the package of the bare name, which node would load but
+    // jsn did not compile.
+    //
+    not_compiled: []const u8,
+};
+
+//
+// Finds what unloadable_reason describes for `specifier`, resolved against `referrer_path`, as
+// node's resolver would look: a path relative to the importer's folder or absolute, or a bare
+// name in the node_modules folder of the importer's folder or of any folder above it, as node's
+// packageResolve looks. A path is written into `buffer`.
+//
+pub fn find_unloadable(rt: *Runtime, buffer: []u8, referrer_path: []const u8, specifier: []const u8) Unloadable {
+    const relative = std.mem.startsWith(u8, specifier, "./") or std.mem.startsWith(u8, specifier, "../");
+    var directory: []const u8 = ".";
+    if (std.mem.lastIndexOfScalar(u8, referrer_path, '/')) |slash| {
+        directory = referrer_path[0..slash];
+    }
+    if (relative or std.mem.startsWith(u8, specifier, "/")) {
+        var path_buffer: [4096]u8 = undefined;
+        var joined: []const u8 = specifier;
+        if (relative) {
+            joined = std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{ directory, specifier }) catch specifier;
+        }
+        const resolved = normalize(buffer, joined) orelse specifier;
+        if (platform_module.file_access(&rt.platform, resolved, 0) == 0) {
+            return .{ .not_compiled = resolved };
+        }
+        return .{ .missing_file = resolved };
+    }
+    var package_name = specifier;
+    if (std.mem.startsWith(u8, specifier, "@")) {
+        if (std.mem.indexOfScalar(u8, specifier, '/')) |first| {
+            if (std.mem.indexOfScalarPos(u8, specifier, first + 1, '/')) |second| {
+                package_name = specifier[0..second];
+            }
+        }
+    } else if (std.mem.indexOfScalar(u8, specifier, '/')) |slash| {
+        package_name = specifier[0..slash];
+    }
+    var folder: []const u8 = directory;
+    while (true) {
+        var candidate_buffer: [4096]u8 = undefined;
+        const candidate = std.fmt.bufPrint(&candidate_buffer, "{s}/node_modules/{s}", .{ folder, package_name }) catch break;
+        if (platform_module.file_access(&rt.platform, candidate, 0) == 0) {
+            return .{ .not_compiled = specifier };
+        }
+        const slash = std.mem.lastIndexOfScalar(u8, folder, '/') orelse break;
+        if (slash == 0) {
+            if (folder.len == 1) {
+                break;
+            }
+            folder = "/";
+            continue;
+        }
+        folder = folder[0..slash];
+    }
+    return .{ .missing_package = package_name };
+}
+
+//
+// Throws node's ERR_MODULE_NOT_FOUND for a module that is not there: "Cannot find module" with
+// the file's URL for a path, "Cannot find package" with the package's name for a bare name.
+//
+pub fn throw_module_not_found(rt: *Runtime, found: Unloadable, referrer_path: []const u8) Thrown {
+    const base = string.string_from_wtf8(rt, referrer_path);
+    switch (found) {
+        .missing_file => |resolved| {
+            const gpa = runtime_state.system_allocator(rt);
+            var url: std.ArrayList(u8) = .empty;
+            defer url.deinit(gpa);
+            module_records.append_file_url(rt, &url, resolved);
+            const path_value = string.string_from_wtf8(rt, resolved);
+            const url_value = string.string_from_wtf8(rt, url.items);
+            return import_attributes.throw_coded(rt, "ERR_MODULE_NOT_FOUND", &.{ path_value, base, url_value });
+        },
+        .missing_package => |package_name| {
+            const name_value = string.string_from_wtf8(rt, package_name);
+            return import_attributes.throw_coded(rt, "ERR_MODULE_NOT_FOUND", &.{ name_value, base, value_module.null_value });
+        },
+        .not_compiled => unreachable,
+    }
+}
+
+//
+// Throws why the module a computed specifier names, which no module compiled into the program
+// is, cannot be imported. When node would find no file or package, it is node's
+// ERR_MODULE_NOT_FOUND. When one is there, node would load it, but jsn compiles a program ahead of
+// time and cannot compile a module while it runs, so it throws an EvalError, as it does for every
+// other way to make code at run time. A computed specifier finds a module only when a static
+// import or a string-literal import() elsewhere brought it into the program.
+//
+pub fn reject_unloadable(rt: *Runtime, referrer_path: []const u8, specifier: []const u8) Thrown!void {
+    var buffer: [4096]u8 = undefined;
+    const found = find_unloadable(rt, &buffer, referrer_path, specifier);
+    switch (found) {
+        .not_compiled => |name| return throw_not_compiled(rt, name),
+        else => return throw_module_not_found(rt, found, referrer_path),
+    }
+}
+
+//
+// Throws why a computed source phase import of a module no module compiled into the program is
+// fails, as node's loader does without running the module: ERR_MODULE_NOT_FOUND when it is not
+// there, for a JSON file ERR_IMPORT_ATTRIBUTE_MISSING (a source phase import takes no
+// attributes), and for a JavaScript file node's ERR_SOURCE_PHASE_NOT_DEFINED SyntaxError, since a
+// JavaScript module has no source object. A package or any other kind of file would need jsn to
+// compile it while the program runs, which it cannot, so it throws the EvalError
+// throw_not_compiled gives.
+//
+pub fn reject_unloadable_source(rt: *Runtime, referrer_path: []const u8, specifier: []const u8) Thrown!void {
+    var buffer: [4096]u8 = undefined;
+    const found = find_unloadable(rt, &buffer, referrer_path, specifier);
+    const path = switch (found) {
+        .not_compiled => |name| name,
+        else => return throw_module_not_found(rt, found, referrer_path),
+    };
+    const gpa = runtime_state.system_allocator(rt);
+    var url: std.ArrayList(u8) = .empty;
+    defer url.deinit(gpa);
+    module_records.append_file_url(rt, &url, path);
+    if (std.mem.startsWith(u8, path, "/") and std.mem.endsWith(u8, path, ".json")) {
+        const url_value = string.string_from_wtf8(rt, url.items);
+        return import_attributes.throw_coded(rt, "ERR_IMPORT_ATTRIBUTE_MISSING", &.{
+            url_value,
+            string.string_from_wtf8(rt, "type"),
+            string.string_from_wtf8(rt, "json"),
+        });
+    }
+    const is_javascript = std.mem.endsWith(u8, path, ".js") or std.mem.endsWith(u8, path, ".mjs") or
+        std.mem.endsWith(u8, path, ".cjs");
+    if (!std.mem.startsWith(u8, path, "/") or !is_javascript) {
+        return throw_not_compiled(rt, path);
+    }
+    var message: errors.MessageText = .empty;
+    errors.append_text(rt, &message, "Source phase import object is not defined for module '");
+    errors.append_text(rt, &message, url.items);
+    errors.append_text(rt, &message, "'");
+    const reason = errors.create_error(rt, .syntax_error, message.items);
+    message.deinit(gpa);
+    try object.set_property(rt, reason, object.key_from_bytes(rt, "code"), string.string_from_wtf8(rt, "ERR_SOURCE_PHASE_NOT_DEFINED"));
+    return runtime_state.throw_value(rt, reason);
+}
+
+//
+// Throws jsn's EvalError for a module node would load that was not compiled into the program.
+//
+pub fn throw_not_compiled(rt: *Runtime, name: []const u8) Thrown {
+    var message: errors.MessageText = .empty;
+    errors.append_text(rt, &message, "jsn cannot load a module at run time that it did not compile: '");
+    errors.append_text(rt, &message, name);
+    errors.append_text(rt, &message, "'. Import it with a string literal so jsn compiles it into the program.");
+    return errors.throw_built(rt, .eval_error, &message);
 }
 
 //

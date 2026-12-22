@@ -117,7 +117,7 @@ test "web_hash_algorithm reads the four Web Crypto hashes" {
 // byte values with. The struct must not move between init and deinit,
 // because the runtime and the module records hold addresses into it.
 //
-const Setup = struct {
+pub const Setup = struct {
     //
     // The test runtime on the host.
     //
@@ -169,21 +169,21 @@ const Setup = struct {
 // Returns property `name` of `target`, failing the test when reading it
 // throws.
 //
-fn property(rt: *Runtime, target: Value, name: []const u8) !Value {
+pub fn property(rt: *Runtime, target: Value, name: []const u8) !Value {
     return node_shared.property(rt, target, name);
 }
 
 //
 // Returns a string value for Latin-1 text.
 //
-fn text(rt: *Runtime, bytes: []const u8) Value {
+pub fn text(rt: *Runtime, bytes: []const u8) Value {
     return test_runtime.text(rt, bytes);
 }
 
 //
 // Returns a number value.
 //
-fn number(value: f64) Value {
+pub fn number(value: f64) Value {
     return test_runtime.number(value);
 }
 
@@ -191,7 +191,7 @@ fn number(value: f64) Value {
 // Calls method `name` of `target` with `arguments`, failing the test when
 // the call throws.
 //
-fn method(rt: *Runtime, target: Value, name: []const u8, arguments: []const Value) !Value {
+pub fn method(rt: *Runtime, target: Value, name: []const u8, arguments: []const Value) !Value {
     return node_shared.call_method(rt, target, name, arguments);
 }
 
@@ -199,7 +199,7 @@ fn method(rt: *Runtime, target: Value, name: []const u8, arguments: []const Valu
 // Calls `callee` with `this` and `arguments`, returning the value or the
 // thrown value as an outcome for the error checks.
 //
-fn outcome_of_call(
+pub fn outcome_of_call(
     rt: *Runtime,
     callee: Value,
     this: Value,
@@ -212,7 +212,7 @@ fn outcome_of_call(
 // Calls method `name` of `target` and returns the outcome, for calls the
 // test expects to throw.
 //
-fn outcome_of_method(
+pub fn outcome_of_method(
     rt: *Runtime,
     target: Value,
     name: []const u8,
@@ -240,7 +240,7 @@ fn outcome_of_construct(
 //
 // Checks that `value` is a string with the Latin-1 text `expected`.
 //
-fn expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
+pub fn expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
     try testing.expect(value_module.is_string(value));
     if (!string.equals_latin1(rt, value, expected)) {
         const units = string.units_of(rt, value);
@@ -256,7 +256,7 @@ fn expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
 //
 // Checks that `value` is the number `expected`.
 //
-fn expect_number(value: Value, expected: f64) !void {
+pub fn expect_number(value: Value, expected: f64) !void {
     try testing.expect(value_module.is_number(value));
     try testing.expectEqual(expected, value_module.to_number_unchecked(value));
 }
@@ -264,7 +264,7 @@ fn expect_number(value: Value, expected: f64) !void {
 //
 // Checks that `value` is the boolean `expected`.
 //
-fn expect_bool(value: Value, expected: bool) !void {
+pub fn expect_bool(value: Value, expected: bool) !void {
     if (expected) {
         try testing.expectEqual(value_module.true_value, value);
     } else {
@@ -276,7 +276,7 @@ fn expect_bool(value: Value, expected: bool) !void {
 // Returns a Buffer holding `bytes`, through Buffer.from of their Latin-1
 // text.
 //
-fn buffer_of(setup: *Setup, bytes: []const u8) !Value {
+pub fn buffer_of(setup: *Setup, bytes: []const u8) !Value {
     const words = string.string_from_latin1(setup.rt, bytes);
     return method(setup.rt, setup.buffer, "from", &.{ words, text(setup.rt, "latin1") });
 }
@@ -300,7 +300,7 @@ fn buffer_text(setup: *Setup, words: []const u8) !Value {
 // Checks that the bytes `value` holds, as a Buffer, TypedArray or
 // ArrayBuffer, are the bytes `expected_hex` names in hexadecimal.
 //
-fn expect_hex(setup: *Setup, value: Value, expected_hex: []const u8) !void {
+pub fn expect_hex(setup: *Setup, value: Value, expected_hex: []const u8) !void {
     const made = try method(setup.rt, setup.buffer, "from", &.{value});
     const words = try method(setup.rt, made, "toString", &.{text(setup.rt, "hex")});
     try expect_text(setup.rt, words, expected_hex);
@@ -327,7 +327,7 @@ fn expect_buffer_length(setup: *Setup, value: Value, length: f64) !void {
 // Returns a plain object holding the fields given, in order, as an options
 // or algorithm object a test passes in.
 //
-fn object_of(rt: *Runtime, fields: []const struct { []const u8, Value }) Value {
+pub fn object_of(rt: *Runtime, fields: []const struct { []const u8, Value }) Value {
     const made = object.create_plain_object(rt);
     for (fields) |field| {
         node_shared.define_data(
@@ -404,7 +404,7 @@ fn is_instance(rt: *Runtime, value: Value, constructor: Value) !bool {
 // code property, and no code skips the check for a DOMException, whose
 // code is a number) and whose message is `message` when one is given.
 //
-fn expect_error(
+pub fn expect_error(
     rt: *Runtime,
     outcome: test_runtime.Outcome,
     name: []const u8,
@@ -438,7 +438,7 @@ fn expect_error(
 // failing the test when a callback or job throws or a rejection is left
 // unhandled.
 //
-fn drain(rt: *Runtime) !void {
+pub fn drain(rt: *Runtime) !void {
     var rounds: u32 = 0;
     while (rounds < 100) : (rounds += 1) {
         try testing.expectEqual(event_loop.Outcome.completed, event_loop.drain_microtasks(rt));
@@ -455,7 +455,7 @@ fn drain(rt: *Runtime) !void {
 // calls are recorded in: how many calls, and the error and result of the
 // last one.
 //
-const Recorder = struct {
+pub const Recorder = struct {
     //
     // The state record the callback writes.
     //
@@ -471,7 +471,7 @@ const Recorder = struct {
 // Records a callback call in the held state: the count, the error and
 // the result.
 //
-fn record_call(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+pub fn record_call(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
     const held = node_shared.state_of(call);
     const count = try node_shared.state_get(rt, held, "count");
     var calls: f64 = 0;
@@ -487,7 +487,7 @@ fn record_call(rt: *Runtime, call: *const define.NativeCall) runtime_state.Throw
 //
 // Makes a Recorder whose callback has not been called.
 //
-fn make_recorder(rt: *Runtime) Recorder {
+pub fn make_recorder(rt: *Runtime) Recorder {
     const state = node_shared.make_state(rt);
     node_shared.state_set(rt, state, "count", number(0));
     const callback = node_shared.make_plain_function(rt, record_call, "", 2, state);
@@ -498,7 +498,7 @@ fn make_recorder(rt: *Runtime) Recorder {
 // Checks that `recorder` was called once, after draining, with a null
 // error, and returns the result it was called with.
 //
-fn recorded_result(rt: *Runtime, recorder: *const Recorder) !Value {
+pub fn recorded_result(rt: *Runtime, recorder: *const Recorder) !Value {
     try drain(rt);
     try expect_number(try property(rt, recorder.state, "count"), 1);
     try testing.expectEqual(null_value, try property(rt, recorder.state, "error"));
@@ -876,10 +876,9 @@ test "unimplemented operations throw ERR_NOT_IMPLEMENTED" {
     const rt = setup.rt;
     const crypto = setup.crypto;
     const function_names = [_][]const u8{
-        "argon2",          "argon2Sync",      "checkPrime",    "checkPrimeSync",
         "createDiffieHellman", "createDiffieHellmanGroup", "createECDH", "createMac",
         "createPrivateKey", "createPublicKey", "createSign",   "createVerify",
-        "diffieHellman",   "generatePrime",   "generatePrimeSync", "getDiffieHellman",
+        "diffieHellman",   "getDiffieHellman",
         "parsePKCS12",     "generateKeyPair", "generateKeyPairSync", "privateDecrypt",
         "privateEncrypt",  "publicDecrypt",   "publicEncrypt", "sign",
         "verify",          "encapsulate",     "decapsulate",

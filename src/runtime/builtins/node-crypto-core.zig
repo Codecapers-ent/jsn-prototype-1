@@ -877,6 +877,54 @@ pub const ScryptError = error{
     InvalidParameters,
     OutOfMemory,
 };
+//
+// The three Argon2 variants node's argon2 functions take, as OpenSSL's ARGON2D, ARGON2I and
+// ARGON2ID key derivations name them.
+//
+pub const Argon2Type = enum { argon2d, argon2i, argon2id };
+
+//
+// Fills `out` with the Argon2 tag of `password` and `salt` (the nonce), with `lanes` lanes,
+// `memory` kibibytes of memory, `passes` passes and the optional `secret` and associated data
+// `ad`, as node's Argon2Job asks OpenSSL's ARGON2 key derivation for, version 0x13. node checks
+// the sizes first: a tag of at least 4 bytes, a salt of at least 8 bytes, at least one lane and one
+// pass, and at least 8 kibibytes for each lane. The working memory comes from gpa.
+//
+pub fn argon2(
+    gpa: Allocator,
+    out: []u8,
+    password: []const u8,
+    salt: []const u8,
+    lanes: u24,
+    memory: u32,
+    passes: u32,
+    secret: []const u8,
+    ad: []const u8,
+    variant: Argon2Type,
+) error{ OutOfMemory, WeakParameters, OutputTooLong, Canceled }!void {
+    assert(out.len >= 4);
+    const mode: std.crypto.pwhash.argon2.Mode = switch (variant) {
+        .argon2d => .argon2d,
+        .argon2i => .argon2i,
+        .argon2id => .argon2id,
+    };
+    // std.crypto's Argon2 runs its lanes on an Io; the failing Io runs each lane's work where it
+    // is asked for, one after another, as the single-threaded runtime must.
+    std.crypto.pwhash.argon2.kdf(gpa, out, password, salt, .{
+        .t = passes,
+        .m = memory,
+        .p = lanes,
+        .secret = if (secret.len > 0) secret else null,
+        .ad = if (ad.len > 0) ad else null,
+    }, mode, std.Io.failing) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.WeakParameters => return error.WeakParameters,
+        error.OutputTooLong => return error.OutputTooLong,
+        error.Canceled => return error.Canceled,
+        else => return error.WeakParameters,
+    };
+}
+
 
 //
 // Derives key bytes from a password and a salt with scrypt, as RFC 7914

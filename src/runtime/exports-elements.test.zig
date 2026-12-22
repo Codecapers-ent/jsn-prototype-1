@@ -10,11 +10,13 @@ const platform_module = @import("platform.zig");
 const promise = @import("promise.zig");
 const realm = @import("realm.zig");
 const runtime_state = @import("runtime-state.zig");
+const string = @import("string.zig");
 const value_module = @import("value.zig");
 
 const testing = std.testing;
 
 const Runtime = runtime_state.Runtime;
+const Value = value_module.Value;
 
 
 //
@@ -134,9 +136,9 @@ test "a mapped arguments object has the function as callee" {
 
 //
 // Checks import.source() of a computed specifier: a specifier whose conversion to a string throws
-// rejects with what it threw, a path finds the compiled-in module beside the importing module and
-// rejects with that module's error, and a path or bare specifier that names no compiled-in module
-// rejects with the TypeError import() gives.
+// rejects with what it threw, and a path finds the compiled-in module beside the importing module
+// and rejects with that module's error. "computed specifiers that name no compiled-in module"
+// checks the specifiers that name none.
 //
 test "import.source() of a computed specifier finds the module or rejects" {
     const module_records = @import("module-records.zig");
@@ -189,8 +191,6 @@ test "import.source() of a computed specifier finds the module or rejects" {
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "./lib/broken.js", message },
         .{ "./lib/../lib/broken.js", message },
-        .{ "./lib/nothere.js", "Cannot find module './lib/nothere.js'" },
-        .{ "lodash", "Cannot find module 'lodash'" },
     };
     for (cases) |case| {
         const rejected = elements.jsn_dynamic_import_source_specifier(
@@ -217,4 +217,119 @@ test "import.source() of a computed specifier finds the module or rejects" {
     promise.untrack_rejection(rt, rejected);
     const type_prototype = runtime_state.intrinsic(rt, .type_error_prototype);
     try testing.expectEqual(type_prototype, try object.get_prototype_of(rt, state.result));
+}
+
+//
+// Calls the method `name` of `target` with `arguments`.
+//
+fn call_method(rt: *Runtime, target: Value, name: []const u8, arguments: []const Value) !Value {
+    const function = @import("function.zig");
+    const define = @import("builtins/define.zig");
+    const method = try object.get_property(rt, target, define.key_of(rt, name));
+    return function.call(rt, method, target, arguments);
+}
+
+//
+// Checks computed specifiers that name no module compiled into the program, against a folder
+// made on disk. find_unloadable finds a relative or absolute path that is there as a module jsn
+// did not compile and one that is not as missing, and a bare name in the node_modules folder of
+// the importer's folder or of any folder above it, by its package name, the first part of the name
+// or the first two for a scoped one. import() and import.source() then reject as node's resolver
+// does: a path or package that is not there with node's ERR_MODULE_NOT_FOUND from
+// node:internal/errors, and a file that is there, which node would load, with jsn's EvalError,
+// since loading it would need code compiled at run time.
+//
+test "computed specifiers that name no compiled-in module reject as node's resolver does" {
+    const module_records = @import("module-records.zig");
+    const program_info = @import("program-info.zig");
+    const define = @import("builtins/define.zig");
+    const native_modules_test = @import("builtins/node-modules.test.zig");
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: native_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    var errors_index: u64 = 0;
+    while (!std.mem.eql(u8, program_info.path_of(module_records.info_of(rt, errors_index)), "node:internal/errors")) {
+        errors_index += 1;
+    }
+    module_records.record_of(rt, errors_index).status = .evaluated;
+
+    const fs = modules.export_of("node:fs", "default");
+    var temporary = testing.tmpDir(.{});
+    defer temporary.cleanup();
+    var relative_buffer: [256]u8 = undefined;
+    const relative = try std.fmt.bufPrint(&relative_buffer, ".zig-cache/tmp/{s}", .{temporary.sub_path});
+    const real = try call_method(rt, fs, "realpathSync", &.{test_runtime.text(rt, relative)});
+    var root_bytes: std.ArrayList(u8) = .empty;
+    defer root_bytes.deinit(testing.allocator);
+    try string.append_utf8(rt, &root_bytes, testing.allocator, real, false);
+    const root = root_bytes.items;
+    var path_buffer: [4096]u8 = undefined;
+    const recursive = object.create_plain_object(rt);
+    try object.set_property(rt, recursive, define.key_of(rt, "recursive"), value_module.true_value);
+    for ([_][]const u8{ "app/src", "app/node_modules/pkg", "app/node_modules/@scope/named" }) |folder| {
+        const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{ root, folder });
+        _ = try call_method(rt, fs, "mkdirSync", &.{ test_runtime.text(rt, path), recursive });
+    }
+    const there_path = try std.fmt.bufPrint(&path_buffer, "{s}/app/src/there.js", .{root});
+    _ = try call_method(rt, fs, "writeFileSync", &.{ test_runtime.text(rt, there_path), test_runtime.text(rt, "") });
+
+    var referrer_buffer: [4096]u8 = undefined;
+    const referrer = try std.fmt.bufPrint(&referrer_buffer, "{s}/app/src/main.js", .{root});
+    var buffer: [4096]u8 = undefined;
+    var expected_buffer: [4096]u8 = undefined;
+    const there = try std.fmt.bufPrint(&expected_buffer, "{s}/app/src/there.js", .{root});
+    try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, "./there.js").not_compiled);
+    try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, there).not_compiled);
+    const gone = try std.fmt.bufPrint(&expected_buffer, "{s}/app/lib/gone.js", .{root});
+    try testing.expectEqualStrings(gone, elements.find_unloadable(rt, &buffer, referrer, "../lib/gone.js").missing_file);
+    try testing.expectEqualStrings("pkg/deep/file.js", elements.find_unloadable(rt, &buffer, referrer, "pkg/deep/file.js").not_compiled);
+    try testing.expectEqualStrings("@scope/named/x.js", elements.find_unloadable(rt, &buffer, referrer, "@scope/named/x.js").not_compiled);
+    try testing.expectEqualStrings("@scope/other", elements.find_unloadable(rt, &buffer, referrer, "@scope/other/x.js").missing_package);
+    try testing.expectEqualStrings("no-such-package-anywhere", elements.find_unloadable(rt, &buffer, referrer, "no-such-package-anywhere/a").missing_package);
+    try testing.expectEqualStrings("lone", elements.find_unloadable(rt, &buffer, "main.js", "lone").missing_package);
+
+    const main_index: u64 = if (errors_index == 0) 1 else 0;
+    modules.program.modules[main_index].path_address = @intFromPtr(referrer.ptr);
+    modules.program.modules[main_index].path_length = referrer.len;
+    const Case = struct { specifier: []const u8, name: []const u8, code: []const u8, start: []const u8 };
+    const cases = [_]Case{
+        .{ .specifier = "../lib/gone.js", .name = "Error", .code = "ERR_MODULE_NOT_FOUND", .start = "Cannot find module '" },
+        .{ .specifier = "no-such-package-anywhere", .name = "Error", .code = "ERR_MODULE_NOT_FOUND", .start = "Cannot find package 'no-such-package-anywhere' imported from " },
+        .{ .specifier = "pkg", .name = "EvalError", .code = "", .start = "jsn cannot load a module at run time that it did not compile: 'pkg'" },
+    };
+    for (cases) |case| {
+        for ([_]bool{ false, true }) |source_phase| {
+            const specifier = test_runtime.text(rt, case.specifier);
+            const rejected = if (source_phase)
+                elements.jsn_dynamic_import_source_specifier(rt, main_index, specifier, value_module.undefined_value)
+            else
+                elements.jsn_dynamic_import_specifier(rt, main_index, specifier, value_module.undefined_value);
+            const state = promise.promise_of(rejected);
+            state.is_handled = 1;
+            promise.untrack_rejection(rt, rejected);
+            const name = test_runtime.outcome_of(rt, object.get_property(rt, state.result, define.key_of(rt, "name")));
+            try test_runtime.expect_text(rt, name, case.name);
+            if (case.code.len > 0) {
+                const code = test_runtime.outcome_of(rt, object.get_property(rt, state.result, define.key_of(rt, "code")));
+                try test_runtime.expect_text(rt, code, case.code);
+            }
+            const message = try object.get_property(rt, state.result, define.key_of(rt, "message"));
+            var bytes: std.ArrayList(u8) = .empty;
+            defer bytes.deinit(testing.allocator);
+            try string.append_utf8(rt, &bytes, testing.allocator, message, false);
+            try testing.expect(std.mem.startsWith(u8, bytes.items, case.start));
+        }
+    }
+    // A JavaScript file that is there: import() cannot compile it, and import.source() rejects
+    // with node's ERR_SOURCE_PHASE_NOT_DEFINED, since a JavaScript module has no source object.
+    const source_rejected = elements.jsn_dynamic_import_source_specifier(rt, main_index, test_runtime.text(rt, "./there.js"), value_module.undefined_value);
+    const source_state = promise.promise_of(source_rejected);
+    source_state.is_handled = 1;
+    promise.untrack_rejection(rt, source_rejected);
+    const source_code = test_runtime.outcome_of(rt, object.get_property(rt, source_state.result, define.key_of(rt, "code")));
+    try test_runtime.expect_text(rt, source_code, "ERR_SOURCE_PHASE_NOT_DEFINED");
 }

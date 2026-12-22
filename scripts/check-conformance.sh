@@ -162,6 +162,15 @@ else
   // too, and a test node fails itself is listed but not counted, so a feature node does not ship,
   // such as decorators or ShadowRealm, counts for nothing either way.
   const hostFeatures = new Set(["cross-realm", "IsHTMLDDA", "host-gc-required"]);
+  // The features of Test262 that are legacy, which jsn leaves out, as CLAUDE.md asks of new work
+  // and docs/scope.md lists: `caller` is V8's Function.prototype.caller and arguments.caller,
+  // which TC39 keeps only as its "legacy reflection features".
+  const legacyFeatures = new Set(["caller"]);
+  // ECMA-262's legacy number and string forms, LegacyOctalIntegerLiteral,
+  // NonOctalDecimalIntegerLiteral and LegacyOctalEscapeSequence (with the NonOctalDecimalEscape
+  // `\8` and `\9`): a test that uses one and expects it to work is left out as legacy. The tests
+  // that expect strict mode code to refuse one, negative tests, still run.
+  const legacyLiteralTest = /\/(legacy-octal|legacy-non-octal|non-octal-decimal)[\w-]*\.js$/;
 
   // jsn does not support eval: the tests of eval itself are skipped by directory, and any other
   // test that calls eval directly, `eval(` not after `.` or a name character, is skipped because
@@ -171,7 +180,20 @@ else
   // jsn does not support the Function constructors either, since they compile source text at run
   // time: a test that calls one, `Function(` or `new GeneratorFunction(` not after `.` or a name
   // character, is skipped.
-  const functionConstructorCall = /(^|[^.\w$])(Async)?(Generator)?Function\s*\(/m;
+  const functionConstructorCall = /(^|[^.\w$])(Async)?(Generator)?Function\s*(\.\s*(call|apply)\s*)?\(/m;
+  // A test can also call a Function constructor as each element of a list it loops over,
+  // `for (const ctor of [Function, AsyncFunction]) ctor("...")`.
+  const constructorLoop =
+    /for\s*\(\s*(?:const|let|var)\s+([\w$]+)\s+of\s+\[[^\]]*\bFunction\b[^\]]*\]\s*\)/g;
+  function callsLoopedFunctionConstructor(source) {
+    for (const match of source.matchAll(constructorLoop)) {
+      const name = match[1].replaceAll("$", "\\$");
+      if (new RegExp("(^|[^.\\w$])(new\\s+)?" + name + "\\s*\\(", "m").test(source.slice(match.index + match[0].length))) {
+        return true;
+      }
+    }
+    return false;
+  }
   // A test can also name a Function constructor itself, as the constructor of a function it
   // writes, `var Generator = function*(){}.constructor;`, and call it, `Generator("...")`.
   const constructorBinding =
@@ -299,8 +321,17 @@ else
         }
       });
       if (functionConstructorCall.test(source) || callsNamedFunctionConstructor(source) ||
-        fixtureCallsConstructor) {
+        callsLoopedFunctionConstructor(source) || fixtureCallsConstructor) {
         skipped.push(path + "\tneeds code made at run time: calls a Function constructor");
+        continue;
+      }
+      const legacy = features.filter(feature => legacyFeatures.has(feature));
+      if (legacy.length > 0) {
+        skipped.push(path + "\tleft out because it is legacy: " + legacy.join(", "));
+        continue;
+      }
+      if (legacyLiteralTest.test(slashPath) && !negative) {
+        skipped.push(path + "\tleft out because it is legacy: a legacy octal literal or escape");
         continue;
       }
       const host = features.filter(feature => hostFeatures.has(feature));
@@ -320,6 +351,15 @@ else
         }
       }
       const parts = names.map(name => harnessFile(name));
+      // The harness's getWellKnownIntrinsicObject finds each intrinsic with
+      // `new Function("return " + source)()`, so a test that calls it needs a Function
+      // constructor.
+      if (includes.includes("wellKnownIntrinsicObjects.js") &&
+        /(^|[^.\w$])getWellKnownIntrinsicObject\s*\(/m.test(source)) {
+        skipped.push(path + "\tneeds code made at run time: calls a Function constructor through " +
+          "the harness's getWellKnownIntrinsicObject");
+        continue;
+      }
       const hook = missingHooks.find(name =>
         [source, ...parts].some(text => text.includes("$262." + name)));
       if (hook !== undefined) {
@@ -575,9 +615,15 @@ EOF
   # constructor, reached eval or a Function constructor in a way the listing cannot see, such as
   # `(0, eval)(...)` or `Reflect.construct(Function, ...)`. jsn bans code made at run time and gives
   # an EvalError there, as it must, so the test is left out with the other tests of code made at
-  # run time.
+  # run time. A test that jsn fails with its EvalError for a module it did not compile, which a
+  # computed import() names, needs the module compiled while the program runs, so it is left out
+  # too.
   #
   awk -F '\t' -v skipped="$skipped_file" '
+      $1 == "FAIL" && $4 ~ /EvalError: jsn cannot load a module at run time that it did not compile/ {
+        print $3 "\tneeds code made at run time: imports a module jsn did not compile" >> skipped
+        next
+      }
       $1 == "FAIL" && $4 ~ /EvalError/ {
         path = $3
         source = ""

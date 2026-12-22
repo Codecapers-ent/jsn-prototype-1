@@ -558,6 +558,44 @@ test "compile loads a JSON module" {
 }
 
 //
+// Checks json_text_error finds where text stops being JSON, as JSON.parse reads it, even text
+// that is a JavaScript expression.
+//
+test "json_text_error accepts JSON and places the first error in other text" {
+    const gpa = std.testing.allocator;
+    try std.testing.expectEqual(null, try compiler.json_text_error(gpa, " { \"a\": [1, 2.5, true, null] }\n"));
+    try std.testing.expectEqual(null, try compiler.json_text_error(gpa, "\xef\xbb\xbf\"text\""));
+    const unquoted = (try compiler.json_text_error(gpa, "{\n  notJson: 0\n}\n")).?;
+    try expectEqual(2, unquoted.line);
+    try expectEqual(3, unquoted.column);
+    try std.testing.expect(try compiler.json_text_error(gpa, "[1,]") != null);
+    try std.testing.expect(try compiler.json_text_error(gpa, "1 2") != null);
+    try std.testing.expect(try compiler.json_text_error(gpa, "") != null);
+}
+
+//
+// Checks json_module_bracket_proto_keys brackets each object key whose value is "__proto__",
+// escaped or not, and leaves alone a "__proto__" value, an array element and other keys, and that
+// it hands back the source itself when no key needs it.
+//
+test "json_module_bracket_proto_keys makes each __proto__ key a computed key" {
+    const gpa = std.testing.allocator;
+    const plain = "(" ++ "{\"a\": \"__proto__\", \"b\": [\"__proto__\", {}]}" ++ ")";
+    const unchanged = try compiler.json_module_bracket_proto_keys(gpa, plain, 1, plain.len - 1);
+    try std.testing.expectEqual(plain.ptr, unchanged.ptr);
+    const nested = "(" ++ "{\"__proto__\": {\"x\": [1, {\"\\u005f_proto__\" : null}]}, \"y\": 2}" ++ ")";
+    const bracketed = try compiler.json_module_bracket_proto_keys(gpa, nested, 1, nested.len - 1);
+    defer gpa.free(bracketed);
+    try std.testing.expectEqualStrings("({[\"__proto__\"]: {\"x\": [1, {[\"\\u005f_proto__\"] : null}]}, \"y\": 2})", bracketed);
+    const with_mark = "(" ++ "\xef\xbb\xbf{\"__proto__\":1}" ++ ")";
+    const marked = try compiler.json_module_bracket_proto_keys(gpa, with_mark, 1, with_mark.len - 1);
+    defer gpa.free(marked);
+    try std.testing.expectEqualStrings("(\xef\xbb\xbf{[\"__proto__\"]:1})", marked);
+    const broken = "(" ++ "{\"a\" 1}" ++ ")";
+    try std.testing.expectEqual(broken.ptr, (try compiler.json_module_bracket_proto_keys(gpa, broken, 1, broken.len - 1)).ptr);
+}
+
+//
 // Checks compile opens each module of an import cycle once, including a module that imports the
 // entry module, and normalizes the entry path.
 //
