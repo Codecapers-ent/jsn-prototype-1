@@ -16,7 +16,6 @@ const function = @import("../function.zig");
 const inspect_module = @import("../inspect.zig");
 const node_dom_exception = @import("node-dom-exception.zig");
 const node_errors = @import("node-errors.zig");
-const node_event_target = @import("node-event-target.zig");
 const node_histogram = @import("node-histogram.zig");
 const node_perf_hooks = @import("node-perf-hooks.zig");
 const node_shared = @import("node-shared.zig");
@@ -163,23 +162,9 @@ fn descriptor_getter(rt: *Runtime, target: Value, name: []const u8) !Value {
 fn make_module(rt: *Runtime) !Value {
     const errors_state = try node_errors.create_errors(rt);
     const dom_exception = try node_dom_exception.create_dom_exception(rt);
-    const event_state = node_shared.make_state(rt);
-    node_shared.state_set(rt, event_state, "events", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, event_state, "targets", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, event_state, "details", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, event_state, "timeOrigin", number(0));
-    node_shared.state_set(rt, event_state, "DOMException", dom_exception);
-    const error_names = [_][]const u8{
-        "ERR_INVALID_ARG_TYPE", "ERR_MISSING_ARGS", "ERR_INVALID_THIS",
-    };
-    for (error_names) |name| {
-        const constructor = try node_shared.state_get(rt, errors_state, name);
-        node_shared.state_set(rt, event_state, name, constructor);
-    }
-    const event = try node_event_target.create_event_class(rt, event_state);
-    node_shared.state_set(rt, event_state, "Event", event);
-    const event_target = try node_event_target.create_event_target_class(rt, event_state);
-    node_shared.state_set(rt, event_state, "EventTarget", event_target);
+    const event_state = try @import("node-event-target.test.zig").make_event_target_state(rt);
+    const event = try node_shared.state_get(rt, event_state, "Event");
+    const event_target = try node_shared.state_get(rt, event_state, "EventTarget");
     const dependencies = node_shared.make_state(rt);
     const dependency_names = [_][]const u8{
         "ERR_INVALID_ARG_TYPE", "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE",

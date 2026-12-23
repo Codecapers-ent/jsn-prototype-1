@@ -83,6 +83,7 @@ pub const export_names = [_][]const u8{
     "kValidateObjectAllowObjects",
     "validateObject",
     "validateAbortSignal",
+    "validateThisInternalField",
     "ERR_INVALID_RETURN_VALUE",
     "ERR_CONSTRUCT_CALL_REQUIRED",
     "ERR_AMBIGUOUS_ARGUMENT",
@@ -197,7 +198,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 77);
+    assert(export_names.len == 78);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -450,6 +451,8 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
         2,
     );
     node_shared.state_set(rt, state, "validateAbortSignal", validate_abort_fn);
+    const validate_this_fn = make_function(rt, state, validate_this_internal_field_body, "validateThisInternalField", 3);
+    node_shared.state_set(rt, state, "validateThisInternalField", validate_this_fn);
     const invalid_return = try make_node_error(
         rt,
         state,
@@ -2418,6 +2421,28 @@ pub fn validate_abort_signal_body(rt: *Runtime, call: *const NativeCall) Thrown!
 }
 
 //
+// validateThisInternalField(object, fieldKey, className) of node's
+// lib/internal/validators.js: throws ERR_INVALID_THIS naming className unless `object` is
+// an object, not null, with an own property fieldKey.
+//
+pub fn validate_this_internal_field_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const target = argument(call, 0);
+    var valid = has_type_object(target) and target != value_module.null_value;
+    if (valid) {
+        const key = try conversions.to_property_key(rt, argument(call, 1));
+        var descriptor: object.PropertyDescriptor = .{};
+        valid = try object.get_own_property(rt, target, key, &descriptor);
+    }
+    if (!valid) {
+        const invalid_this = try node_shared.state_get(rt, state, "ERR_INVALID_THIS");
+        return node_shared.throw_node_error(rt, invalid_this, &.{argument(call, 2)});
+    }
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
 // Returns whether `value` has the type "object", null included and functions left
 // out, as typeof value === "object" reports it.
 //
@@ -2563,6 +2588,7 @@ pub fn join_pieces(rt: *Runtime, pieces: []const Value) Thrown!Value {
 // the error's arguments.
 //
 pub const message_templates = [_]struct { code: []const u8, base: []const u8, template: []const u8 }{
+    .{ .code = "ERR_EVENT_RECURSION", .base = "Error", .template = "The event \"%s\" is already being dispatched" },
     .{ .code = "ERR_HTTP2_ALTSVC_INVALID_ORIGIN", .base = "TypeError", .template = "HTTP/2 ALTSVC frames require a valid origin" },
     .{ .code = "ERR_HTTP2_ALTSVC_LENGTH", .base = "TypeError", .template = "HTTP/2 ALTSVC frames are limited to 16382 bytes" },
     .{ .code = "ERR_HTTP2_CONNECT_AUTHORITY", .base = "Error", .template = ":authority header is required for CONNECT requests" },

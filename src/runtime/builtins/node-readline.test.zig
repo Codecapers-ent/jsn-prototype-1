@@ -14,7 +14,6 @@ const define = @import("define.zig");
 const function = @import("../function.zig");
 const node_abort = @import("node-abort.zig");
 const node_errors = @import("node-errors.zig");
-const node_event_target = @import("node-event-target.zig");
 const node_readline = @import("node-readline.zig");
 const node_shared = @import("node-shared.zig");
 const node_tty = @import("node-tty.zig");
@@ -2265,24 +2264,14 @@ test "input end, error, pause and resume follow node" {
 //
 // Makes an AbortController from the real abort and event-target classes,
 // the way node-abort.test.zig makes them, with the runtime's TypeError
-// giving the DOMException and error constructors, since a test
-// runtime gives the readline tests no AbortController global.
+// giving the abort module's DOMException and error constructors, since a
+// test runtime gives the readline tests no AbortController global.
 //
 fn make_abort_controller(rt: *Runtime) !Value {
-    const event_state = node_shared.make_state(rt);
-    node_shared.state_set(rt, event_state, "events", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, event_state, "targets", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, event_state, "details", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, event_state, "timeOrigin", value_module.from_number(0));
+    const event_state = try @import("node-event-target.test.zig").make_event_target_state(rt);
     const type_error = runtime_state.intrinsic(rt, .type_error_constructor);
-    node_shared.state_set(rt, event_state, "DOMException", type_error);
-    node_shared.state_set(rt, event_state, "ERR_INVALID_ARG_TYPE", type_error);
-    node_shared.state_set(rt, event_state, "ERR_MISSING_ARGS", type_error);
-    node_shared.state_set(rt, event_state, "ERR_INVALID_THIS", type_error);
-    const event = try node_event_target.create_event_class(rt, event_state);
-    node_shared.state_set(rt, event_state, "Event", event);
-    const target = try node_event_target.create_event_target_class(rt, event_state);
-    node_shared.state_set(rt, event_state, "EventTarget", target);
+    const event = try node_shared.state_get(rt, event_state, "Event");
+    const target = try node_shared.state_get(rt, event_state, "EventTarget");
     const abort_state = node_shared.make_state(rt);
     node_shared.state_set(rt, abort_state, "signals", try node_shared.make_weak_map(rt));
     node_shared.state_set(rt, abort_state, "controllers", try node_shared.make_weak_map(rt));
@@ -2292,14 +2281,7 @@ fn make_abort_controller(rt: *Runtime) !Value {
     node_shared.state_set(rt, abort_state, "DOMException", type_error);
     node_shared.state_set(rt, abort_state, "Event", event);
     node_shared.state_set(rt, abort_state, "EventTarget", target);
-    const trust = define.create_function(
-        rt,
-        node_event_target.trust_event,
-        text(rt, "trustEvent"),
-        1,
-    );
-    define.slots_of(trust)[0] = event_state;
-    node_shared.state_set(rt, abort_state, "trustEvent", trust);
+    try node_abort.set_trusted_event_init(rt, abort_state, try node_shared.state_get(rt, event_state, "kTrustEvent"));
     node_shared.state_set(rt, abort_state, "ERR_ILLEGAL_CONSTRUCTOR", type_error);
     node_shared.state_set(rt, abort_state, "ERR_INVALID_ARG_TYPE", type_error);
     node_shared.state_set(rt, abort_state, "ERR_INVALID_THIS", type_error);

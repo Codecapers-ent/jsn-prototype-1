@@ -10,7 +10,8 @@ These files cite no upstream source in their header and read as written from nod
 
 - [ ] `src/runtime/builtins/node-abort.zig`: re-translate from lib/internal/abort_controller.js.
 - [ ] `src/runtime/builtins/node-events.zig`: re-translate from lib/events.js of v26.
-- [ ] `src/runtime/builtins/node-event-target.zig`: re-translate from lib/internal/event_target.js.
+- [x] `src/runtime/builtins/node-event-target.zig`: re-translate from lib/internal/event_target.js.
+- [ ] `src/runtime/builtins/node-event-target.zig`: ErrorEvent, MessageEvent and CloseEvent: re-translate from undici's lib/web/websocket/events.js into a file of their own.
 - [ ] `src/runtime/builtins/node-errors.zig`: re-translate from lib/internal/errors.js.
 - [ ] `src/runtime/builtins/node-dom-exception.zig`: re-translate from lib/internal/per_context/domexception.js.
 - [ ] `src/runtime/builtins/node-warnings.zig`: re-translate from lib/internal/process/warning.js.
@@ -90,7 +91,7 @@ Each line is a comment in the code that says jsn does something other than what 
 - [ ] `node-globals-process.zig:5354`: "whole, where node's read gives at most size bytes."
 - [ ] `node-web-streams.zig:1154`: "Settles a stream's closedPromise record where node's readableStreamClose and"
 - [ ] `node-web-streams.zig:5063`: "argument, refusing a format node does not give with its"
-- [ ] `node-event-target.zig:917`: "when a target passes its maximum listeners; jsn does not warn yet, so the method does"
+- [x] `node-event-target.zig:917`: "when a target passes its maximum listeners; jsn does not warn yet, so the method does"
 - [ ] `node-errors.zig:1921`: "number is how many levels of nested objects are shown in full instead of node's"
 - [ ] `node-clone.zig:12`: "other transferable host objects, which jsn does not have yet, so they are refused as"
 - [ ] `node-diff.zig:412`: "converts as ToNumber converts it, which runs an object's valueOf once here where node"
@@ -148,7 +149,7 @@ For each file that names node's lib/ files in its header, the top-level function
 - [ ] `src/runtime/builtins/node-http2-util.zig` (internal/validators.js,internal/http/common.js,internal/http2/util.js): 15/34 with no counterpart, among them `calculateLenientFlags`, `checkInvalidHeaderChar`, `cleanParser`, `closeParserInstance`, `freeParser`, `isInt32`, `isLenient`, `parseFileMode`, `parserOnBody`, `parserOnHeaders`, `parserOnHeadersComplete`, `parserOnMessageComplete`.
 - [ ] `src/runtime/builtins/node-ipc-serdes.zig` (internal/child_process/serialization.js,v8.js): 14/17 with no counterpart, among them `arrayBufferViewIndexToType`, `getCppHeapStatistics`, `getHeapCodeStatistics`, `getHeapSnapshot`, `getHeapSpaceStatistics`, `getHeapStatistics`, `getX509Serialization`, `isStringOneByteRepresentation`, `setFlagsFromString`, `setHeapProfileNearHeapLimit`, `setHeapSnapshotNearHeapLimit`, `startCpuProfile`.
 - [ ] `src/runtime/builtins/node-dns.zig` (internal/dns/utils.js,internal/dns/promises.js,dns.js,internal/dns/callback_resolver.js): 11/24 with no counterpart, among them `createLookupPromise`, `createLookupServicePromise`, `createResolverPromise`, `getDefaultResolver`, `initializeDns`, `lazyBinding`, `onlookupall`, `setDefaultResolver`, `validateMaxTimeout`, `validateTimeout`, `validateTries`.
-- [ ] `src/runtime/builtins/node-messaging.zig` (internal/event_target.js,internal/worker/io.js): 11/22 with no counterpart, among them `addCatch`, `createWorkerStdio`, `emitUncaughtException`, `getEventsMap`, `isCustomEvent`, `isEvent`, `isEventTarget`, `lazyMessageEvent`, `makeEventHandler`, `validateEventListener`, `weakListeners`.
+- [ ] `src/runtime/builtins/node-messaging.zig` (internal/worker/io.js): NodeEventTarget now comes from node-event-target.zig; the rest has no counterpart for `createWorkerStdio` and `lazyMessageEvent`, among others, and is to be checked against io.js.
 - [ ] `src/runtime/builtins/node-module-hooks.zig` (internal/modules/customization_hooks.js): 11/12 with no counterpart, among them `buildHooks`, `convertCJSFilenameToURL`, `convertURLToCJSFilename`, `loadWithHooks`, `resolveWithHooks`, `validateFormat`, `validateLoadSloppy`, `validateLoadStrict`, `validateResolve`, `validateSourcePermissive`, `validateSourceStrict`.
 - [ ] `src/runtime/builtins/node-zlib-stream.zig` (zlib.js): 10/43 with no counterpart, among them `BrotliCompress`, `BrotliDecompress`, `crc32`, `crc32c`, `createProperty`, `defaultFinishFlush`, `emitZipExperimentalWarning`, `experimentalZipFunction`, `experimentalZipProperty`, `withPledgedSrcSize`.
 - [ ] `src/runtime/builtins/node-v8.zig` (internal/heap_utils.js,internal/v8/startup_snapshot.js,v8.js,internal/promise_hooks.js): 8/38 with no counterpart, among them `addAfterUserSerializeCallback`, `addBeforeUserDeserializeCallback`, `addDeserializeCallbackImpl`, `getX509Serialization`, `initializeCallbacks`, `runDeserializeCallbacks`, `runSerializeCallbacks`, `throwIfBuildingSnapshot`.

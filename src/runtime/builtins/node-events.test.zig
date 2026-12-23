@@ -267,20 +267,26 @@ fn validate_abort_signal(rt: *Runtime, call: *const define.NativeCall) runtime_s
 }
 
 //
-// targetListeners substituting for node:internal/globals/event-target's: returns
-// the targetListenersResult property of the target when it holds one, and null
-// otherwise, as the real one does for a value that is no EventTarget.
+// isEventTarget standing in for node:internal/globals/event-target's, as node's reads it:
+// value?.constructor?.[Symbol.for('nodejs.event_target')].
 //
-fn target_listeners_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
-    const target = define.argument(call, 0);
-    if (!value_module.is_object(target)) {
-        return value_module.null_value;
+fn is_event_target_body(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const value = define.argument(call, 0);
+    if (!value_module.is_object(value)) {
+        return undefined_value;
     }
-    const result = try node_events.get_named(rt, target, "targetListenersResult");
-    if (result == undefined_value) {
-        return value_module.null_value;
+    const constructor = try node_events.get_named(rt, value, "constructor");
+    if (!value_module.is_object(constructor)) {
+        return undefined_value;
     }
-    return result;
+    return object.get_property(rt, constructor, event_target_flag(rt));
+}
+
+//
+// Symbol.for('nodejs.event_target'), the flag an EventTarget's constructor holds.
+//
+fn event_target_flag(rt: *Runtime) Value {
+    return @import("symbol.zig").registered_symbol(rt, string.string_from_latin1(rt, "nodejs.event_target"));
 }
 
 //
@@ -376,15 +382,11 @@ fn make_events(rt: *Runtime) !Value {
         const made = node_shared.make_plain_function(rt, validator.body, validator.name, 2, state);
         node_shared.state_set(rt, state, validator.name, made);
     }
-    const listeners = node_shared.make_plain_function(
-        rt,
-        target_listeners_body,
-        "targetListeners",
-        2,
-        state,
-    );
-    node_shared.state_set(rt, state, "targetListeners", listeners);
-    _ = try node_events.create_events(rt, state);
+    const emitter = try node_events.create_events(rt, state);
+    const is_target = node_shared.make_plain_function(rt, is_event_target_body, "isEventTarget", 1, state);
+    const events_key = symbol.create_symbol(rt, text(rt, "kEvents"));
+    const resist_key = symbol.create_symbol(rt, text(rt, "kResistStopPropagation"));
+    try node_events.register_event_target(rt, emitter, is_target, events_key, resist_key);
     return state;
 }
 
@@ -509,6 +511,9 @@ fn make_fake_target(rt: *Runtime) !Value {
     node_shared.define_data(rt, target, "dispatchEvent", dispatch, 7);
     node_shared.state_set(rt, held, "target", target);
     node_shared.define_data(rt, target, "heldState", held, 7);
+    const constructor = object.create_plain_object(rt);
+    _ = try object.create_data_property(rt, constructor, event_target_flag(rt), value_module.true_value);
+    node_shared.define_data(rt, target, "constructor", constructor, 7);
     return target;
 }
 
@@ -1176,7 +1181,7 @@ test "captured rejections reach the error event or the rejection handler" {
 test "the helper functions read emitters and EventTargets" {
     //
     // getEventListeners and listenerCount read an emitter through its methods and
-    // a target through targetListeners, getMaxListeners reads each kind, and a
+    // a target through its kEvents list, getMaxListeners reads each kind, and a
     // value that is neither throws ERR_INVALID_ARG_TYPE naming the argument.
     //
     var host: test_runtime.TestRuntime = undefined;
@@ -1199,15 +1204,29 @@ test "the helper functions read emitters and EventTargets" {
     const counted = try function.call(rt, count, undefined_value, &.{ emitter, text(rt, "go") });
     try testing.expectEqual(number(1), counted);
     const target = try make_fake_target(rt);
-    const target_list = try node_events.array_of(rt, &.{ listener, listener });
-    node_shared.define_data(rt, target, "targetListenersResult", target_list, 7);
+    // The target's list as node's EventTarget keeps it: target[kEvents] maps the type to a
+    // root whose next starts the linked listeners.
+    const second_node = object.create_plain_object(rt);
+    node_shared.define_data(rt, second_node, "listener", listener, 7);
+    node_shared.define_data(rt, second_node, "next", undefined_value, 7);
+    const first_node = object.create_plain_object(rt);
+    node_shared.define_data(rt, first_node, "listener", listener, 7);
+    node_shared.define_data(rt, first_node, "next", second_node, 7);
+    const root = object.create_plain_object(rt);
+    node_shared.define_data(rt, root, "size", number(2), 7);
+    node_shared.define_data(rt, root, "next", first_node, 7);
+    const events_map = try node_shared.make_map(rt);
+    _ = try node_shared.call_map(rt, events_map, "set", &.{ text(rt, "go"), root });
+    _ = try object.create_data_property(rt, target, try node_shared.state_get(rt, state, "kEvents"), events_map);
+    _ = try object.create_data_property(rt, target, try node_shared.state_get(rt, state, "kMaxEventTargetListeners"), number(10));
     const from_target = try function.call(
         rt,
         get_listeners,
         undefined_value,
         &.{ target, text(rt, "go") },
     );
-    try testing.expectEqual(target_list, from_target);
+    try testing.expectEqual(@as(u64, 2), try node_shared.array_length(rt, from_target));
+    try testing.expectEqual(listener, try node_shared.array_at(rt, from_target, 1));
     const target_count = try function.call(
         rt,
         count,
@@ -1826,8 +1845,8 @@ test "the property and value helpers follow JavaScript" {
     const optional = try node_events.optional_named(rt, value_module.null_value, "value");
     try testing.expectEqual(undefined_value, optional);
     try testing.expect(!try node_events.optional_is_function(rt, value_module.null_value, "value"));
-    try testing.expect(try node_events.is_event_target(rt, try make_fake_target(rt)));
-    try testing.expect(!try node_events.is_event_target(rt, target));
+    try testing.expect(try node_events.is_event_target(rt, state, try make_fake_target(rt)));
+    try testing.expect(!try node_events.is_event_target(rt, state, target));
     const texts = try node_events.text_array(rt, &.{ "one", "two" });
     try testing.expect(string.equals_latin1(rt, try node_shared.array_at(rt, texts, 1), "two"));
     const result = node_events.iterator_result(rt, number(3), true);
