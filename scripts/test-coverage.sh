@@ -50,18 +50,6 @@ results_file="$report_directory/coverage.results"
 jq -r '.files[] | [(if .covered_lines == .total_lines then "PASS" else "FAIL" end), "",
   "\(.file | sub(".*/src/"; "src/")): \(.covered_lines) of \(.total_lines) lines ran"] | @tsv' \
   "$coverage_file" | sort -t "$(printf '\t')" -k 3 > "$results_file"
-bash "$repository_root/scripts/write-test-overview.sh" "Coverage" \
-  "Every line of src/ outside the test files, the compiler and the runtime, run by the unit tests, one compile and one measure under kcov." \
-  "$results_file"
-echo "Report: $report_directory/merged/index.html"
-#
-# The IPv6 test of node:net skips itself on a machine with no IPv6, such as some containers,
-# so the run can finish there; the note says so, since the lines only it runs count as not run.
-#
-if grep -q 'BoundSocket ipv6 and connect validation edges\.\.\.SKIP' "$report_directory/runtime-tests.log"; then
-  echo "Note: this machine has no IPv6, so the node:net test \"BoundSocket ipv6 and connect validation edges\" was skipped."
-fi
-
 #
 # A local run fails unless every line of every file ran. In CI, where GitHub sets CI to true, the
 # check is looser: it passes when the lines that ran make up at least COVERAGE_MINIMUM_PERCENT of
@@ -73,6 +61,30 @@ if [ "${CI:-}" = "true" ]; then
   minimum_percent=${COVERAGE_MINIMUM_PERCENT:-90}
 fi
 percent=$(jq -r .percent_covered "$coverage_file")
+covered_lines=$(jq -r .covered_lines "$coverage_file")
+total_lines=$(jq -r .total_lines "$coverage_file")
+#
+# The total goes first, under the heading, so the run summary shows the percentage and the
+# minimum before the list of files.
+#
+coverage_mark="✅"
+if ! awk -v percent="$percent" -v minimum="$minimum_percent" 'BEGIN { exit !(percent >= minimum) }'; then
+  coverage_mark="❌"
+fi
+bash "$repository_root/scripts/write-test-overview.sh" "Coverage" \
+  "**$coverage_mark Unit test coverage: $percent% of the lines of src/ ran ($covered_lines of $total_lines), and at least $minimum_percent% is required here.**
+
+Every line of src/ outside the test files, the compiler and the runtime, run by the unit tests, one compile and one measure under kcov." \
+  "$results_file"
+echo "Report: $report_directory/merged/index.html"
+#
+# The IPv6 test of node:net skips itself on a machine with no IPv6, such as some containers,
+# so the run can finish there; the note says so, since the lines only it runs count as not run.
+#
+if grep -q 'BoundSocket ipv6 and connect validation edges\.\.\.SKIP' "$report_directory/runtime-tests.log"; then
+  echo "Note: this machine has no IPv6, so the node:net test \"BoundSocket ipv6 and connect validation edges\" was skipped."
+fi
+
 if ! grep -q '^FAIL' "$results_file"; then
   echo "PASS: Every line of src/ ran. Coverage $percent%."
   exit 0

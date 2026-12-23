@@ -16,6 +16,8 @@ Secret keys: `createSecretKey`, `generateKey` and `generateKeySync` for HMAC and
 
 The Web Crypto API: `crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle` with `digest` for SHA-1, SHA-256, SHA-384 and SHA-512; `generateKey`, `importKey` and `exportKey` for HMAC and AES-GCM, AES-CTR, AES-CBC and AES-KW keys in raw and JWK forms, and for PBKDF2 and HKDF key material; `sign` and `verify` with HMAC; `encrypt` and `decrypt` with AES-GCM, AES-CTR and AES-CBC; `deriveBits` and `deriveKey` with PBKDF2 and HKDF; `wrapKey` and `unwrapKey` with AES-KW and the AES modes; and `SubtleCrypto.supports`.
 
+Diffie-Hellman: `createDiffieHellman`, `createDiffieHellmanGroup` and `getDiffieHellman`, and the `DiffieHellman` and `DiffieHellmanGroup` classes, with node's groups `modp14` to `modp18`, as [Diffie-Hellman](#diffie-hellman) explains.
+
 The deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` properties are left out (DEP0093, DEP0115, DEP0116).
 
 ## How it works
@@ -44,9 +46,31 @@ Callback forms check their arguments in the turn that asks, as node's do, and qu
 
 The callback forms run their job on the immediate queue, as the other derivations do, and call back as node's jobs do: `generatePrime` and `checkPrime` with undefined and the result, `argon2` with null and the tag, or the error alone. `node-crypto-bignum.test.zig`, `node-crypto-prime.test.zig` and `node-crypto-argon2.test.zig` test them, with Argon2 tags node v26 gives.
 
+## Diffie-Hellman
+
+`node-crypto-dh.zig` translates node's `lib/internal/crypto/diffiehellman.js` (`DiffieHellman`, `DiffieHellmanGroup` and their prototype methods, under node's own function names such as `dhGenerateKeys`) and, natively, what its `internalBinding('crypto')` handles do: `src/crypto/crypto_dh.cc`, node's `DHPointer` in `deps/ncrypto`, and the OpenSSL 3.5 code those reach. A `DiffieHellman` object holds its handle under the module's `kHandle` symbol, as node's does, so `util.inspect` shows the same `Symbol(kHandle): DiffieHellman { verifyError: [Getter] }`; the handle is an instance of the binding's own `DiffieHellman` or `DiffieHellmanGroup` class, with the eight handle methods on its prototype and `verifyError` as its own accessor. The prime, generator and keys are kept as Buffers in a record the `dhHandles` WeakMap holds for the handle, so they are freed with it.
+
+```mermaid
+flowchart LR
+    js["DiffieHellman.prototype.computeSecret<br/>(dhComputeSecret)"] -->|"this[kHandle].computeSecret(key)"| handle["binding handle<br/>handle_compute_secret_body"]
+    handle --> record["dhHandles record:<br/>prime, generator, keys"]
+    handle --> math["check_public_key, compute_secret<br/>over node-crypto-bignum.zig"]
+```
+
+What a person changing it must know:
+
+- **Two kinds of handle.** A handle `getDiffieHellman` makes keeps its own numbers, as `DHPointer`'s `p_` and `g_` do with OpenSSL 3: its private key has exactly the group's bits (225 to 400, `GetDhGroupPrivateBits`), and it computes a secret with no checks beyond the public key's range. Any other handle works as an OpenSSL key: key generation and the secret fail for a prime outside 512 to 10000 bits, a secret of 1 or p - 1 fails, and the private key is what OpenSSL's `generate_key` makes: exactly bits(p) - 2 bits, or, for a prime and generator OpenSSL recognizes as one of its named groups (the MODP and FFDHE groups and the three RFC 5114 groups, `named_groups`), a key from 1 to below 2^N, N being the group's key length or twice the prime's security strength (`security_bits`, OpenSSL's `ossl_ifc_ffc_compute_security_bits`).
+- **verifyError** is node's `CheckDhParams`: an even prime or one that is not prime, a generator outside 2 to p - 2, a prime below 512 bits and a prime whose (p - 1) / 2 is not prime each set node's bit, and a group or a recognized named group gives 0, as OpenSSL skips the checks for those. A prime above 32768 bits makes the check fail.
+- **A size makes a safe prime** with the generator's remainder that OpenSSL's `dh_builtin_genparams` asks for (23 modulo 24 for 2, 59 modulo 60 for 5, 11 modulo 12 otherwise), through `generate_prime` in `node-crypto-bignum.zig`.
+- **OpenSSL's error queue.** node throws an OpenSSL error from the oldest entry on OpenSSL's queue, and a failed parameter generation leaves its error there, so the next `createDiffieHellman` that throws an OpenSSL error reports that stale one, with its own error in `opensslErrorStack`. The module keeps a copy of the queue (`opensslErrors`) for its Diffie-Hellman errors: `push_dh_error` adds one, `throw_crypto_error` throws as `ThrowCryptoError` does, and the `ClearErrorOnReturn` of node's check, key generation and secret empties it. Only the Diffie-Hellman code uses this copy so far.
+- **Messages from source text.** Where node's JavaScript would throw V8's TypeError for `this[kHandle].generateKeys` not being a function, the module writes V8's message from that same source text.
+- **Left out:** the groups `modp1`, `modp2` and `modp5`, which node's documentation calls deprecated, give the unknown-group error, as [scope.md](scope.md) lists. A prime equal to the 1536-bit MODP prime is still recognized as OpenSSL's group, as OpenSSL does.
+
+`node-crypto-dh.test.zig` tests the numbers and the classes, and `examples/node/crypto/diffie-hellman.js` checks them against node.
+
 ## What is not implemented yet
 
-Asymmetric cryptography is not here yet. `generateKeyPair` and `generateKeyPairSync`, `createPrivateKey` and `createPublicKey`, `sign` and `verify`, `createSign` and `createVerify`, `privateEncrypt`, `privateDecrypt`, `publicEncrypt` and `publicDecrypt`, `createDiffieHellman`, `createDiffieHellmanGroup`, `getDiffieHellman`, `diffieHellman` and `createECDH`, `encapsulate` and `decapsulate`, and the `DiffieHellman`, `DiffieHellmanGroup`, `ECDH`, `Sign`, `Verify` and `X509Certificate` classes hold node's names, lengths and prototype methods, and throw an error with code `ERR_NOT_IMPLEMENTED` when called. `Certificate` constructs as node's does; its methods throw the same error. `createMac` and `parsePKCS12` throw it too. The Web Crypto operations for asymmetric keys, `getPublicKey`, `encapsulateBits`, `encapsulateKey`, `decapsulateBits` and `decapsulateKey`, reject with a `NotSupportedError`, and `importKey` and `exportKey` in `pkcs8` and `spki` forms reject the same way.
+Asymmetric cryptography is not here yet. `generateKeyPair` and `generateKeyPairSync`, `createPrivateKey` and `createPublicKey`, `sign` and `verify`, `createSign` and `createVerify`, `privateEncrypt`, `privateDecrypt`, `publicEncrypt` and `publicDecrypt`, `diffieHellman` and `createECDH`, `encapsulate` and `decapsulate`, and the `ECDH`, `Sign`, `Verify` and `X509Certificate` classes hold node's names, lengths and prototype methods, and throw an error with code `ERR_NOT_IMPLEMENTED` when called. `Certificate` constructs as node's does; its methods throw the same error. `createMac` and `parsePKCS12` throw it too. The Web Crypto operations for asymmetric keys, `getPublicKey`, `encapsulateBits`, `encapsulateKey`, `decapsulateBits` and `decapsulateKey`, reject with a `NotSupportedError`, and `importKey` and `exportKey` in `pkcs8` and `spki` forms reject the same way.
 
 The ciphers node lists beyond the implemented set, ARIA, Camellia, DES, SM4, the AES wrap, SIV, OCB, XTS and CTS forms, throw `ERR_NOT_IMPLEMENTED` from `createCipheriv` and `createDecipheriv`, and `getCipherInfo` gives `undefined` for them. The hashes SM3, the Keccak forms, `md5-sha1` and the truncated SHA-256 and SHA-512 forms node lists throw node's unsupported-digest errors.
 

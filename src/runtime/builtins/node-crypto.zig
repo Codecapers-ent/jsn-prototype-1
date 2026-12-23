@@ -19,6 +19,7 @@ const array_module = @import("../array.zig");
 const conversions = @import("../conversions.zig");
 const core = @import("node-crypto-core.zig");
 const crypto_argon2 = @import("node-crypto-argon2.zig");
+const crypto_dh = @import("node-crypto-dh.zig");
 const crypto_prime = @import("node-crypto-prime.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
@@ -6470,24 +6471,7 @@ pub fn create_crypto_classes(rt: *Runtime, state: Value) Thrown!void {
         const made = make_not_implemented(rt, state, method, method, 1);
         node_shared.define_data(rt, certificate, method, made, attribute.default_data);
     }
-    node_shared.state_set(
-        rt,
-        state,
-        "DiffieHellman",
-        try make_unimplemented_class(rt, state, "DiffieHellman", 4, undefined_value, &.{
-            "generateKeys", "computeSecret", "getPrime", "getGenerator", "getPublicKey",
-            "getPrivateKey", "setPublicKey", "setPrivateKey",
-        }, false),
-    );
-    node_shared.state_set(
-        rt,
-        state,
-        "DiffieHellmanGroup",
-        try make_unimplemented_class(rt, state, "DiffieHellmanGroup", 1, undefined_value, &.{
-            "generateKeys", "computeSecret", "getPrime", "getGenerator", "getPublicKey",
-            "getPrivateKey",
-        }, false),
-    );
+    try crypto_dh.install(rt, state);
     const ecdh = try make_unimplemented_class(
         rt,
         state,
@@ -6996,12 +6980,13 @@ pub fn evaluate_crypto(rt: *Runtime, index: u64) Thrown!void {
         "createDecipheriv",
         4,
     );
-    define_unimplemented_function(rt, made, state, "createDiffieHellman", "createDiffieHellman", 4);
-    define_unimplemented_function(
+    _ = define_module_function(rt, made, state, "createDiffieHellman", crypto_dh.create_diffie_hellman_body, "createDiffieHellman", 4);
+    const create_group = define_module_function(
         rt,
         made,
         state,
         "createDiffieHellmanGroup",
+        crypto_dh.create_diffie_hellman_group_body,
         "createDiffieHellmanGroup",
         1,
     );
@@ -7036,14 +7021,8 @@ pub fn evaluate_crypto(rt: *Runtime, index: u64) Thrown!void {
         1,
     );
     _ = define_module_function(rt, made, state, "getCurves", get_curves_body, "", 0);
-    define_unimplemented_function(
-        rt,
-        made,
-        state,
-        "getDiffieHellman",
-        "createDiffieHellmanGroup",
-        1,
-    );
+    // node's crypto.js exports createDiffieHellmanGroup as getDiffieHellman too.
+    node_shared.define_data(rt, made, "getDiffieHellman", create_group, attribute.default_data);
     _ = define_module_function(rt, made, state, "getHashes", get_hashes_body, "", 0);
     _ = define_module_function(rt, made, state, "getMacs", get_macs_body, "", 0);
     _ = define_module_function(rt, made, state, "hkdf", hkdf_body, "hkdf", 6);
