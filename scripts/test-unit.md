@@ -10,6 +10,6 @@ scripts/test-unit.sh tmp/unit-tests
 | --- | --- | --- |
 | `<log-directory>` | Yes | The directory to write `unit-tests.log`, the test runner's output, and `unit-tests.results`, the result of each test, to. |
 
-It needs `zig` on the path. It reads each line the test runner prints, such as `<index>/<count> lib.parser.test.test.<test name>...OK`, and puts the test under the test file it is in, here `src/lib/parser.test.zig`. It exits with code 0 and prints `PASS` when every test passes. Otherwise it prints the log and `FAIL`, and exits with code 1. When the test binary fails without naming a failed test, for example when it crashes, the overview gets a failed line for the whole run.
+It needs `zig` on the path. Each test binary's output goes to the console as the tests run, as well as to the log, so a test that never ends shows in a CI job's log as the last test named. It reads each line the test runner prints, such as `<index>/<count> lib.parser.test.test.<test name>...OK`, and puts the test under the test file it is in, here `src/lib/parser.test.zig`. It exits with code 0 and prints `PASS` when every test passes. Otherwise it prints the log and `FAIL`, and exits with code 1. When the test binary fails without naming a failed test, for example when it crashes, the overview gets a failed line for the whole run.
 
 On a machine with no IPv6, such as some containers, the node:net test "BoundSocket ipv6 and connect validation edges" skips itself, and the script prints a note saying so.
