@@ -76,6 +76,16 @@ Code that runs from a string at run time (`eval`, the `Function` constructors) i
 
 **What a stricter mode could do.** Refuse decorators on private elements, or give their context no `access`, and refuse a decorator that replaces a class.
 
+## ECDH's curve arithmetic is not hardened like OpenSSL's
+
+**What it is.** `node:crypto`'s ECDH multiplies points by secret private keys in jsn's own elliptic curve code, `node-crypto-ec.zig`, where node uses OpenSSL's.
+
+**Why it is a risk.** Code that handles a secret key can leak it through how long it takes or which memory it touches. The ladder does the same steps for every key, pads each key to one length and swaps points with masks rather than branches, and the field arithmetic does not branch on its values, but it has not had OpenSSL's review: the point addition branches on the rare cases of a point at infinity or two equal points, which a key within two of the order reaches, the private key passes through JavaScript Buffers in the handle's record, and nothing blinds the scalar or the coordinates as OpenSSL's code does.
+
+**Where it is.** `prime_ladder`, `binary_ladder`, `jacobian_add` and `multiply_secret` in `src/runtime/builtins/node-crypto-ec.zig`, and the record in `src/runtime/builtins/node-crypto-ecdh.zig`, as [crypto.md](crypto.md#ecdh) explains.
+
+**What a stricter mode could do.** Use complete addition formulas so that no case branches, randomize the projective coordinates of each multiplication, keep private keys in native memory that is cleared when freed rather than in Buffers, and refuse curves whose fields are too small to be secure, such as the 112 to 131-bit ones `getCurves` still lists.
+
 ## Private elements are stored as symbol-keyed properties
 
 **What it is.** jsn stores a private field, method or accessor, `#x`, as an entry of the object's property table whose key is a private name: a symbol whose hash word has `symbol.private_bit` set. The language keeps such an element out of reach of all code outside the class that declares it.

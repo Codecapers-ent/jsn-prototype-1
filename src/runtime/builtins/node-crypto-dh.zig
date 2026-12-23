@@ -29,6 +29,7 @@ const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
+const operators = @import("../operators.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
@@ -1572,7 +1573,25 @@ pub fn encode(rt: *Runtime, buffer: Value, encoding: Value) Thrown!Value {
     if (value_module.is_string(encoding) and string.equals_latin1(rt, encoding, "buffer")) {
         return buffer;
     }
-    return crypto.call_method(rt, buffer, "toString", &.{encoding});
+    return call_on(rt, buffer, "toString", &.{encoding});
+}
+
+//
+// Calls the method `name` of `value`, which may be a primitive, such as the empty string
+// ECDH.convertKey's binding gives for an empty key: value.name(...arguments), with V8's TypeError
+// when the method is not a function.
+//
+pub fn call_on(rt: *Runtime, value: Value, comptime name: []const u8, arguments: []const Value) Thrown!Value {
+    const conversions = @import("../conversions.zig");
+    if (value == undefined_value or value == value_module.null_value) {
+        return errors.throw_property_of_nullish(rt, value, define.key_of(rt, name), "read");
+    }
+    const target = try conversions.to_object(rt, value);
+    const method = try object.get(rt, target, define.key_of(rt, name), value);
+    if (!object.is_callable(method)) {
+        return errors.throw_type_error(rt, "this." ++ name ++ " is not a function");
+    }
+    return function.call(rt, method, value, arguments);
 }
 
 //
@@ -1625,16 +1644,17 @@ pub fn define_verify_error(rt: *Runtime, state: Value, target: Value) Thrown!voi
 
 //
 // node's DiffieHellman(sizeOrKey, keyEncoding, generator, genEncoding), which makes a new object
-// when called without new.
+// when `this` is not a DiffieHellman, as its `if (!(this instanceof DiffieHellman))` does.
 //
 pub fn diffie_hellman_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = crypto.state_of(call);
-    if (call.new_target == undefined_value) {
-        const constructor = try node_shared.state_get(rt, state, "DiffieHellman");
+    const constructor = try node_shared.state_get(rt, state, "DiffieHellman");
+    const made = try node_shared.begin_construct(rt, call);
+    const this = if (made != undefined_value) made else call.this;
+    if (!try operators.instance_of(rt, this, constructor)) {
         const forwarded = [_]Value{ argument(call, 0), argument(call, 1), argument(call, 2), argument(call, 3) };
         return function.construct(rt, constructor, &forwarded, constructor);
     }
-    const made = try node_shared.begin_construct(rt, call);
     var size_or_key = argument(call, 0);
     var key_encoding = argument(call, 1);
     var generator = argument(call, 2);
@@ -1675,8 +1695,8 @@ pub fn diffie_hellman_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const binding = try node_shared.state_get(rt, state, "bindingDiffieHellman");
     const handle = try function.construct(rt, binding, &.{ size_or_key, generator }, binding);
     const key = try node_shared.state_get(rt, state, "kHandle");
-    try object.set_property(rt, made, key, handle);
-    try define_verify_error(rt, state, made);
+    try object.set_property(rt, this, key, handle);
+    try define_verify_error(rt, state, this);
     return node_shared.finish_construct(made, undefined_value);
 }
 
@@ -1693,20 +1713,22 @@ pub fn buffer_source_types(rt: *Runtime) Thrown!Value {
 }
 
 //
-// node's DiffieHellmanGroup(name), which makes a new object when called without new.
+// node's DiffieHellmanGroup(name), which makes a new object when `this` is not a
+// DiffieHellmanGroup.
 //
 pub fn diffie_hellman_group_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = crypto.state_of(call);
-    if (call.new_target == undefined_value) {
-        const constructor = try node_shared.state_get(rt, state, "DiffieHellmanGroup");
+    const constructor = try node_shared.state_get(rt, state, "DiffieHellmanGroup");
+    const made = try node_shared.begin_construct(rt, call);
+    const this = if (made != undefined_value) made else call.this;
+    if (!try operators.instance_of(rt, this, constructor)) {
         return function.construct(rt, constructor, &.{argument(call, 0)}, constructor);
     }
-    const made = try node_shared.begin_construct(rt, call);
     const binding = try node_shared.state_get(rt, state, "bindingDiffieHellmanGroup");
     const handle = try function.construct(rt, binding, &.{argument(call, 0)}, binding);
     const key = try node_shared.state_get(rt, state, "kHandle");
-    try object.set_property(rt, made, key, handle);
-    try define_verify_error(rt, state, made);
+    try object.set_property(rt, this, key, handle);
+    try define_verify_error(rt, state, this);
     return node_shared.finish_construct(made, undefined_value);
 }
 
@@ -1720,13 +1742,17 @@ pub fn dh_generate_keys_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
 }
 
 //
-// node's dhComputeSecret(key, inEnc, outEnc). The binding's computeSecret never returns a string,
-// which the JavaScript turns into ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY, so that branch is left out.
+// node's dhComputeSecret(key, inEnc, outEnc), which ECDH.prototype.computeSecret is too: an ECDH
+// handle's computeSecret returns a string for a public key that is no point of its curve, which
+// throws ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY.
 //
 pub fn dh_compute_secret_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = crypto.state_of(call);
     const key = try array_buffer_or_view(rt, state, argument(call, 0), "key", argument(call, 1));
     const secret = try call_handle(rt, state, call.this, "computeSecret", &.{key});
+    if (value_module.is_string(secret)) {
+        return crypto.throw_coded_error(rt, "Error", "ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY", "Public key is not valid for specified curve");
+    }
     return encode(rt, secret, argument(call, 2));
 }
 

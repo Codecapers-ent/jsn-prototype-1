@@ -4,9 +4,12 @@
 # what-changed decides from what-changed.yaml: the compile, the unit tests, the coverage check,
 # the smoke tests, the performance tests, the parser check, the compatibility checklists and the
 # JavaScript conformance checklist. With --all it runs every target that can run on this machine.
-# Each target's command records its own what-changed baseline only when it passes, so a failed
-# target runs again next time. It stops at the first target that fails, with that target's exit
-# code. The pre-commit hook in .githooks runs it; docs/what-changed.md explains the set-up.
+# It builds what the targets share first, one step after another, then runs the targets in
+# parallel and stops at the first that fails, stopping the others, with that target's exit code;
+# the performance tests run last, alone, because they time the compiler. Each target's command
+# records its own what-changed baseline only when it passes, so a failed or stopped target runs
+# again next time.
+# The pre-commit hook in .githooks runs it; docs/what-changed.md explains the set-up.
 #
 # It needs zig, node v26 (with npm), git, jq and what-changed on the PATH, as mise.toml pins
 # them, and kcov for the coverage check on Linux.
@@ -51,7 +54,27 @@ prepare_parser_check() {
 }
 
 #
-# Runs one target's command, which records the target's baseline when it passes.
+# Installs acorn and TypeScript into tmp/node-tools for the smoke tests, unless the versions
+# their install scripts pin are already there, so that targets running side by side never
+# install over each other.
+#
+install_node_tools() {
+  local typescript_version
+  typescript_version=$(sed -n 's/^typescript_version=//p' scripts/install-typescript.sh)
+  if [ ! -d tmp/node-tools/node_modules/acorn ]; then
+    scripts/install-acorn.sh > /dev/null || return 1
+  fi
+  if ! grep -q "\"version\": \"$typescript_version\"" \
+    tmp/node-tools/node_modules/typescript/package.json 2> /dev/null; then
+    scripts/install-typescript.sh > /dev/null || return 1
+  fi
+}
+
+#
+# Runs one target's command, which records the target's baseline when it passes, as
+# what-changed's quick reference has it: the capture is chained into the command itself, and
+# what-changed takes a lock around each capture, so targets running side by side can capture at
+# the same time.
 #
 run_target() {
   case "$1" in
@@ -67,8 +90,7 @@ run_target() {
         what-changed baseline capture coverage
       ;;
     smoke-tests)
-      zig build && scripts/install-acorn.sh > /dev/null && scripts/install-typescript.sh > /dev/null &&
-        scripts/test-examples.sh zig-out/bin/jsn tmp/examples &&
+      zig build && install_node_tools && scripts/test-examples.sh zig-out/bin/jsn tmp/examples &&
         what-changed baseline capture smoke-tests
       ;;
     performance-tests)
@@ -111,6 +133,93 @@ run_target() {
   esac
 }
 
+#
+# Returns whether the target named by the first argument is one of the targets to run.
+#
+wants() {
+  local target
+  for target in "${targets[@]}"; do
+    if [ "$target" = "$1" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+#
+# Makes what the targets share before they start side by side: the debug build, the release
+# build, the npm tools and the parser check's inputs. Each target's command builds and installs
+# again, which then finds everything up to date and writes nothing, so no two targets write the
+# same files at once. A failure here is the failure of the first listed target that needed it.
+#
+prepare() {
+  local target needs_debug=""
+  for target in "${targets[@]}"; do
+    case "$target" in
+      performance-tests | parser-check) ;;
+      *) needs_debug=${needs_debug:-$target} ;;
+    esac
+  done
+  if [ -n "$needs_debug" ]; then
+    echo "=== Building the compiler and runtime"
+    zig build || { failed_target=$needs_debug; return 1; }
+  fi
+  if wants parser-check || wants performance-tests; then
+    echo "=== Building the release compiler"
+    failed_target=parser-check
+    wants parser-check || failed_target=performance-tests
+    zig build -Doptimize=ReleaseFast --prefix tmp/release || return 1
+  fi
+  if wants smoke-tests; then
+    echo "=== Installing acorn and TypeScript"
+    failed_target=smoke-tests
+    install_node_tools || return 1
+  fi
+  if wants parser-check; then
+    echo "=== Preparing the parser check"
+    failed_target=parser-check
+    prepare_parser_check || return 1
+  fi
+  failed_target=""
+}
+
+#
+# Starts one lane of targets in the background, in its own process group, so that stopping it
+# stops everything it started. A lane runs its targets one after another and, when one fails,
+# writes that target's name to the lane's .failed file. unit-tests and coverage share a lane
+# because both run the same test binaries, which are not made to run twice at once.
+#
+start_lane() {
+  local name=$1
+  shift
+  (
+    for target in "$@"; do
+      echo "=== $target"
+      run_target "$target" || {
+        code=$?
+        echo "$target" > "$log_directory/$name.failed"
+        exit "$code"
+      }
+    done
+  ) > "$log_directory/$name.log" 2>&1 &
+  lane_pids+=("$!")
+  lane_names+=("$name")
+}
+
+#
+# Stops every lane still running, with all it started.
+#
+stop_lanes() {
+  local index
+  for index in "${!lane_pids[@]}"; do
+    if [ -n "${lane_pids[$index]}" ]; then
+      kill -TERM -- "-${lane_pids[$index]}" 2> /dev/null || true
+      echo "Stopped ${lane_names[$index]} before it finished."
+    fi
+  done
+  wait 2> /dev/null || true
+}
+
 listed=$(what-changed targets)
 if [ "${1:-}" = "--all" ]; then
   listed=$(what-changed targets list)
@@ -127,15 +236,70 @@ if [ "${#targets[@]}" -eq 0 ]; then
   exit 0
 fi
 echo "Targets to run: ${targets[*]}"
+started=$(date +%s)
+failed_target=""
+if ! prepare; then
+  echo "FAIL: The target $failed_target failed: its build or tools could not be prepared." >&2
+  exit 1
+fi
+
+log_directory="$repository_root/tmp/run-changed"
+rm -rf "$log_directory"
+mkdir -p "$log_directory"
+lane_pids=()
+lane_names=()
+# Job control gives every lane its own process group, which stop_lanes stops whole.
+set -m
+tests_lane=()
+wants unit-tests && tests_lane+=(unit-tests)
+wants coverage && tests_lane+=(coverage)
+if [ "${#tests_lane[@]}" -gt 0 ]; then
+  start_lane tests "${tests_lane[@]}"
+fi
 for target in "${targets[@]}"; do
-  echo "=== $target"
+  case "$target" in
+    unit-tests | coverage | performance-tests) ;;
+    *) start_lane "$target" "$target" ;;
+  esac
+done
+running=${#lane_pids[@]}
+echo "Running side by side: ${lane_names[*]}"
+while [ "$running" -gt 0 ]; do
+  sleep 1
+  for index in "${!lane_pids[@]}"; do
+    pid=${lane_pids[$index]}
+    if [ -z "$pid" ] || kill -0 "$pid" 2> /dev/null; then
+      continue
+    fi
+    set +e
+    wait "$pid"
+    code=$?
+    set -e
+    lane_pids[$index]=""
+    running=$((running - 1))
+    name=${lane_names[$index]}
+    cat "$log_directory/$name.log"
+    if [ "$code" -ne 0 ]; then
+      failed_target=$(cat "$log_directory/$name.failed" 2> /dev/null || echo "$name")
+      stop_lanes
+      echo "FAIL: The target $failed_target failed (exit code $code)." >&2
+      exit "$code"
+    fi
+  done
+done
+set +m
+
+# The performance tests time the compiler, so they run alone, after the rest.
+if wants performance-tests; then
+  echo "=== performance-tests"
   set +e
-  run_target "$target"
+  run_target performance-tests
   code=$?
   set -e
   if [ "$code" -ne 0 ]; then
-    echo "FAIL: The target $target failed (exit code $code)." >&2
+    echo "FAIL: The target performance-tests failed (exit code $code)." >&2
     exit "$code"
   fi
-done
+fi
+echo "Took $(( ($(date +%s) - started) / 60 )) minutes."
 echo "PASS: Every target that had changes passed: ${targets[*]}."
