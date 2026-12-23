@@ -284,16 +284,16 @@ test "computed specifiers that name no compiled-in module reject as node's resol
     var buffer: [4096]u8 = undefined;
     var expected_buffer: [4096]u8 = undefined;
     const there = try std.fmt.bufPrint(&expected_buffer, "{s}/app/src/there.js", .{root});
-    try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, "./there.js").not_compiled);
+    try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, "./there.js").not_compiled_file);
     // An absolute path is a specifier only where it starts with a slash. On Windows the folder
     // starts with a drive letter, which node reads as a URL scheme, not as a path.
     if (std.mem.startsWith(u8, there, "/")) {
-        try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, there).not_compiled);
+        try testing.expectEqualStrings(there, elements.find_unloadable(rt, &buffer, referrer, there).not_compiled_file);
     }
     const gone = try std.fmt.bufPrint(&expected_buffer, "{s}/app/lib/gone.js", .{root});
     try testing.expectEqualStrings(gone, elements.find_unloadable(rt, &buffer, referrer, "../lib/gone.js").missing_file);
-    try testing.expectEqualStrings("pkg/deep/file.js", elements.find_unloadable(rt, &buffer, referrer, "pkg/deep/file.js").not_compiled);
-    try testing.expectEqualStrings("@scope/named/x.js", elements.find_unloadable(rt, &buffer, referrer, "@scope/named/x.js").not_compiled);
+    try testing.expectEqualStrings("pkg/deep/file.js", elements.find_unloadable(rt, &buffer, referrer, "pkg/deep/file.js").not_compiled_package);
+    try testing.expectEqualStrings("@scope/named/x.js", elements.find_unloadable(rt, &buffer, referrer, "@scope/named/x.js").not_compiled_package);
     try testing.expectEqualStrings("@scope/other", elements.find_unloadable(rt, &buffer, referrer, "@scope/other/x.js").missing_package);
     try testing.expectEqualStrings("no-such-package-anywhere", elements.find_unloadable(rt, &buffer, referrer, "no-such-package-anywhere/a").missing_package);
     try testing.expectEqualStrings("lone", elements.find_unloadable(rt, &buffer, "main.js", "lone").missing_package);
@@ -338,4 +338,23 @@ test "computed specifiers that name no compiled-in module reject as node's resol
     promise.untrack_rejection(rt, source_rejected);
     const source_code = test_runtime.outcome_of(rt, object.get_property(rt, source_state.result, define.key_of(rt, "code")));
     try test_runtime.expect_text(rt, source_code, "ERR_SOURCE_PHASE_NOT_DEFINED");
+}
+
+//
+// Checks platform_path writes a slash-joined path with backslashes on Windows, as node's
+// fileURLToPath does, leaves it as it is elsewhere, and leaves a path longer than the buffer.
+//
+test "platform_path writes a path as node does for the platform" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    var buffer: [32]u8 = undefined;
+    const os = rt.platform.os;
+    defer rt.platform.os = os;
+    rt.platform.os = .linux;
+    try testing.expectEqualStrings("/work/a.js", elements.platform_path(rt, &buffer, "/work/a.js"));
+    rt.platform.os = .windows;
+    try testing.expectEqualStrings("D:\\work\\lib\\a.js", elements.platform_path(rt, &buffer, "D:/work/lib/a.js"));
+    const long = "D:/" ++ "x" ** 40;
+    try testing.expectEqualStrings(long, elements.platform_path(rt, &buffer, long));
 }
