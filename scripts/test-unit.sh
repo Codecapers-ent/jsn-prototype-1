@@ -37,9 +37,13 @@ cd "$repository_root"
 exit_code=0
 run_tests() {
   local binary=$1 folder=$2 binary_log="$log_directory/$1.log" binary_exit_code
+  #
+  # The output goes to the console as each test runs, as well as to the log, so a test that
+  # never ends shows in a CI job's log as the last name printed.
+  #
   set +e
-  "zig-out/bin/$binary" > "$binary_log" 2>&1
-  binary_exit_code=$?
+  "zig-out/bin/$binary" 2>&1 | tee "$binary_log"
+  binary_exit_code=${PIPESTATUS[0]}
   set -e
   cat "$binary_log" >> "$log_file"
   #
