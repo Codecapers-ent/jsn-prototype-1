@@ -199,8 +199,12 @@ pub fn __create_coroutine_initial_frame(
 }
 
 //
-// The first code a coroutine runs: calls its entry function with the runtime and its argument,
-// which the initial frame put in callee-saved registers.
+// The first code a coroutine runs: jumps to its entry function with the runtime and its
+// argument, which the initial frame put in callee-saved registers, and with a return address of
+// 0. The entry function never returns, and 0 marks the outermost frame, so a stack unwinder ends
+// there rather than unwinding into this trampoline, which has no frame: Zig's unwinder on macOS
+// on Apple silicon read the zero frame pointer below it and overflowed, which hung the unit
+// tests in CI.
 //
 pub fn start_trampoline() callconv(.naked) noreturn {
     switch (builtin.cpu.arch) {
@@ -208,16 +212,16 @@ pub fn start_trampoline() callconv(.naked) noreturn {
             asm volatile (
                 \\ movq %%r14, %%rdi
                 \\ movq %%r13, %%rsi
-                \\ callq *%%r12
-                \\ ud2
+                \\ pushq $0
+                \\ jmpq *%%r12
             );
         },
         .aarch64 => {
             asm volatile (
                 \\ mov x0, x21
                 \\ mov x1, x20
-                \\ blr x19
-                \\ brk #0
+                \\ mov x30, xzr
+                \\ br x19
             );
         },
         else => {

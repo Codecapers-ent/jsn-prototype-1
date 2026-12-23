@@ -37,6 +37,43 @@ fn stepping_entry(rt: *Runtime, argument: u64) callconv(coroutine.switch_call) n
     coroutine.finish_coroutine(rt);
 }
 
+//
+// What unwinding_entry saw: its return address, and how many frames a stack trace took from it.
+//
+const Unwound = struct {
+    return_address: usize,
+    frames: usize,
+};
+
+//
+// Records its return address and takes a stack trace, as the debug allocator does for each block
+// allocated on a coroutine, then finishes.
+//
+fn unwinding_entry(rt: *Runtime, argument: u64) callconv(coroutine.switch_call) noreturn {
+    const unwound: *Unwound = @ptrFromInt(argument);
+    unwound.return_address = @returnAddress();
+    var addresses: [64]usize = undefined;
+    const trace = std.debug.captureCurrentStackTrace(.{}, &addresses);
+    unwound.frames = trace.return_addresses.len;
+    coroutine.finish_coroutine(rt);
+}
+
+test "a coroutine's entry function returns to 0, so a stack trace taken on it ends there" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    var unwound: Unwound = .{ .return_address = 1, .frames = 0 };
+    const address = coroutine.create_coroutine(rt, &unwinding_entry, @intFromPtr(&unwound));
+    coroutine.resume_coroutine(rt, address);
+    try testing.expect(coroutine.is_finished(address));
+    try testing.expectEqual(@as(usize, 0), unwound.return_address);
+    // The trace holds at most the entry function's own frames, and none of the native stack's.
+    try testing.expect(unwound.frames < 64);
+    coroutine.release_coroutine(rt, address);
+    coroutine.release_pooled_stacks(rt);
+}
+
 test "record_address_of and stack_top_of place the record at the top of the mapping" {
     const mapping: u64 = 0x10_0000;
     const address = coroutine.record_address_of(mapping);
