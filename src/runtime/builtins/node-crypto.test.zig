@@ -876,7 +876,7 @@ test "unimplemented operations throw ERR_NOT_IMPLEMENTED" {
     const rt = setup.rt;
     const crypto = setup.crypto;
     const function_names = [_][]const u8{
-        "createECDH", "createMac",
+        "createMac",
         "createPrivateKey", "createPublicKey", "createSign",   "createVerify",
         "diffieHellman",
         "parsePKCS12",     "generateKeyPair", "generateKeyPairSync", "privateDecrypt",
@@ -901,10 +901,6 @@ test "unimplemented operations throw ERR_NOT_IMPLEMENTED" {
     // The classes hold node's prototype methods, and constructing one
     // throws ERR_NOT_IMPLEMENTED naming the class.
     const class_cases = [_]struct { []const u8, []const []const u8 }{
-        .{ "ECDH", &.{
-            "computeSecret", "setPrivateKey", "setPublicKey", "getPrivateKey",
-            "generateKeys", "getPublicKey",
-        } },
         .{ "Sign", &.{ "_write", "update", "sign" } },
         .{ "Verify", &.{ "_write", "update", "verify" } },
         .{ "X509Certificate", &.{
@@ -942,14 +938,6 @@ test "unimplemented operations throw ERR_NOT_IMPLEMENTED" {
             message,
         );
     }
-    const ecdh = try property(rt, crypto, "ECDH");
-    try expect_error(
-        rt,
-        try outcome_of_method(rt, ecdh, "convertKey", &.{}),
-        "Error",
-        "ERR_NOT_IMPLEMENTED",
-        "convertKey is not implemented in jsn yet",
-    );
     // Certificate constructs as node's does; its static and instance
     // methods throw ERR_NOT_IMPLEMENTED.
     const certificate = try property(rt, crypto, "Certificate");

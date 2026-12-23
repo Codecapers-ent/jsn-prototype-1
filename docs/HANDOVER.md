@@ -7,13 +7,14 @@ This file is for the next agent who picks up jsn's work toward 100% completion. 
 As of 22 December 2026:
 
 - **Pushed earlier:** d3eab87, which added the what-changed pre-commit hook; 56d205b, which turned it off and added the bans on skipping tests; d6c6da0, batch 1, described below; 4274de4, which brought AGENTS.md in step with CLAUDE.md (Ashley's 8b088a4 asks for the two files to be changed together); c083b04, which made CI green on all 17 jobs; 65144eb, batch 2, described below; and d51023a, batch 3, described below, whose CI run was green on all 17 jobs.
-- **The pre-commit hook is on again,** at Ashley's word on 21 December 2026. `.githooks/pre-commit` runs `scripts/run-changed.sh`, which runs every build and test target whose files changed since it last passed, as [what-changed.md](what-changed.md) explains. `mise.toml` pins what-changed 0.0.8, the first release with builds for Linux and Windows on ARM, so CI's aarch64 Linux jobs can install it, which 0.0.6 could not. Set it up in each clone with `mise install` and `scripts/install-hooks.sh`. The hook runs only what changed, so still run every test in full before a push, as CLAUDE.md says.
+- **The pre-commit hook is on again,** at Ashley's word on 21 December 2026. `.githooks/pre-commit` runs `scripts/run-changed.sh`, which runs every build and test target whose files changed since it last passed, as [what-changed.md](what-changed.md) explains. `mise.toml` pins what-changed 0.0.8, the first release with builds for Linux and Windows on ARM, so CI's aarch64 Linux jobs can install it, which 0.0.6 could not. Set it up in each clone with `mise install` and `scripts/install-hooks.sh`. The hook runs only what changed, so still run every test in full before a push, as CLAUDE.md says. Since 23 December 2026 `run-changed.sh` runs the targets in parallel and fails fast, as what-changed's AI quick reference and Ashley expect; before, it ran them one after another, which made a full run take about 75 minutes.
 - **Batch 4,** of about 100 items, is 1746e24, and 9b89000 made node:net run ticks after each socket callback as node does; CI on 9b89000 was green on all 17 jobs, the two aarch64 macOS jobs after a re-run, since GitHub had no runner for them the first time.
 - **Batch 5,** of 200 items at Ashley's word, is fe28bf7: non-strict mode for CommonJS modules, described below. Its CI run was green on all 25 jobs, the aarch64 macOS smoke job after six re-runs: the first failed on the http2 ordering race below, and GitHub found no Apple silicon runner for four of the re-runs.
 - **Batch 6,** the start of a batch of 500 at Ashley's word, is 1194fe3, described below: 59 more JavaScript conformance tests and 51 more TypeScript checks, with no loss. Only about 430 items fail in all now, and most of the rest wait on Ashley's calls or on large work (see the next steps), so this part was pushed once batch 5's CI had passed.
 - **Batch 7,** the second part of the batch of 500, is f92a8c6, described below. Its CI failed on Windows, where the new computed `import()` code named a missing module with slashes and read a leading slash for a file, and on Apple silicon macOS, where the http2 example compared an order node on macOS gives either way; 1fedda7, 25a4ac8 and 97394f2 fixed those, and their CI was green on every job but the aarch64 macOS smoke job, which GitHub had no runner for. Batch 6 is 1194fe3, whose CI run was green on all 26 jobs.
 - **Batch 8,** the third part, is 3797af2: node:crypto's Diffie-Hellman, described below.
-- **Leak checks,** at Ashley's word on 23 December 2026, are the commit that holds this text, described below: every unit test now runs on Zig's debug allocator, the runtime's and the compiler workers' own memory included, and every leak this found is fixed.
+- **Leak checks,** at Ashley's word on 23 December 2026, are 3a2bd32, described below: every unit test now runs on Zig's debug allocator, the runtime's and the compiler workers' own memory included, and every leak this found is fixed. Its CI passed every job that ran; GitHub found no runner for the two aarch64 macOS jobs, which were re-run.
+- **Batch 9,** pushed when the leaks were fixed and now carrying on to 100% at Ashley's word, starts with the commit that holds this text: node:crypto's ECDH and the parallel hook runner, described below.
 - **With batch 7:** ESM 933 of 933, Stdlib 909 of 909, Node 1557 of 1685, TypeScript 2256 of 2272 and JavaScript conformance 45132 of 45133, now that the import() tests that need a module compiled at run time count as banned and the legacy features' tests are left out.
 - **Completion with batch 6:** 99.1% (50567 of 51001 checks), up from 98.9% (50457 of 51005) with batch 5. Two checks left the count as banned: `process.dlopen`, which loads a native library, is FFI, and three conformance tests that call the Function constructor through a `_FIXTURE` module they import.
 
@@ -24,6 +25,15 @@ As of 22 December 2026:
 | Node | 1551 of 1685 |
 | JavaScript conformance | 44918 of 45202 |
 | TypeScript | 2256 of 2272 |
+
+### Batch 9: ECDH and the parallel hook runner
+
+- **node:crypto's ECDH (8 Node items):** `createECDH`, the `ECDH` class and `ECDH.convertKey`, in the new `node-crypto-ecdh.zig` (node's `diffiehellman.js` and `crypto_ec.cc`) over `node-crypto-ec.zig`, jsn's own elliptic curve arithmetic for all 82 curves `getCurves` lists, prime and binary, and `node-crypto-ec-curves.zig`, which `scripts/generate-ec-curves.py` writes from OpenSSL 3.5.10's source. [crypto.md](crypto.md#ecdh) explains it. Keys, every encoding and a secret match node on every curve (`node-crypto-ec.test.zig`), and `examples/node/crypto/ecdh.js` matches node line for line.
+- **Left out as deprecated:** `ecdh.setPublicKey` (DEP0031), listed in [scope.md](scope.md).
+- **A call made without asking:** the curve arithmetic is jsn's own, with a constant-step ladder, not OpenSSL's hardened code; [security.md](security.md#ecdhs-curve-arithmetic-is-not-hardened-like-openssls) records where it falls short, so Ashley can overrule it.
+- **Brought into line with node:** `DiffieHellman` and `DiffieHellmanGroup` now make a new object only when `this` is not one of theirs, as node's `instanceof` checks do, instead of whenever they are called without `new`; `getCurves` reads its names from the curve table.
+- **The hook runner runs in parallel and fails fast** (`scripts/run-changed.sh`, [run-changed.md](../scripts/run-changed.md)): shared builds and tools first, then every target side by side, unit tests and coverage in one lane, the performance tests alone at the end.
+- **Next in node:crypto:** KeyObject's asymmetric keys (EC keys can reuse `node-crypto-ec.zig`), sign and verify, RSA and X.509.
 
 ### Leak checks: every unit test on the debug allocator
 
@@ -259,7 +269,7 @@ jsn's zlib streams gather all their input and only inflate when the stream ends 
 
 After the WebSocket and inspector items, the rest of the failing node items are:
 
-- node:crypto's asymmetric keys (Sign, Verify, ECDH, X509Certificate and key generation);
+- node:crypto's asymmetric keys (Sign, Verify, X509Certificate and key generation);
 - node:tls, https and `http2.createSecureServer`, which need TLS;
 - node:inspector's Network events;
 - v8's profiler functions;

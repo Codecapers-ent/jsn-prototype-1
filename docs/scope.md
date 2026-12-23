@@ -73,7 +73,7 @@ This doc says what jsn sets out to do and what it leaves out on purpose. A ✅ m
 [node-modules.md](node-modules.md) explains how jsn builds these into a program that imports them, as `node:<name>` or by the bare name.
 
 - ✅ `node:assert` and `node:assert/strict`, with every method, `AssertionError` and the `Assert` class. One message differs: `assert.ok` with no message of the caller's names the call as `assert.ok(value)`, where node quotes the caller's expression from the source file, which jsn does not keep.
-- ✅ `node:crypto`, with random values, hashes, HMACs, key derivation, AES and ChaCha20-Poly1305 ciphers, secret keys and `constants`, as [crypto.md](crypto.md) explains. Asymmetric operations throw `ERR_NOT_IMPLEMENTED` for now, and the deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` are left out (DEP0093, DEP0115, DEP0116).
+- ✅ `node:crypto`, with random values, hashes, HMACs, key derivation, AES and ChaCha20-Poly1305 ciphers, secret keys and `constants`, as [crypto.md](crypto.md) explains. Diffie-Hellman and ECDH work; the other asymmetric operations throw `ERR_NOT_IMPLEMENTED` for now, and the deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` are left out (DEP0093, DEP0115, DEP0116).
 - ✅ `node:console`, with the `Console` class and the inspector methods, as [node-modules.md](node-modules.md#nodeconsole) explains.
 - ✅ `node:buffer`, node's own code, but these parts:
   - `transcode` converts between ASCII, Latin-1, UTF-8 and UTF-16LE as node's ICU build does, with `?` for a character the target cannot hold. `Blob`, `File` and `resolveObjectURL` are there, the same classes as the globals.
@@ -119,6 +119,7 @@ jsn leaves out every Node.js API and behaviour that Node.js v26 deprecates, as [
 
 | Left out | Node.js deprecation | What jsn does instead |
 | --- | --- | --- |
+| `ecdh.setPublicKey()` | DEP0031 | Not there, on `ECDH.prototype` or on its handle. `ecdh.setPrivateKey()` sets the public key with the private key, and `ECDH.convertKey()` converts a public key between forms. |
 | `node:punycode` | DEP0040 | No module. A program that imports it does not compile, `require("node:punycode")` throws `ERR_UNKNOWN_BUILTIN_MODULE`, and `require("punycode")` throws `MODULE_NOT_FOUND`. `url.domainToASCII` and `url.domainToUnicode` are node's replacements, in `node:url`. |
 | `Http2Stream.prototype.priority()` and the `weight` stream option | DEP0194 | Not there; the option is ignored without a warning, as RFC 9113 dropped HTTP/2 priorities. |
 | `http2.createServer()`'s top-level `Http1IncomingMessage` and `Http1ServerResponse` options | DEP0201 | Not moved into `http1Options`; give them in `http1Options`. |

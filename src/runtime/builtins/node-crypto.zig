@@ -20,6 +20,8 @@ const conversions = @import("../conversions.zig");
 const core = @import("node-crypto-core.zig");
 const crypto_argon2 = @import("node-crypto-argon2.zig");
 const crypto_dh = @import("node-crypto-dh.zig");
+const crypto_ecdh = @import("node-crypto-ecdh.zig");
+const ec_curves = @import("node-crypto-ec-curves.zig");
 const crypto_prime = @import("node-crypto-prime.zig");
 const define = @import("define.zig");
 const errors = @import("../errors.zig");
@@ -3222,26 +3224,13 @@ pub const cipher_names = [_][]const u8{
 };
 
 //
-// The curve names getCurves gives, in the order node gives them. No curve
-// operation is implemented yet.
+// The curve names getCurves gives, in the order node gives them: the curves
+// node-crypto-ec-curves.zig holds, which ECDH works on.
 //
-pub const curve_names = [_][]const u8{
-    "Oakley-EC2N-3", "Oakley-EC2N-4", "SM2", "brainpoolP160r1", "brainpoolP160t1",
-    "brainpoolP192r1", "brainpoolP192t1", "brainpoolP224r1", "brainpoolP224t1", "brainpoolP256r1",
-    "brainpoolP256t1", "brainpoolP320r1", "brainpoolP320t1", "brainpoolP384r1", "brainpoolP384t1",
-    "brainpoolP512r1", "brainpoolP512t1", "c2pnb163v1", "c2pnb163v2", "c2pnb163v3", "c2pnb176v1",
-    "c2pnb208w1", "c2pnb272w1", "c2pnb304w1", "c2pnb368w1", "c2tnb191v1", "c2tnb191v2",
-    "c2tnb191v3", "c2tnb239v1", "c2tnb239v2", "c2tnb239v3", "c2tnb359v1", "c2tnb431r1",
-    "prime192v1", "prime192v2", "prime192v3", "prime239v1", "prime239v2", "prime239v3",
-    "prime256v1", "secp112r1", "secp112r2", "secp128r1", "secp128r2", "secp160k1", "secp160r1",
-    "secp160r2", "secp192k1", "secp224k1", "secp224r1", "secp256k1", "secp384r1", "secp521r1",
-    "sect113r1", "sect113r2", "sect131r1", "sect131r2", "sect163k1", "sect163r1", "sect163r2",
-    "sect193r1", "sect193r2", "sect233k1", "sect233r1", "sect239k1", "sect283k1", "sect283r1",
-    "sect409k1", "sect409r1", "sect571k1", "sect571r1", "wap-wsg-idm-ecid-wtls1",
-    "wap-wsg-idm-ecid-wtls10", "wap-wsg-idm-ecid-wtls11", "wap-wsg-idm-ecid-wtls12",
-    "wap-wsg-idm-ecid-wtls3", "wap-wsg-idm-ecid-wtls4", "wap-wsg-idm-ecid-wtls5",
-    "wap-wsg-idm-ecid-wtls6", "wap-wsg-idm-ecid-wtls7", "wap-wsg-idm-ecid-wtls8",
-    "wap-wsg-idm-ecid-wtls9",
+pub const curve_names = blk: {
+    var names: [ec_curves.curves.len][]const u8 = undefined;
+    for (&names, ec_curves.curves) |*name, curve| name.* = curve.name;
+    break :blk names;
 };
 
 //
@@ -6499,26 +6488,7 @@ pub fn create_crypto_classes(rt: *Runtime, state: Value) Thrown!void {
         node_shared.define_data(rt, certificate, method, made, attribute.default_data);
     }
     try crypto_dh.install(rt, state);
-    const ecdh = try make_unimplemented_class(
-        rt,
-        state,
-        "ECDH",
-        1,
-        undefined_value,
-        &.{
-            "computeSecret", "setPrivateKey", "setPublicKey", "getPrivateKey", "generateKeys",
-            "getPublicKey",
-        },
-        false,
-    );
-    node_shared.state_set(rt, state, "ECDH", ecdh);
-    node_shared.define_data(
-        rt,
-        ecdh,
-        "convertKey",
-        make_not_implemented(rt, state, "convertKey", "convertKey", 3),
-        attribute.default_data,
-    );
+    try crypto_ecdh.install(rt, state);
     node_shared.state_set(
         rt,
         state,
@@ -7017,7 +6987,7 @@ pub fn evaluate_crypto(rt: *Runtime, index: u64) Thrown!void {
         "createDiffieHellmanGroup",
         1,
     );
-    define_unimplemented_function(rt, made, state, "createECDH", "createECDH", 1);
+    _ = define_module_function(rt, made, state, "createECDH", crypto_ecdh.create_ecdh_body, "createECDH", 1);
     _ = define_module_function(rt, made, state, "createHash", create_hash_body, "createHash", 2);
     _ = define_module_function(rt, made, state, "createHmac", create_hmac_body, "createHmac", 3);
     define_unimplemented_function(rt, made, state, "createMac", "createMac", 3);

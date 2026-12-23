@@ -18,6 +18,8 @@ The Web Crypto API: `crypto.getRandomValues`, `crypto.randomUUID` and `crypto.su
 
 Diffie-Hellman: `createDiffieHellman`, `createDiffieHellmanGroup` and `getDiffieHellman`, and the `DiffieHellman` and `DiffieHellmanGroup` classes, with node's groups `modp14` to `modp18`, as [Diffie-Hellman](#diffie-hellman) explains.
 
+ECDH: `createECDH`, the `ECDH` class and `ECDH.convertKey`, on every curve `getCurves` lists, prime and binary, with keys in node's uncompressed, compressed and hybrid forms, as [ECDH](#ecdh) explains. `ecdh.setPublicKey` is left out, as node deprecates it (DEP0031).
+
 The deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` properties are left out (DEP0093, DEP0115, DEP0116).
 
 ## How it works
@@ -68,9 +70,32 @@ What a person changing it must know:
 
 `node-crypto-dh.test.zig` tests the numbers and the classes, and `examples/node/crypto/diffie-hellman.js` checks them against node.
 
+## ECDH
+
+`createECDH`, the `ECDH` class and `ECDH.convertKey` are in `node-crypto-ecdh.zig`, a translation of the ECDH part of node's `lib/internal/crypto/diffiehellman.js` with what its binding does written natively from node's `src/crypto/crypto_ec.cc` and the `ECKeyPointer` code in `deps/ncrypto`. The curve arithmetic under it, which OpenSSL 3.5's `crypto/ec` does for node, is in `node-crypto-ec.zig`, and the curves are in `node-crypto-ec-curves.zig`, which `scripts/generate-ec-curves.py` writes from OpenSSL 3.5.10's `crypto/ec/ec_curve.c` and `include/openssl/obj_mac.h`: the 82 curves `getCurves` lists, with their parameters, and the short name of every OpenSSL object.
+
+```mermaid
+flowchart LR
+    js["ECDH.prototype.computeSecret<br/>(dhComputeSecret)"] -->|"this[kHandle].computeSecret(key)"| handle["ECDH handle<br/>handle_compute_secret_body"]
+    handle --> record["ecdhHandles record:<br/>curve, keys, validPair"]
+    handle --> ec["node-crypto-ec.zig:<br/>decode, check_public,<br/>multiply_secret"]
+    ec --> table["node-crypto-ec-curves.zig<br/>(generated from OpenSSL)"]
+```
+
+What a person changing it must know:
+
+- **The JavaScript is node's.** `ECDH` makes a new object unless `this` is an `ECDH`, as node's `instanceof` check does, so `ECDH.call(anEcdh, curve)` sets that object's handle; `DiffieHellman` and `DiffieHellmanGroup` now check `this` the same way. `ECDH.prototype.computeSecret`, `setPrivateKey` and `getPrivateKey` are `DiffieHellman.prototype`'s own function objects, as node assigns them, so `dhComputeSecret` turns the string an ECDH handle returns for a key that is no point into `ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY`. `getFormat` gives OpenSSL's point conversion numbers, 2, 4 and 6.
+- **Curve names are OpenSSL's short names.** A name is read as the C string `OBJ_sn2nid` reads, up to any NUL. A name no OpenSSL object has throws `ERR_CRYPTO_INVALID_CURVE`; the name of an object that is no curve, such as `SHA256` or `X25519`, throws `ERR_CRYPTO_OPERATION_FAILED` ("Failed to create key using named curve", or "Failed to get EC_GROUP" from `convertKey`). That is why the generated file holds every object's short name.
+- **The handle's state** is a record in the `ecdhHandles` WeakMap: the curve's index, the private key as a Buffer of its minimal bytes (`getPrivateKey` is not padded, as node's is not), the public point uncompressed, and `validPair`, node's `has_valid_key_pair_`. `generateKeys` sets it, `setPrivateKey` clears it, and `computeSecret` runs ncrypto's `checkKey` when it is clear: the private key in [1, n - 1], the public point on the curve and equal to the private key times the base point, and `EVP_PKEY_public_check`, which for a curve whose cofactor is not 1 checks the point's order. OpenSSL takes no SM2 key into an EC key for ECDH, so an SM2 key fails that check with `ERR_CRYPTO_INVALID_KEYPAIR`, and a generated SM2 pair, which skips it, fails to compute a secret.
+- **Encodings are OpenSSL's** (`EC_POINT_oct2point` and `point2oct`): a single 0 is the point at infinity; the compressed form's y comes from a square root (by Tonelli and Shanks when p is 1 modulo 4) over a prime field and from solving z^2 + z = b / x^2 + a + x over a binary one, where x = 0 gives y = sqrt(b) whatever the y bit; the hybrid form's y bit must match; every decoded point must be on the curve. A secret is the shared point's x, as many bytes as the field's degree takes.
+- **The arithmetic** uses fixed arrays of 64-bit limbs, so nothing allocates. A prime field multiplies in Montgomery form; a binary field multiplies bit by bit and reduces a word at a time by the polynomial's three or five terms, as `BN_GF2m_mod_arr` does, which needs each polynomial's second term at least 64 below its degree, as every curve's is and `init` checks. Scalar multiplication is a Montgomery ladder (Jacobian coordinates over a prime field, López and Dahab's x-only ladder over a binary one) whose steps and swaps do not depend on the scalar's bits, with a secret scalar padded with n to one bit more than n, as `ec_scalar_mul_ladder` pads it. [security.md](security.md#ecdhs-curve-arithmetic-is-not-hardened-like-openssls) says where it falls short of OpenSSL.
+- **Left out:** `ECDH.prototype.setPublicKey` and the handle's `setPublicKey`, which node deprecates (DEP0031), as [scope.md](scope.md) lists. So a handle's public key always comes from its private key.
+
+`node-crypto-ec.test.zig` tests the arithmetic and checks keys, every encoding and a secret on all 82 curves against values node gave; `node-crypto-ecdh.test.zig` tests the classes; and `examples/node/crypto/ecdh.js` checks them against node.
+
 ## What is not implemented yet
 
-Asymmetric cryptography is not here yet. `generateKeyPair` and `generateKeyPairSync`, `createPrivateKey` and `createPublicKey`, `sign` and `verify`, `createSign` and `createVerify`, `privateEncrypt`, `privateDecrypt`, `publicEncrypt` and `publicDecrypt`, `diffieHellman` and `createECDH`, `encapsulate` and `decapsulate`, and the `ECDH`, `Sign`, `Verify` and `X509Certificate` classes hold node's names, lengths and prototype methods, and throw an error with code `ERR_NOT_IMPLEMENTED` when called. `Certificate` constructs as node's does; its methods throw the same error. `createMac` and `parsePKCS12` throw it too. The Web Crypto operations for asymmetric keys, `getPublicKey`, `encapsulateBits`, `encapsulateKey`, `decapsulateBits` and `decapsulateKey`, reject with a `NotSupportedError`, and `importKey` and `exportKey` in `pkcs8` and `spki` forms reject the same way.
+Asymmetric cryptography is not here yet. `generateKeyPair` and `generateKeyPairSync`, `createPrivateKey` and `createPublicKey`, `sign` and `verify`, `createSign` and `createVerify`, `privateEncrypt`, `privateDecrypt`, `publicEncrypt` and `publicDecrypt`, `diffieHellman`, `encapsulate` and `decapsulate`, and the `Sign`, `Verify` and `X509Certificate` classes hold node's names, lengths and prototype methods, and throw an error with code `ERR_NOT_IMPLEMENTED` when called. `Certificate` constructs as node's does; its methods throw the same error. `createMac` and `parsePKCS12` throw it too. The Web Crypto operations for asymmetric keys, `getPublicKey`, `encapsulateBits`, `encapsulateKey`, `decapsulateBits` and `decapsulateKey`, reject with a `NotSupportedError`, and `importKey` and `exportKey` in `pkcs8` and `spki` forms reject the same way.
 
 The ciphers node lists beyond the implemented set, ARIA, Camellia, DES, SM4, the AES wrap, SIV, OCB, XTS and CTS forms, throw `ERR_NOT_IMPLEMENTED` from `createCipheriv` and `createDecipheriv`, and `getCipherInfo` gives `undefined` for them. The hashes SM3, the Keccak forms, `md5-sha1` and the truncated SHA-256 and SHA-512 forms node lists throw node's unsupported-digest errors.
 
