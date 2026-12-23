@@ -1230,7 +1230,12 @@ test "promises and resolver methods cover validation edges" {
 const DnsResponder = struct {
     descriptor: i32,
     failed: bool,
-    answered: u32,
+    //
+    // How many queries the thread has answered. It counts each one before sending the reply,
+    // and atomically, so the test reads the whole count once the replies it waited for came:
+    // counted after the send, the test could read it before the thread got there.
+    //
+    answered: std.atomic.Value(u32),
 };
 
 //
@@ -1385,12 +1390,12 @@ fn dns_responder(responder: *DnsResponder) void {
         var response: std.ArrayList(u8) = .empty;
         defer response.deinit(testing.allocator);
         build_response(&response, query[0..received]);
+        _ = responder.answered.fetchAdd(1, .release);
         const sent = linux.sendto(responder.descriptor, response.items.ptr, response.items.len, 0, @ptrCast(&source), source_length);
         if (linux.errno(sent) != .SUCCESS) {
             responder.failed = true;
             return;
         }
-        responder.answered += 1;
     }
 }
 
@@ -1474,7 +1479,7 @@ test "a Resolver's queries read each record type from a nameserver as c-ares han
         return error.SkipZigTest;
     }
     const opened = open_responder() orelse return error.SkipZigTest;
-    var responder: DnsResponder = .{ .descriptor = opened.descriptor, .failed = false, .answered = 0 };
+    var responder: DnsResponder = .{ .descriptor = opened.descriptor, .failed = false, .answered = .init(0) };
     const thread = try std.Thread.spawn(.{}, dns_responder, .{&responder});
     var joined = false;
     defer {
@@ -1601,7 +1606,7 @@ test "a Resolver's queries read each record type from a nameserver as c-ares han
     thread.join();
     joined = true;
     try testing.expect(!responder.failed);
-    try testing.expectEqual(@as(u32, 18), responder.answered);
+    try testing.expectEqual(@as(u32, 18), responder.answered.load(.acquire));
 }
 
 test "lookup_family follows a CNAME to its target and run_query reports a name too long" {
@@ -1614,7 +1619,7 @@ test "lookup_family follows a CNAME to its target and run_query reports a name t
         return error.SkipZigTest;
     }
     const opened = open_responder() orelse return error.SkipZigTest;
-    var responder: DnsResponder = .{ .descriptor = opened.descriptor, .failed = false, .answered = 0 };
+    var responder: DnsResponder = .{ .descriptor = opened.descriptor, .failed = false, .answered = .init(0) };
     const thread = try std.Thread.spawn(.{}, dns_responder, .{&responder});
     defer {
         stop_responder(opened.port);
@@ -1639,7 +1644,7 @@ test "lookup_family follows a CNAME to its target and run_query reports a name t
     const entry = try node_shared.array_at(rt, results, 0);
     try expect_text(rt, try property(rt, entry, "address"), "192.0.2.7");
     try expect_number(rt, entry, "family", 4);
-    try testing.expectEqual(@as(u32, 2), responder.answered);
+    try testing.expectEqual(@as(u32, 2), responder.answered.load(.acquire));
 
     const missing = node_shared.make_array(rt);
     try testing.expectEqualStrings("ENOTFOUND", try node_dns.lookup_family(rt, state, record, "nx.test", 28, missing));
@@ -1662,7 +1667,7 @@ test "a promises Resolver settles its queries with the records and rejects with 
         return error.SkipZigTest;
     }
     const opened = open_responder() orelse return error.SkipZigTest;
-    var responder: DnsResponder = .{ .descriptor = opened.descriptor, .failed = false, .answered = 0 };
+    var responder: DnsResponder = .{ .descriptor = opened.descriptor, .failed = false, .answered = .init(0) };
     const thread = try std.Thread.spawn(.{}, dns_responder, .{&responder});
     defer {
         stop_responder(opened.port);
@@ -1717,5 +1722,5 @@ test "a promises Resolver settles its queries with the records and rejects with 
     const thrown = node_dns.field(rt, failed_seen.record, "first");
     try expect_text(rt, try property(rt, thrown, "code"), "ENOTFOUND");
     try expect_text(rt, try property(rt, thrown, "syscall"), "queryNs");
-    try testing.expectEqual(@as(u32, 4), responder.answered);
+    try testing.expectEqual(@as(u32, 4), responder.answered.load(.acquire));
 }

@@ -458,12 +458,81 @@ test "report gives its fields and validates its signal setting" {
     const thrown_code = try property(rt, rt.pending_exception, "code");
     try testing.expect(string.equals_latin1(rt, thrown_code, "ERR_UNKNOWN_SIGNAL"));
     rt.pending_exception = value_module.undefined_value;
-    const write_report = try property(rt, report, "writeReport");
-    const written = test_runtime.outcome_of(
-        rt,
-        function.call(rt, write_report, report, &.{}),
-    );
-    try test_runtime.expect_thrown(rt, written, "Error");
+}
+
+test "report numbers are written as C++'s ostream writes them" {
+    //
+    // An integer is its digits, and a fraction has six significant digits, in the
+    // exponent form %g uses past its range, as node's JSONWriter writes them.
+    //
+    var buffer: [64]u8 = undefined;
+    try testing.expectEqualStrings("5", process_module.format_report_number(5, &buffer));
+    try testing.expectEqualStrings("-12", process_module.format_report_number(-12, &buffer));
+    try testing.expectEqualStrings("2.5", process_module.format_report_number(2.5, &buffer));
+    try testing.expectEqualStrings("0.0403162", process_module.format_report_number(0.04031623, &buffer));
+    try testing.expectEqualStrings("1.23457e+06", process_module.format_report_number(1234567.5, &buffer));
+    try testing.expectEqualStrings("1.234e-05", process_module.format_report_number(0.00001234, &buffer));
+    try testing.expectEqualStrings("nan", process_module.format_report_number(std.math.nan(f64), &buffer));
+    try testing.expectEqualStrings("-inf", process_module.format_report_number(-std.math.inf(f64), &buffer));
+}
+
+test "writeReport writes node's report file and validates its arguments" {
+    //
+    // writeReport writes the report as node's JSONWriter does, starting on a new line,
+    // into report.directory, compact when report.compact is set, gives "" for a file
+    // it cannot open, and throws node's errors for a bad file or error argument.
+    //
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    var modules: node_modules_test.NativeModules = undefined;
+    try modules.init(rt);
+    defer modules.deinit(rt);
+    const process = modules.export_of("node:process", "default");
+    const fs = modules.export_of("node:fs", "default");
+    const report = try mod_prop(rt, process, "report");
+    var temporary = testing.tmpDir(.{});
+    defer temporary.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    const directory = try std.fmt.bufPrint(&path_buffer, ".zig-cache/tmp/{s}", .{temporary.sub_path});
+    try object.set_property(rt, report, define.key_of(rt, "directory"), mod_text(rt, directory));
+    // Leaving the environment out keeps the test quick; getReport's test reads it.
+    try object.set_property(rt, report, define.key_of(rt, "excludeEnv"), value_module.true_value);
+    const written = mod_call(rt, report, "writeReport", &.{mod_text(rt, "pretty.json")});
+    try testing.expect(written == .value);
+    try mod_expect_text(rt, written.value, "pretty.json");
+    var file_buffer: [300]u8 = undefined;
+    const pretty_path = try std.fmt.bufPrint(&file_buffer, "{s}/pretty.json", .{directory});
+    const pretty = mod_call(rt, fs, "readFileSync", &.{ mod_text(rt, pretty_path), mod_text(rt, "utf8") });
+    try testing.expect(pretty == .value);
+    var pretty_bytes = try process_module.text_bytes(rt, pretty.value);
+    defer pretty_bytes.deinit(runtime_state.system_allocator(rt));
+    try testing.expect(std.mem.startsWith(u8, pretty_bytes.items, "\n{\n  \"header\": {\n    \"reportVersion\": 5,"));
+    try testing.expect(std.mem.indexOf(u8, pretty_bytes.items, "\"trigger\": \"API\"") != null);
+    try testing.expect(std.mem.indexOf(u8, pretty_bytes.items, "\"nativeStack\": [\n  ],") != null);
+    try testing.expect(std.mem.endsWith(u8, pretty_bytes.items, "\n}\n"));
+    try object.set_property(rt, report, define.key_of(rt, "compact"), value_module.true_value);
+    const compact = mod_call(rt, report, "writeReport", &.{ mod_text(rt, "compact.json"), object.create_plain_object(rt) });
+    try testing.expect(compact == .value);
+    const compact_path = try std.fmt.bufPrint(&file_buffer, "{s}/compact.json", .{directory});
+    const compact_text = mod_call(rt, fs, "readFileSync", &.{ mod_text(rt, compact_path), mod_text(rt, "utf8") });
+    try testing.expect(compact_text == .value);
+    var compact_bytes = try process_module.text_bytes(rt, compact_text.value);
+    defer compact_bytes.deinit(runtime_state.system_allocator(rt));
+    try testing.expect(std.mem.startsWith(u8, compact_bytes.items, "{\"header\":{\"reportVersion\":5,"));
+    try testing.expect(std.mem.endsWith(u8, compact_bytes.items, "]}\n"));
+    var missing_buffer: [300]u8 = undefined;
+    const missing_directory = try std.fmt.bufPrint(&missing_buffer, "{s}/missing", .{directory});
+    try object.set_property(rt, report, define.key_of(rt, "directory"), mod_text(rt, missing_directory));
+    const failed = mod_call(rt, report, "writeReport", &.{mod_text(rt, "lost.json")});
+    try testing.expect(failed == .value);
+    try mod_expect_text(rt, failed.value, "");
+    try mod_expect_thrown(rt, mod_call(rt, report, "writeReport", &.{test_runtime.number(5)}), "TypeError", "ERR_INVALID_ARG_TYPE");
+    try mod_expect_thrown(rt, mod_call(rt, report, "writeReport", &.{ mod_text(rt, "a"), test_runtime.number(5) }), "TypeError", "ERR_INVALID_ARG_TYPE");
+    try mod_expect_thrown(rt, mod_call(rt, report, "writeReport", &.{ mod_text(rt, "a"), value_module.null_value }), "TypeError", "ERR_INVALID_ARG_TYPE");
+    try mod_expect_thrown(rt, mod_call(rt, report, "writeReport", &.{ mod_text(rt, "a"), try node_shared.read_global(rt, "Object") }), "TypeError", "ERR_INVALID_ARG_TYPE");
+    try mod_expect_thrown(rt, mod_call(rt, report, "writeReport", &.{mod_text(rt, "a\x00b")}), "TypeError", "ERR_INVALID_ARG_VALUE");
 }
 
 test "stdin facts, encoding validation and pause" {

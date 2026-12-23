@@ -15,8 +15,9 @@ As of 22 December 2026:
 - **Batch 8,** the third part, is 3797af2: node:crypto's Diffie-Hellman, described below.
 - **Leak checks,** at Ashley's word on 23 December 2026, are 3a2bd32, described below: every unit test now runs on Zig's debug allocator, the runtime's and the compiler workers' own memory included, and every leak this found is fixed. Its CI passed every job that ran; GitHub found no runner for the two aarch64 macOS jobs, which were re-run.
 - **Batch 9,** pushed when the leaks were fixed, is node:crypto's ECDH and the parallel hook runner, described below, with the release build overlapping the other hook targets and two rules Ashley gave on 23 December 2026, now in CLAUDE.md: use the Zig standard library or an unmodified third-party library compatible with node, or else port the original code faithfully, never code written to match; and ship one self-contained binary.
-- **Dropped at Ashley's word on 23 December 2026, to pick up later:** the move to OpenSSL, the rest of node:crypto, TLS and node:inspector. See [Dropped, to pick up later](#dropped-to-pick-up-later). Still to do for 100%: the v8 profiler (6 items), `process.report` (1), WebSocket (2), the 16 TypeScript checks and the conformance test.
-- **TypeScript checks,** at Ashley's word on 23 December 2026, are d3542af, described below: 2271 of 2272 TypeScript checks pass, up from 2256, pushed and counted so by CI's checklist. The one left, `es2020IntlAPIs`, needs locale data for German, Spanish, Chinese and Indonesian, which [scope.md](scope.md) lists as skipped on purpose; see [The TypeScript checks](#the-typescript-checks).
+- **Dropped at Ashley's word on 23 December 2026, to pick up later:** the move to OpenSSL, the rest of node:crypto, TLS and node:inspector. See [Dropped, to pick up later](#dropped-to-pick-up-later). Still to do for 100%: the v8 profiler (6 items) and WebSocket (2). `process.report.writeReport` is done.
+- **TypeScript checks,** at Ashley's word on 23 December 2026, are d3542af, described below: 2271 of 2272 TypeScript checks pass locally, up from 2256. The one left, `es2020IntlAPIs`, needs locale data for German, Spanish, Chinese and Indonesian, which [scope.md](scope.md) lists as skipped on purpose; see [The TypeScript checks](#the-typescript-checks).
+- **The one known gap:** the JavaScript conformance test `built-ins/Function/prototype/toString/method-computed-property-name.js` fails and stays failing. It uses a method's source text as a property key, so it passes only if a compiled program carries its functions' source text, which CLAUDE.md's ban on embedded JavaScript code rules out. It is neither skipped nor filtered.
 - **With batch 7:** ESM 933 of 933, Stdlib 909 of 909, Node 1557 of 1685, TypeScript 2256 of 2272 and JavaScript conformance 45132 of 45133, now that the import() tests that need a module compiled at run time count as banned and the legacy features' tests are left out.
 - **Completion with batch 6:** 99.1% (50567 of 51001 checks), up from 98.9% (50457 of 51005) with batch 5. Two checks left the count as banned: `process.dlopen`, which loads a native library, is FFI, and three conformance tests that call the Function constructor through a `_FIXTURE` module they import.
 
@@ -286,7 +287,6 @@ After the WebSocket and inspector items, the rest of the failing node items are:
 - node:tls, https and `http2.createSecureServer`, which need TLS;
 - node:inspector's Network events;
 - v8's profiler functions;
-- `process.report.writeReport`.
 
 `process.dlopen` loads native addons, which is FFI, so it is listed with `node:ffi` as banned in `docs/scope.md`, and `check-compat-node.sh` leaves it out.
 
