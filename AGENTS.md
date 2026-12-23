@@ -18,6 +18,19 @@ Embedded JavaScript code is banned. jsn's job is to convert JavaScript code to m
 
 Every built-in Node.js module in Zig must be a faithful translation of Node.js's own JavaScript for the version jsn targets (Node.js v26.15.0, `lib/` in the Node.js repository), kept as close to the original JavaScript as possible. Translate each function from Node.js's source, keeping its branches, argument checks, conversions and defaults in the same order, with the same error classes, codes and messages, the same events, warnings and callbacks in the same order, and the same results. Don't simplify, skip, reorder or approximate behaviour, don't silently ignore an option Node.js accepts, and don't write a module from Node.js's documentation instead of its source. Where Node.js's JavaScript calls into C++ (`internalBinding`), implement what that C++ does natively, matching its behaviour. The only departures allowed are the ones the other rules here require, such as leaving out what Node.js deprecates or legacy features; note each departure in a comment at that place and in the module's docs. This holds for new modules and for changes to existing ones, so a module that does not yet match Node.js's source is brought into line when it is next changed.
 
+## Libraries or faithful ports, nothing written to match
+
+Ashley's rule, 23 December 2026: "It's ok to use zig implementations and 3rd party implementation so long as you don't vendor and modify them and that they are compatible with nodejs. Otherwise they must be faithful ports." So every piece of jsn that does what another project's code does is one of two things:
+
+- the Zig standard library, or a third-party implementation used as it is published: fetched as a dependency in `build.zig.zon` or taken from Zig's own bundled copy, never copied into this repository and never changed, and compatible with Node.js, such as the OpenSSL release node v26 itself bundles;
+- a faithful port of the original code, translated function by function and kept as close to it as possible, as the rule on Node.js modules above asks of node's JavaScript and C++.
+
+Code written natively "to match" another implementation's behaviour, from its documentation or its output, is neither, and is not allowed. Files generated from a dependency by its own build scripts, with a script here that generates them again, are not a copy of it. Where a library is used, the functions it needs from the operating system or the C library are supplied by the runtime, and each such function is either a port or a call into the runtime's platform layer.
+
+## One self-contained binary
+
+Ashley's rule, 23 December 2026: "Just make sure we ship one binary that's not dependent on anything else." Every executable jsn writes is one file that runs on its own: every library jsn uses, such as OpenSSL, is compiled into the runtime library and linked statically into the executable, and the executable needs no other file at run time: no shared library, DLL or framework of jsn's or a third party's, no runtime library file beside it and no data file it must find. The only things it loads are the operating system's own interface, which the system requires: nothing on Linux, libSystem on macOS and the system DLLs (kernel32.dll and bcryptprimitives.dll) on Windows. Don't add a dependency that breaks this.
+
 ## Whatever works in node works the same in jsn
 
 Ashley's rule: "What ever works in node, besides banned features, must work the same in jsn." Node v26 is the reference for everything jsn runs. Where node and the ECMAScript specification, or Test262, differ, jsn does what node does, even when that fails a conformance test that node fails too; only a feature this file bans is left out. Check each behaviour against node v26 itself, not against the specification alone.
