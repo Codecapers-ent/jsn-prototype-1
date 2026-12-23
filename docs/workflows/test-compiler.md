@@ -6,6 +6,8 @@ It runs on every push to `main` and to `claude/project-thread-yrsdjz`, on every 
 
 It has one job per suite per platform, and the jobs run at the same time. Each installs Zig at the version `mise.toml` locks and writes an overview of its results to the run summary. Each job's name ends with the target it tests, such as `Smoke tests (aarch64-macos)`.
 
+Each job has a `timeout-minutes` a little above twice its usual passing time, from 10 minutes for Project completion to 60 for the aarch64 macOS unit tests, so a test that hangs stops its job instead of running for the six hours GitHub allows and using up the account's minutes. When a job is cut off, its log shows the last test it printed.
+
 | Job | Runs on | What it does |
 | --- | --- | --- |
 | Unit tests | Every platform | Runs every unit test of the compiler and of the runtime (`src/runtime/runtime.zig`, built with LLVM) with [scripts/test-unit.sh](../../scripts/test-unit.md). The overview lists each test under its test file. The unit tests build executables for every target on every platform, so each platform also checks that the compiler gives the same bytes wherever it runs. |
