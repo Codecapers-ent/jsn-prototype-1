@@ -3,3 +3,4 @@ tmp/
 zig-out/
 /test-files-root.zig
 .what-changed/
+zig-pkg/

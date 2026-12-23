@@ -65,6 +65,11 @@ explains.
   `setMaxIdleHTTPParsers`, `setGlobalProxyFromEnv`, `websocketMask`,
   `websocketUnmask`, `WebSocket`, `CloseEvent`, `MessageEvent` and
   `_connectionListener`, in node's order with node's names and lengths.
+  `WebSocket` is undici's class, which [fetch.md](fetch.md) explains,
+  through a getter, as node's `http.js` gives it: node:internal/globals/fetch
+  makes the class after node:http and stores it in node:http's state and
+  named export, and the compiler adds that module to every program that
+  imports node:http, through node:http's `global_modules` mask.
 
 Message framing follows node: content-length and chunked bodies in both
 directions, trailers, keep-alive and connection reuse, pipelined
@@ -116,11 +121,6 @@ these differences go away.
 - **Proxying.** `setGlobalProxyFromEnv` is accepted and does nothing,
   and agents never read proxy environment variables or a proxy option.
   Node routes the global agent through the proxy the environment names.
-- **WebSocket client.** `WebSocket` has node's prototype surface and
-  constants, but its constructor throws `ERR_NOT_IMPLEMENTED`: jsn has
-  no WebSocket client yet, and no global `WebSocket` for the export to
-  share. `websocketMask` and `websocketUnmask` work as node's do.
-  `CloseEvent` and `MessageEvent` are the globals.
 - **Timeouts.** `headersTimeout` and the server `timeout` run as socket
   idle timeouts, and a kept-alive socket times out after
   `keepAliveTimeout`. Node checks connection ages on its

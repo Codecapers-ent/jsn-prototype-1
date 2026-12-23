@@ -12,7 +12,14 @@
     // Identifies the package to the build system. Generated once and never changed.
     .fingerprint = 0x291971c5efa8dae5,
 
-    .dependencies = .{},
+    .dependencies = .{
+        // zlib 1.3.1, built unmodified into each runtime library and the runtime's unit tests
+        // for node:zlib's native handle (docs/zlib.md).
+        .zlib = .{
+            .url = "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
+            .hash = "N-V-__8AAJj_QgDBhU17TCtcvdjOZZPDfkvxrEAyZkc14VN8",
+        },
+    },
 
     // What goes into the package when another project fetches it.
     .paths = .{

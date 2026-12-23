@@ -353,6 +353,21 @@ pub fn dependency_export(rt: *Runtime, index: u64, position: u64, name: []const 
 }
 
 //
+// Replaces export `name` of the dependency at `position` in the module at `index`'s
+// dependencies with `value`, for an export whose value only a later module can make, as
+// node:internal/globals/fetch gives node:http its WebSocket, which node's http.js reads from
+// undici through a getter.
+//
+pub fn set_dependency_export(rt: *Runtime, index: u64, position: u64, name: []const u8, value: Value) Thrown!void {
+    assert(name.len > 0);
+    const requested = program_info.requested_modules_of(module_records.info_of(rt, index));
+    assert(position < requested.len);
+    const cell = try export_cell(rt, requested[position], name);
+    assert(cell.* != value_module.empty_value);
+    cell.* = value;
+}
+
+//
 // Returns property `name` of `target`, as reading it in JavaScript does, for the values a
 // native module takes from an object another module made.
 //

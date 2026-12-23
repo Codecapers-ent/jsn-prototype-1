@@ -15,7 +15,10 @@ jsn gives node's `node:zlib` module and the `CompressionStream` and `Decompressi
 ```mermaid
 flowchart LR
     program[/"import zlib from 'node:zlib'"/] --> module["node-zlib.zig<br/>the JavaScript surface"]
-    module --> core["node-zlib-core.zig<br/>deflate, inflate, gzip, zstd, checksums"]
+    module --> stream["node-zlib-stream.zig<br/>ZlibBase, Zlib, the zlib classes<br/>and their convenience functions"]
+    stream --> zbinding["node-zlib-binding.zig<br/>the native Zlib handle"]
+    zbinding --> zlib["zlib 1.3.1<br/>an unmodified dependency"]
+    module --> core["node-zlib-core.zig<br/>zstd, checksums, the ZIP and web stream paths"]
     module --> brotli["node-brotli-core.zig<br/>brotli decode and encode"]
     module --> zipcore["node-zip-core.zig<br/>ZIP archive read and write"]
     globals[/"new CompressionStream('gzip')"/] --> web["node-web-streams.zig"]
@@ -25,11 +28,21 @@ flowchart LR
 
 ## How it works
 
-The module surface is `src/runtime/builtins/node-zlib.zig`. Each operation is one entry in a table giving its kind, class name, factory name and mode number; the synchronous, callback and stream forms all run the one operation over the whole input. A stream gathers its input chunks and gives the whole output when it ends, running the operation on the immediate queue so the output or an error comes in a later turn, as node's thread pool callback does, and callback work runs on the immediate queue, as the file and crypto callback work does. `flush`, `params`, `reset` and `close` are on a shared prototype between the operation classes and `Transform`, as node's `ZlibBase` and `Zlib` prototypes sit there; `params` sets the level and strategy the operation runs with.
+The module surface is `src/runtime/builtins/node-zlib.zig`. Each operation is one entry in a table giving its kind, class name, factory name and mode number.
 
-The algorithms are in three files that import only the standard library, so their tests run without the runtime:
+The seven zlib modes (`Deflate`, `Inflate`, `Gzip`, `Gunzip`, `DeflateRaw`, `InflateRaw` and `Unzip`) are a translation of node's `lib/zlib.js` over a port of node's native binding, `src/node_zlib.cc`:
 
-- `node-zlib-core.zig` holds the CRC-32, CRC-32C and Adler-32 checksums, deflate compression through the standard library compressor at the level asked for, an inflate decoder written for jsn so a preset dictionary works as history, the gzip and zlib wrappers with their header and footer checks (a gzip input may hold several members), `unzip` choosing by the identification bytes, and zstd frames.
+- `node-zlib-binding.zig` ports `ZlibContext` and `CompressionStream<ZlibContext>`: the binding's `Zlib` class with `init`, `params`, `reset`, `write`, `writeSync` and `close`, which drive zlib 1.3.1 through its C interface with node's allocator, error messages and codes, gunzip's detection of a second member, `UNZIP`'s choice by the first bytes, and the retry with the preset dictionary. A `write` does its work at once and calls back from `setImmediate`, where node's runs on the thread pool and calls back from the loop.
+- `node-zlib-stream.zig` translates `ZlibBase`, `Zlib` and the seven classes, as plain functions whose prototypes chain as node's do: the option checks in node's order, `_transform`, `_flush`, `_final`, `flush`, `params`, `reset`, `close`, `_destroy` and `_processChunk`, `processChunkSync`, `processCallback` and the error handlers. Output arrives as zlib gives it, on every flush.
+- The same file translates `createConvenienceMethod` for the seven modes: `deflateSync(buffer)` without options drives a default handle directly with node's scratch buffer (`zlibBufferSyncWithDefaults` and `processSyncWithDefaults`), with options it is `zlibBufferSync(new Deflate(opts), buffer)`, and `deflate(buffer, opts, callback)` is `zlibBuffer`, which processes the whole input with the finish flush in one write unless the engine is handed back (`info`) or a custom `flush` is set, and otherwise ends the stream with the input and gathers its output, with node's growth of the output buffer and its `maxOutputLength` check.
+
+zlib 1.3.1 is fetched by `build.zig.zon` from zlib's own release and built, unmodified, with `Z_SOLO` by `link_zlib` in `build.zig` into each runtime image and the runtime tests, so a compiled program carries it and needs no shared library. `Z_SOLO` leaves zlib's file functions and its default allocator out, so the binding passes node's `AllocForZlib` and `FreeForZlib`, which keep each block's size before it, as the runtime's allocator needs.
+
+Brotli and zstd keep jsn's earlier streams for now: they gather their input chunks and give the whole output when the stream ends, running the operation on the immediate queue. `flush`, `params`, `reset` and `close` are on a shared prototype between those classes and `Transform`.
+
+The brotli, zstd, ZIP and web stream paths use three files that import only the standard library, so their tests run without the runtime:
+
+- `node-zlib-core.zig` holds the CRC-32, CRC-32C and Adler-32 checksums, which `crc32`, the ZIP archives and the web streams use, deflate compression through the standard library compressor at the level asked for, an inflate decoder written for jsn so a preset dictionary works as history, the gzip and zlib wrappers with their header and footer checks (a gzip input may hold several members), `unzip` choosing by the identification bytes, and zstd frames.
 - `node-brotli-core.zig` holds the brotli decoder and encoder.
 - `node-zip-core.zig` holds the ZIP archive reader and writer: central directory parsing including zip64, stored and deflated entries, and archive writing with DOS times and mode attributes. `ZipFile` reads and writes the archive file through `node:fs`.
 
@@ -37,16 +50,20 @@ The algorithms are in three files that import only the standard library, so thei
 
 ## What differs from node
 
+For the seven zlib modes:
+
+- A handle's `write` does its work at once and calls back from `setImmediate`, where node's runs on the thread pool, so a long operation blocks the event loop, as the file operations do. The order of callbacks and events is node's.
+- Node warns with DEP0184 when a class is called without `new`; jsn leaves the deprecated call's warning out and makes the instance, as it did before, without the warning.
+
+For brotli and zstd, which still use jsn's earlier streams:
+
 - A stream gives its output at the end rather than as input arrives, so `flush` calls back without emitting, and a program that reads a long stream piece by piece sees one piece. The bytes are the same.
-- Callback work runs on the immediate queue rather than a thread pool, so a long operation blocks the event loop, as the file operations do.
-- Compressed bytes can differ from node's encoder. Decompressing node's output works, and node's decompressors read jsn's output; the examples print round-trip results rather than compressed bytes.
 - Brotli compression gives stored meta-blocks, so the output is a little larger than the input rather than smaller. Brotli decompression reads every stream node produces.
 - Zstd compression gives a frame of raw blocks, so the output is a little larger than the input. Zstd decompression reads node's frames through the standard library decoder.
-- A deflate stream with a `dictionary` is stored blocks under a header naming the dictionary, since the standard library compressor cannot match against one. It decompresses with the dictionary, at stored size. Inflating with a dictionary works for every stream, including ones that match into the dictionary.
-- `windowBits` is validated and written into the zlib header, and the compressor always uses the full 32 KiB window, which every decoder that accepts the stream accepts.
-- The `strategy` values narrow the match search rather than switching the encoder to node's filtered, Huffman-only or run-length modes.
 - The brotli and zstd `params` options are read and validated, and the encoder does not act on them.
-- Error messages for corrupt data are node's codes with a fixed message per operation, where node names the exact failure, such as a bad check value or an invalid distance.
-- A `finishFlush` other than the finishing value is validated and the output is still the finished stream, where node gives the unterminated stream that flush value produces.
-- Trailing bytes after a finished deflate-family stream follow node: ignored after zlib and raw streams, refused after gzip members unless zero padding, and refused with `ERR_TRAILING_JUNK_AFTER_STREAM_END` when `rejectGarbageAfterEnd` is set. For brotli and zstd the option is validated and trailing bytes are ignored either way.
+- Trailing bytes after a brotli or zstd stream are ignored, with `rejectGarbageAfterEnd` validated.
+
+For `CompressionStream`, `DecompressionStream` and the ZIP archives, which use `node-zlib-core.zig`:
+
+- Compressed bytes can differ from node's encoder. Decompressing node's output works, and node's decompressors read jsn's output.
 - A streaming ZIP entry gathers its source when it is created, so its content is ready when an archive is written in a later turn; writing it in the same turn as creating it throws the synchronous serialisation error, as node's does.

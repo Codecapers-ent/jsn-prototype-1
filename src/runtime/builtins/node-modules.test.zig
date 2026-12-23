@@ -683,11 +683,11 @@ const table_modules = [_]struct {
         "ERR_UNSUPPORTED_DIR_IMPORT", "ERR_UNSUPPORTED_RESOLVE_REQUEST",
         "ERR_IPC_CHANNEL_CLOSED", "ERR_IPC_DISCONNECTED", "ERR_INVALID_HANDLE_TYPE",
         "ERR_WORKER_NOT_RUNNING", "ERR_WORKER_PATH", "ERR_WORKER_UNSERIALIZABLE_ERROR",
-        "ERR_WORKER_INIT_FAILED", "ERR_WORKER_INVALID_EXEC_ARGV", "ERR_NOT_BUILDING_SNAPSHOT", "codes" }, .dependencies = &.{  } },
+        "ERR_WORKER_INIT_FAILED", "ERR_WORKER_INVALID_EXEC_ARGV", "ERR_NOT_BUILDING_SNAPSHOT", "ERR_BUFFER_TOO_LARGE", "ERR_TRAILING_JUNK_AFTER_STREAM_END", "codes" }, .dependencies = &.{  } },
     .{ .path = "node:internal/globals/abort", .exports = &.{ "AbortSignal", "AbortController" },
         .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/errors" } },
-    .{ .path = "node:internal/globals/fetch", .exports = &.{ "Headers", "FormData", "Response", "Request", "fetch" },
+    .{ .path = "node:internal/globals/fetch", .exports = &.{ "Headers", "FormData", "Response", "Request", "fetch", "WebSocket" },
         .dependencies = &.{ "node:internal/errors", "node:util", "node:internal/globals/web-streams", "node:stream", "node:stream/web", "node:internal/globals/encoding", "node:internal/globals/url", "node:buffer", "node:assert", "node:events", "node:internal/globals/abort", "node:zlib", "node:http", "node:perf_hooks", "node:crypto", "node:net", "node:async_hooks", "node:diagnostics_channel", "node:querystring" } },
     .{ .path = "node:internal/globals/buffer", .exports = &.{  }, .dependencies = &.{ "node:buffer"
         } },
@@ -956,5 +956,5 @@ const table_modules = [_]struct {
         "createZstdDecompress", "constants", "codes", "ZipEntry", "ZipFile", "ZipBuffer",
         "createZipArchive", "createZipArchiveSync", "zipFiles", "getMaxZipContentSize",
         "setMaxZipContentSize" }, .dependencies = &.{ "node:internal/errors", "node:buffer",
-        "node:stream", "node:fs", "node:internal/globals/process" } },
+        "node:stream", "node:fs", "node:internal/globals/process", "node:util/types" } },
 };

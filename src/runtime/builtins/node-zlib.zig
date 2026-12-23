@@ -31,6 +31,7 @@ const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const value_module = @import("../value.zig");
 const zip = @import("node-zip-core.zig");
+const zlib_stream = @import("node-zlib-stream.zig");
 const constants_module = @import("node-zlib-constants.zig");
 const constants_table = constants_module.constants_table;
 
@@ -1088,6 +1089,14 @@ pub fn factory_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(rt, call);
     const holder = held_of(call);
     const kind = try text_of_field(rt, holder, "kind");
+    // createDeflate(o) and the other zlib factories are `new Deflate(o)`, through the classes
+    // node-zlib-stream.zig translates from node's lib/zlib.js.
+    for (operations) |operation| {
+        if (std.mem.eql(u8, operation.kind, kind) and operation.mode <= 7) {
+            const class = try node_shared.state_get(rt, state, operation.class_name);
+            return function.construct(rt, class, &.{argument(call, 0)}, class);
+        }
+    }
     const made_holder = try make_holder(rt, state, kind, argument(call, 0));
     const made = try make_stream(rt, state, made_holder);
     assert(value_module.is_object(made));
@@ -1243,6 +1252,13 @@ pub fn sync_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(rt, call);
     const held = held_of(call);
     const kind = try text_of_field(rt, held, "kind");
+    // deflateSync and the other zlib modes are createConvenienceMethod's syncBufferWrapper,
+    // translated in node-zlib-stream.zig.
+    for (operations) |operation| {
+        if (std.mem.eql(u8, operation.kind, kind) and operation.mode <= 7) {
+            return zlib_stream.sync_buffer_wrapper(rt, state, @intCast(operation.mode), argument(call, 0), argument(call, 1));
+        }
+    }
     var data = try read_data_argument(rt, state, argument(call, 0));
     defer data.deinit(runtime_state.system_allocator(rt));
     const holder = try make_holder(rt, state, kind, argument(call, 1));
@@ -1270,6 +1286,13 @@ pub fn callback_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(rt, call);
     const held = held_of(call);
     const kind = try text_of_field(rt, held, "kind");
+    // deflate and the other zlib modes are createConvenienceMethod's asyncBufferWrapper,
+    // translated in node-zlib-stream.zig.
+    for (operations) |operation| {
+        if (std.mem.eql(u8, operation.kind, kind) and operation.mode <= 7) {
+            return zlib_stream.async_buffer_wrapper(rt, state, @intCast(operation.mode), argument(call, 0), argument(call, 1), argument(call, 2));
+        }
+    }
     var options = argument(call, 1);
     var callback = argument(call, 2);
     if (is_function(options)) {
@@ -1556,6 +1579,8 @@ pub fn evaluate_zlib(rt: *Runtime, index: u64) Thrown!void {
     const error_names = [_][]const u8{
         "ERR_INVALID_ARG_TYPE", "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE",
         "ERR_INVALID_THIS", "ERR_ILLEGAL_CONSTRUCTOR", "ERR_MISSING_ARGS",
+        "ERR_BUFFER_TOO_LARGE", "ERR_TRAILING_JUNK_AFTER_STREAM_END",
+        "genericNodeError", "validateBoolean", "validateFunction",
     };
     for (error_names) |name| {
         const constructor = try node_modules.dependency_export(rt, index, 0, name);
@@ -1569,6 +1594,8 @@ pub fn evaluate_zlib(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "Transform", transform);
     const readable = try node_modules.dependency_export(rt, index, 2, "Readable");
     node_shared.state_set(rt, state, "Readable", readable);
+    node_shared.state_set(rt, state, "finished", try node_modules.dependency_export(rt, index, 2, "finished"));
+    node_shared.state_set(rt, state, "utilTypes", try node_modules.dependency_export(rt, index, 5, "default"));
     const fs_names = [_][]const u8{
         "readFileSync", "writeFileSync", "statSync", "existsSync",
     };
@@ -1582,6 +1609,8 @@ pub fn evaluate_zlib(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "zipHolders", try node_shared.make_weak_map(rt));
     set_field_number(rt, state, "maxZipContentSize", 268435456);
     try create_stream_classes(rt, state);
+    try zlib_stream.create_zlib_stream_classes(rt, state);
+    node_shared.state_set(rt, state, "syncScratchBuffer", undefined_value);
     try create_zip_classes(rt, state);
 
     const made = object.create_plain_object(rt);

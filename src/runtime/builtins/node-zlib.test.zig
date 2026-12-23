@@ -1185,7 +1185,8 @@ test "the synchronous operations give known bytes and read node streams" {
         &.{ text(rt, "hello"), level_zero },
     );
     try expect_buffer_bytes(rt, buffer_class, stored_gzip, &.{
-        31, 139, 8, 0, 0, 0, 0, 0, 0, 3,
+        // zlib marks the fastest level with 4 in the header's extra flags, as node's gives.
+        31, 139, 8, 0, 0, 0, 0, 0, 4, 3,
         1, 5, 0, 250, 255, 'h', 'e', 'l', 'l', 'o',
         134, 166, 16, 54, 5, 0, 0, 0,
     });
@@ -1376,9 +1377,9 @@ test "the synchronous options change the stream and validate their ranges" {
             undefined_value,
             &.{ text(rt, input), options },
         );
-        const expected_first: u8 = @intCast(
-            (@as(u32, @intFromFloat(window_bits)) - 8) * 16 + 8,
-        );
+        // zlib takes a window of 8 bits as 9 for deflate, so both give 24, as in node.
+        const effective_bits: u32 = @max(@as(u32, @intFromFloat(window_bits)), 9);
+        const expected_first: u8 = @intCast((effective_bits - 8) * 16 + 8);
         try testing.expectEqual(expected_first, try byte_at(rt, packed_bytes, 0));
         const plain = try call_value(rt, inflate_sync, undefined_value, &.{packed_bytes});
         try expect_buffer_text(rt, plain, input);
@@ -1434,6 +1435,9 @@ test "the synchronous options change the stream and validate their ranges" {
         &.{ combined_packed, combined },
     );
     try expect_buffer_text(rt, combined_plain, input);
+    // The finish flush ends the deflate stream only when it is Z_FINISH, so the other flushes
+    // leave a stream inflateSync finds unfinished, with node's lengths and error.
+    const flush_lengths = [_]f64{ 2, 30, 34, 34, 34, 29 };
     var flush: f64 = 0;
     while (flush <= 5) : (flush += 1) {
         const options = make_options(rt, &.{
@@ -1447,8 +1451,14 @@ test "the synchronous options change the stream and validate their ranges" {
             undefined_value,
             &.{ text(rt, input), options },
         );
-        const plain = try call_value(rt, inflate_sync, undefined_value, &.{packed_bytes});
-        try expect_buffer_text(rt, plain, input);
+        try testing.expectEqual(flush_lengths[@intFromFloat(flush)], @as(f64, @floatFromInt(try byte_length(rt, packed_bytes))));
+        if (flush == 4) {
+            const plain = try call_value(rt, inflate_sync, undefined_value, &.{packed_bytes});
+            try expect_buffer_text(rt, plain, input);
+        } else {
+            const unfinished = try expect_thrown_code(rt, outcome_of_call(rt, inflate_sync, undefined_value, &.{packed_bytes}), "Z_BUF_ERROR");
+            try expect_property_text(rt, unfinished, "message", "unexpected end of file");
+        }
     }
     const dictionary = try buffer_of_text(rt, buffer_class, "options and dictionaries ");
     const dictionary_options = make_options(rt, &.{
@@ -1769,14 +1779,16 @@ test "the callback operations call back on the immediate queue" {
     try drain(rt);
     try testing.expectEqual(@as(u64, 1), try call_count(rt, on_info));
     try testing.expectEqual(null_value, try call_element(rt, on_info, 0, 1));
-    const info_buffer = try call_element(rt, on_info, 0, 2);
+    // With info, node calls back with one { buffer, engine } object.
+    const info_result = try call_element(rt, on_info, 0, 2);
+    const info_buffer = try property(rt, info_result, "buffer");
     const gunzip_sync = try property(rt, zlib, "gunzipSync");
     try expect_buffer_text(
         rt,
         try call_value(rt, gunzip_sync, undefined_value, &.{info_buffer}),
         input,
     );
-    const engine = try call_element(rt, on_info, 0, 3);
+    const engine = try property(rt, info_result, "engine");
     const gzip_class = try property(rt, zlib, "Gzip");
     try testing.expect(try operators.instance_of(rt, engine, gzip_class));
     const unzip = try property(rt, zlib, "unzip");
@@ -1811,12 +1823,15 @@ test "the callback operations call back on the immediate queue" {
     }
     const deflate = try property(rt, zlib, "deflate");
     const on_bad_data = make_recorder(rt, "onBadData");
-    _ = try call_value(rt, deflate, undefined_value, &.{ number(42), on_bad_data });
+    // A zlib mode's stream takes a number through end(), which throws, as node's does.
+    _ = try expect_thrown_name_code(
+        rt,
+        outcome_of_call(rt, deflate, undefined_value, &.{ number(42), on_bad_data }),
+        "TypeError",
+        "ERR_INVALID_ARG_TYPE",
+    );
     try drain(rt);
-    try testing.expectEqual(@as(u64, 1), try call_count(rt, on_bad_data));
-    const bad_data_error = try call_element(rt, on_bad_data, 0, 1);
-    try expect_property_text(rt, bad_data_error, "code", "ERR_INVALID_ARG_TYPE");
-    try expect_property_text(rt, bad_data_error, "name", "TypeError");
+    try testing.expectEqual(@as(u64, 0), try call_count(rt, on_bad_data));
     _ = try expect_thrown_name_code(
         rt,
         outcome_of_call(rt, deflate, undefined_value, &.{text(rt, input)}),
@@ -2034,8 +2049,15 @@ test "the stream classes and factories transform in both directions" {
         try expect_property_number(rt, stream, "_level", -1);
         try expect_property_number(rt, stream, "_strategy", 0);
         try expect_property_number(rt, stream, "_maxOutputLength", 9007199254740991);
-        try testing.expectEqual(null_value, try property(rt, stream, "_handle"));
-        try testing.expectEqual(false_value, try property(rt, stream, "_info"));
+        if (entry.mode <= 7) {
+            // The zlib modes are node's ZlibBase streams: _handle is the native handle and
+            // _info is opts?.info.
+            try testing.expect(value_module.is_object(try property(rt, stream, "_handle")));
+            try testing.expectEqual(undefined_value, try property(rt, stream, "_info"));
+        } else {
+            try testing.expectEqual(null_value, try property(rt, stream, "_handle"));
+            try testing.expectEqual(false_value, try property(rt, stream, "_info"));
+        }
         for ([_][]const u8{ "flush", "params", "reset", "close", "write", "end", "on" }) |name| {
             try testing.expect(object.is_callable(try property(rt, stream, name)));
         }
@@ -2298,25 +2320,23 @@ test "stream flush, params, reset and close run with their callbacks" {
         "indexOf",
         &.{text(rt, "hello hello hello")},
     );
-    try expect_number(stored_index, 15);
+    // node's params waits for a sync flush, by which time the write is already in zlib at
+    // the old level, so the text is not stored: node gives -1 too.
+    try expect_number(stored_index, -1);
+    // Reset of a gzip member that has given output is node's ERR_ZLIB_INCOMPLETE_FRAME, as an
+    // error event, and bytesWritten stays.
     const reset_stream = try call_value(rt, create_gzip, undefined_value, &.{});
+    const on_reset_error = make_recorder(rt, "onResetError");
+    _ = try method(rt, reset_stream, "on", &.{ text(rt, "error"), on_reset_error });
     _ = try method(rt, reset_stream, "write", &.{text(rt, "discarded discarded ")});
     try drain(rt);
     try expect_property_number(rt, reset_stream, "bytesWritten", 20);
     _ = try method(rt, reset_stream, "reset", &.{});
-    try expect_property_number(rt, reset_stream, "bytesWritten", 0);
-    const reset_output = try run_stream_text(
-        rt,
-        buffer_class,
-        reset_stream,
-        "kept text kept text",
-    );
+    try drain(rt);
+    try expect_property_number(rt, reset_stream, "bytesWritten", 20);
+    try testing.expectEqual(@as(u64, 1), try call_count(rt, on_reset_error));
+    try expect_property_text(rt, try call_element(rt, on_reset_error, 0, 1), "code", "ERR_ZLIB_INCOMPLETE_FRAME");
     const gunzip_sync = try property(rt, zlib, "gunzipSync");
-    try expect_buffer_text(
-        rt,
-        try call_value(rt, gunzip_sync, undefined_value, &.{reset_output}),
-        "kept text kept text",
-    );
     const close_stream = try call_value(rt, create_gzip, undefined_value, &.{});
     const on_close = make_recorder(rt, "onClose");
     _ = try method(rt, close_stream, "close", &.{on_close});
@@ -2325,9 +2345,12 @@ test "stream flush, params, reset and close run with their callbacks" {
     try testing.expectEqual(@as(u64, 1), try call_count(rt, on_close));
     _ = try method(rt, close_stream, "close", &.{});
     try drain(rt);
+    // The brotli and zstd streams' methods are still jsn's own, which refuse a receiver
+    // they did not make.
+    const brotli_stream = try call_value(rt, try property(rt, zlib, "createBrotliCompress"), undefined_value, &.{});
     const plain = object.create_plain_object(rt);
     for ([_][]const u8{ "flush", "params", "reset", "close" }) |name| {
-        const stream_method = try property(rt, stream, name);
+        const stream_method = try property(rt, brotli_stream, name);
         const arguments = [_]Value{ number(0), number(0) };
         _ = try expect_thrown_code(
             rt,
@@ -2430,7 +2453,7 @@ test "corrupt input, bad types and bad options give node errors" {
         .{
             .name = "inflateRawSync",
             .code = "Z_DATA_ERROR",
-            .message = "invalid code lengths set",
+            .message = "invalid block type",
             .errno_value = -3,
         },
         .{
@@ -2486,7 +2509,7 @@ test "corrupt input, bad types and bad options give node errors" {
     _ = try expect_thrown_code(
         rt,
         outcome_of_call(rt, gunzip_sync, undefined_value, &.{truncated}),
-        "Z_DATA_ERROR",
+        "Z_BUF_ERROR",
     );
     const damaged = try method(rt, buffer_class, "from", &.{gzipped});
     const last_index = try byte_length(rt, damaged) - 1;

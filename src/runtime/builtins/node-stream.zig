@@ -2584,18 +2584,9 @@ pub fn writable_write(
         }
         held_chunk = converted;
     }
+    // A zero-length chunk goes through _write like any other, as node's writeOrBuffer sends
+    // it, so a zlib stream's flush buffers reach its _transform.
     const size = try chunk_length(rt, held_chunk);
-    if (size == 0 and !object_mode) {
-        if (is_function(write_callback)) {
-            const task = make_record(rt);
-            set_field(rt, task, "action", node_shared.text_value(rt, "callCallback"));
-            set_field(rt, task, "holder", holder);
-            set_field(rt, task, "callback", write_callback);
-            set_field(rt, task, "argument", null_value);
-            try queue_task(rt, state, task);
-        }
-        return true;
-    }
     const entry = make_record(rt);
     set_field(rt, entry, "chunk", held_chunk);
     set_field(rt, entry, "encoding", held_encoding);
@@ -3532,14 +3523,22 @@ pub fn flush_completed(
     set_field_bool(rt, task, "completed", true);
     const final_callback = field(rt, task, "finalCallback");
     if (!value_module.is_nullish(error_value)) {
-        _ = try call_value(rt, final_callback, field(rt, holder, "self"), &.{error_value});
+        if (is_function(final_callback)) {
+            _ = try call_value(rt, final_callback, field(rt, holder, "self"), &.{error_value});
+        } else {
+            // final() run from prefinish has no callback: node's destroys the stream with
+            // the error.
+            try destroy_stream(rt, state, holder, error_value, undefined_value);
+        }
         return;
     }
     if (data != undefined_value and data != null_value) {
         _ = try readable_add_chunk(rt, state, holder, data, undefined_value, false);
     }
     try readable_end_of_data(rt, state, holder);
-    _ = try call_value(rt, final_callback, field(rt, holder, "self"), &.{});
+    if (is_function(final_callback)) {
+        _ = try call_value(rt, final_callback, field(rt, holder, "self"), &.{});
+    }
 }
 
 //
@@ -3665,8 +3664,38 @@ pub fn transform_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value
     const stream = try stream_this(rt, call);
     if (try holder_of(rt, state, stream) == undefined_value) {
         _ = try init_stream(rt, state, stream, "transform", argument(call, 0), true, true);
+        // node's Transform does this.on('prefinish', prefinish), so a subclass that replaces
+        // _final, as zlib's streams do, still has its _flush called.
+        _ = try call_method(rt, stream, "on", &.{ node_shared.text_value(rt, "prefinish"), try node_shared.state_get(rt, state, "transformPrefinish") });
     }
     return stream;
+}
+
+//
+// node's Transform prefinish(): when the stream's _final is not Transform's own, runs
+// Transform's final without a callback: the stream's _flush, then the end of the readable
+// side.
+//
+pub fn transform_prefinish(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const stream = call.this;
+    const own_final = try optional_property(rt, stream, "_final");
+    if (own_final == try node_shared.state_get(rt, state, "transformFinal")) {
+        return undefined_value;
+    }
+    const holder = try require_holder(rt, state, stream);
+    const task = make_record(rt);
+    set_field(rt, task, "state", state);
+    set_field(rt, task, "holder", holder);
+    set_field(rt, task, "finalCallback", undefined_value);
+    const flush_impl = try optional_property(rt, stream, "_flush");
+    if (is_function(flush_impl) and !field_bool(rt, holder, "destroyed")) {
+        const done = make_closure(rt, flush_callback, "", 2, task);
+        _ = try call_value(rt, flush_impl, stream, &.{done});
+    } else {
+        try flush_completed(rt, state, holder, task, null_value, undefined_value);
+    }
+    return undefined_value;
 }
 
 //
@@ -8984,7 +9013,9 @@ pub fn create_stream_classes(rt: *Runtime, state: Value) Thrown!Value {
     const transform = try make_stream_class(rt, transform_constructor, "Transform", duplex, state);
     node_shared.state_set(rt, state, "Transform", transform);
     const transform_prototype = try prototype_of(rt, transform);
-    _ = define_stream_method(rt, transform_prototype, "_final", "final", transform_final, 1, state);
+    const final_function = define_stream_method(rt, transform_prototype, "_final", "final", transform_final, 1, state);
+    node_shared.state_set(rt, state, "transformFinal", final_function);
+    node_shared.state_set(rt, state, "transformPrefinish", node_shared.make_plain_function(rt, transform_prefinish, "prefinish", 0, state));
     _ = define_stream_method(
         rt,
         transform_prototype,

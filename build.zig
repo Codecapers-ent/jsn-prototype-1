@@ -114,6 +114,7 @@ pub fn build(b: *std.Build) void {
         .use_llvm = true,
     });
     runtime_tests.stack_size = 16 * 1024 * 1024;
+    link_zlib(b, runtime_tests, false);
     b.installArtifact(runtime_tests);
     const test_step = b.step("test", "Run every unit test of the compiler and the runtime.");
     test_step.dependOn(&b.addRunArtifact(unit_tests).step);
@@ -266,6 +267,7 @@ pub fn add_test_file_step(
         .use_llvm = true,
     });
     file_tests.stack_size = 16 * 1024 * 1024;
+    link_zlib(b, file_tests, false);
     step.dependOn(&b.addRunArtifact(file_tests).step);
 }
 
@@ -389,6 +391,66 @@ pub const RuntimeImages = struct {
 };
 
 //
+// zlib's C files, as the zlib 1.3.1 release that build.zig.zon fetches has them.
+//
+pub const zlib_sources = [_][]const u8{
+    "adler32.c",
+    "crc32.c",
+    "deflate.c",
+    "inffast.c",
+    "inflate.c",
+    "inftrees.c",
+    "trees.c",
+    "zutil.c",
+};
+
+//
+// Links zlib, built unmodified from the release build.zig.zon fetches, into `artifact` as a
+// static library, for node:zlib's native handle (docs/zlib.md). It is built with Z_SOLO, which
+// leaves out zlib's file functions and its default allocator, so it calls nothing from a C
+// library but memcpy, memset and memcmp, which compiler-rt gives the freestanding runtime image;
+// node-zlib-binding.zig gives it its allocator, as node's CompressionStream does. For a runtime
+// image (`image` true) it is compiled for the image's freestanding target with the image's
+// settings; for a unit test binary for the host. zlib is always optimized, whatever -Doptimize
+// says: its C is not built for the undefined-behaviour checks a debug build adds.
+//
+pub fn link_zlib(b: *std.Build, artifact: *std.Build.Step.Compile, image: bool) void {
+    const resolved = artifact.root_module.resolved_target.?;
+    const target = resolved.result;
+    const module = b.createModule(.{
+        .target = resolved,
+        .optimize = .ReleaseFast,
+        .pic = true,
+        .single_threaded = true,
+        .stack_protector = false,
+        .red_zone = if (image) false else null,
+        .strip = true,
+        .unwind_tables = if (image) .none else null,
+        .sanitize_c = .off,
+    });
+    const release = b.dependency("zlib", .{}).path("");
+    module.addIncludePath(release);
+    module.addCMacro("Z_SOLO", "1");
+    // Stack probes on x86_64 images, for the reason stack_check_of gives.
+    const flags: []const []const u8 = if (image and stack_check_of(target.cpu.arch))
+        &.{ "-std=c11", "-fstack-clash-protection" }
+    else
+        &.{"-std=c11"};
+    module.addCSourceFiles(.{
+        .root = release,
+        .files = &zlib_sources,
+        .flags = flags,
+    });
+    const library = b.addLibrary(.{
+        .name = b.fmt("zlib-{s}-{s}", .{ @tagName(target.cpu.arch), if (image) "image" else "host" }),
+        .linkage = .static,
+        .root_module = module,
+    });
+    artifact.root_module.linkLibrary(library);
+    artifact.root_module.addIncludePath(release);
+}
+
+//
 // Compiles the runtime in src/runtime/ into the two runtime images and returns their paths. Each
 // image is a freestanding, position-independent static ELF executable with every jsn_ function
 // exported in its dynamic symbol table (.dynsym) and debug info and .symtab stripped, so jsn's linker can place it in an executable for any
@@ -448,6 +510,7 @@ pub fn __add_runtime_images_image(b: *std.Build, cpu_arch: std.Target.Cpu.Arch) 
         .linkage = .static,
         .use_llvm = true,
     });
+    link_zlib(b, image, true);
     discard_unused_sections(image);
     image.pie = true;
     image.entry = .{ .symbol_name = "jsn_runtime_start" };
