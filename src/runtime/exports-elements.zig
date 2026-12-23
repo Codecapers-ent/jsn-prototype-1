@@ -68,6 +68,7 @@ pub fn private_entry(target: Value, position: u32) *property_table.Entry {
 //
 pub fn throw_private(rt: *Runtime, prefix: []const u8, name: Value, suffix: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, prefix);
     errors.append_string(rt, &message, symbol.description_of(name));
     errors.append_text(rt, &message, suffix);
@@ -627,11 +628,11 @@ pub fn reject_unloadable_source(rt: *Runtime, referrer_path: []const u8, specifi
         return throw_not_compiled(rt, path);
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Source phase import object is not defined for module '");
     errors.append_text(rt, &message, url.items);
     errors.append_text(rt, &message, "'");
     const reason = errors.create_error(rt, .syntax_error, message.items);
-    message.deinit(gpa);
     try object.set_property(rt, reason, object.key_from_bytes(rt, "code"), string.string_from_wtf8(rt, "ERR_SOURCE_PHASE_NOT_DEFINED"));
     return runtime_state.throw_value(rt, reason);
 }
@@ -641,6 +642,7 @@ pub fn reject_unloadable_source(rt: *Runtime, referrer_path: []const u8, specifi
 //
 pub fn throw_not_compiled(rt: *Runtime, name: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "jsn cannot load a module at run time that it did not compile: '");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, "'. Import it with a string literal so jsn compiles it into the program.");

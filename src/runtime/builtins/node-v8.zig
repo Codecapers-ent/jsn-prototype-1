@@ -32,6 +32,7 @@ const gc = @import("../gc.zig");
 const heap_module = @import("../heap.zig");
 const object_layout = @import("../object-layout.zig");
 const node_modules = @import("node-modules.zig");
+const native_resource = @import("../native-resource.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
@@ -1138,6 +1139,41 @@ pub threadlocal var gc_before: ?GcSnapshot = null;
 pub threadlocal var gc_start_nanoseconds: u64 = 0;
 
 //
+// One started binding profiler, in a native resource its binding keeps, so a profiler the
+// program drops while it runs, or leaves running when the runtime ends, stops listening and
+// lets the records go, as one that stops does.
+//
+pub const ProfilerRun = struct {
+    //
+    // Whether the profiler is still counted in gc_profilers_running.
+    //
+    running: bool,
+
+    //
+    // Stops counting the profiler when it was still running.
+    //
+    pub fn release_native(self: *ProfilerRun, rt: *Runtime) void {
+        if (self.running) {
+            self.running = false;
+            stop_listening(rt);
+        }
+    }
+};
+
+//
+// Counts one profiler fewer, and once none runs, frees the records and the figures of a
+// collection under way.
+//
+pub fn stop_listening(rt: *Runtime) void {
+    assert(gc_profilers_running > 0);
+    gc_profilers_running -= 1;
+    if (gc_profilers_running == 0) {
+        gc_records.clearAndFree(runtime_state.system_allocator(rt));
+        gc_before = null;
+    }
+}
+
+//
 // Takes the heap figures of a snapshot. It allocates no cell, so it can run while the
 // collector is about to start or has just finished.
 //
@@ -1252,6 +1288,7 @@ pub fn binding_start(rt: *Runtime, binding: Value) void {
     node_shared.state_set(rt, binding, "startTime", as_number(@floatFromInt(now)));
     node_shared.state_set(rt, binding, "firstRecord", as_number(@floatFromInt(gc_records.items.len)));
     gc_profilers_running += 1;
+    node_shared.state_set(rt, binding, "run", native_resource.create(rt, ProfilerRun, .{ .running = true }));
     rt.gc_hook = gc_hook;
     node_shared.state_set(rt, binding, "state", node_shared.text_value(rt, "started"));
 }
@@ -1305,11 +1342,8 @@ pub fn binding_stop(rt: *Runtime, binding: Value) Thrown!Value {
     }
     const end_time = platform_module.wall_clock_nanoseconds(&rt.platform) / std.time.ns_per_ms;
     writer.print("],\"endTime\":{d}}}", .{end_time}) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    gc_profilers_running -= 1;
-    if (gc_profilers_running == 0) {
-        gc_records.clearRetainingCapacity();
-        gc_before = null;
-    }
+    const run = native_resource.get(ProfilerRun, try node_shared.state_get(rt, binding, "run")).?;
+    run.release_native(rt);
     node_shared.state_set(rt, binding, "state", node_shared.text_value(rt, "stopped"));
     return string.string_from_latin1(rt, text.items);
 }

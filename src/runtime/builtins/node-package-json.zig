@@ -368,6 +368,7 @@ pub fn find_package_json(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         // A bare specifier.
         const found = try get_package_json_url(rt, state, specifier, specifier_text, parent_value);
         allocator.free(found.url);
+        allocator.free(found.subpath);
         defer allocator.free(found.path);
         return text_value(rt, found.path);
     }

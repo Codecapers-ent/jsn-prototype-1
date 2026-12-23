@@ -112,6 +112,7 @@ pub fn empty_function(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn throw_not_function(rt: *Runtime, method: []const u8, this: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " was called on ");
     errors.append_value(rt, &message, this);

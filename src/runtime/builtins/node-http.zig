@@ -23,6 +23,7 @@ const function = @import("../function.zig");
 const node_crypto = @import("node-crypto.zig");
 const node_modules = @import("node-modules.zig");
 const node_net = @import("node-net.zig");
+const native_resource = @import("../native-resource.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const promise = @import("../promise.zig");
@@ -3730,7 +3731,7 @@ pub fn attach_socket(rt: *Runtime, state: Value, socket: Value) Thrown!Value {
     set_field(rt, holder, "httpMessage", null_value);
     set_field(rt, holder, "server", null_value);
     set_field(rt, holder, "agent", null_value);
-    set_field(rt, holder, "parserAddress", value_module.from_number(0));
+    set_field(rt, holder, "parserResource", undefined_value);
     set_field(rt, holder, "incoming", null_value);
     set_field(rt, holder, "response", null_value);
     set_field(rt, holder, "outgoingQueue", node_shared.make_array(rt));
@@ -3816,6 +3817,33 @@ pub fn sync_socket(rt: *Runtime, holder: Value) Thrown!void {
 }
 
 //
+// The parser of a socket in a native resource, which gives the parser's buffers back when it is
+// released: when the socket closes, or by the collector when a program drops the socket first.
+//
+pub const NativeParser = struct {
+    //
+    // The parser.
+    //
+    parser: core.Parser,
+
+    //
+    // Frees the parser's buffers.
+    //
+    pub fn release_native(self: *NativeParser, rt: *Runtime) void {
+        self.parser.deinit(runtime_state.system_allocator(rt));
+    }
+};
+
+//
+// Returns the parser of socket holder `holder`, or null when it has none.
+//
+pub fn held_parser(rt: *Runtime, holder: Value) ?*core.Parser {
+    assert(value_module.is_object(holder));
+    const native = native_resource.get(NativeParser, field(rt, holder, "parserResource")) orelse return null;
+    return &native.parser;
+}
+
+//
 // Returns the parser of socket holder `holder`, allocating it with `kind`
 // and the limits given when the socket has none yet. The parser is owned
 // by the holder and freed when the socket closes.
@@ -3828,29 +3856,17 @@ pub fn socket_parser(
     max_header_pairs: u32,
     lenient: bool,
 ) *core.Parser {
-    assert(value_module.is_object(holder));
-    const address = field_number(rt, holder, "parserAddress");
-    if (address != 0) {
-        const parser: *core.Parser = @ptrFromInt(@as(usize, @intFromFloat(address)));
+    if (held_parser(rt, holder)) |parser| {
         return parser;
     }
-    const gpa = runtime_state.system_allocator(rt);
-    const parser = gpa.create(core.Parser) catch {
-        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    };
-    parser.* = core.Parser.init(.{
+    const resource = native_resource.create(rt, NativeParser, .{ .parser = core.Parser.init(.{
         .kind = kind,
         .max_header_size = max_header_size,
         .max_header_pairs = max_header_pairs,
         .lenient = lenient,
-    });
-    set_field_number(
-        rt,
-        holder,
-        "parserAddress",
-        @floatFromInt(@intFromPtr(parser)),
-    );
-    return parser;
+    }) });
+    set_field(rt, holder, "parserResource", resource);
+    return held_parser(rt, holder).?;
 }
 
 //
@@ -3858,15 +3874,8 @@ pub fn socket_parser(
 //
 pub fn free_socket_parser(rt: *Runtime, holder: Value) void {
     assert(value_module.is_object(holder));
-    const address = field_number(rt, holder, "parserAddress");
-    if (address == 0) {
-        return;
-    }
-    const parser: *core.Parser = @ptrFromInt(@as(usize, @intFromFloat(address)));
-    const gpa = runtime_state.system_allocator(rt);
-    parser.deinit(gpa);
-    gpa.destroy(parser);
-    set_field_number(rt, holder, "parserAddress", 0);
+    native_resource.release(rt, field(rt, holder, "parserResource"));
+    set_field(rt, holder, "parserResource", undefined_value);
 }
 
 //
@@ -6079,9 +6088,7 @@ pub fn handle_socket_eof(rt: *Runtime, state: Value, holder: Value) Thrown!void 
     const server = field(rt, holder, "server");
     const agent = field(rt, holder, "agent");
     if (value_module.is_object(server) or value_module.is_object(agent)) {
-        const parser_address = field_number(rt, holder, "parserAddress");
-        if (parser_address != 0) {
-            const parser: *core.Parser = @ptrFromInt(@as(usize, @intFromFloat(parser_address)));
+        if (held_parser(rt, holder)) |parser| {
             parser.finish();
             try dispatch_parser_events(rt, state, holder, parser);
             if (field_bool(rt, holder, "closed")) {
@@ -8469,10 +8476,8 @@ pub fn client_message_complete(rt: *Runtime, state: Value, holder: Value) Thrown
     if (field_bool(rt, holder, "pendingConnect")) {
         event_name = "connect";
     }
-    const parser_address = field_number(rt, holder, "parserAddress");
     var head = try buffer_from_bytes(rt, state, "");
-    if (parser_address != 0) {
-        const parser: *core.Parser = @ptrFromInt(@as(usize, @intFromFloat(parser_address)));
+    if (held_parser(rt, holder)) |parser| {
         const gpa = runtime_state.system_allocator(rt);
         const leftover = parser.take_leftover(gpa) catch {
             return node_crypto.out_of_memory(rt);

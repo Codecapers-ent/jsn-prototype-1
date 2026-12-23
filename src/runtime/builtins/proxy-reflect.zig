@@ -101,6 +101,7 @@ pub fn require_target(rt: *Runtime, call: *const NativeCall, method: []const u8)
     const target = argument(call, 0);
     if (!value_module.is_object(target)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Reflect.");
         errors.append_text(rt, &message, method);
         errors.append_text(rt, &message, " called on non-object");

@@ -206,6 +206,7 @@ pub fn this_stack(rt: *Runtime, this: Value, class: ObjectClass, method: []const
         return object_layout.layout_of(DisposableStackObject, this);
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method ");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");
@@ -242,6 +243,7 @@ pub fn add_resource(rt: *Runtime, stack: *DisposableStackObject, kind: f64, valu
 pub fn require_callable(rt: *Runtime, value: Value) Thrown!void {
     if (!object.is_callable(value)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_plain_value(rt, &message, value);
         errors.append_text(rt, &message, " is not a function");
         return errors.throw_built(rt, .type_error, &message);
@@ -655,6 +657,7 @@ pub fn return_method(rt: *Runtime, value: Value) Thrown!Value {
     }
     if (!object.is_callable(method)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "'");
         errors.append_plain_value(rt, &message, method);
         errors.append_text(rt, &message, "' returned for property 'return' of object '");

@@ -25,6 +25,17 @@ pub fn windows_table() [platform.windows_imports.len]u64 {
 }
 
 //
+// Where the fake system call takes the memory it maps from: the unit tests' debug allocator, so a
+// mapping the platform code never gives back fails the test.
+//
+const mapping_allocator = std.testing.allocator;
+
+//
+// The alignment of each fake mapping: the platform's mapping granularity, as the system's.
+//
+const mapping_alignment: std.mem.Alignment = .fromByteUnits(platform.mapping_granularity);
+
+//
 // The mappings VirtualAlloc gave, by address, so VirtualFree can give them back.
 //
 var mapped_addresses: [128]u64 = @splat(0);
@@ -35,7 +46,7 @@ var mapped_lengths: [128]u64 = @splat(0);
 //
 fn virtual_alloc(arguments: *const fakes.Arguments) u64 {
     const length = arguments[1];
-    const memory = std.heap.page_allocator.alloc(u8, length) catch return 0;
+    const memory = mapping_allocator.alignedAlloc(u8, mapping_alignment, length) catch return 0;
     @memset(memory, 0);
     for (&mapped_addresses, &mapped_lengths) |*address, *mapped_length| {
         if (address.* == 0) {
@@ -54,7 +65,7 @@ fn virtual_free(arguments: *const fakes.Arguments) u64 {
     for (&mapped_addresses, &mapped_lengths) |*address, *mapped_length| {
         if (address.* == arguments[0]) {
             const memory: [*]u8 = @ptrFromInt(address.*);
-            std.heap.page_allocator.free(memory[0..mapped_length.*]);
+            mapping_allocator.free(@as([]align(mapping_alignment.toByteUnits()) u8, @alignCast(memory[0..mapped_length.*])));
             address.* = 0;
             return 1;
         }

@@ -124,6 +124,7 @@ pub fn throw_temporal(rt: *Runtime, kind: errors.ErrorKind, comptime message: []
 //
 pub fn throw_parse_error(rt: *Runtime, failure: temporal_parse.Error) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Temporal error: ");
     errors.append_text(rt, &message, temporal_parse.message(failure));
     return errors.throw_built(rt, .range_error, &message);

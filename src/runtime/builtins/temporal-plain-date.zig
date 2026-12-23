@@ -145,6 +145,7 @@ pub fn canonicalize_calendar(rt: *Runtime, text: []const u8) Thrown!void {
         .other => return throw_other_calendar(rt),
         .unknown => {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Temporal error: Unknown calendar type ");
             errors.append_text(rt, &message, text);
             errors.append_text(rt, &message, ".");

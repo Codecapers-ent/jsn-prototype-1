@@ -201,6 +201,7 @@ pub fn unexpected(parser: *Parser) Thrown {
         return errors.throw_syntax_error(parser.rt, "Unexpected end of JSON input");
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(parser.rt));
     var digits: [24]u8 = undefined;
     const position = std.fmt.bufPrint(&digits, "{d}", .{parser.position}) catch unreachable;
     errors.append_text(parser.rt, &message, "Unexpected token in JSON at position ");

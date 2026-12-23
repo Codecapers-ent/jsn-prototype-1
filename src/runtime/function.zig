@@ -234,6 +234,7 @@ pub fn call_function(rt: *Runtime, callee: Value, this: Value, arguments: []cons
     const layout = function_of(callee);
     if (layout.object.header.flags & object_flag.class_constructor != 0) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Class constructor ");
         errors.append_string(rt, &message, try name_of(rt, callee));
         errors.append_text(rt, &message, " cannot be invoked without 'new'");
@@ -464,6 +465,7 @@ pub fn create_class(rt: *Runtime, class_info: *const FunctionInfo, parent: Value
         } else {
             if (!object.is_constructor(parent)) {
                 var message: errors.MessageText = .empty;
+                defer message.deinit(runtime_state.system_allocator(rt));
                 errors.append_text(rt, &message, "Class extends value ");
                 errors.append_value(rt, &message, parent);
                 errors.append_text(rt, &message, " is not a constructor or null");
@@ -472,6 +474,7 @@ pub fn create_class(rt: *Runtime, class_info: *const FunctionInfo, parent: Value
             prototype_parent = try object.get_named(rt, parent, .prototype);
             if (!value_module.is_object(prototype_parent) and prototype_parent != value_module.null_value) {
                 var message: errors.MessageText = .empty;
+                defer message.deinit(runtime_state.system_allocator(rt));
                 errors.append_text(rt, &message, "Class extends value does not have valid prototype property ");
                 errors.append_value(rt, &message, prototype_parent);
                 return errors.throw_built(rt, .type_error, &message);
@@ -551,6 +554,7 @@ pub fn super_construct(rt: *Runtime, active_function: Value, new_target: Value, 
     const parent = try object.get_prototype_of(rt, active_function);
     if (!object.is_constructor(parent)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Super constructor ");
         errors.append_value(rt, &message, parent);
         errors.append_text(rt, &message, " of anonymous class is not a constructor");

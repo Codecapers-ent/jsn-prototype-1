@@ -659,14 +659,13 @@ pub fn dynamic_import_with(rt: *Runtime, index: u64, specifier: Value, attribute
     const result = promise.create_intrinsic_promise(rt);
     if (index == missing_module) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot find module '");
         if (value_module.is_string(specifier)) {
             errors.append_string(rt, &message, specifier);
         }
         errors.append_text(rt, &message, "'");
-        const gpa = runtime_state.system_allocator(rt);
         const reason = errors.create_error(rt, .type_error, message.items);
-        message.deinit(gpa);
         promise.reject_promise(rt, result, reason);
         return result;
     }
@@ -852,6 +851,7 @@ pub fn import_meta_resolve(rt: *Runtime, call: *const define.NativeCall) Thrown!
             return specifier;
         }
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot find package '");
         errors.append_string(rt, &message, specifier);
         errors.append_text(rt, &message, "' imported from ");

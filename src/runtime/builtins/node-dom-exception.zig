@@ -492,6 +492,7 @@ pub fn read_quota_option(rt: *Runtime, options: Value, name: []const u8) Thrown!
     const number = try conversions.to_number(rt, given);
     if (!std.math.isFinite(number)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot convert options.");
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, " to a double: the value is ");
@@ -504,6 +505,7 @@ pub fn read_quota_option(rt: *Runtime, options: Value, name: []const u8) Thrown!
     }
     if (number < 0) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "options.");
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, " must not be negative");

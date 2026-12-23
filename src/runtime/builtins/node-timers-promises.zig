@@ -609,6 +609,7 @@ pub fn interval_state(rt: *Runtime, state: Value, this: Value, method: []const u
         }
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method [AsyncGenerator].prototype.");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");

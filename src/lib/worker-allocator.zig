@@ -117,6 +117,13 @@ pub const WorkerAllocator = struct {
     // How many blocks are allocated and not yet freed, to report a leak.
     //
     live_block_count: u64,
+
+    //
+    // Whether every block goes straight to the backing allocator, with no slab and no cache. Only
+    // the unit tests turn it on, with std.testing.allocator as the backing allocator, so a block a
+    // worker never frees fails the test with the place it was allocated.
+    //
+    passes_blocks_on: bool,
 };
 
 //
@@ -149,8 +156,20 @@ pub fn init_worker_allocator(
         .large_cache = .empty,
         .large_cache_length = 0,
         .live_block_count = 0,
+        .passes_blocks_on = false,
     };
     assert(worker_allocator.live_block_count == 0);
+}
+
+//
+// Makes `worker_allocator`, which must hold no blocks yet, hand every block straight to its
+// backing allocator, the unit tests' std.testing.allocator, so its leak check finds a block a
+// worker never frees and says where it was allocated.
+//
+pub fn check_with_debug_allocator(worker_allocator: *WorkerAllocator) void {
+    assert(worker_allocator.live_block_count == 0);
+    assert(worker_allocator.slab_addresses.items.len == 0);
+    worker_allocator.passes_blocks_on = true;
 }
 
 //
@@ -248,6 +267,11 @@ pub fn __allocator_of_alloc(
 ) ?[*]u8 {
     const worker_allocator: *WorkerAllocator = @ptrCast(@alignCast(context));
     const backing_allocator = worker_allocator.backing_allocator;
+    if (worker_allocator.passes_blocks_on) {
+        const passed = backing_allocator.rawAlloc(length, alignment, return_address) orelse return null;
+        worker_allocator.live_block_count += 1;
+        return passed;
+    }
     const size_class = size_class_of(length, alignment);
     if (size_class >= size_class_count) {
         const block = __allocator_of_alloc_large(
@@ -366,6 +390,9 @@ pub fn __allocator_of_resize(
     return_address: usize,
 ) bool {
     const worker_allocator: *WorkerAllocator = @ptrCast(@alignCast(context));
+    if (worker_allocator.passes_blocks_on) {
+        return worker_allocator.backing_allocator.rawResize(memory, alignment, new_length, return_address);
+    }
     const size_class = size_class_of(memory.len, alignment);
     const new_size_class = size_class_of(new_length, alignment);
     if (size_class >= size_class_count) {
@@ -395,6 +422,9 @@ pub fn __allocator_of_remap(
     return_address: usize,
 ) ?[*]u8 {
     const worker_allocator: *WorkerAllocator = @ptrCast(@alignCast(context));
+    if (worker_allocator.passes_blocks_on) {
+        return worker_allocator.backing_allocator.rawRemap(memory, alignment, new_length, return_address);
+    }
     const size_class = size_class_of(memory.len, alignment);
     const new_size_class = size_class_of(new_length, alignment);
     if (size_class >= size_class_count) {
@@ -432,6 +462,10 @@ pub fn __allocator_of_free(
     assert(worker_allocator.live_block_count > 0);
 
     worker_allocator.live_block_count -= 1;
+    if (worker_allocator.passes_blocks_on) {
+        worker_allocator.backing_allocator.rawFree(memory, alignment, return_address);
+        return;
+    }
     const size_class = size_class_of(memory.len, alignment);
     if (size_class >= size_class_count) {
         __allocator_of_free_large(worker_allocator, memory, alignment, return_address);

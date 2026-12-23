@@ -166,6 +166,7 @@ pub fn finish(rt: *Runtime, list: *UnitList) Value {
 pub fn this_string(rt: *Runtime, call: *const NativeCall, method: []const u8) Thrown!Value {
     if (value_module.is_nullish(call.this)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "String.prototype.");
         errors.append_text(rt, &message, method);
         errors.append_text(rt, &message, " called on null or undefined");
@@ -245,6 +246,7 @@ pub fn is_regexp(rt: *Runtime, value: Value) Thrown!bool {
 //
 pub fn throw_regexp_argument(rt: *Runtime, method: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "First argument to String.prototype.");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " must not be a regular expression");
@@ -261,6 +263,7 @@ pub fn from_code_point(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const number = try conversions.to_number(rt, value);
         if (number != @trunc(number) or number < 0 or number > 0x10FFFF or std.math.isNan(number)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Invalid code point ");
             errors.append_value(rt, &message, try conversions.to_string(rt, value));
             return errors.throw_built(rt, .range_error, &message);
@@ -797,6 +800,7 @@ pub fn normalize(rt: *Runtime, call: *const NativeCall) Thrown!Value {
             compose = false;
         } else if (!string.equals_latin1(rt, form_text, "NFC")) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "The normalization form should be one of NFC, NFD, NFKC, NFKD.");
             return errors.throw_built(rt, .range_error, &message);
         }
@@ -1077,6 +1081,7 @@ pub fn repeat(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const count = try conversions.to_integer_or_infinity(rt, argument(call, 0));
     if (count < 0 or std.math.isInf(count)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid count value: ");
         errors.append_value(rt, &message, try conversions.to_string(rt, value_module.from_number(count)));
         return errors.throw_built(rt, .range_error, &message);

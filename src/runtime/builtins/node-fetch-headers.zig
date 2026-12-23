@@ -525,6 +525,7 @@ pub fn fill(rt: *Runtime, state: Value, headers: Value, init: Value) Thrown!void
             const length = try node_shared.property(rt, header, "length");
             if (!(value_module.is_number(length) and value_module.to_number_unchecked(length) == 2)) {
                 var message: MessageText = .empty;
+                defer message.deinit(runtime_state.system_allocator(rt));
                 webidl.add(rt, &message, "expected name/value pair to be length 2, found ");
                 webidl.add_string(rt, &message, try conversions.to_string(rt, length));
                 webidl.add(rt, &message, ".");

@@ -638,6 +638,7 @@ pub fn __get_global(rt: *Runtime, name: Value) Thrown!Value {
 
 pub fn __throw_not_defined(rt: *Runtime, name: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_key(rt, &message, name);
     errors.append_text(rt, &message, " is not defined");
     return errors.throw_built(rt, .reference_error, &message);

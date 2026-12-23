@@ -625,6 +625,7 @@ fn put(rt: *Runtime, target: Value, name: []const u8, value: Value) Thrown!void 
 //
 fn throw_not_function(rt: *Runtime, expression: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, expression);
     errors.append_text(rt, &message, " is not a function");
     return errors.throw_built(rt, .type_error, &message);
@@ -1754,6 +1755,7 @@ fn get_message(rt: *Runtime, code: Value) Thrown!Value {
         }
         if (expected != 0) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Code: ");
             errors.append_text(rt, &message, entry.code);
             errors.append_text(rt, &message, "; The provided arguments length (0) does not match the required ones (");

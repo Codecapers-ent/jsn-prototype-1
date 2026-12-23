@@ -133,6 +133,7 @@ pub fn create_iter_result(rt: *Runtime, value: Value, done: bool) Value {
 pub fn generator_resume(rt: *Runtime, generator_value: Value, kind: u64, value: Value, method: []const u8) Thrown!Value {
     if (!value_module.is_object(generator_value) or object_layout.class_of(generator_value) != .generator) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Method ");
         errors.append_text(rt, &message, method);
         errors.append_text(rt, &message, " called on incompatible receiver ");
@@ -287,6 +288,7 @@ pub fn yield_delegate(rt: *Runtime, iterable: Value) Thrown!Value {
         }
         if (!value_module.is_object(inner)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Iterator result ");
             errors.append_value(rt, &message, inner);
             errors.append_text(rt, &message, " is not an object");

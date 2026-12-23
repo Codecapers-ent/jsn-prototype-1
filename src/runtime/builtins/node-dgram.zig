@@ -107,6 +107,7 @@ fn state_of(call: *const NativeCall) Value {
 //
 fn throw_read_of(rt: *Runtime, holder: Value, name: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Cannot read properties of ");
     if (holder == null_value) {
         errors.append_text(rt, &message, "null");

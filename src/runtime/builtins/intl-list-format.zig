@@ -139,6 +139,7 @@ pub fn string_list_from_iterable(rt: *Runtime, iterable: Value) Thrown!Value {
         const method = if (value_module.is_nullish(iterable)) undefined_value else try @import("../conversions.zig").get_method(rt, iterable, runtime_state.well_known_symbol(rt, .iterator));
         if (method == undefined_value) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, if (iterable == value_module.null_value) "object" else errors.type_name_of(iterable));
             errors.append_text(rt, &message, " ");
             errors.append_plain_value(rt, &message, iterable);
@@ -154,6 +155,7 @@ pub fn string_list_from_iterable(rt: *Runtime, iterable: Value) Thrown!Value {
         }
         if (!value_module.is_string(next)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Iterable yielded ");
             errors.append_plain_value(rt, &message, next);
             errors.append_text(rt, &message, " which is not a string");

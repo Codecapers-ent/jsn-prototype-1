@@ -262,6 +262,7 @@ pub fn throw_coded(rt: *Runtime, code: []const u8, message: []const u8, input: ?
 pub fn throw_invalid_receiver(rt: *Runtime, class_name: []const u8) Thrown {
     assert(class_name.len > 0);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Receiver must be an instance of class ");
     errors.append_text(rt, &message, class_name);
     return errors.throw_built(rt, .type_error, &message);
@@ -1977,6 +1978,7 @@ pub fn path_of_file_url(rt: *Runtime, url: *const parser.Url, windows: bool) Thr
     const host = url.host orelse "";
     if (host.len > 0 and !windows) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "File URL host must be \"localhost\" or empty on ");
         errors.append_text(rt, &message, platform_name(rt));
         const made = errors.create_error(rt, .type_error, message.items);

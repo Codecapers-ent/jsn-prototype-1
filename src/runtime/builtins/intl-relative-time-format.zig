@@ -188,6 +188,7 @@ fn partition(rt: *Runtime, arena: Allocator, format_object: Value, call: *const 
     defer runtime_state.system_allocator(rt).free(unit_bytes);
     const unit = parse_unit(unit_bytes) orelse {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid unit argument for " ++ owner ++ ".prototype." ++ method ++ "() '");
         errors.append_string(rt, &message, unit_text);
         errors.append_text(rt, &message, "'");

@@ -881,6 +881,7 @@ pub fn params_state_of(rt: *Runtime, state: Value, this: Value) Thrown!Value {
     assert(value_module.is_object(state));
     if (this == undefined_value or this == value_module.null_value) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot read properties of ");
         if (this == undefined_value) {
             errors.append_text(rt, &message, "undefined");
@@ -950,6 +951,7 @@ pub fn type_state_of(
     assert(member.len > 1);
     if (this == undefined_value or this == value_module.null_value) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         if (write) {
             errors.append_text(rt, &message, "Cannot set properties of ");
         } else {
@@ -977,6 +979,7 @@ pub fn type_state_of(
         }
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     if (write) {
         errors.append_text(rt, &message, "Cannot write private member ");
         errors.append_text(rt, &message, member);

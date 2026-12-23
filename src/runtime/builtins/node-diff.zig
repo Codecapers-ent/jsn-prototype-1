@@ -455,6 +455,7 @@ pub fn allocate_v(rt: *Runtime, max_number: f64) Thrown![]i32 {
     const v_length_number = 2 * max_number + 1;
     if (@trunc(v_length_number) < 0) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid typed array length: ");
         errors.append_value(rt, &message, value_module.from_number(v_length_number));
         return errors.throw_built(rt, .range_error, &message);

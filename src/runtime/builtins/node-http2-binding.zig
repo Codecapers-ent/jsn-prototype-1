@@ -18,8 +18,8 @@
 // the socket, the outstanding pings and SETTINGS, the socket's holder; a stream's queue
 // of writes and its onread function. The garbage collector never scans native memory,
 // so every value the Zig records name is also held by a hidden record. When a handle
-// is collected, a FinalizationRegistry the state holds frees its native record, as a
-// weak BaseObject is deleted in node.
+// is collected, the native resource its record keeps frees its native state, as a weak
+// BaseObject is deleted in node.
 //
 // Reading and writing go straight between the session and the socket, as node's
 // Http2Session is a StreamListener of the socket's StreamBase. consume(socket._handle)
@@ -83,6 +83,7 @@ const http2_util = @import("node-http2-util.zig");
 const net = @import("node-net.zig");
 const nghttp2 = @import("node-nghttp2.zig");
 const node_buffer = @import("node-buffer.zig");
+const native_resource = @import("../native-resource.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const object_layout = @import("../object-layout.zig");
@@ -364,6 +365,15 @@ const Session = struct {
     fn counting_allocator(self: *Session) Allocator {
         return .{ .ptr = self, .vtable = &counting_vtable };
     }
+
+    //
+    // Frees what the native state holds when its native resource is released, which the
+    // collector does once the handle and its record are gone, or the runtime when it ends.
+    //
+    pub fn release_native(self: *Session, rt: *Runtime) void {
+        _ = rt;
+        free_session(self);
+    }
 };
 
 //
@@ -450,6 +460,15 @@ const Stream = struct {
     //
     fn is_reading(self: *const Stream) bool {
         return self.flags & stream_state_read_start != 0 and !self.is_paused();
+    }
+
+    //
+    // Frees what the native state holds when its native resource is released, which the
+    // collector does once the handle and its record are gone, or the runtime when it ends.
+    //
+    pub fn release_native(self: *Stream, rt: *Runtime) void {
+        _ = rt;
+        free_stream(self);
     }
 };
 
@@ -2349,15 +2368,18 @@ fn new_stream(session: *Session, id: i32, category: nghttp2.HeadersCategory, opt
     const prototype = node_shared.state_get(rt, state, "http2StreamPrototype") catch return null;
     const handle = object.create_object(rt, prototype);
     const record = net.make_record(rt);
-    const stream = session.gpa.create(Stream) catch net.out_of_memory(rt);
-    stream.* = .{
+    const resource = native_resource.create(rt, Stream, .{
         .session = session,
         .gpa = session.gpa,
         .record = record,
         .handle = handle,
         .id = id,
         .current_headers_category = category,
-    };
+    });
+    const stream = native_resource.get(Stream, resource).?;
+    // The record keeps the native resource, so the stream's native state is freed with the
+    // record once the handle is collected, as a weak BaseObject is deleted in node.
+    net.set_field(rt, record, "native", resource);
     net.set_field_number(rt, record, "address", @floatFromInt(@intFromPtr(stream)));
     net.set_field(rt, record, "handle", handle);
     net.set_field(rt, record, "state", state);
@@ -2369,8 +2391,6 @@ fn new_stream(session: *Session, id: i32, category: nghttp2.HeadersCategory, opt
     net.set_field(rt, record, "userBuffer", undefined_value);
     const records = node_shared.state_get(rt, state, "http2StreamRecords") catch unreachable;
     _ = node_shared.call_weak_map(rt, records, "set", &.{ handle, record }) catch unreachable;
-    const registry = node_shared.state_get(rt, state, "http2StreamRegistry") catch unreachable;
-    _ = registry_register(rt, registry, handle, net.field(rt, record, "address"));
     session.all_streams.put(session.gpa, stream, {}) catch net.out_of_memory(rt);
     stream.async_id = assign_async_id(rt, state, handle, "HTTP2STREAM", provider_http2stream);
     stream.statistics.id = @intCast(id);
@@ -2391,15 +2411,6 @@ fn new_stream(session: *Session, id: i32, category: nghttp2.HeadersCategory, opt
     }
     add_stream(session, stream);
     return stream;
-}
-
-//
-// Calls FinalizationRegistry.prototype.register on `registry` for `target` with `held`.
-//
-fn registry_register(rt: *Runtime, registry: Value, target: Value, held: Value) Value {
-    const prototype = runtime_state.intrinsic(rt, .finalization_registry_prototype);
-    const method = object.get_property(rt, prototype, define.key_of(rt, "register")) catch unreachable;
-    return function.call(rt, method, registry, &.{ target, held }) catch unreachable;
 }
 
 //
@@ -3406,8 +3417,7 @@ fn session_options(rt: *Runtime, state: Value, session_type: i32) SessionOptions
 fn make_session(rt: *Runtime, state: Value, handle: Value, session_type: i32) Thrown!void {
     const gpa = runtime_state.system_allocator(rt);
     const record = net.make_record(rt);
-    const session = gpa.create(Session) catch net.out_of_memory(rt);
-    session.* = .{
+    const resource = native_resource.create(rt, Session, .{
         .rt = rt,
         .state = state,
         .record = record,
@@ -3415,7 +3425,11 @@ fn make_session(rt: *Runtime, state: Value, handle: Value, session_type: i32) Th
         .fields = undefined_value,
         .gpa = gpa,
         .session_type = session_type,
-    };
+    });
+    const session = native_resource.get(Session, resource).?;
+    // The record keeps the native resource, so the session's native state is freed with the
+    // record once the handle is collected, as a weak BaseObject is deleted in node.
+    net.set_field(rt, record, "native", resource);
     net.set_field_number(rt, record, "address", @floatFromInt(@intFromPtr(session)));
     net.set_field(rt, record, "handle", handle);
     net.set_field(rt, record, "state", state);
@@ -3427,8 +3441,6 @@ fn make_session(rt: *Runtime, state: Value, handle: Value, session_type: i32) Th
     net.set_field(rt, record, "streamBufAb", undefined_value);
     const records = try node_shared.state_get(rt, state, "http2SessionRecords");
     _ = try node_shared.call_weak_map(rt, records, "set", &.{ handle, record });
-    const registry = try node_shared.state_get(rt, state, "http2SessionRegistry");
-    _ = registry_register(rt, registry, handle, net.field(rt, record, "address"));
     session.async_id = assign_async_id(rt, state, handle, "HTTP2SESSION", provider_http2session);
     session.statistics.session_type = session_type;
     session.statistics.start_time = hrtime(rt);
@@ -3475,8 +3487,9 @@ fn make_session(rt: *Runtime, state: Value, handle: Value, session_type: i32) Th
 }
 
 //
-// Frees a session's native state once its handle is collected, as ~Http2Session does:
-// its streams lose their session, and the nghttp2 session is freed.
+// Frees what a session's native state holds once its handle is collected, as
+// ~Http2Session does: its streams lose their session, and the nghttp2 session is freed.
+// Its native resource frees the Session itself.
 //
 fn free_session(session: *Session) void {
     var iterator = session.all_streams.keyIterator();
@@ -3491,12 +3504,11 @@ fn free_session(session: *Session) void {
     }
     session.outgoing_storage.deinit(session.gpa);
     session.pending_rst_streams.deinit(session.gpa);
-    const gpa = session.gpa;
-    gpa.destroy(session);
 }
 
 //
-// Frees a stream's native state once its handle is collected.
+// Frees what a stream's native state holds once its handle is collected, and takes it off
+// its session when the session is still there. Its native resource frees the Stream itself.
 //
 fn free_stream(stream: *Stream) void {
     if (stream.session) |session| {
@@ -3508,29 +3520,6 @@ fn free_stream(stream: *Stream) void {
     clear_headers(stream);
     stream.current_headers.deinit(stream.gpa);
     stream.inbound_data_chunks.deinit(stream.gpa);
-    const gpa = stream.gpa;
-    gpa.destroy(stream);
-}
-
-//
-// The cleanup callback of the sessions' FinalizationRegistry: frees the native session
-// whose address it holds.
-//
-fn session_cleanup_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = rt;
-    const address: usize = @intFromFloat(value_module.to_number_unchecked(argument(call, 0)));
-    free_session(@ptrFromInt(address));
-    return undefined_value;
-}
-
-//
-// The cleanup callback of the streams' FinalizationRegistry.
-//
-fn stream_cleanup_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = rt;
-    const address: usize = @intFromFloat(value_module.to_number_unchecked(argument(call, 0)));
-    free_stream(@ptrFromInt(address));
-    return undefined_value;
 }
 
 // -----------------------------------------------------------------------------------
@@ -4487,15 +4476,6 @@ fn make_async_wrap_prototype(rt: *Runtime, state: Value) Value {
 }
 
 //
-// Makes a FinalizationRegistry whose cleanup callback is `body`.
-//
-fn make_registry(rt: *Runtime, state: Value, comptime body: define.NativeBody) Thrown!Value {
-    const constructor = runtime_state.intrinsic(rt, .finalization_registry_constructor);
-    const cleanup = net.make_closure(rt, body, "", 1, state);
-    return function.construct(rt, constructor, &.{cleanup}, constructor);
-}
-
-//
 // Sets up the session handles of internalBinding('http2') as node_http2.cc's Initialize
 // does, and the pieces of internalBinding('stream_wrap') and internalBinding('uv') core.js
 // reads, in the state node-http2.zig shares between the node:http2 files.
@@ -4507,8 +4487,6 @@ pub fn setup_binding(rt: *Runtime, state: Value) Thrown!void {
     node_shared.state_set(rt, state, "http2StreamRecords", try node_shared.make_weak_map(rt));
     node_shared.state_set(rt, state, "http2AsyncIds", try node_shared.make_weak_map(rt));
     node_shared.state_set(rt, state, "http2Providers", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, state, "http2SessionRegistry", try make_registry(rt, state, session_cleanup_body));
-    node_shared.state_set(rt, state, "http2StreamRegistry", try make_registry(rt, state, stream_cleanup_body));
     node_shared.state_set(rt, state, "http2ScopeDepth", int_value(0));
     node_shared.state_set(rt, state, "http2HasPendingException", false_value);
     node_shared.state_set(rt, state, "http2PendingException", undefined_value);

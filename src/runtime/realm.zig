@@ -4,6 +4,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const coroutine = @import("coroutine.zig");
 const heap = @import("heap.zig");
 const intern = @import("intern.zig");
@@ -108,6 +109,10 @@ pub fn create_runtime(platform: *const Platform, stack_base: u64) *Runtime {
     };
     rt.loop_start_nanoseconds = platform_module.monotonic_nanoseconds(&rt.platform);
     system_memory.init_system_memory(&rt.system_memory, &rt.platform);
+    if (builtin.is_test) {
+        // The unit tests check the runtime's memory for leaks as they check their own.
+        system_memory.check_with_debug_allocator(&rt.system_memory, std.testing.allocator);
+    }
     heap.init_heap(&rt.heap);
     __create_runtime_seed(rt);
     for (&rt.names, 0..) |*name, position| {

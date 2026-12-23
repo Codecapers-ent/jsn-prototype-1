@@ -148,6 +148,7 @@ fn is_numeric(style: UnitStyle) bool {
 
 fn throw_invalid_options(rt: *Runtime, options: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Invalid object : ");
     errors.append_plain_value(rt, &message, options);
     return errors.throw_built(rt, .range_error, &message);

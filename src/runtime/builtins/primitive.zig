@@ -81,6 +81,7 @@ pub fn this_primitive(this: Value, class: object_layout.ObjectClass) ?Value {
 //
 pub fn throw_incompatible(rt: *Runtime, method: []const u8, type_name: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " requires that 'this' be a ");
     errors.append_text(rt, &message, type_name);
@@ -185,6 +186,7 @@ pub fn string_iterator_next(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     const this = call.this;
     if (!value_module.is_object(this) or object_layout.class_of(this) != .string_iterator) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Method String Iterator.prototype.next called on incompatible receiver ");
         errors.append_plain_value(rt, &message, this);
         return errors.throw_built(rt, .type_error, &message);
@@ -407,6 +409,7 @@ pub fn bigint_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const number = value_module.to_number_unchecked(primitive);
         if (!std.math.isFinite(number) or @trunc(number) != number) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "The number ");
             errors.append_value(rt, &message, primitive);
             errors.append_text(rt, &message, " cannot be converted to a BigInt because it is not an integer");
@@ -438,12 +441,14 @@ pub fn to_bigint(rt: *Runtime, input: Value) Thrown!Value {
             return converted;
         }
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot convert ");
         errors.append_string(rt, &message, value);
         errors.append_text(rt, &message, " to a BigInt");
         return errors.throw_built(rt, .syntax_error, &message);
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Cannot convert ");
     if (value_module.is_symbol(value)) {
         errors.append_text(rt, &message, "Symbol()");

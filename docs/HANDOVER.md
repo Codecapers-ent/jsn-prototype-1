@@ -12,7 +12,8 @@ As of 22 December 2026:
 - **Batch 5,** of 200 items at Ashley's word, is fe28bf7: non-strict mode for CommonJS modules, described below. Its CI run was green on all 25 jobs, the aarch64 macOS smoke job after six re-runs: the first failed on the http2 ordering race below, and GitHub found no Apple silicon runner for four of the re-runs.
 - **Batch 6,** the start of a batch of 500 at Ashley's word, is 1194fe3, described below: 59 more JavaScript conformance tests and 51 more TypeScript checks, with no loss. Only about 430 items fail in all now, and most of the rest wait on Ashley's calls or on large work (see the next steps), so this part was pushed once batch 5's CI had passed.
 - **Batch 7,** the second part of the batch of 500, is f92a8c6, described below. Its CI failed on Windows, where the new computed `import()` code named a missing module with slashes and read a leading slash for a file, and on Apple silicon macOS, where the http2 example compared an order node on macOS gives either way; 1fedda7, 25a4ac8 and 97394f2 fixed those, and their CI was green on every job but the aarch64 macOS smoke job, which GitHub had no runner for. Batch 6 is 1194fe3, whose CI run was green on all 26 jobs.
-- **Batch 8,** the third part, is the commit that holds this text: node:crypto's Diffie-Hellman, described below.
+- **Batch 8,** the third part, is 3797af2: node:crypto's Diffie-Hellman, described below.
+- **Leak checks,** at Ashley's word on 23 December 2026, are the commit that holds this text, described below: every unit test now runs on Zig's debug allocator, the runtime's and the compiler workers' own memory included, and every leak this found is fixed.
 - **With batch 7:** ESM 933 of 933, Stdlib 909 of 909, Node 1557 of 1685, TypeScript 2256 of 2272 and JavaScript conformance 45132 of 45133, now that the import() tests that need a module compiled at run time count as banned and the legacy features' tests are left out.
 - **Completion with batch 6:** 99.1% (50567 of 51001 checks), up from 98.9% (50457 of 51005) with batch 5. Two checks left the count as banned: `process.dlopen`, which loads a native library, is FFI, and three conformance tests that call the Function constructor through a `_FIXTURE` module they import.
 
@@ -23,6 +24,16 @@ As of 22 December 2026:
 | Node | 1551 of 1685 |
 | JavaScript conformance | 44918 of 45202 |
 | TypeScript | 2256 of 2272 |
+
+### Leak checks: every unit test on the debug allocator
+
+Ashley's rule: every test uses the debug allocator and every leak is fixed. [testing.md](testing.md#every-test-is-checked-for-leaks) explains how the checks work. What changed:
+
+- **The runtime's memory** goes through `std.testing.allocator` in test builds (`system_memory.check_with_debug_allocator`). Before, about 180 runtime test files ran on the runtime's own allocator and every test threw its count of leaked blocks away.
+- **The compiler's workers** pass every block to `std.testing.allocator` in test builds, and the test of `frees_modules` off frees what `compile` leaves through the new `KeptModules`. The compiler tests read the runtime library in each test and free it, and the Intl and platform tests use no arena or page allocator.
+- **Native resources** (`native-resource.zig`, [garbage-collection.md](garbage-collection.md#native-resources)): the collector now frees memory a built-in keeps outside the heap for an object when it frees the object, and the runtime frees every one still live when it ends. Crypto's hash, HMAC and cipher state (the cipher's buffers were never freed), SQLite's databases, statements and sessions, both HTTP/1 parsers, HTTP/2's sessions and streams (whose FinalizationRegistry never ran at shutdown) and a running `GCProfiler` moved onto them.
+- **Messages being built:** every error message a runtime function builds is now freed with `defer` by the function that declared it (about 245 places), so a call that throws halfway through leaks nothing; `throw_built`, `message_value`, webidl's `exception` and `throw_coded_type_error` no longer free the caller's message.
+- **Other leaks fixed:** `node:test`'s string helpers returned a list's items without its capacity, package.json lookup dropped a subpath, fs and zlib checks of a view leaked the copy they made, cipher update and final freed a shorter slice than they allocated, SQLite freed a key list it did not own, zlib's archive entries leaked on a bad entry, fs leaked an option's name in its error, and the `in` operator, v8's serializer and the console tests leaked their texts.
 
 ### Batch 8: Diffie-Hellman
 

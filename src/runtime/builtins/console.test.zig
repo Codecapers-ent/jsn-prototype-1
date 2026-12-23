@@ -397,7 +397,7 @@ test "the Console class makes consoles that write to their own streams" {
     const outcome = test_runtime.call(rt, "console.Console", undef, &.{empty});
     try std.testing.expect(outcome == .thrown);
     const code = try object.get_property(rt, outcome.thrown, define.key_of(rt, "code"));
-    try std.testing.expectEqualStrings("ERR_CONSOLE_WRITABLE_STREAM", text_of(rt, code));
+    try expect_text(rt, "ERR_CONSOLE_WRITABLE_STREAM", code);
     rt.pending_exception = undef;
     // The global console holds the inspector methods and a context of its own.
     const context = try test_runtime.call_value(rt, "console.context", undef, &.{});
@@ -416,12 +416,14 @@ test "the Console class makes consoles that write to their own streams" {
 }
 
 //
-// Returns the text of a string value, for comparing an error code.
+// Checks a string value holds `expected`, for comparing an error code, and frees the text it
+// reads.
 //
-fn text_of(rt: *runtime_state.Runtime, value: value_module.Value) []const u8 {
+fn expect_text(rt: *runtime_state.Runtime, expected: []const u8, value: value_module.Value) !void {
     var text: inspect.Text = .empty;
+    defer text.deinit(runtime_state.system_allocator(rt));
     inspect.append_string_units(rt, &text, value);
-    return text.items;
+    try std.testing.expectEqualStrings(expected, text.items);
 }
 
 //

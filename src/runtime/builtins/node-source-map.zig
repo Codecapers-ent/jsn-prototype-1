@@ -445,6 +445,7 @@ pub fn fields_of(rt: *Runtime, call: *const NativeCall, field: []const u8) Throw
         }
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Cannot read private member #");
     errors.append_text(rt, &message, field);
     errors.append_text(rt, &message, " from an object whose class did not declare it");

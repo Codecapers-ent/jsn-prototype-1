@@ -1799,6 +1799,11 @@ pub const Cipher = struct {
     //
     finished: bool,
     //
+    // Whether deinit has run, so a second call, as the collector's release after an explicit
+    // deinit, does nothing.
+    //
+    deinitialized: bool,
+    //
     // Whether an AES-CCM buffer append ran out of memory during set_aad or
     // update, which return no error. final reports it as OutOfMemory and
     // produces no tag, so the failure cannot pass unnoticed.
@@ -1930,6 +1935,10 @@ pub const Cipher = struct {
     // in no way afterwards.
     //
     pub fn deinit(self: *Cipher) void {
+        if (self.deinitialized) {
+            return;
+        }
+        self.deinitialized = true;
         assert(self.key_length <= 32);
         assert(self.tag_length <= 16 or !cipher_mode_is_aead(self.mode));
         self.aad_buffer.deinit(self.gpa);
@@ -1947,6 +1956,15 @@ pub const Cipher = struct {
             std.crypto.secureZero(Poly1305, poly1305_state[0..1]);
         }
         self.finished = true;
+    }
+
+    //
+    // Frees the Cipher's buffers when the native resource that holds it is released, by the
+    // operation's end or by the collector, as deinit does.
+    //
+    pub fn release_native(self: *Cipher, rt: anytype) void {
+        _ = rt;
+        self.deinit();
     }
 
     //
@@ -2129,6 +2147,7 @@ pub fn cipher_init(
         .data_length = 0,
         .aad_closed = false,
         .finished = false,
+        .deinitialized = false,
         .allocation_failed = false,
         .plaintext_length = null,
         .chain = [_]u8{0} ** 16,

@@ -497,6 +497,7 @@ pub fn instance_state_or_null(
 pub fn throw_private_member(rt: *Runtime, this: Value, member: []const u8) Thrown {
     assert(member.len > 0);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     if (this == undefined_value or this == value_module.null_value) {
         errors.append_text(rt, &message, "Cannot read properties of ");
         if (this == undefined_value) {
@@ -524,6 +525,7 @@ pub fn read_property(rt: *Runtime, target: Value, name: []const u8) Thrown!Value
     assert(name.len > 0);
     if (target == undefined_value or target == value_module.null_value) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot read properties of ");
         if (target == undefined_value) {
             errors.append_text(rt, &message, "undefined");
@@ -555,6 +557,7 @@ pub fn call_named_method(
     const method = try read_property(rt, target, name);
     if (!object.is_callable(method)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, owner);
         errors.append_text(rt, &message, ".");
         errors.append_text(rt, &message, name);
@@ -939,6 +942,7 @@ pub fn bound_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn throw_apply_not_function(rt: *Runtime, value: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Function.prototype.apply was called on ");
     append_apply_value(rt, &message, value);
     errors.append_text(rt, &message, ", which is ");
@@ -1117,6 +1121,7 @@ pub fn validate_async_id(rt: *Runtime, value: Value) Thrown!i64 {
 pub fn throw_invalid_async_id(rt: *Runtime, value: Value) Thrown {
     const constructor = runtime_state.intrinsic(rt, .range_error_constructor);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Invalid triggerAsyncId value: ");
     if (value_module.is_string(value)) {
         errors.append_string(rt, &message, value);
@@ -1353,6 +1358,7 @@ pub fn hook_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn throw_destructure(rt: *Runtime, value: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Cannot destructure property 'init' of '");
     if (value == value_module.null_value) {
         errors.append_text(rt, &message, "object null' as it is null.");
@@ -1369,6 +1375,7 @@ pub fn throw_async_callback(rt: *Runtime, name: []const u8) Thrown {
     assert(name.len > 0);
     const constructor = runtime_state.intrinsic(rt, .type_error_constructor);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "hook.");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, " must be a function");
