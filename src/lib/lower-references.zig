@@ -409,6 +409,33 @@ pub fn compound_operator_function(operator: syntax_tree.AssignmentOperator) []co
 }
 
 //
+// Returns whether `node` is a call standing as an assignment target, `f() = 1`, which the parsers
+// let through as V8 does.
+//
+pub fn is_call_target(function: *const FunctionLowering, node: NodeIndex) bool {
+    return lower_context.node_of(function, node).data == .call_expression;
+}
+
+//
+// Appends code for a call standing as an assignment target, `node`: the call runs, then a
+// ReferenceError with `message` is thrown, as V8 does, before anything is assigned or the value
+// to assign is evaluated.
+//
+pub fn lower_call_target(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    node: NodeIndex,
+    message: []const u8,
+) Allocator.Error!void {
+    assert(is_call_target(function, node));
+    const mark = slot_mark(function);
+    const result = new_slot(function);
+    try lower_expressions.lower_expression(gpa, function, node, result);
+    try lower_context.throw_with_message(gpa, function, "jsn_throw_reference_error", message);
+    release_slots(function, mark);
+}
+
+//
 // Appends code for an assignment expression into `destination`, whose value is the value
 // assigned (or, for a logical assignment that assigns nothing, the target's value).
 //
@@ -418,6 +445,9 @@ pub fn lower_assignment(
     fields: syntax_tree.Assignment,
     destination: ir.Slot,
 ) Allocator.Error!void {
+    if (is_call_target(function, fields.left)) {
+        return lower_call_target(gpa, function, fields.left, "Invalid left-hand side in assignment");
+    }
     const mark = slot_mark(function);
     const value = new_slot(function);
     switch (fields.operator) {
@@ -488,6 +518,13 @@ pub fn lower_update(
     fields: syntax_tree.Update,
     destination: ir.Slot,
 ) Allocator.Error!void {
+    if (is_call_target(function, fields.argument)) {
+        const message = if (fields.is_prefix)
+            "Invalid left-hand side expression in prefix operation"
+        else
+            "Invalid left-hand side expression in postfix operation";
+        return lower_call_target(gpa, function, fields.argument, message);
+    }
     const mark = slot_mark(function);
     const reference = try evaluate_reference(gpa, function, fields.argument);
     const old = new_slot(function);

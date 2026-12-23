@@ -253,6 +253,111 @@ pub fn parse_decorated_class(gpa: Allocator, parser: *Parser) ParseError!NodeInd
 }
 
 //
+// Parses a decorated class expression, `@dec class {}`, with the current token at its first `@`,
+// for parse_primary_or_arrow: the decorators and the class, which parse_class builds with them
+// as build_decorated_class_expression explains.
+//
+pub fn parse_decorated_class_expression(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    assert(is_decorator_start(parser));
+
+    const context_name = parser.class_context_name;
+    parser.class_context_name = null;
+    const decorators_start = parser.tree.nodes.items.len;
+    const decorators = try parse_decorators(gpa, parser);
+    try check_expression_decorators(parser, decorators_start);
+    if (!parser_module.is_keyword(parser, .class)) {
+        return parser_module.fail(
+            parser,
+            parser.current.location,
+            "A decorator must stand before a class or a class element.",
+        );
+    }
+    parser.class_decorators = decorators;
+    parser.class_context_name = context_name;
+    return parse_classes.parse_class(gpa, parser, .expression);
+}
+
+//
+// Refuses a decorator of a class expression read since node `start` that holds `yield` or
+// `await`: build_decorated_class_expression evaluates the decorators in an arrow function, where
+// neither can stand. A function inside such a decorator that holds one is refused too, which only
+// refuses more than it must.
+//
+pub fn check_expression_decorators(parser: *Parser, start: usize) ParseError!void {
+    assert(start <= parser.tree.nodes.items.len);
+    for (parser.tree.nodes.items[start..]) |node| {
+        switch (node.data) {
+            .yield_expression, .await_expression => {
+                return parser_module.fail(
+                    parser,
+                    node.location,
+                    "jsn reads `yield` and `await` in a class expression's decorators not yet. " ++
+                        "Decorate a class declaration instead.",
+                );
+            },
+            else => {},
+        }
+    }
+}
+
+//
+// Builds what a decorated class expression becomes: the `let` build_decorated_class builds for a
+// declaration, in an arrow function called where the class stands, which returns the decorated
+// class, `(() => { let __jsn_decorated_1 = H.prepare(...), C = (class C {...},
+// __jsn_decorated_1.value); return C; })()`. An arrow function keeps `this`, `arguments` and
+// `super` of the code around it. The class keeps its own name, or takes the one a declarator
+// gives it, `context_name`, as NamedEvaluation would name it; a class with neither is refused,
+// since the `let` needs a name. A class that takes a declarator's name binds it in its body, as
+// a class expression with that name would, so its body's references to the name read the
+// decorated class.
+//
+pub fn build_decorated_class_expression(
+    gpa: Allocator,
+    parser: *Parser,
+    class: syntax_tree.Class,
+    class_state: *const ClassState,
+    decorated_class: DecoratedClass,
+    context_name: ?StringReference,
+) ParseError!NodeIndex {
+    const location = decorated_class.location;
+    var named = class;
+    if (named.id == null) {
+        const name = context_name orelse return parser_module.fail(
+            parser,
+            location,
+            "jsn reads decorators on a class expression only with a name yet: give the class a " ++
+                "name, or make it a declaration's value.",
+        );
+        named.id = try build_nodes.build_identifier(gpa, parser, location, name);
+    }
+    const class_name = syntax_tree.node_at(parser.tree, named.id.?).data.identifier;
+    const declaration = try build_decorated_class(gpa, parser, named, class_state, decorated_class);
+    const returned = try build_nodes.build_identifier(gpa, parser, location, class_name);
+    const return_statement = try parser_module.add_node(gpa, parser, location, .{
+        .return_statement = returned,
+    });
+    const body = try parser_module.add_node(gpa, parser, location, .{
+        .block_statement = try __build_list(gpa, parser, &.{ declaration, return_statement }),
+    });
+    const arrow = try parser_module.add_node(gpa, parser, location, .{
+        .arrow_function_expression = .{
+            .params = syntax_tree.empty_node_list,
+            .body = body,
+            .is_async = false,
+            .is_expression = false,
+        },
+    });
+    parser_module.node_pointer(parser, arrow).is_parenthesized = true;
+    return parser_module.add_node(gpa, parser, location, .{
+        .call_expression = .{
+            .callee = arrow,
+            .arguments = syntax_tree.empty_node_list,
+            .is_optional = false,
+        },
+    });
+}
+
+//
 // The export an exported decorated class owes, for parse_module_item to build as the item after
 // the class.
 //

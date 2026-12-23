@@ -14,6 +14,7 @@ const scope_analysis = @import("scope-analysis.zig");
 const lower_context = @import("lower-context.zig");
 const lower_expressions = @import("lower-expressions.zig");
 const lower_patterns = @import("lower-patterns.zig");
+const lower_references = @import("lower-references.zig");
 const lower_statements = @import("lower-statements.zig");
 
 const assert = std.debug.assert;
@@ -92,6 +93,28 @@ pub fn lower_for_of(
         kind = .async_values;
     }
     try lower_for_each(gpa, function, node, fields.left, fields.right, fields.body, kind);
+}
+
+//
+// Appends code that gives `value` to the left side `target` of a for-in or for-of loop: binds or
+// assigns its pattern, or, for a call standing there, `for (f() of a)`, runs the call and throws
+// V8's ReferenceError.
+//
+pub fn bind_target(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    target: ForEachTarget,
+    value: ir.Slot,
+) Allocator.Error!void {
+    if (lower_references.is_call_target(function, target.pattern)) {
+        return lower_references.lower_call_target(
+            gpa,
+            function,
+            target.pattern,
+            "Invalid left-hand side in for-loop",
+        );
+    }
+    try lower_patterns.bind_pattern(gpa, function, target.pattern, value, target.mode);
 }
 
 //
@@ -190,7 +213,7 @@ pub fn lower_for_each(
         };
         try lower_statements.lower_using_region(gpa, function, first_await, iteration, __lower_using_iteration);
     } else {
-        try lower_patterns.bind_pattern(gpa, function, target.pattern, value, target.mode);
+        try bind_target(gpa, function, target, value);
         try lower_statements.lower_statement(gpa, function, body);
     }
     try jump(gpa, function, step_label);
@@ -248,7 +271,7 @@ pub fn __lower_using_iteration(
     iteration: UsingIteration,
 ) Allocator.Error!void {
     try lower_statements.__lower_variable_declaration_add_using(gpa, function, iteration.kind, iteration.value);
-    try lower_patterns.bind_pattern(gpa, function, iteration.target.pattern, iteration.value, iteration.target.mode);
+    try bind_target(gpa, function, iteration.target, iteration.value);
     try lower_statements.lower_statement(gpa, function, iteration.body);
 }
 

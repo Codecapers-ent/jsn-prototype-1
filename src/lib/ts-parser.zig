@@ -18,6 +18,7 @@ const tokenizer_module = @import("tokenizer.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_import_aliases = @import("ts-parse-import-aliases.zig");
 const parse_decorators = @import("ts-parse-decorators.zig");
+const parse_elision = @import("ts-parse-elision.zig");
 const parse_modules = @import("ts-parse-modules.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
@@ -424,6 +425,13 @@ pub const Parser = struct {
     class_decorators: ?NodeIndex = null,
 
     //
+    // The name a declarator gives the class expression that starts its initializer, as
+    // note_class_name in ts-parse-statements.zig notes it, or null. parse_class takes it and sets
+    // it back to null.
+    //
+    class_context_name: ?StringReference = null,
+
+    //
     // How many decorated classes the module has, which ts-parse-decorators.zig names each one's
     // state after: `__jsn_decorated_1` and on.
     //
@@ -466,6 +474,12 @@ pub const Parser = struct {
     // How many tokens the parser has read from the tokenizer since peek_at last read one.
     //
     reads_since_lookahead: u32 = 0,
+
+    //
+    // The import aliases, import bindings and references ts-parse-elision.zig keeps to decide
+    // what the TypeScript compiler leaves out of its JavaScript.
+    //
+    elision: parse_elision.ElisionState = .{},
 };
 
 //
@@ -527,7 +541,20 @@ pub fn deinit_parser(gpa: Allocator, parser: *Parser) void {
     parser.parameter_properties.deinit(gpa);
     parser.labels.deinit(gpa);
     parser.line_starts.deinit(gpa);
+    parser.elision.deinit(gpa);
     parse_scopes.deinit_scope_state(gpa, &parser.scope_state);
+}
+
+//
+// Finishes the module once parse_module_item has returned null, as finish_elision in
+// ts-parse-elision.zig explains: it turns each import alias the TypeScript compiler leaves out
+// into an empty statement and returns the import declarations none of whose bindings is read as
+// a value, which the compiler leaves out when the module they name does not exist. The tree must
+// still hold every item of the module. The result is owned by the parser.
+//
+pub fn finish_module(gpa: Allocator, parser: *Parser) ParseError![]const parse_elision.ErasableImport {
+    assert(parser.current.kind == .end_of_file);
+    return parse_elision.finish_elision(gpa, parser);
 }
 
 //
@@ -1049,6 +1076,7 @@ pub fn parse_identifier_reference(gpa: Allocator, parser: *Parser) ParseError!No
     if (parser.records_references > 0) {
         try record_reference(gpa, parser, node);
     }
+    try parse_elision.note_reference(gpa, parser, syntax_tree.string_bytes(parser.tree, name));
     return node;
 }
 

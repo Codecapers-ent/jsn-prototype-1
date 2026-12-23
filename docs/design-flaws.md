@@ -219,7 +219,7 @@ new EventEmitter().emit("error", "lost") // throws: Unhandled error. ('lost')
 
 ### Whether an import is erased depends on the tool
 
-**Problem.** tsc erases an import whose bindings are only used as types, so the module it names is never loaded, unless `verbatimModuleSyntax` is set. node's type stripping and jsn keep the import, so the module loads and its side effects run. `import { type A } from "m"` is erased by tsc and kept by node, which loads `m` for nothing. So the same file runs a module's top-level code under one tool and not under another. jsn erases an import whose named bindings are all marked `type` in `__parse_import_declaration_clause` in `ts-parse-modules.zig`, and keeps every other import.
+**Problem.** tsc erases an import whose bindings are only used as types, so the module it names is never loaded, unless `verbatimModuleSyntax` is set. node's type stripping and jsn keep the import, so the module loads and its side effects run. `import { type A } from "m"` is erased by tsc and kept by node, which loads `m` for nothing. So the same file runs a module's top-level code under one tool and not under another. jsn erases an import whose named bindings are all marked `type` in `__parse_import_declaration_clause` in `ts-parse-modules.zig`, and an import none of whose bindings is read as a value only when the module it names does not exist, where node fails and tsc's JavaScript runs (`__compile_erase_missing_imports` in `compiler.zig`), and keeps every other import.
 
 **Fix.** Require `import type` for an import that brings in only types, and refuse an import whose bindings are only used as types, as `verbatimModuleSyntax` does, so every tool loads the same modules.
 

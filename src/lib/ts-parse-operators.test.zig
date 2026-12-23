@@ -1184,6 +1184,45 @@ test "parse_assignment_expression" {
     );
 }
 
+test "parse_assignment_expression reads a call as the target of `=` and `+=`, not of `&&=`" {
+    try expect_parse(
+        "(f()) = b",
+        setup_module,
+        parse_assignment_expression_with_in,
+        \\AssignmentExpression operator==
+        \\  left: CallExpression
+        \\    callee: Identifier f
+        \\  right: Identifier b
+    );
+    try expect_parse(
+        "f(a) += b",
+        setup_module,
+        parse_assignment_expression_with_in,
+        \\AssignmentExpression operator=+=
+        \\  left: CallExpression
+        \\    callee: Identifier f
+        \\    arguments:
+        \\      Identifier a
+        \\  right: Identifier b
+    );
+    try expect_parse_error(
+        "f() &&= b",
+        setup_module,
+        parse_assignment_expression_with_in,
+        1,
+        1,
+        "This expression cannot be assigned to.",
+    );
+    try expect_parse_error(
+        "[f()] = b",
+        setup_module,
+        parse_assignment_expression_with_in,
+        1,
+        2,
+        "This expression cannot be assigned to.",
+    );
+}
+
 test "parse_assignment_expression_cover" {
     try expect_parse(
         "{a = 1}",
@@ -1914,8 +1953,16 @@ test "parse_unary_expression" {
         4,
         "This expression cannot be assigned to.",
     );
-    try expect_parse_error(
+    try expect_parse(
         "a()++",
+        setup_module,
+        parse_unary_expression_with_in,
+        \\UpdateExpression operator=++
+        \\  argument: CallExpression
+        \\    callee: Identifier a
+    );
+    try expect_parse_error(
+        "a?.b()++",
         setup_module,
         parse_unary_expression_with_in,
         1,
@@ -2496,13 +2543,13 @@ test "__parse_unary_expression_postfix" {
         \\UpdateExpression operator=++
         \\  argument: Identifier a
     );
-    try expect_parse_error(
+    try expect_parse(
         "a()++",
         setup_module,
         parse_postfix_after_left_hand_side,
-        1,
-        1,
-        "This expression cannot be assigned to.",
+        \\UpdateExpression operator=++
+        \\  argument: CallExpression
+        \\    callee: Identifier a
     );
     try expect_parse_error(
         "eval++",
@@ -2837,13 +2884,11 @@ test "__parse_binary_operators_type_operator erases `as T`, `as const` and `sati
         type_operator_after_identifier,
         "Identifier a",
     );
-    try expect_parse_error(
+    try expect_parse(
         "a satisfies const",
         setup_module,
         type_operator_after_identifier,
-        1,
-        13,
-        "This reserved word cannot name a type.",
+        "Identifier a",
     );
     try expect_parse_error(
         "a as ;",

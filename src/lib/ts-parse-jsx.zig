@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const parse_elision = @import("ts-parse-elision.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_operators = @import("ts-parse-operators.zig");
 const syntax_tree = @import("syntax-tree.zig");
@@ -180,6 +181,7 @@ pub fn build_dotted_reference(
     if (parser.records_references > 0) {
         try parser_module.record_reference(gpa, parser, reference);
     }
+    try parse_elision.note_reference(gpa, parser, first);
     while (parts.next()) |part| {
         if (part.len == 0) {
             return parser_module.fail(parser, location, "Expected a name here.");

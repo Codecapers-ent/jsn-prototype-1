@@ -182,9 +182,12 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
 
     const location = parser.current.location;
     const nodes_start = parser.tree.nodes.items.len;
-    // The class's own decorators, taken now so that a class inside this one has none.
+    // The class's own decorators, taken now so that a class inside this one has none, and the
+    // name a declarator gives it, taken for the same reason.
     const class_decorators = parser.class_decorators;
     parser.class_decorators = null;
+    const context_name = parser.class_context_name;
+    parser.class_context_name = null;
     try parser_module.advance(gpa, parser);
     // All of a class, its name and heritage included, is strict mode code.
     const was_strict = parser.context.is_strict;
@@ -213,8 +216,10 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
         }
     }
     // A class declaration records the references to its name, which a decorated class's turn
-    // into the decorated class.
-    const records = kind == .declaration and id != null;
+    // into the decorated class, and so does a class expression with a name of its own or one a
+    // declarator gives it, which may turn out to be decorated.
+    const records = (kind == .declaration and id != null) or
+        (kind == .expression and (id != null or context_name != null));
     var references_start: u32 = 0;
     if (records) {
         references_start = build_nodes.begin_recording(parser);
@@ -255,7 +260,11 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
         }
         var decorators: ?NodeIndex = null;
         if (parse_decorators.is_decorator_start(parser)) {
+            const decorators_start = parser.tree.nodes.items.len;
             decorators = try parse_decorators.parse_decorators(gpa, parser);
+            if (kind == .expression) {
+                try parse_decorators.check_expression_decorators(parser, decorators_start);
+            }
         }
         class_state.accessor_storage = null;
         class_state.accessor_getter = null;
@@ -297,6 +306,21 @@ pub fn parse_class(gpa: Allocator, parser: *Parser, kind: ClassKind) ParseError!
         .source_end = parser.previous_end,
     };
     if (class_decorators != null or class_state.decorated.items.len > 0) {
+        if (kind == .expression) {
+            return parse_decorators.build_decorated_class_expression(
+                gpa,
+                parser,
+                class,
+                &class_state,
+                .{
+                    .class_decorators = class_decorators,
+                    .location = location,
+                    .references_start = references_start,
+                    .depth = depth,
+                },
+                context_name,
+            );
+        }
         if (kind != .declaration) {
             return parser_module.fail(
                 parser,

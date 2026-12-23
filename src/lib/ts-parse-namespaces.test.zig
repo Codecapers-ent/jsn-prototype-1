@@ -409,6 +409,25 @@ test "parse_namespace_statement nests each name of a dotted name" {
     );
 }
 
+test "parse_namespace_statement declares a dotted namespace's name after a long body" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    // The body adds many strings to the tree, which moves them, so the name must be read again
+    // before it is declared.
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(gpa);
+    try source.appendSlice(gpa, "namespace M6.A { export enum Color { Red } ");
+    var index: u32 = 0;
+    while (index < 200) : (index += 1) {
+        try source.print(gpa, "export var long_name_number_{d} = {d}; ", .{ index, index });
+    }
+    try source.appendSlice(gpa, "}");
+    try init_test_parser(gpa, &test_parser, source.items);
+    defer deinit_test_parser(gpa, &test_parser);
+    _ = try parse_namespaces.parse_namespace_statement(gpa, &test_parser.parser);
+    try expect(parse_scopes.is_declared_in_current_scope(&test_parser.parser, "M6"));
+}
+
 test "parse_namespace_statement merges with a name the scope declares" {
     const gpa = std.testing.allocator;
     var buffer: [4096]u8 = undefined;
@@ -626,6 +645,34 @@ test "parse_namespace_element counts what runs code and collects exported names"
     );
 }
 
+test "parse_namespace_element counts a function's overload signature as running code" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    try expectEqualStrings(
+        "[empty_statement] 1 |",
+        try parse_elements_source(gpa, "function foo();", &buffer),
+    );
+    try expectEqualStrings(
+        "[empty_statement] 1 |",
+        try parse_elements_source(gpa, "async function foo();", &buffer),
+    );
+    try expectEqualStrings(
+        "[empty_statement] 1 |",
+        try parse_elements_source(gpa, "export function foo();", &buffer),
+    );
+}
+
+test "parse_namespace_element declares no variable for an exported one, so a class can share its name" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    const result = try parse_elements_source(
+        gpa,
+        "export class Point {} export var Point = 1; export const Q = 2; class Q {}",
+        &buffer,
+    );
+    try expect(std.mem.endsWith(u8, result, " 4 Point Q | Point"));
+}
+
 test "parse_namespace_element reads import aliases, exported or not" {
     const gpa = std.testing.allocator;
     var buffer: [4096]u8 = undefined;
@@ -635,7 +682,7 @@ test "parse_namespace_element reads import aliases, exported or not" {
                 "N",
                 "b",
                 "member_expression{ object=identifier:A property=identifier:C }",
-            ), " ") ++ "] 2 b |",
+            ), " ") ++ "] 1 b |",
         try parse_elements_source(gpa, "import a = A; export import b = A.C;", &buffer),
     );
 }

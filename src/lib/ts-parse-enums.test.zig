@@ -479,10 +479,41 @@ test "parse_enum_member reads names, strings and strings in brackets" {
     try expectEqual(.end_of_file, parser.current.kind);
 }
 
-test "parse_enum_member refuses a number, a computed name and an unclosed bracket" {
+test "parse_enum_member reads a number as a name, as TypeScript's parser does" {
+    const gpa = std.testing.allocator;
+    var test_parser: TestParser = undefined;
+    try init_test_parser(gpa, &test_parser, "1 = 2");
+    defer deinit_test_parser(gpa, &test_parser);
+    const parser = &test_parser.parser;
+
+    const member = try parse_enums.parse_enum_member(gpa, parser);
+    try expectEqualStrings("1", syntax_tree.string_bytes(&test_parser.tree, member.name));
+    try expect(member.is_numeric);
+    try expect_tree(&test_parser, member.initializer.?, "numeric_literal:2");
+}
+
+test "build_enum_body keys a member named by an empty string with that string" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    const body = try build_body_source(gpa, "{ \"\" }", false, &buffer);
+    try expect(std.mem.indexOf(u8, body, "property=string_literal: is_computed") != null);
+}
+
+test "build_enum_body keys a member named by a number with that number" {
+    const gpa = std.testing.allocator;
+    var buffer: [4096]u8 = undefined;
+    try expectEqualStrings(
+        "[expression_statement(assignment_expression{ operator== left=member_expression{ " ++
+            "object=identifier:E property=assignment_expression{ operator== " ++
+            "left=member_expression{ object=identifier:E property=numeric_literal:1 " ++
+            "is_computed } right=numeric_literal:0 } is_computed } right=numeric_literal:1 })]",
+        try build_body_source(gpa, "{ 1 }", false, &buffer),
+    );
+}
+
+test "parse_enum_member refuses a computed name and an unclosed bracket" {
     const gpa = std.testing.allocator;
     const cases = [_]struct { source: []const u8, column: u64 }{
-        .{ .source = "1", .column = 1 },
         .{ .source = "[1]", .column = 2 },
         .{ .source = "[\"a\"", .column = 5 },
         .{ .source = "A = ", .column = 5 },

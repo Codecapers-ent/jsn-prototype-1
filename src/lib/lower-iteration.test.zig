@@ -224,3 +224,21 @@ test "__lower_for_each_iteration_scope does nothing for a plain name kept in a s
         \\
     );
 }
+
+test "bind_target runs a call standing as the left side and throws V8's ReferenceError" {
+    const gpa = std.testing.allocator;
+    var fixture: FunctionFixture = undefined;
+    // `for (f() of a)` is TypeScript's to read; the tree's left side is moved to the call here.
+    try fixture_module.init_function_fixture(gpa, "function f() {} let k; f(); for (k of []) ;\n", &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    const tree = &fixture.parsed.tree;
+    const call = fixture_module.expression(&fixture, 2);
+    const loop = fixture_module.top_item(&fixture, 3);
+    tree.nodes.items[loop].data.for_of_statement.left = call;
+    const fields = tree.nodes.items[loop].data.for_of_statement;
+    try lower_iteration.lower_for_of(gpa, &fixture.function, loop, fields);
+    const text = try fixture_module.finish_text(gpa, &fixture);
+    defer gpa.free(text);
+    try expect(std.mem.indexOf(u8, text, "jsn_call") != null);
+    try expect(std.mem.indexOf(u8, text, "jsn_throw_reference_error") != null);
+}

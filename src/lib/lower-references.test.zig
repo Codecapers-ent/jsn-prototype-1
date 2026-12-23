@@ -637,3 +637,79 @@ test "non-strict code writes and deletes with the non-strict runtime functions" 
         \\
     );
 }
+
+//
+// Lowers the assignment or update that is the expression of the last statement of `source`
+// after `retarget` has moved a call of the tree into its target, as the TypeScript parser reads
+// `f() = x` and `f()++`, and returns the text of the function, owned by the caller.
+//
+fn call_target_text(
+    gpa: Allocator,
+    source: []const u8,
+    comptime retarget: fn (*syntax_tree.Tree, NodeIndex) void,
+    comptime lower: fn (Allocator, *FunctionLowering, NodeIndex, ir.Slot) Allocator.Error!void,
+) ![]u8 {
+    var fixture: FunctionFixture = undefined;
+    try fixture_module.init_function_fixture(gpa, source, &fixture);
+    defer fixture_module.deinit_function_fixture(gpa, &fixture);
+    const items = fixture.parsed.items.items.len;
+    const node = fixture_module.expression(&fixture, items - 1);
+    retarget(&fixture.parsed.tree, node);
+    const destination = lower_context.new_slot(&fixture.function);
+    try lower(gpa, &fixture.function, node, destination);
+    return fixture_module.finish_text(gpa, &fixture);
+}
+
+//
+// Swaps the sides of the assignment `node`, `x = f()`, so its target is the call.
+//
+fn swap_assignment(tree: *syntax_tree.Tree, node: NodeIndex) void {
+    const fields = &tree.nodes.items[node].data.assignment_expression;
+    const left = fields.left;
+    fields.left = fields.right;
+    fields.right = left;
+}
+
+//
+// Makes the update `node`'s argument the call that the sequence `f(), x++` holds before it.
+//
+fn call_into_update(tree: *syntax_tree.Tree, node: NodeIndex) void {
+    const sequence = tree.nodes.items[node].data.sequence_expression;
+    const call = tree.extra.items[sequence.start];
+    const update = tree.extra.items[sequence.start + 1];
+    tree.nodes.items[update].data.update_expression.argument = call;
+}
+
+//
+// Calls lower_update on the update that is the second expression of the sequence `node`.
+//
+fn __lower_sequence_update(
+    gpa: Allocator,
+    function: *FunctionLowering,
+    node: NodeIndex,
+    destination: ir.Slot,
+) Allocator.Error!void {
+    const sequence = lower_context.node_of(function, node).data.sequence_expression;
+    const update = function.module.tree.extra.items[sequence.start + 1];
+    const fields = lower_context.node_of(function, update).data.update_expression;
+    try lower_references.lower_update(gpa, function, fields, destination);
+}
+
+test "lower_assignment runs a call target and throws V8's ReferenceError before the value" {
+    const gpa = std.testing.allocator;
+    const text = try call_target_text(gpa, "let x; function f() {} x = f();\n", swap_assignment, __lower_assignment_node);
+    defer gpa.free(text);
+    const call_at = std.mem.indexOf(u8, text, "jsn_call") orelse return error.TestExpectedCall;
+    const throw_at = std.mem.indexOf(u8, text, "jsn_throw_reference_error") orelse return error.TestExpectedThrow;
+    try expect(call_at < throw_at);
+    try expect(std.mem.indexOf(u8, text, "] = ") == null);
+}
+
+test "lower_update runs a call target and throws V8's ReferenceError" {
+    const gpa = std.testing.allocator;
+    const text = try call_target_text(gpa, "let x; function f() {} f(), x++;\n", call_into_update, __lower_sequence_update);
+    defer gpa.free(text);
+    try expect(std.mem.indexOf(u8, text, "jsn_call") != null);
+    try expect(std.mem.indexOf(u8, text, "jsn_throw_reference_error") != null);
+    try expect(std.mem.indexOf(u8, text, "jsn_increment") == null);
+}

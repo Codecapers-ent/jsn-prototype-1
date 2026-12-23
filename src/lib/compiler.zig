@@ -32,6 +32,7 @@ const target_module = @import("target.zig");
 const tokenizer_module = @import("tokenizer.zig");
 const ts_parser_module = @import("ts-parser.zig");
 const ts_parse_decorators = @import("ts-parse-decorators.zig");
+const ts_parse_elision = @import("ts-parse-elision.zig");
 const worker_allocator_module = @import("worker-allocator.zig");
 
 const assert = std.debug.assert;
@@ -2332,6 +2333,70 @@ pub fn __compile_load_file_parse_typescript(
         assert(item < tree.nodes.items.len);
         try items.append(gpa, item);
     }
+    const erasable = try ts_parser_module.finish_module(gpa, &parser);
+    try __compile_erase_missing_imports(gpa, tree, import_context, erasable);
+}
+
+//
+// Leaves out each import declaration of `erasable`, none of whose bindings the TypeScript module
+// reads as a value, when the module it names does not exist: it turns the declaration into an
+// empty statement in `tree` and drops its module request from the imports of the load result.
+// The TypeScript compiler leaves such an import out of its JavaScript whether the module exists
+// or not, but node runs a TypeScript file's imports as written, and loads a module that exists
+// for its side effects, so jsn keeps those and leaves out only the ones node would fail on, as
+// docs/language.md explains.
+//
+pub fn __compile_erase_missing_imports(
+    gpa: Allocator,
+    tree: *syntax_tree.Tree,
+    import_context: *ImportContext,
+    erasable: []const ts_parse_elision.ErasableImport,
+) Allocator.Error!void {
+    const imports = &import_context.load_result.imports;
+    for (erasable) |declaration| {
+        assert(declaration.node < tree.nodes.items.len);
+        var index: usize = 0;
+        while (index < imports.items.len) : (index += 1) {
+            const found = imports.items[index];
+            const location = found.location;
+            if (found.is_dynamic or location.line != declaration.specifier_location.line or
+                location.column != declaration.specifier_location.column)
+            {
+                continue;
+            }
+            if (try __compile_module_exists(gpa, import_context.worker_settings, found.path)) {
+                break;
+            }
+            tree.nodes.items[declaration.node].data = .empty_statement;
+            gpa.free(found.path);
+            _ = imports.orderedRemove(index);
+            break;
+        }
+    }
+}
+
+//
+// Returns whether the module at `path`, as the resolver gave it, exists: a built-in module, or a
+// file that opens, readable or not.
+//
+pub fn __compile_module_exists(
+    gpa: Allocator,
+    worker_settings: *const WorkerSettings,
+    path: []const u8,
+) Allocator.Error!bool {
+    assert(path.len > 0);
+    if (node_modules.native_of(path) != null or node_modules.is_builtin_path(path)) {
+        return true;
+    }
+    const file_opener = worker_settings.file_opener;
+    var buffer: [64]u8 = undefined;
+    const reader = open_module(file_opener, gpa, path, &buffer) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.FileNotFound => return false,
+        error.FileUnreadable => return true,
+    };
+    close_module(file_opener, gpa, path, reader);
+    return true;
 }
 
 //

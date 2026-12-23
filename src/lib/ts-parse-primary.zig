@@ -16,6 +16,7 @@ const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
 const parser_module = @import("ts-parser.zig");
 const parse_classes = @import("ts-parse-classes.zig");
+const parse_decorators = @import("ts-parse-decorators.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_member_call = @import("ts-parse-member-call.zig");
 const parse_operators = @import("ts-parse-operators.zig");
@@ -106,6 +107,7 @@ pub fn parse_primary_or_arrow(
         .left_bracket => return parse_array_literal(gpa, parser),
         .left_brace => return parse_object_literal(gpa, parser),
         .left_parenthesis => return parse_parenthesized_or_arrow(gpa, parser, can_be_arrow),
+        .at => return parse_decorators.parse_decorated_class_expression(gpa, parser),
         else => {
             return parser_module.fail(parser, location, "Expected an expression here.");
         },

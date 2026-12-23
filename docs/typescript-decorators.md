@@ -74,9 +74,22 @@ In TypeScript's output the class's name inside the body, in a method or a static
 
 The helpers are an internal module, which a program cannot name. `parse_module_specifier` in `ts-parse-modules.zig` refuses every `node:internal/` specifier a TypeScript module's own code names, and `__compile_allows_typescript_import` lets a TypeScript module's static import of the helpers through, which only the parser writes.
 
+## Decorated class expressions
+
+A decorated class expression, `const C = @d class {}`, or a class expression with a decorated element, is built by `build_decorated_class_expression` in `ts-parse-decorators.zig` into the same `let` a declaration gets, inside an arrow function called where the class stands, which returns the class:
+
+```js
+const C = (() => {
+    let __jsn_decorated_1 = H.prepare([d], []), C = (class C { ... }, __jsn_decorated_1.value);
+    return C;
+})();
+```
+
+An arrow function keeps the `this`, `arguments` and `super` of the code around it. `parse_decorated_class_expression` reads the decorators at an `@` where an expression starts, from `parse_primary_or_arrow` in `ts-parse-primary.zig`. The `let` needs a name: the class's own, or the one a declarator gives it, as ECMA-262's NamedEvaluation names an anonymous class that is the initializer of `let`, `const`, `var` or `using`. `note_class_name` in `ts-parse-statements.zig` notes the declarator's name in the parser's `class_context_name` when `@` or `class` starts its initializer, and `parse_class` takes it. A class that takes a declarator's name binds it in its body, as a class expression of that name would, so its references to the name read the decorated class, and parse_class records those references for a class expression with a name. A decorated anonymous class anywhere else, such as an argument, is refused, and so is `yield` or `await` in a class expression's decorators, which `check_expression_decorators` finds, since the arrow function cannot hold them.
+
 ## What jsn does not do yet
 
-The parser refuses decorators on a default exported class with no name, `export default @d class {}`, which TypeScript names `default_1`, and on a class expression, on an element with a computed name or a number for a name, and on a decorated private method, getter or setter that uses `super`. A decorator before a constructor's parameter is TypeScript's experimental kind, which needs `experimentalDecorators`; jsn erases it, and does not read the experimental decorators at all.
+The parser refuses decorators on a default exported class with no name, `export default @d class {}`, which TypeScript names `default_1`, on an anonymous class expression that no declarator names, on `yield` and `await` in a class expression's decorators, on an element with a computed name or a number for a name, and on a decorated private method, getter or setter that uses `super`. A decorator before a constructor's parameter is TypeScript's experimental kind, which needs `experimentalDecorators`; jsn erases it, and does not read the experimental decorators at all.
 
 ## Where jsn differs from tsc
 

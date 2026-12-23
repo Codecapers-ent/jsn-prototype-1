@@ -11,6 +11,7 @@
 //
 
 const std = @import("std");
+const parse_operators = @import("ts-parse-operators.zig");
 const parse_parameter_properties = @import("ts-parse-parameter-properties.zig");
 const parse_type_declarations = @import("ts-parse-type-declarations.zig");
 const parser_module = @import("ts-parser.zig");
@@ -366,12 +367,24 @@ pub fn parse_template_literal_type(gpa: Allocator, parser: *Parser) ParseError!v
 
 //
 // Parses a type reference, the name of a type such as `string` or `Map` with its type arguments
-// if any, and erases it. No line break comes before the `<` of the arguments.
+// if any, and erases it. No line break comes before the `<` of the arguments. The first name may
+// be a reserved word, `x: break`, as TypeScript's parseTypeReference reads its name with
+// parseIdentifierName: its checker reports that no such type exists, but its compiler erases the
+// type and makes the JavaScript.
 //
 pub fn parse_type_reference(gpa: Allocator, parser: *Parser) ParseError!void {
     assert(parser.current.location.line >= 1);
 
-    try parse_type_name(gpa, parser);
+    if (parser.current.kind == .identifier and
+        tokenizer_module.is_reserved_word(parser.current.keyword))
+    {
+        try parser_module.advance(gpa, parser);
+        while (try parser_module.eat(gpa, parser, .period)) {
+            _ = try parser_module.expect(gpa, parser, .identifier, "Expected a name here.");
+        }
+    } else {
+        try parse_type_name(gpa, parser);
+    }
     if (parser.current.kind == .less and !parser.current.newline_before) {
         try parse_type_arguments(gpa, parser);
     }
@@ -620,8 +633,8 @@ pub fn __parse_function_type_rest(gpa: Allocator, parser: *Parser) ParseError!vo
 
 //
 // Parses the parameters of a signature, between `(` and `)`, and erases them. Each parameter is
-// optional modifiers, which skip_signature_modifiers erases, an optional `...`, a name, `this` or a pattern, an optional `?` and an optional type
-// annotation. A pattern reads like an object or tuple type, so each parameter is read as a type.
+// optional modifiers, which skip_signature_modifiers erases, an optional `...`, a name, `this` or
+// a pattern, an optional `?`, an optional type annotation and an optional initializer. A pattern reads like an object or tuple type, so each parameter is read as a type.
 // Returns whether the parameters could also be a parenthesized type: one type with nothing else.
 //
 pub fn parse_signature_parameters(gpa: Allocator, parser: *Parser) ParseError!bool {
@@ -668,6 +681,19 @@ pub fn __parse_signature_parameters_one(gpa: Allocator, parser: *Parser) ParseEr
     }
     if (parser.current.kind == .colon) {
         try parse_type_annotation(gpa, parser);
+        is_type = false;
+    }
+    // TypeScript's parseParameter reads an initializer in a signature too, `(x = 1);` in an
+    // interface, and its checker reports it, so the compiler still erases the signature. A type
+    // adds no node to the tree, so the nodes the initializer added are taken out again.
+    if (try parser_module.eat(gpa, parser, .equal)) {
+        const node_count = parser.tree.nodes.items.len;
+        const extra_count = parser.tree.extra.items.len;
+        const reference_count = parser.references.items.len;
+        _ = try parse_operators.parse_assignment_expression(gpa, parser, true);
+        parser.tree.nodes.shrinkRetainingCapacity(node_count);
+        parser.tree.extra.shrinkRetainingCapacity(extra_count);
+        parser.references.shrinkRetainingCapacity(reference_count);
         is_type = false;
     }
     assert(parser.current.kind != .colon);
