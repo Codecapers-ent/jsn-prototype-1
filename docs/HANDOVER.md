@@ -16,6 +16,7 @@ As of 22 December 2026:
 - **Leak checks,** at Ashley's word on 23 December 2026, are 3a2bd32, described below: every unit test now runs on Zig's debug allocator, the runtime's and the compiler workers' own memory included, and every leak this found is fixed. Its CI passed every job that ran; GitHub found no runner for the two aarch64 macOS jobs, which were re-run.
 - **Batch 9,** pushed when the leaks were fixed, is node:crypto's ECDH and the parallel hook runner, described below, with the release build overlapping the other hook targets and two rules Ashley gave on 23 December 2026, now in CLAUDE.md: use the Zig standard library or an unmodified third-party library compatible with node, or else port the original code faithfully, never code written to match; and ship one self-contained binary.
 - **Dropped at Ashley's word on 23 December 2026, to pick up later:** the move to OpenSSL, the rest of node:crypto, TLS and node:inspector. See [Dropped, to pick up later](#dropped-to-pick-up-later). Still to do for 100%: the v8 profiler (6 items), `process.report` (1), WebSocket (2), the 16 TypeScript checks and the conformance test.
+- **TypeScript checks,** at Ashley's word on 23 December 2026, are the commit that holds this text, described below: 2271 of 2272 TypeScript checks pass locally, up from 2256. The one left, `es2020IntlAPIs`, needs locale data for German, Spanish, Chinese and Indonesian, which [scope.md](scope.md) lists as skipped on purpose; see [The TypeScript checks](#the-typescript-checks).
 - **With batch 7:** ESM 933 of 933, Stdlib 909 of 909, Node 1557 of 1685, TypeScript 2256 of 2272 and JavaScript conformance 45132 of 45133, now that the import() tests that need a module compiled at run time count as banned and the legacy features' tests are left out.
 - **Completion with batch 6:** 99.1% (50567 of 51001 checks), up from 98.9% (50457 of 51005) with batch 5. Two checks left the count as banned: `process.dlopen`, which loads a native library, is FFI, and three conformance tests that call the Function constructor through a `_FIXTURE` module they import.
 
@@ -26,6 +27,17 @@ As of 22 December 2026:
 | Node | 1551 of 1685 |
 | JavaScript conformance | 44918 of 45202 |
 | TypeScript | 2256 of 2272 |
+
+### The TypeScript checks
+
+Fifteen of the sixteen TypeScript checks that failed now pass, with no loss: the TypeScript checklist gives 2271 of 2272 locally. Each fix matches what tsc's `transpileModule` emits, and where node and tsc differ, what node does wins. What changed, all in the TypeScript front end:
+
+- **Import aliases and imports nothing reads (5 checks):** the new `ts-parse-elision.zig` resolves each reference the parser reads to the innermost declaration of its name and leaves out an import alias nothing reads as a value, as tsc does; an import none of whose bindings is read as a value is left out only when its module does not exist (`__compile_erase_missing_imports` in `compiler.zig`), since node loads an existing one for its side effects. [language.md](language.md) explains it.
+- **A call as an assignment target (2 checks):** the TypeScript parser reads `f() = 1`, `f()++` and `for (f() in o)` as tsc's parser does, and the lowering runs the call and throws V8's ReferenceError (`lower_call_target` in `lower-references.zig`). The JavaScript parser keeps refusing it, since ECMA-262 allows it only in Annex B.
+- **Decorated class expressions (1 check):** `const C = @d class {}` and `using U = @d class {}` are built in an arrow function, as [typescript-decorators.md](typescript-decorators.md#decorated-class-expressions) explains.
+- **Smaller parser fixes (7 checks):** a number as an enum member's name, a reserved word as a type's name, an initializer in a signature's parameter, a TypeScript declaration as the body of a statement, a function overload signature counting as code in a namespace, an exported variable or alias in a namespace declaring no local name, and a namespace's name read again after its body, which can move the tree's strings.
+- **Left:** `es2020IntlAPIs` formats dates and numbers for `de-DE`, relative times for `es`, region names for `zh-Hant` and asks `supportedLocalesOf` about `id` and `ban`. jsn has locale data for English only, a choice [scope.md](scope.md) records under "Skipped on purpose". Passing it means adding locale data generated from ICU, as `scripts/gen-intl-*.mjs` generate English's, for those services.
+- **A flaky unit test:** `event-loop.test.zig`'s "the loop records its start and counts timer waits as idle" can fail when the machine is loaded, as it was once under the hook's parallel targets; it passes alone.
 
 ### Batch 9: ECDH and the parallel hook runner
 

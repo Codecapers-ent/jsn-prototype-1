@@ -3,13 +3,15 @@
 // one, a second name. TypeScript emits each as a variable that holds what the dotted name holds,
 // `var a = A.B;`, which jsn compiles like any other. An alias stands at the top level of a module
 // or in the body of a namespace, where `export import a = A.B;` also makes it a member of the
-// namespace's object. TypeScript leaves out an alias that only types use, where jsn keeps it, so
-// an alias of a namespace that holds only types names a value that does not exist when it runs.
+// namespace's object. TypeScript leaves out an alias that nothing reads as a value, unless it is
+// exported, or at the top level of a file that is no module, and stands for a value;
+// ts-parse-elision.zig decides that once the module is read, from what each alias resolves to.
 // Each function is one rule of the TypeScript grammar in docs/language.md. It is part of the
 // TypeScript parser that ts-parser.zig describes.
 //
 
 const std = @import("std");
+const parse_elision = @import("ts-parse-elision.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_types = @import("ts-parse-types.zig");
 const parser_module = @import("ts-parser.zig");
@@ -39,22 +41,75 @@ pub fn is_import_alias_start(gpa: Allocator, parser: *Parser) ParseError!bool {
 }
 
 //
-// Parses an import alias from its `import`, the current token: the name it declares, `=`, the
-// dotted name it stands for and the `;`. It declares the name as a `var` would and returns the
-// `var name = A.B;` TypeScript emits for it.
+// Parses an import alias that is not exported from its `import`, the current token, as
+// parse_exportable_import_alias does, and gives ts-parse-elision.zig the `var` it returns as the
+// statement to empty when the alias is left out.
 //
 pub fn parse_import_alias(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    var alias_index: u32 = undefined;
+    const statement = try parse_exportable_import_alias(gpa, parser, false, &alias_index);
+    parse_elision.set_alias_statement(parser, alias_index, statement);
+    return statement;
+}
+
+//
+// Parses an import alias from its `import`, the current token: the name it declares, `=`, the
+// dotted name it stands for and the `;`. It declares the name as an alias, notes the alias for
+// ts-parse-elision.zig, `is_exported` when an `export` came before it, and sets `alias_index` to
+// its index there, and returns the `var name = A.B;` TypeScript emits for it. The first name of
+// the target is resolved before the alias's own name is declared, as an alias cannot stand for
+// itself, and is no reference until the alias is referenced.
+//
+pub fn parse_exportable_import_alias(
+    gpa: Allocator,
+    parser: *Parser,
+    is_exported: bool,
+    alias_index: *u32,
+) ParseError!NodeIndex {
     const location = parser.current.location;
     assert(parser_module.is_keyword(parser, .import));
 
     try parser_module.advance(gpa, parser);
     const name_location = parser.current.location;
     const id = try parser_module.parse_binding_identifier(gpa, parser);
+    _ = try parser_module.expect(gpa, parser, .equal, "Expected `=` here.");
+    parse_elision.begin_alias_target(parser);
+    const target = parse_import_alias_target(gpa, parser);
+    parse_elision.end_alias_target(parser);
+    const value = try target;
+    var root = value;
+    var first_member: ?NodeIndex = null;
+    while (syntax_tree.node_at(parser.tree, root).data == .member_expression) {
+        const member = syntax_tree.node_at(parser.tree, root).data.member_expression;
+        first_member = member.property;
+        root = member.object;
+    }
+    var member_bytes: ?[]const u8 = null;
+    if (first_member) |property| {
+        const property_name = syntax_tree.node_at(parser.tree, property).data.identifier;
+        member_bytes = syntax_tree.string_bytes(parser.tree, property_name);
+    }
+    const root_name = syntax_tree.node_at(parser.tree, root).data.identifier;
+    const root_bytes = syntax_tree.string_bytes(parser.tree, root_name);
+    const resolution = parse_elision.resolve_name(parser, root_bytes);
     const name = syntax_tree.node_at(parser.tree, id).data.identifier;
     const name_bytes = syntax_tree.string_bytes(parser.tree, name);
-    try parse_scopes.declare(gpa, parser, name_bytes, .var_binding, name_location);
-    _ = try parser_module.expect(gpa, parser, .equal, "Expected `=` here.");
-    const value = try parse_import_alias_target(gpa, parser);
+    alias_index.* = try parse_elision.note_alias(
+        gpa,
+        parser,
+        name_bytes,
+        syntax_tree.string_bytes(parser.tree, root_name),
+        resolution,
+        member_bytes,
+        is_exported,
+    );
+    try parse_scopes.declare(
+        gpa,
+        parser,
+        syntax_tree.string_bytes(parser.tree, name),
+        .alias,
+        name_location,
+    );
     try parser_module.consume_semicolon(gpa, parser);
     const declarator = try parser_module.add_node(gpa, parser, name_location, .{
         .variable_declarator = .{

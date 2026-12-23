@@ -1241,7 +1241,7 @@ test "parse_parameter erases the `?` of an optional parameter" {
 test "parse_parameter refuses a bad target, type or default" {
     try expect_parameter_error("1)", 1, 1);
     try expect_parameter_error("a: )", 1, 4);
-    try expect_parameter_error("a: class)", 1, 4);
+    try expect_parameter_error("a: ;)", 1, 4);
     try expect_parameter_error("a: T = )", 1, 8);
 }
 

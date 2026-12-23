@@ -579,8 +579,28 @@ test "decorators where none can stand are refused" {
     try expect_class_error("class C { @a declare x: number; }", 1, 11);
     try expect_class_error("class C { @a constructor() {} }", 1, 11);
     try expect_class_error("class C { @a static {} }", 1, 11);
-    try expect_class_error("const C = class { @a m() {} };", 1, 11);
-    try expect_class_error("class C { m() { return @a class {}; } }", 1, 24);
+    try expect_class_error("class C { m() { return @a class {}; } }", 1, 27);
+    try expect_class_error("f(@a class {});", 1, 6);
+    try expect_class_error("function* g() { const C = @(yield) class {}; }", 1, 29);
+}
+
+test "a decorated class expression runs its let in an arrow function and returns the class" {
+    const gpa = std.testing.allocator;
+    var buffer: [16384]u8 = undefined;
+    const named = try parse_class_source(gpa, "const D = @a class C {};", &buffer);
+    try expect_parts(named, &.{
+        "init=call_expression{ callee=arrow_function_expression{",
+        "variable_declarator{ id=identifier:__jsn_decorated_1",
+        "variable_declarator{ id=identifier:C",
+        "return_statement(identifier:C)",
+    });
+    const declared = try parse_class_source(gpa, "using U = @a class {};", &buffer);
+    try expect_parts(declared, &.{
+        "variable_declarator{ id=identifier:U",
+        "return_statement(identifier:U)",
+    });
+    const element = try parse_class_source(gpa, "let E = class { @a m() {} };", &buffer);
+    try expect_parts(element, &.{ "arrow_function_expression", "return_statement(identifier:E)" });
 }
 
 test "decorators jsn reads not yet are refused" {

@@ -315,12 +315,16 @@ test "parse_type_annotation refuses a colon with no type" {
         "Expected a type here.",
     );
     try expect_type_error(
-        ": class",
+        ": ;",
         parse_types.parse_type_annotation,
         1,
         3,
-        "This reserved word cannot name a type.",
+        "Expected a type here.",
     );
+}
+
+test "parse_type_annotation reads a reserved word as a type's name, as TypeScript does" {
+    try expect_erased(": class)", parse_types.parse_type_annotation, .right_parenthesis, 1, 8);
 }
 
 test "parse_return_type_annotation reads a type or a type predicate" {
@@ -493,13 +497,7 @@ test "parse_primary_type reads each primary type" {
     try expect_erased("abstract)", function, .right_parenthesis, 1, 9);
     try expect_erased("abstract\nnew", function, .identifier, 2, 1);
     try expect_type_error("=", function, 1, 1, "Expected a type here.");
-    try expect_type_error(
-        "delete",
-        function,
-        1,
-        1,
-        "This reserved word cannot name a type.",
-    );
+    try expect_erased("delete)", function, .right_parenthesis, 1, 7);
 }
 
 test "parse_generic_function_type reads type parameters, parameters and a return type" {
@@ -551,9 +549,15 @@ test "parse_type_reference reads a name and type arguments on its line" {
 test "parse_type_reference refuses what cannot name a type" {
     const function = parse_types.parse_type_reference;
     try expect_type_error("1", function, 1, 1, "Expected a type here.");
-    try expect_type_error("class", function, 1, 1, "This reserved word cannot name a type.");
-    try expect_type_error("await", function, 1, 1, "This reserved word cannot name a type.");
     try expect_type_error("Map<K", function, 1, 6, "Expected `>` here.");
+    try expect_type_error("break.)", function, 1, 7, "Expected a name here.");
+}
+
+test "parse_type_reference reads a reserved word as a name, as TypeScript's parser does" {
+    const function = parse_types.parse_type_reference;
+    try expect_erased("class)", function, .right_parenthesis, 1, 6);
+    try expect_erased("await)", function, .right_parenthesis, 1, 6);
+    try expect_erased("break.a<T>)", function, .right_parenthesis, 1, 11);
 }
 
 test "parse_type_name reads names joined by periods" {
@@ -672,6 +676,13 @@ test "__parse_signature_parameters_one returns whether the parameter was a type 
     try expect_signature_parameter("a?)", false, .right_parenthesis, 3);
     try expect_signature_parameter("a: T,", false, .comma, 5);
     try expect_signature_parameter("a?: T)", false, .right_parenthesis, 6);
+    try expect_signature_parameter("a = 1)", false, .right_parenthesis, 6);
+    try expect_signature_parameter("a: T = f(b))", false, .right_parenthesis, 12);
+}
+
+test "parse_object_type erases a signature's parameter initializers with no node left" {
+    const function = parse_types.parse_object_type;
+    try expect_erased("{ (x = 1); foo(x: number, y = f(1)); };", function, .semicolon, 1, 39);
 }
 
 test "parse_object_type refuses a mapped type's member beside other members" {

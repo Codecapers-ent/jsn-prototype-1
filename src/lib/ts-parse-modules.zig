@@ -11,6 +11,7 @@ const commonjs = @import("commonjs.zig");
 const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_classes = @import("ts-parse-classes.zig");
 const parse_decorators = @import("ts-parse-decorators.zig");
+const parse_elision = @import("ts-parse-elision.zig");
 const parse_enums = @import("ts-parse-enums.zig");
 const parse_functions = @import("ts-parse-functions.zig");
 const parse_namespaces = @import("ts-parse-namespaces.zig");
@@ -46,12 +47,14 @@ pub fn parse_import_declaration(
     const location = parser.current.location;
     assert(parser_module.is_keyword(parser, .import));
 
+    parser.elision.has_module_syntax = true;
     try parser_module.advance(gpa, parser);
     if (try is_type_only_start(gpa, parser)) {
         try parser_module.advance(gpa, parser);
         try __parse_import_declaration_type_only(gpa, parser);
         return parser_module.add_node(gpa, parser, location, .empty_statement);
     }
+    const bindings_start: u32 = @intCast(parser.elision.import_bindings.items.len);
     const start = parser_module.begin_list(parser);
     var is_erased = false;
     var is_source_phase = false;
@@ -70,11 +73,12 @@ pub fn parse_import_declaration(
         try parser_module.consume_semicolon(gpa, parser);
         return parser_module.add_node(gpa, parser, location, .empty_statement);
     }
+    const specifier_location = parser.current.location;
     const source = try parse_module_specifier(gpa, parser);
     const specifiers = try parser_module.finish_list(gpa, parser, start);
     const attributes = try parse_import_attributes(gpa, parser);
     try parser_module.consume_semicolon(gpa, parser);
-    return parser_module.add_node(gpa, parser, location, .{
+    const node = try parser_module.add_node(gpa, parser, location, .{
         .import_declaration = .{
             .specifiers = specifiers,
             .source = source,
@@ -82,6 +86,8 @@ pub fn parse_import_declaration(
             .is_source_phase = is_source_phase,
         },
     });
+    try parse_elision.note_import_declaration(gpa, parser, node, specifier_location, bindings_start);
+    return node;
 }
 
 //
@@ -278,6 +284,7 @@ pub fn __parse_import_source_binding(gpa: Allocator, parser: *Parser) ParseError
             const name = try syntax_tree.add_string(gpa, parser.tree, "source");
             const local = try parser_module.add_node(gpa, parser, location, .{ .identifier = name });
             try parse_scopes.declare(gpa, parser, "source", .import, location);
+            try parse_elision.note_import_binding(gpa, parser, "source");
             const specifier = try parser_module.add_node(gpa, parser, location, .{
                 .import_default_specifier = local,
             });
@@ -306,6 +313,7 @@ pub fn parse_imported_binding(gpa: Allocator, parser: *Parser) ParseError!NodeIn
     const name = syntax_tree.string_bytes(parser.tree, reference);
     assert(name.len > 0);
     try parse_scopes.declare(gpa, parser, name, .import, location);
+    try parse_elision.note_import_binding(gpa, parser, syntax_tree.string_bytes(parser.tree, reference));
     return local;
 }
 
@@ -528,6 +536,7 @@ pub fn parse_export_declaration(
     const location = parser.current.location;
     assert(parser_module.is_keyword(parser, .@"export"));
 
+    parser.elision.has_module_syntax = true;
     try parser_module.advance(gpa, parser);
     if (parser.current.kind == .identifier and try is_type_only_start(gpa, parser)) {
         const next = try parser_module.peek(gpa, parser);
@@ -600,10 +609,23 @@ pub fn parse_export_declaration(
     assert(!state.is_exporting);
     state.is_exporting = true;
     defer state.is_exporting = false;
+    var alias_index: u32 = undefined;
     const declaration = if (is_alias)
-        try parse_import_aliases.parse_import_alias(gpa, parser)
+        try parse_import_aliases.parse_exportable_import_alias(gpa, parser, true, &alias_index)
     else
         try parse_statements.parse_statement_list_item(gpa, parser);
+    if (is_alias) {
+        const export_node = try parser_module.add_node(gpa, parser, location, .{
+            .export_named_declaration = .{
+                .declaration = declaration,
+                .specifiers = syntax_tree.empty_node_list,
+                .source = null,
+                .attributes = syntax_tree.empty_node_list,
+            },
+        });
+        parse_elision.set_alias_statement(parser, alias_index, export_node);
+        return export_node;
+    }
     const declaration_node = parser_module.node_pointer(parser, declaration);
     if (declaration_node.data == .empty_statement) {
         // An exported overload signature, which is erased and exports nothing.
@@ -869,6 +891,13 @@ pub fn check_local_exports(gpa: Allocator, parser: *Parser, specifiers: NodeList
                     );
                 }
                 try parse_scopes.add_local_export(gpa, parser, name, location);
+                // An export reads the binding as a value, as TypeScript's markExportAsReferenced
+                // marks it.
+                try parse_elision.note_reference(
+                    gpa,
+                    parser,
+                    syntax_tree.string_bytes(parser.tree, reference),
+                );
             },
             else => {
                 assert(local.data == .string_literal);

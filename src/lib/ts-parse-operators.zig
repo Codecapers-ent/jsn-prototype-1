@@ -125,7 +125,14 @@ pub fn parse_assignment_expression_cover(
         .can_be_arrow = true,
     });
     if (assignment_operator_of(parser.current.kind)) |operator| {
-        try parse_patterns.to_assignment_target(gpa, parser, expression, operator == .@"=");
+        const is_logical = operator == .@"&&=" or operator == .@"||=" or operator == .@"??=";
+        try parse_patterns.to_assignment_or_call_target(
+            gpa,
+            parser,
+            expression,
+            operator == .@"=",
+            is_logical,
+        );
         try parser_module.advance(gpa, parser);
         const value = try parse_assignment_expression(gpa, parser, allow_in);
         expression = try parser_module.add_node(gpa, parser, location, .{
@@ -674,7 +681,7 @@ pub fn parse_unary_expression(
         var update_operand_options = operand_options;
         update_operand_options.is_update_operand = true;
         const argument = try parse_unary_expression(gpa, parser, update_operand_options);
-        try parse_patterns.check_simple_assignment_target(parser, argument);
+        try parse_patterns.check_update_target(parser, argument);
         expression = try parser_module.add_node(gpa, parser, location, .{
             .update_expression = .{
                 .operator = operator,
@@ -828,7 +835,7 @@ pub fn __parse_unary_expression_postfix(
         return argument;
     }
     const operator = update_operator_of(parser.current.kind) orelse return argument;
-    try parse_patterns.check_simple_assignment_target(parser, argument);
+    try parse_patterns.check_update_target(parser, argument);
     try parser_module.advance(gpa, parser);
     return parser_module.add_node(gpa, parser, location, .{
         .update_expression = .{

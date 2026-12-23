@@ -278,6 +278,56 @@ pub fn to_assignment_target(
 }
 
 //
+// Returns whether `node` is a call, `f()`, in parentheses or not, that is no optional chain.
+// TypeScript's parser reads any left-hand side expression as an assignment target and leaves the
+// check to its checker, whose error 2364 is no syntax error, so its compiler emits `f() = 1`.
+// V8 runs such a call as the target of `=`, a compound assignment that is not logical, `++`,
+// `--` and the left side of a for-in or for-of loop, in strict mode code too, and throws a
+// ReferenceError once the call has run, so node runs the JavaScript TypeScript emits. The
+// TypeScript parser reads a call there for that, and the lowering throws V8's ReferenceError.
+// The JavaScript parser refuses it: ECMA-262 allows it only in Annex B, "Runtime Errors for
+// Function Call Assignment Targets", which jsn leaves out as legacy.
+//
+pub fn is_call_target(parser: *Parser, node: NodeIndex) bool {
+    const target = parser_module.node_pointer(parser, node);
+    return switch (target.data) {
+        .call_expression => |call| !call.is_optional,
+        else => false,
+    };
+}
+
+//
+// Checks `node` as the target of the assignment operator `is_plain_assignment` says, as
+// to_assignment_target does, but lets a call stand there too when `is_logical` is false, as
+// is_call_target explains. The left side of a for-in or for-of loop comes here as a plain
+// assignment that is not logical.
+//
+pub fn to_assignment_or_call_target(
+    gpa: Allocator,
+    parser: *Parser,
+    node: NodeIndex,
+    is_plain_assignment: bool,
+    is_logical: bool,
+) ParseError!void {
+    if (!is_logical and is_call_target(parser, node)) {
+        parser.cover_initializer_location = null;
+        return;
+    }
+    return to_assignment_target(gpa, parser, node, is_plain_assignment);
+}
+
+//
+// Reports an error unless `node` is the operand `++` or `--` can take: a simple assignment target
+// or a call, as is_call_target explains.
+//
+pub fn check_update_target(parser: *Parser, node: NodeIndex) SyntaxError!void {
+    if (is_call_target(parser, node)) {
+        return;
+    }
+    return check_simple_assignment_target(parser, node);
+}
+
+//
 // Reports an error unless `node` is a simple assignment target: a name other than `eval` and
 // `arguments`, or a member expression that is no optional chain, in parentheses or not. A
 // compound assignment, `++`, `--` and an object rest element take only these.

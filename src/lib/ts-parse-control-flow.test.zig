@@ -614,7 +614,7 @@ test "__parse_for_statement_after_parenthesis checks the left side of for-in and
     const message = "This expression cannot be assigned to.";
     try expect_parse_error("for (a = 1 of b) ;", statement, 1, 6, message);
     try expect_parse_error("for (a, b in c) ;", statement, 1, 6, message);
-    try expect_parse_error("for (f() of b) ;", statement, 1, 6, message);
+    try expect_parse_error("for (f?.() of b) ;", statement, 1, 6, message);
     try expect_parse_error(
         "for ({a = 1};;) ;",
         statement,
@@ -627,6 +627,18 @@ test "__parse_for_statement_after_parenthesis checks the left side of for-in and
     try init_fixture(gpa, &fixture, "for (async of b) ;");
     defer deinit_fixture(gpa, &fixture);
     try expectError(error.InvalidSyntax, statement(gpa, &fixture.parser));
+}
+
+test "__parse_for_statement_after_parenthesis reads a call as the left side, as TypeScript does" {
+    const statement = parse_control_flow.parse_for_statement;
+    try expect_parse("for (f() in b) ;", statement,
+        \\ForInStatement
+        \\  left: CallExpression
+        \\    callee: Identifier f
+        \\  right: Identifier b
+        \\  body: EmptyStatement
+        \\
+    );
 }
 
 //

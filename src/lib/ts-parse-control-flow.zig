@@ -371,7 +371,9 @@ pub fn __parse_for_statement_after_parenthesis(
         if (await_location == null and parser_module.is_keyword(parser, .of)) {
             try __parse_for_statement_check_async_of(parser, start, init);
         }
-        try parse_patterns.to_assignment_target(gpa, parser, init, true);
+        // A call can stand here, as is_call_target explains, but not in for-await, which V8
+        // refuses.
+        try parse_patterns.to_assignment_or_call_target(gpa, parser, init, true, await_location != null);
         return parse_for_in_or_of_rest(gpa, parser, location, init, await_location);
     }
     try parse_operators.check_cover_initializer(parser);

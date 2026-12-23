@@ -18,7 +18,7 @@ Every `.ts` file in a feature folder, searched recursively, is an example, and t
 | `ambient-declarations` | [test-typescript-ambient-declarations.sh](../../scripts/test-typescript-ambient-declarations.md) | Ambient declarations: `declare` before variables, also with binding patterns, functions, classes, enums, namespaces and `global`. |
 | `arrow-functions` | [test-typescript-arrow-functions.sh](../../scripts/test-typescript-arrow-functions.md) | Arrow functions with typed and optional parameters, return types and type parameters. |
 | `auto-accessors` | [test-typescript-auto-accessors.sh](../../scripts/test-typescript-auto-accessors.md) | Auto-accessors, `accessor` class members, static or not, with any kind of name. |
-| `decorators` | [test-typescript-decorators.sh](../../scripts/test-typescript-decorators.md) | Decorators on a class and on its methods, getters, setters, fields and accessors, public, private or static. |
+| `decorators` | [test-typescript-decorators.sh](../../scripts/test-typescript-decorators.md) | Decorators on a class, a class expression and their methods, getters, setters, fields and accessors, public, private or static. |
 | `jsx` | [test-typescript-jsx.sh](../../scripts/test-typescript-jsx.md) | JSX elements in `.tsx` files with attributes, children, components and the factory a `@jsx` comment names. |
 | `class-fields` | [test-typescript-class-fields.sh](../../scripts/test-typescript-class-fields.md) | Type annotations on class fields, and the `?` and `!` after a field's name. |
 | `class-modifiers` | [test-typescript-class-modifiers.sh](../../scripts/test-typescript-class-modifiers.md) | `public`, `private`, `protected`, `readonly`, `override`, `declare` and abstract classes and members. |

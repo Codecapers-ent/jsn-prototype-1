@@ -52,6 +52,13 @@ pub const EnumMember = struct {
     // The initializer after `=`, or null when the member has none.
     //
     initializer: ?NodeIndex,
+
+    //
+    // Whether the name is a number, `enum E { 1 }`, which TypeScript's checker reports but its
+    // emit keeps: the member's key and its reverse entry's value are then that number, not a
+    // string.
+    //
+    is_numeric: bool = false,
 };
 
 //
@@ -199,9 +206,17 @@ pub fn parse_enum_member(gpa: Allocator, parser: *Parser) ParseError!EnumMember 
     assert(location.line >= 1);
 
     var name: StringReference = undefined;
+    var is_numeric = false;
     switch (parser.current.kind) {
         .identifier, .string_literal => {
             name = try parser_module.add_token_text(gpa, parser);
+            try parser_module.advance(gpa, parser);
+        },
+        // TypeScript's parser reads a number as a member name, `enum E { 1 }`, and its checker
+        // reports it, so the emit, `E[E[1] = 0] = 1`, keeps the number.
+        .numeric_literal => {
+            name = try parser_module.add_token_text(gpa, parser);
+            is_numeric = true;
             try parser_module.advance(gpa, parser);
         },
         .left_bracket => {
@@ -226,6 +241,7 @@ pub fn parse_enum_member(gpa: Allocator, parser: *Parser) ParseError!EnumMember 
         .name = name,
         .location = location,
         .initializer = initializer,
+        .is_numeric = is_numeric,
     };
 }
 
@@ -301,7 +317,7 @@ pub fn build_enum_member(
         value = try build_nodes.build_numeric_literal(gpa, parser, location, "0");
     }
     const object = try build_nodes.build_identifier(gpa, parser, location, name);
-    const key = try build_nodes.build_string_literal(gpa, parser, location, member.name);
+    const key = try build_member_name(gpa, parser, member);
     const target = try build_nodes.build_computed_member(gpa, parser, location, object, key);
     var expression = try build_nodes.build_assignment(gpa, parser, location, target, value);
     if (!is_string) {
@@ -313,10 +329,24 @@ pub fn build_enum_member(
             outer_object,
             expression,
         );
-        const text = try build_nodes.build_string_literal(gpa, parser, location, member.name);
+        const text = try build_member_name(gpa, parser, member);
         expression = try build_nodes.build_assignment(gpa, parser, location, outer, text);
     }
     return build_nodes.build_expression_statement(gpa, parser, location, expression);
+}
+
+//
+// Builds the name of `member` as its key and its reverse entry's value: a string, or the number
+// itself for a member named by a number, as TypeScript emits it.
+//
+pub fn build_member_name(gpa: Allocator, parser: *Parser, member: EnumMember) ParseError!NodeIndex {
+    if (member.is_numeric) {
+        assert(member.name.length > 0);
+        return parser_module.add_node(gpa, parser, member.location, .{
+            .numeric_literal = member.name,
+        });
+    }
+    return build_nodes.build_string_literal(gpa, parser, member.location, member.name);
 }
 
 //

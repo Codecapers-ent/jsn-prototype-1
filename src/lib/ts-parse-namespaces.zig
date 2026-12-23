@@ -25,6 +25,7 @@ const build_nodes = @import("ts-build-nodes.zig");
 const diagnostic_module = @import("diagnostic.zig");
 const parse_ambient = @import("ts-parse-ambient.zig");
 const parse_enums = @import("ts-parse-enums.zig");
+const parse_elision = @import("ts-parse-elision.zig");
 const parse_import_aliases = @import("ts-parse-import-aliases.zig");
 const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
@@ -157,17 +158,27 @@ pub fn parse_namespace_body(
     assert(names.len > 0);
 
     const name = names[0].name;
-    const name_bytes = syntax_tree.string_bytes(parser.tree, name);
-    const is_merge = parse_scopes.is_declared_in_current_scope(parser, name_bytes);
+    const is_merge = parse_scopes.is_declared_in_current_scope(
+        parser,
+        syntax_tree.string_bytes(parser.tree, name),
+    );
     const is_module_scope = parse_scopes.current_scope_kind(parser) == .module;
     var object_name: StringReference = name;
     const body = try __parse_namespace_body_statements(gpa, parser, names, !is_merge, &object_name);
-    const statements = body orelse return null;
+    const statements = body orelse {
+        // A namespace of types alone is no value, so an import alias of it stands for none.
+        try parse_elision.note_type_name(gpa, parser, syntax_tree.string_bytes(parser.tree, name));
+        return null;
+    };
     if (!is_merge) {
         var binding_kind: parse_scopes.BindingKind = .lexical;
         if (is_module_scope) {
             binding_kind = .var_binding;
         }
+        // The name is read from the tree again here, because the body added strings to the
+        // tree, which can move them and leave a slice read before the body pointing at freed
+        // memory.
+        const name_bytes = syntax_tree.string_bytes(parser.tree, name);
         try parse_scopes.declare(gpa, parser, name_bytes, binding_kind, names[0].location);
     }
     var argument: NodeIndex = undefined;
@@ -357,8 +368,9 @@ pub fn __body_uses_name(parser: *const Parser, nodes_start: usize, name: []const
 // Parses one element of the body of the namespace `namespace`, pushes the statements TypeScript
 // emits for it onto the scratch stack and returns how many of them run code, 0 for one that is
 // only types. An ambient declaration of a value emits nothing but returns 1, because TypeScript
-// counts it as instantiating the namespace, which then still gets its object. Each name an exported variable declares is added to `exported`, and the name of
-// each other exported declaration that runs code to `members`.
+// counts it as instantiating the namespace, which then still gets its object, and so does a
+// function's overload signature. Each name an exported variable declares is added to
+// `exported`, and the name of each other exported declaration that runs code to `members`.
 //
 pub fn parse_namespace_element(
     gpa: Allocator,
@@ -375,7 +387,8 @@ pub fn parse_namespace_element(
     if (is_alias) {
         const statement = try parse_import_aliases.parse_import_alias(gpa, parser);
         try parser_module.push_list_item(gpa, parser, statement);
-        return 1;
+        // TypeScript's getModuleInstanceState counts an alias that is not exported as no code.
+        return 0;
     }
     if (!parser_module.is_keyword(parser, .@"export")) {
         const is_ambient = parser.current.kind == .identifier and
@@ -383,8 +396,15 @@ pub fn parse_namespace_element(
         if (is_ambient) {
             return @intFromBool(try parse_ambient.parse_ambient_declaration(gpa, parser));
         }
+        // TypeScript's getModuleInstanceState counts every function declaration as
+        // instantiating the namespace, an overload signature with no body included.
+        const is_function = parser_module.is_keyword(parser, .function) or
+            try parse_statements.is_async_function_start(gpa, parser);
         const statement = try parse_statements.parse_statement_list_item(gpa, parser);
         try parser_module.push_list_item(gpa, parser, statement);
+        if (is_function) {
+            return 1;
+        }
         return __runs_code(parser, statement);
     }
     try parser_module.advance(gpa, parser);
@@ -403,8 +423,20 @@ pub fn parse_namespace_element(
     const is_exported_alias = parser_module.is_keyword(parser, .import) and
         try parse_import_aliases.is_import_alias_start(gpa, parser);
     if (is_exported_alias) {
-        const declaration = try parse_import_aliases.parse_import_alias(gpa, parser);
+        const saved_skip = parser.scope_state.skips_declarations_at;
+        defer parser.scope_state.skips_declarations_at = saved_skip;
+        parser.scope_state.skips_declarations_at = parser.scope_state.scopes.items.len;
+        var alias_index: u32 = undefined;
+        const declaration = try parse_import_aliases.parse_exportable_import_alias(
+            gpa,
+            parser,
+            true,
+            &alias_index,
+        );
         try push_exported_declarators(gpa, parser, declaration, namespace, exported);
+        // The alias's one declarator has a value, so its `N.a = A.B;` is the last item pushed.
+        const statement = parser.scratch.items[parser.scratch.items.len - 1];
+        parse_elision.set_alias_statement(parser, alias_index, statement);
         return 1;
     }
     if (parser.current.kind == .identifier and try is_namespace_declaration_start(gpa, parser)) {
@@ -437,7 +469,8 @@ pub fn parse_namespace_element(
     }
     const statement = try parse_statements.parse_statement_list_item(gpa, parser);
     try parser_module.push_list_item(gpa, parser, statement);
-    const name = __declared_name(parser, statement) orelse return 0;
+    // An exported overload signature with no body counts too, as getModuleInstanceState says.
+    const name = __declared_name(parser, statement) orelse return 1;
     try members.append(gpa, name);
     const location = syntax_tree.node_at(parser.tree, statement).location;
     const property = try __build_export_property(gpa, parser, location, namespace, name);
@@ -461,7 +494,14 @@ pub fn parse_namespace_exported_variables(
     assert(parser.current.kind == .identifier);
     assert(namespace.length > 0);
 
-    const declaration = try parse_statements.parse_variable_declaration(gpa, parser, true, false);
+    // The names are declared in no scope, as the compiler emits properties for them.
+    const saved_skip = parser.scope_state.skips_declarations_at;
+    parser.scope_state.skips_declarations_at = parser.scope_state.scopes.items.len;
+    const declaration = parse_statements.parse_variable_declaration(gpa, parser, true, false) catch |err| {
+        parser.scope_state.skips_declarations_at = saved_skip;
+        return err;
+    };
+    parser.scope_state.skips_declarations_at = saved_skip;
     try parser_module.consume_semicolon(gpa, parser);
     try push_exported_declarators(gpa, parser, declaration, namespace, exported);
     return 1;

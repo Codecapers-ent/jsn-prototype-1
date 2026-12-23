@@ -9,6 +9,7 @@
 //
 
 const std = @import("std");
+const parse_elision = @import("ts-parse-elision.zig");
 const parser_module = @import("ts-parser.zig");
 const syntax_tree = @import("syntax-tree.zig");
 
@@ -56,6 +57,13 @@ pub const BindingKind = enum {
     // An imported name.
     //
     import,
+
+    //
+    // The name of an import alias, `import a = A.B;`. TypeScript's checker reports a clash of an
+    // alias with another declaration of its name, and its compiler leaves an alias nothing reads
+    // out, so an alias clashes with nothing here.
+    //
+    alias,
 };
 
 //
@@ -120,9 +128,19 @@ pub const NameFlags = packed struct(u8) {
     is_catch_parameter: bool,
 
     //
-    // Unused bits, always zero.
+    // Declared by an import alias, which clashes with nothing.
     //
-    padding: u3,
+    is_alias: bool,
+
+    //
+    // Declared by an import declaration, together with is_lexical.
+    //
+    is_import: bool,
+
+    //
+    // Unused bit, always zero.
+    //
+    padding: u1,
 };
 
 //
@@ -134,6 +152,8 @@ pub const no_flags: NameFlags = .{
     .is_var = false,
     .is_parameter = false,
     .is_catch_parameter = false,
+    .is_alias = false,
+    .is_import = false,
     .padding = 0,
 };
 
@@ -359,6 +379,15 @@ pub const ScopeState = struct {
     // The bytes of the names of remembered_members.
     //
     remembered_bytes: std.ArrayList(u8) = .empty,
+
+    //
+    // The number of open scopes while the parser reads an exported variable or import alias in a
+    // namespace's body, whose names declare goes on to declare in no scope at that depth: the
+    // TypeScript compiler turns such a declaration into properties of the namespace's object,
+    // `N.x = 1;`, which declare no variable, so a class or function of the same name in the body
+    // does not clash with it. Null at any other time.
+    //
+    skips_declarations_at: ?usize = null,
 };
 
 //
@@ -576,6 +605,7 @@ pub fn exit_scope(gpa: Allocator, parser: *Parser) ParseError!void {
     const depth: u32 = @intCast(state.scopes.items.len);
     const scope = state.scopes.pop().?;
     forget_members(state, depth - 1);
+    parse_elision.end_scope(parser, depth);
     const context: NameContext = .{
         .bytes = &state.item_name_bytes,
     };
@@ -643,6 +673,11 @@ pub fn declare(
             "A `let` or `const` declaration cannot bind the name `let`.",
         );
     }
+    const skipped_depth = parser.scope_state.skips_declarations_at;
+    if (skipped_depth != null and skipped_depth.? == parser.scope_state.scopes.items.len) {
+        note_namespace_name(parser, name);
+        return;
+    }
     if (kind == .var_binding) {
         try __declare_var(gpa, parser, name, location);
     } else {
@@ -670,7 +705,10 @@ pub fn __declare_in_current_scope(
     const scope_kind = current_scope_kind(parser);
     const depth: u32 = @intCast(parser.scope_state.scopes.items.len);
     const flags = try __declare_flags_pointer(gpa, parser, name, depth);
-    const is_declared = @as(u8, @bitCast(flags.*)) != 0;
+    // An alias clashes with nothing, so a name only an alias declares counts as undeclared.
+    var others = flags.*;
+    others.is_alias = false;
+    const is_declared = @as(u8, @bitCast(others)) != 0;
     switch (kind) {
         .function_declaration => {
             if (scope_kind == .function or scope_kind == .static_block) {
@@ -719,6 +757,9 @@ pub fn __declare_in_current_scope(
             assert(!is_declared);
             flags.is_catch_parameter = true;
         },
+        .alias => {
+            flags.is_alias = true;
+        },
         else => {
             assert(kind == .lexical or kind == .import);
             if (is_declared) {
@@ -729,6 +770,9 @@ pub fn __declare_in_current_scope(
                 );
             }
             flags.is_lexical = true;
+            if (kind == .import) {
+                flags.is_import = true;
+            }
         },
     }
 }
@@ -877,6 +921,38 @@ pub fn innermost_declaring_depth(parser: *const Parser, name: []const u8) u32 {
 }
 
 //
+// Returns the flags of `name` in the innermost scope inside the module scope that declares it
+// now, or null when none does.
+//
+pub fn innermost_flags(parser: *const Parser, name: []const u8) ?NameFlags {
+    assert(name.len > 0);
+
+    const state = &parser.scope_state;
+    var current = state.item_names.getAdapted(name, NameAdapter{
+        .bytes = &state.item_name_bytes,
+    }) orelse return null;
+    while (current != no_entry) {
+        const entry = &state.item_entries.items[current];
+        if (@as(u8, @bitCast(entry.flags)) != 0) {
+            return entry.flags;
+        }
+        current = entry.next;
+    }
+    return null;
+}
+
+//
+// Returns the flags of `name` in the module scope, or null when the module scope does not
+// declare it.
+//
+pub fn module_flags(parser: *const Parser, name: []const u8) ?NameFlags {
+    const state = &parser.scope_state;
+    return state.module_names.getAdapted(name, NameAdapter{
+        .bytes = &state.module_name_bytes,
+    });
+}
+
+//
 // Remembers that the declaration of `owner_kind` of the current scope named `owner` gives its
 // object each of `members`, so a later declaration of that kind that merges with it can read them
 // with add_remembered_members. The names are copied, as the tree goes when the item ends.
@@ -945,6 +1021,37 @@ pub fn add_remembered_members(
         try names.append(gpa, name);
     }
     assert(index == state.remembered_members.items.len);
+}
+
+//
+// Returns whether a namespace named `owner` that the scope at `depth` declares gave its object
+// a member named `member`, or whether no namespace of that name remembered any member there, so
+// nothing is known of its members. ts-parse-elision.zig asks it whether `owner.member` is a value.
+//
+pub fn is_remembered_member_or_unknown(
+    parser: *const Parser,
+    depth: u32,
+    owner: []const u8,
+    member: []const u8,
+) bool {
+    const state = &parser.scope_state;
+    var is_known = false;
+    for (state.remembered_members.items) |remembered| {
+        if (remembered.depth != depth or remembered.owner_kind != .namespace_declaration) {
+            continue;
+        }
+        const bytes = state.remembered_bytes.items;
+        const owner_name = bytes[remembered.owner_offset..][0..remembered.owner_length];
+        if (!std.mem.eql(u8, owner_name, owner)) {
+            continue;
+        }
+        is_known = true;
+        const member_name = bytes[remembered.member_offset..][0..remembered.member_length];
+        if (std.mem.eql(u8, member_name, member)) {
+            return true;
+        }
+    }
+    return !is_known;
 }
 
 //

@@ -228,6 +228,7 @@ pub fn parse_using_declaration(
                 "A `using` declaration needs an initializer, `= value`.",
             );
         }
+        try note_class_name(parser, id);
         const init = try parse_operators.parse_assignment_expression(gpa, parser, true);
         const declarator = try parser_module.add_node(gpa, parser, declarator_location, .{
             .variable_declarator = .{
@@ -323,6 +324,9 @@ pub fn parse_statement(
     }
     if (token.kind != .identifier) {
         return parse_expression_statement(gpa, parser);
+    }
+    if (try is_typescript_declaration_start(gpa, parser)) {
+        return parse_typescript_declaration_statement(gpa, parser);
     }
     if (!token.is_escaped) {
         switch (token.keyword) {
@@ -429,6 +433,68 @@ pub fn parse_statement(
         }
     }
     return parse_expression_statement(gpa, parser);
+}
+
+//
+// Returns whether the current token starts a declaration of TypeScript's own that its parser
+// reads where only a statement may stand, as the body of an `if`, a loop or a label: an enum, a
+// namespace, an interface or type alias, or an ambient declaration. TypeScript's parseStatement
+// reads every declaration there, and its grammar errors cover only JavaScript's, so these stay.
+//
+pub fn is_typescript_declaration_start(gpa: Allocator, parser: *Parser) ParseError!bool {
+    if (try parse_enums.is_enum_declaration_start(gpa, parser)) {
+        return true;
+    }
+    if (parser.current.kind != .identifier) {
+        return false;
+    }
+    return try parse_type_declarations.is_type_declaration_start(gpa, parser) or
+        try parse_ambient.is_ambient_declaration_start(gpa, parser) or
+        try parse_namespaces.is_namespace_declaration_start(gpa, parser);
+}
+
+//
+// Parses a declaration is_typescript_declaration_start found where only a statement may stand
+// and returns the block TypeScript's emit puts its JavaScript in, as it puts the two statements
+// of an enum, `var E; (function (E) { ... })(E || (E = {}));`, in a block there. TypeScript
+// declares the name with `var` when the nearest block around it is the module, which it then
+// joins, and with `let` in a block of its own otherwise, as `parse_enum_declaration` and
+// `parse_namespace_statement` choose by the scope they are in.
+//
+pub fn parse_typescript_declaration_statement(gpa: Allocator, parser: *Parser) ParseError!NodeIndex {
+    const location = parser.current.location;
+    const is_module_scope = parse_scopes.current_scope_kind(parser) == .module;
+    if (!is_module_scope) {
+        try parse_scopes.enter_scope(gpa, parser, .block);
+    }
+    const declaration = try parse_statement_list_item(gpa, parser);
+    if (!is_module_scope) {
+        try parse_scopes.exit_scope(gpa, parser);
+    }
+    const start = parser_module.begin_list(parser);
+    try parser_module.push_list_item(gpa, parser, declaration);
+    const body = try parser_module.finish_list(gpa, parser, start);
+    return parser_module.add_node(gpa, parser, location, .{ .block_statement = body });
+}
+
+//
+// Notes, for the class expression that may start the initializer about to be read, the name a
+// declarator's binding `id` gives it: ECMA-262's NamedEvaluation names an anonymous class
+// expression that is a declarator's initializer after the declarator's name. parse_class takes the
+// name when the class is decorated and has none of its own, and clears it either way, so only a
+// class that starts the initializer, `@` or `class` being the current token, can take it.
+//
+pub fn note_class_name(parser: *Parser, id: NodeIndex) ParseError!void {
+    parser.class_context_name = null;
+    const is_class_start = parser.current.kind == .at or parser_module.is_keyword(parser, .class);
+    if (!is_class_start) {
+        return;
+    }
+    const target = syntax_tree.node_at(parser.tree, id).data;
+    if (target != .identifier) {
+        return;
+    }
+    parser.class_context_name = target.identifier;
 }
 
 //
@@ -674,6 +740,7 @@ pub fn parse_variable_declaration(
         }
         var init: ?NodeIndex = null;
         if (try parser_module.eat(gpa, parser, .equal)) {
+            try note_class_name(parser, id);
             init = try parse_operators.parse_assignment_expression(gpa, parser, allow_in);
         } else {
             try __parse_variable_declaration_check_missing_initializer(

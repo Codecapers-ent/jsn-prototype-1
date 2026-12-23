@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const diagnostic_module = @import("diagnostic.zig");
+const parse_scopes = @import("ts-parse-scopes.zig");
 const parse_statements = @import("ts-parse-statements.zig");
 const parser_module = @import("ts-parser.zig");
 const printer = @import("syntax-tree-printer.zig");
@@ -538,6 +539,51 @@ test "parse_statement refuses declarations, `with`, imports and exports" {
         1,
         "An import declaration can only stand at the top level of the module.",
     );
+}
+
+test "parse_statement puts an enum or namespace that is a statement's body in a block" {
+    const statement = parse_statements.parse_statement;
+    try expect_parse("const enum A { }", statement,
+        \\BlockStatement
+        \\  body:
+        \\    VariableDeclaration kind=var
+        \\      declarations:
+        \\        VariableDeclarator
+        \\          id: Identifier A
+        \\          init: CallExpression
+        \\            callee: FunctionExpression
+        \\              params:
+        \\                Identifier A
+        \\              body: BlockStatement
+        \\                body:
+        \\                  ReturnStatement
+        \\                    argument: Identifier A
+        \\            arguments:
+        \\              ObjectExpression
+        \\
+    );
+    try expect_parse("interface I {}", statement,
+        \\BlockStatement
+        \\  body:
+        \\    EmptyStatement
+        \\
+    );
+}
+
+test "parse_typescript_declaration_statement uses a block scope of its own inside a function" {
+    const gpa = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try init_fixture(gpa, &fixture, "enum A {}");
+    defer deinit_fixture(gpa, &fixture);
+    const parser = &fixture.parser;
+    try parse_scopes.enter_scope(gpa, parser, .function);
+    const node = try parse_statements.parse_typescript_declaration_statement(gpa, parser);
+    try expect(!parse_scopes.is_declared_in_current_scope(parser, "A"));
+    try parse_scopes.exit_scope(gpa, parser);
+    const block = syntax_tree.node_at(&fixture.tree, node).data.block_statement;
+    const declaration = fixture.tree.extra.items[block.start];
+    const kind = syntax_tree.node_at(&fixture.tree, declaration).data.variable_declaration.kind;
+    try expectEqual(syntax_tree.VariableKind.let, kind);
 }
 
 test "parse_statement reads a reserved word as an expression, never a label" {
