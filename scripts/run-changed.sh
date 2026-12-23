@@ -126,6 +126,10 @@ run_target() {
       zig build && scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance &&
         what-changed baseline capture conformance
       ;;
+    release-build)
+      # Not a target: the release build the performance tests run, made beside the others.
+      zig build -Doptimize=ReleaseFast --prefix tmp/release
+      ;;
     *)
       echo "FAIL: Unknown target \"$1\" in what-changed.yaml; add it to scripts/run-changed.sh." >&2
       return 1
@@ -164,10 +168,11 @@ prepare() {
     echo "=== Building the compiler and runtime"
     zig build || { failed_target=$needs_debug; return 1; }
   fi
-  if wants parser-check || wants performance-tests; then
+  # The performance tests alone need the release build later, so it is built beside the
+  # other targets then; the parser check needs it before it starts.
+  if wants parser-check; then
     echo "=== Building the release compiler"
     failed_target=parser-check
-    wants parser-check || failed_target=performance-tests
     zig build -Doptimize=ReleaseFast --prefix tmp/release || return 1
   fi
   if wants smoke-tests; then
@@ -197,6 +202,8 @@ start_lane() {
       echo "=== $target"
       run_target "$target" || {
         code=$?
+        # A failed release build is the performance tests' failure.
+        [ "$target" = release-build ] && target=performance-tests
         echo "$target" > "$log_directory/$name.failed"
         exit "$code"
       }
@@ -262,6 +269,9 @@ for target in "${targets[@]}"; do
     *) start_lane "$target" "$target" ;;
   esac
 done
+if wants performance-tests && ! wants parser-check; then
+  start_lane release-build release-build
+fi
 running=${#lane_pids[@]}
 echo "Running side by side: ${lane_names[*]}"
 while [ "$running" -gt 0 ]; do
