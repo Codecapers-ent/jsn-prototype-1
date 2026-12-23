@@ -55,15 +55,14 @@ const status_closed: f64 = 2;
 // Defines the MessageChannel, MessagePort and BroadcastChannel globals, writable, not
 // enumerable and configurable, fills the module's exports and sets the runtime's
 // message hook. The dependencies are node:internal/errors,
-// node:internal/globals/event-target, node:internal/globals/dom-exception,
-// node:internal/globals/clone and node:events, in that order. The module also exports
+// node:internal/globals/event-target, node:internal/globals/dom-exception and
+// node:internal/globals/clone, in that order. The module also exports
 // io.js's markAsUncloneable, moveMessagePortToContext and receiveMessageOnPort, which
 // node:worker_threads gives a program.
 //
 pub fn evaluate_messaging(rt: *Runtime, index: u64) Thrown!void {
     const state = try make_module_state(rt, index);
-    const node_event_target = try create_node_event_target_class(rt, state);
-    node_shared.state_set(rt, state, "NodeEventTarget", node_event_target);
+    const node_event_target = try node_shared.state_get(rt, state, "NodeEventTarget");
     const port_class = try create_message_port_class(rt, state, node_event_target);
     node_shared.state_set(rt, state, "MessagePort", port_class);
     const close_event = try create_close_event_class(rt, state);
@@ -106,10 +105,9 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
         node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 0, name));
     }
     const target_names = [_][]const u8{
-        "EventTarget",          "Event",              "MessageEvent",
-        "initEventTarget",      "defineEventHandler", "eventsMap",
-        "kCreateEvent",         "kNewListener",       "kRemoveListener",
-        "kIsNodeStyleListener",
+        "EventTarget",  "Event",        "MessageEvent",    "NodeEventTarget",
+        "initNodeEventTarget", "defineEventHandler", "kEvents",
+        "kCreateEvent", "kNewListener", "kRemoveListener",
     };
     for (target_names) |name| {
         node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 1, name));
@@ -118,26 +116,17 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "DOMException", dom_exception);
     const clone = try node_modules.dependency_export(rt, index, 3, "structuredClone");
     node_shared.state_set(rt, state, "structuredClone", clone);
-    const emitter = try node_modules.dependency_export(rt, index, 4, "EventEmitter");
-    node_shared.state_set(rt, state, "EventEmitter", emitter);
-    const set_max = try node_modules.dependency_export(rt, index, 4, "setMaxListeners");
-    node_shared.state_set(rt, state, "setMaxListeners", set_max);
     try fill_state(rt, state);
     return state;
 }
 
 //
 // Fills the part of the module state that needs no dependency: the symbols and the port
-// bookkeeping. EventEmitter must already be in the state.
+// bookkeeping.
 //
 pub fn fill_state(rt: *Runtime, state: Value) Thrown!void {
-    const emitter = try node_shared.state_get(rt, state, "EventEmitter");
-    const maximum_names = [_][]const u8{ "kMaxEventTargetListeners", "kMaxEventTargetListenersWarned" };
-    for (maximum_names) |name| {
-        node_shared.state_set(rt, state, name, try node_shared.property(rt, emitter, name));
-    }
     const private_names = [_][]const u8{
-        "kIsNodeEventTarget", "kType", "kName", "kHandle", "kOnMessage", "kOnMessageError",
+        "kType", "kName", "kHandle", "kOnMessage", "kOnMessageError",
     };
     for (private_names) |name| {
         node_shared.state_set(rt, state, name, symbol.create_symbol(rt, node_shared.text_value(rt, name)));
@@ -194,219 +183,6 @@ fn method(
     enumerable: bool,
 ) void {
     _ = node_shared.define_method_on(rt, prototype, name, body, length, state, enumerable);
-}
-
-//
-// Makes the NodeEventTarget class: an EventTarget with node:events-style methods,
-// enumerable as node defines them, a static defaultMaxListeners of 10 and the static
-// kIsNodeEventTarget flag its methods check `this` by.
-//
-pub fn create_node_event_target_class(rt: *Runtime, state: Value) Thrown!Value {
-    const target_class = try node_shared.state_get(rt, state, "EventTarget");
-    const target_prototype = try node_shared.property(rt, target_class, "prototype");
-    const prototype = object.create_object(rt, target_prototype);
-    const constructor = node_shared.create_class(
-        rt,
-        construct_node_event_target,
-        "NodeEventTarget",
-        0,
-        prototype,
-        target_class,
-        state,
-    );
-    const flag = try node_shared.state_get(rt, state, "kIsNodeEventTarget");
-    try object.create_data_property_or_throw(rt, constructor, flag, value_module.true_value);
-    const ten = value_module.from_number(10);
-    node_shared.define_data(rt, constructor, "defaultMaxListeners", ten, attribute.default_data);
-    method(rt, prototype, "setMaxListeners", set_max_listeners, 1, state, true);
-    method(rt, prototype, "getMaxListeners", get_max_listeners, 0, state, true);
-    method(rt, prototype, "eventNames", event_names, 0, state, true);
-    method(rt, prototype, "listenerCount", listener_count, 1, state, true);
-    method(rt, prototype, "off", remove_listener, 3, state, true);
-    method(rt, prototype, "removeListener", remove_listener, 3, state, true);
-    method(rt, prototype, "on", add_listener, 2, state, true);
-    method(rt, prototype, "addListener", add_listener, 2, state, true);
-    method(rt, prototype, "emit", emit, 2, state, true);
-    method(rt, prototype, "once", once, 2, state, true);
-    method(rt, prototype, "removeAllListeners", remove_all_listeners, 1, state, true);
-    return constructor;
-}
-
-//
-// new NodeEventTarget(): an EventTarget, made by EventTarget's constructor with
-// new.target, with node's initNodeEventTarget fields.
-//
-pub fn construct_node_event_target(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    try node_shared.require_new(rt, call, "NodeEventTarget");
-    const state = node_shared.state_of(call);
-    const target_class = try node_shared.state_get(rt, state, "EventTarget");
-    const made = try function.construct(rt, target_class, &.{}, call.new_target);
-    try init_node_event_target(rt, state, made);
-    return made;
-}
-
-//
-// node's initNodeEventTarget: the most listeners before node warns, from
-// EventEmitter.defaultMaxListeners, and the warned mark, under node:events' symbols.
-//
-pub fn init_node_event_target(rt: *Runtime, state: Value, target: Value) Thrown!void {
-    const emitter = try node_shared.state_get(rt, state, "EventEmitter");
-    const most = try node_shared.property(rt, emitter, "defaultMaxListeners");
-    try set_keyed(rt, state, target, "kMaxEventTargetListeners", most);
-    try set_keyed(rt, state, target, "kMaxEventTargetListenersWarned", value_module.false_value);
-}
-
-//
-// Throws ERR_INVALID_THIS naming NodeEventTarget unless `this`'s constructor carries
-// the kIsNodeEventTarget flag, as node's isNodeEventTarget reads it with `?.`.
-//
-pub fn check_node_event_target(rt: *Runtime, state: Value, this: Value) Thrown!void {
-    if (!value_module.is_nullish(this)) {
-        const constructor = try object.get_property(rt, this, runtime_state.name_value(rt, .constructor));
-        if (!value_module.is_nullish(constructor)) {
-            const flag = try get_keyed(rt, state, constructor, "kIsNodeEventTarget");
-            if (conversions.to_boolean(flag)) {
-                return;
-            }
-        }
-    }
-    const invalid = try node_shared.state_get(rt, state, "ERR_INVALID_THIS");
-    return node_shared.throw_node_error(rt, invalid, &.{node_shared.text_value(rt, "NodeEventTarget")});
-}
-
-//
-// setMaxListeners(n): EventEmitter.setMaxListeners(n, this).
-//
-pub fn set_max_listeners(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_node_event_target(rt, state, call.this);
-    const set_max = try node_shared.state_get(rt, state, "setMaxListeners");
-    _ = try function.call(rt, set_max, undefined_value, &.{ argument(call, 0), call.this });
-    return undefined_value;
-}
-
-//
-// getMaxListeners(): this[kMaxEventTargetListeners].
-//
-pub fn get_max_listeners(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_node_event_target(rt, state, call.this);
-    return get_keyed(rt, state, call.this, "kMaxEventTargetListeners");
-}
-
-//
-// Returns the Map of listener roots of the EventTarget `target`, node's
-// target[kEvents].
-//
-pub fn events_of(rt: *Runtime, state: Value, target: Value) Thrown!Value {
-    const events_map = try node_shared.state_get(rt, state, "eventsMap");
-    return function.call(rt, events_map, undefined_value, &.{target});
-}
-
-//
-// eventNames(): the types with listeners, in the order they were first added.
-//
-pub fn event_names(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_node_event_target(rt, state, call.this);
-    const events = try events_of(rt, state, call.this);
-    const keys = try node_shared.call_map(rt, events, "keys", &.{});
-    const array_global = try node_shared.read_global(rt, "Array");
-    return node_shared.call_method(rt, array_global, "from", &.{keys});
-}
-
-//
-// listenerCount(type): how many listeners of String(type) count.
-//
-pub fn listener_count(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_node_event_target(rt, state, call.this);
-    const events = try events_of(rt, state, call.this);
-    const name = try conversions.to_string(rt, argument(call, 0));
-    const root = try node_shared.call_map(rt, events, "get", &.{name});
-    if (root == undefined_value) {
-        return value_module.from_number(0);
-    }
-    return node_shared.property(rt, root, "size");
-}
-
-//
-// off(type, listener, options) and removeListener(type, listener, options):
-// this.removeEventListener(type, listener, options), returning this.
-//
-pub fn remove_listener(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_node_event_target(rt, state, call.this);
-    const given = [_]Value{ argument(call, 0), argument(call, 1), argument(call, 2) };
-    _ = try node_shared.call_method(rt, call.this, "removeEventListener", &given);
-    return call.this;
-}
-
-//
-// Adds a node-style listener through this.addEventListener, once when `is_once`, as
-// on, addListener and once do.
-//
-pub fn add_node_style(rt: *Runtime, call: *const NativeCall, is_once: bool) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_node_event_target(rt, state, call.this);
-    const options = object.create_plain_object(rt);
-    if (is_once) {
-        node_shared.define_data(rt, options, "once", value_module.true_value, attribute.default_data);
-    }
-    try set_keyed(rt, state, options, "kIsNodeStyleListener", value_module.true_value);
-    const given = [_]Value{ argument(call, 0), argument(call, 1), options };
-    _ = try node_shared.call_method(rt, call.this, "addEventListener", &given);
-    return call.this;
-}
-
-//
-// on(type, listener) and addListener(type, listener): add a node-style listener, which
-// gets the value emitted rather than an event, and return this.
-//
-pub fn add_listener(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return add_node_style(rt, call, false);
-}
-
-//
-// once(type, listener): adds a node-style listener that comes off after one call.
-//
-pub fn once(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return add_node_style(rt, call, true);
-}
-
-//
-// emit(type, arg): checks type is a string, runs the listeners of `type` through
-// this[kHybridDispatch](arg, type), and returns whether any were there before.
-//
-pub fn emit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_node_event_target(rt, state, call.this);
-    const type_text = argument(call, 0);
-    const validate = try node_shared.state_get(rt, state, "validateString");
-    _ = try function.call(rt, validate, undefined_value, &.{ type_text, node_shared.text_value(rt, "type") });
-    const count = try node_shared.call_method(rt, call.this, "listenerCount", &.{type_text});
-    const had = try conversions.to_number(rt, count) > 0;
-    const dispatch = try get_keyed(rt, state, call.this, "kHybridDispatch");
-    _ = try function.call(rt, dispatch, call.this, &.{ argument(call, 1), type_text });
-    return value_module.from_boolean(had);
-}
-
-//
-// removeAllListeners(type): takes every listener of String(type) off, or of every type
-// when type is undefined, and returns this.
-//
-pub fn remove_all_listeners(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_node_event_target(rt, state, call.this);
-    const events = try events_of(rt, state, call.this);
-    const type_text = argument(call, 0);
-    if (type_text != undefined_value) {
-        const name = try conversions.to_string(rt, type_text);
-        _ = try node_shared.call_map(rt, events, "delete", &.{name});
-    } else {
-        _ = try node_shared.call_map(rt, events, "clear", &.{});
-    }
-    return call.this;
 }
 
 //
@@ -534,9 +310,8 @@ pub fn new_port(rt: *Runtime, state: Value) Thrown!Value {
     _ = try node_shared.call_weak_map(rt, ports, "set", &.{ port, record });
     const port_list = try node_shared.state_get(rt, state, "portList");
     _ = try node_shared.array_push(rt, port_list, port);
-    const init = try node_shared.state_get(rt, state, "initEventTarget");
+    const init = try node_shared.state_get(rt, state, "initNodeEventTarget");
     _ = try function.call(rt, init, undefined_value, &.{port});
-    try init_node_event_target(rt, state, port);
     try setup_port_referencing(rt, state, port);
     try set_keyed(rt, state, port, "kCurrentlyReceivingPorts", undefined_value);
     try update_counts(rt, state);

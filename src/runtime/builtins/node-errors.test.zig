@@ -267,6 +267,7 @@ test "the exports are made in the JavaScript module's order with its names and l
         "kValidateObjectAllowNullable",        "kValidateObjectAllowArray",
         "kValidateObjectAllowFunction",        "kValidateObjectAllowObjects",
         "validateObject",                      "validateAbortSignal",
+        "validateThisInternalField",
         "ERR_INVALID_RETURN_VALUE",            "ERR_CONSTRUCT_CALL_REQUIRED",
         "ERR_AMBIGUOUS_ARGUMENT",              "ERR_PERFORMANCE_INVALID_TIMESTAMP",
         "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS", "inspect",
@@ -311,6 +312,7 @@ test "the exports are made in the JavaScript module's order with its names and l
         .{ .name = "validateFunction", .length = 2 },
         .{ .name = "validateObject", .length = 2 },
         .{ .name = "validateAbortSignal", .length = 2 },
+        .{ .name = "validateThisInternalField", .length = 3 },
         .{ .name = "inspect", .length = 1 },
     };
     for (lengths) |entry| {
@@ -1370,6 +1372,25 @@ test "validateObject and validateAbortSignal take node's options" {
     );
     const signal = object_with(rt, &.{"aborted"}, &.{value_module.false_value});
     try expect_validator_passes(rt, state, "validateAbortSignal", &.{ signal, text(rt, "s") });
+    try expect_validator_passes(rt, state, "validateThisInternalField", &.{ signal, text(rt, "aborted"), text(rt, "Thing") });
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateThisInternalField",
+        &.{ plain, text(rt, "aborted"), text(rt, "Thing") },
+        "TypeError",
+        "ERR_INVALID_THIS",
+        "Value of \"this\" must be of type Thing",
+    );
+    try expect_validator_throws(
+        rt,
+        state,
+        "validateThisInternalField",
+        &.{ value_module.null_value, text(rt, "aborted"), text(rt, "Thing") },
+        "TypeError",
+        "ERR_INVALID_THIS",
+        "Value of \"this\" must be of type Thing",
+    );
     try expect_validator_throws(
         rt,
         state,

@@ -1,14 +1,13 @@
 //
 // Tests node-abort.zig: AbortController and AbortSignal, aborting, onabort,
 // AbortSignal.abort and AbortSignal.any, against a full runtime. The event-target
-// classes come from node-event-target.zig and the error constructors a test runtime
-// gives stand in for node:internal/errors' exports.
+// classes come from node-event-target.test.zig's make_event_target_state and the error
+// constructors a test runtime gives stand in for node:internal/errors' exports.
 //
 
 const std = @import("std");
 const abort = @import("node-abort.zig");
 const define = @import("define.zig");
-const event_target = @import("node-event-target.zig");
 const function = @import("../function.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
@@ -34,20 +33,10 @@ fn property(rt: *Runtime, target: Value, name: []const u8) !Value {
 // error constructors, and returns the state.
 //
 fn make_classes(rt: *Runtime) !Value {
-    const event_state = node_shared.make_state(rt);
-    node_shared.state_set(rt, event_state, "events", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, event_state, "targets", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, event_state, "details", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, event_state, "timeOrigin", value_module.from_number(0));
+    const event_state = try @import("node-event-target.test.zig").make_event_target_state(rt);
     const type_error = runtime_state.intrinsic(rt, .type_error_constructor);
-    node_shared.state_set(rt, event_state, "DOMException", type_error);
-    node_shared.state_set(rt, event_state, "ERR_INVALID_ARG_TYPE", type_error);
-    node_shared.state_set(rt, event_state, "ERR_MISSING_ARGS", type_error);
-    node_shared.state_set(rt, event_state, "ERR_INVALID_THIS", type_error);
-    const event = try event_target.create_event_class(rt, event_state);
-    node_shared.state_set(rt, event_state, "Event", event);
-    const target = try event_target.create_event_target_class(rt, event_state);
-    node_shared.state_set(rt, event_state, "EventTarget", target);
+    const event = try node_shared.state_get(rt, event_state, "Event");
+    const target = try node_shared.state_get(rt, event_state, "EventTarget");
     const state = node_shared.make_state(rt);
     node_shared.state_set(rt, state, "signals", try node_shared.make_weak_map(rt));
     node_shared.state_set(rt, state, "controllers", try node_shared.make_weak_map(rt));
@@ -63,14 +52,7 @@ fn make_classes(rt: *Runtime) !Value {
     node_shared.state_set(rt, state, "DOMException", type_error);
     node_shared.state_set(rt, state, "Event", event);
     node_shared.state_set(rt, state, "EventTarget", target);
-    const trust = define.create_function(
-        rt,
-        event_target.trust_event,
-        string.string_from_latin1(rt, "trustEvent"),
-        1,
-    );
-    define.slots_of(trust)[0] = event_state;
-    node_shared.state_set(rt, state, "trustEvent", trust);
+    try abort.set_trusted_event_init(rt, state, try node_shared.state_get(rt, event_state, "kTrustEvent"));
     node_shared.state_set(rt, state, "ERR_ILLEGAL_CONSTRUCTOR", type_error);
     node_shared.state_set(rt, state, "ERR_INVALID_ARG_TYPE", type_error);
     node_shared.state_set(rt, state, "ERR_INVALID_THIS", type_error);

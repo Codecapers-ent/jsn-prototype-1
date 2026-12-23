@@ -43,8 +43,11 @@ const undefined_value = value_module.undefined_value;
 // named one, the two symbols, the helper functions, init, usingDomains and
 // captureRejections as false, and defaultMaxListeners with the module's current
 // setting, which later changes write through to the same export cell. The
-// dependencies are node:internal/errors, node:internal/globals/event-target and
-// node:async_hooks, in that order.
+// dependencies are node:internal/errors and node:async_hooks, in that order.
+// events.js requires internal/event_target lazily, for isEventTarget, kEvents and
+// kResistStopPropagation; node:internal/globals/event-target hands them over through
+// register_event_target when it runs, and every program that holds node:events holds that
+// module too, through the global_modules mask of its entry in src/lib/node-modules.zig.
 //
 pub fn evaluate_events(rt: *Runtime, index: u64) Thrown!void {
     const node_modules = @import("node-modules.zig");
@@ -60,9 +63,7 @@ pub fn evaluate_events(rt: *Runtime, index: u64) Thrown!void {
         const value = try node_modules.dependency_export(rt, index, 0, name);
         node_shared.state_set(rt, state, name, value);
     }
-    const target_listeners = try node_modules.dependency_export(rt, index, 1, "targetListeners");
-    node_shared.state_set(rt, state, "targetListeners", target_listeners);
-    const async_resource = try node_modules.dependency_export(rt, index, 2, "AsyncResource");
+    const async_resource = try node_modules.dependency_export(rt, index, 1, "AsyncResource");
     node_shared.state_set(rt, state, "AsyncResource", async_resource);
     node_shared.state_set(rt, state, "moduleIndex", value_module.from_number(@floatFromInt(index)));
     const emitter = try create_events(rt, state);
@@ -116,12 +117,10 @@ pub fn make_module_state(rt: *Runtime) Thrown!Value {
     const rest_descriptions = [_][]const u8{
         "events.errorMonitor",             "events.maxEventTargetListeners",
         "events.maxEventTargetListenersWarned", "nodejs.kFirstEventParam",
-        "kResistStopPropagation",
     };
     const rest_names = [_][]const u8{
         "errorMonitor",          "kMaxEventTargetListeners",
         "kMaxEventTargetListenersWarned", "kFirstEventParam",
-        "kResistStopPropagation",
     };
     for (rest_descriptions, rest_names) |description, name| {
         const made = symbol.create_symbol(rt, node_shared.text_value(rt, description));
@@ -2264,21 +2263,42 @@ pub fn event_names_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Returns whether `value` reads as an EventTarget: it has addEventListener and
-// dispatchEvent functions, read through optional chains.
+// Hands node:events what events.js requires lazily from internal/event_target: the
+// isEventTarget function and the kEvents and kResistStopPropagation symbols, kept in the state
+// of `emitter`, the EventEmitter function, which holds it in its first slot.
 //
-pub fn is_event_target(rt: *Runtime, value: Value) Thrown!bool {
-    if (!try optional_is_function(rt, value, "addEventListener")) {
-        return false;
-    }
-    return optional_is_function(rt, value, "dispatchEvent");
+pub fn register_event_target(rt: *Runtime, emitter: Value, is_target: Value, events_key: Value, resist_key: Value) Thrown!void {
+    const state = define.slots_of(emitter)[0];
+    assert(value_module.is_object(state));
+    node_shared.state_set(rt, state, "isEventTarget", is_target);
+    node_shared.state_set(rt, state, "kEvents", events_key);
+    node_shared.state_set(rt, state, "kResistStopPropagation", resist_key);
 }
 
 //
-// getEventListeners(emitterOrTarget, type): returns the listeners of `type` on an
-// EventEmitter through its listeners method, or on an EventTarget through
-// node:internal/globals/event-target, and throws ERR_INVALID_ARG_TYPE for anything
-// else.
+// isEventTarget(value) of internal/event_target, truthy for an EventTarget.
+//
+pub fn is_event_target(rt: *Runtime, state: Value, value: Value) Thrown!bool {
+    const is_target = try node_shared.state_get(rt, state, "isEventTarget");
+    return conversions.to_boolean(try function.call(rt, is_target, undefined_value, &.{value}));
+}
+
+//
+// emitterOrTarget[kEvents]?.get(type): the root of `type`'s listener list on an
+// EventTarget, or undefined.
+//
+pub fn target_root(rt: *Runtime, state: Value, target: Value, event_type: Value) Thrown!Value {
+    const events = try get_symbol(rt, state, target, "kEvents");
+    if (value_module.is_nullish(events)) {
+        return undefined_value;
+    }
+    return node_shared.call_method(rt, events, "get", &.{event_type});
+}
+
+//
+// getEventListeners(emitterOrTarget, type): an EventEmitter's listeners(type), or a copy of
+// an EventTarget's listeners of `type` from its list, each weak one dereferenced, and
+// ERR_INVALID_ARG_TYPE for anything else.
 //
 pub fn get_event_listeners_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(call.callee));
@@ -2286,14 +2306,25 @@ pub fn get_event_listeners_body(rt: *Runtime, call: *const NativeCall) Thrown!Va
     const made = try node_shared.begin_construct(rt, call);
     const target = argument(call, 0);
     const event_type = argument(call, 1);
-    if (try optional_is_function(rt, target, "listeners")) {
+    if (try named_is_function(rt, target, "listeners")) {
         const found = try node_shared.call_method(rt, target, "listeners", &.{event_type});
         return node_shared.finish_construct(made, found);
     }
-    const target_listeners = try node_shared.state_get(rt, state, "targetListeners");
-    const arguments = [_]Value{ target, event_type };
-    const listeners = try function.call(rt, target_listeners, undefined_value, &arguments);
-    if (listeners != value_module.null_value) {
+    if (try is_event_target(rt, state, target)) {
+        const root = try target_root(rt, state, target, event_type);
+        const listeners = node_shared.make_array(rt);
+        var handler = try optional_named(rt, root, "next");
+        while ((try optional_named(rt, handler, "listener")) != undefined_value) {
+            const held_listener = try get_named(rt, handler, "listener");
+            var listener = held_listener;
+            if (conversions.to_boolean(try optional_named(rt, held_listener, "deref"))) {
+                listener = try node_shared.call_method(rt, try get_named(rt, handler, "listener"), "deref", &.{});
+            } else {
+                listener = try get_named(rt, handler, "listener");
+            }
+            _ = try node_shared.array_push(rt, listeners, listener);
+            handler = try get_named(rt, handler, "next");
+        }
         return node_shared.finish_construct(made, listeners);
     }
     const expected = try text_array(rt, &.{ "EventEmitter", "EventTarget" });
@@ -2301,9 +2332,8 @@ pub fn get_event_listeners_body(rt: *Runtime, call: *const NativeCall) Thrown!Va
 }
 
 //
-// listenerCount(emitterOrTarget, type): returns how many listeners of `type` an
-// EventEmitter has through its listenerCount method, or an EventTarget through
-// node:internal/globals/event-target, and throws ERR_INVALID_ARG_TYPE for anything
+// listenerCount(emitterOrTarget, type): an EventEmitter's listenerCount(type), or the size of
+// an EventTarget's list of `type`, 0 when it has none, and ERR_INVALID_ARG_TYPE for anything
 // else.
 //
 pub fn listener_count_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
@@ -2316,12 +2346,10 @@ pub fn listener_count_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const count = try node_shared.call_method(rt, target, "listenerCount", &.{event_type});
         return node_shared.finish_construct(made, count);
     }
-    const target_listeners = try node_shared.state_get(rt, state, "targetListeners");
-    const arguments = [_]Value{ target, event_type };
-    const listeners = try function.call(rt, target_listeners, undefined_value, &arguments);
-    if (listeners != value_module.null_value) {
-        const length = try get_named(rt, listeners, "length");
-        return node_shared.finish_construct(made, length);
+    if (try is_event_target(rt, state, target)) {
+        const root = try target_root(rt, state, target, event_type);
+        const size = try optional_named(rt, root, "size");
+        return node_shared.finish_construct(made, if (value_module.is_nullish(size)) value_module.from_number(0) else size);
     }
     const expected = try text_array(rt, &.{ "EventEmitter", "EventTarget" });
     return throw_invalid_arg_type(rt, state, "emitter", expected, target);
@@ -2341,13 +2369,11 @@ pub fn get_max_listeners_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
         const most = try emitter_max_listeners(rt, state, target);
         return node_shared.finish_construct(made, most);
     }
-    if (try is_event_target(rt, target)) {
+    if (!value_module.is_nullish(target)) {
         const own = try get_symbol(rt, state, target, "kMaxEventTargetListeners");
-        if (!value_module.is_nullish(own)) {
+        if (value_module.is_number(own)) {
             return node_shared.finish_construct(made, own);
         }
-        const most = try node_shared.state_get(rt, state, "defaultMaxListeners");
-        return node_shared.finish_construct(made, most);
     }
     const expected = try text_array(rt, &.{ "EventEmitter", "EventTarget" });
     return throw_invalid_arg_type(rt, state, "emitter", expected, target);
@@ -2389,13 +2415,13 @@ pub fn set_max_listeners_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
 //
 pub fn set_max_listeners_on(rt: *Runtime, state: Value, count: Value, target: Value) Thrown!void {
     assert(value_module.is_object(state));
-    if (try is_event_target(rt, target)) {
+    if (try is_event_target(rt, state, target)) {
         try set_symbol(rt, state, target, "kMaxEventTargetListeners", count);
         const warned_name = "kMaxEventTargetListenersWarned";
         try set_symbol(rt, state, target, warned_name, value_module.false_value);
         return;
     }
-    if (try optional_is_function(rt, target, "setMaxListeners")) {
+    if (try named_is_function(rt, target, "setMaxListeners")) {
         _ = try node_shared.call_method(rt, target, "setMaxListeners", &.{count});
         return;
     }

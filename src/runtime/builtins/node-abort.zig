@@ -52,7 +52,8 @@ pub fn evaluate_abort(rt: *Runtime, index: u64) Thrown!void {
 //
 // Makes the shared state of the module: the WeakMaps of signal state and controller
 // signals, the token that lets this file make an AbortSignal, and the DOMException,
-// Event, EventTarget, trustEvent and error values the module took from its dependencies.
+// Event, EventTarget and error values the module took from its dependencies, and
+// abort_controller.js's kTrustedEventInit, ObjectFreeze({ [kTrustEvent]: true }).
 //
 pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     const state = node_shared.make_state(rt);
@@ -64,11 +65,12 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "kCreate", token);
     const dom_exception = try node_modules.dependency_export(rt, index, 0, "DOMException");
     node_shared.state_set(rt, state, "DOMException", dom_exception);
-    const event_names = [_][]const u8{ "Event", "EventTarget", "trustEvent" };
+    const event_names = [_][]const u8{ "Event", "EventTarget" };
     for (event_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 1, name);
         node_shared.state_set(rt, state, name, value);
     }
+    try set_trusted_event_init(rt, state, try node_modules.dependency_export(rt, index, 1, "kTrustEvent"));
     const error_names = [_][]const u8{
         "ERR_ILLEGAL_CONSTRUCTOR", "ERR_INVALID_ARG_TYPE",
         "ERR_INVALID_THIS",        "validateInteger",
@@ -79,6 +81,17 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     }
     assert(value_module.is_object(state));
     return state;
+}
+
+//
+// Keeps kTrustedEventInit, ObjectFreeze({ [kTrustEvent]: true }), the options every abort
+// event is made with, in the state.
+//
+pub fn set_trusted_event_init(rt: *Runtime, state: Value, trust_key: Value) Thrown!void {
+    const init = object.create_plain_object(rt);
+    _ = try object.create_data_property(rt, init, trust_key, value_module.true_value);
+    _ = try object.set_integrity_level(rt, init, true);
+    node_shared.state_set(rt, state, "kTrustedEventInit", init);
 }
 
 //
@@ -254,10 +267,9 @@ pub fn abort_signal(rt: *Runtime, state: Value, signal: Value, reason: Value) Th
     try node_shared.set_property(rt, held, "dependents", node_shared.make_array(rt));
     const event_constructor = try node_shared.state_get(rt, state, "Event");
     const type_text = node_shared.text_value(rt, "abort");
-    const event = try function.construct(rt, event_constructor, &.{type_text}, event_constructor);
-    const trust_event = try node_shared.state_get(rt, state, "trustEvent");
-    const trusted = try function.call(rt, trust_event, undefined_value, &.{event});
-    _ = try node_shared.call_method(rt, signal, "dispatchEvent", &.{trusted});
+    const trusted_init = try node_shared.state_get(rt, state, "kTrustedEventInit");
+    const event = try function.construct(rt, event_constructor, &.{ type_text, trusted_init }, event_constructor);
+    _ = try node_shared.call_method(rt, signal, "dispatchEvent", &.{event});
     const length = try node_shared.array_length(rt, dependents);
     var index: u64 = 0;
     while (index < length) : (index += 1) {
