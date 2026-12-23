@@ -18,7 +18,7 @@ Generators, async functions, async generators and module bodies with top-level `
 
 ## Coroutines
 
-A coroutine is a stack of its own. `create_coroutine` takes a stack from the pool, or maps a new one, and writes a first frame on it so that the first switch to it lands in `start_trampoline`, which calls the coroutine's entry function.
+A coroutine is a stack of its own. `create_coroutine` takes a stack from the pool, or maps a new one, and writes a first frame on it so that the first switch to it lands in `start_trampoline`, which jumps to the coroutine's entry function with a return address of 0. The entry function never returns, and the 0 marks the outermost frame, so a stack unwinder, such as the one the debug allocator runs for each block the unit tests allocate, ends at the entry function instead of unwinding into the trampoline, which has no frame of its own.
 
 ```mermaid
 flowchart TB
