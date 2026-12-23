@@ -1,10 +1,13 @@
 // node:http2 request and response: a plain-text (h2c) server on an ephemeral loopback port
 // reads a 200 KB request body and answers with a body, and a client session sends the
-// request and reads the response.
+// request and reads the response. The server's 'session' and the client's 'connect' come from
+// two sockets that become ready together, and node on macOS emits them in either order, so the
+// example prints both once the response arrives, in a fixed order.
 import http2 from 'node:http2';
 
+const opened = {};
 const server = http2.createServer();
-server.on('session', (session) => console.log('server session', session.alpnProtocol, session.encrypted));
+server.on('session', (session) => { opened.server = ['server session', session.alpnProtocol, session.encrypted]; });
 server.on('stream', (stream, headers) => {
   console.log('server stream', headers[':method'], headers[':path'], headers[':scheme'], stream.id);
   let size = 0;
@@ -17,9 +20,11 @@ server.on('stream', (stream, headers) => {
 });
 server.listen(0, '127.0.0.1', () => {
   const client = http2.connect(`http://127.0.0.1:${server.address().port}`);
-  client.on('connect', () => console.log('client connect', client.alpnProtocol));
+  client.on('connect', () => { opened.client = ['client connect', client.alpnProtocol]; });
   const req = client.request({ ':method': 'POST', ':path': '/upload' });
   req.on('response', (headers, flags) => {
+    console.log(...opened.server);
+    console.log(...opened.client);
     console.log('response', headers[':status'], headers['content-type'], headers['x-size'], typeof flags);
   });
   req.setEncoding('utf8');
