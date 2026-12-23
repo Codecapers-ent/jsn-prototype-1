@@ -674,14 +674,17 @@ test "websocket mask helpers and module setters" {
     const restore = harness.call("setGlobalProxyFromEnv", &.{}).value;
     try testing.expect(object.is_callable(restore));
     try expect_text(rt, try prop(rt, restore, "name"), "restore");
+    // WebSocket is undici's, from node:internal/globals/fetch, through a getter on the module
+    // object and in the named export, as node's http.js gives it.
     const websocket = harness.export_named("WebSocket");
+    const undici_websocket = harness.modules.export_of("node:internal/globals/fetch", "WebSocket");
+    try testing.expectEqual(undici_websocket, websocket);
+    try testing.expectEqual(undici_websocket, try prop(rt, harness.http, "WebSocket"));
     try expect_number(try prop(rt, websocket, "CONNECTING"), 0);
     try expect_number(try prop(rt, websocket, "CLOSED"), 3);
-    const made = test_runtime.outcome_of(
-        rt,
-        function.construct(rt, websocket, &.{text(rt, "ws://127.0.0.1/")}, websocket),
-    );
-    try expect_thrown_code(rt, made, "ERR_NOT_IMPLEMENTED");
+    var descriptor: object.PropertyDescriptor = .{};
+    try testing.expect(try object.get_own_property(rt, harness.http, define.key_of(rt, "WebSocket"), &descriptor));
+    try testing.expect(object.is_callable(descriptor.getter));
 }
 
 test "Agent defaults, options and getName follow node's" {
@@ -1348,7 +1351,7 @@ test "CloseEvent, MessageEvent and WebSocket follow node's form" {
     //
     // The event classes hold node's fields and defaults and refuse a
     // missing type, and the WebSocket class holds node's constants and
-    // prototype methods while its constructor refuses.
+    // prototype methods and refuses a URL that does not parse.
     //
     var harness: Harness = undefined;
     try harness.init();
@@ -1424,16 +1427,13 @@ test "CloseEvent, MessageEvent and WebSocket follow node's form" {
         try testing.expect(object.is_callable(method));
         try expect_text(rt, try prop(rt, method, "name"), name);
     }
-    const made = test_runtime.outcome_of(
-        rt,
-        function.construct(rt, websocket, &.{text(rt, "ws://127.0.0.1/")}, websocket),
-    );
-    try expect_thrown_code(rt, made, "ERR_NOT_IMPLEMENTED");
+    // A URL that does not parse is undici's SyntaxError DOMException, as node gives it.
     const bad_url = test_runtime.outcome_of(
         rt,
         function.construct(rt, websocket, &.{number(1)}, websocket),
     );
     try testing.expect(bad_url == .thrown);
+    try expect_text(rt, try prop(rt, bad_url.thrown, "name"), "SyntaxError");
 }
 
 test "outgoing headers hold arrays, numbers and late errors" {

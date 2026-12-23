@@ -16,7 +16,7 @@ As of 22 December 2026:
 - **Leak checks,** at Ashley's word on 23 December 2026, are 3a2bd32, described below: every unit test now runs on Zig's debug allocator, the runtime's and the compiler workers' own memory included, and every leak this found is fixed. Its CI passed every job that ran; GitHub found no runner for the two aarch64 macOS jobs, which were re-run.
 - **Batch 9,** pushed when the leaks were fixed, is node:crypto's ECDH and the parallel hook runner, described below, with the release build overlapping the other hook targets and two rules Ashley gave on 23 December 2026, now in CLAUDE.md: use the Zig standard library or an unmodified third-party library compatible with node, or else port the original code faithfully, never code written to match; and ship one self-contained binary.
 - **CI on Apple silicon macOS:** since the leak checks (3a2bd32) the aarch64 macOS unit tests crashed in the Array.fromAsync test and then hung printing the crash. Zig's stack unwinder on Darwin read the zero frame pointer below a coroutine's first frame and overflowed when the debug allocator took a stack trace on a coroutine. `start_trampoline` in `coroutine.zig` now enters the entry function with a return address of 0, which ends every unwinder there, and `coroutine.test.zig` takes a stack trace on a coroutine. `scripts/test-unit.sh` now prints each test as it runs, which is how the crash was found.
-- **Dropped at Ashley's word on 23 December 2026, to pick up later:** the move to OpenSSL, the rest of node:crypto, TLS, node:inspector, and, at 19:25 UTC, recording call frames in compiled code and the v8 profiler's 6 items. See [Dropped, to pick up later](#dropped-to-pick-up-later). `process.report.writeReport` is done, and WebSocket (2 items) is the last batch in progress.
+- **Dropped at Ashley's word on 23 December 2026, to pick up later:** the move to OpenSSL, the rest of node:crypto, TLS, node:inspector, and, at 19:25 UTC, recording call frames in compiled code and the v8 profiler's 6 items. See [Dropped, to pick up later](#dropped-to-pick-up-later). `process.report.writeReport` and WebSocket (2 items) are done, so every item not dropped, banned or left out passes but the one known gap below.
 - **TypeScript checks,** at Ashley's word on 23 December 2026, are d3542af, described below: 2271 of 2272 TypeScript checks pass, up from 2256, pushed and counted so by CI's checklist. The one left, `es2020IntlAPIs`, needs locale data for German, Spanish, Chinese and Indonesian, which [scope.md](scope.md) lists as skipped on purpose; see [The TypeScript checks](#the-typescript-checks).
 - **The one known gap:** the JavaScript conformance test `built-ins/Function/prototype/toString/method-computed-property-name.js` fails and stays failing. It uses a method's source text as a property key, so it passes only if a compiled program carries its functions' source text, which CLAUDE.md's ban on embedded JavaScript code rules out. It is neither skipped nor filtered.
 - **With batch 7:** ESM 933 of 933, Stdlib 909 of 909, Node 1557 of 1685, TypeScript 2256 of 2272 and JavaScript conformance 45132 of 45133, now that the import() tests that need a module compiled at run time count as banned and the legacy features' tests are left out.
@@ -40,6 +40,13 @@ Fifteen of the sixteen TypeScript checks that failed now pass, with no loss: the
 - **Smaller parser fixes (7 checks):** a number as an enum member's name, a reserved word as a type's name, an initializer in a signature's parameter, a TypeScript declaration as the body of a statement, a function overload signature counting as code in a namespace, an exported variable or alias in a namespace declaring no local name, and a namespace's name read again after its body, which can move the tree's strings.
 - **Left:** `es2020IntlAPIs` formats dates and numbers for `de-DE`, relative times for `es`, region names for `zh-Hant` and asks `supportedLocalesOf` about `id` and `ban`. jsn has locale data for English only, a choice [scope.md](scope.md) records under "Skipped on purpose". Passing it means adding locale data generated from ICU, as `scripts/gen-intl-*.mjs` generate English's, for those services.
 - **A flaky unit test:** `event-loop.test.zig`'s "the loop records its start and counts timer waits as idle" can fail when the machine is loaded, as it was once under the hook's parallel targets; it passes alone.
+
+### WebSocket and zlib streams that give output on each flush
+
+- **undici's WebSocket (2 Node items, Globals and node:http):** `node-websocket.zig` (websocket.js, constants.js, util.js), `node-websocket-connection.zig` (connection.js) and `node-websocket-receiver.zig` (receiver.js, sender.js, frame.js, permessage-deflate.js), translated from undici 8.14.1 as node v26.15.0 bundles it. [fetch.md](fetch.md#websocket) explains it. `node-websocket.test.zig` runs a WebSocket against a `node:http` server that answers the upgrade and sends every kind of frame, a compressed one included, and the log matches node's line for line.
+- **node:http's WebSocket** is the same class, through a getter as node's `http.js` has it: node:internal/globals/fetch stores it in node:http's state and named export (`set_dependency_export` in `node-modules.zig`), and node:http's `global_modules` mask makes the compiler add node:internal/globals/fetch to every program that imports node:http.
+- **node:zlib's seven zlib modes are node's own code now:** zlib 1.3.1 is an unmodified dependency in `build.zig.zon`, built with `Z_SOLO` into each runtime image (`link_zlib` in `build.zig`). `node-zlib-binding.zig` ports node_zlib.cc's ZlibContext and CompressionStream, and `node-zlib-stream.zig` translates lib/zlib.js's ZlibBase, Zlib, the seven classes and createConvenienceMethod (zlibBuffer, zlibBufferSync, zlibBufferSyncWithDefaults). Output comes on every flush, `finishFlush` and every other option act as node's, and errors carry zlib's own messages. [zlib.md](zlib.md) explains it. Brotli and zstd keep the earlier gathering streams.
+- **Brought into line with node on the way:** node:stream's Transform runs `_final` through its prefinish hook, as node's does, and a zero-length write reaches `_write`, as node's writeOrBuffer has no special case; the old zlib tests now expect node's bytes and errors (gzip's extra flags, an 8-bit window taken as 9, `Z_BUF_ERROR` for a truncated stream, the `{ buffer, engine }` info result, `deflate(42, cb)` throwing).
 
 ### Batch 9: ECDH and the parallel hook runner
 
@@ -262,8 +269,8 @@ The parser check, `scripts/check-test262-parser.sh`, used to fail on 527 Test262
 
 The batch 1 handover listed these 10 Node items as next; batches 2 and 3 took conformance root causes first, so they are still open. They come from `tmp/compat-node/results.tsv`, with the checklist and item for each:
 
-1. Globals: `WebSocket`
-2. node:http: `WebSocket`
+1. ~~Globals: `WebSocket`~~ (done)
+2. ~~node:http: `WebSocket`~~ (done)
 3. node:inspector: `import "node:inspector"`
 4. node:inspector: `inspector.Session`
 5. node:inspector: `session.connect`
@@ -272,15 +279,6 @@ The batch 1 handover listed these 10 Node items as next; batches 2 and 3 took co
 8. node:inspector: `session.post`
 9. node:inspector: `inspector.close`
 10. node:inspector: `inspector.open`
-
-### WebSocket needs zlib streams that inflate as data arrives
-
-WebSocket is undici's `lib/web/websocket` (about 3400 lines). Its permessage-deflate extension writes to `zlib.createInflateRaw()` and calls `flush()` for each message, and it keeps the window from one message to the next.
-
-jsn's zlib streams gather all their input and only inflate when the stream ends (see [zlib.md](zlib.md)), so they need two changes first:
-
-- A resumable inflater in `node-zlib-core.zig`: an `Inflater` that takes input piece by piece and decodes a cut-off block again from its start once more bytes come. An early version was thrown away with the other half-done work, so write it fresh.
-- The ZlibBase streams of node's `lib/zlib.js`, translated over that inflater.
 
 After the WebSocket and inspector items, the rest of the failing node items are:
 
@@ -305,7 +303,7 @@ Ashley dropped these on 23 December 2026, to be picked up later. Their checks st
 
 ## Known problems
 
-- **zlib:** streams emit their output only when they end or flush, and they compress each flush as independent blocks. [zlib.md](zlib.md) records both.
+- **zlib:** brotli and zstd streams still give their output only when they end, and their encoders give stored blocks. [zlib.md](zlib.md) records both.
 - **http:** a client `req.destroy()` before the response sometimes gives no 'error' event.
 - **fetch:** `https:` URLs fail with NotSupportedError until node:tls exists, and HTTP/2 connections are not supported yet. [fetch.md](fetch.md) lists the departures.
 - **timers:** `start_timer`, `refresh_timer` and a repeating timer's restart in `event-loop.zig` start from `rt.loop_milliseconds`, the clock read at the start of the turn, where node's `insert` reads `getLibuvNow()`, which updates the loop's clock first (`Environment::GetNowUint64`). A timer set after a long stretch of JavaScript in one turn so fires early. The event-loop tests move `rt.loop_milliseconds` by hand, so a fix has to keep that clock from going backwards.

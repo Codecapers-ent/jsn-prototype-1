@@ -117,6 +117,8 @@ pub const export_names = [_][]const u8{
     "ERR_WORKER_INIT_FAILED",
     "ERR_WORKER_INVALID_EXEC_ARGV",
     "ERR_NOT_BUILDING_SNAPSHOT",
+    "ERR_BUFFER_TOO_LARGE",
+    "ERR_TRAILING_JUNK_AFTER_STREAM_END",
     "codes",
 };
 
@@ -178,6 +180,8 @@ pub const Format = enum(u8) {
     worker_init_failed,
     worker_invalid_exec_argv,
     not_building_snapshot,
+    buffer_too_large,
+    trailing_junk_after_stream_end,
     message_template,
     http2_invalid_setting_value,
     http2_stream_cancel,
@@ -193,7 +197,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 75);
+    assert(export_names.len == 77);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -569,6 +573,10 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
     // startup snapshot adds a snapshot callback.
     const not_building = try make_node_error(rt, state, "Error", "ERR_NOT_BUILDING_SNAPSHOT", .not_building_snapshot);
     node_shared.state_set(rt, state, "ERR_NOT_BUILDING_SNAPSHOT", not_building);
+    const buffer_too_large = try make_node_error(rt, state, "RangeError", "ERR_BUFFER_TOO_LARGE", .buffer_too_large);
+    node_shared.state_set(rt, state, "ERR_BUFFER_TOO_LARGE", buffer_too_large);
+    const trailing_junk = try make_node_error(rt, state, "TypeError", "ERR_TRAILING_JUNK_AFTER_STREAM_END", .trailing_junk_after_stream_end);
+    node_shared.state_set(rt, state, "ERR_TRAILING_JUNK_AFTER_STREAM_END", trailing_junk);
     try create_codes(rt, state);
     const inspect_fn = define.create_function(rt, inspect_body, define.key_of(rt, "inspect"), 1);
     assert(object.is_callable(inspect_fn));
@@ -1505,6 +1513,16 @@ pub fn format_message(rt: *Runtime, format: Format, arguments: []const Value) Th
         },
         .not_building_snapshot => {
             return text(rt, "Operation cannot be invoked when not building startup snapshot");
+        },
+        .buffer_too_large => {
+            return join_pieces(rt, &.{
+                text(rt, "Cannot create a Buffer larger than "),
+                try to_text(rt, first),
+                text(rt, " bytes"),
+            });
+        },
+        .trailing_junk_after_stream_end => {
+            return text(rt, "Trailing junk found after the end of the compressed stream");
         },
         .ip_blocked => {
             return join_pieces(rt, &.{

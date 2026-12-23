@@ -9078,11 +9078,10 @@ pub fn evaluate_http(rt: *Runtime, index: u64) Thrown!void {
         true,
     );
     const global = runtime_state.intrinsic(rt, .global_object);
-    var websocket = try property(rt, global, "WebSocket");
-    if (!is_function(websocket)) {
-        websocket = try make_websocket_class(rt, state);
-    }
-    node_shared.define_data(rt, made, "WebSocket", websocket, attribute.default_data);
+    // node's http.js defines WebSocket as a getter that returns undici's WebSocket, which
+    // node:internal/globals/fetch makes after this module and keeps in this state; until then
+    // the getter and the named export give undefined.
+    node_shared.define_accessor_on(rt, made, "WebSocket", websocket_getter, null, state, true);
     var close_event = try property(rt, global, "CloseEvent");
     if (!is_function(close_event)) {
         close_event = try make_event_class(rt, state, "CloseEvent");
@@ -9117,112 +9116,19 @@ pub fn evaluate_http(rt: *Runtime, index: u64) Thrown!void {
         core.max_header_size_default,
     ));
     try node_modules.set_export(rt, index, "globalAgent", global_agent);
-    try node_modules.set_export(rt, index, "WebSocket", websocket);
+    try node_modules.set_export(rt, index, "WebSocket", undefined_value);
     try node_modules.set_export(rt, index, "CloseEvent", close_event);
     try node_modules.set_export(rt, index, "MessageEvent", message_event);
 }
 
 //
-// Makes a WebSocket class whose constructor throws ERR_NOT_IMPLEMENTED,
-// until the websocket client lands; node:http exports the class.
+// get WebSocket(): undici's WebSocket, which node:internal/globals/fetch keeps in this
+// module's state once it has made it.
 //
-pub fn make_websocket_class(rt: *Runtime, state: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    const global = runtime_state.intrinsic(rt, .global_object);
-    const event_target = try property(rt, global, "EventTarget");
-    const prototype = make_prototype(rt, try prototype_of(rt, event_target));
-    const constructor = node_shared.create_class(
-        rt,
-        websocket_constructor,
-        "WebSocket",
-        1,
-        prototype,
-        event_target,
-        state,
-    );
-    _ = define_method(rt, prototype, "close", websocket_method_body, 0, state);
-    _ = define_method(rt, prototype, "send", websocket_method_body, 1, state);
-    const accessors = [_][]const u8{
-        "readyState", "bufferedAmount", "url", "extensions", "protocol",
-        "onopen", "onerror", "onclose", "onmessage", "binaryType",
-    };
-    for (accessors) |name| {
-        define_accessor(
-            rt,
-            prototype,
-            name,
-            websocket_accessor_body,
-            websocket_accessor_body,
-            state,
-        );
-    }
-    const constants = [_]struct { name: []const u8, value: f64 }{
-        .{ .name = "CONNECTING", .value = 0 },
-        .{ .name = "OPEN", .value = 1 },
-        .{ .name = "CLOSING", .value = 2 },
-        .{ .name = "CLOSED", .value = 3 },
-    };
-    for (constants) |entry| {
-        node_shared.define_data(
-            rt,
-            constructor,
-            entry.name,
-            value_module.from_number(entry.value),
-            attribute.default_data,
-        );
-        node_shared.define_data(
-            rt,
-            prototype,
-            entry.name,
-            value_module.from_number(entry.value),
-            attribute.default_data,
-        );
-    }
-    return constructor;
-}
-
-//
-// The WebSocket constructor: not implemented yet.
-//
-pub fn websocket_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+pub fn websocket_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = state_of(rt, call);
     assert(value_module.is_object(state));
-    return throw_coded_error(
-        rt,
-        "Error",
-        "ERR_NOT_IMPLEMENTED",
-        "WebSocket is not implemented in jsn yet",
-    );
-}
-
-//
-// A WebSocket prototype method: no instance can exist while the
-// constructor throws, so it throws the same ERR_NOT_IMPLEMENTED.
-//
-pub fn websocket_method_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = state_of(rt, call);
-    assert(value_module.is_object(state));
-    return throw_coded_error(
-        rt,
-        "Error",
-        "ERR_NOT_IMPLEMENTED",
-        "WebSocket is not implemented in jsn yet",
-    );
-}
-
-//
-// A WebSocket prototype accessor: no instance can exist while the
-// constructor throws, so it throws the same ERR_NOT_IMPLEMENTED.
-//
-pub fn websocket_accessor_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = state_of(rt, call);
-    assert(value_module.is_object(state));
-    return throw_coded_error(
-        rt,
-        "Error",
-        "ERR_NOT_IMPLEMENTED",
-        "WebSocket is not implemented in jsn yet",
-    );
+    return node_shared.state_get(rt, state, "WebSocket");
 }
 
 //

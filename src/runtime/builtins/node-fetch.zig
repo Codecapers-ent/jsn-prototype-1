@@ -22,6 +22,7 @@ const function = @import("../function.zig");
 const object = @import("../object.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
+const node_websocket = @import("node-websocket.zig");
 const runtime_state = @import("../runtime-state.zig");
 const value_module = @import("../value.zig");
 
@@ -79,7 +80,9 @@ pub fn evaluate_fetch(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "AsyncResource", try node_modules.dependency_export(rt, index, 16, "AsyncResource"));
     node_shared.state_set(rt, state, "diagnosticsChannel", try node_modules.dependency_export(rt, index, 17, "default"));
     node_shared.state_set(rt, state, "querystring", try node_modules.dependency_export(rt, index, 18, "default"));
-    try node_fetch_sri.setup(rt, state, try node_modules.dependency_export(rt, index, 14, "default"));
+    const crypto = try node_modules.dependency_export(rt, index, 14, "default");
+    node_shared.state_set(rt, state, "crypto", crypto);
+    try node_fetch_sri.setup(rt, state, crypto);
     try node_undici_errors.create_error_classes(rt, state);
     node_shared.state_set(rt, state, "multipartFormDataParser", node_shared.make_plain_function(rt, node_fetch_formdata_parser.multipart_form_data_parser, "multipartFormDataParser", 2, state));
     const headers = try node_fetch_headers.create_headers_class(rt, state);
@@ -99,5 +102,13 @@ pub fn evaluate_fetch(rt: *Runtime, index: u64) Thrown!void {
     const fetch = try node_fetch_index.create_fetch(rt, state);
     node_shared.define_global(rt, "fetch", fetch, true);
     try node_modules.set_export(rt, index, "fetch", fetch);
+    const websocket = try node_websocket.create_websocket_class(rt, state);
+    node_shared.define_global(rt, "WebSocket", websocket, false);
+    try node_modules.set_export(rt, index, "WebSocket", websocket);
+    // node:http's WebSocket is this class, as node's http.js reads it from undici.
+    const http = try node_modules.dependency_export(rt, index, 12, "default");
+    const http_state = try node_shared.state_get(rt, http, "_jsnState");
+    node_shared.state_set(rt, http_state, "WebSocket", websocket);
+    try node_modules.set_dependency_export(rt, index, 12, "WebSocket", websocket);
     assert(value_module.is_object(headers));
 }
