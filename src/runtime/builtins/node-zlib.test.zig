@@ -6,6 +6,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const node_zlib = @import("node-zlib.zig");
 const constants_module = @import("node-zlib-constants.zig");
 
@@ -254,6 +255,16 @@ fn byte_at(rt: *Runtime, value: Value, index: u64) !u8 {
 
 //
 // Checks that `value` is a Buffer holding exactly `expected`.
+//
+// The system byte a gzip header carries, as node's zlib writes it on the system the tests run
+// on: 3 on Linux, 19 on macOS and 10 on Windows.
+//
+const gzip_os_code: u8 = switch (builtin.os.tag) {
+    .windows => 10,
+    .macos => 19,
+    else => 3,
+};
+
 //
 fn expect_buffer_bytes(
     rt: *Runtime,
@@ -1185,8 +1196,9 @@ test "the synchronous operations give known bytes and read node streams" {
         &.{ text(rt, "hello"), level_zero },
     );
     try expect_buffer_bytes(rt, buffer_class, stored_gzip, &.{
-        // zlib marks the fastest level with 4 in the header's extra flags, as node's gives.
-        31, 139, 8, 0, 0, 0, 0, 0, 4, 3,
+        // zlib marks the fastest level with 4 in the header's extra flags, and names the
+        // system it was built for in the last header byte, as node's gives.
+        31, 139, 8, 0, 0, 0, 0, 0, 4, gzip_os_code,
         1, 5, 0, 250, 255, 'h', 'e', 'l', 'l', 'o',
         134, 166, 16, 54, 5, 0, 0, 0,
     });
@@ -1194,7 +1206,7 @@ test "the synchronous operations give known bytes and read node streams" {
     try expect_buffer_bytes(rt, buffer_class, empty_deflate, &.{ 120, 156, 3, 0, 0, 0, 0, 1 });
     const empty_gzip = try call_value(rt, gzip_sync, undefined_value, &.{text(rt, "")});
     try expect_buffer_bytes(rt, buffer_class, empty_gzip, &.{
-        31, 139, 8, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        31, 139, 8, 0, 0, 0, 0, 0, 0, gzip_os_code, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     });
     const empty_raw = try call_value(rt, raw_sync, undefined_value, &.{text(rt, "")});
     try expect_buffer_bytes(rt, buffer_class, empty_raw, &.{ 3, 0 });
