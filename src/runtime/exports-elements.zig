@@ -470,10 +470,14 @@ pub const Unloadable = union(enum) {
     missing_package: []const u8,
 
     //
-    // A file at this resolved path, or the package of the bare name, which node would load but
-    // jsn did not compile.
+    // A file at this resolved path, which node would load but jsn did not compile.
     //
-    not_compiled: []const u8,
+    not_compiled_file: []const u8,
+
+    //
+    // A package for this bare name, which node would load but jsn did not compile.
+    //
+    not_compiled_package: []const u8,
 };
 
 //
@@ -496,7 +500,7 @@ pub fn find_unloadable(rt: *Runtime, buffer: []u8, referrer_path: []const u8, sp
         }
         const resolved = normalize(buffer, joined) orelse specifier;
         if (platform_module.file_access(&rt.platform, resolved, 0) == 0) {
-            return .{ .not_compiled = resolved };
+            return .{ .not_compiled_file = resolved };
         }
         return .{ .missing_file = resolved };
     }
@@ -515,7 +519,7 @@ pub fn find_unloadable(rt: *Runtime, buffer: []u8, referrer_path: []const u8, sp
         var candidate_buffer: [4096]u8 = undefined;
         const candidate = std.fmt.bufPrint(&candidate_buffer, "{s}/node_modules/{s}", .{ folder, package_name }) catch break;
         if (platform_module.file_access(&rt.platform, candidate, 0) == 0) {
-            return .{ .not_compiled = specifier };
+            return .{ .not_compiled_package = specifier };
         }
         const slash = std.mem.lastIndexOfScalar(u8, folder, '/') orelse break;
         if (slash == 0) {
@@ -535,14 +539,16 @@ pub fn find_unloadable(rt: *Runtime, buffer: []u8, referrer_path: []const u8, sp
 // the file's URL for a path, "Cannot find package" with the package's name for a bare name.
 //
 pub fn throw_module_not_found(rt: *Runtime, found: Unloadable, referrer_path: []const u8) Thrown {
-    const base = string.string_from_wtf8(rt, referrer_path);
+    var base_buffer: [4096]u8 = undefined;
+    const base = string.string_from_wtf8(rt, platform_path(rt, &base_buffer, referrer_path));
     switch (found) {
         .missing_file => |resolved| {
             const gpa = runtime_state.system_allocator(rt);
             var url: std.ArrayList(u8) = .empty;
             defer url.deinit(gpa);
             module_records.append_file_url(rt, &url, resolved);
-            const path_value = string.string_from_wtf8(rt, resolved);
+            var path_buffer: [4096]u8 = undefined;
+            const path_value = string.string_from_wtf8(rt, platform_path(rt, &path_buffer, resolved));
             const url_value = string.string_from_wtf8(rt, url.items);
             return import_attributes.throw_coded(rt, "ERR_MODULE_NOT_FOUND", &.{ path_value, base, url_value });
         },
@@ -550,8 +556,23 @@ pub fn throw_module_not_found(rt: *Runtime, found: Unloadable, referrer_path: []
             const name_value = string.string_from_wtf8(rt, package_name);
             return import_attributes.throw_coded(rt, "ERR_MODULE_NOT_FOUND", &.{ name_value, base, value_module.null_value });
         },
-        .not_compiled => unreachable,
+        .not_compiled_file, .not_compiled_package => unreachable,
     }
+}
+
+//
+// Returns `path`, a path the compiler joined with slashes, as node's fileURLToPath writes it for
+// the platform: with backslashes on Windows, written into `buffer`, and as it is elsewhere. node
+// names a module it cannot find and the module that imported it this way.
+//
+pub fn platform_path(rt: *Runtime, buffer: []u8, path: []const u8) []const u8 {
+    if (rt.platform.os != .windows or path.len > buffer.len) {
+        return path;
+    }
+    for (path, 0..) |byte, index| {
+        buffer[index] = if (byte == '/') '\\' else byte;
+    }
+    return buffer[0..path.len];
 }
 
 //
@@ -566,7 +587,7 @@ pub fn reject_unloadable(rt: *Runtime, referrer_path: []const u8, specifier: []c
     var buffer: [4096]u8 = undefined;
     const found = find_unloadable(rt, &buffer, referrer_path, specifier);
     switch (found) {
-        .not_compiled => |name| return throw_not_compiled(rt, name),
+        .not_compiled_file, .not_compiled_package => |name| return throw_not_compiled(rt, name),
         else => return throw_module_not_found(rt, found, referrer_path),
     }
 }
@@ -584,14 +605,15 @@ pub fn reject_unloadable_source(rt: *Runtime, referrer_path: []const u8, specifi
     var buffer: [4096]u8 = undefined;
     const found = find_unloadable(rt, &buffer, referrer_path, specifier);
     const path = switch (found) {
-        .not_compiled => |name| name,
+        .not_compiled_file => |name| name,
+        .not_compiled_package => |name| return throw_not_compiled(rt, name),
         else => return throw_module_not_found(rt, found, referrer_path),
     };
     const gpa = runtime_state.system_allocator(rt);
     var url: std.ArrayList(u8) = .empty;
     defer url.deinit(gpa);
     module_records.append_file_url(rt, &url, path);
-    if (std.mem.startsWith(u8, path, "/") and std.mem.endsWith(u8, path, ".json")) {
+    if (std.mem.endsWith(u8, path, ".json")) {
         const url_value = string.string_from_wtf8(rt, url.items);
         return import_attributes.throw_coded(rt, "ERR_IMPORT_ATTRIBUTE_MISSING", &.{
             url_value,
@@ -601,7 +623,7 @@ pub fn reject_unloadable_source(rt: *Runtime, referrer_path: []const u8, specifi
     }
     const is_javascript = std.mem.endsWith(u8, path, ".js") or std.mem.endsWith(u8, path, ".mjs") or
         std.mem.endsWith(u8, path, ".cjs");
-    if (!std.mem.startsWith(u8, path, "/") or !is_javascript) {
+    if (!is_javascript) {
         return throw_not_compiled(rt, path);
     }
     var message: errors.MessageText = .empty;
