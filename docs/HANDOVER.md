@@ -11,7 +11,9 @@ As of 22 December 2026:
 - **Batch 4,** of about 100 items, is 1746e24, and 9b89000 made node:net run ticks after each socket callback as node does; CI on 9b89000 was green on all 17 jobs, the two aarch64 macOS jobs after a re-run, since GitHub had no runner for them the first time.
 - **Batch 5,** of 200 items at Ashley's word, is fe28bf7: non-strict mode for CommonJS modules, described below. Its CI run was green on all 25 jobs, the aarch64 macOS smoke job after six re-runs: the first failed on the http2 ordering race below, and GitHub found no Apple silicon runner for four of the re-runs.
 - **Batch 6,** the start of a batch of 500 at Ashley's word, is 1194fe3, described below: 59 more JavaScript conformance tests and 51 more TypeScript checks, with no loss. Only about 430 items fail in all now, and most of the rest wait on Ashley's calls or on large work (see the next steps), so this part was pushed once batch 5's CI had passed.
-- **Batch 7,** the second part of the batch of 500, is the commit that holds this text, described below. Batch 6 is 1194fe3, whose CI run was green on all 26 jobs.
+- **Batch 7,** the second part of the batch of 500, is f92a8c6, described below. Its CI failed on Windows, where the new computed `import()` code named a missing module with slashes and read a leading slash for a file, and on Apple silicon macOS, where the http2 example compared an order node on macOS gives either way; 1fedda7, 25a4ac8 and 97394f2 fixed those, and their CI was green on every job but the aarch64 macOS smoke job, which GitHub had no runner for. Batch 6 is 1194fe3, whose CI run was green on all 26 jobs.
+- **Batch 8,** the third part, is the commit that holds this text: node:crypto's Diffie-Hellman, described below.
+- **With batch 7:** ESM 933 of 933, Stdlib 909 of 909, Node 1557 of 1685, TypeScript 2256 of 2272 and JavaScript conformance 45132 of 45133, now that the import() tests that need a module compiled at run time count as banned and the legacy features' tests are left out.
 - **Completion with batch 6:** 99.1% (50567 of 51001 checks), up from 98.9% (50457 of 51005) with batch 5. Two checks left the count as banned: `process.dlopen`, which loads a native library, is FFI, and three conformance tests that call the Function constructor through a `_FIXTURE` module they import.
 
 | Checklist | Passed |
@@ -21,6 +23,14 @@ As of 22 December 2026:
 | Node | 1551 of 1685 |
 | JavaScript conformance | 44918 of 45202 |
 | TypeScript | 2256 of 2272 |
+
+### Batch 8: Diffie-Hellman
+
+- **node:crypto's Diffie-Hellman (13 Node items):** `createDiffieHellman`, `createDiffieHellmanGroup`, `getDiffieHellman` and the `DiffieHellman` and `DiffieHellmanGroup` classes with their eight methods, in the new `node-crypto-dh.zig`, translated from node's `diffiehellman.js`, `crypto_dh.cc`, ncrypto's `DHPointer` and the OpenSSL 3.5 code they call. [crypto.md](crypto.md#diffie-hellman) explains it. Every case checked gives node's output, `util.inspect` included, and `examples/node/crypto/diffie-hellman.js` checks it in the smoke tests.
+- **Left out as deprecated:** the groups `modp1`, `modp2` and `modp5`, which node's documentation calls deprecated; [scope.md](scope.md) lists them.
+- **OpenSSL's error queue:** node reports the oldest error on OpenSSL's queue, so an error a failed `createDiffieHellman(100)` leaves there is what the next OpenSSL error reports. The module keeps a copy of the queue for its Diffie-Hellman errors. Other node:crypto errors may need the same once they come from OpenSSL.
+- **Old tests changed:** `node-crypto.test.zig` no longer lists the Diffie-Hellman functions and classes among the ones that throw ERR_NOT_IMPLEMENTED.
+- **Next in node:crypto:** ECDH needs elliptic curve arithmetic for all 82 curves `getCurves` lists, the binary field ones included; the curve parameters are in OpenSSL's `crypto/ec/ec_curve.c`. Then KeyObject's asymmetric keys, sign and verify, RSA and X.509.
 
 ### Batch 7: the `with` statement, module loading fixes, primes and Argon2
 
@@ -238,7 +248,7 @@ jsn's zlib streams gather all their input and only inflate when the stream ends 
 
 After the WebSocket and inspector items, the rest of the failing node items are:
 
-- node:crypto's asymmetric keys (Sign, Verify, DiffieHellman, ECDH, X509Certificate and key generation);
+- node:crypto's asymmetric keys (Sign, Verify, ECDH, X509Certificate and key generation);
 - node:tls, https and `http2.createSecureServer`, which need TLS;
 - node:inspector's Network events;
 - v8's profiler functions;

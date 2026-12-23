@@ -226,7 +226,7 @@ pub fn outcome_of_method(
 // Constructs `constructor` with `arguments` and returns the outcome, as
 // `new` does.
 //
-fn outcome_of_construct(
+pub fn outcome_of_construct(
     rt: *Runtime,
     constructor: Value,
     arguments: []const Value,
@@ -876,9 +876,9 @@ test "unimplemented operations throw ERR_NOT_IMPLEMENTED" {
     const rt = setup.rt;
     const crypto = setup.crypto;
     const function_names = [_][]const u8{
-        "createDiffieHellman", "createDiffieHellmanGroup", "createECDH", "createMac",
+        "createECDH", "createMac",
         "createPrivateKey", "createPublicKey", "createSign",   "createVerify",
-        "diffieHellman",   "getDiffieHellman",
+        "diffieHellman",
         "parsePKCS12",     "generateKeyPair", "generateKeyPairSync", "privateDecrypt",
         "privateEncrypt",  "publicDecrypt",   "publicEncrypt", "sign",
         "verify",          "encapsulate",     "decapsulate",
@@ -901,14 +901,6 @@ test "unimplemented operations throw ERR_NOT_IMPLEMENTED" {
     // The classes hold node's prototype methods, and constructing one
     // throws ERR_NOT_IMPLEMENTED naming the class.
     const class_cases = [_]struct { []const u8, []const []const u8 }{
-        .{ "DiffieHellman", &.{
-            "generateKeys", "computeSecret", "getPrime", "getGenerator",
-            "getPublicKey", "getPrivateKey", "setPublicKey", "setPrivateKey",
-        } },
-        .{ "DiffieHellmanGroup", &.{
-            "generateKeys", "computeSecret", "getPrime", "getGenerator",
-            "getPublicKey", "getPrivateKey",
-        } },
         .{ "ECDH", &.{
             "computeSecret", "setPrivateKey", "setPublicKey", "getPrivateKey",
             "generateKeys", "getPublicKey",
