@@ -21,6 +21,8 @@ const function = @import("../function.zig");
 const inspect = @import("../inspect.zig");
 const ipc_channel = @import("node-ipc-channel.zig");
 const node_commonjs = @import("node-commonjs.zig");
+const node_errors = @import("node-errors.zig");
+const node_fs = @import("node-fs.zig");
 const node_modules = @import("node-modules.zig");
 const node_native = @import("node-native.zig");
 const node_os = @import("node-os.zig");
@@ -4086,8 +4088,8 @@ pub fn run_finalization_callbacks(rt: *Runtime, state: Value) Thrown!void {
 //
 // Makes process.report: writeReport and getReport with the settings accessors
 // node gives, their values held in the shared state. getReport gives the report
-// object's fields in node's order with the readings jsn has; writeReport throws,
-// since jsn writes no report file yet, as docs/node-modules.md lists.
+// object's fields in node's order with the readings jsn has; writeReport writes the
+// same report as node's JSON to a file or a standard stream.
 //
 pub fn make_report(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
@@ -4107,6 +4109,7 @@ pub fn make_report(rt: *Runtime, state: Value) Thrown!Value {
     for (defaults) |setting| {
         node_shared.define_data(rt, settings, setting.name, setting.value, attribute.default_data);
     }
+    node_shared.state_set(rt, state, "reportSequence", value_module.from_number(0));
     const report = object.create_plain_object(rt);
     const write_report = node_shared.make_plain_function(rt, report_write, "writeReport", 2, state);
     node_shared.define_data(rt, report, "writeReport", write_report, attribute.default_data);
@@ -4205,15 +4208,413 @@ pub fn report_setting_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value
 }
 
 //
-// report.writeReport(filename, error): node writes the report to a file. jsn's
-// platform layer writes no file yet, so it throws an error naming that, where
-// node gives the file's name.
+// report.writeReport(file, err): a translation of node's lib/internal/process/report.js
+// writeReport, with what its internalBinding('report').writeReport does in
+// src/node_report.cc's TriggerNodeReport and WriteNodeReport done natively. An object as
+// the first argument is the error; a file is validated with validateString and
+// getValidatedPath. The error is validated as an object (node makes an ERR_SYNTHETIC
+// when there is none, for the report's stack, which jsn's report leaves empty). The file
+// name is the one given, else report.filename, else node's DiagnosticFilename,
+// report.<date>.<time>.<pid>.0.<sequence>.json. "stdout" and "stderr" write the report to
+// that stream; any other name is a file in report.directory, or the current directory
+// when it is empty. Returns the name, or "" when the file cannot be opened, as node does.
+// The permission model's check is left out: jsn has no permission model.
 //
 pub fn report_write(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    _ = call;
-    assert(rt.platform.os == .linux or rt.platform.os == .macos or rt.platform.os == .windows);
-    const message = "process.report.writeReport is not implemented in jsn";
-    return throw_coded_error(rt, .@"error", "ERR_NOT_IMPLEMENTED", message);
+    const state = node_shared.state_of(call);
+    var file = argument(call, 0);
+    var err = argument(call, 1);
+    // typeof file === 'object' && file !== null: an object that is not a function.
+    if (value_module.is_object(file) and !object.is_callable(file)) {
+        err = file;
+        file = undefined_value;
+    } else if (file != undefined_value) {
+        try validate_string(rt, state, file, "file");
+    }
+    const gpa = runtime_state.system_allocator(rt);
+    var name: std.ArrayList(u8) = .empty;
+    defer name.deinit(gpa);
+    if (file != undefined_value) {
+        try validated_path_bytes(rt, state, file, &name);
+    }
+    if (err != undefined_value) {
+        // validateObject: typeof must be 'object' (not a function), and not null or an array.
+        if (!value_module.is_object(err) or object.is_callable(err) or try is_array_value(rt, err)) {
+            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
+            const label = node_shared.text_value(rt, "err");
+            const kind = node_shared.text_value(rt, "Object");
+            return node_shared.throw_node_error(rt, constructor, &.{ label, kind, err });
+        }
+    }
+    const settings = try node_shared.state_get(rt, state, "reportSettings");
+    if (name.items.len == 0) {
+        const configured = try node_shared.property(rt, settings, "filename");
+        if (value_module.is_string(configured) and string.length_of(configured) > 0) {
+            var bytes = try text_bytes(rt, configured);
+            defer bytes.deinit(gpa);
+            name.appendSlice(gpa, bytes.items) catch return throw_out_of_memory(rt);
+        } else {
+            try diagnostic_filename(rt, state, &name);
+        }
+    }
+    const filename = node_url.value_of_utf8(rt, name.items);
+    const report = try build_report(rt, state, call, "API", filename);
+    const compact = conversions.to_boolean(try node_shared.property(rt, settings, "compact"));
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    var writer: ReportWriter = .{ .rt = rt, .out = &text, .compact = compact };
+    try writer.json_start();
+    try writer.members(report);
+    try writer.json_objectend();
+    const is_stdout = std.mem.eql(u8, name.items, "stdout");
+    const is_stderr = std.mem.eql(u8, name.items, "stderr");
+    if (is_stdout or is_stderr) {
+        const stream: platform_module.Stream = if (is_stdout) .standard_output else .standard_error;
+        _ = platform_module.write_bytes(&rt.platform, stream, text.items);
+    } else {
+        const directory_value = try node_shared.property(rt, settings, "directory");
+        var directory = try text_bytes(rt, directory_value);
+        defer directory.deinit(gpa);
+        var pathname: std.ArrayList(u8) = .empty;
+        defer pathname.deinit(gpa);
+        if (directory.items.len > 0) {
+            pathname.appendSlice(gpa, directory.items) catch return throw_out_of_memory(rt);
+            const separator: u8 = if (rt.platform.os == .windows) '\\' else '/';
+            pathname.append(gpa, separator) catch return throw_out_of_memory(rt);
+        }
+        pathname.appendSlice(gpa, name.items) catch return throw_out_of_memory(rt);
+        const code = write_whole_file(rt, pathname.items, text.items);
+        if (code != 0) {
+            var message: std.ArrayList(u8) = .empty;
+            defer message.deinit(gpa);
+            var errno_value: i32 = code;
+            if (rt.platform.os == .windows) {
+                _ = node_fs.windows_error_name(code, &errno_value);
+            }
+            message.print(gpa, "\nFailed to open Node.js report file: {s}", .{name.items}) catch
+                return throw_out_of_memory(rt);
+            if (directory.items.len > 0) {
+                message.print(gpa, " directory: {s}", .{directory.items}) catch
+                    return throw_out_of_memory(rt);
+            }
+            message.print(gpa, " (errno: {d})\n", .{errno_value}) catch return throw_out_of_memory(rt);
+            _ = platform_module.write_bytes(&rt.platform, .standard_error, message.items);
+            return node_shared.text_value(rt, "");
+        }
+        var notice: std.ArrayList(u8) = .empty;
+        defer notice.deinit(gpa);
+        notice.print(gpa, "\nWriting Node.js report to file: {s}", .{name.items}) catch
+            return throw_out_of_memory(rt);
+        _ = platform_module.write_bytes(&rt.platform, .standard_error, notice.items);
+    }
+    if (!is_stderr) {
+        _ = platform_module.write_bytes(&rt.platform, .standard_error, "\nNode.js report completed\n");
+    }
+    return filename;
+}
+
+//
+// Creates or truncates the file at `path` and writes `bytes` to it, as node's report
+// opens an std::ofstream. Returns zero, or the platform's error number for the open or a
+// write that failed.
+//
+pub fn write_whole_file(rt: *Runtime, path: []const u8, bytes: []const u8) i32 {
+    var fd: i64 = 0;
+    const flags = platform_module.file_open_write | platform_module.file_open_create |
+        platform_module.file_open_truncate;
+    const opened = platform_module.file_open(&rt.platform, path, flags, 0o666, &fd);
+    if (opened != 0) {
+        return opened;
+    }
+    var at: usize = 0;
+    var result: i32 = 0;
+    while (at < bytes.len) {
+        var count: u32 = 0;
+        const chunk = @min(bytes.len - at, 0x7ffff000);
+        const code = platform_module.file_write(&rt.platform, fd, bytes[at .. at + chunk], -1, &count);
+        if (code != 0) {
+            result = code;
+            break;
+        }
+        at += count;
+    }
+    _ = platform_module.file_close(&rt.platform, fd);
+    return result;
+}
+
+//
+// Appends node's DiagnosticFilename for a report to `out`, as src/util.cc's
+// DiagnosticFilename::MakeFilename makes it: report.YYYYMMDD.HHMMSS.<pid>.<thread
+// id>.<sequence>.json, in local time, the thread id 0 for the main thread and the
+// sequence counting the process's reports from 001.
+//
+pub fn diagnostic_filename(rt: *Runtime, state: Value, out: *std.ArrayList(u8)) Thrown!void {
+    const sequence_value = try node_shared.state_get(rt, state, "reportSequence");
+    const sequence = value_module.to_number_unchecked(sequence_value) + 1;
+    node_shared.state_set(rt, state, "reportSequence", value_module.from_number(sequence));
+    const now_ms: i64 = @intCast(platform_module.wall_clock_nanoseconds(&rt.platform) / std.time.ns_per_ms);
+    const offset = platform_module.local_offset_minutes(&rt.platform, now_ms);
+    const local_seconds = @divFloor(now_ms, 1000) + @as(i64, offset) * 60;
+    const epoch_seconds: std.time.epoch.EpochSeconds = .{ .secs = @intCast(@max(local_seconds, 0)) };
+    const day = epoch_seconds.getEpochDay();
+    const year_day = day.calculateYearDay();
+    const month_day = year_day.calculateMonthDay();
+    const day_seconds = epoch_seconds.getDaySeconds();
+    const gpa = runtime_state.system_allocator(rt);
+    out.print(gpa, "report.{d:0>4}{d:0>2}{d:0>2}.{d:0>2}{d:0>2}{d:0>2}.{d}.0.{d:0>3}.json", .{
+        year_day.year,
+        month_day.month.numeric(),
+        @as(u32, month_day.day_index) + 1,
+        day_seconds.getHoursIntoDay(),
+        day_seconds.getMinutesIntoHour(),
+        day_seconds.getSecondsIntoMinute(),
+        platform_module.process_id(&rt.platform),
+        @as(u64, @intFromFloat(sequence)),
+    }) catch return throw_out_of_memory(rt);
+}
+
+//
+// Writes a report object as JSON, a translation of node's JSONWriter in
+// src/json_utils.h, which node's report writes through: two spaces of indent per level
+// and a line per member unless compact, empty arrays and objects opened and closed on
+// lines of their own, strings escaped as EscapeJsonChars does, and the top-level object
+// starting on a new line and ending with one. A number is written as C++'s ostream
+// writes it: an integer's digits, or a fraction with six significant digits.
+//
+pub const ReportWriter = struct {
+    //
+    // The runtime the report's values belong to.
+    //
+    rt: *Runtime,
+
+    //
+    // The JSON text so far.
+    //
+    out: *std.ArrayList(u8),
+
+    //
+    // Whether report.compact is set: no new lines, indent or spaces.
+    //
+    compact: bool,
+
+    //
+    // The indent of the current level, in spaces.
+    //
+    indent: u32 = 0,
+
+    //
+    // Whether a value was just written, so the next member needs a comma first
+    // (JSONWriter's kAfterValue).
+    //
+    after_value: bool = false,
+
+    fn put(writer: *ReportWriter, bytes: []const u8) Thrown!void {
+        const gpa = runtime_state.system_allocator(writer.rt);
+        writer.out.appendSlice(gpa, bytes) catch return throw_out_of_memory(writer.rt);
+    }
+
+    fn advance(writer: *ReportWriter) Thrown!void {
+        if (writer.compact) return;
+        var index: u32 = 0;
+        while (index < writer.indent) : (index += 1) {
+            try writer.put(" ");
+        }
+    }
+
+    fn new_line(writer: *ReportWriter) Thrown!void {
+        if (writer.compact) return;
+        try writer.put("\n");
+    }
+
+    fn comma(writer: *ReportWriter) Thrown!void {
+        if (writer.after_value) try writer.put(",");
+    }
+
+    //
+    // JSONWriter::json_start: an object as an array element, or the report itself.
+    //
+    pub fn json_start(writer: *ReportWriter) Thrown!void {
+        try writer.comma();
+        try writer.new_line();
+        try writer.advance();
+        try writer.put("{");
+        writer.indent += 2;
+        writer.after_value = false;
+    }
+
+    //
+    // JSONWriter::json_end.
+    //
+    pub fn json_end(writer: *ReportWriter) Thrown!void {
+        try writer.new_line();
+        writer.indent -= 2;
+        try writer.advance();
+        try writer.put("}");
+        writer.after_value = true;
+    }
+
+    //
+    // JSONWriter::json_objectend, which ends the line after the top-level object.
+    //
+    pub fn json_objectend(writer: *ReportWriter) Thrown!void {
+        try writer.new_line();
+        writer.indent -= 2;
+        try writer.advance();
+        try writer.put("}");
+        if (writer.indent == 0) try writer.put("\n");
+        writer.after_value = true;
+    }
+
+    fn json_arrayend(writer: *ReportWriter) Thrown!void {
+        try writer.new_line();
+        writer.indent -= 2;
+        try writer.advance();
+        try writer.put("]");
+        writer.after_value = true;
+    }
+
+    fn key_start(writer: *ReportWriter, key: Value, open: []const u8) Thrown!void {
+        try writer.comma();
+        try writer.new_line();
+        try writer.advance();
+        try writer.write_string(key);
+        try writer.put(":");
+        if (!writer.compact) try writer.put(" ");
+        if (open.len > 0) {
+            try writer.put(open);
+            writer.indent += 2;
+            writer.after_value = false;
+        }
+    }
+
+    //
+    // Writes every own enumerable member of `holder`, in order, as a key and value.
+    //
+    pub fn members(writer: *ReportWriter, holder: Value) Thrown!void {
+        const keys = try node_errors.call_global_method(writer.rt, "Object", "keys", &.{holder});
+        const count = try node_shared.array_length(writer.rt, keys);
+        var index: u64 = 0;
+        while (index < count) : (index += 1) {
+            const key = try node_shared.array_at(writer.rt, keys, index);
+            const value = try object.get_property(writer.rt, holder, key);
+            if (value_module.is_object(value)) {
+                if (try is_array_value(writer.rt, value)) {
+                    try writer.key_start(key, "[");
+                    try writer.elements(value);
+                    try writer.json_arrayend();
+                } else {
+                    try writer.key_start(key, "{");
+                    try writer.members(value);
+                    try writer.json_objectend();
+                }
+            } else {
+                try writer.key_start(key, "");
+                try writer.write_value(value);
+                writer.after_value = true;
+            }
+        }
+    }
+
+    fn elements(writer: *ReportWriter, list: Value) Thrown!void {
+        const count = try node_shared.array_length(writer.rt, list);
+        var index: u64 = 0;
+        while (index < count) : (index += 1) {
+            const value = try node_shared.array_at(writer.rt, list, index);
+            if (value_module.is_object(value) and !(try is_array_value(writer.rt, value))) {
+                try writer.json_start();
+                try writer.members(value);
+                try writer.json_end();
+            } else {
+                try writer.comma();
+                try writer.new_line();
+                try writer.advance();
+                try writer.write_value(value);
+                writer.after_value = true;
+            }
+        }
+    }
+
+    fn write_value(writer: *ReportWriter, value: Value) Thrown!void {
+        if (value_module.is_string(value)) {
+            return writer.write_string(value);
+        }
+        if (value_module.is_boolean(value)) {
+            return writer.put(if (value == value_module.true_value) "true" else "false");
+        }
+        if (value_module.is_number(value)) {
+            var buffer: [64]u8 = undefined;
+            return writer.put(format_report_number(value_module.to_number_unchecked(value), &buffer));
+        }
+        return writer.put("null");
+    }
+
+    fn write_string(writer: *ReportWriter, value: Value) Thrown!void {
+        const gpa = runtime_state.system_allocator(writer.rt);
+        var bytes = try text_bytes(writer.rt, value);
+        defer bytes.deinit(gpa);
+        try writer.put("\"");
+        for (bytes.items) |byte| {
+            switch (byte) {
+                '\\' => try writer.put("\\\\"),
+                '"' => try writer.put("\\\""),
+                0x08 => try writer.put("\\b"),
+                0x09 => try writer.put("\\t"),
+                0x0a => try writer.put("\\n"),
+                0x0c => try writer.put("\\f"),
+                0x0d => try writer.put("\\r"),
+                else => {
+                    if (byte < 0x20) {
+                        var escape: [6]u8 = undefined;
+                        try writer.put(std.fmt.bufPrint(&escape, "\\u{x:0>4}", .{byte}) catch unreachable);
+                    } else {
+                        try writer.put(&.{byte});
+                    }
+                },
+            }
+        }
+        try writer.put("\"");
+    }
+};
+
+//
+// Formats a report number as C++'s ostream does with its default flags: an integer's
+// digits, or %g with six significant digits for a fraction, trailing zeros dropped.
+//
+pub fn format_report_number(number: f64, buffer: []u8) []const u8 {
+    if (std.math.isNan(number)) return "nan";
+    if (std.math.isInf(number)) return if (number < 0) "-inf" else "inf";
+    if (number == @trunc(number) and @abs(number) < 1e15) {
+        return std.fmt.bufPrint(buffer, "{d}", .{@as(i64, @intFromFloat(number))}) catch unreachable;
+    }
+    if (number == 0) return "0";
+    const exponent: i32 = @intFromFloat(@floor(std.math.log10(@abs(number))));
+    if (exponent < -4 or exponent >= 6) {
+        const text = std.fmt.bufPrint(buffer, "{e:.5}", .{number}) catch unreachable;
+        return trim_exponent_form(text, buffer);
+    }
+    const decimals: usize = @intCast(5 - exponent);
+    const text = std.fmt.bufPrint(buffer, "{d:.[1]}", .{ number, decimals }) catch unreachable;
+    var end = text.len;
+    if (std.mem.indexOfScalar(u8, text, '.') != null) {
+        while (end > 0 and text[end - 1] == '0') end -= 1;
+        if (end > 0 and text[end - 1] == '.') end -= 1;
+    }
+    return text[0..end];
+}
+
+//
+// Rewrites Zig's exponent form, such as 1.23450e6, as C's %g writes it, 1.2345e+06.
+//
+fn trim_exponent_form(text: []const u8, buffer: []u8) []const u8 {
+    const at = std.mem.indexOfScalar(u8, text, 'e').?;
+    var mantissa_end = at;
+    while (mantissa_end > 0 and text[mantissa_end - 1] == '0') mantissa_end -= 1;
+    if (mantissa_end > 0 and text[mantissa_end - 1] == '.') mantissa_end -= 1;
+    var mantissa: [32]u8 = undefined;
+    @memcpy(mantissa[0..mantissa_end], text[0..mantissa_end]);
+    const exponent = std.fmt.parseInt(i32, text[at + 1 ..], 10) catch 0;
+    const sign: u8 = if (exponent < 0) '-' else '+';
+    return std.fmt.bufPrint(buffer, "{s}e{c}{d:0>2}", .{ mantissa[0..mantissa_end], sign, @abs(exponent) }) catch unreachable;
 }
 
 //
@@ -4232,8 +4633,23 @@ pub fn report_get(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const kind = node_shared.text_value(rt, "object");
         return node_shared.throw_node_error(rt, constructor, &.{ name, kind, given });
     }
+    const report = try build_report(rt, state, call, "GetReport", value_module.null_value);
+    return node_shared.finish_construct(made, report);
+}
+
+//
+// Makes the report object getReport gives and writeReport writes, its fields in node's
+// order, with the trigger and file name its header names.
+//
+pub fn build_report(
+    rt: *Runtime,
+    state: Value,
+    call: *const NativeCall,
+    trigger_name: []const u8,
+    filename: Value,
+) Thrown!Value {
     const report = object.create_plain_object(rt);
-    const header = try report_header(rt, state, call);
+    const header = try report_header(rt, state, call, trigger_name, filename);
     node_shared.define_data(rt, report, "header", header, attribute.default_data);
     const stack = object.create_plain_object(rt);
     node_shared.define_data(
@@ -4284,15 +4700,21 @@ pub fn report_get(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         attribute.default_data,
     );
     assert(value_module.is_object(report));
-    return node_shared.finish_construct(made, report);
+    return report;
 }
 
 //
-// Makes the report's header: the version, event and trigger node gives a
-// getReport call, the process id, the current directory, the command line from
+// Makes the report's header: the version, the event, the trigger (GetReport for a
+// getReport call, API for writeReport) and the file name (null for getReport), the process id, the current directory, the command line from
 // argv, and the version, processor and platform names.
 //
-pub fn report_header(rt: *Runtime, state: Value, call: *const NativeCall) Thrown!Value {
+pub fn report_header(
+    rt: *Runtime,
+    state: Value,
+    call: *const NativeCall,
+    trigger_name: []const u8,
+    filename: Value,
+) Thrown!Value {
     assert(value_module.is_object(state));
     const header = object.create_plain_object(rt);
     node_shared.define_data(
@@ -4304,10 +4726,9 @@ pub fn report_header(rt: *Runtime, state: Value, call: *const NativeCall) Thrown
     );
     const event = node_shared.text_value(rt, "JavaScript API");
     node_shared.define_data(rt, header, "event", event, attribute.default_data);
-    const trigger = node_shared.text_value(rt, "GetReport");
+    const trigger = node_shared.text_value(rt, trigger_name);
     node_shared.define_data(rt, header, "trigger", trigger, attribute.default_data);
-    node_shared.define_data(rt, header, "filename", value_module.null_value,
-        attribute.default_data);
+    node_shared.define_data(rt, header, "filename", filename, attribute.default_data);
     const pid = platform_module.process_id(&rt.platform);
     const pid_value = value_module.from_number(@floatFromInt(pid));
     node_shared.define_data(rt, header, "processId", pid_value, attribute.default_data);

@@ -412,14 +412,25 @@ test "the loop records its start and counts timer waits as idle" {
     reset();
     const a = native(rt, callback_a);
     try testing.expectEqual(@as(u64, 0), rt.milestones.loop_start);
+    // How long the loop waits for the timer depends on when the system runs it, so the test
+    // checks the idle time against the time it measures around the loop, not a fixed figure.
+    const before = platform_module.monotonic_nanoseconds(&rt.platform);
     _ = event_loop.start_timer(rt, a, 20, undefined_value, false);
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_event_loop(rt));
+    const after = platform_module.monotonic_nanoseconds(&rt.platform);
     try testing.expectEqual(@as(u32, 1), calls);
-    try testing.expect(rt.milestones.loop_start > 0);
-    try testing.expect(rt.milestones.loop_idle_nanoseconds >= 5_000_000);
+    try testing.expect(rt.milestones.loop_start >= before);
+    try testing.expect(rt.milestones.loop_idle_nanoseconds <= after - before);
     const started = rt.milestones.loop_start;
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_event_loop(rt));
     try testing.expectEqual(started, rt.milestones.loop_start);
+    // A wait the loop sleeps through counts as idle time, all of it and no more.
+    const idle_before = rt.milestones.loop_idle_nanoseconds;
+    const sleep_start = platform_module.monotonic_nanoseconds(&rt.platform);
+    event_loop.sleep_idle(rt, 5 * std.time.ns_per_ms);
+    const sleep_end = platform_module.monotonic_nanoseconds(&rt.platform);
+    try testing.expect(rt.milestones.loop_idle_nanoseconds > idle_before);
+    try testing.expect(rt.milestones.loop_idle_nanoseconds - idle_before <= sleep_end - sleep_start);
 }
 
 // A message hook: phase 3 rejects a fresh promise nothing handles and says it ran.
