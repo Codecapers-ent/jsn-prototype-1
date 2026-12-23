@@ -1,0 +1,175 @@
+# Faithful-port audit
+
+Ashley asked on 23 December 2026: "When ci is fixed do a full audit to make sure all code ported to zig is a faithful port of the original code." CLAUDE.md asks that every part of jsn that does what another project's code does is either that project's code, used unmodified as a library, or a faithful port of it, function by function. This checklist lists every place found so far that is neither, with the upstream file and function it has to match. An item is ticked in the commit that re-translates it from that source.
+
+The audit goes on, so the list grows as more is found.
+
+## Modules written to match node, not translated
+
+These files cite no upstream source in their header and read as written from node's behaviour. Each is to be re-translated from the source given.
+
+- [ ] `src/runtime/builtins/node-abort.zig`: re-translate from lib/internal/abort_controller.js.
+- [ ] `src/runtime/builtins/node-events.zig`: re-translate from lib/events.js of v26.
+- [ ] `src/runtime/builtins/node-event-target.zig`: re-translate from lib/internal/event_target.js.
+- [ ] `src/runtime/builtins/node-errors.zig`: re-translate from lib/internal/errors.js.
+- [ ] `src/runtime/builtins/node-dom-exception.zig`: re-translate from lib/internal/per_context/domexception.js.
+- [ ] `src/runtime/builtins/node-warnings.zig`: re-translate from lib/internal/process/warning.js.
+- [ ] `src/runtime/builtins/node-encoding.zig`: re-translate from lib/internal/encoding.js and src/encoding_binding.cc.
+- [ ] `src/runtime/builtins/node-util-types.zig`: re-translate from lib/internal/util/types.js and src/node_types.cc.
+- [ ] `src/runtime/builtins/node-diff.zig`: re-translate from lib/internal/assert/myers_diff.js and lib/internal/util/diff.js.
+- [ ] `src/runtime/builtins/node-web-streams.zig`: re-translate from lib/internal/webstreams/*.js, lib/internal/blob.js and lib/internal/file.js.
+- [ ] `src/runtime/builtins/node-url.zig`: re-translate from lib/internal/url.js and lib/url.js.
+- [ ] `src/runtime/builtins/node-url-parser.zig`: re-translate from ada (deps/ada), used unmodified as a library or ported.
+- [ ] `src/runtime/builtins/node-url-pattern.zig`: re-translate from ada's URLPattern (deps/ada).
+- [ ] `src/runtime/builtins/node-globals-process.zig`: re-translate from lib/internal/process/*.js, lib/internal/bootstrap/node.js and src/node_process_methods.cc.
+- [ ] `src/runtime/builtins/node-process-module.zig`: re-translate from lib/process.js.
+- [ ] `src/runtime/builtins/node-process.zig`: re-translate from src/node_process_methods.cc.
+- [ ] `src/runtime/builtins/node-perf-hooks.zig`: re-translate from lib/perf_hooks.js, lib/internal/perf/*.js and src/node_perf.cc.
+- [ ] `src/runtime/builtins/node-clone.zig`: re-translate from src/node_messaging.cc and V8's ValueSerializer.
+- [ ] `src/runtime/builtins/node-buffer.zig`: re-translate from src/node_buffer.cc.
+- [ ] `src/runtime/builtins/node-zlib.zig`: re-translate from lib/zlib.js: the brotli and zstd paths and the ZIP API.
+- [ ] `src/runtime/builtins/node-zlib-core.zig`: re-translate from zlib and zstd, used unmodified as libraries.
+- [ ] `src/runtime/builtins/node-zlib-constants.zig`: re-translate from src/node_zlib.cc's constants.
+- [ ] `src/runtime/builtins/node-brotli-core.zig`: re-translate from brotli (deps/brotli), used unmodified as a library.
+- [ ] `src/runtime/builtins/node-zip-core.zig`: re-translate from node's ZIP archive code in lib/zlib.js and its native binding.
+- [ ] `src/runtime/builtins/node-net-core.zig`: re-translate from libuv (deps/uv) tcp and pipe, src/tcp_wrap.cc and src/pipe_wrap.cc.
+- [ ] `src/runtime/builtins/node-udp-wrap.zig`: re-translate from src/udp_wrap.cc and libuv udp.
+- [ ] `src/runtime/builtins/node-uv-errors.zig`: re-translate from deps/uv/include/uv/errno.h and src/uv.cc.
+- [ ] `src/runtime/builtins/node-dns-core.zig`: re-translate from c-ares (deps/cares).
+- [ ] `src/runtime/builtins/node-crypto.zig`: re-translate from lib/crypto.js and lib/internal/crypto/*.js.
+- [ ] `src/runtime/builtins/node-sqlite.zig`: re-translate from src/node_sqlite.cc.
+
+## Specific spots
+
+### AbortController and AbortSignal (`node-abort.zig`, lib/internal/abort_controller.js)
+
+- [ ] `AbortSignal.any`: `validateAbortSignalArray`, the composite signal (`kComposite`), the sources as WeakRefs in `kSourceSignals`, composite sources flattened, and `kDependantSignals` as a set of WeakRefs.
+- [ ] `kNewListener` and `kRemoveListener`, which keep composite signals in `gcPersistentSignals`.
+- [ ] `abortSignal(signal, reason)`: the 'abort' event, then each dependant aborted from its WeakRef and removed, then `runAbort`.
+- [ ] `AbortSignal.timeout`, through `setWeakAbortSignalTimeout`, holding the signal by a WeakRef.
+- [ ] `refreshCompositeSignal`, `followCompositeSignal`, `customInspect`, `validateThisAbortSignal` and `createDefaultAbortReason`.
+- [ ] `ClonedAbortSignal`, `kTransfer`, `kTransferList` and `kDeserialize`, `transferableAbortSignal`, `transferableAbortController` and `aborted(signal, resource)`.
+- [ ] `onabort`, through event_target.js's `defineEventHandler`.
+
+### node:events (`node-events.zig`, lib/events.js of v26)
+
+- [ ] `EventEmitter.prototype.emit`: count `handler[kEmitting]` around the listener loop and read the live array, where jsn copies it with `slice()` as an older events.js did; call `this.emit(kErrorMonitor, ...args)`; throw `getUnhandledErrorException(this, args)`.
+- [ ] `lazyEventEmitterAsyncResource`: translate its v26 body, under its own name, in node's order.
+- [ ] `emitUnhandledRejectionOrErr`: translate its v26 body, under its own name, in node's order.
+- [ ] `_getMaxListeners`: translate its v26 body, under its own name, in node's order.
+- [ ] `enhanceStackTrace`: translate its v26 body, under its own name, in node's order.
+- [ ] `getUnhandledErrorException`: translate its v26 body, under its own name, in node's order.
+- [ ] `_addListener`: translate its v26 body, under its own name, in node's order.
+- [ ] `_onceWrap`: translate its v26 body, under its own name, in node's order.
+- [ ] `arrayClone`: translate its v26 body, under its own name, in node's order.
+- [ ] `cloneEventListenerArray`: translate its v26 body, under its own name, in node's order.
+- [ ] `ensureMutableListenerArray`: translate its v26 body, under its own name, in node's order.
+- [ ] `unwrapListeners`: translate its v26 body, under its own name, in node's order.
+- [ ] `createIterResult`: translate its v26 body, under its own name, in node's order.
+- [ ] `eventTargetAgnosticRemoveListener`: translate its v26 body, under its own name, in node's order.
+- [ ] `eventTargetAgnosticAddListener`: translate its v26 body, under its own name, in node's order.
+- [ ] `listenersController`: translate its v26 body, under its own name, in node's order.
+
+## Departures the code says it makes
+
+Each line is a comment in the code that says jsn does something other than what node does. Each is to be made node's behaviour, from the source of its module above.
+
+- [ ] `node-perf-hooks.zig:2636`: "alone, which node does not convert at all and measures from the time"
+- [ ] `node-perf-hooks.zig:6803`: "where node's bytes hold its bucket counts in its own form, so a"
+- [ ] `node-perf-hooks.zig:7159`: "structuredClone in jsn, as docs/perf-hooks.md explains."
+- [ ] `node-perf-hooks.zig:7401`: "the delay with an interval timer where node counts it in the loop, so the"
+- [ ] `node-globals-process.zig:302`: "listener, where node restores the system's default action."
+- [ ] `node-globals-process.zig:600`: "and the parts jsn does not give yet, such as loadEnvFile and execve, are left out,"
+- [ ] `node-globals-process.zig:1860`: "it shows a Proxy, where node shows the variables, because jsn's inspect reads a"
+- [ ] `node-globals-process.zig:2458`: "layer does not read, so it gives 0 where node gives the system's figure."
+- [ ] `node-globals-process.zig:2468`: "jsn does not track them by kind, so it gives an empty array where node lists"
+- [ ] `node-globals-process.zig:3560`: "getBuiltinModule("...") or require("...") brings in. Where node would load a built-in"
+- [ ] `node-globals-process.zig:3915`: "objects alive until then, where node holds them weakly."
+- [ ] `node-globals-process.zig:4808`: "timers and other work wait with it, where node's stdin is read by the event"
+- [ ] `node-globals-process.zig:5183`: "where node's decoder holds it."
+- [ ] `node-globals-process.zig:5354`: "whole, where node's read gives at most size bytes."
+- [ ] `node-web-streams.zig:1154`: "Settles a stream's closedPromise record where node's readableStreamClose and"
+- [ ] `node-web-streams.zig:5063`: "argument, refusing a format node does not give with its"
+- [ ] `node-event-target.zig:917`: "when a target passes its maximum listeners; jsn does not warn yet, so the method does"
+- [ ] `node-errors.zig:1921`: "number is how many levels of nested objects are shown in full instead of node's"
+- [ ] `node-clone.zig:12`: "other transferable host objects, which jsn does not have yet, so they are refused as"
+- [ ] `node-diff.zig:412`: "converts as ToNumber converts it, which runs an object's valueOf once here where node"
+- [ ] `node-diff.zig:541`: "where node reads undefined: an index that is not a whole number inside the array. A"
+- [ ] `node-diff.zig:595`: "Returns the value array entry at an index, as a number, or NaN where node reads undefined"
+- [ ] `node-diff.zig:954`: "color throws where node throws."
+- [ ] `node-crypto.zig:9`: "X.509 and the rest) are not implemented yet: their functions and classes"
+- [ ] `node-crypto.zig:487`: "errors.append_text(rt, &message, " is not implemented in jsn yet");"
+- [ ] `node-crypto.zig:986`: "non-string gives ERR_INVALID_ARG_TYPE, and a name jsn does not implement"
+- [ ] `node-crypto.zig:1884`: "Returns whether 'name' is a cipher node lists that jsn does not implement"
+- [ ] `node-crypto.zig:3164`: "names jsn does not implement (sm3, the keccak forms, md5-sha1) throw"
+- [ ] `node-crypto.zig:3238`: "is not implemented yet."
+- [ ] `node-crypto.zig:5286`: "The subtle operations jsn does not implement yet, getPublicKey and the"
+- [ ] `node-crypto.zig:5815`: "The defaultCipherList getter: the core cipher list, which jsn does not"
+- [ ] `node-crypto.zig:5879`: "crypto.setEngine(id, flags): node's error for an engine jsn does not"
+- [ ] `node-crypto.zig:5904`: "The body of a crypto function jsn does not implement yet: throws"
+- [ ] `node-crypto.zig:5917`: "Makes a function jsn does not implement yet, with node's name and length,"
+- [ ] `node-crypto.zig:5942`: "Makes a class jsn does not implement yet, with node's name, length,"
+- [ ] `node-crypto.zig:6001`: "Defines a prototype method jsn does not implement yet on 'prototype'."
+- [ ] `node-crypto.zig:6023`: "methods are not implemented yet."
+- [ ] `node-crypto.zig:6057`: "Defines a function jsn does not implement yet on the crypto object, with"
+- [ ] `node-crypto.zig:6155`: "classes jsn does not implement yet."
+- [ ] `node-sqlite.zig:4046`: ""loadExtension is not implemented in jsn yet","
+- [ ] `node-sqlite.zig:4118`: ""createModule is not implemented in jsn yet","
+- [ ] `node-sqlite.zig:5752`: "cache is keyed by the SQL text, where node keys it by the template"
+- [ ] `node-sqlite.zig:5882`: "The SQLTagStore constructor, which node does not export and refuses to"
+- [ ] `node-net-core.zig:1370`: "rule, or returns null where node refuses the text in addCIDR. The"
+- [ ] `node-zip-core.zig:713`: "the length of a self-extracting stub for one that carries a stub."
+- [ ] `node-uv-errors.zig:103`: ".{ .name = "ENOSYS", .message = "function not implemented", .linux = -38, .macos = -78, .windows = -4054 },"
+- [ ] `node-process-module.zig:6`: "method on the process, as the JavaScript module's arrow functions did, where node's"
+- [ ] `node-zlib.zig:1108`: "stream in jsn, so a flush validates its kind and calls back on the"
+- [ ] `node-brotli-core.zig:4760`: ""lculatedsimplifiedle","
+
+## Files that cite node's source: functions with no counterpart
+
+For each file that names node's lib/ files in its header, the top-level functions of those files whose name appears nowhere in it. Some live in another jsn file that shares the source, and some are in dropped or banned parts, such as TLS, the inspector and the profiler. Each is to be checked, then translated or marked with where it lives.
+
+- [ ] `src/runtime/builtins/node-http2.zig` (internal/http2/compat.js,internal/http2/util.js,http2.js,internal/http2/core.js): 108/118 with no counterpart, among them `addCustomSettingsToObj`, `afterOpen`, `afterShutdown`, `buildNgHeaderString`, `callStreamClose`, `callTimeout`, `cleanupSession`, `closeAllSessions`, `closeSession`, `closeStream`, `connectionHeaderMessageWarn`, `connectionListener`.
+- [ ] `src/runtime/builtins/node-buffer-binding.zig` (buffer.js,internal/buffer.js): 96/111 with no counterpart, among them `_copyActual`, `addBufferPrototypeMethods`, `adjustOffset`, `alignPool`, `alignmentPadding`, `allocate`, `allocateAligned`, `base64ByteLength`, `bidirectionalIndexOf`, `boundsError`, `checkBounds`, `checkInt`.
+- [ ] `src/runtime/builtins/node-http2-stream.zig` (internal/stream_base_commons.js,internal/timers.js,internal/http2/core.js): 61/106 with no counterpart, among them `active`, `cleanImmediate`, `cleanTimer`, `cleanupSession`, `closeAllSessions`, `closeSession`, `compareTimersLists`, `connectionListener`, `createSecureServer`, `decRefCount`, `emitClose`, `emitStream`.
+- [ ] `src/runtime/builtins/node-http2-server.zig` (http2.js,internal/http2/core.js): 58/81 with no counterpart, among them `afterOpen`, `afterShutdown`, `callStreamClose`, `callTimeout`, `cleanupSession`, `closeSession`, `closeStream`, `debugSession`, `debugSessionObj`, `debugStream`, `debugStreamObj`, `doSendFD`.
+- [ ] `src/runtime/builtins/node-util.zig` (internal/util.js,util.js): 50/70 with no counterpart, among them `SideEffectFreeRegExpPrototypeExec`, `SideEffectFreeRegExpPrototypeSymbolReplace`, `SideEffectFreeRegExpPrototypeSymbolSplit`, `assertCrypto`, `assertTypeScript`, `assignFunctionName`, `cachedResult`, `convertToValidSignal`, `countBinaryOnes`, `decorateErrorStack`, `defineOperation`, `defineReplaceableLazyAttribute`.
+- [ ] `src/runtime/builtins/node-async-hooks.zig` (async_hooks.js,internal/async_hooks.js): 41/45 with no counterpart, among them `afterHooksExist`, `callbackTrampoline`, `clearDefaultTriggerAsyncId`, `copyHooks`, `defaultTriggerAsyncIdScope`, `destroyHooksExist`, `destroyTracking`, `disableHooks`, `disablePromiseHookIfNecessary`, `emitAfterScript`, `emitBeforeScript`, `emitDestroyScript`.
+- [ ] `src/runtime/builtins/node-webstorage.zig` (internal/webstorage.js,internal/process/pre_execution.js): 41/41 with no counterpart, among them `addReadOnlyProcessAlias`, `finishVfsMounts`, `getHeapSnapshotFilename`, `getInspectorStorage`, `getVfsLoadRoot`, `initializeClusterIPC`, `initializeDeprecations`, `initializeFrozenIntrinsics`, `initializeHeapSnapshotSignalHandlers`, `initializeModuleLoaders`, `initializePermission`, `initializeReport`.
+- [ ] `src/runtime/builtins/node-http2-session.zig` (internal/http2/core.js): 32/81 with no counterpart, among them `afterOpen`, `afterShutdown`, `callStreamClose`, `closeAllSessions`, `connectionListener`, `createSecureServer`, `doSendFD`, `doSendFileFD`, `endCheckNT`, `finishCloseStream`, `finishSendTrailers`, `finishWrite`.
+- [ ] `src/runtime/builtins/node-net.zig` (net.js): 32/47 with no counterpart, among them `addClientAbortSignalOption`, `addServerAbortSignalOption`, `afterConnect`, `afterConnectMultiple`, `afterShutdown`, `assertTransferableServer`, `assertTransferableSocket`, `checkBindError`, `connectErrorNT`, `createConnectionError`, `createHandle`, `emitCloseNT`.
+- [ ] `src/runtime/builtins/node-ipc-channel.zig` (internal/child_process.js,child_process.js): 31/37 with no counterpart, among them `abortChildProcess`, `checkExecSyncError`, `closeHandleAfterAck`, `closePendingHandle`, `copyPermissionModelFlagsToEnv`, `copyProcessEnvToEnv`, `createSocket`, `dedupeWindowsEnvPairs`, `exec`, `execFile`, `execFileSync`, `execSync`.
+- [ ] `src/runtime/builtins/node-fs.zig` (fs.js): 26/121 with no counterpart, among them `bindSignalToReq`, `checkAborted`, `defaultCloseCallback`, `isFileType`, `joinRealpathLink`, `joinRealpathRemainder`, `lazyLoadCp`, `lazyLoadRimraf`, `lazyLoadStreams`, `lazyLoadUtf8Stream`, `makeCallback`, `makeStatsCallback`.
+- [ ] `src/runtime/builtins/node-child-process.zig` (internal/child_process.js,child_process.js): 24/37 with no counterpart, among them `abortChildProcess`, `checkExecSyncError`, `closeHandleAfterAck`, `closePendingHandle`, `copyPermissionModelFlagsToEnv`, `copyProcessEnvToEnv`, `createSocket`, `dedupeWindowsEnvPairs`, `flushStdio`, `getHandleWrapType`, `getPermissionModelFlagsToCopy`, `getSocketList`.
+- [ ] `src/runtime/builtins/node-compile-cache.zig` (internal/modules/helpers.js): 23/25 with no counterpart, among them `addBuiltinLibsToObject`, `assertBufferSource`, `cleanForVfsPrefix`, `enableWorkerCondition`, `getBuiltinModule`, `getCjsConditions`, `getCjsConditionsArray`, `getRequireStack`, `hasWorkerCondition`, `initializeCjsConditions`, `isSEABuiltinWarningNeeded`, `lazyModule`.
+- [ ] `src/runtime/builtins/node-crypto-ecdh.zig` (crypto.js,internal/crypto/diffiehellman.js): 21/29 with no counterpart, among them `DiffieHellmanGroup`, `createCipheriv`, `createDecipheriv`, `createDiffieHellman`, `createDiffieHellmanGroup`, `createHash`, `createHmac`, `createMac`, `createSign`, `createVerify`, `dhComputeSecret`, `dhGetGenerator`.
+- [ ] `src/runtime/builtins/node-crypto-prime.zig` (internal/crypto/random.js): 20/27 with no counterpart, among them `assertOffset`, `assertSize`, `asyncRefillRandomIntCache`, `getBufferedUUID`, `getBufferedUUIDv7`, `getByteLength`, `getElementSize`, `getHexBytes`, `getRandomValues`, `getUnbufferedUUID`, `getUnbufferedUUIDv7`, `onJobDone`.
+- [ ] `src/runtime/builtins/node-package-json.zig` (internal/modules/esm/resolve.js,internal/modules/package_json_reader.js): 19/36 with no counterpart, among them `decorateErrorWithCommonJSHints`, `emitInvalidSegmentDeprecation`, `emitLegacyIndexDeprecation`, `emitTrailingSlashPatternDeprecation`, `exportsNotFound`, `getPackageType`, `getRootPackageJSON`, `importNotDefined`, `invalidPackageTarget`, `isArrayIndex`, `isBareSpecifier`, `isConditionalExportsMainSugar`.
+- [ ] `src/runtime/builtins/node-assert.zig` (assert.js,internal/assert/assertion_error.js): 17/24 with no counterpart, among them `addEllipsis`, `checkIsPromise`, `checkOperator`, `compareExceptionKey`, `copyError`, `createErrDiff`, `expectsError`, `expectsNoError`, `getColoredMyersDiff`, `getErrorMessage`, `getSimpleDiff`, `getStackedDiff`.
+- [ ] `src/runtime/builtins/node-http2-util.zig` (internal/validators.js,internal/http/common.js,internal/http2/util.js): 15/34 with no counterpart, among them `calculateLenientFlags`, `checkInvalidHeaderChar`, `cleanParser`, `closeParserInstance`, `freeParser`, `isInt32`, `isLenient`, `parseFileMode`, `parserOnBody`, `parserOnHeaders`, `parserOnHeadersComplete`, `parserOnMessageComplete`.
+- [ ] `src/runtime/builtins/node-ipc-serdes.zig` (internal/child_process/serialization.js,v8.js): 14/17 with no counterpart, among them `arrayBufferViewIndexToType`, `getCppHeapStatistics`, `getHeapCodeStatistics`, `getHeapSnapshot`, `getHeapSpaceStatistics`, `getHeapStatistics`, `getX509Serialization`, `isStringOneByteRepresentation`, `setFlagsFromString`, `setHeapProfileNearHeapLimit`, `setHeapSnapshotNearHeapLimit`, `startCpuProfile`.
+- [ ] `src/runtime/builtins/node-dns.zig` (internal/dns/utils.js,internal/dns/promises.js,dns.js,internal/dns/callback_resolver.js): 11/24 with no counterpart, among them `createLookupPromise`, `createLookupServicePromise`, `createResolverPromise`, `getDefaultResolver`, `initializeDns`, `lazyBinding`, `onlookupall`, `setDefaultResolver`, `validateMaxTimeout`, `validateTimeout`, `validateTries`.
+- [ ] `src/runtime/builtins/node-messaging.zig` (internal/event_target.js,internal/worker/io.js): 11/22 with no counterpart, among them `addCatch`, `createWorkerStdio`, `emitUncaughtException`, `getEventsMap`, `isCustomEvent`, `isEvent`, `isEventTarget`, `lazyMessageEvent`, `makeEventHandler`, `validateEventListener`, `weakListeners`.
+- [ ] `src/runtime/builtins/node-module-hooks.zig` (internal/modules/customization_hooks.js): 11/12 with no counterpart, among them `buildHooks`, `convertCJSFilenameToURL`, `convertURLToCJSFilename`, `loadWithHooks`, `resolveWithHooks`, `validateFormat`, `validateLoadSloppy`, `validateLoadStrict`, `validateResolve`, `validateSourcePermissive`, `validateSourceStrict`.
+- [ ] `src/runtime/builtins/node-zlib-stream.zig` (zlib.js): 10/43 with no counterpart, among them `BrotliCompress`, `BrotliDecompress`, `crc32`, `crc32c`, `createProperty`, `defaultFinishFlush`, `emitZipExperimentalWarning`, `experimentalZipFunction`, `experimentalZipProperty`, `withPledgedSrcSize`.
+- [ ] `src/runtime/builtins/node-v8.zig` (internal/heap_utils.js,internal/v8/startup_snapshot.js,v8.js,internal/promise_hooks.js): 8/38 with no counterpart, among them `addAfterUserSerializeCallback`, `addBeforeUserDeserializeCallback`, `addDeserializeCallbackImpl`, `getX509Serialization`, `initializeCallbacks`, `runDeserializeCallbacks`, `runSerializeCallbacks`, `throwIfBuildingSnapshot`.
+- [ ] `src/runtime/builtins/node-worker-threads.zig` (internal/worker/messaging.js,worker_threads.js,internal/worker.js): 8/15 with no counterpart, among them `assignEnvironmentData`, `createMainThreadPort`, `destroyMainThreadPort`, `eventLoopUtilization`, `handleMessageFromMainThread`, `parseResourceLimits`, `pipeWithoutWarning`, `setupMainThreadPort`.
+- [ ] `src/runtime/builtins/node-http.zig` (http.js,https.js): 7/16 with no counterpart, among them `establishTunnel`, `getKeyMaterialAgentKey`, `getTlsOptionKey`, `getTunnelConfigForProxiedHttps`, `hasAgentCheckServerIdentity`, `lazyUndici`, `maskKeyToUint32`.
+- [ ] `src/runtime/builtins/node-dgram.zig` (internal/dgram.js,dgram.js): 6/31 with no counterpart, among them `_createSocketHandle`, `bindServerHandle`, `clearQueue`, `lazyLoadBlockList`, `lazyLoadCluster`, `replaceHandle`.
+- [ ] `src/runtime/builtins/node-navigator.zig` (internal/navigator.js,internal/locks.js): 4/7 with no counterpart, among them `publishLockRequestEnd`, `publishLockRequestGrant`, `publishLockRequestMiss`, `publishLockRequestStart`.
+- [ ] `src/runtime/builtins/node-primordials.zig` (internal/per_context/primordials.js): 4/5 with no counterpart, among them `copyPropsRenamed`, `copyPropsRenamedBound`, `copyPrototype`, `getNewKey`.
+- [ ] `src/runtime/builtins/node-worker.zig` (internal/main/worker_thread.js,internal/worker.js): 3/9 with no counterpart, among them `getEnvironmentData`, `runWebWorkerScript`, `setEnvironmentData`.
+- [ ] `src/runtime/builtins/node-buffer-module.zig` (buffer.js): 2/30 with no counterpart, among them `_copyActual`, `showFlaggedDeprecation`.
+- [ ] `src/runtime/builtins/node-crypto-dh.zig` (internal/crypto/diffiehellman.js): 2/13 with no counterpart, among them `ecdhDeriveBits`, `getFormat`.
+- [ ] `src/runtime/builtins/node-histogram.zig` (internal/histogram.js): 2/8 with no counterpart, among them `ClonedHistogram`, `createRecordableHistogram`.
+- [ ] `src/runtime/builtins/node-crypto-argon2.zig` (internal/crypto/argon2.js): 2/5 with no counterpart, among them `argon2DeriveBits`, `validateArgon2DeriveBitsLength`.
+- [ ] `src/runtime/builtins/node-os.zig` (os.js): 1/11 with no counterpart, among them `getCheckedFunction`.
+- [ ] `src/runtime/builtins/node-mime.zig` (internal/mime.js): 1/6 with no counterpart, among them `isHTTPWhitespace`.
+- [ ] `src/runtime/builtins/node-performance.zig` (perf_hooks.js,internal/perf/performance.js): 1/2 with no counterpart, among them `dispatchBufferFull`.
+
+## Under dropped work, audited last
+
+- [ ] `src/runtime/builtins/node-crypto-core.zig`: to move onto OpenSSL, unmodified, as the dropped work in HANDOVER.md says.
+- [ ] `src/runtime/builtins/node-crypto-ec.zig`: to move onto OpenSSL, unmodified, as the dropped work in HANDOVER.md says.
+- [ ] `src/runtime/builtins/node-crypto-ec-curves.zig`: to move onto OpenSSL, unmodified, as the dropped work in HANDOVER.md says.
+- [ ] `src/runtime/builtins/node-crypto-bignum.zig`: to move onto OpenSSL, unmodified, as the dropped work in HANDOVER.md says.
+- [ ] `src/runtime/builtins/node-sqlite-core.zig`: to move onto SQLite, unmodified, as the dropped work in HANDOVER.md says.
