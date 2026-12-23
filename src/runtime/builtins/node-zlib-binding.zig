@@ -14,6 +14,7 @@ const function = @import("../function.zig");
 const native_resource = @import("../native-resource.zig");
 const node_buffer = @import("node-buffer.zig");
 const node_shared = @import("node-shared.zig");
+const platform_module = @import("../platform.zig");
 const runtime_state = @import("../runtime-state.zig");
 const u = @import("node-undici-shared.zig");
 const value_module = @import("../value.zig");
@@ -85,6 +86,39 @@ pub const gzip_header_id1: u8 = 0x1f;
 pub const gzip_header_id2: u8 = 0x8b;
 
 //
+// zlib's gz_header, as zlib.h lays it out: the gzip header deflateSetHeader writes.
+//
+pub const GzHeader = extern struct {
+    text: c_int,
+    time: c_ulong,
+    xflags: c_int,
+    os: c_int,
+    extra: ?[*]u8,
+    extra_len: c_uint,
+    extra_max: c_uint,
+    name: ?[*]u8,
+    name_max: c_uint,
+    comment: ?[*]u8,
+    comm_max: c_uint,
+    hcrc: c_int,
+    done: c_int,
+};
+
+//
+// The system byte zlib writes in a gzip header when it is built for each system, OS_CODE in
+// zutil.h: 3 (Unix) for Linux, 19 for macOS and 10 for Windows, as node's zlib gives there.
+// A runtime image is built once per processor and runs on every system, so the binding writes
+// the byte of the system the program runs on through deflateSetHeader.
+//
+pub fn gzip_os_code(os: platform_module.Os) c_int {
+    return switch (os) {
+        .linux => 3,
+        .macos => 19,
+        .windows => 10,
+    };
+}
+
+//
 // zlib's z_stream, as zlib.h lays it out.
 //
 pub const ZStream = extern struct {
@@ -111,6 +145,7 @@ extern fn inflate(strm: *ZStream, flush: c_int) c_int;
 extern fn deflateEnd(strm: *ZStream) c_int;
 extern fn inflateEnd(strm: *ZStream) c_int;
 extern fn deflateReset(strm: *ZStream) c_int;
+extern fn deflateSetHeader(strm: *ZStream, head: *GzHeader) c_int;
 extern fn inflateReset(strm: *ZStream) c_int;
 extern fn deflateParams(strm: *ZStream, level: c_int, strategy: c_int) c_int;
 extern fn deflateSetDictionary(strm: *ZStream, dictionary: [*]const u8, length: c_uint) c_int;
@@ -222,6 +257,13 @@ pub const ZlibContext = struct {
     // Whether deflateInit2 or inflateInit2 has run.
     //
     zlib_init_done: bool = false,
+
+    //
+    // The gzip header a GZIP stream writes, all zlib's defaults but the system byte, which
+    // gzip_os_code gives for the system the program runs on. zlib keeps a pointer to it, so it
+    // lives as long as the stream.
+    //
+    gzip_header: GzHeader = std.mem.zeroes(GzHeader),
 
     //
     // How many of the gzip header's two bytes UNZIP has seen.
@@ -339,6 +381,13 @@ pub const ZlibContext = struct {
             self.free_dictionary();
             self.mode = mode.none;
             return true;
+        }
+        // Departure from node_zlib.cc, which leaves the header to zlib: the system byte zlib
+        // was built with would be the runtime image's, not the system's, so it is set here.
+        if (self.mode == mode.gzip) {
+            self.gzip_header.os = gzip_os_code(self.rt.platform.os);
+            self.err = deflateSetHeader(&self.strm, &self.gzip_header);
+            std.debug.assert(self.err == z.ok);
         }
         _ = self.set_dictionary();
         self.zlib_init_done = true;

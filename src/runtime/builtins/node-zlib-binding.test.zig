@@ -280,3 +280,9 @@ fn record_error(rt: *Runtime, call_info: *const @import("define.zig").NativeCall
     node_shared.state_set(rt, state, "error", try u.call(rt, joined, "join", &.{u.text(rt, "|")}));
     return value_module.undefined_value;
 }
+
+test "gzip_os_code gives the system byte node's zlib writes on each system" {
+    try testing.expectEqual(@as(c_int, 3), binding.gzip_os_code(.linux));
+    try testing.expectEqual(@as(c_int, 19), binding.gzip_os_code(.macos));
+    try testing.expectEqual(@as(c_int, 10), binding.gzip_os_code(.windows));
+}

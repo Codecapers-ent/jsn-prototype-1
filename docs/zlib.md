@@ -53,6 +53,7 @@ The brotli, zstd, ZIP and web stream paths use three files that import only the 
 For the seven zlib modes:
 
 - A handle's `write` does its work at once and calls back from `setImmediate`, where node's runs on the thread pool, so a long operation blocks the event loop, as the file operations do. The order of callbacks and events is node's.
+- A gzip header's last byte names the system: zlib writes the one it was built for, 3 for Unix, 19 for macOS and 10 for Windows. A runtime image is built once for each processor and runs on every system, so the binding sets the byte of the system the program runs on with zlib's `deflateSetHeader` (`gzip_os_code` in `node-zlib-binding.zig`), where node leaves it to zlib, and the header is node's on each system.
 - Node warns with DEP0184 when a class is called without `new`; jsn leaves the deprecated call's warning out and makes the instance, as it did before, without the warning.
 
 For brotli and zstd, which still use jsn's earlier streams:
