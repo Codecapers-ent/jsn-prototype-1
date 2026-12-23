@@ -489,6 +489,7 @@ pub fn port_record_of(rt: *Runtime, state: Value, this: Value) Thrown!Value {
     const record = try record_of(rt, state, this);
     if (record == undefined_value) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Illegal invocation");
         return errors.throw_built(rt, .type_error, &message);
     }

@@ -246,6 +246,7 @@ fn is_well_formed_currency(rt: *Runtime, text: Value) bool {
 
 fn throw_invalid_unit(rt: *Runtime, kind: errors.ErrorKind, unit: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Invalid unit argument for Intl.NumberFormat() '");
     if (unit != undefined_value) errors.append_string(rt, &message, unit);
     errors.append_text(rt, &message, "'");
@@ -261,6 +262,7 @@ pub fn read_numbering_system(rt: *Runtime, options: Value) Thrown!?[]const u8 {
     if (numbering_system == undefined_value) return null;
     if (!collator.is_type_sequence(rt, numbering_system)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid numberingSystem : ");
         errors.append_string(rt, &message, numbering_system);
         return errors.throw_built(rt, .range_error, &message);
@@ -288,6 +290,7 @@ pub fn initialize(rt: *Runtime, number_format_object: Value, locales: Value, opt
     const currency = try intl.get_text_option(rt, options, "currency");
     if (currency != undefined_value and !is_well_formed_currency(rt, currency)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid currency code : ");
         errors.append_string(rt, &message, currency);
         return errors.throw_built(rt, .range_error, &message);
@@ -357,6 +360,7 @@ fn read_grouping(rt: *Runtime, options: Value, default_grouping: pattern.Groupin
         if (string.equals_latin1(rt, text, pattern.grouping_names[@intFromEnum(grouping)])) return grouping;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Value ");
     errors.append_string(rt, &message, text);
     errors.append_text(rt, &message, " out of range for Intl.NumberFormat options property useGrouping");
@@ -513,6 +517,7 @@ pub fn format_to_parts(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 fn throw_invalid_bound(rt: *Runtime, kind: errors.ErrorKind, comptime which: []const u8, value: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Invalid " ++ which ++ " : ");
     errors.append_plain_value(rt, &message, value);
     return errors.throw_built(rt, kind, &message);

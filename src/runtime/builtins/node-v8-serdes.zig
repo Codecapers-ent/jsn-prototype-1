@@ -909,6 +909,7 @@ pub const Writer = struct {
                 // The default delegate throws V8's DataCloneError itself, not through
                 // _getDataCloneError.
                 var message: errors.MessageText = .empty;
+                defer message.deinit(runtime_state.system_allocator(rt));
                 errors.append_plain_value(rt, &message, value);
                 errors.append_text(rt, &message, " could not be cloned.");
                 return errors.throw_built(rt, .@"error", &message);
@@ -1027,6 +1028,7 @@ pub const Writer = struct {
         const write = try node_shared.property(rt, self.this, "_writeHostObject");
         if (!object.is_callable(write)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_plain_value(rt, &message, value);
             errors.append_text(rt, &message, " could not be cloned.");
             return errors.throw_built(rt, .@"error", &message);
@@ -1055,6 +1057,7 @@ pub fn varint_length(number: u64) u64 {
 //
 pub fn could_not_clone_message(rt: *Runtime, value: Value) Value {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     if (value_module.is_object(value) and object_layout.class_of(value) == .proxy) {
         // V8 names a proxy by the constructor of an ordinary object, without running a trap.
         errors.append_text(rt, &message, "#<Object>");
@@ -1063,7 +1066,6 @@ pub fn could_not_clone_message(rt: *Runtime, value: Value) Value {
     }
     errors.append_text(rt, &message, " could not be cloned.");
     const made = string.string_from_wtf8(rt, message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     return made;
 }
 

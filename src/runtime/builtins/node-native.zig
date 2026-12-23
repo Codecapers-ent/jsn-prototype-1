@@ -42,6 +42,7 @@ pub fn cwd(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     var buffer: [4096]u8 = undefined;
     const path = platform_module.current_directory(&rt.platform, &buffer) orelse {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "ENOENT: no such file or directory, uv_cwd");
         return errors.throw_built(rt, .@"error", &message);
     };

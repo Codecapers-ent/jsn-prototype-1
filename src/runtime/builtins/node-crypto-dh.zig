@@ -1094,6 +1094,7 @@ pub fn handle_record_of(rt: *Runtime, state: Value, this: Value) Thrown!Value {
         }
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Illegal invocation");
     return errors.throw_built(rt, .type_error, &message);
 }
@@ -1197,6 +1198,7 @@ pub fn contents_of(rt: *Runtime, value: Value, what: []const u8) Thrown![]u8 {
     if (bytes.items.len > 0x7fff_ffff) {
         bytes.deinit(runtime_state.system_allocator(rt));
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, what);
         errors.append_text(rt, &message, " is too big");
         return crypto.throw_coded_error(rt, "RangeError", "ERR_OUT_OF_RANGE", message.items);

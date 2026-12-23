@@ -237,6 +237,7 @@ pub fn init_heap(heap: *Heap) void {
 pub fn deinit_heap(rt: *Runtime) void {
     const heap = &rt.heap;
     const gpa = runtime_state.system_allocator(rt);
+    __deinit_heap_finalize_all(rt);
     for (heap.chunk_mappings.items) |mapping| {
         platform_module.unmap_pages(&rt.platform, @ptrFromInt(mapping), chunk_length + block_length);
     }
@@ -247,6 +248,33 @@ pub fn deinit_heap(rt: *Runtime) void {
     heap.chunk_mappings.deinit(gpa);
     heap.large_cells.deinit(gpa);
     init_heap(heap);
+}
+
+//
+// Runs gc.finalize_cell on every cell still in use, small and large, as the sweep does on the cells
+// it frees, so what live objects hold outside the heap, a native resource's memory or a coroutine's
+// stack, is given back before the heap goes.
+//
+pub fn __deinit_heap_finalize_all(rt: *Runtime) void {
+    const heap = &rt.heap;
+    for (0..size_class_count) |size_class| {
+        var block = heap.class_blocks[size_class];
+        while (block != 0) {
+            const header: *const BlockHeader = @ptrFromInt(block);
+            var index: u64 = 0;
+            while (index < header.cell_count) : (index += 1) {
+                const cell = block + block_header_length + index * header.cell_size;
+                const cell_header: *const CellHeader = @ptrFromInt(cell);
+                if (cell_header.kind != .free) {
+                    gc.finalize_cell(rt, cell);
+                }
+            }
+            block = header.next_block;
+        }
+    }
+    for (heap.large_cells.items) |large| {
+        gc.finalize_cell(rt, large.address);
+    }
 }
 
 //

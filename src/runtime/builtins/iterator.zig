@@ -196,6 +196,7 @@ pub fn array_iterator_next(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const this = call.this;
     if (!value_module.is_object(this) or object_layout.class_of(this) != .array_iterator) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Method Array Iterator.prototype.next called on incompatible receiver ");
         errors.append_plain_value(rt, &message, this);
         return errors.throw_built(rt, .type_error, &message);
@@ -485,6 +486,7 @@ pub fn get_iterator_flattenable(rt: *Runtime, value: Value, accept_strings: bool
     if (!value_module.is_object(value)) {
         if (!accept_strings or !value_module.is_string(value)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_value(rt, &message, value);
             errors.append_text(rt, &message, " is not an object");
             return errors.throw_built(rt, .type_error, &message);
@@ -559,6 +561,7 @@ pub fn wrap_return(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn incompatible_receiver(rt: *Runtime, method: []const u8, this: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method ");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");
@@ -592,6 +595,7 @@ pub fn close_and_throw_type_error(rt: *Runtime, iterator: Value, message: []cons
 pub fn require_callable(rt: *Runtime, iterator: Value, callback: Value) Thrown!void {
     if (!object.is_callable(callback)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, callback);
         errors.append_text(rt, &message, " is not a function");
         errors.throw_built(rt, .type_error, &message) catch {};
@@ -661,6 +665,7 @@ pub fn count_argument(rt: *Runtime, iterator: Value, limit: Value) Thrown!Value 
     const integer = try conversions.to_integer_or_infinity(rt, value_module.from_number(number));
     if (integer < 0) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, limit);
         errors.append_text(rt, &message, " must be positive");
         errors.throw_built(rt, .range_error, &message) catch {};
@@ -880,6 +885,7 @@ pub fn iterator_concat(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const method = try object.get(rt, item, runtime_state.well_known_symbol(rt, .iterator), item);
         if (!value_module.is_nullish(method) and !object.is_callable(method)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "'");
             errors.append_plain_value(rt, &message, method);
             errors.append_text(rt, &message, "' returned for property 'Symbol(Symbol.iterator)' of object '");
@@ -889,6 +895,7 @@ pub fn iterator_concat(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         }
         if (value_module.is_nullish(method)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_value(rt, &message, item);
             errors.append_text(rt, &message, " is not iterable");
             return errors.throw_built(rt, .type_error, &message);
@@ -934,6 +941,7 @@ fn concat_step(rt: *Runtime, helper: *IteratorHelperObject) Thrown!Value {
         const iterator = try function.call(rt, method, iterable, &.{});
         if (!value_module.is_object(iterator)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_value(rt, &message, iterator);
             errors.append_text(rt, &message, " is not iterable");
             return errors.throw_built(rt, .type_error, &message);

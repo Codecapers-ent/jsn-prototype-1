@@ -53,14 +53,14 @@ pub fn add_number(rt: *Runtime, message: *MessageText, number: f64) Thrown!void 
 
 //
 // webidl.errors.exception: a TypeError whose message is `${header}: ${message}`. The
-// caller builds the message, which this frees.
+// caller builds the message and frees it.
 //
 pub fn exception(rt: *Runtime, header: []const u8, message: *MessageText) Thrown {
     var whole: MessageText = .empty;
+    defer whole.deinit(runtime_state.system_allocator(rt));
     add(rt, &whole, header);
     add(rt, &whole, ": ");
     add(rt, &whole, message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     return errors.throw_built(rt, .type_error, &whole);
 }
 
@@ -69,6 +69,7 @@ pub fn exception(rt: *Runtime, header: []const u8, message: *MessageText) Thrown
 //
 pub fn exception_text(rt: *Runtime, header: []const u8, text: []const u8) Thrown {
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     add(rt, &message, text);
     return exception(rt, header, &message);
 }
@@ -84,6 +85,7 @@ pub fn conversion_failed(
 ) Thrown {
     assert(types.len > 0);
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     add(rt, &message, argument);
     add(rt, &message, " could not be converted to");
     add(rt, &message, if (types.len == 1) "" else " one of");
@@ -103,6 +105,7 @@ pub fn conversion_failed(
 //
 pub fn invalid_argument(rt: *Runtime, prefix: []const u8, value: Value, type_name: []const u8) Thrown {
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     add(rt, &message, "\"");
     add_string(rt, &message, try conversions.to_string(rt, value));
     add(rt, &message, "\" is an invalid ");
@@ -136,6 +139,7 @@ pub fn argument_length_check(rt: *Runtime, length: usize, min: usize, context: [
         return;
     }
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     try add_number(rt, &message, @floatFromInt(min));
     add(rt, &message, " argument");
     add(rt, &message, if (min != 1) "s" else "");
@@ -211,6 +215,7 @@ pub fn type_value_name(value: Value) []const u8 {
 pub fn dom_string(rt: *Runtime, value: Value, prefix: []const u8, argument: []const u8) Thrown!Value {
     if (value_module.is_symbol(value)) {
         var message: MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         add(rt, &message, argument);
         add(rt, &message, " is a symbol, which cannot be converted to a DOMString.");
         return exception(rt, prefix, &message);
@@ -225,6 +230,7 @@ pub fn dom_string(rt: *Runtime, value: Value, prefix: []const u8, argument: []co
 pub fn byte_string(rt: *Runtime, value: Value, prefix: []const u8, argument: []const u8) Thrown!Value {
     if (value_module.is_symbol(value)) {
         var message: MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         add(rt, &message, argument);
         add(rt, &message, " is a symbol, which cannot be converted to a ByteString.");
         return exception(rt, prefix, &message);
@@ -237,6 +243,7 @@ pub fn byte_string(rt: *Runtime, value: Value, prefix: []const u8, argument: []c
         const unit = string.unit_at(units, index);
         if (unit > 255) {
             var message: MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             add(rt, &message, "Cannot convert argument to a ByteString because the character at index ");
             try add_number(rt, &message, @floatFromInt(index));
             add(rt, &message, " has a value of ");
@@ -282,6 +289,7 @@ pub fn sequence(
 ) Thrown!Value {
     if (!value_module.is_object(value)) {
         var message: MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         add(rt, &message, argument);
         add(rt, &message, " (");
         try add_stringified(rt, &message, value);
@@ -306,6 +314,7 @@ pub fn sequence(
     }
     if (iterator == undefined_value or !node_shared.is_function_value(rt, next)) {
         var message: MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         add(rt, &message, argument);
         add(rt, &message, " is not iterable.");
         return exception(rt, prefix, &message);
@@ -348,6 +357,7 @@ pub fn record(
 ) Thrown!Value {
     if (!value_module.is_object(value)) {
         var message: MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         add(rt, &message, argument);
         add(rt, &message, " (\"");
         add(rt, &message, type_value_name(value));
@@ -430,6 +440,7 @@ pub fn throw_not_instance(
     name: []const u8,
 ) Thrown {
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     add(rt, &message, "Expected ");
     add(rt, &message, argument);
     add(rt, &message, " (\"");
@@ -449,6 +460,7 @@ pub fn check_dictionary(rt: *Runtime, value: Value, prefix: []const u8) Thrown!v
         return;
     }
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     add(rt, &message, "Expected ");
     add_string(rt, &message, try conversions.to_string(rt, value));
     add(rt, &message, " to be one of: Null, Undefined, Object.");
@@ -476,6 +488,7 @@ pub fn check_allowed(rt: *Runtime, value: Value, prefix: []const u8, allowed: []
         }
     }
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     add_string(rt, &message, value);
     add(rt, &message, " is not an accepted type. Expected one of ");
     for (allowed, 0..) |name, position| {

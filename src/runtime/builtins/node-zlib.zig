@@ -389,6 +389,7 @@ pub fn validate_params(
         const id = std.fmt.parseInt(i64, key_bytes.items, 10) catch -9999;
         if (!params_id_is_valid(kind, id)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_string(rt, &message, key);
             if (std.mem.startsWith(u8, kind, "brotli")) {
                 errors.append_text(rt, &message, " is not a valid Brotli parameter");
@@ -396,7 +397,6 @@ pub fn validate_params(
                 errors.append_text(rt, &message, " is not a valid zstd parameter");
             }
             const words = string.string_from_wtf8(rt, message.items);
-            message.deinit(runtime_state.system_allocator(rt));
             var code: []const u8 = "ERR_ZSTD_INVALID_PARAM";
             if (std.mem.startsWith(u8, kind, "brotli")) {
                 code = "ERR_BROTLI_INVALID_PARAM";
@@ -590,7 +590,7 @@ pub fn read_options(
     const dictionary = try property(rt, options, "dictionary");
     if (dictionary != undefined_value) {
         if (value_module.is_string(dictionary) or
-            copy_view_bytes(rt, dictionary) == null)
+            !node_crypto.holds_view_bytes(rt, dictionary))
         {
             const expected = node_shared.make_array(rt);
             array_module.append(rt, expected, text(rt, "Buffer"));
@@ -1905,11 +1905,11 @@ pub fn read_entry_name(
     if (string.length_of(value) == 0) {
         const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_VALUE");
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "The argument '");
         errors.append_text(rt, &message, argument_name);
         errors.append_text(rt, &message, "' must not be empty. Received ''");
         const words = string.string_from_wtf8(rt, message.items);
-        message.deinit(runtime_state.system_allocator(rt));
         return node_shared.throw_node_error(rt, constructor, &.{words});
     }
     assert(string.length_of(value) > 0);
@@ -2039,7 +2039,7 @@ pub fn create_entry_holder(
     assert(value_module.is_object(state));
     emit_zip_warning(rt, state);
     const name = try read_entry_name(rt, state, name_value, "filename");
-    if (!value_module.is_object(data_value) or copy_view_bytes(rt, data_value) == null) {
+    if (!value_module.is_object(data_value) or !node_crypto.holds_view_bytes(rt, data_value)) {
         const expected = node_shared.make_array(rt);
         array_module.append(rt, expected, text(rt, "Buffer"));
         array_module.append(rt, expected, text(rt, "TypedArray"));
@@ -2171,6 +2171,7 @@ pub fn check_entry_size(
     }
     if (declared > limit) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "ZIP entry exceeds the allowed size: entry \"");
         errors.append_string(rt, &message, field(rt, holder, "name"));
         errors.append_text(rt, &message, "\" declares ");
@@ -2185,7 +2186,6 @@ pub fn check_entry_size(
         errors.append_text(rt, &message, limit_text);
         errors.append_text(rt, &message, " byte limit");
         const words = string.string_from_wtf8(rt, message.items);
-        message.deinit(runtime_state.system_allocator(rt));
         const made = try node_crypto.make_coded_error(
             rt,
             "RangeError",
@@ -2240,6 +2240,7 @@ pub fn entry_content_bytes(
         };
     } else {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "unsupported ZIP feature: entry \"");
         errors.append_string(rt, &message, field(rt, holder, "name"));
         errors.append_text(rt, &message, "\" uses compression method ");
@@ -2247,7 +2248,6 @@ pub fn entry_content_bytes(
         const written = std.fmt.bufPrint(&digits, "{d}", .{method}) catch unreachable;
         errors.append_text(rt, &message, written);
         const words = string.string_from_wtf8(rt, message.items);
-        message.deinit(allocator);
         const made = try make_zip_error(rt, "ERR_ZIP_UNSUPPORTED_FEATURE", "error");
         try set_property(rt, made, "message", words);
         return runtime_state.throw_value(rt, made);
@@ -2272,11 +2272,11 @@ pub fn entry_content_bytes(
 pub fn throw_entry_corrupt(rt: *Runtime, holder: Value) Thrown {
     assert(value_module.is_object(holder));
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "ZIP entry is corrupt: entry \"");
     errors.append_string(rt, &message, field(rt, holder, "name"));
     errors.append_text(rt, &message, "\" failed CRC-32 verification");
     const words = string.string_from_wtf8(rt, message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     const made = make_zip_error(rt, "ERR_ZIP_ENTRY_CORRUPT", "error") catch {
         return runtime_state.throw_value(rt, undefined_value);
     };
@@ -2916,11 +2916,11 @@ pub fn lookup_entry(rt: *Runtime, holder: Value, name: Value) Thrown!Value {
     const instance = try node_shared.call_map(rt, map, "get", &.{name});
     if (instance == undefined_value) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "no such entry \"");
         errors.append_string(rt, &message, name);
         errors.append_text(rt, &message, "\" in the archive");
         const words = string.string_from_wtf8(rt, message.items);
-        message.deinit(runtime_state.system_allocator(rt));
         const made = try make_zip_error(rt, "ERR_ZIP_ENTRY_NOT_FOUND", "error");
         try set_property(rt, made, "message", words);
         return runtime_state.throw_value(rt, made);
@@ -3639,7 +3639,7 @@ pub fn entry_read_next(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!field_bool(rt, holder, "started")) {
         set_field_bool(rt, holder, "started", true);
         const buffer = field(rt, holder, "buffer");
-        if (!value_module.is_object(buffer) or copy_view_bytes(rt, buffer) == null) {
+        if (!value_module.is_object(buffer) or !node_crypto.holds_view_bytes(rt, buffer)) {
             const expected = node_shared.make_array(rt);
             array_module.append(rt, expected, text(rt, "Buffer"));
             array_module.append(rt, expected, text(rt, "TypedArray"));
@@ -3706,7 +3706,7 @@ pub fn zip_buffer_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown
         return throw_class_constructor(rt, "ExperimentalZipBuffer");
     }
     const buffer = argument(call, 0);
-    if (!value_module.is_object(buffer) or copy_view_bytes(rt, buffer) == null) {
+    if (!value_module.is_object(buffer) or !node_crypto.holds_view_bytes(rt, buffer)) {
         const expected = node_shared.make_array(rt);
         array_module.append(rt, expected, text(rt, "Buffer"));
         array_module.append(rt, expected, text(rt, "TypedArray"));
@@ -3739,11 +3739,11 @@ pub fn zip_buffer_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown
 pub fn throw_class_constructor(rt: *Runtime, class_name: []const u8) Thrown {
     assert(class_name.len > 0);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Class constructor ");
     errors.append_text(rt, &message, class_name);
     errors.append_text(rt, &message, " cannot be invoked without 'new'");
     const words = string.string_from_wtf8(rt, message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     const made = node_crypto.make_coded_error(rt, "TypeError", "", "error") catch {
         return runtime_state.throw_value(rt, undefined_value);
     };
@@ -3877,6 +3877,7 @@ pub fn holders_from_iterable(
     const holders = runtime_state.system_allocator(rt).alloc(Value, instances.len) catch {
         out_of_memory(rt);
     };
+    errdefer runtime_state.system_allocator(rt).free(holders);
     for (instances, 0..) |instance, index| {
         holders[index] = try entry_holder_of(rt, state, instance, "entry");
     }
@@ -4050,10 +4051,10 @@ pub fn zip_files_inner(rt: *Runtime, state: Value, call: *const NativeCall) Thro
         var entry_name = name;
         if (is_directory and !name_is_directory(rt, name)) {
             var joined: errors.MessageText = .empty;
+            defer joined.deinit(runtime_state.system_allocator(rt));
             errors.append_string(rt, &joined, name);
             errors.append_text(rt, &joined, "/");
             entry_name = string.string_from_wtf8(rt, joined.items);
-            joined.deinit(runtime_state.system_allocator(rt));
         }
         var data: Value = try buffer_from_bytes(rt, state, &.{});
         if (!is_directory) {
@@ -4159,12 +4160,12 @@ pub fn throw_out_of_range_integer(
         return runtime_state.throw_value(rt, undefined_value);
     };
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "The value of \"");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, "\" is out of range. It must be an integer. Received ");
     errors.append_value(rt, &message, value);
     const words = string.string_from_wtf8(rt, message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     return node_shared.throw_node_error(rt, constructor, &.{words});
 }
 

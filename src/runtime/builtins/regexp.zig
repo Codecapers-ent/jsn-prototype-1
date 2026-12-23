@@ -247,6 +247,7 @@ pub fn this_regexp_getter(rt: *Runtime, this: Value, name: []const u8) Thrown!*o
         return object_layout.layout_of(object_layout.RegExpObject, this);
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "RegExp.prototype.");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, " getter called on non-RegExp object");
@@ -259,6 +260,7 @@ pub fn this_regexp_getter(rt: *Runtime, this: Value, name: []const u8) Thrown!*o
 pub fn regexp_flags(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(call.this)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "RegExp.prototype.flags getter called on non-object ");
         errors.append_plain_value(rt, &message, call.this);
         return errors.throw_built(rt, .type_error, &message);
@@ -391,6 +393,7 @@ pub fn regexp_flag_getter(comptime letter: u8) define.NativeBody {
 pub fn regexp_to_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!value_module.is_object(call.this)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Method RegExp.prototype.toString called on incompatible receiver ");
         errors.append_plain_value(rt, &message, call.this);
         return errors.throw_built(rt, .type_error, &message);
@@ -585,6 +588,7 @@ pub fn compile_regexp(rt: *Runtime, source: Value, flags: Value) Thrown!engine.P
     defer gpa.free(letters);
     var reason: []const u8 = "";
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     const parsed = engine.parse_flags(letters) orelse {
         errors.append_text(rt, &message, "Invalid flags supplied to RegExp constructor '");
         errors.append_string(rt, &message, flags);
@@ -625,6 +629,7 @@ pub fn this_regexp(rt: *Runtime, this: Value, name: []const u8) Thrown!*object_l
         return object_layout.layout_of(object_layout.RegExpObject, this);
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method RegExp.prototype.");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, " called on incompatible receiver ");
@@ -826,6 +831,7 @@ pub fn require_object(rt: *Runtime, this: Value, name: []const u8) Thrown!void {
         return;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method RegExp.prototype.");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, " called on incompatible receiver ");

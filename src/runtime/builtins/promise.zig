@@ -63,6 +63,7 @@ pub fn promise_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const executor = argument(call, 0);
     if (!object.is_callable(executor)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Promise resolver ");
         errors.append_value(rt, &message, executor);
         errors.append_text(rt, &message, " is not a function");
@@ -112,6 +113,7 @@ pub fn species_constructor(rt: *Runtime, target: Value, default: runtime_state.I
 //
 pub fn throw_incompatible(rt: *Runtime, method: []const u8, receiver: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method Promise.prototype.");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");
@@ -237,6 +239,7 @@ pub fn throw_reason_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn require_object_this(rt: *Runtime, call: *const NativeCall, name: []const u8) Thrown!void {
     if (!value_module.is_object(call.this)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, " called on non-object");
         return errors.throw_built(rt, .type_error, &message);

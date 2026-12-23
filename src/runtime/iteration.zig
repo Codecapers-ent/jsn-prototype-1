@@ -101,6 +101,7 @@ pub fn get_iterator_from_method(rt: *Runtime, value: Value, is_async: bool) Thro
     }
     if (!object.is_callable(method)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, value);
         if (is_async) {
             errors.append_text(rt, &message, " is not async iterable");
@@ -137,6 +138,7 @@ pub fn get_iterator_with_method(rt: *Runtime, value: Value, method: Value) Throw
     }
     if (!object.is_callable(method)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, value);
         errors.append_text(rt, &message, " is not iterable");
         return errors.throw_built(rt, .type_error, &message);
@@ -193,6 +195,7 @@ pub fn step(rt: *Runtime, record_value: Value) Thrown!Value {
     }
     if (!value_module.is_object(result)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Iterator result ");
         errors.append_value(rt, &message, result);
         errors.append_text(rt, &message, " is not an object");
@@ -222,6 +225,7 @@ pub fn __step_sync_as_async(rt: *Runtime, record_value: Value) Thrown!Value {
     const result = try async_function.await_value(rt, capability);
     if (!value_module.is_object(result)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Iterator result ");
         errors.append_value(rt, &message, result);
         errors.append_text(rt, &message, " is not an object");
@@ -279,6 +283,7 @@ pub fn __sync_as_async_result(rt: *Runtime, record: *IteratorRecordObject, done:
     const result = try function.call(rt, record.next_method, record.iterator, &.{});
     if (!value_module.is_object(result)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Iterator result ");
         errors.append_value(rt, &message, result);
         errors.append_text(rt, &message, " is not an object");
@@ -357,6 +362,7 @@ pub fn step_skipping_value(rt: *Runtime, record_value: Value) Thrown!bool {
     const result = try function.call(rt, record.next_method, record.iterator, &.{});
     if (!value_module.is_object(result)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Iterator result ");
         errors.append_value(rt, &message, result);
         errors.append_text(rt, &message, " is not an object");

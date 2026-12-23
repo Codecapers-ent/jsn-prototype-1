@@ -12,6 +12,17 @@ zig build
 
 Every function in `src/`, in the compiler and in the runtime, has direct unit tests in the test file beside its source file: `x.zig` has its tests in `x.test.zig`. Tests that allocate use `std.testing.allocator`, which fails a test that leaks, and functions that allocate are also tested with every allocation failing in turn. The runtime's tests run on the host against a test platform, so they need no target machine.
 
+### Every test is checked for leaks
+
+Every unit test runs on Zig's debug allocator, `std.testing.allocator`, so a block a test leaves unfreed fails it, with the place the block was allocated. No test uses an arena or the page allocator, which would hide a leak. Memory the code under test makes with its own allocators goes there too:
+
+- **The runtime's own memory.** In a test build, `realm.create_runtime` calls `system_memory.check_with_debug_allocator`, so every block of the runtime's system memory comes from `std.testing.allocator` instead of its pages, zeroed and counted as before. A runtime test that leaks a table, a message being built or a built-in's native state fails.
+- **The compiler's workers.** In a test build each worker's `WorkerAllocator` takes `std.testing.allocator` as its backing allocator and `check_with_debug_allocator` hands every block straight to it, with no slab or cache. The test of `frees_modules` off gives `compile` a `KeptModules`, which keeps what `compile` leaves and `free_kept_modules` frees.
+- **The runtime library the compiler tests link.** Each compiler test that compiles reads it with `open_test_runtime` and frees it with `close_test_runtime`.
+- **The platform tests' fake memory.** The fake `mmap` and `VirtualAlloc` of the macOS and Windows platform tests take their memory from `std.testing.allocator`.
+
+A leak is fixed in the code that leaks, never by loosening the check. Native state a built-in keeps for a JavaScript object goes in a native resource, which the collector frees with the object and the runtime frees when it is destroyed, as [garbage-collection.md](garbage-collection.md#native-resources) explains, and a message being built is freed by its owner with `defer`, so a call in the middle that throws leaks nothing.
+
 | Command | What it runs |
 | --- | --- |
 | `zig build test` | Every unit test, of the compiler and of the runtime. |

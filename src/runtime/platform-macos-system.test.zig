@@ -23,6 +23,17 @@ fn error_address(_: *const fakes.Arguments) u64 {
 }
 
 //
+// Where the fake system call takes the memory it maps from: the unit tests' debug allocator, so a
+// mapping the platform code never gives back fails the test.
+//
+const mapping_allocator = std.testing.allocator;
+
+//
+// The alignment of each fake mapping: the platform's mapping granularity, as the system's.
+//
+const mapping_alignment: std.mem.Alignment = .fromByteUnits(platform.mapping_granularity);
+
+//
 // The mappings mmap gave, by address, so munmap can give them back.
 //
 var mapped_addresses: [128]u64 = @splat(0);
@@ -34,7 +45,7 @@ fn mmap(arguments: *const fakes.Arguments) u64 {
         return std.math.maxInt(u64);
     }
     const length = arguments[1];
-    const memory = std.heap.page_allocator.alloc(u8, length) catch return std.math.maxInt(u64);
+    const memory = mapping_allocator.alignedAlloc(u8, mapping_alignment, length) catch return std.math.maxInt(u64);
     @memset(memory, 0);
     for (&mapped_addresses, &mapped_lengths) |*address, *mapped_length| {
         if (address.* == 0) {
@@ -50,7 +61,7 @@ fn munmap(arguments: *const fakes.Arguments) u64 {
     for (&mapped_addresses, &mapped_lengths) |*address, *mapped_length| {
         if (address.* == arguments[0]) {
             const memory: [*]u8 = @ptrFromInt(address.*);
-            std.heap.page_allocator.free(memory[0..mapped_length.*]);
+            mapping_allocator.free(@as([]align(mapping_alignment.toByteUnits()) u8, @alignCast(memory[0..mapped_length.*])));
             address.* = 0;
             return 0;
         }

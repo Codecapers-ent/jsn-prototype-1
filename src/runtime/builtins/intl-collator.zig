@@ -101,6 +101,7 @@ pub fn initialize(rt: *Runtime, collator: Value, locales: Value, options_argumen
     const collation = try intl.get_text_option(rt, options, "collation");
     if (collation != undefined_value and !is_type_sequence(rt, collation)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid collation : ");
         errors.append_string(rt, &message, collation);
         return errors.throw_built(rt, .range_error, &message);

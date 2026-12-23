@@ -250,12 +250,10 @@ pub fn append_plain_value(rt: *Runtime, message: *MessageText, value: Value) voi
 }
 
 //
-// Throws an error whose message is built by the caller, then frees the text.
+// Throws an error whose message is built by the caller, who frees the text.
 //
 pub fn throw_built(rt: *Runtime, kind: ErrorKind, message: *MessageText) Thrown {
-    const gpa = runtime_state.system_allocator(rt);
     const thrown = create_error(rt, kind, message.items);
-    message.deinit(gpa);
     return runtime_state.throw_value(rt, thrown);
 }
 
@@ -264,6 +262,7 @@ pub fn throw_built(rt: *Runtime, kind: ErrorKind, message: *MessageText) Thrown 
 //
 pub fn throw_type_error_key(rt: *Runtime, prefix: []const u8, key: Value, suffix: []const u8) Thrown {
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     append_text(rt, &message, prefix);
     append_key(rt, &message, key);
     append_text(rt, &message, suffix);
@@ -275,6 +274,7 @@ pub fn throw_type_error_key(rt: *Runtime, prefix: []const u8, key: Value, suffix
 //
 pub fn throw_read_only_assignment(rt: *Runtime, key: Value, target: Value) Thrown {
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     append_text(rt, &message, "Cannot assign to read only property '");
     append_key(rt, &message, key);
     append_text(rt, &message, "' of ");
@@ -298,6 +298,7 @@ pub fn throw_read_only_assignment(rt: *Runtime, key: Value, target: Value) Throw
 pub fn throw_property_of_nullish(rt: *Runtime, target: Value, key: Value, verb: []const u8) Thrown {
     assert(std.mem.eql(u8, verb, "read") or std.mem.eql(u8, verb, "set"));
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     append_text(rt, &message, "Cannot ");
     append_text(rt, &message, verb);
     append_text(rt, &message, " properties of ");
@@ -320,6 +321,7 @@ pub fn throw_property_of_nullish(rt: *Runtime, target: Value, key: Value, verb: 
 //
 pub fn throw_not_callable(rt: *Runtime, callee: Value, what: []const u8) Thrown {
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     append_value(rt, &message, callee);
     append_text(rt, &message, " is not a ");
     append_text(rt, &message, what);
@@ -331,6 +333,7 @@ pub fn throw_not_callable(rt: *Runtime, callee: Value, what: []const u8) Thrown 
 //
 pub fn throw_reference_error_name(rt: *Runtime, prefix: []const u8, name: []const u8, suffix: []const u8) Thrown {
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     append_text(rt, &message, prefix);
     append_text(rt, &message, name);
     append_text(rt, &message, suffix);
@@ -344,21 +347,20 @@ pub fn throw_reference_error_name(rt: *Runtime, prefix: []const u8, name: []cons
 //
 pub fn throw_invalid_argument_type(rt: *Runtime, name: []const u8, expected: []const u8, value: Value) Thrown {
     var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     append_text(rt, &message, "The \"");
     append_text(rt, &message, name);
     append_text(rt, &message, "\" argument must be of type ");
     append_text(rt, &message, expected);
     append_text(rt, &message, ". Received ");
     try append_received(rt, &message, value);
-    const gpa = runtime_state.system_allocator(rt);
-    defer message.deinit(gpa);
 
     const thrown = create_error(rt, .type_error, message.items);
     const code = string.string_from_latin1(rt, "ERR_INVALID_ARG_TYPE");
     const code_key = object.key_from_bytes(rt, "code");
     object.add_property(rt, thrown, code_key, code, value_module.undefined_value, attribute.default_data);
     var stack: MessageText = .empty;
-    defer stack.deinit(gpa);
+    defer stack.deinit(runtime_state.system_allocator(rt));
 
     append_text(rt, &stack, "TypeError [ERR_INVALID_ARG_TYPE]: ");
     append_text(rt, &stack, message.items);

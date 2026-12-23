@@ -125,6 +125,7 @@ pub fn assign(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn throw_bad_prototype(rt: *Runtime, value: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Object prototype may only be an Object or null: ");
     errors.append_value(rt, &message, value);
     return errors.throw_built(rt, .type_error, &message);
@@ -151,6 +152,7 @@ pub fn create(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 //
 pub fn throw_non_object(rt: *Runtime, method: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on non-object");
     return errors.throw_built(rt, .type_error, &message);
@@ -220,6 +222,7 @@ pub fn define_property(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn to_property_descriptor(rt: *Runtime, source: Value) Thrown!PropertyDescriptor {
     if (!value_module.is_object(source)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Property description must be an object: ");
         errors.append_value(rt, &message, source);
         return errors.throw_built(rt, .type_error, &message);
@@ -263,6 +266,7 @@ pub fn to_property_descriptor(rt: *Runtime, source: Value) Thrown!PropertyDescri
         const getter = try object.get(rt, source, get_key, source);
         if (getter != undefined_value and !object.is_callable(getter)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Getter must be a function: ");
             errors.append_value(rt, &message, getter);
             return errors.throw_built(rt, .type_error, &message);
@@ -275,6 +279,7 @@ pub fn to_property_descriptor(rt: *Runtime, source: Value) Thrown!PropertyDescri
         const setter = try object.get(rt, source, set_key, source);
         if (setter != undefined_value and !object.is_callable(setter)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Setter must be a function: ");
             errors.append_value(rt, &message, setter);
             return errors.throw_built(rt, .type_error, &message);
@@ -500,6 +505,7 @@ pub fn from_entries(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const iterable = argument(call, 0);
     if (value_module.is_nullish(iterable)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, iterable);
         errors.append_text(rt, &message, " is not iterable");
         return errors.throw_built(rt, .type_error, &message);
@@ -524,6 +530,7 @@ pub fn from_entries(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn __from_entries_add(rt: *Runtime, made: Value, entry: Value) Thrown!void {
     if (!value_module.is_object(entry)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Iterator value ");
         errors.append_value(rt, &message, entry);
         errors.append_text(rt, &message, " is not an entry object");
@@ -632,6 +639,7 @@ pub fn set_prototype_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn throw_set_prototype_failed(rt: *Runtime, target: Value, prototype: Value) Thrown {
     if (!try object.is_extensible(rt, target)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, target);
         errors.append_text(rt, &message, " is not extensible");
         return errors.throw_built(rt, .type_error, &message);
@@ -816,6 +824,7 @@ pub fn group_by(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     if (!object.is_callable(callback)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, callback);
         errors.append_text(rt, &message, " is not a function");
         return errors.throw_built(rt, .type_error, &message);

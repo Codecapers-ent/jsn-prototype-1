@@ -82,6 +82,7 @@ pub fn get_method(rt: *Runtime, target: Value, key: Value) Thrown!Value {
     }
     if (!object.is_callable(method)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, method);
         errors.append_text(rt, &message, " is not a function");
         return errors.throw_built(rt, .type_error, &message);

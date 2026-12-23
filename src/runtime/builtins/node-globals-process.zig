@@ -2588,10 +2588,10 @@ pub fn signal_argument(rt: *Runtime, value: Value) Thrown!u32 {
 //
 pub fn throw_unknown_signal(rt: *Runtime, value: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Unknown signal: ");
     errors.append_plain_value(rt, &message, value);
     const made = errors.create_error(rt, .type_error, message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     node_shared.define_data(
         rt,
         made,
@@ -3398,6 +3398,7 @@ pub fn throw_chdir_error(
         rt.pending_exception = undefined_value;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, ": ");
     errors.append_text(rt, &message, description);
@@ -3407,7 +3408,6 @@ pub fn throw_chdir_error(
     errors.append_string(rt, &message, directory);
     errors.append_text(rt, &message, "'");
     const made = errors.create_error(rt, .@"error", message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     node_shared.define_data(
         rt,
         made,
@@ -3579,10 +3579,10 @@ pub fn process_get_builtin_module(rt: *Runtime, call: *const NativeCall) Thrown!
     const index = try node_commonjs.module_index_of_path(rt, path_value);
     if (value_module.to_number_unchecked(index) < 0) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "No such built-in module: ");
         errors.append_text(rt, &message, path);
         const failure = errors.create_error(rt, .@"error", message.items);
-        message.deinit(runtime_state.system_allocator(rt));
         node_shared.define_data(rt, failure, "code",
             node_shared.text_value(rt, "ERR_UNKNOWN_BUILTIN_MODULE"), attribute.default_data);
         return runtime_state.throw_value(rt, failure);
@@ -3639,11 +3639,11 @@ pub fn throw_errno_exception(rt: *Runtime, code: i32, syscall: []const u8) Throw
     const name = error_name_of(rt, size);
     var unknown: [40]u8 = undefined;
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, ", ");
     errors.append_text(rt, &message, system_error_description(rt, name, size, &unknown));
     const made = errors.create_error(rt, .@"error", message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     const errno_value = value_module.from_number(@floatFromInt(size));
     node_shared.define_data(rt, made, "errno", errno_value, attribute.default_data);
     node_shared.define_data(rt, made, "code", node_shared.text_value(rt, name),
@@ -3661,11 +3661,11 @@ pub fn throw_unknown_credential(rt: *Runtime, kind: []const u8, id: Value) Throw
     assert(kind.len > 0);
     const text = try conversions.to_string(rt, id);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, kind);
     errors.append_text(rt, &message, " identifier does not exist: ");
     errors.append_string(rt, &message, text);
     const made = errors.create_error(rt, .@"error", message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     node_shared.define_data(
         rt,
         made,

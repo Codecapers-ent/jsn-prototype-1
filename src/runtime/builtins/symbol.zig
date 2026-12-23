@@ -123,6 +123,7 @@ pub fn key_for(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const target = argument(call, 0);
     if (!value_module.is_symbol(target)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, target);
         errors.append_text(rt, &message, " is not a symbol");
         return errors.throw_built(rt, .type_error, &message);
@@ -148,6 +149,7 @@ pub fn this_symbol(rt: *Runtime, this: Value, method: []const u8) Thrown!Value {
         return object_layout.layout_of(object_layout.WrapperObject, this).primitive;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " requires that 'this' be a Symbol");
     return errors.throw_built(rt, .type_error, &message);

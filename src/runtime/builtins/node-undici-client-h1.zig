@@ -25,6 +25,7 @@ const node_http = @import("node-http.zig");
 const core = @import("node-http-core.zig");
 const node_net = @import("node-net.zig");
 const node_shared = @import("node-shared.zig");
+const native_resource = @import("../native-resource.zig");
 const object = @import("../object.zig");
 const operators = @import("../operators.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -160,11 +161,13 @@ fn empty_buffer(rt: *Runtime, state: Value) Thrown!Value {
 // ---------------------------------------------------------------------------------------
 // Parser
 
+// The native parser `ptr` holds, in a native resource, which gives its buffers back when
+// destroy releases it or the collector does once a program drops the parser first.
 fn native_parser(rt: *Runtime, self: Value) Thrown!?*core.Parser {
     const ptr = try u.get(rt, self, "ptr");
     if (u.nullish(ptr)) return null;
-    const address: usize = @intFromFloat(u.num(ptr));
-    return @ptrFromInt(address);
+    const native = native_resource.get(node_http.NativeParser, ptr) orelse return null;
+    return &native.parser;
 }
 
 pub fn construct_parser(rt: *Runtime, call_info: *const NativeCall) Thrown!Value {
@@ -174,15 +177,13 @@ pub fn construct_parser(rt: *Runtime, call_info: *const NativeCall) Thrown!Value
     const self = object.create_object(rt, prototype);
     const client = argument(call_info, 0);
     const socket = argument(call_info, 1);
-    const gpa = runtime_state.system_allocator(rt);
-    const parser = gpa.create(core.Parser) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
-    parser.* = core.Parser.init(.{
+    const resource = native_resource.create(rt, node_http.NativeParser, .{ .parser = core.Parser.init(.{
         .kind = .response,
         .max_header_size = std.math.maxInt(u32),
         .max_header_pairs = 0,
         .lenient = false,
-    });
-    try u.put(rt, self, "ptr", u.number(@floatFromInt(@intFromPtr(parser))));
+    }) });
+    try u.put(rt, self, "ptr", resource);
     try u.put(rt, self, "client", client);
     try u.put(rt, self, "socket", socket);
     try u.put(rt, self, "timeout", null_value);
@@ -480,10 +481,7 @@ fn parser_destroy_method(rt: *Runtime, call_info: *const NativeCall) Thrown!Valu
 fn parser_destroy(rt: *Runtime, state: Value, self: Value) Thrown!void {
     try assert_true(rt, state, try u.held(rt, state, "h1.currentParser") == null_value);
     try assert_true(rt, state, !u.nullish(try u.get(rt, self, "ptr")));
-    const parser = (try native_parser(rt, self)).?;
-    const gpa = runtime_state.system_allocator(rt);
-    parser.deinit(gpa);
-    gpa.destroy(parser);
+    native_resource.release(rt, try u.get(rt, self, "ptr"));
     try u.put(rt, self, "ptr", null_value);
     const timeout = try u.get(rt, self, "timeout");
     if (u.truthy(timeout)) try timers.clear_timeout(rt, state, timeout);

@@ -143,6 +143,7 @@ pub fn register_hooks(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn throw_destructure(rt: *Runtime, value: Value) Thrown {
     assert(value_module.is_nullish(value));
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Cannot destructure property 'resolve' of 'hooks' as it is ");
     if (value == value_module.null_value) {
         errors.append_text(rt, &message, "null.");

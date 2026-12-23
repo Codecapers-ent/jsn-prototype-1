@@ -6,6 +6,10 @@
 // could pass it an allocator, because compiled code calls it directly, so the Runtime owns this
 // allocator's state and hands out std.mem.Allocator interfaces made from it.
 //
+// In the unit tests, a runtime's SystemMemory hands every block to Zig's debug allocator instead,
+// as check_with_debug_allocator says, so a block a test leaves fails the test with the place it
+// was allocated.
+//
 
 const std = @import("std");
 const platform_module = @import("platform.zig");
@@ -82,6 +86,13 @@ pub const SystemMemory = struct {
     // peak_malloced_memory.
     //
     peak_bytes: u64,
+
+    //
+    // The allocator that gets every block in place of the pages, or null to use the pages. Only
+    // the unit tests set it, to std.testing.allocator, so its leak check covers the runtime's
+    // memory; the blocks are still zeroed and counted as the pages' are.
+    //
+    debug_allocator: ?Allocator,
 };
 
 //
@@ -103,8 +114,20 @@ pub fn init_system_memory(memory: *SystemMemory, platform: *const Platform) void
         .live_block_count = 0,
         .live_bytes = 0,
         .peak_bytes = 0,
+        .debug_allocator = null,
     };
     assert(memory.live_block_count == 0);
+}
+
+//
+// Makes `memory`, which must hold no blocks yet, hand every block to `debug_allocator`, the
+// unit tests' std.testing.allocator, so a block the runtime never frees fails the test that
+// leaked it with the place it was allocated, as the rest of the unit tests' memory does.
+//
+pub fn check_with_debug_allocator(memory: *SystemMemory, debug_allocator: Allocator) void {
+    assert(memory.live_block_count == 0);
+    assert(memory.newest_page == 0);
+    memory.debug_allocator = debug_allocator;
 }
 
 //
@@ -172,8 +195,15 @@ pub fn large_mapping_length_of(length: u64) u64 {
 // Allocates a block for the Allocator interface.
 //
 pub fn __allocator_of_alloc(context: *anyopaque, length: usize, alignment: Alignment, return_address: usize) ?[*]u8 {
-    _ = return_address;
     const memory: *SystemMemory = @ptrCast(@alignCast(context));
+    if (memory.debug_allocator) |debug_allocator| {
+        const block = debug_allocator.rawAlloc(length, alignment, return_address) orelse return null;
+        // Zeroed as the pages' blocks are, which the runtime relies on.
+        @memset(block[0..length], 0);
+        memory.live_block_count += 1;
+        __count_live_bytes(memory, @max(length, 1));
+        return block;
+    }
     const size_class = size_class_of(length, alignment) orelse {
         const mapped = platform_module.map_pages(memory.platform, large_mapping_length_of(length)) orelse {
             return null;
@@ -230,8 +260,14 @@ pub fn __allocator_of_resize(
     new_length: usize,
     return_address: usize,
 ) bool {
-    _ = context;
-    _ = return_address;
+    const memory: *SystemMemory = @ptrCast(@alignCast(context));
+    if (memory.debug_allocator) |debug_allocator| {
+        if (!debug_allocator.rawResize(memory_bytes, alignment, new_length, return_address)) {
+            return false;
+        }
+        __recount_debug_block(memory, memory_bytes.ptr, memory_bytes.len, new_length);
+        return true;
+    }
     const old_class = size_class_of(memory_bytes.len, alignment);
     const new_class = size_class_of(new_length, alignment);
     if (old_class) |old| {
@@ -247,6 +283,20 @@ pub fn __allocator_of_resize(
 }
 
 //
+// Counts a block of the debug allocator that went from `old_length` to `new_length` bytes at
+// `block`, zeroing the bytes it grew by, as a block of the pages holds zeros past what was
+// written.
+//
+pub fn __recount_debug_block(memory: *SystemMemory, block: [*]u8, old_length: usize, new_length: usize) void {
+    assert(memory.live_bytes >= @max(old_length, 1));
+    memory.live_bytes -= @max(old_length, 1);
+    __count_live_bytes(memory, @max(new_length, 1));
+    if (new_length > old_length) {
+        @memset(block[old_length..new_length], 0);
+    }
+}
+
+//
 // Remaps a block for the Allocator interface: only in place.
 //
 pub fn __allocator_of_remap(
@@ -256,6 +306,12 @@ pub fn __allocator_of_remap(
     new_length: usize,
     return_address: usize,
 ) ?[*]u8 {
+    const memory: *SystemMemory = @ptrCast(@alignCast(context));
+    if (memory.debug_allocator) |debug_allocator| {
+        const moved = debug_allocator.rawRemap(memory_bytes, alignment, new_length, return_address) orelse return null;
+        __recount_debug_block(memory, moved, memory_bytes.len, new_length);
+        return moved;
+    }
     if (__allocator_of_resize(context, memory_bytes, alignment, new_length, return_address)) {
         return memory_bytes.ptr;
     }
@@ -266,10 +322,15 @@ pub fn __allocator_of_remap(
 // Frees a block for the Allocator interface.
 //
 pub fn __allocator_of_free(context: *anyopaque, memory_bytes: []u8, alignment: Alignment, return_address: usize) void {
-    _ = return_address;
     const memory: *SystemMemory = @ptrCast(@alignCast(context));
     assert(memory.live_block_count > 0);
     memory.live_block_count -= 1;
+    if (memory.debug_allocator) |debug_allocator| {
+        assert(memory.live_bytes >= @max(memory_bytes.len, 1));
+        memory.live_bytes -= @max(memory_bytes.len, 1);
+        debug_allocator.rawFree(memory_bytes, alignment, return_address);
+        return;
+    }
     const size_class = size_class_of(memory_bytes.len, alignment) orelse {
         const mapping_length = large_mapping_length_of(memory_bytes.len);
         assert(memory.live_bytes >= mapping_length);

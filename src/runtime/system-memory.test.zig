@@ -96,3 +96,49 @@ test "deinit_system_memory reports blocks still live" {
     _ = try gpa.alloc(u64, 4);
     try testing.expectEqual(@as(u64, 1), system_memory.deinit_system_memory(&memory));
 }
+
+test "with the debug allocator every block comes from it, zeroed and counted" {
+    var platform: platform_module.Platform = undefined;
+    test_runtime.init_host_platform(&platform);
+    var memory: system_memory.SystemMemory = undefined;
+    system_memory.init_system_memory(&memory, &platform);
+    system_memory.check_with_debug_allocator(&memory, testing.allocator);
+    const gpa = system_memory.allocator_of(&memory);
+
+    const raw = gpa.rawAlloc(24, .@"8", 0).?;
+    for (raw[0..24]) |byte| {
+        try testing.expectEqual(@as(u8, 0), byte);
+    }
+    try testing.expectEqual(@as(u64, 1), memory.live_block_count);
+    try testing.expectEqual(@as(u64, 24), memory.live_bytes);
+    // No page was mapped for it.
+    try testing.expectEqual(@as(u64, 0), memory.newest_page);
+    var block: []u8 = raw[0..24];
+    @memset(block, 0x55);
+    // Shrinking in place keeps the count right; growing zeroes the new bytes.
+    // The debug allocator decides when a block resizes in place; a refusal changes nothing.
+    if (gpa.rawResize(block, .@"8", 20, 0)) {
+        block.len = 20;
+        try testing.expectEqual(@as(u64, 20), memory.live_bytes);
+    } else {
+        try testing.expectEqual(@as(u64, 24), memory.live_bytes);
+    }
+    if (gpa.rawResize(block, .@"8", 24, 0)) {
+        const old_length = block.len;
+        block.len = 24;
+        for (block[old_length..24]) |byte| {
+            try testing.expectEqual(@as(u8, 0), byte);
+        }
+    }
+    if (gpa.rawRemap(block, .@"8", 4000, 0)) |moved| {
+        block = moved[0..4000];
+        try testing.expectEqual(@as(u8, 0x55), block[0]);
+        try testing.expectEqual(@as(u8, 0), block[3999]);
+    }
+    try testing.expectEqual(@as(u64, block.len), memory.live_bytes);
+    try testing.expectEqual(@as(u64, 4000), @max(memory.peak_bytes, 4000));
+    gpa.rawFree(block, .@"8", 0);
+    try testing.expectEqual(@as(u64, 0), memory.live_block_count);
+    try testing.expectEqual(@as(u64, 0), memory.live_bytes);
+    try testing.expectEqual(@as(u64, 0), system_memory.deinit_system_memory(&memory));
+}

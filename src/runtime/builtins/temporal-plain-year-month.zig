@@ -432,6 +432,7 @@ pub fn locale_string_of_calendar_date(rt: *Runtime, call: *const NativeCall, dat
     }
     if (date_time_format.has_time_fields(rt, made) or !date_time_format.__has_pattern_letter(rt, made, kind.kept)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid argument for Temporal [object ");
         errors.append_text(rt, &message, kind.type_name);
         errors.append_text(rt, &message, "]");

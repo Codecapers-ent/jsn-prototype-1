@@ -266,6 +266,7 @@ pub fn install_finalization_registry(rt: *Runtime) void {
 //
 pub fn throw_requires_new(rt: *Runtime, name: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Constructor ");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, " requires 'new'");
@@ -288,6 +289,7 @@ pub fn this_table(rt: *Runtime, this: Value, class: ObjectClass, method: []const
         return collection_table.table_of(this);
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method ");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");
@@ -330,6 +332,7 @@ pub fn can_be_held_weakly(rt: *Runtime, value: Value) bool {
 //
 pub fn throw_invalid_weak(rt: *Runtime, what: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Invalid value used ");
     errors.append_text(rt, &message, what);
     return errors.throw_built(rt, .type_error, &message);
@@ -344,6 +347,7 @@ pub fn add_from_iterable(rt: *Runtime, target: Value, iterable: Value, adder_nam
     const adder = try object.get_property(rt, target, define.key_of(rt, adder_name));
     if (!object.is_callable(adder)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "'");
         errors.append_value(rt, &message, adder);
         errors.append_text(rt, &message, "' returned for property '");
@@ -376,6 +380,7 @@ pub fn __add_item(rt: *Runtime, target: Value, adder: Value, item: Value, pairs:
     }
     if (!value_module.is_object(item)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Iterator value ");
         errors.append_value(rt, &message, item);
         errors.append_text(rt, &message, " is not an entry object");
@@ -603,6 +608,7 @@ pub fn iterator_next(rt: *Runtime, call: *const NativeCall, class: ObjectClass, 
     const this = call.this;
     if (!object_layout.is_class(this, class)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Method ");
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, ".prototype.next called on incompatible receiver ");
@@ -664,6 +670,7 @@ pub fn map_group_by(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const callback = argument(call, 1);
     if (value_module.is_nullish(items)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, items);
         errors.append_text(rt, &message, " is not iterable");
         return errors.throw_built(rt, .type_error, &message);
@@ -777,6 +784,7 @@ pub const SetRecord = struct {
 pub fn get_set_record(rt: *Runtime, other: Value) Thrown!SetRecord {
     if (!value_module.is_object(other)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, other);
         errors.append_text(rt, &message, " is not an object");
         return errors.throw_built(rt, .type_error, &message);
@@ -1167,6 +1175,7 @@ pub fn weak_ref_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Value 
 pub fn weak_ref_deref(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!object_layout.is_class(call.this, .weak_ref)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Method WeakRef.prototype.deref called on incompatible receiver ");
         errors.append_plain_value(rt, &message, call.this);
         return errors.throw_built(rt, .type_error, &message);
@@ -1199,6 +1208,7 @@ pub fn this_registry(rt: *Runtime, this: Value, method: []const u8) Thrown!*Regi
         return object_layout.layout_of(RegistryObject, this);
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method FinalizationRegistry.prototype.");
     errors.append_text(rt, &message, method);
     errors.append_text(rt, &message, " called on incompatible receiver ");

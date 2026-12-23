@@ -1169,6 +1169,7 @@ pub fn evaluate_module_value(rt: *Runtime, index: Value) Thrown!Value {
                 return module_records.namespace_of(rt, checked);
             }
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, require_async_message);
             return errors.throw_built(rt, .@"error", &message);
         },
@@ -1204,6 +1205,7 @@ pub fn cwd_value(rt: *Runtime) Thrown!Value {
     var buffer: [4096]u8 = undefined;
     const path = platform_module.current_directory(&rt.platform, &buffer) orelse {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "ENOENT: no such file or directory, uv_cwd");
         return errors.throw_built(rt, .@"error", &message);
     };

@@ -26,6 +26,7 @@ const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const node_buffer = @import("node-buffer.zig");
 const node_modules = @import("node-modules.zig");
+const native_resource = @import("../native-resource.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
 const platform_module = @import("../platform.zig");
@@ -321,12 +322,11 @@ pub fn text(rt: *Runtime, words: []const u8) Value {
 }
 
 //
-// Returns the string of a built message and frees its text.
+// Returns the string of a built message, whose text the caller frees.
 //
 pub fn message_value(rt: *Runtime, message: *errors.MessageText) Value {
     assert(message.items.len > 0);
     const made = string.string_from_wtf8(rt, message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     assert(value_module.is_string(made));
     return made;
 }
@@ -344,6 +344,7 @@ pub fn throw_invalid_arg_value_one_of(
     assert(name.len > 0);
     assert(choices.len > 0);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "The property '");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, "' must be one of: ");
@@ -479,6 +480,7 @@ pub fn throw_coded_error(
 pub fn throw_not_implemented(rt: *Runtime, what: []const u8) Thrown {
     assert(what.len > 0);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, what);
     errors.append_text(rt, &message, " is not implemented in jsn yet");
     const made = try make_coded_error(rt, "Error", "ERR_NOT_IMPLEMENTED", what);
@@ -594,6 +596,16 @@ pub fn array_buffer_from_bytes(rt: *Runtime, bytes: []const u8) Thrown!Value {
     @memcpy(target, bytes);
     assert(value_module.is_object(made));
     return made;
+}
+
+//
+// Returns whether `value` is a Buffer, TypedArray, DataView or ArrayBuffer, as
+// copy_view_bytes tells one, freeing the copy it makes.
+//
+pub fn holds_view_bytes(rt: *Runtime, value: Value) bool {
+    var bytes = copy_view_bytes(rt, value) orelse return false;
+    bytes.deinit(runtime_state.system_allocator(rt));
+    return true;
 }
 
 //
@@ -912,46 +924,43 @@ pub fn run_derive_task(rt: *Runtime, state: Value, task: Value) Thrown!Value {
 }
 
 //
-// Allocates a native state value of type `T` holding `held`, and returns its
-// address as a number for a holder record to keep. The holder's owner frees
-// it with free_native when the operation ends; a holder a program drops
-// without finishing leaks the allocation, which docs/crypto.md records.
+// Makes a native resource holding `held`, for a holder record to keep. The holder's owner gives
+// it back with free_native when the operation ends, and the collector gives it back when a
+// program drops the holder without finishing, as native-resource.zig explains.
 //
 pub fn alloc_native(rt: *Runtime, comptime T: type, held: T) Value {
-    const gpa = runtime_state.system_allocator(rt);
-    const made = gpa.create(T) catch out_of_memory(rt);
-    made.* = held;
-    const address: u64 = @intFromPtr(made);
-    assert(address > 0);
-    return value_module.from_number(@floatFromInt(address));
+    const made = native_resource.create(rt, T, held);
+    assert(native_resource.is_native_resource(made));
+    return made;
 }
 
 //
 // Returns the native state value of type `T` a holder record keeps under
-// `name`.
+// `name`, which must not have been freed.
 //
 pub fn native_of(rt: *Runtime, comptime T: type, holder: Value, name: []const u8) *T {
     assert(name.len > 0);
-    const address: u64 = @intFromFloat(field_number(rt, holder, name));
-    assert(address > 0);
-    return @ptrFromInt(address);
+    return native_resource.get(T, field(rt, holder, name)).?;
 }
 
 //
-// Frees the native state value of type `T` a holder record keeps under
-// `name`, and clears the field so a second free does nothing.
+// Returns whether the holder record keeps native state under `name` that was not freed yet.
+//
+pub fn has_native(rt: *Runtime, comptime T: type, holder: Value, name: []const u8) bool {
+    assert(name.len > 0);
+    return native_resource.get(T, field(rt, holder, name)) != null;
+}
+
+//
+// Gives back the native state value of type `T` a holder record keeps under
+// `name`, so a second free does nothing.
 //
 pub fn free_native(rt: *Runtime, comptime T: type, holder: Value, name: []const u8) void {
     assert(name.len > 0);
-    const address: u64 = @intFromFloat(field_number(rt, holder, name));
-    if (address == 0) {
-        return;
-    }
-    const held: *T = @ptrFromInt(address);
-    const gpa = runtime_state.system_allocator(rt);
-    gpa.destroy(held);
-    set_field_number(rt, holder, name, 0);
-    assert(field_number(rt, holder, name) == 0);
+    const resource = field(rt, holder, name);
+    assert(resource == undefined_value or native_resource.is_native_resource(resource));
+    native_resource.release(rt, resource);
+    assert(!has_native(rt, T, holder, name));
 }
 
 //
@@ -995,6 +1004,7 @@ pub fn read_algorithm(
         return throw_coded_error(rt, "Error", "", "Digest method not supported");
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Invalid digest: ");
     errors.append_text(rt, &message, name.items);
     const made = try make_coded_error(rt, "TypeError", invalid_code, "Invalid digest");
@@ -1069,6 +1079,7 @@ pub fn read_size(
     const number = value_module.to_number_unchecked(value);
     if (!(number >= 0) or number > maximum) {
         var range: errors.MessageText = .empty;
+        defer range.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &range, ">= 0 && <= ");
         var digits: [32]u8 = undefined;
         const written = std.fmt.bufPrint(&digits, "{d}", .{@as(u64, @intFromFloat(maximum))});
@@ -1463,6 +1474,7 @@ pub fn hash_once_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     defer name.deinit(runtime_state.system_allocator(rt));
     const algorithm = core.hash_algorithm_from_name(name.items) orelse {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Digest method ");
         errors.append_text(rt, &message, name.items);
         errors.append_text(rt, &message, " is not supported");
@@ -2000,7 +2012,8 @@ pub fn cipher_run_update(rt: *Runtime, holder: Value, data: []const u8) Thrown![
     const held = native_of(rt, core.Cipher, holder, "native");
     const count = held.update(data, out);
     assert(count <= data.len + 32);
-    return out[0..count];
+    // Shrunk to the bytes update wrote, so the caller frees the block it was given.
+    return gpa.realloc(out, count) catch out_of_memory(rt);
 }
 
 //
@@ -2056,7 +2069,8 @@ pub fn cipher_run_final(rt: *Runtime, holder: Value) Thrown![]u8 {
         }
     };
     assert(count <= 64);
-    return out[0..count];
+    // Shrunk to the bytes final wrote, so the caller frees the block it was given.
+    return gpa.realloc(out, count) catch out_of_memory(rt);
 }
 
 //
@@ -2135,6 +2149,7 @@ pub fn make_cipher(
             !core.cipher_tag_length_is_valid(info.mode, @intFromFloat(number)))
         {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Invalid authentication tag length: ");
             var digits: [32]u8 = undefined;
             const written = std.fmt.bufPrint(&digits, "{d}", .{number});
@@ -2309,6 +2324,7 @@ pub fn cipher_set_auth_tag_body(rt: *Runtime, call: *const NativeCall) Thrown!Va
     const expected: usize = @intFromFloat(field_number(rt, holder, "authTagLength"));
     if (tag.items.len != expected) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid authentication tag length: ");
         var digits: [32]u8 = undefined;
         const written = std.fmt.bufPrint(&digits, "{d}", .{tag.items.len});
@@ -2341,6 +2357,7 @@ pub fn check_ccm_tag_length(rt: *Runtime, holder: Value) Thrown!void {
         return;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "authTagLength required for ");
     errors.append_string(rt, &message, field(rt, holder, "cipherName"));
     const made = try make_coded_error(
@@ -2556,6 +2573,7 @@ pub fn random_int_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     callback = try read_callback(rt, state, callback, false);
     if (maximum <= minimum) {
         var range: errors.MessageText = .empty;
+        defer range.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &range, "greater than the value of \"min\" (");
         var digits: [32]u8 = undefined;
         const written = std.fmt.bufPrint(&digits, "{d}", .{minimum});
@@ -2677,6 +2695,7 @@ pub fn read_timing_argument(
         return bytes;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "The \"");
     errors.append_text(rt, &message, name);
     errors.append_text(
@@ -3466,6 +3485,7 @@ pub fn create_secret_key_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
         const encoding = argument(call, 1);
         if (value_module.is_string(encoding) and !is_known_encoding(rt, encoding)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Unknown encoding: ");
             var name = text_bytes(rt, encoding);
             defer name.deinit(runtime_state.system_allocator(rt));
@@ -3870,6 +3890,7 @@ pub fn read_usages(
         }
         if (!known) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Unsupported key usage for ");
             errors.append_text(rt, &message, algorithm_name);
             errors.append_text(rt, &message, " key");
@@ -4318,6 +4339,7 @@ pub fn read_aes_parameters(
     const iv_value = try optional_property(rt, algorithm_value, iv_name);
     if (iv_value == undefined_value) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(
             rt,
             &message,
@@ -4365,6 +4387,7 @@ pub fn read_aes_parameters(
             bits == 112 or bits == 120 or bits == 128;
         if (!valid) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             var digits: [32]u8 = undefined;
             const written = std.fmt.bufPrint(&digits, "{d}", .{bits});
             errors.append_text(rt, &message, written catch unreachable);
@@ -4650,6 +4673,7 @@ pub fn subtle_import_key_operation(
                 string.equals_latin1(rt, format, "spki")))
         {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Unable to import ");
             const algorithm_name = try web_algorithm_name(rt, argument(call, 2));
             errors.append_text(rt, &message, algorithm_name orelse "secret key");
@@ -4665,6 +4689,7 @@ pub fn subtle_import_key_operation(
             return runtime_state.throw_value(rt, made);
         }
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(
             rt,
             &message,
@@ -4797,6 +4822,7 @@ pub fn export_crypto_key(
         (string.equals_latin1(rt, format, "pkcs8") or string.equals_latin1(rt, format, "spki")))
     {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Unable to export ");
         const name = field(rt, holder, "algorithmName");
         var name_bytes = text_bytes(rt, name);
@@ -5876,6 +5902,7 @@ pub fn set_engine_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     var name = text_bytes(rt, given);
     defer name.deinit(runtime_state.system_allocator(rt));
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Engine \"");
     errors.append_text(rt, &message, name.items);
     errors.append_text(rt, &message, "\" was not found");

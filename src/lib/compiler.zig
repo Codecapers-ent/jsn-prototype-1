@@ -13,6 +13,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const commonjs = @import("commonjs.zig");
 const framed_reader = @import("framed-reader.zig");
 const diagnostic_module = @import("diagnostic.zig");
@@ -251,10 +252,90 @@ pub const CompileOptions = struct {
     // operating system takes the memory back at once, while giving it back first costs thousands
     // of munmap calls made by every worker at the same time, each waiting for the other
     // processors to flush their address caches: from 0.07 s to over 1 s on a shared CI runner.
-    // The unit tests keep it on, so they still find every leak.
+    // The unit tests keep it on, so they still find every leak, or give `kept`.
     //
     frees_modules: bool = true,
+
+    //
+    // Where compile leaves the modules' memory when frees_modules is off, so the caller can free
+    // it later with free_kept_modules; null leaves it to the operating system, as main.zig does.
+    // The unit tests give one, so a test of frees_modules off still checks every block is freed.
+    //
+    kept: ?*KeptModules = null,
 };
+
+//
+// The modules' memory compile leaves when CompileOptions.frees_modules is off: what the calling
+// thread made, and what each worker made with the worker allocator that made it.
+//
+pub const KeptModules = struct {
+    //
+    // The allocator the workers' entries are kept with, which the workers use one at a time
+    // under `mutex`, from their own threads.
+    //
+    allocator: Allocator,
+
+    //
+    // Held while a worker adds its entry to `workers`.
+    //
+    mutex: std.Io.Mutex = .init,
+
+    //
+    // The allocator the calling thread gave compile, which made `own_results` and `load_state`.
+    //
+    main_allocator: ?Allocator = null,
+
+    //
+    // The LoadResults the calling thread made.
+    //
+    own_results: std.ArrayList(*LoadResult) = .empty,
+
+    //
+    // The queue of files the calling thread kept.
+    //
+    load_state: LoadState = .empty,
+
+    //
+    // What each worker made, with the worker allocator that holds it.
+    //
+    workers: std.ArrayList(KeptWorker) = .empty,
+};
+
+//
+// What one worker made, kept in KeptModules: its LoadResults and the worker allocator that holds
+// them, moved out of the worker when it stopped.
+//
+pub const KeptWorker = struct {
+    //
+    // The worker's allocator, which made every block of `load_results`.
+    //
+    worker_allocator: worker_allocator_module.WorkerAllocator,
+
+    //
+    // The LoadResults the worker made.
+    //
+    load_results: std.ArrayList(*LoadResult),
+};
+
+//
+// Frees everything compile left in `kept`: each worker's LoadResults, with the worker allocator
+// that made them, which then gives its memory back, and the calling thread's LoadResults and
+// queue of files.
+//
+pub fn free_kept_modules(kept: *KeptModules) void {
+    for (kept.workers.items) |*kept_worker| {
+        const worker_gpa = worker_allocator_module.allocator_of(&kept_worker.worker_allocator);
+        __compile_free_load_results(worker_gpa, &kept_worker.load_results);
+        const check = worker_allocator_module.deinit_worker_allocator(&kept_worker.worker_allocator);
+        assert(check == .ok);
+    }
+    kept.workers.deinit(kept.allocator);
+    if (kept.main_allocator) |main_allocator| {
+        __compile_free_load_results(main_allocator, &kept.own_results);
+        __compile_free_load_state(main_allocator, &kept.load_state);
+    }
+    kept.* = .{ .allocator = kept.allocator };
+}
 
 //
 // How compile tells a module's format.
@@ -367,6 +448,7 @@ pub fn compile(
         .module_rules = options.module_rules,
         .parent_depth = __compile_parent_depth(options.base_directory),
         .frees_modules = options.frees_modules,
+        .kept = options.kept,
     };
     var group: std.Io.Group = .init;
     const worker_count = __compile_start_workers(
@@ -381,11 +463,16 @@ pub fn compile(
     var own_results: std.ArrayList(*LoadResult) = .empty;
     defer if (options.frees_modules) {
         __compile_free_load_results(gpa, &own_results);
+    } else if (options.kept) |kept| {
+        kept.main_allocator = gpa;
+        kept.own_results = own_results;
     };
 
     var load_state: LoadState = .empty;
     defer if (options.frees_modules) {
         __compile_free_load_state(gpa, &load_state);
+    } else if (options.kept) |kept| {
+        kept.load_state = load_state;
     };
 
     try __compile_load_files(
@@ -486,6 +573,11 @@ pub const WorkerSettings = struct {
     // Whether each worker gives back its memory when it stops, from CompileOptions.frees_modules.
     //
     frees_modules: bool = true,
+
+    //
+    // Where each worker leaves its memory when frees_modules is off, from CompileOptions.kept.
+    //
+    kept: ?*KeptModules = null,
 };
 
 //
@@ -1124,7 +1216,13 @@ pub fn __compile_load_worker(
     worker_settings: *const WorkerSettings,
 ) void {
     var worker_allocator: worker_allocator_module.WorkerAllocator = undefined;
-    worker_allocator_module.init_worker_allocator(&worker_allocator, std.heap.page_allocator);
+    if (builtin.is_test) {
+        // The unit tests check the workers' memory for leaks as they check their own.
+        worker_allocator_module.init_worker_allocator(&worker_allocator, std.testing.allocator);
+        worker_allocator_module.check_with_debug_allocator(&worker_allocator);
+    } else {
+        worker_allocator_module.init_worker_allocator(&worker_allocator, std.heap.page_allocator);
+    }
     defer if (worker_settings.frees_modules) {
         const check = worker_allocator_module.deinit_worker_allocator(&worker_allocator);
         assert(check == .ok);
@@ -1134,6 +1232,8 @@ pub fn __compile_load_worker(
     var load_results: std.ArrayList(*LoadResult) = .empty;
     defer if (worker_settings.frees_modules) {
         __compile_free_load_results(worker_gpa, &load_results);
+    } else if (worker_settings.kept) |kept| {
+        __compile_keep_worker(io, kept, &worker_allocator, &load_results);
     };
 
     var buffer: [read_buffer_size]u8 = undefined;
@@ -1151,6 +1251,25 @@ pub fn __compile_load_worker(
             break;
         }
     }
+}
+
+//
+// Moves a stopping worker's allocator and LoadResults into `kept`, for free_kept_modules. When
+// `kept` has no room and its allocator no memory, the worker's memory stays with the operating
+// system, as it does with no `kept`.
+//
+pub fn __compile_keep_worker(
+    io: std.Io,
+    kept: *KeptModules,
+    worker_allocator: *worker_allocator_module.WorkerAllocator,
+    load_results: *std.ArrayList(*LoadResult),
+) void {
+    kept.mutex.lockUncancelable(io);
+    defer kept.mutex.unlock(io);
+    kept.workers.append(kept.allocator, .{
+        .worker_allocator = worker_allocator.*,
+        .load_results = load_results.*,
+    }) catch return;
 }
 
 //

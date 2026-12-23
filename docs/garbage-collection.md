@@ -21,7 +21,8 @@ The jsn runtime frees the memory of JavaScript values with a garbage collector: 
 | `src/runtime/coroutine.zig` | `scan_resumer_stacks` and `scan_suspended_stack`, the scans of coroutine stacks, and `release_coroutine`. |
 | `src/runtime/intern.zig` | `remove_unmarked_strings`, which makes the intern table weak. |
 | `src/runtime/module-records.zig` | `mark_module_records`, the roots each module record holds. |
-| `src/runtime/system-memory.zig` | The allocator of the runtime's own tables, which the collector does not manage. |
+| `src/runtime/system-memory.zig` | The allocator of the runtime's own tables, which the collector does not manage. In the unit tests it hands every block to the debug allocator. |
+| `src/runtime/native-resource.zig` | Native resources: memory a built-in keeps outside the heap for an object, freed with the object. |
 
 The unit tests are in `heap.test.zig` and `gc.test.zig`, and `examples/builtins/collections/weak-collections.js` is the smoke test of the weak built-ins. It prints only what does not depend on when a collection runs, because node collects at other times than jsn.
 
@@ -255,7 +256,24 @@ The intern table keeps one string cell for each distinct property name ([runtime
 3. It walks the large cells. A marked one has its mark cleared, and an unmarked one is finalized, taken out of `large_cells` and unmapped.
 4. It records the live bytes and sets the next threshold (see [when a collection runs](#when-a-collection-runs)).
 
-A free cell's memory is reused as is: allocation zeroes it before handing it out. `gc.finalize_cell` runs only for objects, and only coroutine objects need it today. Finalizing runs no JavaScript and allocates nothing.
+A free cell's memory is reused as is: allocation zeroes it before handing it out. `gc.finalize_cell` runs only for objects, and only coroutine objects and native resources need it. Finalizing runs no JavaScript and allocates nothing.
+
+## Native resources
+
+A built-in that keeps memory outside the heap for a JavaScript object, such as a hash's state, a cipher, an HTTP parser, an HTTP/2 session or stream, a SQLite database or statement, or a running `GCProfiler`, keeps it in a native resource: an object of class `native_resource` (`NativeResourceObject` in `object-layout.zig`) that holds the memory's address and the function that frees it. `native-resource.zig` makes one with `create(rt, T, value)`, reads it with `get(T, resource)` and frees it early with `release(rt, resource)`, as a hash does when it is digested. The built-in keeps the resource in the hidden record of the object it serves, so the resource lives as long as that object.
+
+`finalize_object` releases a native resource the sweep frees, and `heap.deinit_heap` finalizes every cell still in use before it unmaps the heap, so `realm.destroy_runtime` releases every resource that is still live. Releasing calls the held type's `release_native(*T, *Runtime)`, when it has one, to free what it owns in turn, then frees the `T`. Releasing twice does nothing. So memory a program drops without finishing with it is freed when the collector frees the object, and nothing is left when the runtime ends; the unit tests' leak check, which [testing.md](testing.md#every-test-is-checked-for-leaks) explains, holds every built-in to this.
+
+```mermaid
+flowchart LR
+    create["native_resource.create"] --> held["record of the JavaScript object<br>keeps the resource"]
+    held -->|"operation ends"| release["native_resource.release"]
+    held -->|"object collected"| finalize["finalize_object"]
+    held -->|"runtime destroyed"| teardown["deinit_heap finalizes<br>every live cell"]
+    finalize --> free["release_native, then free"]
+    teardown --> free
+    release --> free
+```
 
 ## Weak references and finalization
 

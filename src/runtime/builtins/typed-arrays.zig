@@ -218,6 +218,7 @@ pub fn allocate_typed_array(rt: *Runtime, prototype: Value, element_type: Elemen
 pub fn construct_typed_array(rt: *Runtime, call: *const NativeCall, element_type: ElementType) Thrown!Value {
     if (call.new_target == undefined_value) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Constructor ");
         errors.append_text(rt, &message, elements.constructor_name(element_type));
         errors.append_text(rt, &message, " requires 'new'");
@@ -298,6 +299,7 @@ pub fn from_array_buffer(
     const offset = try to_index(rt, offset_value);
     if (offset % size != 0) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "start offset of ");
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, " should be a multiple of ");
@@ -322,6 +324,7 @@ pub fn from_array_buffer(
     if (length_value == undefined_value) {
         if (byte_length % size != 0) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "byte length of ");
             errors.append_text(rt, &message, name);
             errors.append_text(rt, &message, " should be a multiple of ");
@@ -335,6 +338,7 @@ pub fn from_array_buffer(
     }
     if (new_length > (buffer_module.byte_length_max + 1) / size or offset + new_length * size > byte_length) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid typed array length: ");
         errors.append_value(rt, &message, value_module.from_number(@floatFromInt(new_length)));
         return errors.throw_built(rt, .range_error, &message);
@@ -347,6 +351,7 @@ pub fn from_array_buffer(
 //
 pub fn throw_invalid_offset(rt: *Runtime, offset: u64) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Start offset ");
     errors.append_value(rt, &message, value_module.from_number(@floatFromInt(offset)));
     errors.append_text(rt, &message, " is outside the bounds of the buffer");
@@ -570,6 +575,7 @@ pub fn slice_buffer(rt: *Runtime, call: *const NativeCall, shared: bool) Thrown!
     }
     const made = this_buffer(rt, result, shared, "slice") catch {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Method ");
         errors.append_text(rt, &message, kind);
         errors.append_text(rt, &message, ".prototype.slice called on incompatible receiver ");
@@ -581,12 +587,14 @@ pub fn slice_buffer(rt: *Runtime, call: *const NativeCall, shared: bool) Thrown!
     }
     if (made == buffer) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, kind);
         errors.append_text(rt, &message, " subclass returned this from species constructor");
         return errors.throw_built(rt, .type_error, &message);
     }
     if (made.byte_length < count) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Derived ");
         errors.append_text(rt, &message, kind);
         errors.append_text(rt, &message, " constructor created a buffer which was too small");

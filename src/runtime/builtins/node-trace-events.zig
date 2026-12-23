@@ -144,6 +144,7 @@ pub fn tracing_state_of(rt: *Runtime, state: Value, this: Value, field: []const 
         }
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Cannot read private member ");
     errors.append_text(rt, &message, field);
     errors.append_text(rt, &message, " from an object whose class did not declare it");

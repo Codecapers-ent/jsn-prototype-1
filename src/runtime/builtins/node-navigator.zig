@@ -190,6 +190,7 @@ pub fn navigator_state_of(rt: *Runtime, state: Value, this: Value, field: []cons
         }
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Cannot read private member ");
     errors.append_text(rt, &message, field);
     errors.append_text(rt, &message, " from an object whose class did not declare it");
@@ -334,6 +335,7 @@ pub fn create_lock_class(rt: *Runtime, state: Value) Value {
 pub fn throw_not_constructor(rt: *Runtime, name: []const u8) Thrown {
     assert(name.len > 0);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, " is not a constructor");
     return errors.throw_built(rt, .type_error, &message);
@@ -452,7 +454,6 @@ pub fn construct_lock_manager(rt: *Runtime, call: *const NativeCall) Thrown!Valu
 pub fn throw_coded_type_error(rt: *Runtime, code: []const u8, message: *errors.MessageText) Thrown {
     assert(code.len > 0);
     const made = errors.create_error(rt, .type_error, message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     try node_shared.set_property(rt, made, "code", node_shared.text_value(rt, code));
     return runtime_state.throw_value(rt, made);
 }
@@ -465,6 +466,7 @@ pub fn webidl_string(rt: *Runtime, given: Value, context: []const u8) Thrown!Val
     assert(context.len > 0);
     if (value_module.is_symbol(given)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, context);
         errors.append_text(rt, &message, " is a Symbol and cannot be converted to a string.");
         return throw_coded_type_error(rt, "ERR_INVALID_ARG_TYPE", &message);
@@ -500,6 +502,7 @@ pub fn convert_lock_options(rt: *Runtime, given: Value) Thrown!LockOptions {
     }
     if (!value_module.is_object(given)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Value cannot be converted to a dictionary");
         return throw_coded_type_error(rt, "ERR_INVALID_ARG_TYPE", &message);
     }
@@ -515,6 +518,7 @@ pub fn convert_lock_options(rt: *Runtime, given: Value) Thrown!LockOptions {
     if (signal != undefined_value) {
         if (!value_module.is_object(signal)) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "signal is not an object.");
             return throw_coded_type_error(rt, "ERR_INVALID_ARG_TYPE", &message);
         }
@@ -537,6 +541,7 @@ pub fn convert_lock_mode(rt: *Runtime, given: Value) Thrown!Value {
         return text;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "mode '");
     errors.append_string(rt, &message, text);
     errors.append_text(rt, &message, "' is not a valid enum value of type LockMode.");

@@ -527,6 +527,7 @@ pub fn compare(rt: *Runtime, relation: Relation, left: Value, right: Value) Thro
 pub fn instance_of(rt: *Runtime, value: Value, target: Value) Thrown!bool {
     if (!value_module.is_object(target)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Right-hand side of 'instanceof' is not ");
         if (object.is_callable(target)) {
             errors.append_text(rt, &message, "callable");
@@ -565,6 +566,7 @@ pub fn ordinary_has_instance(rt: *Runtime, constructor: Value, value: Value) Thr
     const prototype = try object.get_named(rt, constructor, .prototype);
     if (!value_module.is_object(prototype)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Function has non-object prototype '");
         errors.append_value(rt, &message, prototype);
         errors.append_text(rt, &message, "' in instanceof check");
@@ -586,6 +588,7 @@ pub fn ordinary_has_instance(rt: *Runtime, constructor: Value, value: Value) Thr
 pub fn has_property_operator(rt: *Runtime, key: Value, target: Value) Thrown!bool {
     if (!value_module.is_object(target)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot use 'in' operator to search for '");
         if (value_module.is_symbol(key)) {
             errors.append_value(rt, &message, key);

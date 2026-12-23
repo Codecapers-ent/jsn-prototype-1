@@ -176,6 +176,7 @@ pub fn set_length(rt: *Runtime, target: Value, length: f64) Thrown!void {
 pub fn require_callable(rt: *Runtime, callback: Value) Thrown!void {
     if (!object.is_callable(callback)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, callback);
         errors.append_text(rt, &message, " is not a function");
         return errors.throw_built(rt, .type_error, &message);
@@ -312,6 +313,7 @@ pub fn array_from(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     if (value_module.is_nullish(items)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_value(rt, &message, items);
         errors.append_text(rt, &message, " is not iterable (cannot read property Symbol(Symbol.iterator))");
         return errors.throw_built(rt, .type_error, &message);
@@ -1389,6 +1391,7 @@ pub fn with(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     if (actual >= receiver.length or actual < 0) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid index : ");
         errors.append_value(rt, &message, value_module.from_number(relative));
         return errors.throw_built(rt, .range_error, &message);

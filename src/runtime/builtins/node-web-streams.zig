@@ -287,6 +287,7 @@ pub fn attach_handlers(
 pub fn throw_type_error(rt: *Runtime, text: []const u8) Thrown {
     assert(text.len > 0);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, text);
     return errors.throw_built(rt, .type_error, &message);
 }
@@ -297,6 +298,7 @@ pub fn throw_type_error(rt: *Runtime, text: []const u8) Thrown {
 pub fn throw_range_error(rt: *Runtime, text: []const u8) Thrown {
     assert(text.len > 0);
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, text);
     return errors.throw_built(rt, .range_error, &message);
 }
@@ -1532,6 +1534,7 @@ pub fn dictionary_argument(rt: *Runtime, value: Value, name: []const u8) Thrown!
     }
     if (!value_module.is_object(value)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "The \"");
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, "\" argument must be of type object.");
@@ -1554,6 +1557,7 @@ pub fn dictionary_function(rt: *Runtime, dict: Value, name: []const u8) Thrown!V
     }
     if (!is_function(given)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "The \"");
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, "\" property must be of type function.");
@@ -5109,6 +5113,7 @@ pub fn read_compression_format(
         }
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Failed to construct '");
     errors.append_text(rt, &message, class_name);
     errors.append_text(rt, &message, "': 1st argument '");
@@ -5125,7 +5130,6 @@ pub fn read_compression_format(
         "' is not a valid enum value of type CompressionFormat.",
     );
     const words = string.string_from_wtf8(rt, message.items);
-    message.deinit(runtime_state.system_allocator(rt));
     const made = try make_coded_type_error(rt, "ERR_INVALID_ARG_VALUE", words);
     return runtime_state.throw_value(rt, made);
 }

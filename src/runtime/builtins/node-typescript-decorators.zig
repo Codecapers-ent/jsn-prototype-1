@@ -234,6 +234,7 @@ pub fn assign_key(rt: *Runtime, target: Value, key: Value, value: Value) Thrown!
     assert(value != empty_value);
     if (value_module.is_nullish(target)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot set properties of ");
         errors.append_value(rt, &message, target);
         errors.append_text(rt, &message, " (setting '");

@@ -624,6 +624,7 @@ pub fn convert_request_init(rt: *Runtime, state: Value, init: Value) Thrown!Valu
     if (signal != undefined_value) {
         if (signal != null_value and !try node_fetch_formdata.is_instance(rt, state, "AbortSignal", signal)) {
             var message: MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             webidl.add(rt, &message, "Expected signal (\"");
             try webidl.add_stringified(rt, &message, signal);
             webidl.add(rt, &message, "\") to be an instance of AbortSignal.");

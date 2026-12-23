@@ -252,6 +252,7 @@ fn validate_uint8_array(rt: *Runtime, this: Value, comptime method: []const u8) 
         if (typed_array_object.element_type_of(typed_array) == .uint8) return typed_array;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method Uint8Array.prototype." ++ method ++ " called on incompatible receiver ");
     if (value_module.is_object(this) and object_layout.class_of(this) == .typed_array) {
         // V8 names a typed array of another element type "undefined" here.
@@ -288,6 +289,7 @@ fn get_enum_option(rt: *Runtime, options: Value, comptime name: []const u8, comp
         }
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "invalid option ");
     errors.append_plain_value(rt, &message, raw);
     return errors.throw_built(rt, .type_error, &message);

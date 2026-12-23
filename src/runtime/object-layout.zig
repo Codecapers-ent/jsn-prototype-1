@@ -90,6 +90,7 @@ pub const ObjectClass = enum(u8) {
     temporal_plain_month_day,
     temporal_zoned_date_time,
     web_storage,
+    native_resource,
 };
 
 //
@@ -391,6 +392,26 @@ pub const reaction_type = struct {
 // The state of a generator, an async generator or an async function call: the coroutine its
 // body runs on and the call it was made with.
 //
+//
+// An object that owns memory outside the heap for a built-in, such as a hash's state or an HTTP
+// parser, made and read by native-resource.zig. The program never sees one: a built-in keeps it
+// in a hidden record. The collector frees the memory when it frees the object, and the runtime
+// frees every one still live when it is destroyed, so no memory is left behind.
+//
+pub const NativeResourceObject = extern struct {
+    object: Object,
+
+    //
+    // The address of the memory, or 0 once it was released.
+    //
+    pointer: u64,
+
+    //
+    // The address of the function that frees the memory: fn (*Runtime, u64) void.
+    //
+    release: u64,
+};
+
 pub const CoroutineObject = extern struct {
     object: Object,
 
@@ -788,7 +809,8 @@ pub fn trace_object(rt: *Runtime, mark_stack: *gc.MarkStack, cell: u64) void {
 }
 
 //
-// Gives back what a dead object holds outside the heap: a coroutine object's stack.
+// Gives back what a dead object holds outside the heap: a coroutine object's stack, or a native
+// resource's memory.
 //
 pub fn finalize_object(rt: *Runtime, cell: u64) void {
     const object: *const Object = @ptrFromInt(cell);
@@ -799,6 +821,15 @@ pub fn finalize_object(rt: *Runtime, cell: u64) void {
             if (state.coroutine != 0) {
                 coroutine.release_coroutine(rt, state.coroutine);
                 state.coroutine = 0;
+            }
+        },
+        .native_resource => {
+            const resource: *NativeResourceObject = @ptrFromInt(cell);
+            if (resource.pointer != 0) {
+                const release: *const fn (*Runtime, u64) void = @ptrFromInt(resource.release);
+                const pointer = resource.pointer;
+                resource.pointer = 0;
+                release(rt, pointer);
             }
         },
         else => {},

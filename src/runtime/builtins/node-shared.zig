@@ -402,6 +402,7 @@ pub fn require_new(rt: *Runtime, call: *const define.NativeCall, name: []const u
         return;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Class constructor ");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, " cannot be invoked without 'new'");

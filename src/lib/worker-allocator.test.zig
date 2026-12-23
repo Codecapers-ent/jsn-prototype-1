@@ -314,3 +314,30 @@ test "trim_worker_allocator gives the cached large blocks back" {
     gpa.free(small);
     try expectEqual(.ok, worker_allocator_module.deinit_worker_allocator(&worker_allocator));
 }
+
+//
+// Checks that with check_with_debug_allocator every block goes straight to the backing
+// allocator, counted, with no slab made, so the backing allocator's leak check sees each block.
+//
+test "check_with_debug_allocator hands every block to the backing allocator" {
+    var worker_allocator: worker_allocator_module.WorkerAllocator = undefined;
+    worker_allocator_module.init_worker_allocator(&worker_allocator, std.testing.allocator);
+    worker_allocator_module.check_with_debug_allocator(&worker_allocator);
+    const gpa = worker_allocator_module.allocator_of(&worker_allocator);
+
+    var small = try gpa.alloc(u8, 16);
+    var large = try gpa.alloc(u8, worker_allocator_module.slab_length);
+    try expectEqual(2, worker_allocator.live_block_count);
+    try expectEqual(0, worker_allocator.slab_addresses.items.len);
+    small[0] = 1;
+    if (gpa.resize(small, 8)) {
+        small.len = 8;
+    }
+    if (gpa.remap(large, worker_allocator_module.slab_length * 2)) |moved| {
+        large = moved;
+    }
+    gpa.free(small);
+    gpa.free(large);
+    try expectEqual(0, worker_allocator.live_block_count);
+    try expectEqual(.ok, worker_allocator_module.deinit_worker_allocator(&worker_allocator));
+}

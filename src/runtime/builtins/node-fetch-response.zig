@@ -445,6 +445,7 @@ pub fn initialize_response(rt: *Runtime, state: Value, response: Value, init: Va
         const current = value_module.to_number_unchecked(try node_shared.property(rt, inner, "status"));
         if (is_null_body_status(current)) {
             var message: MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             webidl.add(rt, &message, "Invalid response status code ");
             try webidl.add_number(rt, &message, current);
             return webidl.exception(rt, "Response constructor", &message);
@@ -539,6 +540,7 @@ pub fn response_redirect(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     };
     if (!is_redirect_status(status)) {
         var message: MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         webidl.add(rt, &message, "Invalid status code ");
         try webidl.add_number(rt, &message, status);
         return errors.throw_built(rt, .range_error, &message);

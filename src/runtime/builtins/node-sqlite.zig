@@ -269,6 +269,42 @@ pub const DbNative = struct {
     // open core database, freed when it closes.
     //
     function_contexts: std.ArrayList(*FunctionContext),
+
+    //
+    // The native state of every statement prepared from this database whose own native state
+    // is still held, so releasing the database can finalize them and tell each one it is gone.
+    //
+    statements: std.ArrayList(*StatementNative),
+
+    //
+    // Gives back what the database holds when its native resource is released, which the
+    // collector does once the program drops the database: the core statements of its live
+    // statements, which are told the database is gone, the user function contexts, the core
+    // database and the paths.
+    //
+    pub fn release_native(self: *DbNative, rt: *Runtime) void {
+        const gpa = allocator_of(rt);
+        for (self.statements.items) |stmt| {
+            if (stmt.core_stmt) |core_stmt| {
+                core_stmt.destroy();
+                stmt.core_stmt = null;
+            }
+            stmt.detached = true;
+        }
+        self.statements.deinit(gpa);
+        for (self.function_contexts.items) |context| {
+            gpa.destroy(context);
+        }
+        self.function_contexts.deinit(gpa);
+        if (self.core_db) |core_db| {
+            core_db.destroy();
+            self.core_db = null;
+        }
+        gpa.free(self.path);
+        if (self.location) |location| {
+            gpa.free(location);
+        }
+    }
 };
 
 //
@@ -320,6 +356,35 @@ pub const StatementNative = struct {
     // layer steps and the rest stay at zero.
     //
     stats: [stat_names.len]i64,
+
+    //
+    // Whether the database's native state was released first, which finalized the core
+    // statement, so `db` no longer points at anything.
+    //
+    detached: bool = false,
+
+    //
+    // Gives back the core statement when the statement's native resource is released, which the
+    // collector does once the program drops the statement, and takes the statement off its
+    // database's list, unless the database went first.
+    //
+    pub fn release_native(self: *StatementNative, rt: *Runtime) void {
+        _ = rt;
+        if (self.detached) {
+            return;
+        }
+        if (self.core_stmt) |core_stmt| {
+            core_stmt.destroy();
+            self.core_stmt = null;
+        }
+        const list = &self.db.statements;
+        for (list.items, 0..) |stmt, index| {
+            if (stmt == self) {
+                _ = list.swapRemove(index);
+                break;
+            }
+        }
+    }
 };
 
 //
@@ -351,6 +416,22 @@ pub const SessionNative = struct {
     // The tables as they were when the session started.
     //
     snapshot: Snapshot,
+
+    //
+    // Gives back the snapshot, unless close already did, and the table filter, when the
+    // session's native resource is released, which the collector does once the program drops
+    // the session.
+    //
+    pub fn release_native(self: *SessionNative, rt: *Runtime) void {
+        if (!self.closed) {
+            snapshot_deinit(rt, &self.snapshot);
+            self.closed = true;
+        }
+        if (self.table_filter) |held| {
+            allocator_of(rt).free(held);
+            self.table_filter = null;
+        }
+    }
 };
 
 //
@@ -692,6 +773,7 @@ pub fn integer_to_js(rt: *Runtime, integer: i64, read_bigints: bool) Thrown!Valu
     }
     if (integer > max_safe_integer or integer < -max_safe_integer) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Value is too large to be represented as a ");
         errors.append_text(rt, &message, "JavaScript number: ");
         var digits: [24]u8 = undefined;
@@ -809,7 +891,7 @@ pub fn holder_of_instance(
 
 //
 // Returns the native state of type `T` a holder record keeps under its
-// native field, as an address held in a number.
+// native field, in a native resource.
 //
 pub fn native_of_holder(comptime T: type, rt: *Runtime, holder: Value) *T {
     assert(value_module.is_object(holder));
@@ -817,15 +899,16 @@ pub fn native_of_holder(comptime T: type, rt: *Runtime, holder: Value) *T {
 }
 
 //
-// Stores the native state `held` in a holder record's native field and
-// returns its address, for the holder to keep. The owner frees it with
-// free_native_of_holder when the instance is done with it.
+// Stores the native state `held` in a native resource in a holder record's
+// native field. The collector gives it back once the program drops the
+// instance, as native-resource.zig explains, and free_native_of_holder
+// gives it back sooner.
 //
 pub fn store_native(rt: *Runtime, holder: Value, comptime T: type, held: T) void {
     assert(value_module.is_object(holder));
-    const address = node_crypto.alloc_native(rt, T, held);
-    set_field(rt, holder, "native", address);
-    assert(field_number(rt, holder, "native") > 0);
+    const resource = node_crypto.alloc_native(rt, T, held);
+    set_field(rt, holder, "native", resource);
+    assert(node_crypto.has_native(rt, T, holder, "native"));
 }
 
 //
@@ -835,7 +918,7 @@ pub fn store_native(rt: *Runtime, holder: Value, comptime T: type, held: T) void
 pub fn free_native_of_holder(comptime T: type, rt: *Runtime, holder: Value) void {
     assert(value_module.is_object(holder));
     node_crypto.free_native(rt, T, holder, "native");
-    assert(field_number(rt, holder, "native") == 0);
+    assert(!node_crypto.has_native(rt, T, holder, "native"));
 }
 
 //
@@ -1623,6 +1706,7 @@ pub fn database_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown!V
         .read_bigints = read_bigints,
         .limits = limits,
         .function_contexts = .empty,
+        .statements = .empty,
     });
     path_arg.path = &.{};
     const database_class = try node_shared.state_get(rt, state, "Database");
@@ -1723,7 +1807,7 @@ pub fn finalize_statements(rt: *Runtime, holder: Value) Thrown!void {
         if (!value_module.is_object(stmt_holder)) {
             continue;
         }
-        if (field_number(rt, stmt_holder, "native") == 0) {
+        if (!node_crypto.has_native(rt, StatementNative, stmt_holder, "native")) {
             continue;
         }
         const stmt = native_of_holder(StatementNative, rt, stmt_holder);
@@ -1867,6 +1951,7 @@ pub fn prepare_statement(rt: *Runtime, holder: Value, sql: []const u8) Thrown!Va
         .generation = 0,
         .stats = [_]i64{0} ** stat_names.len,
     });
+    db.statements.append(allocator_of(rt), native_of_holder(StatementNative, rt, stmt_holder)) catch out_of_memory(rt);
     const statement_class = try node_shared.state_get(rt, state, "Statement");
     const prototype = try property(rt, statement_class, "prototype");
     const instance = object.create_object(rt, prototype);
@@ -2272,7 +2357,6 @@ pub fn bind_named_object(rt: *Runtime, holder: Value, value: Value) Thrown!void 
     const core_stmt = stmt.core_stmt.?;
     assert(value_module.is_object(value));
     const keys = try object.own_property_keys(rt, value);
-    defer allocator_of(rt).free(object.keys_of(keys));
     for (object.keys_of(keys)) |key| {
         if (value_module.is_symbol(key)) {
             continue;
@@ -2294,6 +2378,7 @@ pub fn bind_named_object(rt: *Runtime, holder: Value, value: Value) Thrown!void 
                 continue;
             }
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Unknown named parameter '");
             errors.append_text(rt, &message, key_bytes.items);
             errors.append_text(rt, &message, "'");
@@ -5024,6 +5109,7 @@ pub fn apply_changeset_bytes(
             }
             if (table_snapshot == null) {
                 var message: errors.MessageText = .empty;
+                defer message.deinit(runtime_state.system_allocator(rt));
                 errors.append_text(rt, &message, "no such table: ");
                 errors.append_text(rt, &message, table_name);
                 const made = try make_sqlite_error(rt, 1, "no such table");

@@ -855,6 +855,16 @@ pub fn read_path(
 }
 
 //
+// Returns whether `value` is a Buffer, TypedArray or DataView, as view_bytes tells one, freeing
+// the bytes it reads.
+//
+pub fn holds_view_bytes(rt: *Runtime, state: Value, value: Value) Thrown!bool {
+    var bytes = (try view_bytes(rt, state, value)) orelse return false;
+    bytes.deinit(runtime_state.system_allocator(rt));
+    return true;
+}
+
+//
 // Returns the bytes of a Buffer, TypedArray or DataView value in a list the
 // caller frees, or null when `value` is none of those. The bytes come through
 // Buffer.from and a latin1 conversion, so a view of any element kind gives its
@@ -1062,6 +1072,7 @@ pub fn option_bool(
     }
     if (!value_module.is_boolean(given)) {
         const full_name = try join_text(rt, "options.", name);
+        defer runtime_state.system_allocator(rt).free(full_name);
         const expected = node_shared.text_value(rt, "boolean");
         return throw_invalid_arg_type(rt, state, full_name, expected, given);
     }
@@ -1099,6 +1110,7 @@ pub fn option_number(
     }
     if (!value_module.is_number(given)) {
         const full_name = try join_text(rt, "options.", name);
+        defer runtime_state.system_allocator(rt).free(full_name);
         const expected = node_shared.text_value(rt, "number");
         return throw_invalid_arg_type(rt, state, full_name, expected, given);
     }
@@ -2419,7 +2431,7 @@ pub fn op_read(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
     assert(value_module.is_object(state));
     assert(args.len >= 1);
     if (args.len == 1 or (value_module.is_object(args[1]) and
-        !object.is_callable(args[1]) and try view_bytes(rt, state, args[1]) == null))
+        !object.is_callable(args[1]) and !try holds_view_bytes(rt, state, args[1])))
     {
         var options = undefined_value;
         if (args.len > 1) {
@@ -2445,7 +2457,7 @@ pub fn op_read(rt: *Runtime, state: Value, args: []const Value) Thrown!Value {
     var length: i64 = -1;
     var position: i64 = -1;
     if (args.len > 2 and value_module.is_object(args[2]) and
-        !object.is_callable(args[2]) and try view_bytes(rt, state, args[2]) == null)
+        !object.is_callable(args[2]) and !try holds_view_bytes(rt, state, args[2]))
     {
         offset = try read_offset(rt, state, "offset", try option(rt, args[2], "offset"), 0);
         length = try read_offset(rt, state, "length", try option(rt, args[2], "length"), -1);

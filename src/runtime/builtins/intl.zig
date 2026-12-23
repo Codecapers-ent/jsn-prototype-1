@@ -133,6 +133,7 @@ pub fn require_service(rt: *Runtime, value: Value, class: ObjectClass, comptime 
         return value;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Method " ++ method ++ " called on incompatible receiver ");
     errors.append_plain_value(rt, &message, value);
     return errors.throw_built(rt, .type_error, &message);
@@ -189,12 +190,14 @@ pub fn canonicalize_tag(rt: *Runtime, text: Value) Thrown![]u8 {
         error.OutOfMemory => out_of_memory(rt),
         error.Unsupported => {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Invalid language tag: ");
             errors.append_string(rt, &message, text);
             return errors.throw_built(rt, .range_error, &message);
         },
         error.InvalidTag => {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Invalid language tag: ");
             var lowered: [locale_tag.max_length]u8 = undefined;
             errors.append_text(rt, &message, std.ascii.lowerString(&lowered, bytes[0..@min(bytes.len, lowered.len)]));
@@ -442,6 +445,7 @@ pub fn get_string_option(
         if (string.equals_latin1(rt, text, entry)) return index;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Value ");
     errors.append_string(rt, &message, text);
     errors.append_text(rt, &message, " out of range for " ++ owner ++ " options property " ++ name);
@@ -583,6 +587,7 @@ pub fn supported_values_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return result;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Invalid key : ");
     errors.append_string(rt, &message, key);
     return errors.throw_built(rt, .range_error, &message);

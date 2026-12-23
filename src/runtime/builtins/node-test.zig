@@ -1357,7 +1357,9 @@ pub fn string_bytes(rt: *Runtime, value: Value) Thrown![]u8 {
     string.append_utf8(rt, &list, gpa, value, false) catch {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
-    return list.items;
+    return list.toOwnedSlice(gpa) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
 }
 
 //
@@ -4267,7 +4269,9 @@ pub fn indent_lines(rt: *Runtime, bytes: []const u8, prefix: []const u8) Thrown!
         start = end + 1;
     }
     assert(list.items.len >= bytes.len);
-    return list.items;
+    return list.toOwnedSlice(gpa) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
 }
 
 //
@@ -4901,7 +4905,9 @@ pub fn junit_classname(rt: *Runtime, record: Value) Thrown![]u8 {
         free_bytes(rt, names.items[index]);
     }
     assert(result.items.len > 0);
-    return result.items;
+    return result.toOwnedSlice(gpa) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
 }
 
 //
@@ -5027,7 +5033,9 @@ pub fn escape_xml(rt: *Runtime, bytes: []const u8) Thrown![]u8 {
         }
     }
     assert(list.items.len >= bytes.len);
-    return list.items;
+    return list.toOwnedSlice(gpa) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
 }
 
 //
@@ -5933,7 +5941,9 @@ pub fn unescape_snapshot(rt: *Runtime, bytes: []const u8) Thrown![]u8 {
         };
     }
     assert(list.items.len <= bytes.len);
-    return list.items;
+    return list.toOwnedSlice(gpa) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
 }
 
 //
@@ -5960,7 +5970,9 @@ pub fn escape_snapshot(rt: *Runtime, bytes: []const u8) Thrown![]u8 {
         };
     }
     assert(list.items.len >= bytes.len);
-    return list.items;
+    return list.toOwnedSlice(gpa) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
 }
 
 //

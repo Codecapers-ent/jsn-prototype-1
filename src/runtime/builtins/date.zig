@@ -763,6 +763,7 @@ pub fn to_iso_string(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 fn to_temporal_instant(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (!is_date(call.this)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Method Date.prototype.toTemporalInstant called on incompatible receiver ");
         errors.append_value(rt, &message, call.this);
         return errors.throw_built(rt, .type_error, &message);

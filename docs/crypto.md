@@ -24,7 +24,7 @@ The deprecated `fips`, `prng`, `pseudoRandomBytes` and `rng` properties are left
 
 The module splits in two. `node-crypto-core.zig` holds the algorithms as pure functions over byte slices: the hash functions, HMAC, PBKDF2, HKDF, scrypt, the AES block cipher, the cipher modes, ChaCha20-Poly1305, a constant-time comparison, an unbiased random integer below a range, and UUID formatting. It imports only the Zig standard library, which gives SHA-1, the SHA-2 and SHA-3 families, BLAKE2, MD5, AES-128 and AES-256, ChaCha20-Poly1305 and HMAC. AES-192, RIPEMD-160 and scrypt's ROMix are written in the core, since the standard library leaves them out. Known-answer tests from the standards documents cover every algorithm.
 
-`node-crypto.zig` holds the JavaScript surface: argument checking with node's error codes and messages, the classes, and the conversion between JavaScript values and byte slices. Instance state lives in holder records in `WeakMap`s the shared state holds, as the other native modules keep theirs; the native hash, HMAC and cipher state sits in allocated memory whose address the holder records.
+`node-crypto.zig` holds the JavaScript surface: argument checking with node's error codes and messages, the classes, and the conversion between JavaScript values and byte slices. Instance state lives in holder records in `WeakMap`s the shared state holds, as the other native modules keep theirs; the native hash, HMAC and cipher state sits in a native resource the holder records, which [garbage-collection.md](garbage-collection.md#native-resources) explains, so it is freed when the instance is digested or finished, or collected, or when the runtime ends.
 
 ```mermaid
 flowchart LR
@@ -77,7 +77,6 @@ The ciphers node lists beyond the implemented set, ARIA, Camellia, DES, SM4, the
 ## What differs from node
 
 - Callback work runs on the immediate queue and does its work there, where node uses its thread pool. A large derivation holds the event loop while it runs, and its order against timers and immediates is the immediate queue's order.
-- A hash, HMAC or cipher instance dropped before `digest` or `final` leaves its native state allocated for the life of the program, where node frees it with the instance.
 - Node's deprecation warnings for constructing `Hash` and `Hmac` directly (DEP0179, DEP0181) and for SHAKE without `outputLength` (DEP0198) are not written.
 - The global `crypto` is a value property, where node's is a getter. The module's `webcrypto`, `subtle` and `getRandomValues` properties are getters, as node's are.
 - `util.types.isKeyObject` and `isCryptoKey` read brand symbols this module defines on the keys it makes, so `Object.getOwnPropertySymbols` on a key gives that symbol, where node's keys give none.

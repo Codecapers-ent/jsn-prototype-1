@@ -181,6 +181,7 @@ pub fn select(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 fn throw_invalid_bound(rt: *Runtime, kind: errors.ErrorKind, comptime which: []const u8, value: Value) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Invalid " ++ which ++ " : ");
     errors.append_plain_value(rt, &message, value);
     return errors.throw_built(rt, kind, &message);

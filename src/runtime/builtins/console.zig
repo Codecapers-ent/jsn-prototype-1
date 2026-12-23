@@ -609,6 +609,7 @@ pub fn check_stream(rt: *Runtime, stream: Value, name: []const u8) Thrown!void {
         return;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "Console expects a writable stream instance for ");
     errors.append_text(rt, &message, name);
     return throw_coded(rt, .type_error, "ERR_CONSOLE_WRITABLE_STREAM", &message);
@@ -636,6 +637,7 @@ pub fn read_color_mode(rt: *Runtime, options: Value) Thrown!Value {
         }
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(
         rt,
         &message,
@@ -658,6 +660,7 @@ pub fn read_group_indentation(rt: *Runtime, options: Value) Thrown!u64 {
     }
     if (!value_module.is_number(given)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(
             rt,
             &message,
@@ -669,6 +672,7 @@ pub fn read_group_indentation(rt: *Runtime, options: Value) Thrown!u64 {
     const number = value_module.to_number_unchecked(given);
     if (number != @floor(number)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(
             rt,
             &message,
@@ -679,6 +683,7 @@ pub fn read_group_indentation(rt: *Runtime, options: Value) Thrown!u64 {
     }
     if (number < 0 or number > 1000) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(
             rt,
             &message,
@@ -702,6 +707,7 @@ pub fn read_inspect_options(rt: *Runtime, options: Value) Thrown!Value {
         return given;
     }
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(
         rt,
         &message,
@@ -818,6 +824,7 @@ pub fn instance_of(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     if (call.this == undefined_value or call.this == value_module.null_value) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot read properties of ");
         errors.append_text(rt, &message, type_name_of(call.this));
         errors.append_text(rt, &message, " (reading 'Symbol(kWriteToConsole)')");
@@ -2323,6 +2330,7 @@ pub fn console_table(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         !is_array_value(rt, call.arguments[1]))
     {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(
             rt,
             &message,

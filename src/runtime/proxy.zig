@@ -104,6 +104,7 @@ pub fn get_trap(rt: *Runtime, proxy: Value, name: []const u8) Thrown!Trap {
     const layout = object_layout.layout_of(ProxyObject, proxy);
     if (layout.handler == null_value) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Cannot perform '");
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, "' on a proxy that has been revoked");
@@ -117,6 +118,7 @@ pub fn get_trap(rt: *Runtime, proxy: Value, name: []const u8) Thrown!Trap {
     }
     if (!object.is_callable(trap)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "'");
         errors.append_text(rt, &message, name);
         errors.append_text(rt, &message, "' on proxy: trap is not a function");
@@ -130,6 +132,7 @@ pub fn get_trap(rt: *Runtime, proxy: Value, name: []const u8) Thrown!Trap {
 //
 pub fn throw_invariant(rt: *Runtime, name: []const u8, text: []const u8) Thrown {
     var message: errors.MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
     errors.append_text(rt, &message, "'");
     errors.append_text(rt, &message, name);
     errors.append_text(rt, &message, "' on proxy: ");

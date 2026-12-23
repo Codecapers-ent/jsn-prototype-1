@@ -260,6 +260,7 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
     const calendar = try intl.get_text_option(rt, options, "calendar");
     if (calendar != undefined_value and !collator.is_type_sequence(rt, calendar)) {
         var message: errors.MessageText = .empty;
+        defer message.deinit(runtime_state.system_allocator(rt));
         errors.append_text(rt, &message, "Invalid calendar : ");
         errors.append_string(rt, &message, calendar);
         return errors.throw_built(rt, .range_error, &message);
@@ -304,6 +305,7 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
     if (zoned) |given| {
         if (zone_option != undefined_value) {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Invalid time zone specified: ");
             errors.append_string(rt, &message, given.id);
             return errors.throw_built(rt, .type_error, &message);
@@ -330,6 +332,7 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
             zone_text.len = writer.buffered().len;
         } else {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Invalid time zone specified: ");
             errors.append_string(rt, &message, zone_string);
             return errors.throw_built(rt, .range_error, &message);
@@ -350,6 +353,7 @@ pub fn create_in(rt: *Runtime, new_target: Value, locales: Value, options_argume
             if (string.equals_latin1(rt, text, value)) break position;
         } else {
             var message: errors.MessageText = .empty;
+            defer message.deinit(runtime_state.system_allocator(rt));
             errors.append_text(rt, &message, "Value ");
             errors.append_string(rt, &message, text);
             errors.append_text(rt, &message, " out of range for " ++ owner ++ " options property ");

@@ -19,6 +19,7 @@ const stage_clock_module = @import("stage-clock.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const target_module = @import("target.zig");
 
+const assert = std.debug.assert;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualSlices = std.testing.expectEqualSlices;
@@ -290,38 +291,64 @@ fn memory_file_opener(memory_files: *const MemoryFiles) compiler.FileOpener {
 }
 
 //
-// The runtime image of the processor the tests run on, read once from the runtime library
-// file build.zig gives the tests the path of, and kept until the tests end. The bytes are kept
-// too, because the image borrows them.
+// The runtime image of the processor the tests run on, with the bytes of the library file it
+// borrows. Each test that compiles opens one with open_test_runtime and closes it before it
+// ends, so the debug allocator's leak check after each test finds both freed.
 //
-var test_runtime_storage: runtime_image_module.RuntimeImage = undefined;
-var test_runtime_bytes: []const u8 = "";
-var test_runtime_loaded = false;
+const TestRuntime = struct {
+    //
+    // The library file's bytes, which `image` borrows.
+    //
+    bytes: []u8,
+
+    //
+    // The image read from `bytes`.
+    //
+    image: runtime_image_module.RuntimeImage,
+};
 
 //
-// Returns the runtime image of the processor the tests run on, reading its library file the
-// first time, as the compiler reads the file beside it.
+// The test runtime the running test opened, which test_runtime returns, or null between tests.
+//
+var open_runtime: ?*TestRuntime = null;
+
+//
+// Reads the runtime library file build.zig gives the tests the path of into `holder`, as the
+// compiler reads the file beside it, and makes it the one test_runtime returns.
+//
+fn open_test_runtime(holder: *TestRuntime) !void {
+    assert(open_runtime == null);
+    var path: []const u8 = build_options.runtime_library_x86_64_path;
+    if (target_module.target_processor(target_module.host_target) == .aarch64) {
+        path = build_options.runtime_library_aarch64_path;
+    }
+    holder.bytes = try std.Io.Dir.cwd().readFileAlloc(
+        std.testing.io,
+        path,
+        std.testing.allocator,
+        .unlimited,
+    );
+    errdefer std.testing.allocator.free(holder.bytes);
+    try runtime_image_module.read_runtime_image(std.testing.allocator, holder.bytes, &holder.image);
+    open_runtime = holder;
+}
+
+//
+// Frees what open_test_runtime read into `holder`.
+//
+fn close_test_runtime(holder: *TestRuntime) void {
+    assert(open_runtime == holder);
+    runtime_image_module.free_runtime_image(std.testing.allocator, &holder.image);
+    std.testing.allocator.free(holder.bytes);
+    open_runtime = null;
+}
+
+//
+// Returns the runtime image the running test opened with open_test_runtime.
 //
 fn test_runtime() *const runtime_image_module.RuntimeImage {
-    if (!test_runtime_loaded) {
-        var path: []const u8 = build_options.runtime_library_x86_64_path;
-        if (target_module.target_processor(target_module.host_target) == .aarch64) {
-            path = build_options.runtime_library_aarch64_path;
-        }
-        test_runtime_bytes = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            std.heap.page_allocator,
-            .unlimited,
-        ) catch unreachable;
-        runtime_image_module.read_runtime_image(
-            std.heap.page_allocator,
-            test_runtime_bytes,
-            &test_runtime_storage,
-        ) catch unreachable;
-        test_runtime_loaded = true;
-    }
-    return &test_runtime_storage;
+    const holder = open_runtime orelse @panic("this test compiles, so it opens the test runtime first");
+    return &holder.image;
 }
 
 //
@@ -451,6 +478,9 @@ fn expect_compile_loads(
 // caller.
 //
 test "compile marks its stages done on the stage clock" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var open_count: std.atomic.Value(u32) = .init(0);
     const memory_files: MemoryFiles = .{
@@ -487,6 +517,9 @@ test "compile marks its stages done on the stage clock" {
 // for every worker count.
 //
 test "compile loads a program from imported modules" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const parallel_counts = [_]u32{ 1, 2, 10, compiler.parallel_max };
     for (parallel_counts) |parallel| {
         const count = try expect_compile_loads(
@@ -501,14 +534,17 @@ test "compile loads a program from imported modules" {
 
 //
 // Checks compile still writes the executable, with every worker count, when it leaves the modules'
-// memory to the caller with frees_modules off, as main.zig does. The main thread's allocations go
-// to an arena the test frees, and the workers' pages stay with the page allocator.
+// memory to the caller with frees_modules off, as main.zig does. It leaves the memory in `kept`,
+// which the test frees, so the debug allocator still finds every block freed.
 //
 test "compile writes the executable when it keeps the modules' memory" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const parallel_counts = [_]u32{ 1, 2, compiler.parallel_max };
     for (parallel_counts) |parallel| {
-        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-        defer arena.deinit();
+        var kept: compiler.KeptModules = .{ .allocator = std.testing.allocator };
+        defer compiler.free_kept_modules(&kept);
         var open_count: std.atomic.Value(u32) = .init(0);
         const memory_files: MemoryFiles = .{
             .files = &imports_files,
@@ -517,7 +553,7 @@ test "compile writes the executable when it keeps the modules' memory" {
         var error_report: compiler.ErrorReport = undefined;
         var output_count: u32 = 0;
         try compiler.compile(
-            arena.allocator(),
+            std.testing.allocator,
             std.testing.io,
             "imports/main.js",
             memory_file_opener(&memory_files),
@@ -525,12 +561,17 @@ test "compile writes the executable when it keeps the modules' memory" {
                 .parallel = parallel,
                 .runtime = test_runtime(),
                 .frees_modules = false,
+                .kept = &kept,
             },
             counting_output(&output_count),
             &error_report,
         );
         try expectEqual(1, output_count);
         try expectEqual(3, open_count.load(.monotonic));
+        // Every worker that ran, and the calling thread, left its memory in `kept`.
+        try expect(kept.workers.items.len >= 1);
+        try expect(kept.main_allocator != null);
+        try expectEqual(3, kept.load_state.files.items.len);
     }
 }
 
@@ -538,6 +579,9 @@ test "compile writes the executable when it keeps the modules' memory" {
 // Checks compile loads a JSON file as a module whose default export is its value.
 //
 test "compile loads a JSON module" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const json_files = [_]MemoryFile{
         .{
             .path = "json/main.js",
@@ -600,6 +644,9 @@ test "json_module_bracket_proto_keys makes each __proto__ key a computed key" {
 // entry module, and normalizes the entry path.
 //
 test "compile loads each module of an import cycle once" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const files = [_]MemoryFile{
         .{
             .path = "main.js",
@@ -619,6 +666,9 @@ test "compile loads each module of an import cycle once" {
 // worker opens b.js while the first is still reading a.js.
 //
 test "compile loads files in parallel" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     // Compile starts no more workers than the machine has CPUs, so a machine that lets the
     // tests run on one CPU cannot load two files at once.
     if (compiler.__compile_worker_limit(2) < 2) {
@@ -650,6 +700,9 @@ test "compile loads files in parallel" {
 // only the same worker could do after it, so the read of a.js fails once its wait runs out.
 //
 test "compile with one worker loads one file at a time" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     var b_opened: std.Io.Event = .unset;
     const files = [_]MemoryFile{
         .{
@@ -680,6 +733,9 @@ test "compile with one worker loads one file at a time" {
 // Checks compile carries on with the one worker it runs itself when the system can start no task.
 //
 test "compile runs with fewer workers when the system cannot start them" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{
         .concurrent_limit = .nothing,
     });
@@ -708,6 +764,9 @@ test "compile worker count is cut to the CPU count" {
 // Checks compile reports a tokenizer error in the entry module at its path, line and column.
 //
 test "compile reports a tokenizer error" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const files = [_]MemoryFile{
         .{
             .path = "main.js",
@@ -727,6 +786,9 @@ test "compile reports a tokenizer error" {
 // column.
 //
 test "compile reports a parser error in an imported module" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const files = [_]MemoryFile{
         .{
             .path = "dir/main.js",
@@ -749,6 +811,9 @@ test "compile reports a parser error in an imported module" {
 // Checks compile reports an imported module with no file at the module path in the import.
 //
 test "compile reports a missing imported file" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const files = [_]MemoryFile{
         .{
             .path = "main.js",
@@ -768,6 +833,9 @@ test "compile reports a missing imported file" {
 // read, at the module path in the import.
 //
 test "compile reports an imported file it cannot read" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const cannot_open = [_]MemoryFile{
         .{
             .path = "main.js",
@@ -820,6 +888,9 @@ test "compile reports an imported file it cannot read" {
 // so b.js finishes first when there are several workers.
 //
 test "compile reports the first error in load order" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     // b.js finishes first only when a second worker loads it, and compile starts no more
     // workers than the machine has CPUs.
     if (compiler.__compile_worker_limit(3) < 2) {
@@ -856,6 +927,9 @@ test "compile reports the first error in load order" {
 // module, because the import comes first in the file.
 //
 test "compile reports a module's imports before its own syntax error" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const files = [_]MemoryFile{
         .{
             .path = "main.js",
@@ -875,6 +949,9 @@ test "compile reports a module's imports before its own syntax error" {
 // opened or fails partway through a read, and fills in no error report.
 //
 test "compile reports an entry file it cannot load" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var open_count: std.atomic.Value(u32) = .init(0);
     var error_report: compiler.ErrorReport = undefined;
@@ -979,6 +1056,9 @@ fn compile_example(gpa: Allocator) !void {
 // Checks compile leaks no memory when any allocation in any stage fails.
 //
 test "compile frees everything when an allocation fails" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     try std.testing.checkAllAllocationFailures(std.testing.allocator, compile_example, .{});
 }
 
@@ -1020,6 +1100,9 @@ fn compile_error_example(gpa: Allocator, files: []const MemoryFile) !void {
 // imported file that does not exist and a syntax error.
 //
 test "compile frees everything when an allocation fails while reporting an error" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     const missing_file = [_]MemoryFile{
         .{
@@ -1108,6 +1191,9 @@ fn load_files(
 // loaded.
 //
 test "__compile_free_load_state frees every file" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var test_load: TestLoad = .empty;
     defer compiler.__compile_free_load_results(gpa, &test_load.own_results);
@@ -1146,6 +1232,9 @@ fn job_for(path: []const u8) compiler.LoadJob {
 // and missing, and an empty list.
 //
 test "__compile_free_load_results frees every result" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var load_results: std.ArrayList(*compiler.LoadResult) = .empty;
     const files = [_]MemoryFile{
@@ -1208,6 +1297,9 @@ fn init_test_channels(test_channels: *TestChannels, count: u32) void {
 // given, and starts none when the system can start no task.
 //
 test "__compile_start_workers starts the workers" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var open_count: std.atomic.Value(u32) = .init(0);
@@ -1256,6 +1348,9 @@ test "__compile_start_workers starts the workers" {
 // one that never got a job.
 //
 test "__compile_stop_workers stops every worker" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const io = std.testing.io;
     var open_count: std.atomic.Value(u32) = .init(0);
     const memory_files: MemoryFiles = .{
@@ -1293,6 +1388,9 @@ fn worker_task(
 // until the queue of jobs is closed.
 //
 test "__compile_load_worker loads jobs until the queue closes" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const io = std.testing.io;
     var open_count: std.atomic.Value(u32) = .init(0);
     const memory_files: MemoryFiles = .{
@@ -1326,6 +1424,9 @@ test "__compile_load_worker loads jobs until the queue closes" {
 // once the queue of jobs is closed and empty.
 //
 test "__compile_load_next_job loads one job" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var load_results: std.ArrayList(*compiler.LoadResult) = .empty;
@@ -1374,6 +1475,9 @@ test "__compile_load_next_job loads one job" {
 // job's file index.
 //
 test "__compile_load_job reports the file it loaded" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var load_results: std.ArrayList(*compiler.LoadResult) = .empty;
     defer compiler.__compile_free_load_results(gpa, &load_results);
@@ -1429,6 +1533,9 @@ fn load_job_example(gpa: Allocator) !void {
 // nothing.
 //
 test "__compile_load_job reports an allocation that fails" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     try std.testing.checkAllAllocationFailures(std.testing.allocator, load_job_example, .{});
 }
 
@@ -1474,6 +1581,9 @@ fn free_one_file(gpa: Allocator, load_result: *compiler.LoadResult) void {
 // Checks __compile_load_file parses a file and records each import with its resolved path.
 //
 test "__compile_load_file parses a file and records its imports" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var load_result: compiler.LoadResult = undefined;
     try load_one_file(gpa, &load_result, "imports/main.js", &imports_files);
@@ -1491,6 +1601,9 @@ test "__compile_load_file parses a file and records its imports" {
 // it read before the error.
 //
 test "__compile_load_file records why a file did not load" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     const files = [_]MemoryFile{
         .{
@@ -1562,6 +1675,9 @@ const typescript_files = [_]MemoryFile{
 // which refuses them.
 //
 test "__compile_load_file_parse reads a TypeScript file with the TypeScript parser" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
 
     var typed: compiler.LoadResult = undefined;
@@ -1587,6 +1703,9 @@ test "__compile_load_file_parse reads a TypeScript file with the TypeScript pars
 // the TypeScript parser's message and location.
 //
 test "__compile_load_file_parse_typescript reports a TypeScript syntax error" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var bad: compiler.LoadResult = undefined;
     try load_one_file(gpa, &bad, "bad.ts", &typescript_files);
@@ -1612,6 +1731,9 @@ fn load_typescript_file_example(gpa: Allocator) !void {
 // runs out, and leaks nothing.
 //
 test "__compile_load_file_parse_typescript returns an allocation that fails" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     try std.testing.checkAllAllocationFailures(
         std.testing.allocator,
         load_typescript_file_example,
@@ -1634,6 +1756,9 @@ fn load_file_example(gpa: Allocator) !void {
 // leaks nothing.
 //
 test "__compile_load_file returns an allocation that fails" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     try std.testing.checkAllAllocationFailures(std.testing.allocator, load_file_example, .{});
 }
 
@@ -1679,6 +1804,9 @@ fn empty_result() compiler.LoadResult {
 // directory, or the entry path's directory for a file with none, and records it.
 //
 test "__compile_load_file_on_import records the resolved path" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var load_result = empty_result();
     defer free_one_file(gpa, &load_result);
@@ -1709,6 +1837,9 @@ fn on_import_example(gpa: Allocator) !void {
 // Checks __compile_load_file_on_import leaks nothing when an allocation fails.
 //
 test "__compile_load_file_on_import frees everything when an allocation fails" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     try std.testing.checkAllAllocationFailures(std.testing.allocator, on_import_example, .{});
 }
 
@@ -1718,6 +1849,9 @@ test "__compile_load_file_on_import frees everything when an allocation fails" {
 // them itself or sends them to workers.
 //
 test "__compile_load_files loads every file into the queue" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var test_load: TestLoad = .empty;
     defer free_test_load(gpa, &test_load);
@@ -1793,6 +1927,9 @@ fn load_files_example(gpa: Allocator) !void {
 // whether the queue, the opener or the parser runs out.
 //
 test "__compile_load_files frees everything when an allocation fails" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     try std.testing.checkAllAllocationFailures(std.testing.allocator, load_files_example, .{});
 }
 
@@ -1820,6 +1957,9 @@ test "__compile_next_job takes the next file" {
 // result.
 //
 test "__compile_record_report records a loaded file" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var load_state: LoadState = .empty;
     defer compiler.__compile_free_load_state(gpa, &load_state);
@@ -1868,6 +2008,9 @@ fn record_report_example(gpa: Allocator, load_result: *const compiler.LoadResult
 // Checks __compile_record_report leaks nothing when an allocation fails.
 //
 test "__compile_record_report frees everything when an allocation fails" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var load_result: compiler.LoadResult = undefined;
     try load_one_file(gpa, &load_result, "imports/main.js", &imports_files);
@@ -1921,6 +2064,9 @@ test "__compile_queue_file frees everything when an allocation fails" {
 // file declares its imports, whatever order they joined the queue in.
 //
 test "__compile_load_order puts the files in load order" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var test_load: TestLoad = .empty;
     defer free_test_load(gpa, &test_load);
@@ -1980,6 +2126,9 @@ fn expect_load_order_error(
 // read, and a syntax error, each in the module it is in.
 //
 test "__compile_load_order reports the first error in load order" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     try expect_load_order_error(
         &.{
             .{
@@ -2043,6 +2192,9 @@ fn load_order_example(gpa: Allocator, files: []const *compiler.LoadedFile) !void
 // Checks __compile_load_order leaks nothing when an allocation fails.
 //
 test "__compile_load_order frees everything when an allocation fails" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var test_load: TestLoad = .empty;
     defer free_test_load(gpa, &test_load);
@@ -2184,6 +2336,9 @@ fn __read_source_fails(gpa: Allocator, opener: compiler.FileOpener) !void {
 // directory, and keeps the `./` of a file whose path would start with `node:`.
 //
 test "__compile_resolve_request resolves built-in Node.js modules" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var open_count: std.atomic.Value(u32) = .init(0);
     const memory_files: MemoryFiles = .{ .files = &.{}, .open_count = &open_count };
@@ -2249,6 +2404,9 @@ test "open_module and close_module" {
 // both names, opening only the program's own file.
 //
 test "compile loads a built-in Node.js module" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const files = [_]MemoryFile{
         .{
             .path = "main.js",
@@ -2359,6 +2517,9 @@ const mixed_files = [_]MemoryFile{
 // with createRequire.
 //
 test "compile compiles every module format under Node.js module rules" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var report = try compile_node_program(gpa, "main.js", &mixed_files);
     if (report) |*error_report| {
@@ -2373,6 +2534,9 @@ test "compile compiles every module format under Node.js module rules" {
 // module format.
 //
 test "compile frees everything when an allocation fails under Node.js module rules" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     try std.testing.checkAllAllocationFailures(std.testing.allocator, __compile_node_fails, .{});
 }
 
@@ -2389,6 +2553,9 @@ fn __compile_node_fails(gpa: Allocator) !void {
 // neither valid ES module nor CommonJS code, which reports the ES module's error.
 //
 test "compile reports errors in CommonJS and detected modules" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     const cases = [_]struct { []const u8, []const u8, u64, u64, []const u8 }{
         .{ "a.cjs", "let x = ;", 1, 9, "" },
@@ -2417,6 +2584,9 @@ test "compile reports errors in CommonJS and detected modules" {
 // that only CommonJS can parse, a top-level return, is CommonJS.
 //
 test "compile detects the format of a .js module from its syntax" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     const files = [_]MemoryFile{
         .{ .path = "main.js", .source = "console.log(import.meta.url); await import(\"./b.js\");" },
@@ -2436,6 +2606,9 @@ test "compile detects the format of a .js module from its syntax" {
 // unreadable, and an ES module with requires and a top-level await compiles.
 //
 test "compile streams CommonJS and detected modules from their files" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     const good = [_]MemoryFile{
         .{ .path = "main.mjs", .source = "import \"./a.cjs\"; import \"./b.js\"; import { createRequire } from \"node:module\";\nconst require = createRequire(import.meta.url);\nrequire(\"./a.cjs\");\nawait 1;\n" },
@@ -2617,6 +2790,9 @@ const failing_import_files = [_]MemoryFile{
 // load or to link, since such an import() rejects when it runs, as node's does.
 //
 test "compile writes the executable when a module only import() reaches cannot run" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     for ([_]u32{ 1, 4 }) |parallel| {
         _ = try expect_compile_loads(std.testing.io, "main.js", &failing_import_files, parallel);
     }
@@ -2627,6 +2803,9 @@ test "compile writes the executable when a module only import() reaches cannot r
 // fails to load or to link.
 //
 test "compile refuses a failing module that the entry module imports statically" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     try expect_compile_error(
         "main.js",
         &.{
@@ -2700,6 +2879,9 @@ fn file_index_of(files: []const *compiler.LoadedFile, path: []const u8) u32 {
 // fails to link and leaves out the module only it reaches.
 //
 test "__compile_load_order and __compile_link_failures find the modules that cannot run" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var test_load: TestLoad = .empty;
     defer free_test_load(gpa, &test_load);
@@ -2772,6 +2954,9 @@ fn link_failures_example(gpa: Allocator, load_state: *const LoadState) !void {
 // with import(), and finds nothing in modules that load.
 //
 test "__compile_first_load_error finds the first error a module imports statically" {
+    var runtime_holder: TestRuntime = undefined;
+    try open_test_runtime(&runtime_holder);
+    defer close_test_runtime(&runtime_holder);
     const gpa = std.testing.allocator;
     var test_load: TestLoad = .empty;
     defer free_test_load(gpa, &test_load);
