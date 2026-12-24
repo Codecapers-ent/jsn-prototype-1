@@ -27,6 +27,7 @@ const operators = @import("../operators.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const symbol = @import("../symbol.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -84,6 +85,9 @@ pub const export_names = [_][]const u8{
     "validateObject",
     "validateAbortSignal",
     "validateThisInternalField",
+    "validateUint32",
+    "isErrorStackTraceLimitWritable",
+    "kEnhanceStackBeforeInspector",
     "ERR_INVALID_RETURN_VALUE",
     "ERR_CONSTRUCT_CALL_REQUIRED",
     "ERR_AMBIGUOUS_ARGUMENT",
@@ -198,7 +202,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 78);
+    assert(export_names.len == 81);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -453,6 +457,16 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
     node_shared.state_set(rt, state, "validateAbortSignal", validate_abort_fn);
     const validate_this_fn = make_function(rt, state, validate_this_internal_field_body, "validateThisInternalField", 3);
     node_shared.state_set(rt, state, "validateThisInternalField", validate_this_fn);
+    const validate_uint32_fn = make_function(rt, state, validate_uint32_body, "validateUint32", 2);
+    node_shared.state_set(rt, state, "validateUint32", validate_uint32_fn);
+    const writable_fn = make_function(rt, state, is_error_stack_trace_limit_writable_body, "isErrorStackTraceLimitWritable", 0);
+    node_shared.state_set(rt, state, "isErrorStackTraceLimitWritable", writable_fn);
+    // const kEnhanceStackBeforeInspector = Symbol('kEnhanceStackBeforeInspector'): the key of
+    // the function node:events puts on an unhandled 'error' event's error, which the
+    // fatalExceptionStackEnhancers.beforeInspector of errors.js calls before the error is
+    // printed.
+    const enhance = symbol.create_symbol(rt, string.string_from_latin1(rt, "kEnhanceStackBeforeInspector"));
+    node_shared.state_set(rt, state, "kEnhanceStackBeforeInspector", enhance);
     const invalid_return = try make_node_error(
         rt,
         state,
@@ -2074,6 +2088,59 @@ pub fn validate_integer_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
     }
     assert(value_module.is_number(value));
     return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// validateUint32(value, name, positive = false) of lib/internal/validators.js: a number, an
+// integer, and at least 1 when `positive` is truthy or 0 otherwise and at most 4294967295,
+// with ERR_INVALID_ARG_TYPE or ERR_OUT_OF_RANGE in that order.
+//
+pub fn validate_uint32_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const state = node_shared.state_of(call);
+    const value = argument(call, 0);
+    const name = argument(call, 1);
+    if (!value_module.is_number(value)) {
+        return throw_invalid_arg_type(rt, state, name, text(rt, "number"), value);
+    }
+    const number = value_module.to_number_unchecked(value);
+    if (!std.math.isFinite(number) or @trunc(number) != number) {
+        return throw_out_of_range(rt, state, name, text(rt, "an integer"), value);
+    }
+    const min: f64 = if (conversions.to_boolean(argument(call, 2))) 1 else 0;
+    const max: f64 = 4_294_967_295;
+    if (number < min or number > max) {
+        const range = try join_pieces(rt, &.{
+            text(rt, ">= "),
+            try to_text(rt, value_module.from_number(min)),
+            text(rt, " && <= "),
+            try to_text(rt, value_module.from_number(max)),
+        });
+        return throw_out_of_range(rt, state, name, range, value);
+    }
+    return node_shared.finish_construct(made, undefined_value);
+}
+
+//
+// isErrorStackTraceLimitWritable() of lib/internal/errors.js: whether Error.stackTraceLimit
+// can be set: when Error has no such own property, whether Error is extensible, and
+// otherwise its descriptor's writable, or whether it has a setter. Node first gives false
+// while it builds a startup snapshot; jsn never builds one, so that check is left out.
+//
+pub fn is_error_stack_trace_limit_writable_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const error_class = runtime_state.intrinsic(rt, .error_constructor);
+    var descriptor: object.PropertyDescriptor = .{};
+    const found = try object.get_own_property(rt, error_class, define.key_of(rt, "stackTraceLimit"), &descriptor);
+    if (!found) {
+        return node_shared.finish_construct(made, value_module.from_boolean(try object.is_extensible(rt, error_class)));
+    }
+    const descriptor_field = object.descriptor_field;
+    const writable = if (descriptor.fields & descriptor_field.has_writable != 0)
+        descriptor.fields & descriptor_field.writable != 0
+    else
+        descriptor.setter != undefined_value;
+    return node_shared.finish_construct(made, value_module.from_boolean(writable));
 }
 
 //

@@ -71,6 +71,59 @@ test "toString rejects primitives, captureStackTrace checks its target and stack
     try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, copied, object.key_from_bytes(rt, "length"))), 2);
 }
 
+test "the stack follows Error.stackTraceLimit as the error is made, as V8's does" {
+    //
+    // node v26: a limit of 0, a fraction below 1 or a negative limit gives the header alone; a
+    // limit that is not a number, an accessor or no limit at all gives an own stack that is
+    // undefined; a limit of 1 or more gives the frame line. The limit when the error was made
+    // counts, not the limit when the stack is read.
+    //
+    const errors = @import("../errors.zig");
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const error_class = test_runtime.lookup(rt, "Error");
+    const limit_key = object.key_from_bytes(rt, "stackTraceLimit");
+    const stack_key = object.key_from_bytes(rt, "stack");
+    const message = test_runtime.text(rt, "m");
+    const header_limits = [_]f64{ 0, 0.5, -3, std.math.nan(f64) };
+    for (header_limits) |limit| {
+        try object.set_property(rt, error_class, limit_key, number(limit));
+        try testing.expectEqual(errors.StackCapture.header_only, errors.stack_capture(rt));
+        const made = try test_runtime.call_value(rt, "TypeError", undefined_value, &.{message});
+        try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, object.get_property(rt, made, stack_key)), "TypeError: m");
+    }
+    try object.set_property(rt, error_class, limit_key, number(0));
+    const made_at_zero = try test_runtime.call_value(rt, "Error", undefined_value, &.{message});
+    try object.set_property(rt, error_class, limit_key, number(1));
+    try testing.expectEqual(errors.StackCapture.with_frame, errors.stack_capture(rt));
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, object.get_property(rt, made_at_zero, stack_key)), "Error: m");
+    const made_at_one = try test_runtime.call_value(rt, "Error", undefined_value, &.{message});
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, object.get_property(rt, made_at_one, stack_key)), "Error: m" ++ errors.stack_frame_line);
+    try object.set_property(rt, error_class, limit_key, test_runtime.text(rt, "3"));
+    try testing.expectEqual(errors.StackCapture.absent, errors.stack_capture(rt));
+    const made_with_text = try test_runtime.call_value(rt, "Error", undefined_value, &.{message});
+    var descriptor: object.PropertyDescriptor = .{};
+    try testing.expect(object.ordinary_get_own_property(rt, made_with_text, stack_key, &descriptor));
+    try test_runtime.expect_value(test_runtime.outcome_of(rt, object.get_property(rt, made_with_text, stack_key)), undefined_value);
+    // A thrown ERR_INVALID_ARG_TYPE of the runtime keeps no stack either.
+    try test_runtime.expect_thrown(rt, call(rt, "Error.captureStackTrace", undefined_value, &.{number(1)}), "TypeError");
+    try testing.expect(try object.delete(rt, error_class, limit_key));
+    try testing.expectEqual(errors.StackCapture.absent, errors.stack_capture(rt));
+    // captureStackTrace follows the limit too.
+    try object.set_property(rt, error_class, limit_key, number(0));
+    const target = object.create_plain_object(rt);
+    try object.set_property(rt, target, object.key_from_bytes(rt, "message"), test_runtime.text(rt, "hi"));
+    try test_runtime.expect_value(call(rt, "Error.captureStackTrace", undefined_value, &.{target}), undefined_value);
+    try test_runtime.expect_text(rt, test_runtime.outcome_of(rt, object.get_property(rt, target, stack_key)), "Error: hi");
+    // The header getter gives undefined for a primitive this.
+    const error_builtins = @import("error.zig");
+    const define = @import("define.zig");
+    const on_number: define.NativeCall = .{ .callee = undefined_value, .this = number(1), .arguments = &.{}, .new_target = undefined_value };
+    try test_runtime.expect_value(test_runtime.outcome_of(rt, error_builtins.stack_header_getter(rt, &on_number)), undefined_value);
+}
+
 test "Error.isError is true only for objects made by an error constructor" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();

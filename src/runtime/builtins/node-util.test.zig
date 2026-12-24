@@ -2,11 +2,11 @@
 // Tests node-util.zig: the default object and function names and lengths, inspect and
 // its default options, colors and styles, format, stripVTControlCharacters, styleText,
 // inherits, callbackify, promisify, deprecate, debuglog, the equality wrappers,
-// markPromiseAsHandled, aborted and the transferable abort values, against a full
-// runtime with validators, error constructors, emitWarning, types and the other
-// dependency values standing in for the module's dependencies and recording how they
-// were called. The AbortSignal, AbortController, TextEncoder and TextDecoder globals
-// are fakes the tests install, as the global modules define the real ones before
+// markPromiseAsHandled, against a full runtime with validators, error constructors,
+// emitWarning, types and the other dependency values standing in for the module's
+// dependencies and recording how they were called. aborted and the transferable abort
+// helpers are internal/abort_controller's, tested in node-abort.test.zig, and held here by
+// identity. The TextEncoder and TextDecoder globals are fakes the tests install, as the global modules define the real ones before
 // node:util evaluates. Promise settlement is read from the promise itself and microtasks
 // are run by the tests, so no test waits.
 //
@@ -521,98 +521,11 @@ fn fake_comparison(rt: *Runtime, call_value: *const define.NativeCall) runtime_s
 }
 
 //
-// The AbortController standing in for the global: counts its constructions in the
-// recorded state and makes an object holding a fresh fake signal as its signal.
-//
-fn fake_abort_controller(
-    rt: *Runtime,
-    call_value: *const define.NativeCall,
-) runtime_state.Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call_value);
-    const recorded = node_shared.state_of(call_value);
-    const count = try node_shared.state_get(rt, recorded, "controllerCount");
-    const next = value_module.to_number_unchecked(count) + 1;
-    node_shared.state_set(rt, recorded, "controllerCount", number(next));
-    const controller = object.create_plain_object(rt);
-    const signal = try make_signal(rt, recorded, false);
-    node_shared.define_data(rt, controller, "signal", signal, 7);
-    return node_shared.finish_construct(made, controller);
-}
-
-//
-// The addEventListener of a fake signal: records the event name, listener and options
-// in the signal's record.
-//
-fn fake_add_event_listener(
-    rt: *Runtime,
-    call_value: *const define.NativeCall,
-) runtime_state.Thrown!Value {
-    const held = node_shared.state_of(call_value);
-    node_shared.state_set(rt, held, "listenerName", define.argument(call_value, 0));
-    node_shared.state_set(rt, held, "listener", define.argument(call_value, 1));
-    node_shared.state_set(rt, held, "listenerOptions", define.argument(call_value, 2));
-    node_shared.state_set(rt, held, "listenerThis", call_value.this);
-    const count = try node_shared.state_get(rt, held, "listenerCount");
-    const next = value_module.to_number_unchecked(count) + 1;
-    node_shared.state_set(rt, held, "listenerCount", number(next));
-    return undefined_value;
-}
-
-//
-// Makes a fake AbortSignal with the given aborted flag, holding the global AbortSignal
-// fake's prototype, an addEventListener recording in its record, and the record kept in
-// the recorded state under lastSignalRecord. Its reason is a fresh object.
-//
-fn make_signal(rt: *Runtime, recorded: Value, aborted: bool) !Value {
-    const abort_signal = try node_shared.read_global(rt, "AbortSignal");
-    const prototype = try property(rt, abort_signal, "prototype");
-    const signal = object.create_object(rt, prototype);
-    var aborted_value = value_module.false_value;
-    if (aborted) {
-        aborted_value = value_module.true_value;
-    }
-    node_shared.define_data(rt, signal, "aborted", aborted_value, 7);
-    node_shared.define_data(rt, signal, "reason", object.create_plain_object(rt), 7);
-    const record = node_shared.make_state(rt);
-    node_shared.state_set(rt, record, "listenerCount", number(0));
-    node_shared.state_set(rt, record, "listener", undefined_value);
-    const add_listener = node_shared.make_plain_function(
-        rt,
-        fake_add_event_listener,
-        "addEventListener",
-        2,
-        record,
-    );
-    node_shared.define_data(rt, signal, "addEventListener", add_listener, 7);
-    node_shared.state_set(rt, recorded, "lastSignalRecord", record);
-    node_shared.state_set(rt, record, "signal", signal);
-    return signal;
-}
-
-//
-// Installs the fake AbortSignal, AbortController, TextEncoder and TextDecoder globals
-// and keeps them in the recorded state, as the global modules define the real ones
-// before node:util evaluates.
+// Installs the fake TextEncoder and TextDecoder globals and process.nextTick and keeps
+// the coders in the recorded state, as the global modules define the real ones before
+// node:util evaluates.
 //
 fn install_globals(rt: *Runtime, recorded: Value) void {
-    const abort_signal = node_shared.make_plain_function(
-        rt,
-        marker_body,
-        "AbortSignal",
-        0,
-        recorded,
-    );
-    node_shared.define_global(rt, "AbortSignal", abort_signal, false);
-    node_shared.state_set(rt, recorded, "AbortSignal", abort_signal);
-    const abort_controller = node_shared.make_plain_function(
-        rt,
-        fake_abort_controller,
-        "AbortController",
-        0,
-        recorded,
-    );
-    node_shared.define_global(rt, "AbortController", abort_controller, false);
-    node_shared.state_set(rt, recorded, "AbortController", abort_controller);
     const encoder = node_shared.make_plain_function(rt, marker_body, "TextEncoder", 0, recorded);
     node_shared.define_global(rt, "TextEncoder", encoder, false);
     node_shared.state_set(rt, recorded, "TextEncoder", encoder);
@@ -673,9 +586,7 @@ fn make_recorded(rt: *Runtime) Value {
     node_shared.state_set(rt, recorded, "isPromiseThis", undefined_value);
     node_shared.state_set(rt, recorded, "deepResult", value_module.true_value);
     node_shared.state_set(rt, recorded, "partialResult", value_module.false_value);
-    node_shared.state_set(rt, recorded, "controllerCount", number(0));
     node_shared.state_set(rt, recorded, "lastOneOfChoices", undefined_value);
-    node_shared.state_set(rt, recorded, "lastSignalRecord", undefined_value);
     return recorded;
 }
 
@@ -744,6 +655,7 @@ fn make_module_state(rt: *Runtime, recorded: Value) Value {
     }
     const marker_names = [_][]const u8{
         "debounce", "throttle", "MIMEType", "MIMEParams", "parseArgs", "diff",
+        "aborted", "transferableAbortSignal", "transferableAbortController",
     };
     for (marker_names) |name| {
         const made = node_shared.make_plain_function(rt, marker_body, name, 0, recorded);
@@ -1023,8 +935,9 @@ test "the default object holds node's keys in order with the module's values" {
     // The default object is a plain object with the keys util.js listed, in that order,
     // each writable, enumerable and configurable, debug the same function as debuglog,
     // the dependency values and the text coders from the globals by identity, and no
-    // deprecated helper. Every function carries node's name and length and is
-    // constructible with a prototype, except aborted, which is async.
+    // deprecated helper. Every function of util's own carries node's name and length and
+    // is constructible with a prototype; aborted and the transferable helpers are
+    // internal/abort_controller's, held by identity.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -1076,7 +989,8 @@ test "the default object holds node's keys in order with the module's values" {
     );
     const identity_names = [_][]const u8{
         "types", "parseArgs", "TextDecoder", "TextEncoder", "MIMEType",
-        "MIMEParams", "diff", "debounce", "throttle",
+        "MIMEParams", "diff", "debounce", "throttle", "aborted",
+        "transferableAbortSignal", "transferableAbortController",
     };
     for (identity_names) |name| {
         try testing.expectEqual(
@@ -1107,8 +1021,6 @@ test "the default object holds node's keys in order with the module's values" {
         .{ .name = "markPromiseAsHandled", .length = 1 },
         .{ .name = "promisify", .length = 1 },
         .{ .name = "stripVTControlCharacters", .length = 1 },
-        .{ .name = "transferableAbortSignal", .length = 1 },
-        .{ .name = "transferableAbortController", .length = 0 },
         .{ .name = "_errnoException", .length = 0 },
         .{ .name = "_exceptionWithHostPort", .length = 0 },
         .{ .name = "getCallSites", .length = 0 },
@@ -1133,10 +1045,6 @@ test "the default object holds node's keys in order with the module's values" {
         );
     }
     try expect_function(rt, try property(rt, util, "debug"), "debuglog", 2, true, true);
-    const aborted = try property(rt, util, "aborted");
-    try expect_function(rt, aborted, "aborted", 2, false, false);
-    const async_prototype = runtime_state.intrinsic(rt, .async_function_prototype);
-    try testing.expectEqual(async_prototype, try object.get_prototype_of(rt, aborted));
     const inspect = try property(rt, util, "inspect");
     try testing.expectEqual(inspect, rt.inspect_function);
     const custom_symbol = try property(rt, inspect, "custom");
@@ -2518,132 +2426,6 @@ test "the equality wrappers and markPromiseAsHandled reach their dependencies" {
     try testing.expectEqual(undefined_value, try call(rt, handler, &.{text(rt, "reason")}));
 }
 
-test "aborted resolves when the signal aborts and rejects on bad arguments" {
-    //
-    // A signal that has already aborted gives a promise fulfilled with undefined. A
-    // pending signal registers the resolve function as a once abort listener, and the
-    // promise fulfills with the event the listener is called with. An undefined signal,
-    // a signal that is no signal and a resource that is no object reject with node's
-    // errors, an array and a function counting as the resource.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const fixture = try make_fixture(rt);
-    const recorded = try recorded_of(rt, fixture);
-    const aborted = try util_function(rt, fixture, "aborted");
-    const resource = object.create_plain_object(rt);
-    const already = try make_signal(rt, recorded, true);
-    try expect_fulfilled(try call(rt, aborted, &.{ already, resource }), undefined_value);
-    const signal = try make_signal(rt, recorded, false);
-    const signal_record = try node_shared.state_get(rt, recorded, "lastSignalRecord");
-    const pending = try call(rt, aborted, &.{ signal, resource });
-    try expect_pending(pending);
-    try testing.expectEqual(@as(f64, 1), try recorded_number(rt, signal_record, "listenerCount"));
-    try expect_text(
-        rt,
-        try node_shared.state_get(rt, signal_record, "listenerName"),
-        "abort",
-    );
-    const listener_options = try node_shared.state_get(rt, signal_record, "listenerOptions");
-    try testing.expectEqual(value_module.true_value, try property(rt, listener_options, "once"));
-    try expect_own_keys(rt, listener_options, &.{"once"});
-    const listener = try node_shared.state_get(rt, signal_record, "listener");
-    try expect_function(rt, listener, "", 1, false, false);
-    try testing.expectEqual(signal, try node_shared.state_get(rt, signal_record, "listenerThis"));
-    const event = object.create_plain_object(rt);
-    _ = try call_on(rt, listener, signal, &.{event});
-    try run_jobs(rt);
-    try expect_fulfilled(pending, event);
-    const array_resource = try call(rt, aborted, &.{ already, node_shared.make_array(rt) });
-    try expect_fulfilled(array_resource, undefined_value);
-    const function_resource = try call(rt, aborted, &.{ already, aborted });
-    try expect_fulfilled(function_resource, undefined_value);
-    const bad_calls = [_][]const Value{
-        &.{ undefined_value, resource },
-        &.{ object.create_plain_object(rt), resource },
-        &.{ signal, value_module.null_value },
-        &.{ signal, number(1) },
-        &.{signal},
-    };
-    for (bad_calls) |arguments| {
-        const given = try call(rt, aborted, arguments);
-        const reason = try expect_rejected(given);
-        try testing.expect(value_module.is_object(reason));
-    }
-    try expect_error_construction(rt, recorded, 0, "ERR_INVALID_ARG_TYPE", &.{
-        "signal",
-        "AbortSignal",
-        "undefined",
-    });
-    const calls = try validator_calls(rt, recorded);
-    const elements = array_module.dense_elements_of(calls);
-    try expect_text(rt, elements[elements.len - 1], "validateObject:resource:6");
-}
-
-test "transferableAbortSignal and transferableAbortController give ordinary values" {
-    //
-    // A signal whose constructor is the global AbortSignal is given itself, and so is
-    // an instance whose constructor is another value. Other values throw
-    // ERR_INVALID_ARG_TYPE. A controller is a new object from the global
-    // AbortController holding a signal.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const fixture = try make_fixture(rt);
-    const recorded = try recorded_of(rt, fixture);
-    const transferable_signal = try util_function(rt, fixture, "transferableAbortSignal");
-    const signal = try make_signal(rt, recorded, false);
-    try testing.expectEqual(signal, try call(rt, transferable_signal, &.{signal}));
-    const abort_signal = try node_shared.state_get(rt, recorded, "AbortSignal");
-    const constructor_only = make_object(rt, &.{.{ .name = "constructor", .value = abort_signal }});
-    try testing.expectEqual(
-        constructor_only,
-        try call(rt, transferable_signal, &.{constructor_only}),
-    );
-    const prototype = try property(rt, abort_signal, "prototype");
-    const instance = object.create_object(rt, prototype);
-    node_shared.define_data(rt, instance, "constructor", number(1), 7);
-    try testing.expectEqual(instance, try call(rt, transferable_signal, &.{instance}));
-    const bad_values = [_]Value{
-        value_module.null_value,
-        undefined_value,
-        number(5),
-        text(rt, "signal"),
-        object.create_plain_object(rt),
-    };
-    for (bad_values) |bad| {
-        const outcome = test_runtime.outcome_of(rt, call(rt, transferable_signal, &.{bad}));
-        switch (outcome) {
-            .value => return error.TestExpectedThrow,
-            .thrown => |thrown| {
-                try expect_text(rt, try property(rt, thrown, "code"), "ERR_INVALID_ARG_TYPE");
-            },
-        }
-    }
-    try expect_error_construction(rt, recorded, 0, "ERR_INVALID_ARG_TYPE", &.{
-        "signal",
-        "AbortSignal",
-        "null",
-    });
-    const transferable_controller = try util_function(rt, fixture, "transferableAbortController");
-    const controller = try call(rt, transferable_controller, &.{});
-    try testing.expect(value_module.is_object(controller));
-    try testing.expect(value_module.is_object(try property(rt, controller, "signal")));
-    try testing.expectEqual(@as(f64, 1), try recorded_number(rt, recorded, "controllerCount"));
-    const second = try function.construct(
-        rt,
-        transferable_controller,
-        &.{},
-        transferable_controller,
-    );
-    try testing.expect(second != controller);
-    try testing.expectEqual(@as(f64, 2), try recorded_number(rt, recorded, "controllerCount"));
-}
-
 test "the module reads the globals it names where the JavaScript read them" {
     //
     // Symbol.for and Object.seal replaced before the module is made give inspect.custom
@@ -2868,8 +2650,7 @@ test "constructing the plain functions gives the objects new gives" {
     //
     // new on a function whose body gives a string or undefined gives the object made
     // for the call, new on callbackify, promisify, deprecate and debuglog gives the
-    // function or logger they make, and new on aborted throws, as an async function is
-    // no constructor.
+    // function or logger they make.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -2912,12 +2693,6 @@ test "constructing the plain functions gives the objects new gives" {
     const debuglog = try util_function(rt, fixture, "debuglog");
     const logger = try function.construct(rt, debuglog, &.{text(rt, "section")}, debuglog);
     try expect_function(rt, logger, "logger", 0, false, false);
-    const aborted = try util_function(rt, fixture, "aborted");
-    const outcome = test_runtime.outcome_of(
-        rt,
-        function.construct(rt, aborted, &.{}, aborted),
-    );
-    try test_runtime.expect_thrown(rt, outcome, "TypeError");
 }
 
 test "getSystemErrorName, getSystemErrorMessage and getSystemErrorMap read libuv's errors" {

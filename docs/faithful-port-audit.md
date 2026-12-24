@@ -8,7 +8,7 @@ The audit goes on, so the list grows as more is found.
 
 These files cite no upstream source in their header and read as written from node's behaviour. Each is to be re-translated from the source given.
 
-- [ ] `src/runtime/builtins/node-abort.zig`: re-translate from lib/internal/abort_controller.js.
+- [x] `src/runtime/builtins/node-abort.zig`: re-translate from lib/internal/abort_controller.js.
 - [ ] `src/runtime/builtins/node-events.zig`: re-translate from lib/events.js of v26.
 - [x] `src/runtime/builtins/node-event-target.zig`: re-translate from lib/internal/event_target.js.
 - [ ] `src/runtime/builtins/node-event-target.zig`: ErrorEvent, MessageEvent and CloseEvent: re-translate from undici's lib/web/websocket/events.js into a file of their own.
@@ -54,22 +54,26 @@ These files cite no upstream source in their header and read as written from nod
 
 ### node:events (`node-events.zig`, lib/events.js of v26)
 
-- [ ] `EventEmitter.prototype.emit`: count `handler[kEmitting]` around the listener loop and read the live array, where jsn copies it with `slice()` as an older events.js did; call `this.emit(kErrorMonitor, ...args)`; throw `getUnhandledErrorException(this, args)`.
+- [x] `EventEmitter.prototype.emit`: count `handler[kEmitting]` around the listener loop and read the live array, where jsn copies it with `slice()` as an older events.js did; call `this.emit(kErrorMonitor, ...args)`; throw `getUnhandledErrorException(this, args)`.
 - [ ] `lazyEventEmitterAsyncResource`: translate its v26 body, under its own name, in node's order.
 - [ ] `emitUnhandledRejectionOrErr`: translate its v26 body, under its own name, in node's order.
-- [ ] `_getMaxListeners`: translate its v26 body, under its own name, in node's order.
-- [ ] `enhanceStackTrace`: translate its v26 body, under its own name, in node's order.
-- [ ] `getUnhandledErrorException`: translate its v26 body, under its own name, in node's order.
-- [ ] `_addListener`: translate its v26 body, under its own name, in node's order.
-- [ ] `_onceWrap`: translate its v26 body, under its own name, in node's order.
-- [ ] `arrayClone`: translate its v26 body, under its own name, in node's order.
-- [ ] `cloneEventListenerArray`: translate its v26 body, under its own name, in node's order.
-- [ ] `ensureMutableListenerArray`: translate its v26 body, under its own name, in node's order.
+- [x] `_getMaxListeners`: translate its v26 body, under its own name, in node's order.
+- [x] `enhanceStackTrace`: translate its v26 body, under its own name, in node's order.
+- [x] `getUnhandledErrorException`: translate its v26 body, under its own name, in node's order.
+- [x] `_addListener`: translate its v26 body, under its own name, in node's order.
+- [x] `_onceWrap`: translate its v26 body, under its own name, in node's order.
+- [x] `arrayClone`: translate its v26 body, under its own name, in node's order.
+- [x] `cloneEventListenerArray`: translate its v26 body, under its own name, in node's order.
+- [x] `ensureMutableListenerArray`: translate its v26 body, under its own name, in node's order.
 - [ ] `unwrapListeners`: translate its v26 body, under its own name, in node's order.
 - [ ] `createIterResult`: translate its v26 body, under its own name, in node's order.
 - [ ] `eventTargetAgnosticRemoveListener`: translate its v26 body, under its own name, in node's order.
 - [ ] `eventTargetAgnosticAddListener`: translate its v26 body, under its own name, in node's order.
 - [ ] `listenersController`: translate its v26 body, under its own name, in node's order.
+
+### The fatal exception report (`src/runtime/runtime.zig`)
+
+- [ ] `report_uncaught`: print a fatal exception as node's `TriggerUncaughtException` and `PrintException` (src/node_errors.cc) do, calling `fatalExceptionStackEnhancers.beforeInspector` and `afterInspector` of lib/internal/errors.js, so an unhandled `'error'` event shows `Emitted 'error' event ... at:`.
 
 ## Departures the code says it makes
 

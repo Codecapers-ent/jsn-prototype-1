@@ -580,3 +580,35 @@ test "a custom inspect method of an object from another context gets only primit
     try testing.expect(inspect.__inherits_object_prototype(rt, options));
     try testing.expect(!inspect.__inherits_object_prototype(rt, object.create_object(rt, value_module.null_value)));
 }
+
+//
+// An array of the given strings, for the identicalSequenceRange test.
+//
+fn string_array(rt: *Runtime, items: []const []const u8) !Value {
+    const array = @import("array.zig");
+    var values: [8]Value = undefined;
+    for (items, 0..) |item, index| values[index] = text_of(rt, item);
+    return array.create_array_from(rt, values[0..items.len]);
+}
+
+test "identicalSequenceRange finds more than three entries in a row that b also holds" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const node_shared = @import("builtins/node-shared.zig");
+    const a = try string_array(rt, &.{ "x", "a", "b", "c", "d", "e" });
+    const b = try string_array(rt, &.{ "y", "a", "b", "c", "d", "z" });
+    const found = try inspect.identical_sequence_range(rt, a, b);
+    try testing.expectEqual(number(4), try node_shared.array_at(rt, found, 0));
+    try testing.expectEqual(number(1), try node_shared.array_at(rt, found, 1));
+    // Three in a row are not enough, and neither are too few entries left in b.
+    const short = try string_array(rt, &.{ "a", "b", "c", "q", "r" });
+    const none = try inspect.identical_sequence_range(rt, a, short);
+    try testing.expectEqual(number(0), try node_shared.array_at(rt, none, 0));
+    try testing.expectEqual(number(0), try node_shared.array_at(rt, none, 1));
+    const tail = try string_array(rt, &.{ "p", "q", "a", "b", "c" });
+    try testing.expectEqual(number(0), try node_shared.array_at(rt, try inspect.identical_sequence_range(rt, a, tail), 0));
+    const three = try string_array(rt, &.{ "a", "b", "c", "x", "y", "z", "w" });
+    try testing.expectEqual(number(0), try node_shared.array_at(rt, try inspect.identical_sequence_range(rt, a, three), 0));
+}

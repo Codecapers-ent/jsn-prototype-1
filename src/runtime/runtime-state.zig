@@ -51,6 +51,7 @@ pub const Intrinsic = enum(u32) {
     error_prototype,
     error_constructor,
     error_stack_getter,
+    error_stack_header_getter,
     error_stack_setter,
     type_error_prototype,
     type_error_constructor,

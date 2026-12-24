@@ -93,9 +93,59 @@ pub fn create_error_object(rt: *Runtime, prototype: Value, message: Value) Throw
 }
 
 //
+// What V8 captures for an error made now, as Error.stackTraceLimit says: no stack at all when
+// the Error constructor's own stackTraceLimit is missing, an accessor or not a number, the
+// header alone when it is below 1 (NaN and fractions below 1 included), and the header with
+// the runtime's one frame line otherwise. V8 reads the property without calling user code,
+// as ordinary_get_own_property does here.
+//
+pub const StackCapture = enum {
+    //
+    // The stack is undefined.
+    //
+    absent,
+
+    //
+    // The stack is the header alone.
+    //
+    header_only,
+
+    //
+    // The stack is the header and the frame line.
+    //
+    with_frame,
+};
+
+//
+// Reads Error.stackTraceLimit as V8 does when it captures a stack.
+//
+pub fn stack_capture(rt: *Runtime) StackCapture {
+    const constructor = runtime_state.intrinsic(rt, .error_constructor);
+    if (!value_module.is_object(constructor)) {
+        // Errors made while the runtime installs its builtins, before Error exists, keep
+        // V8's default limit of 10.
+        return .with_frame;
+    }
+    var descriptor: object.PropertyDescriptor = .{};
+    const key = object.key_from_bytes(rt, "stackTraceLimit");
+    if (!object.ordinary_get_own_property(rt, constructor, key, &descriptor)) {
+        return .absent;
+    }
+    if (!object.is_data_descriptor(&descriptor) or !value_module.is_number(descriptor.value)) {
+        return .absent;
+    }
+    const limit = value_module.to_number_unchecked(descriptor.value);
+    if (!(limit >= 1)) {
+        return .header_only;
+    }
+    return .with_frame;
+}
+
+//
 // Defines an error's `stack` as V8 keeps it: an own accessor that builds the text on first read
-// (Error.prototype.toString's text at that moment, then the frame line) and keeps it as a data
-// property from then on; assigning replaces it.
+// (Error.prototype.toString's text at that moment, then the frame line when Error.stackTraceLimit
+// allowed frames as the error was made) and keeps it as a data property from then on; assigning
+// replaces it. With no limit to read, the stack is an own undefined data property.
 //
 pub fn install_stack(rt: *Runtime, error_value: Value) Thrown!void {
     const key = runtime_state.name_value(rt, .stack);
@@ -103,7 +153,14 @@ pub fn install_stack(rt: *Runtime, error_value: Value) Thrown!void {
     if (object.ordinary_get_own_property(rt, error_value, key, &descriptor)) {
         _ = object.ordinary_delete(rt, error_value, key);
     }
-    const getter = runtime_state.intrinsic(rt, .error_stack_getter);
+    const getter = switch (stack_capture(rt)) {
+        .absent => {
+            object.define_builtin_property(rt, error_value, key, value_module.undefined_value);
+            return;
+        },
+        .header_only => runtime_state.intrinsic(rt, .error_stack_header_getter),
+        .with_frame => runtime_state.intrinsic(rt, .error_stack_getter),
+    };
     const setter = runtime_state.intrinsic(rt, .error_stack_setter);
     object.define_accessor_with_attributes(rt, error_value, key, getter, setter, attribute.configurable);
 }
@@ -362,12 +419,17 @@ pub fn throw_invalid_argument_type(rt: *Runtime, name: []const u8, expected: []c
     var stack: MessageText = .empty;
     defer stack.deinit(runtime_state.system_allocator(rt));
 
-    append_text(rt, &stack, "TypeError [ERR_INVALID_ARG_TYPE]: ");
-    append_text(rt, &stack, message.items);
-    append_text(rt, &stack, stack_frame_line);
-    const stack_key = runtime_state.name_value(rt, .stack);
-    _ = object.ordinary_delete(rt, thrown, stack_key);
-    object.define_builtin_property(rt, thrown, stack_key, string.string_from_wtf8(rt, stack.items));
+    const capture = stack_capture(rt);
+    if (capture != .absent) {
+        append_text(rt, &stack, "TypeError [ERR_INVALID_ARG_TYPE]: ");
+        append_text(rt, &stack, message.items);
+        if (capture == .with_frame) {
+            append_text(rt, &stack, stack_frame_line);
+        }
+        const stack_key = runtime_state.name_value(rt, .stack);
+        _ = object.ordinary_delete(rt, thrown, stack_key);
+        object.define_builtin_property(rt, thrown, stack_key, string.string_from_wtf8(rt, stack.items));
+    }
     return runtime_state.throw_value(rt, thrown);
 }
 
