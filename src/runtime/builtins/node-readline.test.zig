@@ -12,7 +12,6 @@ const std = @import("std");
 const array = @import("../array.zig");
 const define = @import("define.zig");
 const function = @import("../function.zig");
-const node_abort = @import("node-abort.zig");
 const node_errors = @import("node-errors.zig");
 const node_readline = @import("node-readline.zig");
 const node_shared = @import("node-shared.zig");
@@ -2262,34 +2261,12 @@ test "input end, error, pause and resume follow node" {
 }
 
 //
-// Makes an AbortController from the real abort and event-target classes,
-// the way node-abort.test.zig makes them, with the runtime's TypeError
-// giving the abort module's DOMException and error constructors, since a
-// test runtime gives the readline tests no AbortController global.
+// Makes an AbortController from the real abort classes of node-abort.test.zig's
+// make_abort_state, since a test runtime gives the readline tests no AbortController global.
 //
 fn make_abort_controller(rt: *Runtime) !Value {
-    const event_state = try @import("node-event-target.test.zig").make_event_target_state(rt);
-    const type_error = runtime_state.intrinsic(rt, .type_error_constructor);
-    const event = try node_shared.state_get(rt, event_state, "Event");
-    const target = try node_shared.state_get(rt, event_state, "EventTarget");
-    const abort_state = node_shared.make_state(rt);
-    node_shared.state_set(rt, abort_state, "signals", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, abort_state, "controllers", try node_shared.make_weak_map(rt));
-    const symbol_global = try node_shared.read_global(rt, "Symbol");
-    const token = try function.call(rt, symbol_global, undefined_value, &.{text(rt, "kCreate")});
-    node_shared.state_set(rt, abort_state, "kCreate", token);
-    node_shared.state_set(rt, abort_state, "DOMException", type_error);
-    node_shared.state_set(rt, abort_state, "Event", event);
-    node_shared.state_set(rt, abort_state, "EventTarget", target);
-    try node_abort.set_trusted_event_init(rt, abort_state, try node_shared.state_get(rt, event_state, "kTrustEvent"));
-    node_shared.state_set(rt, abort_state, "ERR_ILLEGAL_CONSTRUCTOR", type_error);
-    node_shared.state_set(rt, abort_state, "ERR_INVALID_ARG_TYPE", type_error);
-    node_shared.state_set(rt, abort_state, "ERR_INVALID_THIS", type_error);
-    node_shared.state_set(rt, abort_state, "validateInteger", type_error);
-    const signal_class = try node_abort.create_abort_signal_class(rt, abort_state);
-    node_shared.state_set(rt, abort_state, "AbortSignal", signal_class);
-    const controller_class = try node_abort.create_abort_controller_class(rt, abort_state);
-    node_shared.state_set(rt, abort_state, "AbortController", controller_class);
+    const abort_state = try @import("node-abort.test.zig").make_abort_state(rt);
+    const controller_class = try node_shared.state_get(rt, abort_state, "AbortController");
     return function.construct(rt, controller_class, &.{}, controller_class);
 }
 

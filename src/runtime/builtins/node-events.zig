@@ -57,7 +57,7 @@ pub fn evaluate_events(rt: *Runtime, index: u64) Thrown!void {
         "genericNodeError",  "inspect",              "validateAbortSignal",
         "validateBoolean",   "validateFunction",     "validateInteger",
         "validateNumber",    "validateObject",       "validateString",
-        "ERR_INVALID_THIS",
+        "ERR_INVALID_THIS",  "kEnhanceStackBeforeInspector",
     };
     for (error_names) |name| {
         const value = try node_modules.dependency_export(rt, index, 0, name);
@@ -115,12 +115,14 @@ pub fn make_module_state(rt: *Runtime) Thrown!Value {
     node_shared.state_set(rt, state, "kRejection", rejection);
     node_shared.state_set(rt, state, "captureRejectionSymbol", rejection);
     const rest_descriptions = [_][]const u8{
-        "events.errorMonitor",             "events.maxEventTargetListeners",
-        "events.maxEventTargetListenersWarned", "nodejs.kFirstEventParam",
+        "events.errorMonitor",             "events.emitting",
+        "events.maxEventTargetListeners",  "events.maxEventTargetListenersWarned",
+        "nodejs.kFirstEventParam",
     };
     const rest_names = [_][]const u8{
-        "errorMonitor",          "kMaxEventTargetListeners",
-        "kMaxEventTargetListenersWarned", "kFirstEventParam",
+        "errorMonitor",                   "kEmitting",
+        "kMaxEventTargetListeners",       "kMaxEventTargetListenersWarned",
+        "kFirstEventParam",
     };
     for (rest_descriptions, rest_names) |description, name| {
         const made = symbol.create_symbol(rt, node_shared.text_value(rt, description));
@@ -206,8 +208,8 @@ pub fn create_event_emitter(rt: *Runtime, state: Value) Thrown!Value {
     const init = node_shared.make_plain_function(rt, init_body, "init", 1, state);
     node_shared.define_data(rt, emitter, "init", init, attribute.default_data);
     node_shared.state_set(rt, state, "init", init);
-    const wrapper = node_shared.make_plain_function(rt, once_wrapper_body, "onceWrapper", 0, state);
-    node_shared.state_set(rt, state, "onceWrapper", wrapper);
+    const enhance = node_shared.make_plain_function(rt, enhance_stack_trace_body, "enhanceStackTrace", 2, state);
+    node_shared.state_set(rt, state, "enhanceStackTrace", enhance);
     _ = define_plain_method(rt, prototype, "setMaxListeners", set_max_listeners_method, 1, state);
     _ = define_plain_method(rt, prototype, "getMaxListeners", get_max_listeners_method, 0, state);
     _ = define_plain_method(rt, prototype, "emit", emit_method, 1, state);
@@ -1119,16 +1121,15 @@ pub fn update_default_max_listeners(rt: *Runtime, state: Value, value: Value) Th
 }
 
 //
-// Returns the maximum number of listeners `emitter` takes before node warns: its own
-// _maxListeners, or the module's default when it holds undefined.
+// _getMaxListeners(that): that._maxListeners, or EventEmitter.defaultMaxListeners when it
+// is undefined, reading _maxListeners twice as node's does.
 //
-pub fn emitter_max_listeners(rt: *Runtime, state: Value, emitter: Value) Thrown!Value {
+pub fn get_max_listeners_of(rt: *Runtime, state: Value, that: Value) Thrown!Value {
     assert(value_module.is_object(state));
-    const own = try get_named(rt, emitter, "_maxListeners");
-    if (own == undefined_value) {
-        return node_shared.state_get(rt, state, "defaultMaxListeners");
+    if ((try get_named(rt, that, "_maxListeners")) == undefined_value) {
+        return get_named(rt, try node_shared.state_get(rt, state, "EventEmitter"), "defaultMaxListeners");
     }
-    return own;
+    return get_named(rt, that, "_maxListeners");
 }
 
 //
@@ -1464,16 +1465,18 @@ pub fn get_max_listeners_method(rt: *Runtime, call: *const NativeCall) Thrown!Va
     const state = node_shared.state_of(call);
     const made = try node_shared.begin_construct(rt, call);
     const this = effective_this(made, call.this);
-    const most = try emitter_max_listeners(rt, state, this);
+    const most = try get_max_listeners_of(rt, state, this);
     return node_shared.finish_construct(made, most);
 }
 
 //
-// emit(type, ...args): runs the listeners of `type` on this emitter with the
-// arguments and returns whether any ran. An "error" event with no error listener
-// throws the error, or an ERR_UNHANDLED_ERROR holding it, after the errorMonitor
-// listeners have run. A listener returning a promise-like value has its rejection
-// captured when the emitter captures rejections.
+// EventEmitter.prototype.emit(type, ...args): runs the listeners of `type` with the
+// arguments and returns whether there were any. An 'error' event first emits
+// kErrorMonitor with the same arguments, and with no 'error' listener throws
+// getUnhandledErrorException's error. A listener array is counted as emitting in
+// handler[kEmitting] while its listeners run, read live, so a listener added or taken off
+// meanwhile goes to a copy (ensureMutableListenerArray) and this emit does not see it.
+// A listener's promise-like result goes to addCatch.
 //
 pub fn emit_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(call.callee));
@@ -1489,68 +1492,71 @@ pub fn emit_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     var do_error = operators.strictly_equal(rt, event_type, node_shared.text_value(rt, "error"));
     const events = try get_named(rt, this, "_events");
     if (events != undefined_value) {
+        if (do_error and (try get_symbol(rt, state, events, "errorMonitor")) != undefined_value) {
+            try emit_spread(rt, this, try node_shared.state_get(rt, state, "errorMonitor"), args);
+        }
+        // doError &&= events.error === undefined;
         if (do_error) {
-            const monitor = try get_symbol(rt, state, events, "errorMonitor");
-            if (monitor != undefined_value) {
-                const monitor_symbol = try node_shared.state_get(rt, state, "errorMonitor");
-                try emit_spread(rt, this, monitor_symbol, args);
-            }
+            do_error = (try get_named(rt, events, "error")) == undefined_value;
         }
-        if (do_error) {
-            const error_listeners = try get_named(rt, events, "error");
-            if (error_listeners != undefined_value) {
-                do_error = false;
-            }
-        }
-    } else {
-        if (!do_error) {
-            return node_shared.finish_construct(made, value_module.false_value);
-        }
+    } else if (!do_error) {
+        return node_shared.finish_construct(made, value_module.false_value);
     }
     if (do_error) {
-        try throw_unhandled_error(rt, state, rest);
-        unreachable;
+        const er = try get_unhandled_error_exception(rt, state, this, rest);
+        return runtime_state.throw_value(rt, er); // Unhandled 'error' event
     }
-    const key = try conversions.to_property_key(rt, event_type);
-    const handler = try get_key(rt, events, key);
+    const handler = try get_key(rt, events, try conversions.to_property_key(rt, event_type));
     if (handler == undefined_value) {
         return node_shared.finish_construct(made, value_module.false_value);
     }
     if (node_shared.is_function_value(rt, handler)) {
-        const result = try node_shared.call_method(rt, handler, "apply", &.{ this, args });
-        if (!value_module.is_nullish(result)) {
+        const result = try function.call(rt, handler, this, rest);
+        if (result != undefined_value and result != value_module.null_value) {
             try add_catch(rt, state, this, result, event_type, args);
         }
     } else {
-        const listeners = try node_shared.call_method(rt, handler, "slice", &.{});
-        var index: u64 = 0;
-        while (true) {
-            const length = try get_named(rt, listeners, "length");
-            const below = try operators.compare(
-                rt,
-                .less,
-                value_module.from_number(@floatFromInt(index)),
-                length,
-            );
-            if (!below) {
-                break;
-            }
-            const index_value = value_module.from_number(@floatFromInt(index));
-            const index_key = try conversions.to_property_key(rt, index_value);
-            const listener = try get_key(rt, listeners, index_key);
-            const result = try node_shared.call_method(rt, listener, "apply", &.{ this, args });
-            if (!value_module.is_nullish(result)) {
-                try add_catch(rt, state, this, result, event_type, args);
-            }
-            index += 1;
+        try set_symbol(rt, state, handler, "kEmitting", try operators.step_numeric(rt, try get_symbol(rt, state, handler, "kEmitting"), 1));
+        const outcome = emit_each(rt, state, this, handler, event_type, rest, args);
+        // finally { handler[kEmitting]--; }
+        var thrown: ?Value = null;
+        if (outcome) |_| {} else |_| {
+            thrown = promise.take_exception(rt);
+        }
+        try set_symbol(rt, state, handler, "kEmitting", try operators.step_numeric(rt, try get_symbol(rt, state, handler, "kEmitting"), -1));
+        if (thrown) |value| {
+            return runtime_state.throw_value(rt, value);
         }
     }
     return node_shared.finish_construct(made, value_module.true_value);
 }
 
 //
+// The loop of emit over a listener array: `for (let i = 0; i < handler.length; ++i)`, each
+// listener read and called with ReflectApply as the loop reaches it.
+//
+pub fn emit_each(
+    rt: *Runtime,
+    state: Value,
+    this: Value,
+    handler: Value,
+    event_type: Value,
+    rest: []const Value,
+    args: Value,
+) Thrown!void {
+    var index: f64 = 0;
+    while (try operators.compare(rt, .less, value_module.from_number(index), try get_named(rt, handler, "length"))) : (index += 1) {
+        const listener = try get_key(rt, handler, try conversions.to_property_key(rt, value_module.from_number(index)));
+        const result = try function.call(rt, listener, this, rest);
+        if (result != undefined_value and result != value_module.null_value) {
+            try add_catch(rt, state, this, result, event_type, args);
+        }
+    }
+}
+
+//
 // Emits `type` on `emitter` with the arguments in `args` spread into the call,
-// through the emitter's own emit method, as the errorMonitor emit did.
+// through the emitter's own emit method, as `this.emit(kErrorMonitor, ...args)` does.
 //
 pub fn emit_spread(rt: *Runtime, emitter: Value, event_type: Value, args: Value) Thrown!void {
     assert(value_module.is_object(args));
@@ -1565,40 +1571,125 @@ pub fn emit_spread(rt: *Runtime, emitter: Value, event_type: Value, args: Value)
 }
 
 //
-// Throws an unhandled "error" event's argument: the error itself when it is an
-// Error, and otherwise an ERR_UNHANDLED_ERROR of its inspected form, holding the
-// argument as its context. The inspect call's own throw gives the argument as the
-// form instead.
+// getUnhandledErrorException(ee, args): an Error argument itself, given a
+// [kEnhanceStackBeforeInspector] function, enhanceStackTrace bound to the emitter, the
+// error and a stack captured here, for the fatal exception printer; any other argument in
+// an ERR_UNHANDLED_ERROR of its inspected form (or the argument itself when inspect
+// throws), holding the argument as its context.
 //
-pub fn throw_unhandled_error(rt: *Runtime, state: Value, rest: []const Value) Thrown!void {
+pub fn get_unhandled_error_exception(rt: *Runtime, state: Value, ee: Value, rest: []const Value) Thrown!Value {
     assert(value_module.is_object(state));
-    var error_value = undefined_value;
+    var er = undefined_value;
     if (rest.len > 0) {
-        error_value = rest[0];
+        er = rest[0];
     }
-    const error_global = try node_shared.read_global(rt, "Error");
-    if (try operators.instance_of(rt, error_value, error_global)) {
-        return runtime_state.throw_value(rt, error_value);
+    if (try operators.instance_of(rt, er, runtime_state.intrinsic(rt, .error_constructor))) {
+        enhance_error(rt, state, ee, er) catch {
+            // Continue regardless of error.
+            _ = promise.take_exception(rt);
+        };
+        return er;
     }
+    var stringified = er;
     const inspect = try node_shared.state_get(rt, state, "inspect");
-    var shown = error_value;
-    const inspected = function.call(rt, inspect, undefined_value, &.{error_value});
-    if (inspected) |value| {
-        shown = value;
+    if (function.call(rt, inspect, undefined_value, &.{er})) |value| {
+        stringified = value;
     } else |_| {
         _ = promise.take_exception(rt);
-        shown = error_value;
+        stringified = er;
     }
-    const constructor = try node_shared.state_get(rt, state, "ERR_UNHANDLED_ERROR");
-    const unhandled = try node_shared.make_node_error(rt, constructor, &.{shown});
-    try set_named(rt, unhandled, "context", error_value);
-    return runtime_state.throw_value(rt, unhandled);
+    const unhandled = try node_shared.make_node_error(rt, try node_shared.state_get(rt, state, "ERR_UNHANDLED_ERROR"), &.{stringified});
+    try set_named(rt, unhandled, "context", er);
+    return unhandled;
 }
 
 //
-// Adds `listener` for `type` on `target`, at the front when `prepend` is set,
-// emitting "newListener" first when the target listens for it and warning once when
-// the listener array passes the maximum, as node does. Returns the target.
+// The try block of getUnhandledErrorException for an Error: ErrorCaptureStackTrace(capture,
+// EventEmitter.prototype.emit), then ObjectDefineProperty(er, kEnhanceStackBeforeInspector,
+// { value: FunctionPrototypeBind(enhanceStackTrace, ee, er, capture), configurable: true }).
+//
+pub fn enhance_error(rt: *Runtime, state: Value, ee: Value, er: Value) Thrown!void {
+    const error_builtins = @import("error.zig");
+    const function_builtins = @import("function.zig");
+    const capture = object.create_plain_object(rt);
+    const emitter = try node_shared.state_get(rt, state, "EventEmitter");
+    const emit = try get_named(rt, try get_named(rt, emitter, "prototype"), "emit");
+    _ = try node_shared.call_primordial(rt, error_builtins.capture_stack_trace, runtime_state.intrinsic(rt, .error_constructor), &.{ capture, emit });
+    const enhance = try node_shared.state_get(rt, state, "enhanceStackTrace");
+    const bound = try node_shared.call_primordial(rt, function_builtins.bind, enhance, &.{ ee, er, capture });
+    var descriptor: object.PropertyDescriptor = .{
+        .value = bound,
+        .fields = object.descriptor_field.has_value | object.descriptor_field.has_configurable | object.descriptor_field.configurable,
+    };
+    const key = try node_shared.state_get(rt, state, "kEnhanceStackBeforeInspector");
+    if (!value_module.is_object(er) or !try object.define_own_property(rt, er, key, &descriptor)) {
+        return errors.throw_type_error_key(rt, "Cannot redefine property: ", key, "");
+    }
+}
+
+//
+// enhanceStackTrace(err, own), called with the emitter as this: err.stack, then
+// "\nEmitted 'error' event at:\n" (naming the emitter's constructor when it is not
+// EventEmitter), then the frames of `own`'s stack. node destructures `{ len, offset }`
+// from identicalSequenceRange's array result, so len is undefined and the frames shared
+// with err's stack are never folded; that is kept.
+//
+pub fn enhance_stack_trace_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const string_methods = @import("string-methods.zig");
+    const array_builtins = @import("array.zig");
+    const inspect_module = @import("../inspect.zig");
+    const made = try node_shared.begin_construct(rt, call);
+    const this = effective_this(made, call.this);
+    const err = argument(call, 0);
+    const own = argument(call, 1);
+    var ctor_info = node_shared.text_value(rt, "");
+    if (constructor_info(rt, this)) |info| {
+        ctor_info = info;
+    } else |_| {
+        // Continue regardless of error.
+        _ = promise.take_exception(rt);
+    }
+    const sep = try string.concat(rt, try string.concat(rt, node_shared.text_value(rt, "\nEmitted 'error' event"), ctor_info), node_shared.text_value(rt, " at:\n"));
+    const newline = node_shared.text_value(rt, "\n");
+    const one = value_module.from_number(1);
+    const err_split = try node_shared.call_primordial(rt, string_methods.split, try get_named(rt, err, "stack"), &.{newline});
+    const err_stack = try node_shared.call_primordial(rt, array_builtins.slice, err_split, &.{one});
+    const own_split = try node_shared.call_primordial(rt, string_methods.split, try get_named(rt, own, "stack"), &.{newline});
+    const own_stack = try node_shared.call_primordial(rt, array_builtins.slice, own_split, &.{one});
+    const range = try inspect_module.identical_sequence_range(rt, own_stack, err_stack);
+    const len = try get_named(rt, range, "len");
+    const offset = try get_named(rt, range, "offset");
+    if (try operators.compare(rt, .greater, len, value_module.from_number(0))) {
+        const start = try operators.add(rt, offset, one);
+        const count = try operators.numeric(rt, .subtract, len, value_module.from_number(2));
+        _ = try node_shared.call_primordial(rt, array_builtins.splice, own_stack, &.{ start, count, node_shared.text_value(rt, "    [... lines matching original stack trace ...]") });
+    }
+    const joined = try node_shared.call_primordial(rt, array_builtins.join, own_stack, &.{newline});
+    const head = try operators.add(rt, try get_named(rt, err, "stack"), sep);
+    return node_shared.finish_construct(made, try operators.add(rt, head, joined));
+}
+
+//
+// The try block of enhanceStackTrace: ` on ${name} instance` for this.constructor's name
+// when it is not 'EventEmitter', and '' otherwise.
+//
+pub fn constructor_info(rt: *Runtime, this: Value) Thrown!Value {
+    const constructor = try get_key(rt, this, runtime_state.name_value(rt, .constructor));
+    const name = try get_named(rt, constructor, "name");
+    if (operators.strictly_equal(rt, name, node_shared.text_value(rt, "EventEmitter"))) {
+        return node_shared.text_value(rt, "");
+    }
+    const shown = try conversions.to_string(rt, name);
+    return string.concat(rt, try string.concat(rt, node_shared.text_value(rt, " on "), shown), node_shared.text_value(rt, " instance"));
+}
+
+//
+// _addListener(target, type, listener, prepend): checks the listener, makes the events
+// object on the first listener, emits 'newListener' first when there is one (reading
+// _events again, as a newListener listener may replace it), stores one listener as
+// itself and two or more as an array counted by kEmitting, made mutable before a
+// listener goes into it, and warns once when the array passes _getMaxListeners. Returns
+// the target.
 //
 pub fn add_listener_internal(
     rt: *Runtime,
@@ -1612,63 +1703,98 @@ pub fn add_listener_internal(
     try check_listener(rt, state, listener);
     var events = try get_named(rt, target, "_events");
     var existing = undefined_value;
-    var have_existing = false;
     if (events == undefined_value) {
         events = object.create_object(rt, value_module.null_value);
         try set_named(rt, target, "_events", events);
         try set_named(rt, target, "_eventsCount", value_module.from_number(0));
     } else {
-        const new_listeners = try get_named(rt, events, "newListener");
-        if (new_listeners != undefined_value) {
+        if ((try get_named(rt, events, "newListener")) != undefined_value) {
             var shown = try get_named(rt, listener, "listener");
             if (value_module.is_nullish(shown)) {
                 shown = listener;
             }
-            const name = node_shared.text_value(rt, "newListener");
-            _ = try node_shared.call_method(rt, target, "emit", &.{ name, event_type, shown });
+            _ = try node_shared.call_method(rt, target, "emit", &.{ node_shared.text_value(rt, "newListener"), event_type, shown });
             events = try get_named(rt, target, "_events");
         }
-        const key = try conversions.to_property_key(rt, event_type);
-        existing = try get_key(rt, events, key);
-        have_existing = true;
+        existing = try get_key(rt, events, try conversions.to_property_key(rt, event_type));
     }
-    if (!have_existing or existing == undefined_value) {
-        const key = try conversions.to_property_key(rt, event_type);
-        try set_key(rt, events, key, listener);
-        const count = try get_named(rt, target, "_eventsCount");
-        const stepped = try operators.step_numeric(rt, count, 1);
-        try set_named(rt, target, "_eventsCount", stepped);
+    if (existing == undefined_value) {
+        try set_key(rt, events, try conversions.to_property_key(rt, event_type), listener);
+        try set_named(rt, target, "_eventsCount", try operators.step_numeric(rt, try get_named(rt, target, "_eventsCount"), 1));
         return target;
     }
-    var list = existing;
     if (node_shared.is_function_value(rt, existing)) {
         var pair: [2]Value = .{ existing, listener };
         if (prepend) {
             pair = .{ listener, existing };
         }
-        list = try array_of(rt, &pair);
-        const key = try conversions.to_property_key(rt, event_type);
-        try set_key(rt, events, key, list);
+        existing = try array_of(rt, &pair);
+        try set_symbol(rt, state, existing, "kEmitting", value_module.from_number(0));
+        try set_key(rt, events, try conversions.to_property_key(rt, event_type), existing);
     } else {
+        existing = try ensure_mutable_listener_array(rt, state, events, event_type, existing);
         if (prepend) {
             _ = try node_shared.call_method(rt, existing, "unshift", &.{listener});
         } else {
             _ = try node_shared.call_method(rt, existing, "push", &.{listener});
         }
     }
-    const most = try emitter_max_listeners(rt, state, target);
-    const over_zero = try operators.compare(rt, .greater, most, value_module.from_number(0));
-    if (over_zero) {
-        const length = try get_named(rt, list, "length");
-        const over = try operators.compare(rt, .greater, length, most);
-        if (over) {
-            const warned = try get_named(rt, list, "warned");
-            if (!conversions.to_boolean(warned)) {
-                try warn_max_listeners_exceeded(rt, state, target, event_type, list, most);
-            }
-        }
+    const m = try get_max_listeners_of(rt, state, target);
+    if (try operators.compare(rt, .greater, m, value_module.from_number(0)) and
+        try operators.compare(rt, .greater, try get_named(rt, existing, "length"), m) and
+        !conversions.to_boolean(try get_named(rt, existing, "warned")))
+    {
+        try warn_max_listeners_exceeded(rt, state, target, event_type, existing, m);
     }
     return target;
+}
+
+//
+// arrayClone(arr): a new array of arr's entries, written out for two to six entries and
+// made by ArrayPrototypeSlice otherwise, as node's is.
+//
+pub fn array_clone(rt: *Runtime, arr: Value) Thrown!Value {
+    const array_builtins = @import("array.zig");
+    const length = try get_named(rt, arr, "length");
+    if (value_module.is_number(length)) {
+        const count = value_module.to_number_unchecked(length);
+        if (count == 2 or count == 3 or count == 4 or count == 5 or count == 6) {
+            var entries: [6]Value = undefined;
+            const used: usize = @intFromFloat(count);
+            for (entries[0..used], 0..) |*entry, position| {
+                entry.* = try get_key(rt, arr, object.index_key(@intCast(position)));
+            }
+            return array_of(rt, entries[0..used]);
+        }
+    }
+    return node_shared.call_primordial(rt, array_builtins.slice, arr, &.{});
+}
+
+//
+// cloneEventListenerArray(arr): arrayClone's copy, counted as not emitting, keeping
+// arr's warned mark.
+//
+pub fn clone_event_listener_array(rt: *Runtime, state: Value, arr: Value) Thrown!Value {
+    const copy = try array_clone(rt, arr);
+    try set_symbol(rt, state, copy, "kEmitting", value_module.from_number(0));
+    if (conversions.to_boolean(try get_named(rt, arr, "warned"))) {
+        try set_named(rt, copy, "warned", value_module.true_value);
+    }
+    return copy;
+}
+
+//
+// ensureMutableListenerArray(events, type, handler): a copy put in events[type] when
+// handler is being emitted, so the emit in progress keeps the listeners it started with;
+// handler itself otherwise.
+//
+pub fn ensure_mutable_listener_array(rt: *Runtime, state: Value, events: Value, event_type: Value, handler: Value) Thrown!Value {
+    if (try operators.compare(rt, .greater, try get_symbol(rt, state, handler, "kEmitting"), value_module.from_number(0))) {
+        const copy = try clone_event_listener_array(rt, state, handler);
+        try set_key(rt, events, try conversions.to_property_key(rt, event_type), copy);
+        return copy;
+    }
+    return handler;
 }
 
 //
@@ -1754,58 +1880,43 @@ pub fn prepend_listener_method(rt: *Runtime, call: *const NativeCall) Thrown!Val
 }
 
 //
-// Runs the bound once wrapper: on its first call it takes itself off the target,
-// marks itself fired and runs the listener with the target as `this` and the call's
-// arguments, reading each from the state object it was bound to. Later calls return
-// undefined.
-//
-pub fn once_wrapper_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    assert(value_module.is_object(call.callee));
-    const made = try node_shared.begin_construct(rt, call);
-    const this = effective_this(made, call.this);
-    const fired = try get_named(rt, this, "fired");
-    if (conversions.to_boolean(fired)) {
-        return node_shared.finish_construct(made, undefined_value);
-    }
-    const target = try get_named(rt, this, "target");
-    const remove = try get_named(rt, target, "removeListener");
-    const event_type = try get_named(rt, this, "type");
-    const wrapped = try get_named(rt, this, "wrapFn");
-    _ = try function.call(rt, remove, target, &.{ event_type, wrapped });
-    try set_named(rt, this, "fired", value_module.true_value);
-    const listener = try get_named(rt, this, "listener");
-    const apply = try get_named(rt, listener, "apply");
-    const args = try array_of(rt, call.arguments);
-    const again = try get_named(rt, this, "target");
-    const result = try function.call(rt, apply, listener, &.{ again, args });
-    return node_shared.finish_construct(made, result);
-}
-
-//
-// Wraps `listener` for `type` on `target` in the bound once wrapper: a bound
-// function named "bound onceWrapper" of length zero, holding the listener as its
-// listener property, which removes itself before running the listener once.
+// _onceWrap(target, type, listener): the function `wrapper`, which on its first call marks
+// itself fired, takes itself off the target and runs the listener on the target with its
+// arguments, and does nothing after; wrapper.listener is the listener. The closure's
+// variables live in its state.
 //
 pub fn once_wrap(
     rt: *Runtime,
-    state: Value,
     target: Value,
     event_type: Value,
     listener: Value,
 ) Thrown!Value {
-    assert(value_module.is_object(state));
-    const held = object.create_plain_object(rt);
-    node_shared.define_data(rt, held, "fired", value_module.false_value, attribute.default_data);
-    node_shared.define_data(rt, held, "wrapFn", undefined_value, attribute.default_data);
-    node_shared.define_data(rt, held, "target", target, attribute.default_data);
-    node_shared.define_data(rt, held, "type", event_type, attribute.default_data);
-    node_shared.define_data(rt, held, "listener", listener, attribute.default_data);
-    const wrapper = try node_shared.state_get(rt, state, "onceWrapper");
-    const wrapped = try node_shared.call_method(rt, wrapper, "bind", &.{held});
-    try set_named(rt, wrapped, "listener", listener);
-    try set_named(rt, held, "wrapFn", wrapped);
-    assert(value_module.is_object(wrapped));
-    return wrapped;
+    const held = node_shared.make_state(rt);
+    node_shared.state_set(rt, held, "fired", value_module.false_value);
+    node_shared.state_set(rt, held, "target", target);
+    node_shared.state_set(rt, held, "type", event_type);
+    node_shared.state_set(rt, held, "listener", listener);
+    const wrapper = node_shared.make_plain_function(rt, once_wrapper_body, "wrapper", 0, held);
+    node_shared.state_set(rt, held, "wrapper", wrapper);
+    try set_named(rt, wrapper, "listener", listener);
+    return wrapper;
+}
+
+//
+// function wrapper(...args) of _onceWrap: if (fired) return; fired = true;
+// target.removeListener(type, wrapper); return ReflectApply(listener, target, args).
+//
+pub fn once_wrapper_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const held = node_shared.state_of(call);
+    const made = try node_shared.begin_construct(rt, call);
+    if (try node_shared.state_get(rt, held, "fired") == value_module.true_value) {
+        return node_shared.finish_construct(made, undefined_value);
+    }
+    node_shared.state_set(rt, held, "fired", value_module.true_value);
+    const target = try node_shared.state_get(rt, held, "target");
+    _ = try node_shared.call_method(rt, target, "removeListener", &.{ try node_shared.state_get(rt, held, "type"), try node_shared.state_get(rt, held, "wrapper") });
+    const result = try function.call(rt, try node_shared.state_get(rt, held, "listener"), target, call.arguments);
+    return node_shared.finish_construct(made, result);
 }
 
 //
@@ -1820,7 +1931,7 @@ pub fn once_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const this = effective_this(made, call.this);
     const listener = argument(call, 1);
     try check_listener(rt, state, listener);
-    const wrapped = try once_wrap(rt, state, this, argument(call, 0), listener);
+    const wrapped = try once_wrap(rt, this, argument(call, 0), listener);
     _ = try node_shared.call_method(rt, this, "on", &.{ argument(call, 0), wrapped });
     return node_shared.finish_construct(made, this);
 }
@@ -1837,17 +1948,20 @@ pub fn prepend_once_listener_method(rt: *Runtime, call: *const NativeCall) Throw
     const this = effective_this(made, call.this);
     const listener = argument(call, 1);
     try check_listener(rt, state, listener);
-    const wrapped = try once_wrap(rt, state, this, argument(call, 0), listener);
+    const wrapped = try once_wrap(rt, this, argument(call, 0), listener);
     const name = "prependListener";
     _ = try node_shared.call_method(rt, this, name, &.{ argument(call, 0), wrapped });
     return node_shared.finish_construct(made, this);
 }
 
 //
-// removeListener(type, listener): takes the last matching `listener` for `type` off
-// this emitter, emitting "removeListener" when the emitter listens for it and the
-// removal is not the last event or in the mode init marks, and returns the emitter.
-// The off method is this same function.
+// EventEmitter.prototype.removeListener(type, listener): takes the listener (or a once
+// wrapper of it) off. A lone listener lowers _eventsCount, leaves the key undefined in
+// shape mode, resets _events at zero or deletes the key, then emits 'removeListener' when
+// the events object it read listens for it. In an array, made mutable first, the last
+// matching entry goes, the array gives way to its one remaining listener, and
+// 'removeListener' is emitted for listener.listener || listener. The off method is this
+// same function.
 //
 pub fn remove_listener_method(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     assert(value_module.is_object(call.callee));
@@ -1861,111 +1975,79 @@ pub fn remove_listener_method(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     if (events == undefined_value) {
         return node_shared.finish_construct(made, this);
     }
-    const key = try conversions.to_property_key(rt, event_type);
-    const list = try get_key(rt, events, key);
+    var list = try get_key(rt, events, try conversions.to_property_key(rt, event_type));
     if (list == undefined_value) {
         return node_shared.finish_construct(made, this);
     }
-    var single = list == listener;
-    if (!single) {
-        const wrapped_listener = try get_named(rt, list, "listener");
-        single = wrapped_listener == listener;
-    }
-    if (single) {
-        try remove_single_listener(rt, state, this, events, event_type, list, listener);
-        return node_shared.finish_construct(made, this);
-    }
-    if (node_shared.is_function_value(rt, list)) {
-        return node_shared.finish_construct(made, this);
-    }
-    const position = try find_listener_position(rt, list, listener);
-    if (position < 0) {
-        return node_shared.finish_construct(made, this);
-    }
-    if (position == 0) {
-        _ = try node_shared.call_method(rt, list, "shift", &.{});
-    } else {
-        const at = value_module.from_number(position);
-        _ = try node_shared.call_method(rt, list, "splice", &.{ at, value_module.from_number(1) });
-    }
-    const length = try get_named(rt, list, "length");
-    if (length == value_module.from_number(1)) {
-        const first = try get_key(rt, list, object.index_key(0));
-        const again = try conversions.to_property_key(rt, event_type);
-        try set_key(rt, events, again, first);
-    }
-    const remove_listeners = try get_named(rt, events, "removeListener");
-    if (remove_listeners != undefined_value) {
-        const name = node_shared.text_value(rt, "removeListener");
-        _ = try node_shared.call_method(rt, this, "emit", &.{ name, event_type, listener });
+    if (list == listener or (try get_named(rt, list, "listener")) == listener) {
+        try set_named(rt, this, "_eventsCount", try operators.numeric(rt, .subtract, try get_named(rt, this, "_eventsCount"), value_module.from_number(1)));
+        if (conversions.to_boolean(try get_symbol(rt, state, this, "kShapeMode"))) {
+            try set_key(rt, events, try conversions.to_property_key(rt, event_type), undefined_value);
+        } else if (operators.strictly_equal(rt, try get_named(rt, this, "_eventsCount"), value_module.from_number(0))) {
+            try set_named(rt, this, "_events", object.create_object(rt, value_module.null_value));
+        } else {
+            try delete_key(rt, events, try conversions.to_property_key(rt, event_type));
+        }
+        if ((try get_named(rt, events, "removeListener")) != undefined_value) {
+            var shown = try get_named(rt, list, "listener");
+            if (!conversions.to_boolean(shown)) {
+                shown = listener;
+            }
+            _ = try node_shared.call_method(rt, this, "emit", &.{ node_shared.text_value(rt, "removeListener"), event_type, shown });
+        }
+    } else if (!node_shared.is_function_value(rt, list)) {
+        list = try ensure_mutable_listener_array(rt, state, events, event_type, list);
+        const position = try find_listener_position(rt, list, listener);
+        if (position < 0) {
+            return node_shared.finish_construct(made, this);
+        }
+        if (position == 0) {
+            _ = try node_shared.call_method(rt, list, "shift", &.{});
+        } else {
+            try splice_one(rt, list, position);
+        }
+        if (operators.strictly_equal(rt, try get_named(rt, list, "length"), value_module.from_number(1))) {
+            const first = try get_key(rt, list, object.index_key(0));
+            try set_key(rt, events, try conversions.to_property_key(rt, event_type), first);
+        }
+        if ((try get_named(rt, events, "removeListener")) != undefined_value) {
+            var shown = try get_named(rt, listener, "listener");
+            if (!conversions.to_boolean(shown)) {
+                shown = listener;
+            }
+            _ = try node_shared.call_method(rt, this, "emit", &.{ node_shared.text_value(rt, "removeListener"), event_type, shown });
+        }
     }
     return node_shared.finish_construct(made, this);
 }
 
 //
-// Removes the one listener `list` holds for `type` from `events` on `this`:
-// decrementing the count, then clearing the entry in the mode init marks, resetting
-// the events object when the count reaches zero, or deleting the entry and emitting
-// "removeListener" when the emitter listens for it.
+// spliceOne(list, index) of lib/internal/util.js: moves each later entry down one and pops
+// the last, `for (; index + 1 < list.length; index++) list[index] = list[index + 1];
+// list.pop();`.
 //
-pub fn remove_single_listener(
-    rt: *Runtime,
-    state: Value,
-    this: Value,
-    events: Value,
-    event_type: Value,
-    list: Value,
-    listener: Value,
-) Thrown!void {
-    assert(value_module.is_object(state));
-    const count = try get_named(rt, this, "_eventsCount");
-    const stepped = try operators.numeric(rt, .subtract, count, value_module.from_number(1));
-    try set_named(rt, this, "_eventsCount", stepped);
-    const marked = try get_symbol(rt, state, this, "kShapeMode");
-    if (conversions.to_boolean(marked)) {
-        const key = try conversions.to_property_key(rt, event_type);
-        try set_key(rt, events, key, undefined_value);
-        return;
+pub fn splice_one(rt: *Runtime, list: Value, start: f64) Thrown!void {
+    var index = start;
+    while (try operators.compare(rt, .less, value_module.from_number(index + 1), try get_named(rt, list, "length"))) : (index += 1) {
+        const next = try get_key(rt, list, try conversions.to_property_key(rt, value_module.from_number(index + 1)));
+        try set_key(rt, list, try conversions.to_property_key(rt, value_module.from_number(index)), next);
     }
-    const current = try get_named(rt, this, "_eventsCount");
-    if (current == value_module.from_number(0)) {
-        const empty = object.create_object(rt, value_module.null_value);
-        try set_named(rt, this, "_events", empty);
-        return;
-    }
-    const key = try conversions.to_property_key(rt, event_type);
-    try delete_key(rt, events, key);
-    const remove_listeners = try get_named(rt, events, "removeListener");
-    if (conversions.to_boolean(remove_listeners)) {
-        var shown = try get_named(rt, list, "listener");
-        if (!conversions.to_boolean(shown)) {
-            shown = listener;
-        }
-        const name = node_shared.text_value(rt, "removeListener");
-        _ = try node_shared.call_method(rt, this, "emit", &.{ name, event_type, shown });
-    }
+    _ = try node_shared.call_method(rt, list, "pop", &.{});
 }
 
 //
-// Returns the position of the last entry of `list` that is `listener` or wraps it,
-// or -1 when no entry matches, reading the list from the end as the JavaScript loop
-// did.
+// The loop of removeListener over a listener array: the position of the last entry that is
+// `listener` or wraps it, from `list.length - 1` down, or -1.
 //
 pub fn find_listener_position(rt: *Runtime, list: Value, listener: Value) Thrown!f64 {
     const length = try get_named(rt, list, "length");
     const start = try operators.numeric(rt, .subtract, length, value_module.from_number(1));
     var index = try conversions.to_number(rt, start);
-    while (index >= 0) {
-        const key = try conversions.to_property_key(rt, value_module.from_number(index));
-        const entry = try get_key(rt, list, key);
-        if (entry == listener) {
+    while (index >= 0) : (index -= 1) {
+        const entry = try get_key(rt, list, try conversions.to_property_key(rt, value_module.from_number(index)));
+        if (entry == listener or (try get_named(rt, entry, "listener")) == listener) {
             return index;
         }
-        const wrapped = try get_named(rt, entry, "listener");
-        if (wrapped == listener) {
-            return index;
-        }
-        index -= 1;
     }
     return -1;
 }
@@ -2366,7 +2448,7 @@ pub fn get_max_listeners_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     const made = try node_shared.begin_construct(rt, call);
     const target = argument(call, 0);
     if (try optional_is_function(rt, target, "getMaxListeners")) {
-        const most = try emitter_max_listeners(rt, state, target);
+        const most = try get_max_listeners_of(rt, state, target);
         return node_shared.finish_construct(made, most);
     }
     if (!value_module.is_nullish(target)) {

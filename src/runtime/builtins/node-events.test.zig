@@ -382,6 +382,7 @@ fn make_events(rt: *Runtime) !Value {
         const made = node_shared.make_plain_function(rt, validator.body, validator.name, 2, state);
         node_shared.state_set(rt, state, validator.name, made);
     }
+    node_shared.state_set(rt, state, "kEnhanceStackBeforeInspector", symbol.create_symbol(rt, text(rt, "kEnhanceStackBeforeInspector")));
     const emitter = try node_events.create_events(rt, state);
     const is_target = node_shared.make_plain_function(rt, is_event_target_body, "isEventTarget", 1, state);
     const events_key = symbol.create_symbol(rt, text(rt, "kEvents"));
@@ -899,7 +900,7 @@ test "newListener and removeListener events run around changes" {
     const wrapper = try node_shared.array_at(rt, raw, 0);
     try testing.expect(wrapper != listener);
     try testing.expectEqual(listener, try property(rt, wrapper, "listener"));
-    try expect_name_length(rt, wrapper, "bound onceWrapper", 0);
+    try expect_name_length(rt, wrapper, "wrapper", 0);
     _ = try call_method(rt, emitter, "emit", &.{text(rt, "go")});
     try testing.expectEqual(@as(u64, 1), try call_count(rt, listener));
     try testing.expectEqual(@as(u64, 1), try call_count(rt, removed));
@@ -988,11 +989,11 @@ test "removeAllListeners emits removeListener for each removal" {
     try testing.expectEqual(@as(u64, 0), try node_shared.array_length(rt, names));
 }
 
-test "the marked mode keeps a removed entry and skips the removeListener event" {
+test "the marked mode keeps a removed entry and still emits removeListener" {
     //
     // An emitter whose init ran twice holds the marked mode, so removing its only
-    // listener of a type leaves the entry undefined instead of deleting it and
-    // emits no removeListener, and removeAllListeners clears the mark.
+    // listener of a type leaves the entry undefined instead of deleting it, emitting
+    // removeListener as node v26 does, and removeAllListeners clears the mark.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -1008,7 +1009,7 @@ test "the marked mode keeps a removed entry and skips the removeListener event" 
     const listener = make_recorder(rt, "listener");
     _ = try call_method(rt, emitter, "on", &.{ text(rt, "go"), listener });
     _ = try call_method(rt, emitter, "removeListener", &.{ text(rt, "go"), listener });
-    try testing.expectEqual(@as(u64, 0), try call_count(rt, removed));
+    try testing.expectEqual(@as(u64, 1), try call_count(rt, removed));
     const events = try property(rt, emitter, "_events");
     var descriptor: object.PropertyDescriptor = .{};
     const key = define.key_of(rt, "go");
@@ -2091,4 +2092,214 @@ test "EventEmitterAsyncResource validation and private member errors" {
         referencing,
     );
     try testing.expect(value_module.is_object(direct));
+}
+
+//
+// A listener that adds `recorder` for "go" on the emitter it was called on and takes off
+// the listener in its state's "remove" entry, for the tests of a listener array changed
+// while it is emitted.
+//
+fn change_during_emit(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
+    const held = node_shared.state_of(call);
+    _ = try node_shared.call_method(rt, call.this, "on", &.{ text(rt, "go"), try node_shared.state_get(rt, held, "add") });
+    _ = try node_shared.call_method(rt, call.this, "removeListener", &.{ text(rt, "go"), try node_shared.state_get(rt, held, "remove") });
+    return undefined_value;
+}
+
+test "a listener array changed while it is emitted is copied, and the emit runs the listeners it started with" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_events(rt);
+    const emitter = try new_emitter(rt, state);
+    const second = make_recorder(rt, "second");
+    const added = make_recorder(rt, "added");
+    const held = node_shared.make_state(rt);
+    node_shared.state_set(rt, held, "add", added);
+    node_shared.state_set(rt, held, "remove", second);
+    const first = node_shared.make_plain_function(rt, change_during_emit, "first", 0, held);
+    _ = try call_method(rt, emitter, "on", &.{ text(rt, "go"), first });
+    _ = try call_method(rt, emitter, "on", &.{ text(rt, "go"), second });
+    const events = try property(rt, emitter, "_events");
+    const before = try property(rt, events, "go");
+    const emitting = try node_shared.state_get(rt, state, "kEmitting");
+    try testing.expectEqual(number(0), try object.get_property(rt, before, emitting));
+    _ = try call_method(rt, emitter, "emit", &.{text(rt, "go")});
+    // The second listener ran though the first took it off, and the added one did not.
+    try testing.expectEqual(@as(u64, 1), try call_count(rt, second));
+    try testing.expectEqual(@as(u64, 0), try call_count(rt, added));
+    const after = try property(rt, events, "go");
+    try testing.expect(after != before);
+    try testing.expectEqual(number(0), try object.get_property(rt, before, emitting));
+    try testing.expectEqual(number(0), try object.get_property(rt, after, emitting));
+    try testing.expectEqual(number(2), try property(rt, before, "length"));
+    try testing.expectEqual(number(2), try property(rt, after, "length"));
+}
+
+test "a listener that throws leaves the array counted as not emitting" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_events(rt);
+    const emitter = try new_emitter(rt, state);
+    const thrower = make_recorder(rt, "thrower");
+    set_throw(rt, thrower, text(rt, "broke"));
+    const later = make_recorder(rt, "later");
+    _ = try call_method(rt, emitter, "on", &.{ text(rt, "x"), thrower });
+    _ = try call_method(rt, emitter, "on", &.{ text(rt, "x"), later });
+    try testing.expectError(error.Thrown, call_method(rt, emitter, "emit", &.{text(rt, "x")}));
+    try testing.expect(string.equals_latin1(rt, promise.take_exception(rt), "broke"));
+    try testing.expectEqual(@as(u64, 0), try call_count(rt, later));
+    const list = try property(rt, try property(rt, emitter, "_events"), "x");
+    try testing.expectEqual(number(0), try object.get_property(rt, list, try node_shared.state_get(rt, state, "kEmitting")));
+    // Adding now goes into the same array.
+    _ = try call_method(rt, emitter, "on", &.{ text(rt, "x"), make_recorder(rt, "third") });
+    try testing.expectEqual(list, try property(rt, try property(rt, emitter, "_events"), "x"));
+}
+
+test "arrayClone, cloneEventListenerArray and ensureMutableListenerArray copy as node's do" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_events(rt);
+    var lengths = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    for (&lengths) |length| {
+        const source = node_shared.make_array(rt);
+        var index: u32 = 0;
+        while (index < length) : (index += 1) {
+            _ = try node_shared.array_push(rt, source, number(@floatFromInt(index * 10)));
+        }
+        const copy = try node_events.array_clone(rt, source);
+        try testing.expect(copy != source);
+        try testing.expectEqual(number(@floatFromInt(length)), try property(rt, copy, "length"));
+        if (length > 0) {
+            try testing.expectEqual(number(@floatFromInt((length - 1) * 10)), try node_shared.array_at(rt, copy, length - 1));
+        }
+    }
+    const warned = node_shared.make_array(rt);
+    _ = try node_shared.array_push(rt, warned, number(1));
+    try node_events.set_named(rt, warned, "warned", value_module.true_value);
+    const emitting = try node_shared.state_get(rt, state, "kEmitting");
+    try object.set_property(rt, warned, emitting, number(2));
+    const cloned = try node_events.clone_event_listener_array(rt, state, warned);
+    try testing.expectEqual(value_module.true_value, try property(rt, cloned, "warned"));
+    try testing.expectEqual(number(0), try object.get_property(rt, cloned, emitting));
+    const plain = node_shared.make_array(rt);
+    try testing.expectEqual(undefined_value, try property(rt, try node_events.clone_event_listener_array(rt, state, plain), "warned"));
+    const events = object.create_object(rt, value_module.null_value);
+    // Being emitted: a copy goes into events[type]; not being emitted: the array itself.
+    const mutable = try node_events.ensure_mutable_listener_array(rt, state, events, text(rt, "go"), warned);
+    try testing.expect(mutable != warned);
+    try testing.expectEqual(mutable, try property(rt, events, "go"));
+    try testing.expectEqual(mutable, try node_events.ensure_mutable_listener_array(rt, state, events, text(rt, "go"), mutable));
+}
+
+test "spliceOne moves the later entries down and pops the last" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const list = node_shared.make_array(rt);
+    for ([_]f64{ 1, 2, 3, 4 }) |entry| {
+        _ = try node_shared.array_push(rt, list, number(entry));
+    }
+    try node_events.splice_one(rt, list, 1);
+    try testing.expectEqual(number(3), try property(rt, list, "length"));
+    try testing.expectEqual(number(3), try node_shared.array_at(rt, list, 1));
+    try testing.expectEqual(number(4), try node_shared.array_at(rt, list, 2));
+    try node_events.splice_one(rt, list, 2);
+    try testing.expectEqual(number(2), try property(rt, list, "length"));
+}
+
+test "_getMaxListeners reads EventEmitter.defaultMaxListeners when the emitter has none" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_events(rt);
+    const emitter = try new_emitter(rt, state);
+    try testing.expectEqual(number(10), try node_events.get_max_listeners_of(rt, state, emitter));
+    const class = try emitter_class(rt, state);
+    try node_events.set_named(rt, class, "defaultMaxListeners", number(4));
+    try testing.expectEqual(number(4), try node_events.get_max_listeners_of(rt, state, emitter));
+    try node_events.set_named(rt, emitter, "_maxListeners", number(2));
+    try testing.expectEqual(number(2), try node_events.get_max_listeners_of(rt, state, emitter));
+    try node_events.set_named(rt, class, "defaultMaxListeners", number(10));
+}
+
+test "an unhandled Error gets enhanceStackTrace bound to the emitter, the error and a capture" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_events(rt);
+    const emitter = try new_emitter(rt, state);
+    const failure = try test_runtime.call_value(rt, "Error", undefined_value, &.{text(rt, "boom")});
+    const thrown = try node_events.get_unhandled_error_exception(rt, state, emitter, &.{failure});
+    try testing.expectEqual(failure, thrown);
+    const key = try node_shared.state_get(rt, state, "kEnhanceStackBeforeInspector");
+    var descriptor: object.PropertyDescriptor = .{};
+    try testing.expect(try object.get_own_property(rt, failure, key, &descriptor));
+    try testing.expect(descriptor.fields & object.descriptor_field.configurable != 0);
+    try testing.expect(descriptor.fields & object.descriptor_field.writable == 0);
+    try testing.expect(descriptor.fields & object.descriptor_field.enumerable == 0);
+    try expect_name_length(rt, descriptor.value, "bound enhanceStackTrace", 0);
+    const enhanced = try function.call(rt, descriptor.value, undefined_value, &.{});
+    const expected = "Error: boom\n    at <anonymous>\nEmitted 'error' event at:\n    at <anonymous>";
+    try testing.expect(string.equals_latin1(rt, enhanced, expected));
+    // A frozen error cannot take the property, and is given back all the same.
+    const frozen = try test_runtime.call_value(rt, "Error", undefined_value, &.{text(rt, "frozen")});
+    _ = try test_runtime.call_value(rt, "Object.freeze", undefined_value, &.{frozen});
+    try testing.expectEqual(frozen, try node_events.get_unhandled_error_exception(rt, state, emitter, &.{frozen}));
+    try testing.expect(!try object.get_own_property(rt, frozen, key, &descriptor));
+}
+
+test "enhanceStackTrace names a constructor that is not EventEmitter and survives one that throws" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_events(rt);
+    const enhance = try node_shared.state_get(rt, state, "enhanceStackTrace");
+    const err = object.create_plain_object(rt);
+    try node_events.set_named(rt, err, "stack", text(rt, "E: m\n    at a\n    at b"));
+    const own = object.create_plain_object(rt);
+    try node_events.set_named(rt, own, "stack", text(rt, "Error\n    at c"));
+    const named = object.create_plain_object(rt);
+    const constructor = object.create_plain_object(rt);
+    try node_events.set_named(rt, constructor, "name", text(rt, "Mine"));
+    try node_events.set_named(rt, named, "constructor", constructor);
+    const shown = try function.call(rt, enhance, named, &.{ err, own });
+    try testing.expect(string.equals_latin1(rt, shown, "E: m\n    at a\n    at b\nEmitted 'error' event on Mine instance at:\n    at c"));
+    // this.constructor on undefined throws; the error is ignored.
+    const bare = try function.call(rt, enhance, undefined_value, &.{ err, own });
+    try testing.expect(string.equals_latin1(rt, bare, "E: m\n    at a\n    at b\nEmitted 'error' event at:\n    at c"));
+    // A stack that is not a string makes split throw, as String.prototype.split does on
+    // undefined.
+    const empty = object.create_plain_object(rt);
+    try testing.expectError(error.Thrown, function.call(rt, enhance, named, &.{ empty, own }));
+    _ = promise.take_exception(rt);
+}
+
+test "a once wrapper marks itself fired before it takes itself off" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try make_events(rt);
+    const emitter = try new_emitter(rt, state);
+    const listener = make_recorder(rt, "listener");
+    const wrapper = try node_events.once_wrap(rt, emitter, text(rt, "y"), listener);
+    try expect_name_length(rt, wrapper, "wrapper", 0);
+    try testing.expectEqual(listener, try property(rt, wrapper, "listener"));
+    _ = try call_method(rt, emitter, "on", &.{ text(rt, "y"), wrapper });
+    _ = try function.call(rt, wrapper, undefined_value, &.{number(1)});
+    _ = try function.call(rt, wrapper, undefined_value, &.{number(2)});
+    try testing.expectEqual(@as(u64, 1), try call_count(rt, listener));
+    try testing.expectEqual(number(0), try call_method(rt, emitter, "listenerCount", &.{text(rt, "y")}));
+    const constructed = try function.construct(rt, wrapper, &.{}, wrapper);
+    try testing.expect(value_module.is_object(constructed));
 }

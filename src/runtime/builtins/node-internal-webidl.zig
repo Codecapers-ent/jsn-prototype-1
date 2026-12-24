@@ -1,7 +1,8 @@
 //
 // The parts of node's lib/internal/webidl.js (v26.15.0) that jsn's built-in modules call:
-// codedTypeError, makeException, toString and converters.DOMString, each translated from
-// node's JavaScript in its order and with its messages. undici keeps its own webidl, which
+// codedTypeError, makeException, type, toString, converters.DOMString,
+// sequenceElementContext, createSequenceConverter and createInterfaceConverter, each
+// translated from node's JavaScript in its order and with its messages. undici keeps its own webidl, which
 // node-webidl.zig translates; this file is node's.
 //
 
@@ -16,6 +17,7 @@ const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const value_module = @import("../value.zig");
 
+const function = @import("../function.zig");
 const Runtime = runtime_state.Runtime;
 const Thrown = runtime_state.Thrown;
 const Value = value_module.Value;
@@ -97,6 +99,85 @@ pub fn to_string(rt: *Runtime, value: Value, options: ConversionOptions) Thrown!
 //
 pub fn dom_string(rt: *Runtime, value: Value, options: ConversionOptions) Thrown!Value {
     return to_string(rt, value, options);
+}
+
+//
+// type(V) == 'Object': whether V is an object, functions included, as ECMA-262 6.1 names it.
+//
+pub fn is_object_type(value: Value) bool {
+    return value_module.is_object(value);
+}
+
+//
+// sequenceElementContext(index, options): `${options.context ?? 'Value'}[${index}]`, written
+// into `buffer`.
+//
+pub fn sequence_element_context(buffer: []u8, index: usize, options: ConversionOptions) []const u8 {
+    return std.fmt.bufPrint(buffer, "{s}[{d}]", .{ options.context orelse "Value", index }) catch unreachable;
+}
+
+//
+// The function createSequenceConverter(converter) returns, called on V: requires an object
+// with a callable Symbol.iterator, steps the iterator it returns with its next method,
+// requiring an object for each result, and converts each value with `convert` under the
+// options with the element's context, as makeOptions and sequenceElementContext give it.
+// `context` is passed to `convert` untouched, as the converter's closure.
+//
+pub fn sequence(
+    rt: *Runtime,
+    value: Value,
+    options: ConversionOptions,
+    context: anytype,
+    comptime convert: fn (*Runtime, @TypeOf(context), Value, ConversionOptions) Thrown!Value,
+) Thrown!Value {
+    if (!is_object_type(value)) {
+        return runtime_state.throw_value(rt, try make_exception(rt, "cannot be converted to sequence.", options));
+    }
+    const method = try object.get_property(rt, value, runtime_state.well_known_symbol(rt, .iterator));
+    if (!node_shared.is_function_value(rt, method)) {
+        return runtime_state.throw_value(rt, try make_exception(rt, "cannot be converted to sequence.", options));
+    }
+    const iterator = try function.call(rt, method, value, &.{});
+    if (!is_object_type(iterator)) {
+        return runtime_state.throw_value(rt, try make_exception(rt, "cannot be converted to sequence.", options));
+    }
+    const next_method = try node_shared.property(rt, iterator, "next");
+    if (!node_shared.is_function_value(rt, next_method)) {
+        return runtime_state.throw_value(rt, try make_exception(rt, "cannot be converted to sequence.", options));
+    }
+    const result = node_shared.make_array(rt);
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const next = try function.call(rt, next_method, iterator, &.{});
+        if (!is_object_type(next)) {
+            return runtime_state.throw_value(rt, try make_exception(rt, "cannot be converted to sequence.", options));
+        }
+        if (conversions.to_boolean(try node_shared.property(rt, next, "done"))) {
+            break;
+        }
+        var buffer: [128]u8 = undefined;
+        const element_options: ConversionOptions = .{
+            .prefix = options.prefix,
+            .context = sequence_element_context(&buffer, index, options),
+            .code = options.code,
+        };
+        const converted = try convert(rt, context, try node_shared.property(rt, next, "value"), element_options);
+        _ = try node_shared.array_push(rt, result, converted);
+    }
+    return result;
+}
+
+//
+// The converter createInterfaceConverter(name, brandCheck) returns: V when `implements`,
+// the brand check's answer, is true, and otherwise makeException(`is not of type ${name}.`).
+//
+pub fn interface(rt: *Runtime, value: Value, implements: bool, name: []const u8, options: ConversionOptions) Thrown!Value {
+    if (implements) {
+        return value;
+    }
+    var buffer: [128]u8 = undefined;
+    const message = std.fmt.bufPrint(&buffer, "is not of type {s}.", .{name}) catch unreachable;
+    return runtime_state.throw_value(rt, try make_exception(rt, message, options));
 }
 
 test {

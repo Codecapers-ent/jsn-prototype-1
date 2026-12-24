@@ -82,6 +82,8 @@ pub fn install(rt: *Runtime) void {
     const empty_name = runtime_state.name_value(rt, .empty);
     const getter = define.create_function(rt, stack_getter, empty_name, 0);
     define.set_intrinsic(rt, .error_stack_getter, getter);
+    const header_getter = define.create_function(rt, stack_header_getter, empty_name, 0);
+    define.set_intrinsic(rt, .error_stack_header_getter, header_getter);
     const setter = define.create_function(rt, stack_setter, empty_name, 1);
     define.set_intrinsic(rt, .error_stack_setter, setter);
     const error_prototype = make_prototype(rt, runtime_state.intrinsic(rt, .object_prototype), "Error");
@@ -305,6 +307,19 @@ pub fn stack_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return undefined_value;
     }
     const stack = try errors.stack_text(rt, call.this);
+    errors.set_stack_value(rt, call.this, stack);
+    return stack;
+}
+
+//
+// The getter of the stack of an error made while Error.stackTraceLimit was below 1: builds the
+// header alone, with no frame line, and keeps it as a data property.
+//
+pub fn stack_header_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    if (!value_module.is_object(call.this)) {
+        return undefined_value;
+    }
+    const stack = try errors.error_header_text(rt, call.this);
     errors.set_stack_value(rt, call.this, stack);
     return stack;
 }

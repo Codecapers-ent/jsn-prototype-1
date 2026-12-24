@@ -268,6 +268,8 @@ test "the exports are made in the JavaScript module's order with its names and l
         "kValidateObjectAllowFunction",        "kValidateObjectAllowObjects",
         "validateObject",                      "validateAbortSignal",
         "validateThisInternalField",
+        "validateUint32",                      "isErrorStackTraceLimitWritable",
+        "kEnhanceStackBeforeInspector",
         "ERR_INVALID_RETURN_VALUE",            "ERR_CONSTRUCT_CALL_REQUIRED",
         "ERR_AMBIGUOUS_ARGUMENT",              "ERR_PERFORMANCE_INVALID_TIMESTAMP",
         "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS", "inspect",
@@ -313,6 +315,8 @@ test "the exports are made in the JavaScript module's order with its names and l
         .{ .name = "validateObject", .length = 2 },
         .{ .name = "validateAbortSignal", .length = 2 },
         .{ .name = "validateThisInternalField", .length = 3 },
+        .{ .name = "validateUint32", .length = 2 },
+        .{ .name = "isErrorStackTraceLimitWritable", .length = 0 },
         .{ .name = "inspect", .length = 1 },
     };
     for (lengths) |entry| {
@@ -322,6 +326,10 @@ test "the exports are made in the JavaScript module's order with its names and l
         const length = try property(rt, value, "length");
         try testing.expectEqual(entry.length, value_module.to_number_unchecked(length));
     }
+    const enhance_key = try export_of(rt, state, "kEnhanceStackBeforeInspector");
+    try testing.expect(value_module.is_symbol(enhance_key));
+    const shown = try test_runtime.call_value(rt, "Symbol.prototype.toString", enhance_key, &.{});
+    try testing.expectEqualStrings("Symbol(kEnhanceStackBeforeInspector)", try text_of(rt, shown));
     const inspect_fn = try export_of(rt, state, "inspect");
     try testing.expect(!object.is_constructor(inspect_fn));
     try testing.expectEqual(undefined_value, try property(rt, inspect_fn, "prototype"));
@@ -1373,6 +1381,13 @@ test "validateObject and validateAbortSignal take node's options" {
     const signal = object_with(rt, &.{"aborted"}, &.{value_module.false_value});
     try expect_validator_passes(rt, state, "validateAbortSignal", &.{ signal, text(rt, "s") });
     try expect_validator_passes(rt, state, "validateThisInternalField", &.{ signal, text(rt, "aborted"), text(rt, "Thing") });
+    try expect_validator_passes(rt, state, "validateUint32", &.{ number(0), text(rt, "n") });
+    try expect_validator_throws(rt, state, "validateUint32", &.{ text(rt, "1"), text(rt, "n") }, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"n\" argument must be of type number. Received type string ('1')");
+    try expect_validator_throws(rt, state, "validateUint32", &.{ number(1.5), text(rt, "n") }, "RangeError", "ERR_OUT_OF_RANGE", "The value of \"n\" is out of range. It must be an integer. Received 1.5");
+    try expect_validator_throws(rt, state, "validateUint32", &.{ number(0), text(rt, "n"), value_module.true_value }, "RangeError", "ERR_OUT_OF_RANGE", "The value of \"n\" is out of range. It must be >= 1 && <= 4294967295. Received 0");
+    try expect_validator_throws(rt, state, "validateUint32", &.{ number(4294967296), text(rt, "n") }, "RangeError", "ERR_OUT_OF_RANGE", "The value of \"n\" is out of range. It must be >= 0 && <= 4294967295. Received 4294967296");
+    const writable = try function.call(rt, try export_of(rt, state, "isErrorStackTraceLimitWritable"), undefined_value, &.{});
+    try testing.expectEqual(value_module.true_value, writable);
     try expect_validator_throws(
         rt,
         state,

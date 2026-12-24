@@ -667,6 +667,34 @@ pub fn array_copy(rt: *Runtime, list: Value) Thrown!Value {
 }
 
 //
+// Makes a function with an async function's prototype, name and length and no prototype
+// of its own, holding `state` in its first slot, for a function the JavaScript module
+// declared async. Its body gives a promise for every outcome, as an async function's
+// body does.
+//
+pub fn make_async_function(
+    rt: *Runtime,
+    comptime body: define.NativeBody,
+    name: []const u8,
+    length: u32,
+    state: Value,
+) Value {
+    assert(name.len > 0);
+    assert(value_module.is_object(state));
+    const prototype = runtime_state.intrinsic(rt, .async_function_prototype);
+    const options: function.NativeOptions = .{
+        .prototype = prototype,
+    };
+    const code = define.native_code(body);
+    const name_key = define.key_of(rt, name);
+    const made = function.create_native_function(rt, code, name_key, length, options);
+    define.slots_of(made)[0] = state;
+    assert(object.is_callable(made));
+    assert(!object.is_constructor(made));
+    return made;
+}
+
+//
 // Makes a plain function as a function declaration or expression makes one: constructible,
 // with a writable prototype object whose constructor is the function, holding the shared
 // state in its first slot. The JavaScript modules' own functions were these, so a native

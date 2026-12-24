@@ -455,6 +455,13 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "parseArgs", parse_args);
     const diff = try node_modules.dependency_export(rt, index, 8, "diff");
     node_shared.state_set(rt, state, "diff", diff);
+    // util.js takes aborted, transferableAbortSignal and transferableAbortController from
+    // internal/abort_controller, node:internal/globals/abort here, the dependency after
+    // node:timers.
+    const abort_names = [_][]const u8{ "aborted", "transferableAbortSignal", "transferableAbortController" };
+    for (abort_names) |name| {
+        node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 10, name));
+    }
     const default_object = try create_util(rt, state);
     assert(value_module.is_object(default_object));
     assert(try module_value(rt, state, "default") == default_object);
@@ -542,34 +549,6 @@ pub fn make_closure_function(
     assert(length <= 3);
     const made = define.create_function(rt, body, node_shared.text_value(rt, name), length);
     define.slots_of(made)[0] = held;
-    assert(object.is_callable(made));
-    assert(!object.is_constructor(made));
-    return made;
-}
-
-//
-// Makes a function with an async function's prototype, name and length and no prototype
-// of its own, holding `state` in its first slot, for aborted, which the JavaScript module
-// declared async. Its body gives a promise for every outcome, as an async function's
-// body does.
-//
-pub fn make_async_function(
-    rt: *Runtime,
-    comptime body: define.NativeBody,
-    name: []const u8,
-    length: u32,
-    state: Value,
-) Value {
-    assert(name.len > 0);
-    assert(value_module.is_object(state));
-    const prototype = runtime_state.intrinsic(rt, .async_function_prototype);
-    const options: function.NativeOptions = .{
-        .prototype = prototype,
-    };
-    const code = define.native_code(body);
-    const name_key = define.key_of(rt, name);
-    const made = function.create_native_function(rt, code, name_key, length, options);
-    define.slots_of(made)[0] = state;
     assert(object.is_callable(made));
     assert(!object.is_constructor(made));
     return made;
@@ -916,24 +895,6 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
         state,
     );
     set_state_value(rt, state, "markPromiseAsHandled", mark);
-    const aborted = make_async_function(rt, aborted_body, "aborted", 2, state);
-    set_state_value(rt, state, "aborted", aborted);
-    const transferable_signal = node_shared.make_plain_function(
-        rt,
-        transferable_abort_signal_body,
-        "transferableAbortSignal",
-        1,
-        state,
-    );
-    set_state_value(rt, state, "transferableAbortSignal", transferable_signal);
-    const transferable_controller = node_shared.make_plain_function(
-        rt,
-        transferable_abort_controller_body,
-        "transferableAbortController",
-        0,
-        state,
-    );
-    set_state_value(rt, state, "transferableAbortController", transferable_controller);
     try read_text_coders(rt, state);
     const default_object = try make_default_object(rt, state);
     assert(value_module.is_object(default_object));
@@ -3095,114 +3056,6 @@ pub fn mark_promise_handler_body(rt: *Runtime, call: *const NativeCall) Thrown!V
     assert(value_module.is_object(call.callee));
     _ = rt;
     return undefined_value;
-}
-
-//
-// aborted(signal, resource): the async function the JavaScript module declared, giving
-// a promise for every outcome: a rejection with what the body throws, and otherwise a
-// promise adopting the body's result, as an async function's promise does.
-//
-pub fn aborted_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    assert(value_module.is_object(call.callee));
-    const state = node_shared.state_of(call);
-    const outer = promise.create_intrinsic_promise(rt);
-    if (aborted_inner(rt, state, call)) |value| {
-        promise.resolve_promise(rt, outer, value);
-    } else |_| {
-        const reason = promise.take_exception(rt);
-        promise.reject_promise(rt, outer, reason);
-    }
-    assert(promise.is_promise(outer));
-    return outer;
-}
-
-//
-// Runs the body of aborted: throws ERR_INVALID_ARG_TYPE for an undefined signal,
-// validates the signal and the resource, an array or a function counting as the resource
-// object, gives undefined when the signal has already aborted, and otherwise gives the
-// promise of the global Promise.withResolvers, resolving when the signal aborts through
-// its addEventListener with a once option, the resolve function itself as the listener.
-//
-pub fn aborted_inner(rt: *Runtime, state: Value, call: *const NativeCall) Thrown!Value {
-    assert(value_module.is_object(state));
-    assert(value_module.is_object(call.callee));
-    const signal = argument(call, 0);
-    if (signal == undefined_value) {
-        return throw_invalid_arg_type(rt, state, "signal", "AbortSignal", signal);
-    }
-    const signal_name = node_shared.text_value(rt, "signal");
-    _ = try call_module_value(rt, state, "validateAbortSignal", &.{ signal, signal_name });
-    const allow_array = try module_value(rt, state, "kValidateObjectAllowArray");
-    const flags = try conversions.to_int32(rt, allow_array) | 4;
-    const resource_name = node_shared.text_value(rt, "resource");
-    const resource_arguments = [_]Value{
-        argument(call, 1),
-        resource_name,
-        value_module.from_number(@floatFromInt(flags)),
-    };
-    _ = try call_module_value(rt, state, "validateObject", &resource_arguments);
-    const aborted = try node_shared.property(rt, signal, "aborted");
-    if (conversions.to_boolean(aborted)) {
-        return undefined_value;
-    }
-    const with_resolvers = try global_method(rt, "Promise", "withResolvers");
-    const resolvers = try call_global_method(rt, with_resolvers, &.{});
-    const promise_value = try node_shared.property(rt, resolvers, "promise");
-    const resolve = try node_shared.property(rt, resolvers, "resolve");
-    const options = object.create_plain_object(rt);
-    node_shared.define_data(rt, options, "once", value_module.true_value, attribute.default_data);
-    const event_name = node_shared.text_value(rt, "abort");
-    _ = try node_shared.call_method(
-        rt,
-        signal,
-        "addEventListener",
-        &.{ event_name, resolve, options },
-    );
-    assert(promise_value != value_module.empty_value);
-    return promise_value;
-}
-
-//
-// transferableAbortSignal(signal): gives the signal itself when its constructor is the
-// global AbortSignal, read for the comparison, or it is an instance of the global
-// AbortSignal, read again for the instance check, and otherwise throws
-// ERR_INVALID_ARG_TYPE. Node marks the signal for transfer to a worker; jsn has no
-// workers, so it is the ordinary signal, as the JavaScript module gave.
-//
-pub fn transferable_abort_signal_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    assert(object.is_callable(call.callee));
-    const state = node_shared.state_of(call);
-    const signal = argument(call, 0);
-    var constructor = undefined_value;
-    if (!value_module.is_nullish(signal)) {
-        constructor = try node_shared.property(rt, signal, "constructor");
-    }
-    const abort_signal = try node_shared.read_global(rt, "AbortSignal");
-    var transferable = strictly_equal(rt, constructor, abort_signal);
-    if (!transferable) {
-        const read_abort_signal = try node_shared.read_global(rt, "AbortSignal");
-        transferable = try operators.instance_of(rt, signal, read_abort_signal);
-    }
-    if (!transferable) {
-        return throw_invalid_arg_type(rt, state, "signal", "AbortSignal", signal);
-    }
-    assert(signal != value_module.empty_value);
-    return node_shared.finish_construct(made, signal);
-}
-
-//
-// transferableAbortController(): gives a new controller from the global
-// AbortController, read for the construction. Node marks it for transfer to a worker;
-// jsn has no workers, so it is the ordinary controller, as the JavaScript module gave.
-//
-pub fn transferable_abort_controller_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    assert(value_module.is_object(call.callee));
-    const controller_global = try node_shared.read_global(rt, "AbortController");
-    const controller = try function.construct(rt, controller_global, &.{}, controller_global);
-    assert(controller != value_module.empty_value);
-    return node_shared.finish_construct(made, controller);
 }
 
 //

@@ -16,6 +16,7 @@ const function_info = @import("function-info.zig");
 const function_module = @import("function.zig");
 const number_format = @import("number-format.zig");
 const object = @import("object.zig");
+const operators = @import("operators.zig");
 const object_layout = @import("object-layout.zig");
 const proxy = @import("proxy.zig");
 const property_table = @import("property-table.zig");
@@ -2110,6 +2111,44 @@ pub fn __data_property(rt: *Runtime, value: Value, key: Value) Value {
         current = object_layout.object_of(current).prototype;
     }
     return value_module.undefined_value;
+}
+
+//
+// identicalSequenceRange(a, b) of lib/internal/util/inspect.js: [len, i] for the first
+// entry i of `a` from which more than three entries in a row also stand in `b`, from the
+// first place b holds a[i], with more than three entries of b left there; [0, 0] when
+// there is none. `a` and `b` are arrays, read with Get and compared with
+// ArrayPrototypeIndexOf and ===, as node's are.
+//
+pub fn identical_sequence_range(rt: *Runtime, a: Value, b: Value) Thrown!Value {
+    const array_builtins = @import("builtins/array.zig");
+    const node_shared = @import("builtins/node-shared.zig");
+    const a_length = try conversions.to_number(rt, try node_shared.property(rt, a, "length"));
+    const b_length = try conversions.to_number(rt, try node_shared.property(rt, b, "length"));
+    var i: f64 = 0;
+    while (i < a_length - 3) : (i += 1) {
+        const entry = try object.get_property(rt, a, try conversions.to_property_key(rt, value_module.from_number(i)));
+        const found = try node_shared.call_primordial(rt, array_builtins.index_of, b, &.{entry});
+        const pos = value_module.to_number_unchecked(found);
+        if (pos != -1) {
+            const rest = b_length - pos;
+            if (rest > 3) {
+                var len: f64 = 1;
+                const max_len = @min(a_length - i, rest);
+                while (max_len > len and operators.strictly_equal(
+                    rt,
+                    try object.get_property(rt, a, try conversions.to_property_key(rt, value_module.from_number(i + len))),
+                    try object.get_property(rt, b, try conversions.to_property_key(rt, value_module.from_number(pos + len))),
+                )) {
+                    len += 1;
+                }
+                if (len > 3) {
+                    return array.create_array_from(rt, &.{ value_module.from_number(len), value_module.from_number(i) });
+                }
+            }
+        }
+    }
+    return array.create_array_from(rt, &.{ value_module.from_number(0), value_module.from_number(0) });
 }
 
 test {
