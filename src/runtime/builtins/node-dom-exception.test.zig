@@ -1,201 +1,224 @@
 //
-// Tests node-dom-exception.zig: the DOMException constructor, its getters, legacy codes and
-// constants, against a full runtime.
+// Tests node-dom-exception.zig, node v26's lib/internal/per_context/domexception.js: the
+// DOMException class and its prototype chain, the constructor's options, the name, message
+// and code getters with the disused names, the code constants, throwInvalidThisError and
+// QuotaExceededError's options and getters. Each expectation is what node v26 gives.
 //
 
 const std = @import("std");
 const define = @import("define.zig");
 const dom_exception = @import("node-dom-exception.zig");
 const function = @import("../function.zig");
+const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
+const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const symbol = @import("../symbol.zig");
 const test_runtime = @import("../test-runtime.zig");
 const value_module = @import("../value.zig");
 
 const testing = std.testing;
-const Runtime = @import("../runtime-state.zig").Runtime;
+const Runtime = runtime_state.Runtime;
 const Value = value_module.Value;
+const undefined_value = value_module.undefined_value;
+const null_value = value_module.null_value;
 
 //
-// Returns property `name` of `target`, failing the test when reading it throws.
+// Returns property `name` of `target`.
 //
 fn property(rt: *Runtime, target: Value, name: []const u8) !Value {
-    return object.get_property(rt, target, define.key_of(rt, name));
+    return node_shared.property(rt, target, name);
 }
 
 //
-// Returns whether the string `value` holds `text`.
+// A string value.
 //
-fn holds(rt: *Runtime, value: Value, text: []const u8) bool {
-    return string.equals_latin1(rt, value, text);
+fn text(rt: *Runtime, bytes: []const u8) Value {
+    return string.string_from_latin1(rt, bytes);
 }
 
-test "create_dom_exception makes a constructor with getters, codes and constants" {
-    //
-    // A DOMException holds its name and message behind getters, its code is the legacy code
-    // of its name, the constants sit on the constructor and the prototype, and a getter on
-    // another object throws ERR_INVALID_THIS.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const constructor = try dom_exception.create_dom_exception(rt);
-    const message = string.string_from_latin1(rt, "boom");
-    const name = string.string_from_latin1(rt, "AbortError");
-    const made = try function.construct(rt, constructor, &.{ message, name }, constructor);
-    try testing.expect(holds(rt, try property(rt, made, "name"), "AbortError"));
-    try testing.expect(holds(rt, try property(rt, made, "message"), "boom"));
-    try testing.expectEqual(@as(f64, 20), value_module.to_number_unchecked(
-        try property(rt, made, "code"),
-    ));
-    try testing.expectEqual(@as(f64, 20), value_module.to_number_unchecked(
-        try property(rt, constructor, "ABORT_ERR"),
-    ));
-    const prototype = try property(rt, constructor, "prototype");
-    try testing.expectEqual(@as(f64, 25), value_module.to_number_unchecked(
-        try property(rt, prototype, "DATA_CLONE_ERR"),
-    ));
-    const stack = try property(rt, made, "stack");
-    try testing.expect(string.length_of(stack) > 0);
-    try testing.expectError(error.Thrown, property(rt, prototype, "name"));
+//
+// A number value.
+//
+fn number(value: f64) Value {
+    return value_module.from_number(value);
+}
+
+//
+// Expects `value` to be the string `expected`.
+//
+fn expect_text(rt: *Runtime, value: Value, expected: []const u8) !void {
+    try testing.expect(value_module.is_string(value));
+    if (!string.equals_latin1(rt, value, expected)) {
+        std.debug.print("expected \"{s}\"\n", .{expected});
+        return error.TestUnexpectedText;
+    }
+}
+
+//
+// Takes the exception a call threw, failing the test when it did not throw.
+//
+fn take_thrown(rt: *Runtime, result: anytype) !Value {
+    if (result) |_| {
+        return error.TestExpectedThrow;
+    } else |_| {}
     const thrown = rt.pending_exception;
-    try testing.expect(holds(rt, try property(rt, thrown, "code"), "ERR_INVALID_THIS"));
+    rt.pending_exception = undefined_value;
+    return thrown;
 }
 
-test "dom_exception_constructor defaults, options and cause" {
-    //
-    // With no arguments the name is Error and the message empty; an options object gives
-    // the name and a non-enumerable cause; calling without new throws.
-    //
+//
+// The own string keys of `target`, joined with commas.
+//
+fn own_names(rt: *Runtime, target: Value) !Value {
+    const object_class = runtime_state.intrinsic(rt, .object_constructor);
+    const names = try node_shared.call_method(rt, object_class, "getOwnPropertyNames", &.{target});
+    return node_shared.call_method(rt, names, "join", &.{text(rt, ",")});
+}
+
+test "DOMException is a class whose instances are Errors with node's prototype chain" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
-    const constructor = try dom_exception.create_dom_exception(rt);
-    const empty = try function.construct(rt, constructor, &.{}, constructor);
-    try testing.expect(holds(rt, try property(rt, empty, "name"), "Error"));
-    try testing.expectEqual(@as(u32, 0), string.length_of(try property(rt, empty, "message")));
-    try testing.expectEqual(@as(f64, 0), value_module.to_number_unchecked(
-        try property(rt, empty, "code"),
-    ));
+    const class = try dom_exception.create_dom_exception(rt);
+    try testing.expectEqual(runtime_state.intrinsic(rt, .function_prototype), try object.get_prototype_of(rt, class));
+    try testing.expectEqual(number(0), try property(rt, class, "length"));
+    const prototype = try property(rt, class, "prototype");
+    try testing.expectEqual(runtime_state.intrinsic(rt, .error_prototype), try object.get_prototype_of(rt, prototype));
+    try expect_text(rt, try object.get_property(rt, prototype, runtime_state.well_known_symbol(rt, .to_string_tag)), "DOMException");
+    for ([_][]const u8{ "name", "message", "code" }) |name| {
+        var descriptor: object.PropertyDescriptor = .{};
+        try testing.expect(try object.get_own_property(rt, prototype, define.key_of(rt, name), &descriptor));
+        try testing.expect(descriptor.fields & object.descriptor_field.enumerable != 0);
+    }
+    // The constants, enumerable and fixed, on the class and the prototype.
+    try testing.expectEqual(number(20), try property(rt, class, "ABORT_ERR"));
+    try testing.expectEqual(number(25), try property(rt, prototype, "DATA_CLONE_ERR"));
+    var constant: object.PropertyDescriptor = .{};
+    try testing.expect(try object.get_own_property(rt, class, define.key_of(rt, "INDEX_SIZE_ERR"), &constant));
+    try testing.expect(constant.fields & object.descriptor_field.writable == 0);
+    // An instance: an Error, stack first, then cause, its stack header read lazily.
     const options = object.create_plain_object(rt);
-    define.define_value(
-        rt,
-        options,
-        "name",
-        string.string_from_latin1(rt, "DataCloneError"),
-        7,
-    );
-    define.define_value(rt, options, "cause", value_module.from_number(5), 7);
-    const message = string.string_from_latin1(rt, "m");
-    const caused = try function.construct(rt, constructor, &.{ message, options }, constructor);
-    try testing.expect(holds(rt, try property(rt, caused, "name"), "DataCloneError"));
-    try testing.expectEqual(@as(f64, 25), value_module.to_number_unchecked(
-        try property(rt, caused, "code"),
-    ));
-    try testing.expectEqual(@as(f64, 5), value_module.to_number_unchecked(
-        try property(rt, caused, "cause"),
-    ));
-    try testing.expectError(
-        error.Thrown,
-        function.call(rt, constructor, value_module.undefined_value, &.{}),
-    );
+    try node_shared.set_property(rt, options, "name", text(rt, "AbortError"));
+    try node_shared.set_property(rt, options, "cause", number(1));
+    const made = try function.construct(rt, class, &.{ text(rt, "m"), options }, class);
+    try testing.expectEqual(prototype, try object.get_prototype_of(rt, made));
+    try expect_text(rt, try own_names(rt, made), "stack,cause");
+    try expect_text(rt, try property(rt, made, "name"), "AbortError");
+    try expect_text(rt, try property(rt, made, "message"), "m");
+    try testing.expectEqual(number(20), try property(rt, made, "code"));
+    try testing.expectEqual(number(1), try property(rt, made, "cause"));
+    const stack = try property(rt, made, "stack");
+    try testing.expectEqual(value_module.true_value, try node_shared.call_method(rt, stack, "startsWith", &.{text(rt, "AbortError: m")}));
+    // A subclass keeps its prototype; Reflect.construct with Object gives Object.prototype.
+    const object_class = runtime_state.intrinsic(rt, .object_constructor);
+    const plain = try function.construct(rt, class, &.{text(rt, "x")}, object_class);
+    try testing.expectEqual(runtime_state.intrinsic(rt, .object_prototype), try object.get_prototype_of(rt, plain));
+    const called = try take_thrown(rt, function.call(rt, class, undefined_value, &.{}));
+    try expect_text(rt, try property(rt, called, "message"), "Class constructor DOMException cannot be invoked without 'new'");
 }
 
-test "legacy_code_of and frames_of" {
-    //
-    // A name with a legacy code gives it, another gives 0, and the frames of a stack start
-    // at its first newline.
-    //
+test "DOMException's options give the name, and the defaults are '' and 'Error'" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
-    const abort = string.string_from_latin1(rt, "AbortError");
-    try testing.expectEqual(@as(u32, 20), dom_exception.legacy_code_of(rt, abort));
-    const other = string.string_from_latin1(rt, "SomethingElse");
-    try testing.expectEqual(@as(u32, 0), dom_exception.legacy_code_of(rt, other));
-    const stack = string.string_from_latin1(rt, "Error: m\n    at <anonymous>");
-    try testing.expect(holds(rt, dom_exception.frames_of(rt, stack), "\n    at <anonymous>"));
-    const bare = string.string_from_latin1(rt, "Error");
-    try testing.expectEqual(@as(u32, 0), string.length_of(dom_exception.frames_of(rt, bare)));
+    const class = try dom_exception.create_dom_exception(rt);
+    const bare = try function.construct(rt, class, &.{}, class);
+    try expect_text(rt, try property(rt, bare, "name"), "Error");
+    try expect_text(rt, try property(rt, bare, "message"), "");
+    try testing.expectEqual(number(0), try property(rt, bare, "code"));
+    try expect_text(rt, try own_names(rt, bare), "stack");
+    // A falsy or non-object options is the name, as `${options}`.
+    const with_null = try function.construct(rt, class, &.{ text(rt, "a"), null_value }, class);
+    try expect_text(rt, try property(rt, with_null, "name"), "null");
+    const numbered = try function.construct(rt, class, &.{ number(1), number(5) }, class);
+    try expect_text(rt, try property(rt, numbered, "name"), "5");
+    try expect_text(rt, try property(rt, numbered, "message"), "1");
+    // An object without a name gives 'undefined'; a disused name gives the code 0.
+    const nameless = try function.construct(rt, class, &.{ text(rt, "a"), object.create_plain_object(rt) }, class);
+    try expect_text(rt, try property(rt, nameless, "name"), "undefined");
+    const disused = try function.construct(rt, class, &.{ text(rt, "a"), text(rt, "ValidationError") }, class);
+    try testing.expectEqual(number(0), try property(rt, disused, "code"));
+    const found = try function.construct(rt, class, &.{ text(rt, "a"), text(rt, "NotFoundError") }, class);
+    try testing.expectEqual(number(8), try property(rt, found, "code"));
+    // A symbol message cannot be made a string.
+    const symbol_message = try take_thrown(rt, function.construct(rt, class, &.{symbol.create_symbol(rt, text(rt, "s"))}, class));
+    try expect_text(rt, try property(rt, symbol_message, "message"), "Cannot convert a Symbol value to a string");
 }
 
-//
-// Constructs `constructor` with `arguments` and returns what it threw, failing the test when
-// it threw nothing.
-//
-fn construct_thrown(rt: *Runtime, constructor: Value, arguments: []const Value) !Value {
-    const outcome = test_runtime.outcome_of(rt, function.construct(rt, constructor, arguments, constructor));
-    try testing.expect(outcome == .thrown);
-    return outcome.thrown;
-}
-
-//
-// Makes an options object holding `name` with `value`.
-//
-fn option(rt: *Runtime, name: []const u8, value: Value) Value {
-    const made = object.create_plain_object(rt);
-    define.define_value(rt, made, name, value, 7);
-    return made;
+test "a getter on another object throws throwInvalidThisError's TypeError" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const class = try dom_exception.create_dom_exception(rt);
+    const prototype = try property(rt, class, "prototype");
+    for ([_][]const u8{ "name", "message", "code" }) |name| {
+        var descriptor: object.PropertyDescriptor = .{};
+        try testing.expect(try object.get_own_property(rt, prototype, define.key_of(rt, name), &descriptor));
+        const err = try take_thrown(rt, function.call(rt, descriptor.getter, object.create_plain_object(rt), &.{}));
+        try expect_text(rt, try property(rt, err, "code"), "ERR_INVALID_THIS");
+        try expect_text(rt, try property(rt, err, "message"), "Value of \"this\" must be of DOMException");
+        try expect_text(rt, try own_names(rt, err), "stack,message,toString,code");
+        try expect_text(rt, try node_shared.call_method(rt, err, "toString", &.{}), "TypeError [ERR_INVALID_THIS]: Value of \"this\" must be of DOMException");
+    }
 }
 
 test "QuotaExceededError extends DOMException with a checked quota and requested" {
-    //
-    // A QuotaExceededError is a DOMException named QuotaExceededError with code 22, whose
-    // quota and requested are null unless options give them; bad options throw node's
-    // TypeError or RangeError, and the getters on another object throw ERR_INVALID_THIS.
-    //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
-    const dom = try dom_exception.create_dom_exception(rt);
-    const quota_class = try dom_exception.create_quota_exceeded_error(rt, dom);
-    try testing.expectEqual(dom, try object.get_prototype_of(rt, quota_class));
-    const prototype = try property(rt, quota_class, "prototype");
-    try testing.expectEqual(try property(rt, dom, "prototype"), try object.get_prototype_of(rt, prototype));
-
-    const plain = try function.construct(rt, quota_class, &.{}, quota_class);
-    try testing.expect(holds(rt, try property(rt, plain, "name"), "QuotaExceededError"));
-    try testing.expectEqual(@as(f64, 22), value_module.to_number_unchecked(try property(rt, plain, "code")));
-    try testing.expectEqual(value_module.null_value, try property(rt, plain, "quota"));
-    try testing.expectEqual(value_module.null_value, try property(rt, plain, "requested"));
-    try testing.expectEqual(prototype, try object.get_prototype_of(rt, plain));
-
-    const both = object.create_plain_object(rt);
-    define.define_value(rt, both, "quota", value_module.from_number(1), 7);
-    define.define_value(rt, both, "requested", string.string_from_latin1(rt, "2"), 7);
-    const message = string.string_from_latin1(rt, "m");
-    const full = try function.construct(rt, quota_class, &.{ message, both }, quota_class);
-    try testing.expect(holds(rt, try property(rt, full, "message"), "m"));
-    try testing.expectEqual(@as(f64, 1), value_module.to_number_unchecked(try property(rt, full, "quota")));
-    try testing.expectEqual(@as(f64, 2), value_module.to_number_unchecked(try property(rt, full, "requested")));
-    _ = try function.construct(rt, quota_class, &.{ message, value_module.null_value }, quota_class);
-
-    const nan = try construct_thrown(rt, quota_class, &.{ message, option(rt, "quota", string.string_from_latin1(rt, "x")) });
-    try testing.expect(holds(rt, try property(rt, nan, "message"), "Cannot convert options.quota to a double: the value is NaN"));
-    const infinite = try construct_thrown(rt, quota_class, &.{ message, option(rt, "requested", value_module.from_number(std.math.inf(f64))) });
-    try testing.expect(holds(rt, try property(rt, infinite, "message"), "Cannot convert options.requested to a double: the value is Infinity"));
-    const negative = try construct_thrown(rt, quota_class, &.{ message, option(rt, "quota", value_module.from_number(-1)) });
-    try testing.expect(holds(rt, try property(rt, negative, "message"), "options.quota must not be negative"));
-    try testing.expect(holds(rt, try property(rt, negative, "name"), "RangeError"));
-    const less = object.create_plain_object(rt);
-    define.define_value(rt, less, "quota", value_module.from_number(5), 7);
-    define.define_value(rt, less, "requested", value_module.from_number(4), 7);
-    const smaller = try construct_thrown(rt, quota_class, &.{ message, less });
-    try testing.expect(holds(rt, try property(rt, smaller, "message"), "options.requested must not be less than options.quota"));
-    const primitive = try construct_thrown(rt, quota_class, &.{ message, value_module.from_number(5) });
-    try testing.expect(holds(rt, try property(rt, primitive, "message"), "Cannot use 'in' operator to search for 'quota' in 5"));
-
-    try testing.expectError(error.Thrown, function.call(rt, quota_class, value_module.undefined_value, &.{}));
-    try testing.expectError(error.Thrown, property(rt, prototype, "quota"));
-    try testing.expect(holds(rt, try property(rt, rt.pending_exception, "message"), "Value of \"this\" must be of QuotaExceededError"));
-    const other = try function.construct(rt, dom, &.{}, dom);
+    const parent = try dom_exception.create_dom_exception(rt);
+    const class = try dom_exception.create_quota_exceeded_error(rt, parent);
+    try testing.expectEqual(parent, try object.get_prototype_of(rt, class));
+    try testing.expectEqual(number(0), try property(rt, class, "length"));
+    const prototype = try property(rt, class, "prototype");
+    try expect_text(rt, try object.get_property(rt, prototype, runtime_state.well_known_symbol(rt, .to_string_tag)), "QuotaExceededError");
+    const options = object.create_plain_object(rt);
+    try node_shared.set_property(rt, options, "quota", text(rt, "2"));
+    try node_shared.set_property(rt, options, "requested", number(3));
+    const made = try function.construct(rt, class, &.{ text(rt, "q"), options }, class);
+    try testing.expectEqual(number(2), try property(rt, made, "quota"));
+    try testing.expectEqual(number(3), try property(rt, made, "requested"));
+    try expect_text(rt, try property(rt, made, "name"), "QuotaExceededError");
+    try testing.expectEqual(number(22), try property(rt, made, "code"));
+    const bare = try function.construct(rt, class, &.{}, class);
+    try testing.expectEqual(null_value, try property(rt, bare, "quota"));
+    try testing.expectEqual(null_value, try property(rt, bare, "requested"));
+    try expect_text(rt, try property(rt, bare, "message"), "");
+    const cases = [_]struct { key: []const u8, value: f64, name: []const u8, message: []const u8 }{
+        .{ .key = "quota", .value = std.math.nan(f64), .name = "TypeError", .message = "Cannot convert options.quota to a double: the value is NaN" },
+        .{ .key = "requested", .value = std.math.inf(f64), .name = "TypeError", .message = "Cannot convert options.requested to a double: the value is Infinity" },
+        .{ .key = "requested", .value = -1, .name = "RangeError", .message = "options.requested must not be negative" },
+        .{ .key = "quota", .value = -1, .name = "RangeError", .message = "options.quota must not be negative" },
+    };
+    for (cases) |case| {
+        const bad = object.create_plain_object(rt);
+        try node_shared.set_property(rt, bad, case.key, number(case.value));
+        const err = try take_thrown(rt, function.construct(rt, class, &.{ text(rt, "q"), bad }, class));
+        try expect_text(rt, try property(rt, err, "name"), case.name);
+        try expect_text(rt, try property(rt, err, "message"), case.message);
+    }
+    const crossed = object.create_plain_object(rt);
+    try node_shared.set_property(rt, crossed, "quota", number(3));
+    try node_shared.set_property(rt, crossed, "requested", number(2));
+    const err = try take_thrown(rt, function.construct(rt, class, &.{ text(rt, "q"), crossed }, class));
+    try expect_text(rt, try property(rt, err, "message"), "options.requested must not be less than options.quota");
+    // `in` on a primitive options throws; null options gives nulls.
+    _ = try take_thrown(rt, function.construct(rt, class, &.{ text(rt, "q"), number(5) }, class));
+    const with_null = try function.construct(rt, class, &.{ text(rt, "q"), null_value }, class);
+    try testing.expectEqual(null_value, try property(rt, with_null, "quota"));
+    // The getters on a DOMException that is not a QuotaExceededError.
     var descriptor: object.PropertyDescriptor = .{};
-    try testing.expect(try object.get_own_property(rt, prototype, define.key_of(rt, "requested"), &descriptor));
-    const requested_getter = descriptor.getter;
-    try testing.expectError(error.Thrown, function.call(rt, requested_getter, other, &.{}));
-    try testing.expect(holds(rt, try property(rt, rt.pending_exception, "code"), "ERR_INVALID_THIS"));
+    try testing.expect(try object.get_own_property(rt, prototype, define.key_of(rt, "quota"), &descriptor));
+    const plain = try function.construct(rt, parent, &.{}, parent);
+    const invalid = try take_thrown(rt, function.call(rt, descriptor.getter, plain, &.{}));
+    try expect_text(rt, try property(rt, invalid, "message"), "Value of \"this\" must be of QuotaExceededError");
+    var requested: object.PropertyDescriptor = .{};
+    try testing.expect(try object.get_own_property(rt, prototype, define.key_of(rt, "requested"), &requested));
+    _ = try take_thrown(rt, function.call(rt, requested.getter, number(1), &.{}));
+    _ = try take_thrown(rt, function.call(rt, class, undefined_value, &.{}));
 }

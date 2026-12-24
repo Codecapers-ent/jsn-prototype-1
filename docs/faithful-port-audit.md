@@ -9,11 +9,11 @@ The audit goes on, so the list grows as more is found.
 These files cite no upstream source in their header and read as written from node's behaviour. Each is to be re-translated from the source given.
 
 - [x] `src/runtime/builtins/node-abort.zig`: re-translate from lib/internal/abort_controller.js.
-- [ ] `src/runtime/builtins/node-events.zig`: re-translate from lib/events.js of v26.
+- [x] `src/runtime/builtins/node-events.zig`: re-translate from lib/events.js of v26.
 - [x] `src/runtime/builtins/node-event-target.zig`: re-translate from lib/internal/event_target.js.
-- [ ] `src/runtime/builtins/node-event-target.zig`: ErrorEvent, MessageEvent and CloseEvent: re-translate from undici's lib/web/websocket/events.js into a file of their own.
+- [x] `src/runtime/builtins/node-event-target.zig`: ErrorEvent, MessageEvent and CloseEvent: re-translate from undici's lib/web/websocket/events.js into a file of their own.
 - [ ] `src/runtime/builtins/node-errors.zig`: re-translate from lib/internal/errors.js.
-- [ ] `src/runtime/builtins/node-dom-exception.zig`: re-translate from lib/internal/per_context/domexception.js.
+- [x] `src/runtime/builtins/node-dom-exception.zig`: re-translate from lib/internal/per_context/domexception.js.
 - [ ] `src/runtime/builtins/node-warnings.zig`: re-translate from lib/internal/process/warning.js.
 - [ ] `src/runtime/builtins/node-encoding.zig`: re-translate from lib/internal/encoding.js and src/encoding_binding.cc.
 - [ ] `src/runtime/builtins/node-util-types.zig`: re-translate from lib/internal/util/types.js and src/node_types.cc.
@@ -27,6 +27,7 @@ These files cite no upstream source in their header and read as written from nod
 - [ ] `src/runtime/builtins/node-process.zig`: re-translate from src/node_process_methods.cc.
 - [ ] `src/runtime/builtins/node-perf-hooks.zig`: re-translate from lib/perf_hooks.js, lib/internal/perf/*.js and src/node_perf.cc.
 - [ ] `src/runtime/builtins/node-clone.zig`: re-translate from src/node_messaging.cc and V8's ValueSerializer.
+- [ ] `src/runtime/builtins/node-clone.zig` and `node-dom-exception.zig`: DOMException's and QuotaExceededError's `[messaging_clone_symbol]` and `[messaging_deserialize_symbol]` and their `transfer_mode_private_symbol` of `kCloneable`, which node's host object serialization reads, so `structuredClone` of a DOMException gives a DOMException.
 - [ ] `src/runtime/builtins/node-buffer.zig`: re-translate from src/node_buffer.cc.
 - [ ] `src/runtime/builtins/node-zlib.zig`: re-translate from lib/zlib.js: the brotli and zstd paths and the ZIP API.
 - [ ] `src/runtime/builtins/node-zlib-core.zig`: re-translate from zlib and zstd, used unmodified as libraries.
@@ -55,8 +56,8 @@ These files cite no upstream source in their header and read as written from nod
 ### node:events (`node-events.zig`, lib/events.js of v26)
 
 - [x] `EventEmitter.prototype.emit`: count `handler[kEmitting]` around the listener loop and read the live array, where jsn copies it with `slice()` as an older events.js did; call `this.emit(kErrorMonitor, ...args)`; throw `getUnhandledErrorException(this, args)`.
-- [ ] `lazyEventEmitterAsyncResource`: translate its v26 body, under its own name, in node's order.
-- [ ] `emitUnhandledRejectionOrErr`: translate its v26 body, under its own name, in node's order.
+- [x] `lazyEventEmitterAsyncResource`: translate its v26 body, under its own name, in node's order.
+- [x] `emitUnhandledRejectionOrErr`: translate its v26 body, under its own name, in node's order.
 - [x] `_getMaxListeners`: translate its v26 body, under its own name, in node's order.
 - [x] `enhanceStackTrace`: translate its v26 body, under its own name, in node's order.
 - [x] `getUnhandledErrorException`: translate its v26 body, under its own name, in node's order.
@@ -65,15 +66,23 @@ These files cite no upstream source in their header and read as written from nod
 - [x] `arrayClone`: translate its v26 body, under its own name, in node's order.
 - [x] `cloneEventListenerArray`: translate its v26 body, under its own name, in node's order.
 - [x] `ensureMutableListenerArray`: translate its v26 body, under its own name, in node's order.
-- [ ] `unwrapListeners`: translate its v26 body, under its own name, in node's order.
-- [ ] `createIterResult`: translate its v26 body, under its own name, in node's order.
-- [ ] `eventTargetAgnosticRemoveListener`: translate its v26 body, under its own name, in node's order.
-- [ ] `eventTargetAgnosticAddListener`: translate its v26 body, under its own name, in node's order.
-- [ ] `listenersController`: translate its v26 body, under its own name, in node's order.
+- [x] `unwrapListeners`: translate its v26 body, under its own name, in node's order.
+- [x] `createIterResult`: translate its v26 body, under its own name, in node's order.
+- [x] `eventTargetAgnosticRemoveListener`: translate its v26 body, under its own name, in node's order.
+- [x] `eventTargetAgnosticAddListener`: translate its v26 body, under its own name, in node's order.
+- [x] `listenersController`: translate its v26 body, under its own name, in node's order.
 
 ### The fatal exception report (`src/runtime/runtime.zig`)
 
 - [ ] `report_uncaught`: print a fatal exception as node's `TriggerUncaughtException` and `PrintException` (src/node_errors.cc) do, calling `fatalExceptionStackEnhancers.beforeInspector` and `afterInspector` of lib/internal/errors.js, so an unhandled `'error'` event shows `Emitted 'error' event ... at:`.
+
+### Strict writes and deletes (`src/runtime/exports.zig`)
+
+- [ ] `__set_property` and `__delete_property`: V8's messages for a strict write or delete that fails, from V8's message templates (src/common/message-template.h): "Cannot create property 'x' on string 's'" for a new property of a primitive, "Cannot assign to read only property 'length' of string 's'" with the primitive shown as V8 shows it, and "Cannot delete property 'x' of #<Object>". jsn gives "Cannot assign to read only property 'x' of \"s\"" and "Cannot delete property 'x'". node-events.zig's `set_key` and `delete_key` give the same, so they follow.
+
+### Timers (`src/runtime/event-loop.zig`)
+
+- [ ] `insert_timer` and its callers: start a timer at `getLibuvNow()`, which reads `Environment::GetNowUint64` (src/env.cc), and that calls `uv_update_time` before `uv_now`, so each new timer starts at the clock's time when it is set; jsn starts every timer set in one turn at the loop time read at the turn's start. Found on 24 December 2026, when a loaded macOS runner made node itself print `examples/builtins/promise/async-await.js`'s 210 ms worker before its 110 ms one.
 
 ## Departures the code says it makes
 

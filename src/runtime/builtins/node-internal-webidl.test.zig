@@ -157,3 +157,50 @@ fn make_iterable(rt: *runtime_state.Runtime, kind: f64) !value_module.Value {
     try @import("../object.zig").set_property(rt, iterable, runtime_state.well_known_symbol(rt, .iterator), method);
     return iterable;
 }
+
+test "convertToInt wraps, clamps and enforces the range as node's does" {
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const n = value_module.from_number;
+    // The in-range shortcut, -0 to +0 and the integer part.
+    try testing.expectEqual(@as(f64, 7), try webidl.unsigned_long(rt, n(7), .{}));
+    try testing.expectEqual(@as(f64, 7), try webidl.unsigned_long(rt, n(7.9), .{}));
+    try testing.expectEqual(@as(f64, 0), try webidl.unsigned_long(rt, n(-0.0), .{}));
+    try testing.expect(!std.math.signbit(try webidl.unsigned_long(rt, n(-0.5), .{})));
+    // Out of range wraps modulo 2^32; NaN and the infinities give 0.
+    try testing.expectEqual(@as(f64, 4294967295), try webidl.unsigned_long(rt, n(-1), .{}));
+    try testing.expectEqual(@as(f64, 1), try webidl.unsigned_long(rt, n(4294967297), .{}));
+    try testing.expectEqual(@as(f64, 0), try webidl.unsigned_long(rt, n(std.math.inf(f64)), .{}));
+    try testing.expectEqual(@as(f64, 0), try webidl.unsigned_long(rt, n(std.math.nan(f64)), .{}));
+    try testing.expectEqual(@as(f64, 5), try webidl.unsigned_long(rt, string.string_from_latin1(rt, "5"), .{}));
+    try testing.expectEqual(@as(f64, -1), try webidl.convert_to_int(rt, n(65535), 16, true, .{}));
+    try testing.expectEqual(@as(f64, -2147483648), try webidl.convert_to_int(rt, string.string_from_latin1(rt, "2147483648"), 32, true, .{}));
+    // The 64-bit wrap of BigInt modulo 2^64.
+    try testing.expectEqual(@as(f64, 0), try webidl.convert_to_int(rt, n(18446744073709551616), 64, false, .{}));
+    try testing.expectEqual(@as(f64, -9007199254740992), try webidl.convert_to_int(rt, n(18437736874454810624.0), 64, true, .{}));
+    try testing.expectEqual(@as(f64, 18446744073709551616 - 9007199254740992), try webidl.convert_to_int(rt, n(-9007199254740992), 64, false, .{}));
+    // [Clamp] rounds ties to even and clamps into the range.
+    try testing.expectEqual(@as(f64, 2), try webidl.convert_to_int(rt, n(2.5), 8, false, .{ .clamp = true }));
+    try testing.expectEqual(@as(f64, 4), try webidl.convert_to_int(rt, n(3.5), 8, false, .{ .clamp = true }));
+    try testing.expectEqual(@as(f64, 255), try webidl.convert_to_int(rt, n(300), 8, false, .{ .clamp = true }));
+    try testing.expectEqual(@as(f64, -128), try webidl.convert_to_int(rt, string.string_from_latin1(rt, "-300"), 8, true, .{ .clamp = true }));
+    try testing.expectEqual(@as(f64, 0), try webidl.convert_to_int(rt, n(-1), 8, false, .{ .clamp = true }));
+    try testing.expectEqual(@as(f64, -3), try webidl.convert_to_int(rt, string.string_from_latin1(rt, "-2.6"), 8, true, .{ .clamp = true }));
+    // [EnforceRange] refuses what is not finite or out of range.
+    try expect_thrown_message(rt, webidl.convert_to_int(rt, n(std.math.inf(f64)), 8, false, .{ .enforce_range = true, .context = "x" }), "x is not a finite number.");
+    try expect_thrown_message(rt, webidl.convert_to_int(rt, string.string_from_latin1(rt, "NaN"), 8, false, .{ .enforce_range = true, .context = "x" }), "x is not a finite number.");
+    try testing.expectError(error.Thrown, webidl.convert_to_int(rt, n(256), 8, false, .{ .enforce_range = true, .context = "x" }));
+    const out_of_range = promise.take_exception(rt);
+    try expect_text(rt, out_of_range, "message", "x is outside the expected range of 0 to 255.");
+    try expect_text(rt, out_of_range, "code", "ERR_OUT_OF_RANGE");
+    try testing.expectError(error.Thrown, webidl.convert_to_int(rt, string.string_from_latin1(rt, "-200"), 8, true, .{ .enforce_range = true, .context = "x" }));
+    try expect_text(rt, promise.take_exception(rt), "message", "x is outside the expected range of -128 to 127.");
+    try testing.expectEqual(@as(f64, 3), try webidl.convert_to_int(rt, string.string_from_latin1(rt, "3.7"), 8, false, .{ .enforce_range = true }));
+    // toNumber refuses a BigInt and a Symbol.
+    const big = try test_runtime.call_value(rt, "BigInt", value_module.undefined_value, &.{n(1)});
+    try expect_thrown_message(rt, webidl.unsigned_long(rt, big, .{ .context = "maxSize" }), "maxSize is a BigInt and cannot be converted to a number.");
+    try expect_thrown_message(rt, webidl.unsigned_long(rt, symbol.create_symbol(rt, string.string_from_latin1(rt, "s")), .{}), "Value is a Symbol and cannot be converted to a number.");
+    try testing.expectEqual(@as(f64, 0), webidl.modulo(-4, 4));
+}

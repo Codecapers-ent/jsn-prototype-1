@@ -105,7 +105,7 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
         node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 0, name));
     }
     const target_names = [_][]const u8{
-        "EventTarget",  "Event",        "MessageEvent",    "NodeEventTarget",
+        "EventTarget",  "Event",        "createFastMessageEvent", "NodeEventTarget",
         "initNodeEventTarget", "defineEventHandler", "kEvents",
         "kCreateEvent", "kNewListener", "kRemoveListener",
     };
@@ -774,8 +774,16 @@ pub fn create_port_event(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const options = object.create_plain_object(rt);
     node_shared.define_data(rt, options, "data", argument(call, 0), attribute.default_data);
     node_shared.define_data(rt, options, "ports", ports, attribute.default_data);
-    const message_event = try node_shared.state_get(rt, state, "MessageEvent");
-    return function.construct(rt, message_event, &.{ type_text, options }, message_event);
+    return lazy_message_event(rt, state, type_text, options);
+}
+
+//
+// lazyMessageEvent(type, init) of io.js: undici's createFastMessageEvent(type, init), which
+// skips the webidl argument checks for arguments known to be valid.
+//
+pub fn lazy_message_event(rt: *Runtime, state: Value, type_text: Value, init: Value) Thrown!Value {
+    const fast = try node_shared.state_get(rt, state, "createFastMessageEvent");
+    return function.call(rt, fast, undefined_value, &.{ type_text, init });
 }
 
 //
@@ -911,14 +919,13 @@ pub fn construct_broadcast_channel(rt: *Runtime, call: *const NativeCall) Thrown
 }
 
 //
-// onMessageEvent(type, data): this.dispatchEvent(new MessageEvent(type, { data })).
+// onMessageEvent(type, data): this.dispatchEvent(lazyMessageEvent(type, { data })).
 //
 pub fn on_message_event(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
     const options = object.create_plain_object(rt);
     node_shared.define_data(rt, options, "data", argument(call, 1), attribute.default_data);
-    const message_event = try node_shared.state_get(rt, state, "MessageEvent");
-    const event = try function.construct(rt, message_event, &.{ argument(call, 0), options }, message_event);
+    const event = try lazy_message_event(rt, state, argument(call, 0), options);
     _ = try node_shared.call_method(rt, call.this, "dispatchEvent", &.{event});
     return undefined_value;
 }

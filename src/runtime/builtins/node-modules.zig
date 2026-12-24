@@ -197,6 +197,8 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_querystring.evaluate_querystring(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/util/types")) {
         try node_util_types.evaluate_internal_util_types(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/fixed_queue")) {
+        try @import("node-internal-fixed-queue.zig").evaluate_fixed_queue(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/util/debounce")) {
         try node_debounce.evaluate_debounce(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/util/throttle")) {
