@@ -18,7 +18,7 @@
 //   are the intrinsic classes, whose methods are called directly, never looked up, as
 //   primordials are.
 // - `require('events')` is node:events, a dependency here. events.js requires this module
-//   lazily, so node:events takes isEventTarget, kEvents and kResistStopPropagation from it
+//   lazily, so node:events takes this module's state and isEventTarget from it
 //   through register_event_target when this module runs.
 //
 // ErrorEvent, MessageEvent and CloseEvent are not node's event_target.js but undici's
@@ -151,13 +151,7 @@ pub fn evaluate_event_target(rt: *Runtime, index: u64) Thrown!void {
     node_shared.define_global(rt, "CloseEvent", close_event, false);
     const is_target = node_shared.make_plain_function(rt, is_event_target_body, "isEventTarget", 1, state);
     const emitter = try node_shared.state_get(rt, state, "EventEmitter");
-    try node_events.register_event_target(
-        rt,
-        emitter,
-        is_target,
-        try node_shared.state_get(rt, state, "kEvents"),
-        try node_shared.state_get(rt, state, "kResistStopPropagation"),
-    );
+    try node_events.register_event_target(rt, emitter, state, is_target);
     try node_modules.set_export(rt, index, "Event", event);
     try node_modules.set_export(rt, index, "CustomEvent", custom);
     try node_modules.set_export(rt, index, "EventTarget", target);
@@ -179,6 +173,7 @@ pub fn evaluate_event_target(rt: *Runtime, index: u64) Thrown!void {
     try node_modules.set_export(rt, index, "ErrorEvent", error_event);
     try node_modules.set_export(rt, index, "MessageEvent", message_event);
     try node_modules.set_export(rt, index, "CloseEvent", close_event);
+    try node_modules.set_export(rt, index, "createFastMessageEvent", try node_shared.state_get(rt, state, "createFastMessageEvent"));
 }
 
 //
@@ -192,14 +187,13 @@ pub fn create_classes(rt: *Runtime, state: Value) Thrown!void {
     try create_listener_class(rt, state);
     const target = try create_event_target_class(rt, state);
     _ = try create_node_event_target_class(rt, state, target);
-    node_shared.state_set(rt, state, "ErrorEvent", try create_error_event_class(rt, state, event));
-    node_shared.state_set(rt, state, "MessageEvent", try create_message_event_class(rt, state, event));
-    node_shared.state_set(rt, state, "CloseEvent", try create_close_event_class(rt, state, event));
+    assert(event == try node_shared.state_get(rt, state, "Event"));
+    try @import("node-undici-websocket-events.zig").create_classes(rt, state);
 }
 
 //
 // Makes the module state: the symbols, the privates WeakMap of the Event private fields, the
-// details WeakMap undici's event classes keep their fields in, kEmptyObject, the coded
+// kEmptyObject, the coded
 // errors, validators and inspect of node:internal/errors, EventEmitter with its
 // kMaxEventTargetListeners and kMaxEventTargetListenersWarned, and process.
 //
@@ -236,7 +230,6 @@ pub fn fill_state(rt: *Runtime, state: Value, emitter: Value) Thrown!void {
     }
     node_shared.state_set(rt, state, "customInspectSymbol", symbol_builtins.registered_symbol(rt, string.string_from_latin1(rt, "nodejs.util.inspect.custom")));
     node_shared.state_set(rt, state, "privates", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, state, "details", try node_shared.make_weak_map(rt));
     const empty = object.create_object(rt, null_value);
     _ = try object.set_integrity_level(rt, empty, true);
     node_shared.state_set(rt, state, "kEmptyObject", empty);
@@ -1970,328 +1963,6 @@ pub fn event_handler_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     _ = try node_shared.call_map(rt, try sget(rt, state, this, "kHandlers"), "set", &.{ event, wrapped });
     return node_shared.finish_construct(made, undefined_value);
 }
-
-// ---------------------------------------------------------------------------------------
-// undici's ErrorEvent, MessageEvent and CloseEvent
-// ---------------------------------------------------------------------------------------
-
-//
-// One field of an Event subclass: its name and how its option value is converted, as
-// the WebIDL dictionary member of the subclass's init options converts it.
-//
-pub const EventField = struct {
-    name: []const u8,
-    kind: enum { text, whole_number, short_number, flag, any, ports },
-};
-
-//
-// The fields of ErrorEvent, in the order node defines their getters.
-//
-pub const error_event_fields = [_]EventField{
-    .{ .name = "message", .kind = .text },
-    .{ .name = "filename", .kind = .text },
-    .{ .name = "lineno", .kind = .whole_number },
-    .{ .name = "colno", .kind = .whole_number },
-    .{ .name = "error", .kind = .any },
-};
-
-//
-// The fields of MessageEvent, in the order node defines their getters. The legacy
-// initMessageEvent method is left out, as CLAUDE.md leaves legacy features out.
-//
-pub const message_event_fields = [_]EventField{
-    .{ .name = "data", .kind = .any },
-    .{ .name = "origin", .kind = .text },
-    .{ .name = "lastEventId", .kind = .text },
-    .{ .name = "source", .kind = .any },
-    .{ .name = "ports", .kind = .ports },
-};
-
-//
-// The fields of CloseEvent, in the order node defines their getters.
-//
-pub const close_event_fields = [_]EventField{
-    .{ .name = "wasClean", .kind = .flag },
-    .{ .name = "code", .kind = .short_number },
-    .{ .name = "reason", .kind = .text },
-};
-
-//
-// Makes the ErrorEvent class, extending Event: its prototype holds the enumerable
-// message, filename, lineno, colno and error getters and its Symbol.toStringTag.
-//
-pub fn create_error_event_class(
-    rt: *Runtime,
-    state: Value,
-    event_constructor: Value,
-) Thrown!Value {
-    return create_event_subclass(rt, state, event_constructor, .{
-        .name = "ErrorEvent",
-        .length = 2,
-        .body = construct_error_event,
-        .fields = &error_event_fields,
-    });
-}
-
-//
-// Makes the MessageEvent class, extending Event: its prototype holds the enumerable
-// data, origin, lastEventId, source and ports getters and its Symbol.toStringTag.
-//
-pub fn create_message_event_class(
-    rt: *Runtime,
-    state: Value,
-    event_constructor: Value,
-) Thrown!Value {
-    return create_event_subclass(rt, state, event_constructor, .{
-        .name = "MessageEvent",
-        .length = 1,
-        .body = construct_message_event,
-        .fields = &message_event_fields,
-    });
-}
-
-//
-// Makes the CloseEvent class, extending Event: its prototype holds the enumerable
-// wasClean, code and reason getters and its Symbol.toStringTag.
-//
-pub fn create_close_event_class(
-    rt: *Runtime,
-    state: Value,
-    event_constructor: Value,
-) Thrown!Value {
-    return create_event_subclass(rt, state, event_constructor, .{
-        .name = "CloseEvent",
-        .length = 1,
-        .body = construct_close_event,
-        .fields = &close_event_fields,
-    });
-}
-
-//
-// What one Event subclass is made with: its name, its constructor length and body, and
-// its fields.
-//
-pub const EventSubclass = struct {
-    name: []const u8,
-    length: u32,
-    body: define.NativeBody,
-    fields: []const EventField,
-};
-
-//
-// Makes one Event subclass: a constructor extending Event whose prototype holds an
-// enumerable getter for each field and the subclass's Symbol.toStringTag.
-//
-pub fn create_event_subclass(
-    rt: *Runtime,
-    state: Value,
-    event_constructor: Value,
-    subclass: EventSubclass,
-) Thrown!Value {
-    assert(value_module.is_object(state));
-    assert(value_module.is_object(event_constructor));
-    const event_prototype = try node_shared.property(rt, event_constructor, "prototype");
-    const prototype = object.create_object(rt, event_prototype);
-    const constructor = node_shared.create_class(
-        rt,
-        subclass.body,
-        subclass.name,
-        subclass.length,
-        prototype,
-        event_constructor,
-        state,
-    );
-    for (subclass.fields) |field| {
-        define_field_accessor(rt, prototype, field.name, state);
-    }
-    node_shared.define_tag(rt, prototype, subclass.name);
-    assert(value_module.is_object(constructor));
-    return constructor;
-}
-
-//
-// Defines an enumerable getter for one field of an Event subclass, holding the shared
-// state and the field name in the getter's slots.
-//
-pub fn define_field_accessor(rt: *Runtime, prototype: Value, name: []const u8, state: Value) void {
-    assert(value_module.is_object(prototype));
-    assert(name.len > 0);
-    const key = define.key_of(rt, name);
-    const getter = define.create_function(
-        rt,
-        event_field_getter,
-        define.accessor_name(rt, key, "get "),
-        0,
-    );
-    define.slots_of(getter)[0] = state;
-    define.slots_of(getter)[1] = node_shared.text_value(rt, name);
-    object.define_accessor_with_attributes(
-        rt,
-        prototype,
-        key,
-        getter,
-        undefined_value,
-        attribute.enumerable | attribute.configurable,
-    );
-}
-
-//
-// Returns one field of the Event subclass instance `this` is, the field the getter
-// holds in its second slot.
-//
-pub fn event_field_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    const name_value = define.slots_of(call.callee)[1];
-    assert(value_module.is_string(name_value));
-    const held = try node_shared.instance_state(rt, state, "details", call.this, "Event");
-    const key = try conversions.to_property_key(rt, name_value);
-    return object.get_property(rt, held, key);
-}
-
-//
-// Makes an ErrorEvent: new ErrorEvent(type, options), an Event whose message, filename,
-// lineno, colno and error come from the options.
-//
-pub fn construct_error_event(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return construct_event_subclass(rt, call, "ErrorEvent", &error_event_fields);
-}
-
-//
-// Makes a MessageEvent: new MessageEvent(type, options), an Event whose data, origin,
-// lastEventId, source and ports come from the options.
-//
-pub fn construct_message_event(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return construct_event_subclass(rt, call, "MessageEvent", &message_event_fields);
-}
-
-//
-// Makes a CloseEvent: new CloseEvent(type, options), an Event whose wasClean, code and
-// reason come from the options.
-//
-pub fn construct_close_event(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return construct_event_subclass(rt, call, "CloseEvent", &close_event_fields);
-}
-
-//
-// Makes one Event subclass instance: an Event made through the Event constructor, with
-// its fields converted from the options and kept in the details WeakMap the getters
-// read. Called without new it throws, as a class constructor does, and with no argument
-// it throws node's ERR_MISSING_ARGS.
-//
-pub fn construct_event_subclass(
-    rt: *Runtime,
-    call: *const NativeCall,
-    name: []const u8,
-    fields: []const EventField,
-) Thrown!Value {
-    try node_shared.require_new(rt, call, name);
-    const state = node_shared.state_of(call);
-    if (call.arguments.len == 0) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_MISSING_ARGS");
-        const type_name = node_shared.text_value(rt, "type");
-        return node_shared.throw_node_error(rt, constructor, &.{type_name});
-    }
-    const event_constructor_value = try node_shared.state_get(rt, state, "Event");
-    const made = try function.construct(
-        rt,
-        event_constructor_value,
-        call.arguments,
-        call.new_target,
-    );
-    const options = argument(call, 1);
-    const held = object.create_plain_object(rt);
-    for (fields) |field| {
-        const value = try converted_field(rt, options, field);
-        node_shared.define_data(rt, held, field.name, value, attribute.default_data);
-    }
-    const details = try node_shared.state_get(rt, state, "details");
-    _ = try node_shared.call_weak_map(rt, details, "set", &.{ made, held });
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// Returns one field's value converted from the options, or its default when the options
-// hold none: empty text, zero, false, null for data and source, undefined for error,
-// and a frozen empty array for ports.
-//
-pub fn converted_field(rt: *Runtime, options: Value, field: EventField) Thrown!Value {
-    assert(field.name.len > 0);
-    var given = undefined_value;
-    if (options != undefined_value and options != value_module.null_value) {
-        given = try node_shared.property(rt, options, field.name);
-    }
-    switch (field.kind) {
-        .text => {
-            if (given == undefined_value) {
-                return node_shared.text_value(rt, "");
-            }
-            return node_shared.to_string_value(rt, given);
-        },
-        .whole_number => {
-            return value_module.from_number(try whole_number_of(rt, given, 4294967296.0));
-        },
-        .short_number => {
-            return value_module.from_number(try whole_number_of(rt, given, 65536.0));
-        },
-        .flag => {
-            return value_module.from_boolean(conversions.to_boolean(given));
-        },
-        .any => {
-            if (given != undefined_value) {
-                return given;
-            }
-            if (std.mem.eql(u8, field.name, "error")) {
-                return undefined_value;
-            }
-            return value_module.null_value;
-        },
-        .ports => {
-            return frozen_ports(rt, given);
-        },
-    }
-}
-
-//
-// Converts a value as a WebIDL unsigned integer of the given range converts it: to a
-// number, NaN and infinities to zero, truncated, then wrapped into the range.
-//
-pub fn whole_number_of(rt: *Runtime, given: Value, range: f64) Thrown!f64 {
-    assert(range > 0);
-    if (given == undefined_value) {
-        return 0;
-    }
-    var number = try conversions.to_number(rt, given);
-    if (std.math.isNan(number) or std.math.isInf(number)) {
-        return 0;
-    }
-    number = @trunc(number);
-    number = @mod(number, range);
-    assert(number >= 0 and number < range);
-    return number;
-}
-
-//
-// Returns the ports option as a frozen array: a copy of the sequence given, or a frozen
-// empty array when none is given. Node checks each port is a MessagePort; jsn has no
-// MessagePort yet, so the entries are kept as they are.
-//
-pub fn frozen_ports(rt: *Runtime, given: Value) Thrown!Value {
-    const array_constructor = runtime_state.intrinsic(rt, .array_constructor);
-    assert(object.is_callable(array_constructor));
-    var ports = undefined_value;
-    if (given == undefined_value) {
-        ports = try function.construct(rt, array_constructor, &.{}, array_constructor);
-    } else {
-        const from = try node_shared.property(rt, array_constructor, "from");
-        ports = try function.call(rt, from, array_constructor, &.{given});
-    }
-    assert(value_module.is_object(ports));
-    const object_constructor = runtime_state.intrinsic(rt, .object_constructor);
-    const freeze = try node_shared.property(rt, object_constructor, "freeze");
-    return function.call(rt, freeze, object_constructor, &.{ports});
-}
-
 
 test {
     _ = @import("node-event-target.test.zig");

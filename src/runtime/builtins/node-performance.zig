@@ -1035,14 +1035,14 @@ pub fn performance_now(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 
 //
 // performance.setResourceTimingBufferSize(maxSize): sets the most resource timings the
-// buffer keeps, converted as a WebIDL unsigned long.
+// buffer keeps, converted by node's converters['unsigned long'] with the context maxSize.
 //
 pub fn set_resource_timing_buffer_size(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = try check_performance(rt, call);
     if (call.arguments.len == 0) {
         return throw_error(rt, state, "ERR_MISSING_ARGS", &.{node_shared.text_value(rt, "maxSize")});
     }
-    const size = try node_event_target.whole_number_of(rt, call.arguments[0], 4294967296.0);
+    const size = try @import("node-internal-webidl.zig").unsigned_long(rt, call.arguments[0], .{ .context = "maxSize" });
     node_shared.state_set(rt, state, "resourceTimingBufferSizeLimit", value_module.from_number(size));
     return undefined_value;
 }

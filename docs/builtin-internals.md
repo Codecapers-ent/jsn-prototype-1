@@ -85,7 +85,9 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `typed-arrays.zig`, `typed-array-methods.zig`, `data-view.zig`, `atomics.zig` | The buffers, typed arrays, `DataView` and `Atomics`. |
 | `node-native.zig` | Helpers native modules call directly: the platform name, the current directory, and the kind tag `util.types` reads. |
 | `node-modules.zig` | The native Node.js modules: fills their export cells when they run, as [node-modules.md](node-modules.md#native-modules) explains. |
-| `node-dom-exception.zig` | The `DOMException` global: an Error subclass whose name, message and legacy code are read through getters. |
+| `node-dom-exception.zig` | The `DOMException` and `QuotaExceededError` globals, node's `lib/internal/per_context/domexception.js`, as [node-modules.md](node-modules.md) describes. |
+| `node-undici-websocket-events.zig` | undici's `ErrorEvent`, `MessageEvent`, `CloseEvent` and `createFastMessageEvent`, from its `lib/web/websocket/events.js`, as [event-target.md](event-target.md#errorevent-messageevent-and-closeevent) explains. |
+| `node-internal-fixed-queue.zig` | `node:internal/fixed_queue`, node's `lib/internal/fixed_queue.js`: the ring buffers `events.on` keeps its unread events and waiting promises in, as [events.md](events.md#on) explains. |
 | `node-primordials.zig` | `node:internal/primordials`: JavaScript's built-ins under node's primordial names, taken when the module evaluates. |
 | `node-warnings.zig` | `node:internal/warnings`: the warning line `process.emitWarning` writes on standard error. |
 | `node-diff.zig` | `node:internal/assert/myers_diff` and `node:internal/util/diff`: node's Myers diff and how it is printed. |

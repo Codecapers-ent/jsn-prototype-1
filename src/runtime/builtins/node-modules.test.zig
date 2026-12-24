@@ -427,7 +427,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(74),
+    program: Program(75),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -444,7 +444,7 @@ pub const NativeModules = struct {
         // test runtime can reuse the address of an earlier test's, so the state is
         // dropped first.
         node_dns.shared_runtime = null;
-        comptime std.debug.assert(table_modules.len == 74);
+        comptime std.debug.assert(table_modules.len == 75);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -629,12 +629,13 @@ const table_modules = [_]struct {
     .{ .path = "node:async_hooks", .exports = &.{ "default", "AsyncLocalStorage", "createHook",
         "executionAsyncId", "triggerAsyncId", "executionAsyncResource", "asyncWrapProviders",
         "AsyncResource" }, .dependencies = &.{"node:internal/errors"} },
+    .{ .path = "node:internal/fixed_queue", .exports = &.{"default"}, .dependencies = &.{} },
     .{ .path = "node:events", .exports = &.{ "default", "EventEmitter",
         "EventEmitterAsyncResource", "errorMonitor", "captureRejectionSymbol",
         "getEventListeners", "listenerCount", "getMaxListeners", "setMaxListeners", "once",
         "on", "addAbortListener", "init", "usingDomains", "captureRejections",
         "defaultMaxListeners" }, .dependencies = &.{ "node:internal/errors",
-        "node:async_hooks" } },
+        "node:async_hooks", "node:internal/fixed_queue" } },
     .{ .path = "node:internal/assert/myers_diff", .exports = &.{ "myersDiff", "printMyersDiff",
         "printSimpleMyersDiff" }, .dependencies = &.{ "node:internal/errors",
         "node:internal/util/colors" } },
@@ -707,7 +708,7 @@ const table_modules = [_]struct {
         "EventTarget", "NodeEventTarget", "defineEventHandler", "initEventTarget",
         "initNodeEventTarget", "kCreateEvent", "kNewListener", "kTrustEvent", "kRemoveListener",
         "kEvents", "kIsBeingDispatched", "kTarget", "kWeakHandler", "kResistStopPropagation",
-        "isEventTarget", "ErrorEvent", "MessageEvent", "CloseEvent" }, .dependencies = &.{
+        "isEventTarget", "ErrorEvent", "MessageEvent", "CloseEvent", "createFastMessageEvent" }, .dependencies = &.{
         "node:internal/errors", "node:events", "node:internal/globals/process" } },
     .{ .path = "node:internal/globals/messaging", .exports = &.{ "MessageChannel", "MessagePort",
         "BroadcastChannel", "NodeEventTarget", "markAsUncloneable", "moveMessagePortToContext",

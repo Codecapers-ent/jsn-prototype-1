@@ -41,6 +41,14 @@ flowchart LR
 - `node-perf-hooks.zig` and `node-performance.zig` extend `EventTarget` for `Performance`.
 - Tests of those modules build an event-target state without the module table through `make_event_target_state` in `node-event-target.test.zig`.
 
-## What is not node's here yet
+## ErrorEvent, MessageEvent and CloseEvent
 
-`ErrorEvent`, `MessageEvent` and `CloseEvent` are undici's `lib/web/websocket/events.js`, not `event_target.js`. They are still in this file, with their own item in [faithful-port-audit.md](faithful-port-audit.md), until that file is translated.
+These three are undici's `lib/web/websocket/events.js` (undici 8.14.1, as node v26 bundles it), not `event_target.js`, so they live in `src/runtime/builtins/node-undici-websocket-events.zig`. `create_classes` here calls that file's `create_classes` with this module's state once `Event` is made, and the classes, with `createFastMessageEvent` and undici's `kConstruct`, land in the state under their names; this module puts the three on the global object and exports them with `createFastMessageEvent`.
+
+- **#eventInit.** Each class keeps its converted dictionary in a WeakMap of its own in the state (`messageEventInits`, `closeEventInits`, `errorEventInits`), so a getter's brand check is `#eventInit in arg` for that class alone and throws undici's `Illegal invocation` TypeError, code `ERR_INVALID_THIS`, on anything else.
+- **The dictionaries.** `message_event_init`, `close_event_init` and `error_event_init` are undici's `dictionaryConverter`s with their members written out in the sorted order the converter visits them, each with its default and converter from `node-webidl.zig`, undici's webidl. `CloseEventInit` and `ErrorEventInit` are called with no prefix or argument, so their messages start `undefined:`, as node's do. `ErrorEvent` calls `super` with the arguments as given before it converts them, as undici does.
+- **MessagePort.** A `source` or a port must pass `webidl.is.MessagePort`, OrdinaryHasInstance of the `MessagePort` global, which the file reads when it converts one, since `node:worker_threads`' `MessagePort` may be evaluated after this module.
+- **createFastMessageEvent** makes a `MessageEvent` through the `kConstruct` path and keeps the init object itself, filling `data`, `origin`, `lastEventId`, `source` and `ports` with `??=`. `node-messaging.zig`'s `lazy_message_event` uses it for a port's `'message'` and `'messageerror'` events, as io.js's `lazyMessageEvent` does.
+- `initMessageEvent` is left out as a legacy feature, which [scope.md](scope.md#left-out-because-they-are-legacy) lists.
+
+`src/runtime/builtins/node-undici-websocket-events.test.zig` tests them against the evaluated modules.
