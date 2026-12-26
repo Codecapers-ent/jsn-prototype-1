@@ -652,6 +652,15 @@ pub const Runtime = struct {
     join_stack: std.ArrayList(Value),
 
     //
+    // The values in system memory that native code keeps across code that may allocate, each a
+    // slice registered with root_values for as long as its function runs, by the address of the
+    // variable or field that holds it. The collector does not look inside system memory, so
+    // without this a value kept only in such a slice, like a match that
+    // RegExp.prototype[Symbol.replace] has collected, is freed by the next collection.
+    //
+    rooted_values: std.ArrayList(*const []Value),
+
+    //
     // The counters of console.count, an object with a null prototype keyed by label.
     //
     console_counts: Value,
@@ -927,6 +936,35 @@ pub const Runtime = struct {
     async_trigger_symbol: Value = value_module.undefined_value,
     async_context_frame_symbol: Value = value_module.undefined_value,
 };
+
+//
+// Makes every value in the slice `values` points to a root until unroot_values is called for
+// it. `values` is the address of the variable or field holding a slice of values in system
+// memory that a native function keeps across code that may allocate, such as `&list.items` of
+// a std.ArrayList(Value); the slice is read at each collection, so a list that grows or
+// shrinks stays covered. The function calls unroot_values with `defer` before the variable
+// goes out of scope.
+//
+pub fn root_values(rt: *Runtime, values: *const []Value) void {
+    rt.rooted_values.append(system_allocator(rt), values) catch fatal(rt, "Fatal: the runtime ran out of memory.");
+}
+
+//
+// Stops treating the values `values` points to as roots. The slice rooted last is usually the
+// one removed, but a slice is found by its address, so the order they are removed in does not
+// matter.
+//
+pub fn unroot_values(rt: *Runtime, values: *const []Value) void {
+    var index = rt.rooted_values.items.len;
+    while (index > 0) {
+        index -= 1;
+        if (rt.rooted_values.items[index] == values) {
+            _ = rt.rooted_values.orderedRemove(index);
+            return;
+        }
+    }
+    unreachable;
+}
 
 //
 // Returns the std.mem.Allocator of the runtime's own tables.

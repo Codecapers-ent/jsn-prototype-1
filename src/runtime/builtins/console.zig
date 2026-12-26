@@ -1179,6 +1179,8 @@ pub fn copy_option_keys(rt: *Runtime, target: Value, source: Value) Thrown!void 
     assert(value_module.is_object(source));
     var keys: std.ArrayList(Value) = .empty;
     defer keys.deinit(runtime_state.system_allocator(rt));
+    runtime_state.root_values(rt, &keys.items);
+    defer runtime_state.unroot_values(rt, &keys.items);
     try __table_keys(rt, source, &keys);
     for (keys.items) |key| {
         const value = try object.get_property(rt, source, key);
@@ -2200,6 +2202,8 @@ pub fn __append_table_value(rt: *Runtime, text: *inspect.Text, value: Value) Thr
     if (value_module.is_object(value) and object_layout.class_of(value) != .array) {
         var keys: std.ArrayList(Value) = .empty;
         defer keys.deinit(runtime_state.system_allocator(rt));
+        runtime_state.root_values(rt, &keys.items);
+        defer runtime_state.unroot_values(rt, &keys.items);
         try __table_keys(rt, value, &keys);
         if (keys.items.len > 2 and !object.is_callable(value)) {
             inspect.append_bytes(rt, text, "[Object]");
@@ -2346,23 +2350,26 @@ pub fn console_table(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     }
     const gpa = runtime_state.system_allocator(rt);
     const data = call.arguments[0];
-    var properties: ?std.ArrayList(Value) = null;
-    defer if (properties) |*list| list.deinit(gpa);
+    // The properties argument's elements, kept in `property_list` while the table is built.
+    // A getter can make an element that nothing else holds, so the list is a root.
+    var property_list: std.ArrayList(Value) = .empty;
+    defer property_list.deinit(gpa);
+    runtime_state.root_values(rt, &property_list.items);
+    defer runtime_state.unroot_values(rt, &property_list.items);
+    var properties: ?*const std.ArrayList(Value) = null;
     if (call.arguments.len > 1 and value_module.is_object(call.arguments[1])) {
-        var list: std.ArrayList(Value) = .empty;
-        const length = conversions.to_number(rt, try object.get_property(rt, call.arguments[1], intern.intern_latin1(rt, "length"))) catch |failure| {
-            list.deinit(gpa);
-            return failure;
-        };
+        const length = try conversions.to_number(rt, try object.get_property(rt, call.arguments[1], intern.intern_latin1(rt, "length")));
         var index: u32 = 0;
         while (@as(f64, @floatFromInt(index)) < length) : (index += 1) {
             const element = try object.get_property(rt, call.arguments[1], value_module.from_number(@floatFromInt(index)));
-            list.append(gpa, element) catch inspect.out_of_memory(rt);
+            property_list.append(gpa, element) catch inspect.out_of_memory(rt);
         }
-        properties = list;
+        properties = &property_list;
     }
     var index_keys: std.ArrayList(Value) = .empty;
     defer index_keys.deinit(gpa);
+    runtime_state.root_values(rt, &index_keys.items);
+    defer runtime_state.unroot_values(rt, &index_keys.items);
     try __table_keys(rt, data, &index_keys);
     const rows = index_keys.items.len;
     var columns: std.ArrayList(TableColumn) = .empty;
@@ -2404,6 +2411,8 @@ pub fn console_table(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         }
         var keys: std.ArrayList(Value) = .empty;
         defer keys.deinit(gpa);
+        runtime_state.root_values(rt, &keys.items);
+        defer runtime_state.unroot_values(rt, &keys.items);
         if (properties) |list| {
             keys.appendSlice(gpa, list.items) catch inspect.out_of_memory(rt);
         } else {

@@ -1750,6 +1750,8 @@ fn setup_handle(rt: *Runtime, state: Value, this: Value, socket: Value, session_
         var list: std.ArrayList(Value) = .empty;
         const allocator = runtime_state.system_allocator(rt);
         defer list.deinit(allocator);
+        runtime_state.root_values(rt, &list.items);
+        defer runtime_state.unroot_values(rt, &list.items);
         var index: u64 = 0;
         while (index < count) : (index += 1) {
             list.append(allocator, try node_shared.array_at(rt, origins, index)) catch node_url.out_of_memory(rt);

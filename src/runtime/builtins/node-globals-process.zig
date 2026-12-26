@@ -1312,6 +1312,8 @@ pub fn apply_callback(rt: *Runtime, callback: Value, arguments: Value) Thrown!vo
     const gpa = runtime_state.system_allocator(rt);
     var values: std.ArrayList(Value) = .empty;
     defer values.deinit(gpa);
+    runtime_state.root_values(rt, &values.items);
+    defer runtime_state.unroot_values(rt, &values.items);
     var index: u64 = 0;
     while (index < length) : (index += 1) {
         const value = try node_shared.array_at(rt, arguments, index);

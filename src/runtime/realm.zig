@@ -94,6 +94,7 @@ pub fn create_runtime(platform: *const Platform, stack_base: u64) *Runtime {
         .console_indentation = 0,
         .console_counts = value_module.undefined_value,
         .join_stack = .empty,
+        .rooted_values = .empty,
         .unhandled_rejections = .empty,
         .program = null,
         .module_records = 0,
@@ -151,6 +152,7 @@ pub fn destroy_runtime(rt: *Runtime) u64 {
     rt.timer_queue.deinit(gpa);
     rt.immediates.deinit(gpa);
     rt.join_stack.deinit(gpa);
+    rt.rooted_values.deinit(gpa);
     rt.unhandled_rejections.deinit(gpa);
     heap.deinit_heap(rt);
     intern.deinit_intern_table(rt);

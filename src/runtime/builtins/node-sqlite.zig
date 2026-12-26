@@ -2970,7 +2970,9 @@ pub fn make_function_context(
 //
 // Converts the arguments the core hands a user function to JavaScript
 // values in an owned slice the caller frees, with the BigInt setting of the
-// registration.
+// registration. The values are in system memory, which the collector does not
+// scan, so the caller makes the slice a root with runtime_state.root_values for
+// as long as it uses it.
 //
 pub fn callback_arguments(
     context: *FunctionContext,
@@ -2980,6 +2982,9 @@ pub fn callback_arguments(
     const gpa = allocator_of(rt);
     const made = try gpa.alloc(Value, args.len);
     errdefer gpa.free(made);
+    @memset(made, value_module.undefined_value);
+    runtime_state.root_values(rt, &made);
+    defer runtime_state.unroot_values(rt, &made);
     for (args, 0..) |arg, index| {
         made[index] = core_value_to_js(rt, arg, context.use_bigint_arguments) catch {
             const thrown = promise.take_exception(rt);
@@ -3033,6 +3038,8 @@ pub fn scalar_function_call(
     const callback = field(rt, context.record, "callback");
     const arguments = try callback_arguments(context, args);
     defer allocator_of(rt).free(arguments);
+    runtime_state.root_values(rt, &arguments);
+    defer runtime_state.unroot_values(rt, &arguments);
     assert(is_function(callback));
     return call_callback_for_core(context, callback, arguments);
 }
@@ -3171,8 +3178,13 @@ pub fn aggregate_step(
     };
     const converted = try callback_arguments(context, args);
     defer allocator_of(rt).free(converted);
+    runtime_state.root_values(rt, &converted);
+    defer runtime_state.unroot_values(rt, &converted);
     const arguments = try allocator_of(rt).alloc(Value, converted.len + 1);
     defer allocator_of(rt).free(arguments);
+    @memset(arguments, value_module.undefined_value);
+    runtime_state.root_values(rt, &arguments);
+    defer runtime_state.unroot_values(rt, &arguments);
     arguments[0] = held;
     @memcpy(arguments[1..], converted);
     const step = field(rt, context.record, "step");

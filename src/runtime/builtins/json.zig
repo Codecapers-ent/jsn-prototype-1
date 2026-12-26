@@ -690,6 +690,8 @@ pub fn stringify(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         serializer.indent.deinit(gpa);
         serializer.output.deinit(gpa);
     }
+    runtime_state.root_values(rt, &serializer.stack.items);
+    defer runtime_state.unroot_values(rt, &serializer.stack.items);
     const replacer = argument(call, 1);
     if (object.is_callable(replacer)) {
         serializer.replacer = replacer;

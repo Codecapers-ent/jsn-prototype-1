@@ -2103,8 +2103,12 @@ fn handle_headers_frame(session: *Session, frame: *const nghttp2.Frame) void {
     const gpa = session.gpa;
     var headers: std.ArrayList(Value) = .empty;
     defer headers.deinit(gpa);
+    runtime_state.root_values(rt, &headers.items);
+    defer runtime_state.unroot_values(rt, &headers.items);
     var sensitive: std.ArrayList(Value) = .empty;
     defer sensitive.deinit(gpa);
+    runtime_state.root_values(rt, &sensitive.items);
+    defer runtime_state.unroot_values(rt, &sensitive.items);
     for (stream.current_headers.items) |header| {
         const name = string.string_from_latin1(rt, header.name);
         headers.append(gpa, name) catch net.out_of_memory(rt);
@@ -2209,6 +2213,8 @@ fn handle_origin_frame(session: *Session, frame: *const nghttp2.Frame) void {
     const origins = frame.payload.origin.ov;
     var values: std.ArrayList(Value) = .empty;
     defer values.deinit(session.gpa);
+    runtime_state.root_values(rt, &values.items);
+    defer runtime_state.unroot_values(rt, &values.items);
     for (origins) |entry| {
         values.append(session.gpa, string.string_from_latin1(rt, entry)) catch net.out_of_memory(rt);
     }

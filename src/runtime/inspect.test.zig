@@ -200,6 +200,7 @@ test "objects inspect keys, cycles, symbols, getters and null prototypes" {
     var hidden_descriptor: object.PropertyDescriptor = .{ .value = number(3), .fields = object.descriptor_field.has_value };
     _ = try object.define_own_property(rt, hidden, tag, &hidden_descriptor);
     var context: inspect.Context = .{};
+    inspect.root_context(rt, &context);
     defer inspect.deinit_context(rt, &context);
     try inspect.format_property(rt, &context, &hidden_entry, hidden, tag, 0, .object_entries);
     try std.testing.expectEqualStrings("[Symbol(tag)]: 3", hidden_entry.items);
@@ -474,11 +475,13 @@ test "inspect_with_options reads depth, null depth and the caller's other option
     try testing.expectEqual(value_module.null_value, seen_depth);
 
     var context: inspect.Context = .{ .options = options };
+    inspect.root_context(rt, &context);
     defer inspect.deinit_context(rt, &context);
     const made = try inspect.custom_options(rt, &context, false);
     try testing.expectEqual(number(7), try object.get_property(rt, made, define.key_of(rt, "extra")));
     try testing.expect(object.is_callable(try object.get_property(rt, made, define.key_of(rt, "stylize"))));
     var defaults: inspect.Context = .{ .depth = std.math.maxInt(u64) };
+    inspect.root_context(rt, &defaults);
     defer inspect.deinit_context(rt, &defaults);
     const default_options = try inspect.custom_options(rt, &defaults, false);
     try testing.expectEqual(number(std.math.inf(f64)), try object.get_property(rt, default_options, define.key_of(rt, "depth")));
@@ -568,6 +571,7 @@ test "a custom inspect method of an object from another context gets only primit
     try object.set_property(rt, user, define.key_of(rt, "dropped"), user);
     try object.set_property(rt, options, define.key_of(rt, "userOptions"), user);
     var context: inspect.Context = .{ .options = options };
+    inspect.root_context(rt, &context);
     defer inspect.deinit_context(rt, &context);
     const made = try inspect.custom_options(rt, &context, true);
     try testing.expectEqual(value_module.null_value, try object.get_prototype_of(rt, made));

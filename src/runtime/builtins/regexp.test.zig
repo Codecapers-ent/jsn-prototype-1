@@ -6,6 +6,8 @@ const std = @import("std");
 const define = @import("define.zig");
 const object = @import("../object.zig");
 const function = @import("../function.zig");
+const gc = @import("../gc.zig");
+const runtime_state = @import("../runtime-state.zig");
 const regexp = @import("regexp.zig");
 const array_module = @import("../array.zig");
 const test_runtime = @import("../test-runtime.zig");
@@ -214,6 +216,32 @@ test "RegExpExec with a user exec, Symbol.replace substitutions and Symbol.split
     try test_runtime.expect_number(test_runtime.outcome_of(rt, object.get_property(rt, try test_runtime.call_value(rt, S ++ "split", t(rt, ""), &.{try test_runtime.call_value(rt, "RegExp", undef, &.{t(rt, "(?:)")})}), define.key_of(rt, "length"))), 0);
     const x_i = try test_runtime.call_value(rt, "RegExp", undef, &.{ t(rt, "x"), t(rt, "i") });
     try test_runtime.expect_text(rt, join(rt, try test_runtime.call_value(rt, S ++ "split", t(rt, "aXbX"), &.{x_i})), "a|b|");
+}
+
+//
+// A replacer for the test below: collects garbage, then returns the matched text it was given,
+// so a match the replace had collected but not rooted would be freed before it is read.
+//
+fn collect_then_return_match(rt: *runtime_state.Runtime, call: *const define.NativeCall) runtime_state.Thrown!value_module.Value {
+    gc.collect_garbage(rt);
+    return define.argument(call, 0);
+}
+
+test "[Symbol.replace] keeps every match it collected alive while a replacer collects garbage" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const t = test_runtime.text;
+    const undef = value_module.undefined_value;
+    const digits = try test_runtime.call_value(rt, "RegExp", undef, &.{ t(rt, "(\\d)"), t(rt, "g") });
+    const replacer = define.create_function(rt, collect_then_return_match, t(rt, "replacer"), 1);
+    var input: [400]u8 = undefined;
+    for (&input, 0..) |*byte, index| {
+        byte.* = if (index % 2 == 0) 'a' else '0' + @as(u8, @intCast(index % 10));
+    }
+    try test_runtime.expect_text(rt, test_runtime.call(rt, "String.prototype.replace", t(rt, &input), &.{ digits, replacer }), &input);
+    try std.testing.expectEqual(@as(usize, 0), rt.rooted_values.items.len);
 }
 
 test "pair_start moves an index inside a surrogate pair to the pair's start" {

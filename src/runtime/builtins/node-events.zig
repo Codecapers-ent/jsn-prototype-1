@@ -346,6 +346,8 @@ pub fn async_emitter_emit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const gpa = runtime_state.system_allocator(rt);
     var arguments: std.ArrayList(Value) = .empty;
     defer arguments.deinit(gpa);
+    runtime_state.root_values(rt, &arguments.items);
+    defer runtime_state.unroot_values(rt, &arguments.items);
     arguments.appendSlice(gpa, &.{ super_emit, call.this, argument(call, 0) }) catch return errors.throw_range_error(rt, "Out of memory");
     if (call.arguments.len > 1) {
         arguments.appendSlice(gpa, call.arguments[1..]) catch return errors.throw_range_error(rt, "Out of memory");
@@ -589,6 +591,8 @@ pub fn emit_unhandled_rejection_or_err(rt: *Runtime, state: Value, ee: Value, er
         const gpa = runtime_state.system_allocator(rt);
         var values: std.ArrayList(Value) = .empty;
         defer values.deinit(gpa);
+        runtime_state.root_values(rt, &values.items);
+        defer runtime_state.unroot_values(rt, &values.items);
         values.appendSlice(gpa, &.{ err, event_type }) catch return errors.throw_range_error(rt, "Out of memory");
         try collect_iterable(rt, args, &values);
         const method = try get_symbol(rt, state, ee, "kRejection");
@@ -848,6 +852,8 @@ pub fn emit_spread(rt: *Runtime, emitter: Value, event_type: Value, args: Value)
     const gpa = runtime_state.system_allocator(rt);
     var values: std.ArrayList(Value) = .empty;
     defer values.deinit(gpa);
+    runtime_state.root_values(rt, &values.items);
+    defer runtime_state.unroot_values(rt, &values.items);
     values.append(gpa, event_type) catch return errors.throw_range_error(rt, "Out of memory");
     try collect_iterable(rt, args, &values);
     _ = try node_shared.call_method(rt, emitter, "emit", values.items);

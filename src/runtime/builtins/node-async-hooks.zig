@@ -720,6 +720,8 @@ pub fn storage_run(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn storage_exit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     var arguments: std.ArrayList(Value) = .empty;
     defer arguments.deinit(runtime_state.system_allocator(rt));
+    runtime_state.root_values(rt, &arguments.items);
+    defer runtime_state.unroot_values(rt, &arguments.items);
     arguments.append(runtime_state.system_allocator(rt), undefined_value) catch {
         return error.Thrown;
     };

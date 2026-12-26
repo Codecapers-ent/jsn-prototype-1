@@ -35,6 +35,17 @@ The runtime takes all its memory from the platform layer's `map_pages`, in multi
 
 The collector does not look inside system memory, except at the lists that [the roots](#roots) name. So a value that the runtime keeps only in a system memory list is invisible to it, and the next collection can free the value's cell. A list of values in system memory must either be one of the roots or hold only values that are also on the native stack. `Runtime.join_stack`, the arrays `Array.prototype.join` is joining, is an example of the second: each array is also held by its `join` call's frame.
 
+A native function that keeps values in a list or slice of its own in system memory across anything that may allocate makes it a root for as long as it runs, with `runtime_state.root_values`, and stops with `unroot_values` in a `defer`:
+
+```zig
+var results: std.ArrayList(Value) = .empty;
+defer results.deinit(gpa);
+runtime_state.root_values(rt, &results.items);
+defer runtime_state.unroot_values(rt, &results.items);
+```
+
+`root_values` takes the address of the variable or field holding the slice, not the slice, so a list that grows or shrinks after it is rooted stays covered: each collection reads the slice through that address. A slice from `alloc` is filled with `undefined` before it is rooted, so no word of it is left unwritten. A function that returns such a slice roots it while it fills it, and its caller roots it again while it uses it; the function's comment says so. A value in such a list that is copied there from a reachable object is not safe either, since a getter, a proxy or other code the program runs can drop the object's own hold on it. Without a root, the bug shows only when a collection happens to fall between the append and the read, and when no stale copy of the value is left on the native stack, so it can depend on the stack's layout: `RegExp.prototype[Symbol.replace]` once crashed Test262's `character-class-escape-non-whitespace.js` only when the path of the program was 97 to 104 characters long, the lengths that moved its stack so no copy of a collected match was left there.
+
 ## Cells
 
 A cell is at least 16 bytes and starts with an 8-byte header, `CellHeader`:
@@ -210,6 +221,7 @@ Every root, stack word and traced word goes through `mark_word`. The only precis
 | `timer_slots` | Every timer's callback, arguments and `Timeout` object. |
 | `immediates` | Every `setImmediate` callback, its arguments and its `Immediate` object. |
 | `unhandled_rejections` | Promises rejected with no handler, waiting to be reported. |
+| `rooted_values` | The slices of values in system memory that native functions running now have registered with `runtime_state.root_values`, such as the matches of `RegExp.prototype[Symbol.replace]`, the objects `inspect` is formatting and the entries of a zip archive being read. |
 | The program's global cells | Every top-level binding of every module, the namespace cells, and the cached string constants, BigInt literals and template objects of the compiled code. |
 | The module records | Each module's top-level promise, evaluation error, namespace, `import.meta` object and the text of its pending top-level `await`. |
 
@@ -327,11 +339,11 @@ Every part of the runtime and the compiled code relies on these properties. A ch
 - **Collections happen only in `allocate_cell`.** Code that does not allocate, directly or through anything it calls, cannot see a collection. Code that does allocate must keep every cell it still needs somewhere the collector looks: in a local variable or a register, in a field of a reachable cell, or in a root.
 - **Registers and frames are roots.** Compiled code needs no stack maps and no handles: a value in a frame slot or a general-purpose register at the moment of an allocation keeps its cell.
 - **Cells start zeroed.** A newly allocated cell is all zeros except its kind, so a word the owner has not written yet marks nothing.
-- **System memory is not scanned.** A value kept only in a system memory list, other than the roots listed above, is not seen.
+- **System memory is not scanned.** A value kept only in a system memory list, other than the roots listed above and the slices registered with `root_values`, is not seen.
 
 ## Adding to the heap
 
 - **A new object class.** Put its words after the four common words of `Object`. If each word is a value, a raw pointer to a cell or an integer, `trace_object` traces it with no change. If it holds memory outside the heap, add the release to `finalize_object`. If it must hold something weakly, handle it in `trace_weak_object`, `mark_ephemerons` if it is an ephemeron, and `clear_weak_containers`, and add a test to `gc.test.zig`.
 - **A new kind of cell.** Add it to `CellKind` and give `trace_cell` its layout. Tracing must know the cell's length from the cell itself, as a value array keeps its capacity and an environment keeps its slot count in its header.
-- **A new root.** A value field of the `Runtime` is a root already. A new list of values in system memory needs a scan in `mark_roots`, unless every value in it is always also on the stack.
-- **Tests.** `heap.test.zig` tests the size classes, blocks, large cells, `cell_containing` and the sweep. `gc.test.zig` tests marking, stack scanning, tracing by kind, weak containers, ephemerons and finalization, and `collect_garbage` on cells only a stack slot holds. Each new path needs a test there, since the runtime's lines are held to full coverage.
+- **A new root.** A value field of the `Runtime` is a root already. A new list of values in system memory that lasts beyond one native call needs a scan in `mark_roots`, unless every value in it is always also on the stack. One a native function keeps only while it runs is registered with `runtime_state.root_values` instead.
+- **Tests.** `heap.test.zig` tests the size classes, blocks, large cells, `cell_containing` and the sweep. `gc.test.zig` tests marking, stack scanning, tracing by kind, weak containers, ephemerons and finalization, `collect_garbage` on cells only a stack slot holds, and `mark_roots` on a slice registered with `root_values`. Each new path needs a test there, since the runtime's lines are held to full coverage.

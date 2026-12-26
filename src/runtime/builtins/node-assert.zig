@@ -911,6 +911,9 @@ pub fn format_message(rt: *Runtime, message: Value, extra: []const Value) Thrown
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
     defer gpa.free(held);
+    @memset(held, value_module.undefined_value);
+    runtime_state.root_values(rt, &held);
+    defer runtime_state.unroot_values(rt, &held);
     held[0] = message;
     for (extra, 0..) |value, index| {
         held[index + 1] = value;
@@ -1796,6 +1799,8 @@ pub fn check_expected_object(
     assert(value_module.is_object(expected));
     const keys = try own_keys(rt, expected);
     defer runtime_state.system_allocator(rt).free(keys);
+    runtime_state.root_values(rt, &keys);
+    defer runtime_state.unroot_values(rt, &keys);
     const error_global = try node_shared.read_global(rt, "Error");
     const expected_is_error = try operators.instance_of(rt, expected, error_global);
     if (keys.len == 0 and !expected_is_error) {
@@ -1936,7 +1941,9 @@ pub fn has_key(keys: []const Value, rt: *Runtime, key: Value) Thrown!bool {
 
 //
 // Returns the own enumerable keys of `target` in own-key order, as Object.keys
-// gives them, in a slice the caller frees with the system allocator.
+// gives them, in a slice the caller frees with the system allocator. The keys are in
+// system memory, which the collector does not scan, so the caller makes the slice a root
+// with runtime_state.root_values for as long as it uses it.
 //
 pub fn own_keys(rt: *Runtime, target: Value) Thrown![]Value {
     assert(value_module.is_object(target));
@@ -1948,6 +1955,9 @@ pub fn own_keys(rt: *Runtime, target: Value) Thrown![]Value {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
     errdefer gpa.free(held);
+    @memset(held, value_module.undefined_value);
+    runtime_state.root_values(rt, &held);
+    defer runtime_state.unroot_values(rt, &held);
     var index: u64 = 0;
     while (index < length) : (index += 1) {
         held[@intCast(index)] = try node_shared.array_at(rt, keys, index);
@@ -2761,6 +2771,8 @@ pub fn assert_class_constructor(rt: *Runtime, call: *const NativeCall) Thrown!Va
         }
         const keys = try own_keys(rt, options);
         defer runtime_state.system_allocator(rt).free(keys);
+        runtime_state.root_values(rt, &keys);
+        defer runtime_state.unroot_values(rt, &keys);
         if (try has_key(keys, rt, node_shared.text_value(rt, "strict"))) {
             const given_strict = try node_shared.property(rt, options, "strict");
             strict = conversions.to_boolean(given_strict);

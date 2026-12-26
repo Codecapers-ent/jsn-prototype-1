@@ -2649,6 +2649,9 @@ pub fn gather_streaming_entry(rt: *Runtime, holder: Value) Thrown![]u8 {
 // duplicates kept, with node's error for an invalid archive. The raw
 // bytes of each entry are copied into its holder.
 //
+// The holders are in system memory, which the collector does not scan, so the caller makes the
+// slice a root with runtime_state.root_values for as long as it uses it.
+//
 pub fn parse_archive_holders(
     rt: *Runtime,
     state: Value,
@@ -2666,6 +2669,9 @@ pub fn parse_archive_holders(
     defer allocator.free(entries);
     const holders = allocator.alloc(Value, entries.len) catch out_of_memory(rt);
     errdefer allocator.free(holders);
+    @memset(holders, value_module.undefined_value);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     for (entries, 0..) |*entry, index| {
         const holder = make_record(rt);
         set_field(rt, holder, "state", state);
@@ -2827,6 +2833,9 @@ pub fn fill_entry_map(
 // Returns the entry holders of a buffer or file holder in map order,
 // in a slice the caller frees.
 //
+// The values are in system memory, which the collector does not scan, so the caller makes the
+// slice a root with runtime_state.root_values for as long as it uses it.
+//
 pub fn entry_holders_of(rt: *Runtime, holder: Value) Thrown![]Value {
     assert(value_module.is_object(holder));
     const state = field(rt, holder, "state");
@@ -2834,9 +2843,15 @@ pub fn entry_holders_of(rt: *Runtime, holder: Value) Thrown![]Value {
     const values = try node_shared.call_map(rt, map, "values", &.{});
     const list = try iterator_values(rt, values);
     defer runtime_state.system_allocator(rt).free(list);
+    runtime_state.root_values(rt, &list);
+    defer runtime_state.unroot_values(rt, &list);
     const holders = runtime_state.system_allocator(rt).alloc(Value, list.len) catch {
         out_of_memory(rt);
     };
+    errdefer runtime_state.system_allocator(rt).free(holders);
+    @memset(holders, value_module.undefined_value);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     for (list, 0..) |instance, index| {
         holders[index] = try entry_holder_of(rt, state, instance, "entry");
     }
@@ -2848,10 +2863,15 @@ pub fn entry_holders_of(rt: *Runtime, holder: Value) Thrown![]Value {
 // Gathers the values of a synchronous iterator into a slice the caller
 // frees.
 //
+// The values are in system memory, which the collector does not scan, so the caller makes the
+// slice a root with runtime_state.root_values for as long as it uses it.
+//
 pub fn iterator_values(rt: *Runtime, iterator: Value) Thrown![]Value {
     assert(value_module.is_object(iterator));
     var values: std.ArrayList(Value) = .empty;
     errdefer values.deinit(runtime_state.system_allocator(rt));
+    runtime_state.root_values(rt, &values.items);
+    defer runtime_state.unroot_values(rt, &values.items);
     while (true) {
         const result = try call_method(rt, iterator, "next", &.{});
         const done = try property(rt, result, "done");
@@ -2988,6 +3008,8 @@ pub fn persist_zip_file(rt: *Runtime, holder: Value) Thrown!void {
     const state = field(rt, holder, "state");
     const holders = try entry_holders_of(rt, holder);
     defer runtime_state.system_allocator(rt).free(holders);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     var comment = text_bytes(rt, field(rt, holder, "comment"));
     defer comment.deinit(runtime_state.system_allocator(rt));
     const archive = try write_archive_of(rt, state, holders, comment.items);
@@ -3155,6 +3177,8 @@ pub fn archive_iterate_body(rt: *Runtime, call: *const NativeCall) Thrown!Value 
         const iterator = try node_shared.call_map(rt, map, "keys", &.{});
         const names = try iterator_values(rt, iterator);
         defer runtime_state.system_allocator(rt).free(names);
+        runtime_state.root_values(rt, &names);
+        defer runtime_state.unroot_values(rt, &names);
         for (names) |name| {
             _ = try node_shared.array_push(rt, values, name);
         }
@@ -3163,6 +3187,8 @@ pub fn archive_iterate_body(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     const iterator = try node_shared.call_map(rt, map, "entries", &.{});
     const pairs = try iterator_values(rt, iterator);
     defer runtime_state.system_allocator(rt).free(pairs);
+    runtime_state.root_values(rt, &pairs);
+    defer runtime_state.unroot_values(rt, &pairs);
     for (pairs) |pair| {
         const name = try node_shared.array_at(rt, pair, 0);
         var instance = try node_shared.array_at(rt, pair, 1);
@@ -3194,6 +3220,8 @@ pub fn archive_async_iterate_body(rt: *Runtime, call: *const NativeCall) Thrown!
     const iterator = try node_shared.call_map(rt, map, "values", &.{});
     const instances = try iterator_values(rt, iterator);
     defer runtime_state.system_allocator(rt).free(instances);
+    runtime_state.root_values(rt, &instances);
+    defer runtime_state.unroot_values(rt, &instances);
     const values = node_shared.make_array(rt);
     for (instances) |instance| {
         _ = try node_shared.array_push(rt, values, instance);
@@ -3220,6 +3248,8 @@ pub fn archive_for_each_body(rt: *Runtime, call: *const NativeCall) Thrown!Value
     const iterator = try node_shared.call_map(rt, map, "entries", &.{});
     const pairs = try iterator_values(rt, iterator);
     defer runtime_state.system_allocator(rt).free(pairs);
+    runtime_state.root_values(rt, &pairs);
+    defer runtime_state.unroot_values(rt, &pairs);
     const is_file = field_is_text(rt, holder, "zipKind", "file");
     const promise_values = is_file and field_bool(rt, held, "promiseValues");
     for (pairs) |pair| {
@@ -3249,6 +3279,8 @@ pub fn archive_to_buffer_body(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     defer comment.deinit(runtime_state.system_allocator(rt));
     const holders = try entry_holders_of(rt, holder);
     defer runtime_state.system_allocator(rt).free(holders);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     const archive = try write_archive_of(rt, state, holders, comment.items);
     defer runtime_state.system_allocator(rt).free(archive);
     const made = try buffer_from_bytes(rt, state, archive);
@@ -3290,6 +3322,8 @@ pub fn archive_compact_body(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     }
     const holders = try entry_holders_of(rt, holder);
     defer runtime_state.system_allocator(rt).free(holders);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     const archive = try write_archive_of(rt, state, holders, comment.items);
     defer runtime_state.system_allocator(rt).free(archive);
     if (field_bool(rt, holder, "writable")) {
@@ -3680,6 +3714,8 @@ pub fn entry_read_next(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         defer bytes.deinit(runtime_state.system_allocator(rt));
         const holders = try parse_archive_holders(rt, state, bytes.items);
         defer runtime_state.system_allocator(rt).free(holders);
+        runtime_state.root_values(rt, &holders);
+        defer runtime_state.unroot_values(rt, &holders);
         const instances = node_shared.make_array(rt);
         for (holders) |entry_holder| {
             const instance = try make_entry_instance(rt, state, entry_holder);
@@ -3747,6 +3783,8 @@ pub fn zip_buffer_constructor_body(rt: *Runtime, call: *const NativeCall) Thrown
     defer bytes.deinit(runtime_state.system_allocator(rt));
     const holders = try parse_archive_holders(rt, state, bytes.items);
     defer runtime_state.system_allocator(rt).free(holders);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     const comment = zip.archive_comment(bytes.items) catch "";
     const holder = make_record(rt);
     set_field(rt, holder, "state", state);
@@ -3850,6 +3888,8 @@ pub fn zip_file_open_inner(rt: *Runtime, state: Value, call: *const NativeCall) 
     defer bytes.deinit(runtime_state.system_allocator(rt));
     const holders = try parse_archive_holders(rt, state, bytes.items);
     defer runtime_state.system_allocator(rt).free(holders);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     const comment = zip.archive_comment(bytes.items) catch "";
     var writable = false;
     const options = argument(call, 1);
@@ -3873,6 +3913,9 @@ pub fn zip_file_open_inner(rt: *Runtime, state: Value, call: *const NativeCall) 
 
 //
 // Gathers the entry holders of an iterable of ZipEntry values.
+//
+// The values are in system memory, which the collector does not scan, so the caller makes the
+// slice a root with runtime_state.root_values for as long as it uses it.
 //
 pub fn holders_from_iterable(
     rt: *Runtime,
@@ -3903,10 +3946,15 @@ pub fn holders_from_iterable(
     const iterator = try call_value(rt, method, entries, &.{});
     const instances = try iterator_values(rt, iterator);
     defer runtime_state.system_allocator(rt).free(instances);
+    runtime_state.root_values(rt, &instances);
+    defer runtime_state.unroot_values(rt, &instances);
     const holders = runtime_state.system_allocator(rt).alloc(Value, instances.len) catch {
         out_of_memory(rt);
     };
     errdefer runtime_state.system_allocator(rt).free(holders);
+    @memset(holders, value_module.undefined_value);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     for (instances, 0..) |instance, index| {
         holders[index] = try entry_holder_of(rt, state, instance, "entry");
     }
@@ -3924,6 +3972,8 @@ pub fn create_zip_archive_sync_body(rt: *Runtime, call: *const NativeCall) Throw
     emit_zip_warning(rt, state);
     const holders = try holders_from_iterable(rt, state, argument(call, 0));
     defer runtime_state.system_allocator(rt).free(holders);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     var comment = try read_archive_comment(rt, state, argument(call, 1), "");
     defer comment.deinit(runtime_state.system_allocator(rt));
     const archive = try write_archive_of(rt, state, holders, comment.items);
@@ -4058,10 +4108,15 @@ pub fn zip_files_inner(rt: *Runtime, state: Value, call: *const NativeCall) Thro
     const iterator = try call_value(rt, method, files, &.{});
     const pairs = try iterator_values(rt, iterator);
     defer runtime_state.system_allocator(rt).free(pairs);
+    runtime_state.root_values(rt, &pairs);
+    defer runtime_state.unroot_values(rt, &pairs);
     const holders = runtime_state.system_allocator(rt).alloc(Value, pairs.len) catch {
         out_of_memory(rt);
     };
     defer runtime_state.system_allocator(rt).free(holders);
+    @memset(holders, value_module.undefined_value);
+    runtime_state.root_values(rt, &holders);
+    defer runtime_state.unroot_values(rt, &holders);
     const stat_sync = try node_shared.state_get(rt, state, "statSync");
     const read_file = try node_shared.state_get(rt, state, "readFileSync");
     for (pairs, 0..) |pair, index| {

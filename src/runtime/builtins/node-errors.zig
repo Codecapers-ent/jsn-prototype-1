@@ -2731,6 +2731,8 @@ pub fn template_message(rt: *Runtime, code: Value, arguments: []const Value) Thr
         }
         var with_template: std.ArrayList(Value) = .empty;
         defer with_template.deinit(runtime_state.system_allocator(rt));
+        runtime_state.root_values(rt, &with_template.items);
+        defer runtime_state.unroot_values(rt, &with_template.items);
         with_template.append(runtime_state.system_allocator(rt), text(rt, entry.template)) catch {
             runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
         };

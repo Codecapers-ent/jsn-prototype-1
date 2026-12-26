@@ -848,6 +848,8 @@ pub fn emit(
     const gpa = runtime_state.system_allocator(rt);
     var all: std.ArrayList(Value) = .empty;
     defer all.deinit(gpa);
+    runtime_state.root_values(rt, &all.items);
+    defer runtime_state.unroot_values(rt, &all.items);
     all.append(gpa, node_shared.text_value(rt, name)) catch out_of_memory(rt);
     for (arguments) |value| {
         all.append(gpa, value) catch out_of_memory(rt);
@@ -2323,6 +2325,8 @@ pub fn poll_hook_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     defer polls.deinit(gpa);
     var owners: std.ArrayList(Value) = .empty;
     defer owners.deinit(gpa);
+    runtime_state.root_values(rt, &owners.items);
+    defer runtime_state.unroot_values(rt, &owners.items);
     var index: u64 = 0;
     while (index < length) {
         const holder = try node_shared.array_at(rt, holders, index);
@@ -2778,6 +2782,8 @@ pub fn normalize_args_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const given = argument(call, 0);
     var arguments: std.ArrayList(Value) = .empty;
     defer arguments.deinit(runtime_state.system_allocator(rt));
+    runtime_state.root_values(rt, &arguments.items);
+    defer runtime_state.unroot_values(rt, &arguments.items);
     if (value_module.is_object(given)) {
         const length = try node_shared.array_length(rt, given);
         var index: u64 = 0;

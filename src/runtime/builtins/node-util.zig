@@ -2589,6 +2589,9 @@ pub fn debug_impl_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
     };
     defer gpa.free(arguments);
+    @memset(arguments, value_module.undefined_value);
+    runtime_state.root_values(rt, &arguments);
+    defer runtime_state.unroot_values(rt, &arguments);
     arguments[0] = options;
     @memcpy(arguments[1..], call.arguments);
     const message = try call_module_value(rt, state, "formatWithOptions", arguments);

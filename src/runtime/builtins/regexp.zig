@@ -945,6 +945,9 @@ pub fn symbol_replace(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     var results: std.ArrayList(Value) = .empty;
     const gpa = runtime_state.system_allocator(rt);
     defer results.deinit(gpa);
+    // The matches are kept only in this list until they are replaced, so the list is a root.
+    runtime_state.root_values(rt, &results.items);
+    defer runtime_state.unroot_values(rt, &results.items);
     while (true) {
         const match = try regexp_exec(rt, call.this, input);
         if (match == null_value) {
@@ -970,6 +973,8 @@ pub fn symbol_replace(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const position: u32 = @intFromFloat(@max(@min(position_number, @as(f64, @floatFromInt(input_length))), 0));
         var captures: std.ArrayList(Value) = .empty;
         defer captures.deinit(gpa);
+        runtime_state.root_values(rt, &captures.items);
+        defer runtime_state.unroot_values(rt, &captures.items);
         for (1..capture_count + 1) |index| {
             var capture = try object.get_property(rt, match, index_key(rt, index));
             if (capture != undefined_value) {
@@ -982,6 +987,8 @@ pub fn symbol_replace(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         if (functional) {
             var arguments: std.ArrayList(Value) = .empty;
             defer arguments.deinit(gpa);
+            runtime_state.root_values(rt, &arguments.items);
+            defer runtime_state.unroot_values(rt, &arguments.items);
             arguments.append(gpa, matched) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
             arguments.appendSlice(gpa, captures.items) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
             arguments.append(gpa, value_module.from_number(@floatFromInt(position))) catch runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");

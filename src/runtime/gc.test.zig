@@ -74,6 +74,47 @@ test "collect_garbage keeps a string a stack slot holds" {
     try test_runtime.expect_text(rt, outcome, "a string kept alive by the native stack");
 }
 
+test "mark_roots marks the values of a rooted slice in system memory, and not once it is unrooted" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    const gpa = runtime_state.system_allocator(rt);
+    var list: std.ArrayList(Value) = .empty;
+    defer list.deinit(gpa);
+    runtime_state.root_values(rt, &list.items);
+    // The slice is read through the list's own field, so a value appended after rooting counts.
+    try list.append(gpa, test_runtime.text(rt, "a string only a rooted list holds"));
+    try testing.expectEqual(@as(usize, 1), rt.rooted_values.items.len);
+    var mark_stack: gc.MarkStack = .empty;
+    gc.mark_roots(rt, &mark_stack);
+    try testing.expect(gc.is_live(rt, list.items[0]));
+    finish_collection(rt, &mark_stack);
+    try test_runtime.expect_text(rt, .{ .value = list.items[0] }, "a string only a rooted list holds");
+    runtime_state.unroot_values(rt, &list.items);
+    try testing.expectEqual(@as(usize, 0), rt.rooted_values.items.len);
+    mark_stack = .empty;
+    gc.mark_roots(rt, &mark_stack);
+    try testing.expect(!gc.is_live(rt, list.items[0]));
+    finish_collection(rt, &mark_stack);
+}
+
+test "unroot_values removes the slice it is given whatever order slices were rooted in" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    var first: std.ArrayList(Value) = .empty;
+    var second: std.ArrayList(Value) = .empty;
+    runtime_state.root_values(rt, &first.items);
+    runtime_state.root_values(rt, &second.items);
+    runtime_state.unroot_values(rt, &first.items);
+    try testing.expectEqual(@as(usize, 1), rt.rooted_values.items.len);
+    try testing.expect(rt.rooted_values.items[0] == &second.items);
+    runtime_state.unroot_values(rt, &second.items);
+    try testing.expectEqual(@as(usize, 0), rt.rooted_values.items.len);
+}
+
 test "mark_word skips words that are not cell addresses" {
     var harness: test_runtime.TestRuntime = undefined;
     harness.init();

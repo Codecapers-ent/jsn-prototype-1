@@ -202,6 +202,7 @@ pub fn text_length(bytes: []const u8) u64 {
 //
 pub fn inspect(rt: *Runtime, text: *Text, value: Value) Thrown!void {
     var context: Context = .{};
+    root_context(rt, &context);
     defer deinit_context(rt, &context);
     try format_value(rt, &context, text, value, 0);
 }
@@ -211,6 +212,7 @@ pub fn inspect(rt: *Runtime, text: *Text, value: Value) Thrown!void {
 //
 pub fn inspect_with_depth(rt: *Runtime, text: *Text, value: Value, depth: u64) Thrown!void {
     var context: Context = .{ .depth = depth };
+    root_context(rt, &context);
     defer deinit_context(rt, &context);
     try format_value(rt, &context, text, value, 0);
 }
@@ -221,6 +223,7 @@ pub fn inspect_with_depth(rt: *Runtime, text: *Text, value: Value, depth: u64) T
 //
 pub fn inspect_without_custom(rt: *Runtime, text: *Text, value: Value, depth: u64) Thrown!void {
     var context: Context = .{ .depth = depth, .custom_inspect = false };
+    root_context(rt, &context);
     defer deinit_context(rt, &context);
     try format_value(rt, &context, text, value, 0);
 }
@@ -231,6 +234,7 @@ pub fn inspect_without_custom(rt: *Runtime, text: *Text, value: Value, depth: u6
 //
 pub fn inspect_with_options(rt: *Runtime, text: *Text, value: Value, options: Value) Thrown!void {
     var context: Context = .{ .options = options };
+    root_context(rt, &context);
     defer deinit_context(rt, &context);
     if (value_module.is_object(options)) {
         const depth = try object.get_property(rt, options, define.key_of(rt, "depth"));
@@ -286,9 +290,22 @@ pub fn stylize_no_color(rt: *Runtime, call: *const define.NativeCall) Thrown!Val
 }
 
 //
-// Frees an inspect context's lists.
+// Makes the objects an inspect context's lists hold roots, until deinit_context. A getter or
+// a custom inspect method can give an object that only the lists hold while its formatting
+// allocates.
+//
+pub fn root_context(rt: *Runtime, context: *Context) void {
+    runtime_state.root_values(rt, &context.seen.items);
+    runtime_state.root_values(rt, &context.circular.items);
+}
+
+//
+// Stops the lists of an inspect context made roots by root_context being roots, and frees
+// them.
 //
 pub fn deinit_context(rt: *Runtime, context: *Context) void {
+    runtime_state.unroot_values(rt, &context.circular.items);
+    runtime_state.unroot_values(rt, &context.seen.items);
     const gpa = runtime_state.system_allocator(rt);
     context.seen.deinit(gpa);
     context.circular.deinit(gpa);

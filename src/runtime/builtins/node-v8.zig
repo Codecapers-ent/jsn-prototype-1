@@ -564,6 +564,8 @@ pub fn find_objects_with_prototype(rt: *Runtime, prototype: Value) Value {
     heap_module.append_cells_of_kind(rt, .object, &cells);
     var matches: std.ArrayList(Value) = .empty;
     defer matches.deinit(gpa);
+    runtime_state.root_values(rt, &matches.items);
+    defer runtime_state.unroot_values(rt, &matches.items);
     for (cells.items) |cell| {
         const candidate = object_layout.value_of_object(@ptrFromInt(cell));
         if (prototype_chain_has(candidate, prototype)) {
@@ -1904,6 +1906,10 @@ pub fn heap_snapshot_text(rt: *Runtime) Thrown![]u8 {
     const gpa = runtime_state.system_allocator(rt);
     var builder: SnapshotBuilder = .{ .rt = rt, .gpa = gpa };
     defer builder.deinit();
+    // Building the snapshot makes strings, and the values its nodes stand for are kept in
+    // system memory, so they are roots until the snapshot is written.
+    runtime_state.root_values(rt, &builder.values.items);
+    defer runtime_state.unroot_values(rt, &builder.values.items);
     try builder.build();
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
