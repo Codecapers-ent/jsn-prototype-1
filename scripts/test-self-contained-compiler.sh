@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Smoke test: jsn is one self-contained file. It copies the jsn compiler given as the first
-# argument, alone, into folders with nothing else beside it, and checks that each copy compiles
+# argument, or with no argument the jsn on the PATH, followed through any symbolic links to the
+# file itself, alone into folders with nothing else beside it, and checks that each copy compiles
 # a TypeScript hello world that behaves exactly like node and writes an executable for every
 # target, both processors included, from a working directory away from the copy. The folders are
 # an empty folder, a bin folder with an empty lib folder beside it, as a compiler installed in
@@ -11,13 +12,40 @@
 
 set -euo pipefail
 
-if [ "$#" -ne 1 ]; then
-  echo "Usage: scripts/test-self-contained-compiler.sh <compiler>" >&2
-  echo "Copies <compiler> alone into folders with nothing beside it and checks each copy" >&2
-  echo "compiles hello.ts like node runs it and writes an executable for every target." >&2
+if [ "$#" -gt 1 ]; then
+  echo "Usage: scripts/test-self-contained-compiler.sh [<compiler>]" >&2
+  echo "Copies <compiler>, or the jsn on the PATH, alone into folders with nothing beside it" >&2
+  echo "and checks each copy compiles hello.ts like node runs it and writes an executable" >&2
+  echo "for every target." >&2
   exit 2
 fi
-compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+if [ "$#" -eq 1 ]; then
+  compiler=$1
+else
+  if ! compiler=$(command -v jsn); then
+    echo "FAIL: No compiler was given and there is no jsn on the PATH. Put jsn on the PATH or" \
+      "give its path: scripts/test-self-contained-compiler.sh <compiler>" >&2
+    exit 1
+  fi
+fi
+
+#
+# Follows `compiler` through every symbolic link to the file itself, so the test copies the
+# compiler and not a link to it.
+#
+while [ -L "$compiler" ]; do
+  link=$(readlink "$compiler")
+  case "$link" in
+    /*) compiler=$link ;;
+    *) compiler=$(dirname "$compiler")/$link ;;
+  esac
+done
+if [ ! -f "$compiler" ]; then
+  echo "FAIL: There is no compiler at $compiler." >&2
+  exit 1
+fi
+compiler=$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")
+echo "Testing the compiler $compiler."
 
 repository_root=$(cd "$(dirname "$0")/.." && pwd)
 source "$repository_root/scripts/smoke-test-lib.sh"

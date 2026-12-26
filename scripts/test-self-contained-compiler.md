@@ -3,13 +3,21 @@
 A smoke test of CLAUDE.md's rule that jsn is one self-contained file. It copies the jsn compiler alone into folders that hold nothing else and checks that each copy compiles a program with no other file beside it.
 
 ```sh
+scripts/test-self-contained-compiler.sh
+```
+
+With no argument it tests the jsn on the `PATH`, the one a person runs. To test a compiler just built, give its path:
+
+```sh
 zig build
 scripts/test-self-contained-compiler.sh zig-out/bin/jsn
 ```
 
 | Argument | Required | What it does |
 | --- | --- | --- |
-| `<compiler>` | Yes | The path of the jsn compiler to test. |
+| `<compiler>` | No | The path of the jsn compiler to test. Without it, the test uses the jsn on the `PATH`, and fails saying so when there is none. |
+
+It follows the compiler through any symbolic links to the file itself, so a `jsn` on the `PATH` that links to `zig-out/bin/jsn` tests that file, and prints the path of the file it tests.
 
 It writes a TypeScript hello world, `hello.ts`, with a `package.json` that makes node run it as an ES module, and checks three copies of the compiler:
 
