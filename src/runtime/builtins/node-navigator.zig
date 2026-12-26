@@ -566,20 +566,23 @@ pub fn make_dom_exception(rt: *Runtime, state: Value, message: []const u8, name:
 }
 
 //
-// Publishes `message` on the diagnostics channel the state keeps under `key` when the
-// channel has subscribers.
+// Returns whether the diagnostics channel the state keeps under `key` has subscribers.
+//
+pub fn has_subscribers(rt: *Runtime, state: Value, key: []const u8) Thrown!bool {
+    const channel = try node_shared.state_get(rt, state, key);
+    return conversions.to_boolean(try node_shared.property(rt, channel, "hasSubscribers"));
+}
+
+//
+// Publishes `message` on the diagnostics channel the state keeps under `key`.
 //
 pub fn publish(rt: *Runtime, state: Value, key: []const u8, message: Value) Thrown!void {
     const channel = try node_shared.state_get(rt, state, key);
-    const subscribed = try node_shared.property(rt, channel, "hasSubscribers");
-    if (!conversions.to_boolean(subscribed)) {
-        return;
-    }
     _ = try node_shared.call_method(rt, channel, "publish", &.{message});
 }
 
 //
-// Makes the { name, mode } message of the start, grant and miss channels.
+// Makes the { name, mode } object the start, grant and miss channels publish.
 //
 pub fn name_mode_message(rt: *Runtime, name: Value, mode: Value) Value {
     const message = object.create_plain_object(rt);
@@ -589,23 +592,71 @@ pub fn name_mode_message(rt: *Runtime, name: Value, mode: Value) Value {
 }
 
 //
-// Publishes a request's end on the locks.request.end channel: its name, mode, ifAvailable,
-// steal and error, undefined when it ended without one.
+// publishLockRequestStart(name, mode) of lib/internal/locks.js: publishes { name, mode } on
+// locks.request.start when it has subscribers.
 //
-pub fn publish_end(rt: *Runtime, state: Value, request: Value, failure: Value) Thrown!void {
-    const channel = try node_shared.state_get(rt, state, "endChannel");
-    const subscribed = try node_shared.property(rt, channel, "hasSubscribers");
-    if (!conversions.to_boolean(subscribed)) {
+pub fn publish_lock_request_start(rt: *Runtime, state: Value, name: Value, mode: Value) Thrown!void {
+    if (try has_subscribers(rt, state, "startChannel")) {
+        try publish(rt, state, "startChannel", name_mode_message(rt, name, mode));
+    }
+}
+
+//
+// publishLockRequestGrant(name, mode): publishes { name, mode } on locks.request.grant when
+// it has subscribers.
+//
+pub fn publish_lock_request_grant(rt: *Runtime, state: Value, name: Value, mode: Value) Thrown!void {
+    if (try has_subscribers(rt, state, "grantChannel")) {
+        try publish(rt, state, "grantChannel", name_mode_message(rt, name, mode));
+    }
+}
+
+//
+// publishLockRequestMiss(name, mode, ifAvailable): publishes { name, mode } on
+// locks.request.miss for an ifAvailable request, when the channel has subscribers.
+//
+pub fn publish_lock_request_miss(rt: *Runtime, state: Value, name: Value, mode: Value, if_available: Value) Thrown!void {
+    if (conversions.to_boolean(if_available) and try has_subscribers(rt, state, "missChannel")) {
+        try publish(rt, state, "missChannel", name_mode_message(rt, name, mode));
+    }
+}
+
+//
+// publishLockRequestEnd(name, mode, ifAvailable, steal, error): publishes those five on
+// locks.request.end when it has subscribers.
+//
+pub fn publish_lock_request_end(
+    rt: *Runtime,
+    state: Value,
+    name: Value,
+    mode: Value,
+    if_available: Value,
+    steal: Value,
+    failure: Value,
+) Thrown!void {
+    if (!try has_subscribers(rt, state, "endChannel")) {
         return;
     }
-    const message = object.create_plain_object(rt);
-    const names = [_][]const u8{ "name", "mode", "ifAvailable", "steal" };
-    for (names) |name| {
-        const value = try node_shared.state_get(rt, request, name);
-        node_shared.define_data(rt, message, name, value, attribute.default_data);
-    }
+    const message = name_mode_message(rt, name, mode);
+    node_shared.define_data(rt, message, "ifAvailable", if_available, attribute.default_data);
+    node_shared.define_data(rt, message, "steal", steal, attribute.default_data);
     node_shared.define_data(rt, message, "error", failure, attribute.default_data);
-    _ = try node_shared.call_method(rt, channel, "publish", &.{message});
+    try publish(rt, state, "endChannel", message);
+}
+
+//
+// Calls publishLockRequestEnd with the name, mode, ifAvailable and steal of `request`.
+//
+pub fn publish_end(rt: *Runtime, state: Value, request: Value, failure: Value) Thrown!void {
+    try publish_lock_request_end(
+        rt,
+        state,
+        try node_shared.state_get(rt, request, "name"),
+        try node_shared.state_get(rt, request, "mode"),
+        try node_shared.state_get(rt, request, "ifAvailable"),
+        try node_shared.state_get(rt, request, "steal"),
+        failure,
+    );
 }
 
 //
@@ -688,7 +739,7 @@ pub fn start_request(rt: *Runtime, state: Value, call: *const NativeCall, outer:
     node_shared.state_set(rt, request, "signal", options.signal);
     node_shared.state_set(rt, request, "outer", outer);
     node_shared.state_set(rt, request, "granted", value_module.false_value);
-    try publish(rt, state, "startChannel", name_mode_message(rt, name, options.mode));
+    try publish_lock_request_start(rt, state, name, options.mode);
     if (conversions.to_boolean(options.signal)) {
         const inner = promise.create_intrinsic_promise(rt);
         node_shared.state_set(rt, request, "outer", inner);
@@ -746,12 +797,9 @@ pub fn wrap_callback(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const name = try node_shared.state_get(rt, request, "name");
     const mode = try node_shared.state_get(rt, request, "mode");
     if (info == null_value) {
-        const if_available = try node_shared.state_get(rt, request, "ifAvailable");
-        if (conversions.to_boolean(if_available)) {
-            try publish(rt, state, "missChannel", name_mode_message(rt, name, mode));
-        }
+        try publish_lock_request_miss(rt, state, name, mode, try node_shared.state_get(rt, request, "ifAvailable"));
     } else {
-        try publish(rt, state, "grantChannel", name_mode_message(rt, name, mode));
+        try publish_lock_request_grant(rt, state, name, mode);
     }
     const lock = try create_lock(rt, state, info);
     const callback = try node_shared.state_get(rt, request, "callback");
@@ -878,7 +926,7 @@ pub fn signal_grant_step(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     node_shared.state_set(rt, request, "granted", value_module.true_value);
     const name = try node_shared.state_get(rt, request, "name");
     const mode = try node_shared.state_get(rt, request, "mode");
-    try publish(rt, state, "grantChannel", name_mode_message(rt, name, mode));
+    try publish_lock_request_grant(rt, state, name, mode);
     const lock = try create_lock(rt, state, slots[2]);
     const callback = try node_shared.state_get(rt, request, "callback");
     return function.call(rt, callback, undefined_value, &.{lock});

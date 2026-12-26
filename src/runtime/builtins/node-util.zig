@@ -434,33 +434,31 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
         const value = try node_modules.dependency_export(rt, index, 0, name);
         node_shared.state_set(rt, state, name, value);
     }
-    const emit_warning = try node_modules.dependency_export(rt, index, 1, "emitWarning");
-    node_shared.state_set(rt, state, "emitWarning", emit_warning);
-    const types = try node_modules.dependency_export(rt, index, 2, "default");
+    const types = try node_modules.dependency_export(rt, index, 1, "default");
     node_shared.state_set(rt, state, "types", types);
-    const deep_equal = try node_modules.dependency_export(rt, index, 3, "isDeepStrictEqual");
+    const deep_equal = try node_modules.dependency_export(rt, index, 2, "isDeepStrictEqual");
     node_shared.state_set(rt, state, "deepStrictEqual", deep_equal);
     const partial_name = "isPartialStrictEqual";
-    const partial = try node_modules.dependency_export(rt, index, 3, partial_name);
+    const partial = try node_modules.dependency_export(rt, index, 2, partial_name);
     node_shared.state_set(rt, state, partial_name, partial);
-    const debounce = try node_modules.dependency_export(rt, index, 4, "default");
+    const debounce = try node_modules.dependency_export(rt, index, 3, "default");
     node_shared.state_set(rt, state, "debounce", debounce);
-    const throttle = try node_modules.dependency_export(rt, index, 5, "default");
+    const throttle = try node_modules.dependency_export(rt, index, 4, "default");
     node_shared.state_set(rt, state, "throttle", throttle);
-    const mime_type = try node_modules.dependency_export(rt, index, 6, "MIMEType");
+    const mime_type = try node_modules.dependency_export(rt, index, 5, "MIMEType");
     node_shared.state_set(rt, state, "MIMEType", mime_type);
-    const mime_params = try node_modules.dependency_export(rt, index, 6, "MIMEParams");
+    const mime_params = try node_modules.dependency_export(rt, index, 5, "MIMEParams");
     node_shared.state_set(rt, state, "MIMEParams", mime_params);
-    const parse_args = try node_modules.dependency_export(rt, index, 7, "parseArgs");
+    const parse_args = try node_modules.dependency_export(rt, index, 6, "parseArgs");
     node_shared.state_set(rt, state, "parseArgs", parse_args);
-    const diff = try node_modules.dependency_export(rt, index, 8, "diff");
+    const diff = try node_modules.dependency_export(rt, index, 7, "diff");
     node_shared.state_set(rt, state, "diff", diff);
     // util.js takes aborted, transferableAbortSignal and transferableAbortController from
     // internal/abort_controller, node:internal/globals/abort here, the dependency after
     // node:timers.
     const abort_names = [_][]const u8{ "aborted", "transferableAbortSignal", "transferableAbortController" };
     for (abort_names) |name| {
-        node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 10, name));
+        node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 9, name));
     }
     const default_object = try create_util(rt, state);
     assert(value_module.is_object(default_object));
@@ -2205,7 +2203,8 @@ pub fn promisified_executor_body(rt: *Runtime, call: *const NativeCall) Thrown!V
         );
         const warning_name = node_shared.text_value(rt, "DeprecationWarning");
         const code = node_shared.text_value(rt, "DEP0174");
-        _ = try call_module_value(rt, state, "emitWarning", &.{ message, warning_name, code });
+        const process = try node_shared.read_global(rt, "process");
+        _ = try node_shared.call_method(rt, process, "emitWarning", &.{ message, warning_name, code });
     }
     return undefined_value;
 }
@@ -2362,21 +2361,19 @@ pub fn deprecate_modify_prototype(rt: *Runtime, deprecated: Value, fn_value: Val
 }
 
 //
-// One call of a deprecated function: warns on the first call only, through emitWarning
-// as a DeprecationWarning with the code when one was given and the code has not warned
-// before, marking the call and the code as warned before the warning is emitted, and
-// then constructs fn with the arguments and this call's new.target through the global
-// Reflect.construct, or calls fn with this call's `this` and the arguments through the
-// global Reflect.apply, giving what fn gives.
+// One call of a deprecated function, deprecate's `deprecated` in lib/internal/util.js: runs
+// the warning emitter unless process.noDeprecation is set, then constructs fn with the
+// arguments and this call's new.target through the global Reflect.construct, or calls fn
+// with this call's `this` and the arguments through the global Reflect.apply, giving what
+// fn gives.
 //
 pub fn deprecated_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
     assert(object.is_callable(call.callee));
     const held = node_shared.state_of(call);
-    const warned = try held_value(rt, held, "warned");
-    if (!conversions.to_boolean(warned)) {
-        set_state_value(rt, held, "warned", value_module.true_value);
-        try emit_deprecation_warning(rt, held);
+    const process = try node_shared.read_global(rt, "process");
+    if (!conversions.to_boolean(try node_shared.property(rt, process, "noDeprecation"))) {
+        try emit_deprecation_warning(rt, held, call.callee);
     }
     const fn_value = try held_value(rt, held, "fn");
     const arguments = array_module.create_array_from(rt, call.arguments);
@@ -2396,18 +2393,31 @@ pub fn deprecated_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 }
 
 //
-// Emits a deprecated function's warning through emitWarning: with the code when one was
-// given, once for that code across the module, adding the code to the warned set through
-// its has and add before emitting, and without a code otherwise.
+// The function getDeprecationWarningEmitter(code, msg, deprecated, useEmitSync) gives, for
+// deprecate, whose shouldEmitWarning is the default that always says yes and whose
+// useEmitSync is undefined from util.deprecate: on its first call it marks itself warned and
+// emits through process.emitWarning, with the code as the type for an ExperimentalWarning, as
+// a DeprecationWarning with the code once for that code across the module, adding the code
+// to the warned set after emitting, and as a DeprecationWarning with no code otherwise, the
+// deprecated function each time as the constructor the stack is captured from.
 //
-pub fn emit_deprecation_warning(rt: *Runtime, held: Value) Thrown!void {
+pub fn emit_deprecation_warning(rt: *Runtime, held: Value, deprecated: Value) Thrown!void {
     assert(value_module.is_object(held));
+    if (conversions.to_boolean(try held_value(rt, held, "warned"))) {
+        return;
+    }
+    set_state_value(rt, held, "warned", value_module.true_value);
     const state = try held_value(rt, held, "moduleState");
     const message = try held_value(rt, held, "msg");
     const code = try held_value(rt, held, "code");
+    const process = try node_shared.read_global(rt, "process");
+    if (value_module.is_string(code) and string.equals_latin1(rt, code, "ExperimentalWarning")) {
+        _ = try node_shared.call_method(rt, process, "emitWarning", &.{ message, code, deprecated });
+        return;
+    }
     const warning_name = node_shared.text_value(rt, "DeprecationWarning");
     if (code == undefined_value) {
-        _ = try call_module_value(rt, state, "emitWarning", &.{ message, warning_name });
+        _ = try node_shared.call_method(rt, process, "emitWarning", &.{ message, warning_name, deprecated });
         return;
     }
     const codes_warned = try module_value(rt, state, "codesWarned");
@@ -2415,9 +2425,9 @@ pub fn emit_deprecation_warning(rt: *Runtime, held: Value) Thrown!void {
     if (conversions.to_boolean(has_code)) {
         return;
     }
+    // useEmitSync is undefined from util.deprecate, so the emitter is process.emitWarning.
+    _ = try node_shared.call_method(rt, process, "emitWarning", &.{ message, warning_name, code, deprecated });
     _ = try node_shared.call_method(rt, codes_warned, "add", &.{code});
-    const arguments = [_]Value{ message, warning_name, code };
-    _ = try call_module_value(rt, state, "emitWarning", &arguments);
 }
 
 //

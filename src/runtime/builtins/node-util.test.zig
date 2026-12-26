@@ -451,9 +451,9 @@ fn fake_error_constructor(
 }
 
 //
-// The emitWarning standing in for node:internal/warnings': records how many arguments it
-// was given and their text in the recorded state, and throws when the recorded state
-// asks it to.
+// The process.emitWarning standing in for node's: records how many arguments it was given
+// and their text, "[function]" for a function, in the recorded state, and throws when the
+// recorded state asks it to.
 //
 fn fake_emit_warning(
     rt: *Runtime,
@@ -467,6 +467,10 @@ fn fake_emit_warning(
     );
     for (call_value.arguments) |argument_value| {
         entry = try string.concat(rt, entry, text(rt, "|"));
+        if (object.is_callable(argument_value)) {
+            entry = try string.concat(rt, entry, text(rt, "[function]"));
+            continue;
+        }
         entry = try string.concat(rt, entry, try conversions.to_string(rt, argument_value));
     }
     array_module.append(rt, warnings, entry);
@@ -535,6 +539,8 @@ fn install_globals(rt: *Runtime, recorded: Value) void {
     const process = object.create_plain_object(rt);
     const next_tick = node_shared.make_plain_function(rt, fake_next_tick, "nextTick", 1, recorded);
     node_shared.define_data(rt, process, "nextTick", next_tick, 7);
+    const emit_warning = node_shared.make_plain_function(rt, fake_emit_warning, "emitWarning", 1, recorded);
+    node_shared.define_data(rt, process, "emitWarning", emit_warning, 7);
     node_shared.define_global(rt, "process", process, false);
 }
 
@@ -592,7 +598,7 @@ fn make_recorded(rt: *Runtime) Value {
 
 //
 // Makes the module state holding the fakes the way evaluate_util holds its dependencies:
-// the error constructors and validators, emitWarning, the types object, the comparisons
+// the error constructors and validators, the types object, the comparisons
 // functions and marker functions for debounce, throttle, MIMEType, MIMEParams, parseArgs
 // and diff.
 //
@@ -622,14 +628,6 @@ fn make_module_state(rt: *Runtime, recorded: Value) Value {
         const made = node_shared.make_plain_function(rt, fake_validator, name, 2, held);
         node_shared.state_set(rt, state, name, made);
     }
-    const emit_warning = node_shared.make_plain_function(
-        rt,
-        fake_emit_warning,
-        "emitWarning",
-        1,
-        recorded,
-    );
-    node_shared.state_set(rt, state, "emitWarning", emit_warning);
     const types = object.create_plain_object(rt);
     const is_promise = node_shared.make_plain_function(
         rt,
@@ -2069,7 +2067,7 @@ test "deprecate warns once and points the deprecated function at fn" {
     const record = try work_call(rt, work, 0);
     try testing.expectEqual(this_value, try node_shared.state_get(rt, record, "this"));
     try expect_text_list(rt, try warnings_of(rt, recorded), &.{
-        "3|old is deprecated|DeprecationWarning|DEP0001",
+        "4|old is deprecated|DeprecationWarning|DEP0001|[function]",
     });
     const second = try call(rt, deprecate, &.{
         fn_value,
@@ -2078,14 +2076,14 @@ test "deprecate warns once and points the deprecated function at fn" {
     });
     _ = try call(rt, second, &.{});
     try expect_text_list(rt, try warnings_of(rt, recorded), &.{
-        "3|old is deprecated|DeprecationWarning|DEP0001",
+        "4|old is deprecated|DeprecationWarning|DEP0001|[function]",
     });
     const no_code = try call(rt, deprecate, &.{ fn_value, text(rt, "no code here") });
     _ = try call(rt, no_code, &.{});
     _ = try call(rt, no_code, &.{});
     try expect_text_list(rt, try warnings_of(rt, recorded), &.{
-        "3|old is deprecated|DeprecationWarning|DEP0001",
-        "2|no code here|DeprecationWarning",
+        "4|old is deprecated|DeprecationWarning|DEP0001|[function]",
+        "3|no code here|DeprecationWarning|[function]",
     });
 }
 
@@ -2155,11 +2153,12 @@ test "deprecate without modifyPrototype and with new" {
     try expect_text_list(rt, try validator_calls(rt, recorded), &.{"validateString:code"});
 }
 
-test "a deprecation warning that throws still marks the code as warned" {
+test "a deprecation warning that throws marks the function warned but not the code" {
     //
-    // When emitWarning throws, fn is not called for that call, the next call does not
-    // warn and calls fn, and another deprecated function with the same code does not
-    // warn either, since the code was added before the warning was emitted.
+    // When emitWarning throws, fn is not called for that call and the next call does not
+    // warn and calls fn, since the emitter marked itself warned first; another deprecated
+    // function with the same code warns, since node adds the code to the warned set only
+    // after emitWarning returns.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -2193,7 +2192,8 @@ test "a deprecation warning that throws still marks the code as warned" {
     });
     _ = try call(rt, second, &.{});
     try expect_text_list(rt, try warnings_of(rt, recorded), &.{
-        "3|message|DeprecationWarning|DEP0002",
+        "4|message|DeprecationWarning|DEP0002|[function]",
+        "4|message|DeprecationWarning|DEP0002|[function]",
     });
 }
 

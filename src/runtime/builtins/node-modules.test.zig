@@ -436,7 +436,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(75),
+    program: Program(76),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -453,7 +453,7 @@ pub const NativeModules = struct {
         // test runtime can reuse the address of an earlier test's, so the state is
         // dropped first.
         node_dns.shared_runtime = null;
-        comptime std.debug.assert(table_modules.len == 75);
+        comptime std.debug.assert(table_modules.len == 76);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -736,7 +736,8 @@ const table_modules = [_]struct {
         "node:internal/globals/dom-exception", "node:internal/globals/clone" } },
     .{ .path = "node:internal/globals/process", .exports = &.{ "default", "getSourceMapsSupport",
         "setSourceMapsSupport" }, .dependencies = &.{
-        "node:events", "node:internal/errors", "node:internal/warnings" } },
+        "node:events", "node:internal/errors", "node:internal/process/warning",
+        "node:internal/process/finalization" } },
     .{ .path = "node:internal/globals/url", .exports = &.{ "URL", "URLPattern", "URLSearchParams" },
         .dependencies = &.{ "node:internal/errors", "node:internal/globals/web-streams" } },
     .{ .path = "node:internal/globals/web-streams", .exports = &.{ "ReadableStream",
@@ -749,7 +750,7 @@ const table_modules = [_]struct {
         .dependencies = &.{ "node:internal/errors", "node:internal/globals/encoding",
         "node:internal/globals/abort" } },
     .{ .path = "node:internal/globals/webstorage", .exports = &.{"Storage"}, .dependencies = &.{
-        "node:internal/globals/dom-exception", "node:internal/warnings" } },
+        "node:internal/globals/dom-exception" } },
     .{ .path = "node:internal/histogram", .exports = &.{ "Histogram", "RecordableHistogram",
         "createHistogram", "isHistogram" }, .dependencies = &.{ "node:internal/errors" } },
     .{ .path = "node:internal/mime", .exports = &.{ "MIMEParams", "MIMEType" }, .dependencies = &.{
@@ -786,8 +787,11 @@ const table_modules = [_]struct {
         "isUint16Array", "isUint32Array", "isInt8Array", "isInt16Array", "isInt32Array",
         "isFloat16Array", "isFloat32Array", "isFloat64Array", "isBigInt64Array", "isBigUint64Array",
         "isKeyObject", "isCryptoKey" }, .dependencies = &.{  } },
-    .{ .path = "node:internal/warnings", .exports = &.{ "emitWarning", "writeWarning" },
-        .dependencies = &.{  } },
+    .{ .path = "node:internal/process/finalization", .exports = &.{"createFinalization"},
+        .dependencies = &.{"node:internal/errors"} },
+    .{ .path = "node:internal/process/warning", .exports = &.{ "emitWarning", "emitWarningSync",
+        "onWarning", "resetForSerialization" }, .dependencies = &.{ "node:internal/errors",
+        "node:path" } },
     .{ .path = "node:fs", .exports = &.{ "default", "appendFile", "appendFileSync", "access",
         "accessSync", "chown", "chownSync", "chmod", "chmodSync", "close", "closeSync", "copyFile",
         "copyFileSync", "cp", "cpSync", "createReadStream", "createWriteStream", "existsSync",
@@ -922,7 +926,7 @@ const table_modules = [_]struct {
         "types", "debounce", "throttle", "MIMEType", "MIMEParams", "parseArgs", "diff",
         "TextEncoder", "TextDecoder", "getCallSites", "setTraceSigInt", "_errnoException",
         "_exceptionWithHostPort", "default" }, .dependencies = &.{ "node:internal/errors",
-        "node:internal/warnings", "node:util/types", "node:internal/util/comparisons",
+        "node:util/types", "node:internal/util/comparisons",
         "node:internal/util/debounce", "node:internal/util/throttle", "node:internal/mime",
         "node:internal/util/parse_args/parse_args", "node:internal/util/diff", "node:timers", "node:internal/globals/abort" } },
     .{ .path = "node:url", .exports = &.{ "default", "URL", "URLPattern", "URLSearchParams",

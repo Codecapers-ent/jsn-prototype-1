@@ -14,7 +14,7 @@ These files cite no upstream source in their header and read as written from nod
 - [x] `src/runtime/builtins/node-event-target.zig`: ErrorEvent, MessageEvent and CloseEvent: re-translate from undici's lib/web/websocket/events.js into a file of their own.
 - [ ] `src/runtime/builtins/node-errors.zig`: re-translate from lib/internal/errors.js.
 - [x] `src/runtime/builtins/node-dom-exception.zig`: re-translate from lib/internal/per_context/domexception.js.
-- [ ] `src/runtime/builtins/node-warnings.zig`: re-translate from lib/internal/process/warning.js.
+- [x] `src/runtime/builtins/node-warnings.zig`: re-translate from lib/internal/process/warning.js. Done on 26 December 2026: the module is node:internal/process/warning, warning.js translated function by function, with process.emitWarning, onWarning added as setupWarningHandler adds it, and util.deprecate's getDeprecationWarningEmitter, webstorage and promisify warning through process.emitWarning.
 - [ ] `src/runtime/builtins/node-encoding.zig`: re-translate from lib/internal/encoding.js and src/encoding_binding.cc.
 - [x] `src/runtime/builtins/node-util-types.zig`: re-translate from lib/internal/util/types.js and src/node_types.cc. Checked on 26 December 2026: the checks object now holds node's order and isKeyObject and isCryptoKey are neither writable nor configurable; their brand reading stays as a new item under node:crypto.
 - [ ] `src/runtime/builtins/node-diff.zig`: re-translate from lib/internal/assert/myers_diff.js and lib/internal/util/diff.js.
@@ -85,6 +85,13 @@ These files cite no upstream source in their header and read as written from nod
 
 - [x] `insert_timer` and its callers: start a timer at `getLibuvNow()`, which reads `Environment::GetNowUint64` (src/env.cc), and that calls `uv_update_time` before `uv_now`, so each new timer starts at the clock's time when it is set; jsn starts every timer set in one turn at the loop time read at the turn's start. Found on 24 December 2026, when a loaded macOS runner made node itself print `examples/builtins/promise/async-await.js`'s 210 ms worker before its 110 ms one.
 
+### Process warnings and finalization (found while translating warning.js)
+
+- [x] `process.emitWarning` in `node-globals-process.zig`: is now warning.js's emitWarning, which takes `ctor`, captures the stack from it, sets `Error.stackTraceLimit` to 0 while it makes the error and honours `noDeprecation` and `throwDeprecation`.
+- [x] The process's own 'warning' listener: onWarning, added unless `NODE_NO_WARNINGS` is `1`, which skips what is not an Error, uses the warning's `toString`, prints the stack under `traceProcessWarnings` and reads `console.error` when it first prints.
+- [x] `util.deprecate` in `node-util.zig`: getDeprecationWarningEmitter's order, warning only while `process.noDeprecation` is unset, passing the deprecated function as the constructor, adding the code after the warning.
+- [x] webstorage's localStorage warning and promisify's DEP0174 warn through `process.emitWarning`, as node's do.
+
 ## Departures the code says it makes
 
 Each line is a comment in the code that says jsn does something other than what node does. Each is to be made node's behaviour, from the source of its module above.
@@ -94,12 +101,12 @@ Each line is a comment in the code that says jsn does something other than what 
 - [ ] `node-perf-hooks.zig:7159`: "structuredClone in jsn, as docs/perf-hooks.md explains."
 - [ ] `node-perf-hooks.zig:7401`: "the delay with an interval timer where node counts it in the loop, so the"
 - [ ] `node-globals-process.zig:302`: "listener, where node restores the system's default action."
-- [ ] `node-globals-process.zig:600`: "and the parts jsn does not give yet, such as loadEnvFile and execve, are left out,"
+- [x] `node-globals-process.zig:600`: "and the parts jsn does not give yet, such as loadEnvFile and execve, are left out," Done: the comment was out of date, since loadEnvFile and execve are given.
 - [ ] `node-globals-process.zig:1860`: "it shows a Proxy, where node shows the variables, because jsn's inspect reads a"
 - [x] `node-globals-process.zig:2458`: "layer does not read, so it gives 0 where node gives the system's figure." Done on 26 December 2026: constrainedMemory and availableMemory are libuv's, ported in the platform layer.
 - [ ] `node-globals-process.zig:2468`: "jsn does not track them by kind, so it gives an empty array where node lists"
 - [ ] `node-globals-process.zig:3560`: "getBuiltinModule("...") or require("...") brings in. Where node would load a built-in"
-- [ ] `node-globals-process.zig:3915`: "objects alive until then, where node holds them weakly."
+- [x] `node-globals-process.zig:3915`: "objects alive until then, where node holds them weakly." Done on 26 December 2026: process.finalization is lib/internal/process/finalization.js translated in node-process-finalization.zig, holding objects by WeakRef and calling back with the object and the event through exit and beforeExit listeners.
 - [ ] `node-globals-process.zig:4808`: "timers and other work wait with it, where node's stdin is read by the event"
 - [ ] `node-globals-process.zig:5183`: "where node's decoder holds it."
 - [ ] `node-globals-process.zig:5354`: "whole, where node's read gives at most size bytes."
@@ -170,15 +177,15 @@ For each file that names node's lib/ files in its header, the top-level function
 - [ ] `src/runtime/builtins/node-worker-threads.zig` (internal/worker/messaging.js,worker_threads.js,internal/worker.js): 8/15 with no counterpart, among them `assignEnvironmentData`, `createMainThreadPort`, `destroyMainThreadPort`, `eventLoopUtilization`, `handleMessageFromMainThread`, `parseResourceLimits`, `pipeWithoutWarning`, `setupMainThreadPort`.
 - [ ] `src/runtime/builtins/node-http.zig` (http.js,https.js): 7/16 with no counterpart, among them `establishTunnel`, `getKeyMaterialAgentKey`, `getTlsOptionKey`, `getTunnelConfigForProxiedHttps`, `hasAgentCheckServerIdentity`, `lazyUndici`, `maskKeyToUint32`.
 - [ ] `src/runtime/builtins/node-dgram.zig` (internal/dgram.js,dgram.js): 6/31 with no counterpart, among them `_createSocketHandle`, `bindServerHandle`, `clearQueue`, `lazyLoadBlockList`, `lazyLoadCluster`, `replaceHandle`.
-- [ ] `src/runtime/builtins/node-navigator.zig` (internal/navigator.js,internal/locks.js): 4/7 with no counterpart, among them `publishLockRequestEnd`, `publishLockRequestGrant`, `publishLockRequestMiss`, `publishLockRequestStart`.
+- [x] `src/runtime/builtins/node-navigator.zig` (internal/navigator.js,internal/locks.js): 4/7 with no counterpart, among them `publishLockRequestEnd`, `publishLockRequestGrant`, `publishLockRequestMiss`, `publishLockRequestStart`. Done on 26 December 2026: they are publish_lock_request_start, grant, miss and end, each building its message only once its channel has subscribers.
 - [ ] `src/runtime/builtins/node-primordials.zig` (internal/per_context/primordials.js): 4/5 with no counterpart, among them `copyPropsRenamed`, `copyPropsRenamedBound`, `copyPrototype`, `getNewKey`.
 - [ ] `src/runtime/builtins/node-worker.zig` (internal/main/worker_thread.js,internal/worker.js): 3/9 with no counterpart, among them `getEnvironmentData`, `runWebWorkerScript`, `setEnvironmentData`.
 - [ ] `src/runtime/builtins/node-buffer-module.zig` (buffer.js): 2/30 with no counterpart, among them `_copyActual`, `showFlaggedDeprecation`.
 - [ ] `src/runtime/builtins/node-crypto-dh.zig` (internal/crypto/diffiehellman.js): 2/13 with no counterpart, among them `ecdhDeriveBits`, `getFormat`.
 - [ ] `src/runtime/builtins/node-histogram.zig` (internal/histogram.js): 2/8 with no counterpart, among them `ClonedHistogram`, `createRecordableHistogram`.
 - [ ] `src/runtime/builtins/node-crypto-argon2.zig` (internal/crypto/argon2.js): 2/5 with no counterpart, among them `argon2DeriveBits`, `validateArgon2DeriveBitsLength`.
-- [ ] `src/runtime/builtins/node-os.zig` (os.js): 1/11 with no counterpart, among them `getCheckedFunction`.
-- [ ] `src/runtime/builtins/node-mime.zig` (internal/mime.js): 1/6 with no counterpart, among them `isHTTPWhitespace`.
+- [x] `src/runtime/builtins/node-os.zig` (os.js): 1/11 with no counterpart, among them `getCheckedFunction`. Checked: getCheckedFunction is make_wrapped_function, whose bodies throw ERR_SYSTEM_ERROR as checkError does.
+- [x] `src/runtime/builtins/node-mime.zig` (internal/mime.js): 1/6 with no counterpart, among them `isHTTPWhitespace`. Checked: isHTTPWhitespace is is_http_whitespace, with node's four code units.
 - [ ] `src/runtime/builtins/node-performance.zig` (perf_hooks.js,internal/perf/performance.js): 1/2 with no counterpart, among them `dispatchBufferFull`.
 
 ## Under dropped work, audited last

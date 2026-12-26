@@ -77,14 +77,12 @@ pub const StorageObject = extern struct {
 // Defines the Storage global, writable, not enumerable and configurable, sessionStorage as
 // an enumerable accessor that a program can replace, and localStorage as a non-enumerable
 // accessor, as node defines them, and fills the module's export. The dependencies are
-// node:internal/globals/dom-exception and node:internal/warnings, in that order.
+// node:internal/globals/dom-exception.
 //
 pub fn evaluate_webstorage(rt: *Runtime, index: u64) Thrown!void {
     const state = node_shared.make_state(rt);
     const quota = try node_modules.dependency_export(rt, index, 0, "QuotaExceededError");
     node_shared.state_set(rt, state, "QuotaExceededError", quota);
-    const emit_warning = try node_modules.dependency_export(rt, index, 1, "emitWarning");
-    node_shared.state_set(rt, state, "emitWarning", emit_warning);
     const symbol_constructor = try node_shared.read_global(rt, "Symbol");
     const description = node_shared.text_value(rt, "kConstructorKey");
     const key = try function.call(rt, symbol_constructor, undefined_value, &.{description});
@@ -639,13 +637,13 @@ pub fn local_storage_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value 
     const warned = try node_shared.state_get(rt, state, "localStorageWarned");
     if (warned != value_module.true_value) {
         node_shared.state_set(rt, state, "localStorageWarned", value_module.true_value);
-        const emit_warning = try node_shared.state_get(rt, state, "emitWarning");
         const message = node_shared.text_value(
             rt,
             "localStorage is not available because --localstorage-file was not provided.",
         );
         const kind = node_shared.text_value(rt, "ExperimentalWarning");
-        _ = try function.call(rt, emit_warning, undefined_value, &.{ message, kind });
+        const process = try node_shared.read_global(rt, "process");
+        _ = try node_shared.call_method(rt, process, "emitWarning", &.{ message, kind });
     }
     node_shared.state_set(rt, state, "lazyLocalStorage", undefined_value);
     return undefined_value;

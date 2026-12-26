@@ -40,6 +40,8 @@ const proxy = @import("../proxy.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const node_warnings = @import("node-warnings.zig");
+const node_process_finalization = @import("node-process-finalization.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -58,7 +60,8 @@ const node_version = "26.15.0";
 
 //
 // Makes the process global and fills the module's default export with it. The
-// dependencies are node:events, node:internal/errors and node:internal/warnings, in that
+// dependencies are node:events, node:internal/errors, node:internal/process/warning and
+// node:internal/process/finalization, in that
 // order.
 //
 pub fn evaluate_process(rt: *Runtime, index: u64) Thrown!void {
@@ -73,14 +76,7 @@ pub fn evaluate_process(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "stdin", stdin);
     try define_process_properties(rt, state, process);
     try install_process_hooks(rt, state);
-    const write_warning = try node_shared.state_get(rt, state, "writeWarning");
-    _ = try call_event_emitter_method(
-        rt,
-        state,
-        process,
-        "on",
-        &.{ node_shared.text_value(rt, "warning"), write_warning },
-    );
+    try setup_warning_handler(rt, state, process);
     node_shared.define_global(rt, "process", process, false);
     try setup_child_process_ipc_channel(rt, state, index, process);
     try node_modules.set_export(rt, index, "default", process);
@@ -169,9 +165,6 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "exiting", value_module.false_value);
     node_shared.state_set(rt, state, "tickQueue", node_shared.make_array(rt));
     node_shared.state_set(rt, state, "signalInstalled", object.create_plain_object(rt));
-    node_shared.state_set(rt, state, "finalizationCallbacks", node_shared.make_array(rt));
-    const before_exit_callbacks = node_shared.make_array(rt);
-    node_shared.state_set(rt, state, "finalizationBeforeExitCallbacks", before_exit_callbacks);
     const support = try make_source_maps_support(rt, false, false, false);
     node_shared.state_set(rt, state, "sourceMapsSupport", support);
     node_shared.state_set(rt, state, "execveWarned", value_module.false_value);
@@ -180,8 +173,7 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     node_shared.state_set(rt, state, "reportFlag", value_module.false_value);
     const allowed = try make_empty_set(rt);
     node_shared.state_set(rt, state, "allowedNodeEnvironmentFlags", allowed);
-    const finalization = try make_finalization(rt, state);
-    node_shared.state_set(rt, state, "finalization", finalization);
+    node_shared.state_set(rt, state, "finalization", undefined_value);
     const report = try make_report(rt, state);
     node_shared.state_set(rt, state, "report", report);
     const environment = try make_environment(rt, state);
@@ -202,8 +194,12 @@ pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
         const value = try node_modules.dependency_export(rt, index, 1, name);
         node_shared.state_set(rt, state, name, value);
     }
-    const write_warning = try node_modules.dependency_export(rt, index, 2, "writeWarning");
-    node_shared.state_set(rt, state, "writeWarning", write_warning);
+    const emit_warning = try node_modules.dependency_export(rt, index, 2, "emitWarning");
+    node_shared.state_set(rt, state, "emitWarning", emit_warning);
+    const on_warning = try node_modules.dependency_export(rt, index, 2, "onWarning");
+    node_shared.state_set(rt, state, "onWarning", on_warning);
+    const create_finalization = try node_modules.dependency_export(rt, index, 3, "createFinalization");
+    node_shared.state_set(rt, state, "createFinalization", create_finalization);
     assert(value_module.is_object(state));
     return state;
 }
@@ -597,8 +593,7 @@ pub fn define_process_accessor(
 // and lengths: the version facts, the clocks and resource use, the methods, the
 // standard streams, and at the end env, title, argv, execArgv, pid, ppid, execPath,
 // debugPort, argv0 and report. Node's internal names, such as _rawDebug and binding,
-// and the parts jsn does not give yet, such as loadEnvFile and execve, are left out,
-// as docs/node-modules.md lists. argv holds the executable's path and then the
+// are left out, as docs/node-modules.md lists. argv holds the executable's path and then the
 // program's own arguments: a compiled program has no script file for argv[1] to
 // name, as a node program run with -e has none, so the first argument a person
 // gives the program is argv[1].
@@ -744,13 +739,9 @@ pub fn define_process_properties(rt: *Runtime, state: Value, process: Value) Thr
     );
     const features = try make_features(rt);
     define_process_value_with_attributes(rt, process, "features", features, attribute.enumerable);
-    const emit_warning = node_shared.make_plain_function(
-        rt,
-        process_emit_warning,
-        "emitWarning",
-        4,
-        state,
-    );
+    const emit_warning = try node_shared.state_get(rt, state, "emitWarning");
+    node_warnings.attach_process(rt, emit_warning, process);
+    node_process_finalization.attach_process(rt, try node_shared.state_get(rt, state, "createFinalization"), process);
     define_process_value(rt, process, "emitWarning", emit_warning);
     _ = define_process_function(rt, state, process, "nextTick", process_next_tick, "nextTick", 1);
     define_process_accessor(
@@ -1359,7 +1350,6 @@ pub fn emit_before_exit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         "emit",
         &.{ node_shared.text_value(rt, "beforeExit"), code },
     );
-    try run_finalization_callbacks(rt, state);
     return node_shared.finish_construct(made, undefined_value);
 }
 
@@ -1400,127 +1390,21 @@ pub fn emit_exit_status(rt: *Runtime, state: Value, status_value: Value) Thrown!
 }
 
 //
-// emitWarning(warning, type, code, ctor): makes the warning an Error and emits it as
-// 'warning' on the next tick, as node's process.emitWarning does. The type, code and
-// detail may come from an options object or a constructor argument, as node's arguments
-// allow.
+// setupWarningHandler of lib/internal/process/pre_execution.js: adds node:internal/process/
+// warning's onWarning as a 'warning' listener of the process, unless the NODE_NO_WARNINGS
+// environment variable is '1'. --warnings, which node also reads, is on by default, and jsn
+// takes no node options. node removes the listener again when it builds a snapshot, which
+// jsn never does.
 //
-pub fn process_emit_warning(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    var warning = argument(call, 0);
-    var warning_type = argument(call, 1);
-    var code = argument(call, 2);
-    var detail = undefined_value;
-    if (node_shared.has_object_type(warning_type) and !try is_array_value(rt, warning_type)) {
-        code = try node_shared.property(rt, warning_type, "code");
-        const given_detail = try node_shared.property(rt, warning_type, "detail");
-        if (value_module.is_string(given_detail)) {
-            detail = given_detail;
-        }
-        const given_type = try node_shared.property(rt, warning_type, "type");
-        if (conversions.to_boolean(given_type)) {
-            warning_type = given_type;
-        } else {
-            warning_type = node_shared.text_value(rt, "Warning");
-        }
-    } else if (node_shared.is_function_value(rt, warning_type)) {
-        code = undefined_value;
-        warning_type = node_shared.text_value(rt, "Warning");
-    }
-    if (warning_type != undefined_value) {
-        try validate_string(rt, state, warning_type, "type");
-    }
-    if (node_shared.is_function_value(rt, code)) {
-        code = undefined_value;
-    } else if (code != undefined_value) {
-        try validate_string(rt, state, code, "code");
-    }
-    if (value_module.is_string(warning)) {
-        warning = try make_warning_error(rt, warning, warning_type, code, detail);
-    } else if (!try is_error_value(rt, warning)) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
-        const name = node_shared.text_value(rt, "warning");
-        const kinds = node_shared.make_array(rt);
-        _ = try node_shared.array_push(rt, kinds, node_shared.text_value(rt, "Error"));
-        _ = try node_shared.array_push(rt, kinds, node_shared.text_value(rt, "string"));
-        return node_shared.throw_node_error(rt, constructor, &.{ name, kinds, warning });
-    }
-    const process = try node_shared.state_get(rt, state, "process");
-    const emit = make_emit_warning_closure(rt, state, process, warning);
-    const next_tick = try node_shared.property(rt, process, "nextTick");
-    _ = try function.call(rt, next_tick, process, &.{emit});
-    return node_shared.finish_construct(made, undefined_value);
-}
-
-//
-// Makes the Error a string warning becomes: its message, its name from the type or
-// "Warning", and its code and detail when they are given, assigned as the JavaScript
-// assigned them.
-//
-pub fn make_warning_error(
-    rt: *Runtime,
-    message: Value,
-    warning_type: Value,
-    code: Value,
-    detail: Value,
-) Thrown!Value {
-    assert(value_module.is_string(message));
-    const error_constructor = try node_shared.read_global(rt, "Error");
-    const warning = try function.construct(rt, error_constructor, &.{message}, error_constructor);
-    var name = warning_type;
-    if (!conversions.to_boolean(name)) {
-        name = node_shared.text_value(rt, "Warning");
-    }
-    const name_text = try node_shared.to_string_value(rt, name);
-    try node_shared.set_property(rt, warning, "name", name_text);
-    if (code != undefined_value) {
-        try node_shared.set_property(rt, warning, "code", code);
-    }
-    if (detail != undefined_value) {
-        try node_shared.set_property(rt, warning, "detail", detail);
-    }
-    assert(value_module.is_object(warning));
-    return warning;
-}
-
-//
-// Makes the closure emitWarning queues on the next tick: it emits 'warning' with the
-// warning on the process, reading both from its second slot.
-//
-pub fn make_emit_warning_closure(
-    rt: *Runtime,
-    state: Value,
-    process: Value,
-    warning: Value,
-) Value {
+pub fn setup_warning_handler(rt: *Runtime, state: Value, process: Value) Thrown!void {
     assert(value_module.is_object(process));
-    assert(value_module.is_object(warning));
-    const held = object.create_plain_object(rt);
-    node_shared.define_data(rt, held, "process", process, attribute.default_data);
-    node_shared.define_data(rt, held, "warning", warning, attribute.default_data);
-    const emit = define.create_function(rt, emit_warning_now, node_shared.text_value(rt, ""), 0);
-    define.slots_of(emit)[0] = state;
-    define.slots_of(emit)[1] = held;
-    return emit;
-}
-
-//
-// Emits 'warning' with the warning in the closure's second slot on the process there,
-// when the next tick runs.
-//
-pub fn emit_warning_now(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    assert(value_module.is_object(call.callee));
-    const held = define.slots_of(call.callee)[1];
-    assert(value_module.is_object(held));
-    const process = try node_shared.property(rt, held, "process");
-    const warning = try node_shared.property(rt, held, "warning");
-    return node_shared.call_method(
-        rt,
-        process,
-        "emit",
-        &.{ node_shared.text_value(rt, "warning"), warning },
-    );
+    const environment = try node_shared.property(rt, process, "env");
+    const no_warnings = try node_shared.property(rt, environment, "NODE_NO_WARNINGS");
+    if (value_module.is_string(no_warnings) and string.equals_latin1(rt, no_warnings, "1")) {
+        return;
+    }
+    const on_warning = try node_shared.state_get(rt, state, "onWarning");
+    _ = try call_event_emitter_method(rt, state, process, "on", &.{ node_shared.text_value(rt, "warning"), on_warning });
 }
 
 //
@@ -1546,15 +1430,6 @@ pub fn is_array_value(rt: *Runtime, value: Value) Thrown!bool {
     const array_constructor = try node_shared.read_global(rt, "Array");
     const result = try node_shared.call_method(rt, array_constructor, "isArray", &.{value});
     return conversions.to_boolean(result);
-}
-
-//
-// Returns whether `value` is an Error, as `value instanceof Error` tells it, through the
-// global Error.
-//
-pub fn is_error_value(rt: *Runtime, value: Value) Thrown!bool {
-    const error_constructor = try node_shared.read_global(rt, "Error");
-    return operators.instance_of(rt, value, error_constructor);
 }
 
 //
@@ -2174,14 +2049,20 @@ pub fn allowed_flags_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value 
 }
 
 //
-// The finalization getter and setter: the object held in the shared state, which
-// a program may replace as node's allows.
+// The finalization getter of lib/internal/bootstrap/node.js: finalizationMod, made the first
+// time it is read with node:internal/process/finalization's createFinalization, or the
+// value a program set.
 //
 pub fn finalization_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
-    const finalization = try node_shared.state_get(rt, state, "finalization");
-    assert(finalization != undefined_value);
-    return finalization;
+    const held = try node_shared.state_get(rt, state, "finalization");
+    if (held != undefined_value) {
+        return held;
+    }
+    const create = try node_shared.state_get(rt, state, "createFinalization");
+    const made = try function.call(rt, create, undefined_value, &.{});
+    node_shared.state_set(rt, state, "finalization", made);
+    return made;
 }
 
 //
@@ -2190,7 +2071,7 @@ pub fn finalization_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
 pub fn finalization_setter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
     const value = argument(call, 0);
-    try node_shared.set_property(rt, state, "finalization", value);
+    node_shared.state_set(rt, state, "finalization", value);
     assert(value != value_module.empty_value);
     return undefined_value;
 }
@@ -3907,182 +3788,6 @@ pub fn set_process_id(rt: *Runtime, call: *const NativeCall, kind: ProcessIdKind
     assert(id <= 0xffff_ffff);
 }
 
-//
-// Makes process.finalization: register, registerBeforeExit and unregister, which
-// hold a callback against an object and run it as the program ends, as node's
-// does. The callbacks are held in the shared state's lists, which keeps the
-// objects alive until then, where node holds them weakly.
-//
-pub fn make_finalization(rt: *Runtime, state: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    const finalization = object.create_plain_object(rt);
-    const methods = [_]struct { name: []const u8, body: define.NativeBody, length: u32 }{
-        .{ .name = "register", .body = finalization_register, .length = 2 },
-        .{ .name = "registerBeforeExit", .body = finalization_register_before_exit, .length = 2 },
-        .{ .name = "unregister", .body = finalization_unregister, .length = 1 },
-    };
-    inline for (methods) |method| {
-        const made = node_shared.make_plain_function(
-            rt, method.body, method.name, method.length, state,
-        );
-        node_shared.define_data(rt, finalization, method.name, made, attribute.default_data);
-    }
-    assert(value_module.is_object(finalization));
-    return finalization;
-}
-
-//
-// register(object, callback): holds `callback` to run as the program ends and
-// gives the unregister function for the registration, as node's does. The object
-// is validated as node validates it; a callback that is not a function is held
-// and never called, as node's register takes it.
-//
-pub fn finalization_register(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const unregister = try register_finalization(rt, call, "finalizationCallbacks");
-    assert(object.is_callable(unregister));
-    return node_shared.finish_construct(made, unregister);
-}
-
-//
-// registerBeforeExit(object, callback), as finalization_register does, for the
-// callbacks that run at 'beforeExit'.
-//
-pub fn finalization_register_before_exit(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const unregister = try register_finalization(rt, call, "finalizationBeforeExitCallbacks");
-    assert(object.is_callable(unregister));
-    return node_shared.finish_construct(made, unregister);
-}
-
-//
-// Holds one finalization registration in the state's list `list_name` and gives
-// its unregister function, which holds the entry in its second slot.
-//
-pub fn register_finalization(
-    rt: *Runtime,
-    call: *const NativeCall,
-    list_name: []const u8,
-) Thrown!Value {
-    assert(list_name.len > 0);
-    const state = node_shared.state_of(call);
-    const target = argument(call, 0);
-    if (!value_module.is_object(target)) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
-        const name = node_shared.text_value(rt, "obj");
-        const kind = node_shared.text_value(rt, "object");
-        return node_shared.throw_node_error(rt, constructor, &.{ name, kind, target });
-    }
-    const entry = object.create_plain_object(rt);
-    node_shared.define_data(rt, entry, "ref", target, attribute.default_data);
-    node_shared.define_data(rt, entry, "callback", argument(call, 1), attribute.default_data);
-    node_shared.define_data(rt, entry, "list", node_shared.text_value(rt, list_name),
-        attribute.default_data);
-    const list = try node_shared.state_get(rt, state, list_name);
-    _ = try node_shared.array_push(rt, list, entry);
-    const unregister = node_shared.make_plain_function(
-        rt,
-        finalization_unregister_entry,
-        "unregister",
-        1,
-        state,
-    );
-    define.slots_of(unregister)[1] = entry;
-    assert(object.is_callable(unregister));
-    return unregister;
-}
-
-//
-// unregister(object): takes every registration held against `object` out of both
-// lists, as node's does. An argument that is not an object unregisters no entry.
-//
-pub fn finalization_unregister(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    try remove_finalization_ref(rt, state, argument(call, 0));
-    assert(call.callee != undefined_value);
-    return node_shared.finish_construct(made, undefined_value);
-}
-
-//
-// The unregister function a registration gives: takes that entry out of its list.
-//
-pub fn finalization_unregister_entry(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    const entry = define.slots_of(call.callee)[1];
-    assert(value_module.is_object(entry));
-    const list_name_value = try node_shared.property(rt, entry, "list");
-    var buffer: [64]u8 = undefined;
-    if (try text_into_buffer(rt, list_name_value, &buffer)) |list_name| {
-        const list = try node_shared.state_get(rt, state, list_name);
-        try remove_array_entry(rt, list, entry);
-    }
-    assert(value_module.is_object(entry));
-    return node_shared.finish_construct(made, undefined_value);
-}
-
-//
-// Takes every finalization entry held against `target` out of both lists.
-//
-pub fn remove_finalization_ref(rt: *Runtime, state: Value, target: Value) Thrown!void {
-    assert(value_module.is_object(state));
-    const names = [_][]const u8{ "finalizationCallbacks", "finalizationBeforeExitCallbacks" };
-    for (names) |name| {
-        const list = try node_shared.state_get(rt, state, name);
-        var index: u64 = 0;
-        while (index < try node_shared.array_length(rt, list)) {
-            const entry = try node_shared.array_at(rt, list, index);
-            const ref = try node_shared.property(rt, entry, "ref");
-            if (ref == target) {
-                _ = try node_shared.array_remove_at(rt, list, index);
-            } else {
-                index += 1;
-            }
-        }
-    }
-    assert(target != value_module.empty_value);
-}
-
-//
-// Takes `entry` out of the array `list` where it is there.
-//
-pub fn remove_array_entry(rt: *Runtime, list: Value, entry: Value) Thrown!void {
-    assert(value_module.is_object(list));
-    var index: u64 = 0;
-    while (index < try node_shared.array_length(rt, list)) : (index += 1) {
-        if (try node_shared.array_at(rt, list, index) == entry) {
-            _ = try node_shared.array_remove_at(rt, list, index);
-            return;
-        }
-    }
-    assert(index >= try node_shared.array_length(rt, list));
-}
-
-//
-// Runs the finalization callbacks as the program ends: the registerBeforeExit
-// list, then the register list, each callback that is a function called with no
-// arguments. Both lists are emptied first, so a callback registering another
-// callback does not run it in the same ending.
-//
-pub fn run_finalization_callbacks(rt: *Runtime, state: Value) Thrown!void {
-    assert(value_module.is_object(state));
-    const names = [_][]const u8{ "finalizationBeforeExitCallbacks", "finalizationCallbacks" };
-    for (names) |name| {
-        const list = try node_shared.state_get(rt, state, name);
-        const entries = try node_shared.array_copy(rt, list);
-        try node_shared.set_property(rt, list, "length", value_module.from_number(0));
-        var index: u64 = 0;
-        while (index < try node_shared.array_length(rt, entries)) : (index += 1) {
-            const entry = try node_shared.array_at(rt, entries, index);
-            const callback = try node_shared.property(rt, entry, "callback");
-            if (object.is_callable(callback)) {
-                _ = try function.call(rt, callback, undefined_value, &.{});
-            }
-        }
-    }
-    assert(value_module.is_object(state));
-}
 
 //
 // Makes process.report: writeReport and getReport with the settings accessors

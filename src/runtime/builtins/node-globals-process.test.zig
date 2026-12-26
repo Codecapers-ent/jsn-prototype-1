@@ -38,16 +38,13 @@ fn make_state(rt: *Runtime) !Value {
     node_shared.state_set(rt, state, "exiting", value_module.false_value);
     node_shared.state_set(rt, state, "tickQueue", node_shared.make_array(rt));
     node_shared.state_set(rt, state, "signalInstalled", object.create_plain_object(rt));
-    node_shared.state_set(rt, state, "finalizationCallbacks", node_shared.make_array(rt));
-    const before_exit = node_shared.make_array(rt);
-    node_shared.state_set(rt, state, "finalizationBeforeExitCallbacks", before_exit);
     node_shared.state_set(rt, state, "sourceMapsEnabled", value_module.false_value);
     const type_error = runtime_state.intrinsic(rt, .type_error_constructor);
     const names = [_][]const u8{
         "ERR_INVALID_ARG_TYPE",  "ERR_INVALID_ARG_VALUE", "ERR_OUT_OF_RANGE",
         "ERR_UNKNOWN_ENCODING",  "validateFunction",      "validateInteger",
         "validateNumber",        "validateString",        "EventEmitter",
-        "writeWarning",
+        "emitWarning",           "onWarning",
     };
     for (names) |name| {
         node_shared.state_set(rt, state, name, type_error);
@@ -372,57 +369,6 @@ test "cpuUsage, resourceUsage, kill, chdir and umask" {
         node_shared.text_value(rt, "xyz"),
     });
     try test_runtime.expect_thrown(rt, bad_mask, "TypeError");
-}
-
-test "finalization callbacks register, unregister and run" {
-    //
-    // A registered callback runs when the finalization callbacks run, an
-    // unregistered one does not, and registering a non-object throws.
-    //
-    var host: test_runtime.TestRuntime = undefined;
-    host.init();
-    defer host.deinit();
-    const rt = host.rt;
-    const state = try make_state(rt);
-    const seen = node_shared.make_array(rt);
-    const callback = node_shared.make_plain_function(rt, record_tick, "record", 1, state);
-    define.slots_of(callback)[1] = seen;
-    const target = object.create_plain_object(rt);
-    const register = node_shared.make_plain_function(
-        rt,
-        process_module.finalization_register,
-        "register",
-        2,
-        state,
-    );
-    const unregister = try function.call(
-        rt,
-        register,
-        value_module.undefined_value,
-        &.{ target, callback },
-    );
-    try testing.expect(object.is_callable(unregister));
-    const bad = test_runtime.outcome_of(rt, function.call(
-        rt,
-        register,
-        value_module.undefined_value,
-        &.{ value_module.from_number(42), callback },
-    ));
-    try test_runtime.expect_thrown(rt, bad, "TypeError");
-    try process_module.run_finalization_callbacks(rt, state);
-    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, seen));
-    _ = try function.call(rt, register, value_module.undefined_value, &.{ target, callback });
-    _ = try function.call(rt, unregister, value_module.undefined_value, &.{});
-    const remove = node_shared.make_plain_function(
-        rt,
-        process_module.finalization_unregister,
-        "unregister",
-        1,
-        state,
-    );
-    _ = try function.call(rt, remove, value_module.undefined_value, &.{target});
-    try process_module.run_finalization_callbacks(rt, state);
-    try testing.expectEqual(@as(u64, 1), try node_shared.array_length(rt, seen));
 }
 
 test "report gives its fields and validates its signal setting" {

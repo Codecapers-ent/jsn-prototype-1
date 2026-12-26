@@ -76,6 +76,7 @@ const node_messaging = @import("node-messaging.zig");
 const node_util = @import("node-util.zig");
 const node_util_types = @import("node-util-types.zig");
 const node_warnings = @import("node-warnings.zig");
+const node_process_finalization = @import("node-process-finalization.zig");
 const node_zlib = @import("node-zlib.zig");
 const node_dns = @import("node-dns.zig");
 const object = @import("../object.zig");
@@ -127,8 +128,10 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
         try node_globals_process.evaluate_process(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/primordials")) {
         try node_primordials.evaluate_primordials(rt, index);
-    } else if (std.mem.eql(u8, path, "node:internal/warnings")) {
-        try node_warnings.evaluate_warnings(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/process/finalization")) {
+        try node_process_finalization.evaluate_finalization(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/process/warning")) {
+        try node_warnings.evaluate_warning(rt, index);
     } else if (std.mem.eql(u8, path, "node:module")) {
         try evaluate_module(rt, index);
     } else if (std.mem.eql(u8, path, "node:buffer")) {
