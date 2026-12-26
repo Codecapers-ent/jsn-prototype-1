@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+#
+# Smoke test: jsn is one self-contained file. It copies the jsn compiler given as the first
+# argument, alone, into folders with nothing else beside it, and checks that each copy compiles
+# a TypeScript hello world that behaves exactly like node and writes an executable for every
+# target, both processors included, from a working directory away from the copy. The folders are
+# an empty folder, a bin folder with an empty lib folder beside it, as a compiler installed in
+# ~/.local/bin has, and a folder holding only a symbolic link to the copy. CLAUDE.md's rule "jsn
+# is one self-contained file" states the behaviour this test checks.
+#
+
+set -euo pipefail
+
+if [ "$#" -ne 1 ]; then
+  echo "Usage: scripts/test-self-contained-compiler.sh <compiler>" >&2
+  echo "Copies <compiler> alone into folders with nothing beside it and checks each copy" >&2
+  echo "compiles hello.ts like node runs it and writes an executable for every target." >&2
+  exit 2
+fi
+compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+
+repository_root=$(cd "$(dirname "$0")/.." && pwd)
+source "$repository_root/scripts/smoke-test-lib.sh"
+smoke_test_require_node || exit 1
+mkdir -p "$repository_root/tmp"
+work_directory=$(mktemp -d "$repository_root/tmp/test-self-contained-compiler.XXXXXX")
+trap 'rm -rf "$work_directory"' EXIT
+
+#
+# The program: a TypeScript hello world, with a package.json beside it so node runs it as an ES
+# module, as jsn compiles it.
+#
+mkdir -p "$work_directory/program" "$work_directory/elsewhere"
+printf 'const greeting: string = "Hello, world!";\nconsole.log(greeting);\n' \
+  > "$work_directory/program/hello.ts"
+printf '{ "type": "module" }\n' > "$work_directory/program/package.json"
+
+#
+# Prints `count` bytes of `file` from byte `offset` as lowercase hex with no spaces, so a check
+# can compare them with the bytes an executable's header must hold.
+#
+#   $1  the file
+#   $2  the offset of the first byte
+#   $3  the number of bytes
+#
+read_hex() {
+  od -A n -t x1 -j "$2" -N "$3" "$1" | tr -d ' \n'
+}
+
+#
+# Prints the bytes that identify an executable for `target`: the ELF magic number and machine,
+# the Mach-O magic number and CPU type, or the PE file's DOS magic number.
+#
+#   $1  the executable
+#   $2  the target
+#
+header_of() {
+  local executable=$1
+  case "$2" in
+    *-linux) echo "$(read_hex "$executable" 0 4)-$(read_hex "$executable" 18 2)" ;;
+    *-macos) echo "$(read_hex "$executable" 0 4)-$(read_hex "$executable" 4 4)" ;;
+    *-windows) read_hex "$executable" 0 2 ;;
+  esac
+}
+
+#
+# The header bytes header_of gives for an executable of each target.
+#
+expected_header() {
+  case "$1" in
+    x86_64-linux) echo 7f454c46-3e00 ;;
+    aarch64-linux) echo 7f454c46-b700 ;;
+    x86_64-macos) echo cffaedfe-07000001 ;;
+    aarch64-macos) echo cffaedfe-0c000001 ;;
+    x86_64-windows) echo 4d5a ;;
+  esac
+}
+
+failures=0
+
+#
+# Checks one copy of the compiler: hello.ts compiled by it behaves exactly like node, and it
+# writes an executable for every target, each run from a working directory away from the copy.
+#
+#   $1  the copy of the compiler, or a link to it
+#   $2  what the copy is, for the messages
+#
+check_copy() {
+  local copy=$1
+  local what=$2
+  local name
+  name=$(basename "$(dirname "$copy")")
+
+  if smoke_test_compare_with_node "$copy" "$work_directory/program/hello.ts" \
+    "$work_directory/compare-$name"; then
+    echo "PASS: jsn $what compiled hello.ts, and the executable behaved exactly like node."
+  else
+    echo "FAIL: jsn $what did not compile hello.ts into an executable that behaves like node." >&2
+    failures=$((failures + 1))
+  fi
+
+  local target
+  local executable
+  local output
+  for target in x86_64-linux aarch64-linux x86_64-macos aarch64-macos x86_64-windows; do
+    executable="$work_directory/hello-$name-$target"
+    if ! output=$(cd "$work_directory/elsewhere" && "$copy" --target "$target" \
+      "$work_directory/program/hello.ts" "$executable" 2>&1); then
+      echo "FAIL: jsn $what could not compile hello.ts for $target. It printed: $output" >&2
+      failures=$((failures + 1))
+      continue
+    fi
+    if [ "$(header_of "$executable" "$target")" != "$(expected_header "$target")" ]; then
+      echo "FAIL: jsn $what wrote an executable for $target whose header is" \
+        "$(header_of "$executable" "$target") instead of $(expected_header "$target")." >&2
+      failures=$((failures + 1))
+      continue
+    fi
+    echo "PASS: jsn $what wrote an executable for $target."
+  done
+}
+
+#
+# jsn copied alone into an empty folder.
+#
+mkdir -p "$work_directory/alone"
+cp "$compiler" "$work_directory/alone/jsn"
+check_copy "$work_directory/alone/jsn" "copied alone into an empty folder"
+
+#
+# jsn copied into a bin folder with an empty lib folder beside it, as ~/.local/bin and
+# ~/.local/lib are.
+#
+mkdir -p "$work_directory/local/bin" "$work_directory/local/lib"
+cp "$compiler" "$work_directory/local/bin/jsn"
+check_copy "$work_directory/local/bin/jsn" "copied into a bin folder with an empty lib folder beside it"
+
+#
+# A folder holding only a symbolic link to the copy in the empty folder.
+#
+mkdir -p "$work_directory/linked"
+ln -s "$work_directory/alone/jsn" "$work_directory/linked/jsn"
+check_copy "$work_directory/linked/jsn" "run through a symbolic link to the copy in the empty folder"
+
+if [ "$failures" -ne 0 ]; then
+  echo "FAIL: $failures checks of the self-contained compiler failed." >&2
+  exit 1
+fi
+echo "PASS: jsn compiled and ran hello.ts and wrote an executable for every target from each" \
+  "folder, with no other file beside it."
