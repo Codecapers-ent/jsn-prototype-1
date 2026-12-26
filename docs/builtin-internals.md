@@ -102,7 +102,8 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-webstorage.zig` | `node:internal/globals/webstorage`: the `Storage` class, the exotic object class `object.zig` dispatches a `Storage`'s internal methods to, and the `sessionStorage` and `localStorage` globals. |
 | `node-compile-cache.zig` | `node:module`'s `constants`, `enableCompileCache`, `flushCompileCache` and `getCompileCacheDir`, which report the compile cache as disabled. |
 | `node-module-hooks.zig` | `node:module`'s `registerHooks` and its `ModuleHooks` handle; the hooks are kept but never called. |
-| `node-encoding.zig` | `node:internal/globals/encoding`: the `TextEncoder`, `TextDecoder`, `atob` and `btoa` globals. |
+| `node-encoding.zig` | `node:internal/encoding` and `node:internal/globals/encoding`: `TextEncoder`, `TextDecoder`, `getEncodingFromLabel` and `getUtf8Decoder`, and the two globals, with `node-encoding-single-byte.zig`, `node-encoding-util.zig`, `node-encoding-binding.zig` and `node-i18n.zig`, as [encoding.md](encoding.md) explains. |
+| `node-buffer-base64.zig` | `atob` and `btoa`, lib/buffer.js's, over the binding's `_atob` and `_btoa`. |
 | `node-globals-process.zig` | `node:internal/globals/process`: the `process` global, its tick queue, streams and exit events. |
 | `node-assert.zig` | `node:assert` and `node:assert/strict`: the `assert` and `strict` functions, every method, `AssertionError` and the `Assert` class. |
 | `node-process-module.zig` | `node:process`: the `process` global as a module, with its own enumerable keys as named exports, read with realm.js's getOwn. |

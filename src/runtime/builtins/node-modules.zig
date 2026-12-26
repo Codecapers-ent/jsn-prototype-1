@@ -47,6 +47,8 @@ const node_clone = @import("node-clone.zig");
 const node_crypto = @import("node-crypto.zig");
 const node_diagnostics_channel = @import("node-diagnostics-channel.zig");
 const node_encoding = @import("node-encoding.zig");
+const node_encoding_single_byte = @import("node-encoding-single-byte.zig");
+const node_encoding_util = @import("node-encoding-util.zig");
 const node_event_target = @import("node-event-target.zig");
 const node_globals_process = @import("node-globals-process.zig");
 const node_net = @import("node-net.zig");
@@ -117,7 +119,13 @@ pub fn evaluate_native_module(rt: *Runtime, index: u64) Thrown!Value {
     } else if (std.mem.eql(u8, path, "node:internal/globals/event-target")) {
         try node_event_target.evaluate_event_target(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/encoding")) {
+        try node_encoding.evaluate_globals_encoding(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/encoding")) {
         try node_encoding.evaluate_encoding(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/encoding/single-byte")) {
+        try node_encoding_single_byte.evaluate_single_byte(rt, index);
+    } else if (std.mem.eql(u8, path, "node:internal/encoding/util")) {
+        try node_encoding_util.evaluate_encoding_util(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/clone")) {
         try node_clone.evaluate_clone(rt, index);
     } else if (std.mem.eql(u8, path, "node:internal/globals/fetch")) {
@@ -404,7 +412,9 @@ pub fn define_enumerable(rt: *Runtime, target: Value, name: []const u8, value: V
 
 //
 // Defines the Buffer global from node:buffer's Buffer export, writable, not enumerable and
-// configurable, as node gives it. The module exports nothing itself.
+// configurable, and the atob and btoa globals from its exports of those names, enumerable
+// as well, as node's bootstrap defines them from node:buffer. The module exports nothing
+// itself.
 //
 pub fn evaluate_globals_buffer(rt: *Runtime, index: u64) Thrown!void {
     const buffer = try dependency_export(rt, index, 0, "Buffer");
@@ -418,6 +428,10 @@ pub fn evaluate_globals_buffer(rt: *Runtime, index: u64) Thrown!void {
         buffer,
         attribute.writable | attribute.configurable,
     );
+    const atob = try dependency_export(rt, index, 0, "atob");
+    define.define_value(rt, global, "atob", atob, attribute.writable | attribute.enumerable | attribute.configurable);
+    const btoa = try dependency_export(rt, index, 0, "btoa");
+    define.define_value(rt, global, "btoa", btoa, attribute.writable | attribute.enumerable | attribute.configurable);
 }
 
 //

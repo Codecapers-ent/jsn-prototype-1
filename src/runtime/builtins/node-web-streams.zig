@@ -5782,7 +5782,7 @@ pub const class_names = [_][]const u8{
 //
 // Defines the web stream and Blob globals, writable, not enumerable and
 // configurable, as node gives them, and fills the internal module's exports. The
-// dependencies are node:internal/errors, node:internal/globals/encoding and
+// dependencies are node:internal/errors, node:internal/encoding and
 // node:internal/globals/abort, in that order.
 //
 pub fn evaluate_web_stream_globals(rt: *Runtime, index: u64) Thrown!void {

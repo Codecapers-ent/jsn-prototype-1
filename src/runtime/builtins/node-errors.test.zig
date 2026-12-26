@@ -266,6 +266,7 @@ test "the exports are made in the JavaScript module's order with its names and l
         "validateFunction",                    "kValidateObjectNone",
         "kValidateObjectAllowNullable",        "kValidateObjectAllowArray",
         "kValidateObjectAllowFunction",        "kValidateObjectAllowObjects",
+        "kValidateObjectAllowObjectsAndNull",
         "validateObject",                      "validateAbortSignal",
         "validateThisInternalField",
         "validateUint32",                      "isErrorStackTraceLimitWritable",
@@ -341,6 +342,7 @@ test "the exports are made in the JavaScript module's order with its names and l
         .{ .name = "kValidateObjectAllowArray", .value = 2 },
         .{ .name = "kValidateObjectAllowFunction", .value = 4 },
         .{ .name = "kValidateObjectAllowObjects", .value = 6 },
+        .{ .name = "kValidateObjectAllowObjectsAndNull", .value = 7 },
     };
     for (constants) |entry| {
         const value = try export_of(rt, state, entry.name);

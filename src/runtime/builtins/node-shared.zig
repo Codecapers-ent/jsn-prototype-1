@@ -1,6 +1,6 @@
 //
 // Shared helpers for the native built-in Node.js modules that define globals, such as
-// node:internal/globals/event-target and node:internal/globals/encoding: making classes with
+// node:internal/globals/event-target and node:internal/encoding: making classes with
 // WebIDL's enumerable methods and accessors, keeping each instance's state in a WeakMap only
 // the module reaches, defining globals, and throwing node's errors from the constructors
 // node:internal/errors exports. docs/node-modules.md explains how native modules work, and

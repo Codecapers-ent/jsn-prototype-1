@@ -6,8 +6,8 @@
 // emitWarning, types and the other dependency values standing in for the module's
 // dependencies and recording how they were called. aborted and the transferable abort
 // helpers are internal/abort_controller's, tested in node-abort.test.zig, and held here by
-// identity. The TextEncoder and TextDecoder globals are fakes the tests install, as the global modules define the real ones before
-// node:util evaluates. Promise settlement is read from the promise itself and microtasks
+// identity. TextEncoder and TextDecoder are fakes the tests put in the state, as
+// evaluate_util reads node:internal/encoding's. Promise settlement is read from the promise itself and microtasks
 // are run by the tests, so no test waits.
 //
 
@@ -525,9 +525,9 @@ fn fake_comparison(rt: *Runtime, call_value: *const define.NativeCall) runtime_s
 }
 
 //
-// Installs the fake TextEncoder and TextDecoder globals and process.nextTick and keeps
-// the coders in the recorded state, as the global modules define the real ones before
-// node:util evaluates.
+// Installs fake TextEncoder and TextDecoder globals and process.nextTick, and keeps the
+// coders in the recorded state, for make_module_state to give the module as
+// node:internal/encoding's.
 //
 fn install_globals(rt: *Runtime, recorded: Value) void {
     const encoder = node_shared.make_plain_function(rt, marker_body, "TextEncoder", 0, recorded);
@@ -604,6 +604,11 @@ fn make_recorded(rt: *Runtime) Value {
 //
 fn make_module_state(rt: *Runtime, recorded: Value) Value {
     const state = node_shared.make_state(rt);
+    // TextDecoder and TextEncoder are node:internal/encoding's, which evaluate_util reads
+    // into the state before create_util, here the fake coders.
+    for ([_][]const u8{ "TextDecoder", "TextEncoder" }) |name| {
+        node_shared.state_set(rt, state, name, node_shared.state_get(rt, recorded, name) catch unreachable);
+    }
     const error_names = [_][]const u8{
         "ERR_FALSY_VALUE_REJECTION", "ERR_INVALID_ARG_TYPE", "ERR_INVALID_ARG_VALUE",
         "ERR_OUT_OF_RANGE",
@@ -2429,8 +2434,8 @@ test "the equality wrappers and markPromiseAsHandled reach their dependencies" {
 test "the module reads the globals it names where the JavaScript read them" {
     //
     // Symbol.for and Object.seal replaced before the module is made give inspect.custom
-    // and the default options, TextEncoder is read from globalThis when the module is
-    // made, and Object.defineProperty, process and Promise replaced after it is made change
+    // and the default options, TextEncoder is node:internal/encoding's whatever globalThis
+    // holds, and Object.defineProperty, process and Promise replaced after it is made change
     // debuglog, a callbackified call and a promisified call.
     //
     var host: test_runtime.TestRuntime = undefined;
@@ -2473,7 +2478,8 @@ test "the module reads the globals it names where the JavaScript read them" {
     const inspect = try property(rt, util, "inspect");
     try testing.expectEqual(marker_symbol, try property(rt, inspect, "custom"));
     try testing.expectEqual(sealed_marker, try property(rt, inspect, "defaultOptions"));
-    try testing.expectEqual(encoder_marker, try property(rt, util, "TextEncoder"));
+    try testing.expectEqual(try node_shared.state_get(rt, recorded, "TextEncoder"), try property(rt, util, "TextEncoder"));
+    try testing.expect(encoder_marker != try property(rt, util, "TextEncoder"));
     try testing.expectEqual(@as(u64, 2), try work_count(rt, for_work));
     const original_define = try property(rt, object_global, "defineProperty");
     const define_work = make_work(rt, "defineProperty", 3, undefined_value);

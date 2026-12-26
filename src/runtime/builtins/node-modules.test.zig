@@ -194,14 +194,17 @@ test "evaluate_native_module fills path/posix exports from node:path" {
 test "evaluate_native_module defines the Buffer global" {
     //
     // node:internal/globals/buffer defines Buffer on the global object from node:buffer's
-    // export, writable, not enumerable and configurable, and exports nothing itself.
+    // export, writable, not enumerable and configurable, and atob and btoa, enumerable as
+    // well, and exports nothing itself.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
     const rt = host.rt;
     const buffer = object.create_plain_object(rt);
-    const buffer_exports = [_]ExportInfo{export_record("Buffer", 0)};
+    const atob = object.create_plain_object(rt);
+    const btoa = object.create_plain_object(rt);
+    const buffer_exports = [_]ExportInfo{ export_record("Buffer", 0), export_record("atob", 1), export_record("btoa", 2) };
     const requested = [_]u64{0};
     var program: Program(2) = .{
         .program = .{
@@ -217,13 +220,18 @@ test "evaluate_native_module defines the Buffer global" {
             module_info("node:internal/globals/buffer", &.{}, &requested),
         },
     };
-    var globals = [_]u64{buffer};
+    var globals = [_]u64{ buffer, atob, btoa };
     install_program(rt, &program.program, &globals);
     defer module_records.deinit_module_records(rt);
 
     _ = try node_modules.evaluate_native_module(rt, 1);
     const global = runtime_state.intrinsic(rt, .global_object);
     try testing.expectEqual(buffer, try property(rt, global, "Buffer"));
+    try testing.expectEqual(atob, try property(rt, global, "atob"));
+    try testing.expectEqual(btoa, try property(rt, global, "btoa"));
+    var atob_descriptor: object.PropertyDescriptor = .{};
+    try testing.expect(object.ordinary_get_own_property(rt, global, define.key_of(rt, "atob"), &atob_descriptor));
+    try testing.expect(atob_descriptor.fields & object.descriptor_field.enumerable != 0);
     var descriptor: object.PropertyDescriptor = .{};
     const buffer_key = define.key_of(rt, "Buffer");
     const found = object.ordinary_get_own_property(rt, global, buffer_key, &descriptor);
@@ -436,7 +444,7 @@ test "evaluate_native_module fills module and util/types exports" {
 // evaluate in dependency order, each once, as a program importing all of them would run them.
 //
 pub const NativeModules = struct {
-    program: Program(76),
+    program: Program(79),
     exports: [][]ExportInfo,
     requested: [][]u64,
     globals: []u64,
@@ -453,7 +461,7 @@ pub const NativeModules = struct {
         // test runtime can reuse the address of an earlier test's, so the state is
         // dropped first.
         node_dns.shared_runtime = null;
-        comptime std.debug.assert(table_modules.len == 76);
+        comptime std.debug.assert(table_modules.len == 79);
         self.exports = try allocator.alloc([]ExportInfo, table_modules.len);
         errdefer allocator.free(self.exports);
         self.requested = try allocator.alloc([]u64, table_modules.len);
@@ -663,12 +671,20 @@ const table_modules = [_]struct {
         "compare", "compareOffset", "copy", "fill", "indexOfBuffer", "indexOfNumber",
         "indexOfString", "swap16", "swap32", "swap64", "createUnsafeArrayBuffer",
         "arrayBufferAlignedOffset", "setDetachKey", "ALL_PROPERTIES", "ONLY_ENUMERABLE",
-        "getOwnNonIndexProperties" }, .dependencies = &.{ "node:internal/errors",
-        "node:internal/globals/encoding" } },
+        "getOwnNonIndexProperties" }, .dependencies = &.{"node:internal/errors"} },
     .{ .path = "node:internal/commonjs", .exports = &.{ "registerRequires", "builtinModules",
         "Module", "nodeModulePaths", "default", "isBuiltin", "createRequire", "registerWorkers" },
         .dependencies = &.{
         "node:path" } },
+    .{ .path = "node:internal/encoding", .exports = &.{ "getEncodingFromLabel", "getUtf8Decoder",
+        "TextDecoder", "TextEncoder" }, .dependencies = &.{ "node:internal/buffer",
+        "node:internal/errors", "node:internal/encoding/single-byte", "node:internal/encoding/util",
+        "node:internal/util/types" } },
+    .{ .path = "node:internal/encoding/single-byte", .exports = &.{ "isSinglebyteEncoding",
+        "createSinglebyteDecoder", "getEncoding" }, .dependencies = &.{
+        "node:internal/buffer-binding", "node:internal/buffer", "node:internal/errors" } },
+    .{ .path = "node:internal/encoding/util", .exports = &.{ "unfinishedBytesUtf8",
+        "mergePrefixUtf8" }, .dependencies = &.{} },
     .{ .path = "node:internal/errors", .exports = &.{ "describeReceived", "ERR_INVALID_ARG_TYPE",
         "ERR_OUT_OF_RANGE", "ERR_INVALID_ARG_VALUE", "ERR_UNHANDLED_ERROR", "ERR_MISSING_ARGS",
         "ERR_INVALID_THIS", "ERR_ILLEGAL_CONSTRUCTOR", "ERR_ENCODING_NOT_SUPPORTED",
@@ -680,7 +696,7 @@ const table_modules = [_]struct {
         "validateOneOf", "validateArray", "validateStringArray", "validateBooleanArray",
         "validateUnion", "validateBoolean", "validateFunction", "kValidateObjectNone",
         "kValidateObjectAllowNullable", "kValidateObjectAllowArray", "kValidateObjectAllowFunction",
-        "kValidateObjectAllowObjects", "validateObject", "validateAbortSignal", "validateThisInternalField", "validateUint32", "isErrorStackTraceLimitWritable", "kEnhanceStackBeforeInspector",
+        "kValidateObjectAllowObjects", "kValidateObjectAllowObjectsAndNull", "validateObject", "validateAbortSignal", "validateThisInternalField", "validateUint32", "isErrorStackTraceLimitWritable", "kEnhanceStackBeforeInspector",
         "ERR_INVALID_RETURN_VALUE", "ERR_CONSTRUCT_CALL_REQUIRED", "ERR_AMBIGUOUS_ARGUMENT",
         "ERR_PERFORMANCE_INVALID_TIMESTAMP", "ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS",
         "inspect", "ERR_NOT_IN_SINGLE_EXECUTABLE_APPLICATION",
@@ -699,7 +715,7 @@ const table_modules = [_]struct {
         "transferableAbortController" }, .dependencies = &.{ "node:internal/globals/dom-exception",
         "node:internal/globals/event-target", "node:internal/errors", "node:events" } },
     .{ .path = "node:internal/globals/fetch", .exports = &.{ "Headers", "FormData", "Response", "Request", "fetch", "WebSocket" },
-        .dependencies = &.{ "node:internal/errors", "node:util", "node:internal/globals/web-streams", "node:stream", "node:stream/web", "node:internal/globals/encoding", "node:internal/globals/url", "node:buffer", "node:assert", "node:events", "node:internal/globals/abort", "node:zlib", "node:http", "node:perf_hooks", "node:crypto", "node:net", "node:async_hooks", "node:diagnostics_channel", "node:querystring" } },
+        .dependencies = &.{ "node:internal/errors", "node:util", "node:internal/globals/web-streams", "node:stream", "node:stream/web", "node:internal/encoding", "node:internal/globals/url", "node:buffer", "node:assert", "node:events", "node:internal/globals/abort", "node:zlib", "node:http", "node:perf_hooks", "node:crypto", "node:net", "node:async_hooks", "node:diagnostics_channel", "node:querystring" } },
     .{ .path = "node:internal/globals/buffer", .exports = &.{  }, .dependencies = &.{ "node:buffer"
         } },
     .{ .path = "node:internal/globals/crypto", .exports = &.{ "default", "Crypto", "SubtleCrypto",
@@ -710,9 +726,8 @@ const table_modules = [_]struct {
     .{ .path = "node:internal/globals/dom-exception", .exports = &.{ "default", "DOMException",
         "QuotaExceededError" },
         .dependencies = &.{  } },
-    .{ .path = "node:internal/globals/encoding", .exports = &.{ "TextEncoder", "TextDecoder",
-        "btoa", "atob" }, .dependencies = &.{ "node:internal/globals/dom-exception",
-        "node:internal/errors" } },
+    .{ .path = "node:internal/globals/encoding", .exports = &.{}, .dependencies = &.{
+        "node:internal/encoding" } },
     .{ .path = "node:internal/globals/event-target", .exports = &.{ "Event", "CustomEvent",
         "EventTarget", "NodeEventTarget", "defineEventHandler", "initEventTarget",
         "initNodeEventTarget", "kCreateEvent", "kNewListener", "kTrustEvent", "kRemoveListener",
@@ -747,7 +762,7 @@ const table_modules = [_]struct {
         "TransformStreamDefaultController", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
         "TextEncoderStream", "TextDecoderStream", "Blob", "File", "CompressionStream",
         "DecompressionStream", "createObjectURL", "revokeObjectURL", "resolveObjectURL" },
-        .dependencies = &.{ "node:internal/errors", "node:internal/globals/encoding",
+        .dependencies = &.{ "node:internal/errors", "node:internal/encoding",
         "node:internal/globals/abort" } },
     .{ .path = "node:internal/globals/webstorage", .exports = &.{"Storage"}, .dependencies = &.{
         "node:internal/globals/dom-exception" } },
@@ -928,7 +943,8 @@ const table_modules = [_]struct {
         "_exceptionWithHostPort", "default" }, .dependencies = &.{ "node:internal/errors",
         "node:util/types", "node:internal/util/comparisons",
         "node:internal/util/debounce", "node:internal/util/throttle", "node:internal/mime",
-        "node:internal/util/parse_args/parse_args", "node:internal/util/diff", "node:timers", "node:internal/globals/abort" } },
+        "node:internal/util/parse_args/parse_args", "node:internal/util/diff", "node:timers", "node:internal/globals/abort",
+        "node:internal/encoding" } },
     .{ .path = "node:url", .exports = &.{ "default", "URL", "URLPattern", "URLSearchParams",
         "domainToASCII", "domainToUnicode", "pathToFileURL", "fileURLToPath", "fileURLToPathBuffer",
         "format", "urlToHttpOptions" }, .dependencies = &.{ "node:internal/globals/url",

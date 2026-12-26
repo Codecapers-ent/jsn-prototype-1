@@ -15,7 +15,7 @@ These files cite no upstream source in their header and read as written from nod
 - [ ] `src/runtime/builtins/node-errors.zig`: re-translate from lib/internal/errors.js.
 - [x] `src/runtime/builtins/node-dom-exception.zig`: re-translate from lib/internal/per_context/domexception.js.
 - [x] `src/runtime/builtins/node-warnings.zig`: re-translate from lib/internal/process/warning.js. Done on 26 December 2026: the module is node:internal/process/warning, warning.js translated function by function, with process.emitWarning, onWarning added as setupWarningHandler adds it, and util.deprecate's getDeprecationWarningEmitter, webstorage and promisify warning through process.emitWarning.
-- [ ] `src/runtime/builtins/node-encoding.zig`: re-translate from lib/internal/encoding.js and src/encoding_binding.cc.
+- [x] `src/runtime/builtins/node-encoding.zig`: re-translate from lib/internal/encoding.js and src/encoding_binding.cc. Done on 26 December 2026: the module is node:internal/encoding, encoding.js translated, with its helpers, bindings and atob and btoa as the section below lists.
 - [x] `src/runtime/builtins/node-util-types.zig`: re-translate from lib/internal/util/types.js and src/node_types.cc. Checked on 26 December 2026: the checks object now holds node's order and isKeyObject and isCryptoKey are neither writable nor configurable; their brand reading stays as a new item under node:crypto.
 - [ ] `src/runtime/builtins/node-diff.zig`: re-translate from lib/internal/assert/myers_diff.js and lib/internal/util/diff.js.
 - [ ] `src/runtime/builtins/node-web-streams.zig`: re-translate from lib/internal/webstreams/*.js, lib/internal/blob.js and lib/internal/file.js.
@@ -91,6 +91,21 @@ These files cite no upstream source in their header and read as written from nod
 - [x] The process's own 'warning' listener: onWarning, added unless `NODE_NO_WARNINGS` is `1`, which skips what is not an Error, uses the warning's `toString`, prints the stack under `traceProcessWarnings` and reads `console.error` when it first prints.
 - [x] `util.deprecate` in `node-util.zig`: getDeprecationWarningEmitter's order, warning only while `process.noDeprecation` is unset, passing the deprecated function as the constructor, adding the code after the warning.
 - [x] webstorage's localStorage warning and promisify's DEP0174 warn through `process.emitWarning`, as node's do.
+
+### TextEncoder, TextDecoder, atob and btoa (found while translating encoding.js)
+
+- [x] encoding.js's label map, all 228 labels in its order, and `getEncodingFromLabel`, which tries the label as it is and then `label.toLowerCase()` with only ASCII whitespace trimmed by `trimAsciiWhitespace`.
+- [x] `TextEncoder` and `TextDecoder` as encoding.js's classes: the constructor's checks in its order, the state under ten symbols, `validateDecoder` reading `[kDecoder]`, the shared getters, the inspect methods with internal/util's `getConstructorOf`, and `getUtf8Decoder`.
+- [x] lib/internal/encoding/single-byte.js as node:internal/encoding/single-byte (`node-encoding-single-byte.zig`): its 27 tables in its own form, `getEncoding`, `isSinglebyteEncoding` and the cached decoders of `createSinglebyteDecoder`.
+- [x] lib/internal/encoding/util.js as node:internal/encoding/util (`node-encoding-util.zig`): `unfinishedBytesUtf8` and `mergePrefixUtf8`, with decode's UTF-8 fast path streaming through them.
+- [x] src/encoding_binding.cc's `EncodeInto` with `findBestFit` (`node-encoding-binding.zig`), which stops where node stops, counting U+0400 to U+07FF as three bytes near the end and a Latin-1 byte as a C++ `char`.
+- [x] src/encoding_binding.cc's `EncodeUtf8String` and `DecodeUTF8`, with node's C++ errors as plain TypeErrors with a code.
+- [x] src/node_i18n.cc's `ConverterObject::Create` and `Decode` (`node-i18n.zig`), with ICU's UTF-16BE and UTF-16LE converters ported from ucnv_u16.cpp and ucnv_toUnicode's callback loop from ucnv.cpp, so `utf-16be` decodes and unmatched or cut-off surrogates give what ICU gives.
+- [x] `atob` and `btoa` where node has them: lib/buffer.js's wrappers over the binding's `_atob` and `_btoa` (`node-buffer-base64.zig`), exported by node:internal/buffer-binding and node:buffer, with the globals defined from node:buffer.
+- [x] `buffer_slice` in `node-buffer.zig`: an end that is undefined is the buffer's length, as `StringSlice`'s `ParseArrayIndex` gives it, so `buf.latin1Slice()` reads the whole buffer.
+- [x] validators.js's `kValidateObjectAllowObjectsAndNull`, exported by node:internal/errors for `TextDecoder`'s option checks.
+- [x] util.js's `TextDecoder` and `TextEncoder`, which `defineLazyProperties` takes from internal/encoding: `node-util.zig` now reads them from node:internal/encoding, not from globalThis.
+- [ ] `_atob` and `_btoa` in `node-buffer-base64.zig`: port simdutf's `base64_to_binary` and `binary_to_base64`, which node calls; the code is written to give their results.
 
 ## Departures the code says it makes
 

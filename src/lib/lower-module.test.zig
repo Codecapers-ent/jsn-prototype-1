@@ -66,7 +66,8 @@ test "a lowered module notes the modules that define the globals it names" {
         .{
             .source = "new AbortController();\ntypeof TextEncoder;\natob = 1;\nconsole.log(1);\n",
             .mask = node_modules.global_module_mask("AbortSignal") |
-                node_modules.global_module_mask("TextDecoder"),
+                node_modules.global_module_mask("TextDecoder") |
+                node_modules.global_module_mask("atob"),
         },
         .{ .source = "const EventTarget = 1;\nEventTarget;\n", .mask = 0 },
         .{ .source = "globalThis.Event;\n", .mask = node_modules.all_global_modules },

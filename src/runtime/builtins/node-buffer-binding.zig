@@ -16,6 +16,7 @@ const errors = @import("../errors.zig");
 const function = @import("../function.zig");
 const iteration = @import("../iteration.zig");
 const node_buffer = @import("node-buffer.zig");
+const node_buffer_base64 = @import("node-buffer-base64.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
@@ -58,29 +59,19 @@ pub const export_names = [_][]const u8{
 };
 
 //
-// Lists the exports this module reads from node:internal/errors, its first dependency,
-// in the order the JavaScript module imported them.
+// Lists the exports this module reads from node:internal/errors, its one dependency, in
+// the order the JavaScript modules imported them.
 //
-pub const error_names = [_][]const u8{"ERR_UNKNOWN_ENCODING"};
+pub const error_names = [_][]const u8{ "ERR_UNKNOWN_ENCODING", "ERR_MISSING_ARGS" };
 
 //
-// Lists the exports this module reads from node:internal/globals/encoding, its second
-// dependency, in the order the JavaScript module imported them.
-//
-pub const encoding_names = [_][]const u8{ "atob", "btoa" };
-
-//
-// Fills node:internal/buffer-binding's exports. The module's dependencies, in the order
-// its description in the module table lists them, are node:internal/errors first and
-// node:internal/globals/encoding second, which are the imports the JavaScript module
-// had.
+// Fills node:internal/buffer-binding's exports. The module's one dependency is
+// node:internal/errors.
 //
 pub fn evaluate_buffer_binding(rt: *Runtime, index: u64) Thrown!void {
     const state = node_shared.make_state(rt);
     const errors_object = try read_dependency(rt, index, 0, &error_names);
     node_shared.state_set(rt, state, "errors", errors_object);
-    const encoding_object = try read_dependency(rt, index, 1, &encoding_names);
-    node_shared.state_set(rt, state, "encoding", encoding_object);
     try create_buffer_binding(rt, state);
     for (export_names) |name| {
         const value = try state_value(rt, state, name);
@@ -170,17 +161,14 @@ pub fn create_buffer_binding(rt: *Runtime, state: Value) Thrown!void {
 }
 
 //
-// Captures the values the module imported from its dependencies in the shared state:
-// ERR_UNKNOWN_ENCODING, atob and btoa, each the very value its dependency exported.
+// Captures the values the module imported from node:internal/errors in the shared state,
+// ERR_UNKNOWN_ENCODING and ERR_MISSING_ARGS, each the very value the module exported.
 //
 pub fn capture_dependencies(rt: *Runtime, state: Value) Thrown!void {
     assert(value_module.is_object(state));
     const errors_object = try state_value(rt, state, "errors");
-    const unknown = try property_value(rt, errors_object, "ERR_UNKNOWN_ENCODING");
-    set_state_value(rt, state, "ERR_UNKNOWN_ENCODING", unknown);
-    const encoding_object = try state_value(rt, state, "encoding");
-    for (encoding_names) |name| {
-        const value = try property_value(rt, encoding_object, name);
+    for (error_names) |name| {
+        const value = try property_value(rt, errors_object, name);
         assert(value != value_module.empty_value);
         set_state_value(rt, state, name, value);
     }
@@ -250,6 +238,8 @@ pub fn create_functions(rt: *Runtime, state: Value) Thrown!void {
     set_state_value(rt, state, "normalizeEncoding", normalize);
     const lazy = make_plain(rt, lazy_dom_exception_body, "lazyDOMException", 2, state);
     set_state_value(rt, state, "lazyDOMException", lazy);
+    set_state_value(rt, state, "atob", make_plain(rt, node_buffer_base64.atob_body, "atob", 1, state));
+    set_state_value(rt, state, "btoa", make_plain(rt, node_buffer_base64.btoa_body, "btoa", 1, state));
     const slice_names = [_][]const u8{
         "utf8Slice", "ucs2Slice", "latin1Slice", "asciiSlice",
         "base64Slice", "base64urlSlice", "hexSlice",

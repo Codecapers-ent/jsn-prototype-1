@@ -133,6 +133,10 @@ test "bufferSlice decodes each encoding" {
     try test_runtime.expect_text(rt, call_native(rt, node_buffer.buffer_slice, &.{ view, number(2), number(4), number(2) }), "");
     try test_runtime.expect_text(rt, call_native(rt, node_buffer.buffer_slice, &.{ view, number(2), number(-1), number(100) }), "abcdef");
     try test_runtime.expect_text(rt, call_native(rt, node_buffer.buffer_slice, &.{ view, number(2), number(1), number(3) }), "bc");
+    // An end that is undefined reads to the end of the buffer, and a start that is
+    // undefined from its start.
+    try test_runtime.expect_text(rt, call_native(rt, node_buffer.buffer_slice, &.{ view, number(2), number(1), value_module.undefined_value }), "bcdef");
+    try test_runtime.expect_text(rt, call_native(rt, node_buffer.buffer_slice, &.{ view, number(2) }), "abcdef");
     try test_runtime.expect_thrown(rt, call_native(rt, node_buffer.buffer_slice, &.{ number(1), number(0), number(0), number(0) }), "TypeError");
 }
 

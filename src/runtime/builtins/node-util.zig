@@ -460,6 +460,7 @@ pub fn evaluate_util(rt: *Runtime, index: u64) Thrown!void {
     for (abort_names) |name| {
         node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 9, name));
     }
+    try read_text_coders(rt, state, index);
     const default_object = try create_util(rt, state);
     assert(value_module.is_object(default_object));
     assert(try module_value(rt, state, "default") == default_object);
@@ -731,9 +732,7 @@ pub fn throw_invalid_arg_type(
 // Makes every value node:util gives, in the order the JavaScript module made them, keeps
 // each in the shared state under its export name or the name the module held it by, and
 // returns the default export object. The dependency values are already in the state, as
-// evaluate_util put them there. TextEncoder and TextDecoder are read from globalThis
-// where the JavaScript module destructured them, near its end, so the globals the module
-// holds are the ones in place when it evaluates.
+// evaluate_util put them there, TextEncoder and TextDecoder among them.
 //
 pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
     assert(value_module.is_object(state));
@@ -893,7 +892,6 @@ pub fn create_util(rt: *Runtime, state: Value) Thrown!Value {
         state,
     );
     set_state_value(rt, state, "markPromiseAsHandled", mark);
-    try read_text_coders(rt, state);
     const default_object = try make_default_object(rt, state);
     assert(value_module.is_object(default_object));
     set_state_value(rt, state, "default", default_object);
@@ -3069,17 +3067,18 @@ pub fn mark_promise_handler_body(rt: *Runtime, call: *const NativeCall) Thrown!V
 }
 
 //
-// Reads TextEncoder and TextDecoder from globalThis in that order, as the destructuring
-// in the JavaScript module read them, and keeps them in the shared state for the exports
-// and the default object.
+// Reads TextDecoder and TextEncoder from node:internal/encoding, the dependency after
+// node:internal/globals/abort, as util.js's defineLazyProperties takes them from
+// internal/encoding, and keeps them in the shared state for the exports and the default
+// object. util.js reads them when they are first asked for; they are read here when the
+// module is evaluated, as MIMEType and parseArgs are.
 //
-pub fn read_text_coders(rt: *Runtime, state: Value) Thrown!void {
+pub fn read_text_coders(rt: *Runtime, state: Value, index: u64) Thrown!void {
     assert(value_module.is_object(state));
-    const global_this = try node_shared.read_global(rt, "globalThis");
-    const encoder = try node_shared.property(rt, global_this, "TextEncoder");
-    set_state_value(rt, state, "TextEncoder", encoder);
-    const decoder = try node_shared.property(rt, global_this, "TextDecoder");
+    const decoder = try node_modules.dependency_export(rt, index, 10, "TextDecoder");
     set_state_value(rt, state, "TextDecoder", decoder);
+    const encoder = try node_modules.dependency_export(rt, index, 10, "TextEncoder");
+    set_state_value(rt, state, "TextEncoder", encoder);
     assert(encoder != value_module.empty_value);
     assert(decoder != value_module.empty_value);
 }

@@ -1,9 +1,8 @@
 //
 // Tests node-buffer-binding.zig: the encodings map, normalizeEncoding, the slicers
 // and writers, the byte checks, compare, copy, fill, the indexOf functions, the
-// swaps and getOwnNonIndexProperties, against a full runtime with the real
-// node:internal/errors constructors and atob/btoa functions given to the module as
-// its dependencies.
+// swaps, getOwnNonIndexProperties, atob and btoa, against a full runtime with the real
+// node:internal/errors constructors given to the module as its dependency.
 //
 
 const std = @import("std");
@@ -13,7 +12,6 @@ const function = @import("../function.zig");
 const node_errors = @import("node-errors.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
-const operators = @import("../operators.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const test_runtime = @import("../test-runtime.zig");
@@ -76,51 +74,17 @@ pub fn call_state(
 }
 
 //
-// Joins string values into one string value for the atob and btoa test functions.
-//
-pub fn join_text(rt: *Runtime, parts: []const Value) runtime_state.Thrown!Value {
-    var joined = node_shared.text_value(rt, "");
-    for (parts) |part| {
-        joined = try operators.add(rt, joined, part);
-    }
-    return joined;
-}
-
-//
-// atob given to the module in tests: returns its argument with atob: in front.
-//
-pub fn test_atob(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
-    const given = define.argument(call, 0);
-    const parts = [_]Value{ node_shared.text_value(rt, "atob:"), given };
-    return join_text(rt, &parts);
-}
-
-//
-// btoa given to the module in tests: returns its argument with btoa: in front.
-//
-pub fn test_btoa(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
-    const given = define.argument(call, 0);
-    const parts = [_]Value{ node_shared.text_value(rt, "btoa:"), given };
-    return join_text(rt, &parts);
-}
-
-//
-// Creates the buffer-binding module state with the real error constructors and the
-// test atob and btoa as its dependencies, and returns the state holding its exports.
+// Creates the buffer-binding module state with the real error constructors as its
+// dependency, and returns the state holding its exports.
 //
 pub fn make_binding(rt: *Runtime) !Value {
     const state = node_shared.make_state(rt);
     const errors = try node_errors.create_errors(rt);
     const errors_object = object.create_object(rt, value_module.null_value);
-    const unknown = try property(rt, errors, "ERR_UNKNOWN_ENCODING");
-    node_shared.define_data(rt, errors_object, "ERR_UNKNOWN_ENCODING", unknown, 7);
+    for (binding.error_names) |name| {
+        node_shared.define_data(rt, errors_object, name, try property(rt, errors, name), 7);
+    }
     node_shared.state_set(rt, state, "errors", errors_object);
-    const encoding = object.create_object(rt, value_module.null_value);
-    const atob = define.create_function(rt, test_atob, text(rt, "atob"), 1);
-    const btoa = define.create_function(rt, test_btoa, text(rt, "btoa"), 1);
-    node_shared.define_data(rt, encoding, "atob", atob, 7);
-    node_shared.define_data(rt, encoding, "btoa", btoa, 7);
-    node_shared.state_set(rt, state, "encoding", encoding);
     try binding.create_buffer_binding(rt, state);
     return state;
 }
@@ -198,10 +162,10 @@ test "encodingsMap, maximum lengths and property constants" {
 
 //
 // Goal: the symbols are the kIsEncodingSymbol and the shared custom inspect symbol,
-// and atob and btoa are the dependency functions themselves.
+// and atob and btoa are lib/buffer.js's, over the binding's _atob and _btoa.
 // Method: create the module, compare the symbols with Symbol.for and call atob/btoa.
 //
-test "symbols and atob/btoa identity" {
+test "symbols and atob/btoa" {
     var host: test_runtime.TestRuntime = undefined;
     host.init();
     defer host.deinit();
@@ -220,10 +184,10 @@ test "symbols and atob/btoa identity" {
     try testing.expect(value_module.is_symbol(is_encoding_symbol));
     const atob = try property(rt, state, "atob");
     const decoded = try function.call(rt, atob, undefined_value, &.{text(rt, "aGk=")});
-    try expect_text(rt, decoded, "atob:aGk=");
+    try expect_text(rt, decoded, "hi");
     const btoa = try property(rt, state, "btoa");
     const encoded = try function.call(rt, btoa, undefined_value, &.{text(rt, "hi")});
-    try expect_text(rt, encoded, "btoa:hi");
+    try expect_text(rt, encoded, "aGk=");
 }
 
 //

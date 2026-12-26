@@ -111,7 +111,10 @@ pub fn encoding_argument(value: Value) Encoding {
 pub fn buffer_slice(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const bytes = try bytes_argument(rt, define.argument(call, 0));
     const encoding = encoding_argument(define.argument(call, 1));
-    const end = index_argument(define.argument(call, 3), bytes.len);
+    // ParseArrayIndex gives an end that is undefined the buffer's length, as StringSlice
+    // asks, so `buf.latin1Slice()` reads the whole buffer.
+    const end_argument = define.argument(call, 3);
+    const end = if (end_argument == value_module.undefined_value) bytes.len else index_argument(end_argument, bytes.len);
     const start = @min(index_argument(define.argument(call, 2), bytes.len), end);
     return decode(rt, bytes[start..end], encoding);
 }

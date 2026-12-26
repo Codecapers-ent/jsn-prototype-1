@@ -12,7 +12,7 @@ flowchart LR
     module --> process["node:internal/globals/process<br/>the tick queue"]
     program --> web["Web Streams globals, node:stream/web, Blob, File<br/>node-web-streams.zig"]
     module --> web
-    web --> encoding["node:internal/globals/encoding<br/>TextEncoder and TextDecoder"]
+    web --> encoding["node:internal/encoding<br/>TextEncoder and TextDecoder"]
     web --> abort["node:internal/globals/abort<br/>the writable controller signal"]
 ```
 

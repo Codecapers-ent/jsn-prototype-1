@@ -1,24 +1,42 @@
 //
-// Implements node:internal/globals/encoding in Zig: the TextEncoder, TextDecoder, atob
-// and btoa globals, as node gives them. TextDecoder reads UTF-8, UTF-16LE and
-// windows-1252, which node also gives under the names latin1, ascii and iso-8859-1;
-// docs/scope.md lists the encodings it leaves out. Each TextEncoder and TextDecoder keeps
-// its state in a WeakMap only this file reaches, so a method or getter on another object
-// throws node's ERR_INVALID_THIS. node-modules.zig evaluates the module by calling
-// evaluate_encoding here. docs/node-modules.md explains how native modules work.
+// Implements node:internal/encoding in Zig, a translation of node's
+// lib/internal/encoding.js: the TextEncoder and TextDecoder classes of the WHATWG Encoding
+// Standard, getEncodingFromLabel and getUtf8Decoder. What encoding.js calls in C++ is in
+// node-encoding-binding.zig (internalBinding('encoding_binding')) and node-i18n.zig
+// (internalBinding('icu')); the single-byte decoders and the UTF-8 streaming helpers are
+// the modules node:internal/encoding/single-byte and node:internal/encoding/util.
+//
+// node is built with ICU, so hasIntl is true and encoding.js takes its ICU branches.
+// jsn's ICU binding opens only the UTF-16 converters, so TextDecoder throws
+// ERR_ENCODING_NOT_SUPPORTED for the other encodings node's full ICU reads, such as
+// gb18030, big5 and shift_jis, as docs/scope.md says. Two further departures: TextEncoder's
+// private #encoding is kept in a WeakMap only this file reaches, which gives the same brand
+// checks and messages as V8's private fields, and #encode writes a short string into a
+// fresh array directly rather than through the shared scratch buffer, which nothing can see.
+//
+// node:internal/globals/encoding defines the TextEncoder and TextDecoder globals from this
+// module's exports, as node's bootstrap exposes them. node-modules.zig evaluates both
+// modules by calling evaluate_encoding and evaluate_globals_encoding here.
+// docs/node-modules.md explains how native modules work, and docs/encoding.md how
+// TextEncoder and TextDecoder are built.
 //
 
 const std = @import("std");
 const conversions = @import("../conversions.zig");
 const define = @import("define.zig");
+const errors = @import("../errors.zig");
 const function = @import("../function.zig");
+const node_encoding_binding = @import("node-encoding-binding.zig");
+const node_encoding_util = @import("node-encoding-util.zig");
+const node_i18n = @import("node-i18n.zig");
 const node_modules = @import("node-modules.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
-const operators = @import("../operators.zig");
 const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
+const symbol = @import("../symbol.zig");
+const symbol_builtins = @import("symbol.zig");
 const value_module = @import("../value.zig");
 
 const assert = std.debug.assert;
@@ -29,68 +47,288 @@ const Value = value_module.Value;
 const argument = define.argument;
 const attribute = property_table.attribute;
 const undefined_value = value_module.undefined_value;
+const null_value = value_module.null_value;
 
 //
-// The labels of one encoding TextDecoder reads, as the WHATWG Encoding Standard names
-// them, with the encoding's own name.
+// The flags encoding.js passes the ICU converter, CONVERTER_FLAGS_FLUSH, _FATAL and
+// _IGNORE_BOM.
 //
-const EncodingLabels = struct {
-    name: []const u8,
-    labels: []const []const u8,
+pub const converter_flags_flush: u32 = node_i18n.flags_flush;
+pub const converter_flags_fatal: u32 = node_i18n.flags_fatal;
+pub const converter_flags_ignore_bom: u32 = node_i18n.flags_ignore_bom;
+
+//
+// The longest string #encode writes through encodeInto, kSmallEncodeLength.
+//
+pub const small_encode_length: usize = 32;
+
+//
+// encoding.js's map of labels to encodings, in its order, from the WHATWG Encoding
+// Standard's table of encodings and labels.
+//
+pub const encodings = [_][2][]const u8{
+    .{ "unicode-1-1-utf-8", "utf-8" },
+    .{ "unicode11utf8", "utf-8" },
+    .{ "unicode20utf8", "utf-8" },
+    .{ "utf8", "utf-8" },
+    .{ "utf-8", "utf-8" },
+    .{ "x-unicode20utf8", "utf-8" },
+    .{ "866", "ibm866" },
+    .{ "cp866", "ibm866" },
+    .{ "csibm866", "ibm866" },
+    .{ "ibm866", "ibm866" },
+    .{ "csisolatin2", "iso-8859-2" },
+    .{ "iso-8859-2", "iso-8859-2" },
+    .{ "iso-ir-101", "iso-8859-2" },
+    .{ "iso8859-2", "iso-8859-2" },
+    .{ "iso88592", "iso-8859-2" },
+    .{ "iso_8859-2", "iso-8859-2" },
+    .{ "iso_8859-2:1987", "iso-8859-2" },
+    .{ "l2", "iso-8859-2" },
+    .{ "latin2", "iso-8859-2" },
+    .{ "csisolatin3", "iso-8859-3" },
+    .{ "iso-8859-3", "iso-8859-3" },
+    .{ "iso-ir-109", "iso-8859-3" },
+    .{ "iso8859-3", "iso-8859-3" },
+    .{ "iso88593", "iso-8859-3" },
+    .{ "iso_8859-3", "iso-8859-3" },
+    .{ "iso_8859-3:1988", "iso-8859-3" },
+    .{ "l3", "iso-8859-3" },
+    .{ "latin3", "iso-8859-3" },
+    .{ "csisolatin4", "iso-8859-4" },
+    .{ "iso-8859-4", "iso-8859-4" },
+    .{ "iso-ir-110", "iso-8859-4" },
+    .{ "iso8859-4", "iso-8859-4" },
+    .{ "iso88594", "iso-8859-4" },
+    .{ "iso_8859-4", "iso-8859-4" },
+    .{ "iso_8859-4:1988", "iso-8859-4" },
+    .{ "l4", "iso-8859-4" },
+    .{ "latin4", "iso-8859-4" },
+    .{ "csisolatincyrillic", "iso-8859-5" },
+    .{ "cyrillic", "iso-8859-5" },
+    .{ "iso-8859-5", "iso-8859-5" },
+    .{ "iso-ir-144", "iso-8859-5" },
+    .{ "iso8859-5", "iso-8859-5" },
+    .{ "iso88595", "iso-8859-5" },
+    .{ "iso_8859-5", "iso-8859-5" },
+    .{ "iso_8859-5:1988", "iso-8859-5" },
+    .{ "arabic", "iso-8859-6" },
+    .{ "asmo-708", "iso-8859-6" },
+    .{ "csiso88596e", "iso-8859-6" },
+    .{ "csiso88596i", "iso-8859-6" },
+    .{ "csisolatinarabic", "iso-8859-6" },
+    .{ "ecma-114", "iso-8859-6" },
+    .{ "iso-8859-6", "iso-8859-6" },
+    .{ "iso-8859-6-e", "iso-8859-6" },
+    .{ "iso-8859-6-i", "iso-8859-6" },
+    .{ "iso-ir-127", "iso-8859-6" },
+    .{ "iso8859-6", "iso-8859-6" },
+    .{ "iso88596", "iso-8859-6" },
+    .{ "iso_8859-6", "iso-8859-6" },
+    .{ "iso_8859-6:1987", "iso-8859-6" },
+    .{ "csisolatingreek", "iso-8859-7" },
+    .{ "ecma-118", "iso-8859-7" },
+    .{ "elot_928", "iso-8859-7" },
+    .{ "greek", "iso-8859-7" },
+    .{ "greek8", "iso-8859-7" },
+    .{ "iso-8859-7", "iso-8859-7" },
+    .{ "iso-ir-126", "iso-8859-7" },
+    .{ "iso8859-7", "iso-8859-7" },
+    .{ "iso88597", "iso-8859-7" },
+    .{ "iso_8859-7", "iso-8859-7" },
+    .{ "iso_8859-7:1987", "iso-8859-7" },
+    .{ "sun_eu_greek", "iso-8859-7" },
+    .{ "csiso88598e", "iso-8859-8" },
+    .{ "csisolatinhebrew", "iso-8859-8" },
+    .{ "hebrew", "iso-8859-8" },
+    .{ "iso-8859-8", "iso-8859-8" },
+    .{ "iso-8859-8-e", "iso-8859-8" },
+    .{ "iso-ir-138", "iso-8859-8" },
+    .{ "iso8859-8", "iso-8859-8" },
+    .{ "iso88598", "iso-8859-8" },
+    .{ "iso_8859-8", "iso-8859-8" },
+    .{ "iso_8859-8:1988", "iso-8859-8" },
+    .{ "visual", "iso-8859-8" },
+    .{ "csiso88598i", "iso-8859-8-i" },
+    .{ "iso-8859-8-i", "iso-8859-8-i" },
+    .{ "logical", "iso-8859-8-i" },
+    .{ "csisolatin6", "iso-8859-10" },
+    .{ "iso-8859-10", "iso-8859-10" },
+    .{ "iso-ir-157", "iso-8859-10" },
+    .{ "iso8859-10", "iso-8859-10" },
+    .{ "iso885910", "iso-8859-10" },
+    .{ "l6", "iso-8859-10" },
+    .{ "latin6", "iso-8859-10" },
+    .{ "iso-8859-13", "iso-8859-13" },
+    .{ "iso8859-13", "iso-8859-13" },
+    .{ "iso885913", "iso-8859-13" },
+    .{ "iso-8859-14", "iso-8859-14" },
+    .{ "iso8859-14", "iso-8859-14" },
+    .{ "iso885914", "iso-8859-14" },
+    .{ "csisolatin9", "iso-8859-15" },
+    .{ "iso-8859-15", "iso-8859-15" },
+    .{ "iso8859-15", "iso-8859-15" },
+    .{ "iso885915", "iso-8859-15" },
+    .{ "iso_8859-15", "iso-8859-15" },
+    .{ "l9", "iso-8859-15" },
+    .{ "iso-8859-16", "iso-8859-16" },
+    .{ "cskoi8r", "koi8-r" },
+    .{ "koi", "koi8-r" },
+    .{ "koi8", "koi8-r" },
+    .{ "koi8-r", "koi8-r" },
+    .{ "koi8_r", "koi8-r" },
+    .{ "koi8-ru", "koi8-u" },
+    .{ "koi8-u", "koi8-u" },
+    .{ "csmacintosh", "macintosh" },
+    .{ "mac", "macintosh" },
+    .{ "macintosh", "macintosh" },
+    .{ "x-mac-roman", "macintosh" },
+    .{ "dos-874", "windows-874" },
+    .{ "iso-8859-11", "windows-874" },
+    .{ "iso8859-11", "windows-874" },
+    .{ "iso885911", "windows-874" },
+    .{ "tis-620", "windows-874" },
+    .{ "windows-874", "windows-874" },
+    .{ "cp1250", "windows-1250" },
+    .{ "windows-1250", "windows-1250" },
+    .{ "x-cp1250", "windows-1250" },
+    .{ "cp1251", "windows-1251" },
+    .{ "windows-1251", "windows-1251" },
+    .{ "x-cp1251", "windows-1251" },
+    .{ "ansi_x3.4-1968", "windows-1252" },
+    .{ "ascii", "windows-1252" },
+    .{ "cp1252", "windows-1252" },
+    .{ "cp819", "windows-1252" },
+    .{ "csisolatin1", "windows-1252" },
+    .{ "ibm819", "windows-1252" },
+    .{ "iso-8859-1", "windows-1252" },
+    .{ "iso-ir-100", "windows-1252" },
+    .{ "iso8859-1", "windows-1252" },
+    .{ "iso88591", "windows-1252" },
+    .{ "iso_8859-1", "windows-1252" },
+    .{ "iso_8859-1:1987", "windows-1252" },
+    .{ "l1", "windows-1252" },
+    .{ "latin1", "windows-1252" },
+    .{ "us-ascii", "windows-1252" },
+    .{ "windows-1252", "windows-1252" },
+    .{ "x-cp1252", "windows-1252" },
+    .{ "cp1253", "windows-1253" },
+    .{ "windows-1253", "windows-1253" },
+    .{ "x-cp1253", "windows-1253" },
+    .{ "cp1254", "windows-1254" },
+    .{ "csisolatin5", "windows-1254" },
+    .{ "iso-8859-9", "windows-1254" },
+    .{ "iso-ir-148", "windows-1254" },
+    .{ "iso8859-9", "windows-1254" },
+    .{ "iso88599", "windows-1254" },
+    .{ "iso_8859-9", "windows-1254" },
+    .{ "iso_8859-9:1989", "windows-1254" },
+    .{ "l5", "windows-1254" },
+    .{ "latin5", "windows-1254" },
+    .{ "windows-1254", "windows-1254" },
+    .{ "x-cp1254", "windows-1254" },
+    .{ "cp1255", "windows-1255" },
+    .{ "windows-1255", "windows-1255" },
+    .{ "x-cp1255", "windows-1255" },
+    .{ "cp1256", "windows-1256" },
+    .{ "windows-1256", "windows-1256" },
+    .{ "x-cp1256", "windows-1256" },
+    .{ "cp1257", "windows-1257" },
+    .{ "windows-1257", "windows-1257" },
+    .{ "x-cp1257", "windows-1257" },
+    .{ "cp1258", "windows-1258" },
+    .{ "windows-1258", "windows-1258" },
+    .{ "x-cp1258", "windows-1258" },
+    .{ "x-mac-cyrillic", "x-mac-cyrillic" },
+    .{ "x-mac-ukrainian", "x-mac-cyrillic" },
+    .{ "chinese", "gbk" },
+    .{ "csgb2312", "gbk" },
+    .{ "csiso58gb231280", "gbk" },
+    .{ "gb2312", "gbk" },
+    .{ "gb_2312", "gbk" },
+    .{ "gb_2312-80", "gbk" },
+    .{ "gbk", "gbk" },
+    .{ "iso-ir-58", "gbk" },
+    .{ "x-gbk", "gbk" },
+    .{ "gb18030", "gb18030" },
+    .{ "big5", "big5" },
+    .{ "big5-hkscs", "big5" },
+    .{ "cn-big5", "big5" },
+    .{ "csbig5", "big5" },
+    .{ "x-x-big5", "big5" },
+    .{ "cseucpkdfmtjapanese", "euc-jp" },
+    .{ "euc-jp", "euc-jp" },
+    .{ "x-euc-jp", "euc-jp" },
+    .{ "csiso2022jp", "iso-2022-jp" },
+    .{ "iso-2022-jp", "iso-2022-jp" },
+    .{ "csshiftjis", "shift_jis" },
+    .{ "ms932", "shift_jis" },
+    .{ "ms_kanji", "shift_jis" },
+    .{ "shift-jis", "shift_jis" },
+    .{ "shift_jis", "shift_jis" },
+    .{ "sjis", "shift_jis" },
+    .{ "windows-31j", "shift_jis" },
+    .{ "x-sjis", "shift_jis" },
+    .{ "cseuckr", "euc-kr" },
+    .{ "csksc56011987", "euc-kr" },
+    .{ "euc-kr", "euc-kr" },
+    .{ "iso-ir-149", "euc-kr" },
+    .{ "korean", "euc-kr" },
+    .{ "ks_c_5601-1987", "euc-kr" },
+    .{ "ks_c_5601-1989", "euc-kr" },
+    .{ "ksc5601", "euc-kr" },
+    .{ "ksc_5601", "euc-kr" },
+    .{ "windows-949", "euc-kr" },
+    .{ "csiso2022kr", "replacement" },
+    .{ "hz-gb-2312", "replacement" },
+    .{ "iso-2022-cn", "replacement" },
+    .{ "iso-2022-cn-ext", "replacement" },
+    .{ "iso-2022-kr", "replacement" },
+    .{ "replacement", "replacement" },
+    .{ "unicodefffe", "utf-16be" },
+    .{ "utf-16be", "utf-16be" },
+    .{ "csunicode", "utf-16le" },
+    .{ "iso-10646-ucs-2", "utf-16le" },
+    .{ "ucs-2", "utf-16le" },
+    .{ "unicode", "utf-16le" },
+    .{ "unicodefeff", "utf-16le" },
+    .{ "utf-16le", "utf-16le" },
+    .{ "utf-16", "utf-16le" },
+    .{ "x-user-defined", "x-user-defined" },
 };
 
 //
-// Every encoding TextDecoder reads and its labels, in the order the JavaScript module
-// put them in its map.
+// The symbols encoding.js keeps a TextDecoder's state under, in the order it makes them,
+// with their descriptions.
 //
-const encodings = [_]EncodingLabels{
-    .{
-        .name = "utf-8",
-        .labels = &.{
-            "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8",
-            "utf-8",             "utf8",          "x-unicode20utf8",
-        },
-    },
-    .{
-        .name = "utf-16le",
-        .labels = &.{
-            "csunicode", "iso-10646-ucs-2", "ucs-2", "unicode",
-            "unicodefeff", "utf-16",        "utf-16le",
-        },
-    },
-    .{
-        .name = "windows-1252",
-        .labels = &.{
-            "ansi_x3.4-1968", "ascii",       "cp1252",      "cp819",
-            "csisolatin1",    "ibm819",      "iso-8859-1",  "iso-ir-100",
-            "iso8859-1",      "iso88591",    "iso_8859-1",  "iso_8859-1:1987",
-            "l1",             "latin1",      "us-ascii",    "windows-1252",
-            "x-cp1252",
-        },
-    },
+pub const decoder_symbols = [_][2][]const u8{
+    .{ "kSingleByte", "single-byte" },
+    .{ "kHandle", "handle" },
+    .{ "kFlags", "flags" },
+    .{ "kEncoding", "encoding" },
+    .{ "kDecoder", "decoder" },
+    .{ "kChunk", "chunk" },
+    .{ "kFatal", "kFatal" },
+    .{ "kUTF8FastPath", "kUTF8FastPath" },
+    .{ "kIgnoreBOM", "kIgnoreBOM" },
 };
 
 //
-// The characters windows-1252 gives bytes 0x80 to 0x9f, which latin1 leaves as controls.
+// The exports encoding.js takes from node:internal/errors and node:internal/validators,
+// which jsn's node:internal/errors holds, its second dependency.
 //
-const windows_1252_high = [_]u21{
-    0x20ac, 0x81,   0x201a, 0x192,  0x201e, 0x2026, 0x2020, 0x2021,
-    0x2c6,  0x2030, 0x160,  0x2039, 0x152,  0x8d,   0x17d,  0x8f,
-    0x90,   0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
-    0x2dc,  0x2122, 0x161,  0x203a, 0x153,  0x9d,   0x17e,  0x178,
+pub const error_imports = [_][]const u8{
+    "ERR_ENCODING_NOT_SUPPORTED",          "ERR_INVALID_ARG_TYPE",
+    "ERR_INVALID_THIS",                    "validateString",
+    "validateObject",                      "kValidateObjectAllowObjectsAndNull",
+    "inspect",
 };
 
 //
-// The base64 alphabet btoa writes and atob reads.
-//
-const base64_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-//
-// Defines the TextEncoder and TextDecoder globals, writable, not enumerable and
-// configurable, and the atob and btoa globals, enumerable as well, as node gives them,
-// and fills the module's exports in the order the JavaScript module exported them. The
-// dependencies are node:internal/globals/dom-exception and node:internal/errors, in that
-// order.
+// Fills node:internal/encoding's exports in the order encoding.js exported them:
+// getEncodingFromLabel, getUtf8Decoder, TextDecoder and TextEncoder. The dependencies are
+// node:internal/buffer, node:internal/errors, node:internal/encoding/single-byte,
+// node:internal/encoding/util and node:internal/util/types, in that order.
 //
 pub fn evaluate_encoding(rt: *Runtime, index: u64) Thrown!void {
     const state = try make_module_state(rt, index);
@@ -98,145 +336,234 @@ pub fn evaluate_encoding(rt: *Runtime, index: u64) Thrown!void {
     node_shared.state_set(rt, state, "TextEncoder", encoder);
     const decoder = try create_text_decoder_class(rt, state);
     node_shared.state_set(rt, state, "TextDecoder", decoder);
-    const btoa_function = node_shared.make_plain_function(rt, btoa, "btoa", 1, state);
-    const atob_function = node_shared.make_plain_function(rt, atob, "atob", 1, state);
-    node_shared.define_global(rt, "TextEncoder", encoder, false);
-    node_shared.define_global(rt, "TextDecoder", decoder, false);
-    node_shared.define_global(rt, "atob", atob_function, true);
-    node_shared.define_global(rt, "btoa", btoa_function, true);
-    try node_modules.set_export(rt, index, "TextEncoder", encoder);
+    const from_label = node_shared.make_plain_function(rt, get_encoding_from_label_body, "getEncodingFromLabel", 1, state);
+    const utf8_decoder = node_shared.make_plain_function(rt, get_utf8_decoder_body, "getUtf8Decoder", 0, state);
+    try node_modules.set_export(rt, index, "getEncodingFromLabel", from_label);
+    try node_modules.set_export(rt, index, "getUtf8Decoder", utf8_decoder);
     try node_modules.set_export(rt, index, "TextDecoder", decoder);
-    try node_modules.set_export(rt, index, "btoa", btoa_function);
-    try node_modules.set_export(rt, index, "atob", atob_function);
-    assert(value_module.is_object(encoder));
-    assert(value_module.is_object(decoder));
+    try node_modules.set_export(rt, index, "TextEncoder", encoder);
 }
 
 //
-// Makes the shared state of the module: the WeakMaps of encoder and decoder state, and
-// the DOMException and error constructors the module took from its dependencies.
+// Defines the TextEncoder and TextDecoder globals from node:internal/encoding, its one
+// dependency, writable, not enumerable and configurable, as node's bootstrap exposes them
+// with exposeLazyInterfaces. The module exports nothing itself.
+//
+pub fn evaluate_globals_encoding(rt: *Runtime, index: u64) Thrown!void {
+    const encoder = try node_modules.dependency_export(rt, index, 0, "TextEncoder");
+    const decoder = try node_modules.dependency_export(rt, index, 0, "TextDecoder");
+    node_shared.define_global(rt, "TextEncoder", encoder, false);
+    node_shared.define_global(rt, "TextDecoder", decoder, false);
+}
+
+//
+// Makes the module's shared state: the imports, the symbols, the WeakMaps that hold each
+// TextEncoder's brand and each converter's state, the Converter prototype the ICU binding
+// gives its converters, Uint8Array as primordials hold it, the empty FastBuffer `empty`,
+// and Symbol.for('nodejs.util.inspect.custom'), internal/util's customInspectSymbol.
 //
 pub fn make_module_state(rt: *Runtime, index: u64) Thrown!Value {
     const state = node_shared.make_state(rt);
-    node_shared.state_set(rt, state, "encoders", try node_shared.make_weak_map(rt));
-    node_shared.state_set(rt, state, "decoders", try node_shared.make_weak_map(rt));
-    const dom_exception = try node_modules.dependency_export(rt, index, 0, "DOMException");
-    node_shared.state_set(rt, state, "DOMException", dom_exception);
-    const error_names = [_][]const u8{
-        "ERR_ENCODING_INVALID_ENCODED_DATA", "ERR_ENCODING_NOT_SUPPORTED",
-        "ERR_INVALID_ARG_TYPE",              "ERR_INVALID_THIS",
-        "ERR_MISSING_ARGS",
-    };
-    for (error_names) |name| {
-        const constructor = try node_modules.dependency_export(rt, index, 1, name);
-        node_shared.state_set(rt, state, name, constructor);
+    const fast_buffer = try node_modules.dependency_export(rt, index, 0, "FastBuffer");
+    node_shared.state_set(rt, state, "FastBuffer", fast_buffer);
+    for (error_imports) |name| {
+        node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 1, name));
     }
-    assert(value_module.is_object(state));
+    for ([_][]const u8{ "isSinglebyteEncoding", "createSinglebyteDecoder" }) |name| {
+        node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 2, name));
+    }
+    for ([_][]const u8{ "unfinishedBytesUtf8", "mergePrefixUtf8" }) |name| {
+        node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 3, name));
+    }
+    for ([_][]const u8{ "isAnyArrayBuffer", "isArrayBufferView", "isUint8Array" }) |name| {
+        node_shared.state_set(rt, state, name, try node_modules.dependency_export(rt, index, 4, name));
+    }
+    for (decoder_symbols) |entry| {
+        node_shared.state_set(rt, state, entry[0], symbol.create_symbol(rt, node_shared.text_value(rt, entry[1])));
+    }
+    node_shared.state_set(rt, state, "kBOMSeen", symbol.create_symbol(rt, node_shared.text_value(rt, "BOM seen")));
+    node_shared.state_set(rt, state, "encoders", try node_shared.make_weak_map(rt));
+    node_shared.state_set(rt, state, "converters", try node_shared.make_weak_map(rt));
+    node_shared.state_set(rt, state, "Converter", node_i18n.create_converter_prototype(rt));
+    const prototype = runtime_state.intrinsic(rt, .uint8_array_prototype);
+    node_shared.state_set(rt, state, "Uint8Array", try node_shared.property(rt, prototype, "constructor"));
+    node_shared.state_set(rt, state, "empty", try function.construct(rt, fast_buffer, &.{}, fast_buffer));
+    const inspect_key = string.string_from_latin1(rt, "nodejs.util.inspect.custom");
+    node_shared.state_set(rt, state, "customInspectSymbol", symbol_builtins.registered_symbol(rt, inspect_key));
+    node_shared.state_set(rt, state, "utf8Decoder", undefined_value);
     return state;
 }
 
 //
-// Makes the TextEncoder class: its prototype with the enumerable encoding getter, encode
-// and encodeInto methods and its Symbol.toStringTag, as WebIDL defines them.
+// Returns `target[key]` for a property key value, symbols included, as a member read does.
+//
+pub fn get_key(rt: *Runtime, target: Value, key: Value) Thrown!Value {
+    return conversions.get_value_property(rt, target, key);
+}
+
+//
+// Assigns `target[key] = value`, as an assignment does.
+//
+pub fn set_key(rt: *Runtime, target: Value, key: Value, value: Value) Thrown!void {
+    try object.set_property(rt, target, key, value);
+}
+
+//
+// Returns `this[symbol]` for the decoder symbol the state holds under `name`.
+//
+pub fn get_slot(rt: *Runtime, state: Value, this: Value, name: []const u8) Thrown!Value {
+    return get_key(rt, this, try node_shared.state_get(rt, state, name));
+}
+
+//
+// Assigns `this[symbol] = value` for the decoder symbol the state holds under `name`.
+//
+pub fn set_slot(rt: *Runtime, state: Value, this: Value, name: []const u8, value: Value) Thrown!void {
+    try set_key(rt, this, try node_shared.state_get(rt, state, name), value);
+}
+
+//
+// Calls the function the state holds under `name` with `arguments` and no receiver, as
+// encoding.js calls its imports.
+//
+pub fn call_import(rt: *Runtime, state: Value, name: []const u8, arguments: []const Value) Thrown!Value {
+    return function.call(rt, try node_shared.state_get(rt, state, name), undefined_value, arguments);
+}
+
+//
+// Throws one of node's errors the state holds under `name`, made with `arguments`.
+//
+pub fn throw_error(rt: *Runtime, state: Value, name: []const u8, arguments: []const Value) Thrown {
+    return node_shared.throw_node_error(rt, try node_shared.state_get(rt, state, name), arguments);
+}
+
+//
+// Defines a method under a symbol key, as a class body or an object literal defines a
+// computed method: named after the symbol's description in brackets, writable, not
+// enumerable and configurable, holding the shared state in its first slot.
+//
+pub fn define_symbol_method(
+    rt: *Runtime,
+    state: Value,
+    target: Value,
+    key: Value,
+    comptime body: define.NativeBody,
+    name: []const u8,
+    length: u32,
+) void {
+    const made = define.create_function(rt, body, node_shared.text_value(rt, name), length);
+    define.slots_of(made)[0] = state;
+    object.define_property_with_attributes(rt, target, key, made, attribute.writable | attribute.configurable);
+}
+
+// --------------------------------------------------------------------------------------
+// getEncodingFromLabel
+// --------------------------------------------------------------------------------------
+
+//
+// Returns whether `unit` is one of the spaces trimAsciiWhitespace removes: tab, line
+// feed, form feed, carriage return and space.
+//
+pub fn is_ascii_whitespace(unit: u16) bool {
+    return unit == 0x09 or unit == 0x0a or unit == 0x0c or unit == 0x0d or unit == 0x20;
+}
+
+//
+// trimAsciiWhitespace(label): `label` without the ASCII whitespace at its start and end,
+// as encoding.js trims it by hand because String.prototype.trim also removes other
+// spaces.
+//
+pub fn trim_ascii_whitespace(rt: *Runtime, label: Value) Value {
+    const units = string.units_of(rt, label);
+    var s: usize = 0;
+    var e: usize = string.units_length(units);
+    while (s < e and is_ascii_whitespace(string.unit_at(units, s))) {
+        s += 1;
+    }
+    while (e > s and is_ascii_whitespace(string.unit_at(units, e - 1))) {
+        e -= 1;
+    }
+    return string.substring(rt, label, @intCast(s), @intCast(e));
+}
+
+//
+// Returns the encoding the map gives the string value `label`, or null when the map has
+// no such label, as `encodings.get(label)` reads it.
+//
+pub fn lookup_label(rt: *Runtime, label: Value) ?[]const u8 {
+    assert(value_module.is_string(label));
+    const units = string.units_of(rt, label);
+    const length = string.units_length(units);
+    for (encodings) |entry| {
+        if (entry[0].len != length) {
+            continue;
+        }
+        var same = true;
+        for (entry[0], 0..) |byte, at| {
+            if (string.unit_at(units, at) != byte) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return entry[1];
+        }
+    }
+    return null;
+}
+
+//
+// getEncodingFromLabel(label): the encoding the map gives `label`, or else the one it gives
+// `label.toLowerCase()` with its ASCII whitespace trimmed, or null when neither is a label,
+// for undefined. `label` is a string, as TextDecoder gives it.
+//
+pub fn get_encoding_from_label(rt: *Runtime, label: Value) Thrown!?[]const u8 {
+    if (value_module.is_string(label)) {
+        if (lookup_label(rt, label)) |enc| {
+            return enc;
+        }
+    }
+    const lowered = try node_shared.call_method(rt, label, "toLowerCase", &.{});
+    if (!value_module.is_string(lowered)) {
+        return null;
+    }
+    return lookup_label(rt, trim_ascii_whitespace(rt, lowered));
+}
+
+//
+// The getEncodingFromLabel export: the encoding's name, or undefined.
+//
+pub fn get_encoding_from_label_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const made = try node_shared.begin_construct(rt, call);
+    const enc = try get_encoding_from_label(rt, argument(call, 0));
+    const result = if (enc) |name| node_shared.text_value(rt, name) else undefined_value;
+    return node_shared.finish_construct(made, result);
+}
+
+// --------------------------------------------------------------------------------------
+// TextEncoder
+// --------------------------------------------------------------------------------------
+
+//
+// Makes the TextEncoder class as encoding.js's class body and its ObjectDefineProperties
+// make it: the encoding getter, encode, encodeInto and the inspect method, the first three
+// then made enumerable, and Symbol.toStringTag.
 //
 pub fn create_text_encoder_class(rt: *Runtime, state: Value) Thrown!Value {
-    assert(value_module.is_object(state));
     const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
     const prototype = object.create_object(rt, object_prototype);
-    const constructor = node_shared.create_class(
-        rt,
-        construct_text_encoder,
-        "TextEncoder",
-        0,
-        prototype,
-        0,
-        state,
-    );
-    node_shared.define_accessor_on(
-        rt,
-        prototype,
-        "encoding",
-        encoder_encoding_getter,
-        null,
-        state,
-        true,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "encode", encode, 0, state, true);
-    _ = node_shared.define_method_on(rt, prototype, "encodeInto", encode_into, 2, state, true);
+    const constructor = node_shared.create_class(rt, construct_text_encoder, "TextEncoder", 0, prototype, 0, state);
+    node_shared.define_accessor_on(rt, prototype, "encoding", encoder_encoding_getter, null, state, true);
+    _ = node_shared.define_method_on(rt, prototype, "encode", encode_body, 0, state, true);
+    _ = node_shared.define_method_on(rt, prototype, "encodeInto", encode_into_body, 2, state, true);
+    const inspect_key = try node_shared.state_get(rt, state, "customInspectSymbol");
+    define_symbol_method(rt, state, prototype, inspect_key, encoder_inspect_body, "[nodejs.util.inspect.custom]", 2);
     node_shared.define_tag(rt, prototype, "TextEncoder");
-    assert(value_module.is_object(constructor));
     return constructor;
 }
 
 //
-// Makes the TextDecoder class: its prototype with the enumerable decode method, the
-// encoding, fatal and ignoreBOM getters and its Symbol.toStringTag, as WebIDL defines
-// them.
-//
-pub fn create_text_decoder_class(rt: *Runtime, state: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
-    const prototype = object.create_object(rt, object_prototype);
-    const constructor = node_shared.create_class(
-        rt,
-        construct_text_decoder,
-        "TextDecoder",
-        0,
-        prototype,
-        0,
-        state,
-    );
-    _ = node_shared.define_method_on(rt, prototype, "decode", decode, 0, state, true);
-    node_shared.define_accessor_on(
-        rt,
-        prototype,
-        "encoding",
-        decoder_encoding_getter,
-        null,
-        state,
-        true,
-    );
-    node_shared.define_accessor_on(rt, prototype, "fatal", fatal_getter, null, state, true);
-    node_shared.define_accessor_on(
-        rt,
-        prototype,
-        "ignoreBOM",
-        ignore_bom_getter,
-        null,
-        state,
-        true,
-    );
-    node_shared.define_tag(rt, prototype, "TextDecoder");
-    assert(value_module.is_object(constructor));
-    return constructor;
-}
-
-//
-// Returns the state object of the TextDecoder `this` is, or throws ERR_INVALID_THIS when
-// `this` is no TextDecoder this module made.
-//
-pub fn decoder_state_of(rt: *Runtime, state: Value, this: Value) Thrown!Value {
-    return node_shared.instance_state(rt, state, "decoders", this, "TextDecoder");
-}
-
-//
-// Checks that `this` is a TextEncoder this module made, throwing ERR_INVALID_THIS when it
-// is not, as the JavaScript check did.
-//
-pub fn check_encoder(rt: *Runtime, state: Value, this: Value) Thrown!void {
-    assert(value_module.is_object(state));
-    if (!value_module.is_object(this)) {
-        return node_shared.throw_invalid_this(rt, state, "TextEncoder");
-    }
-    const encoders = try node_shared.state_get(rt, state, "encoders");
-    const known = try node_shared.call_weak_map(rt, encoders, "has", &.{this});
-    if (!conversions.to_boolean(known)) {
-        return node_shared.throw_invalid_this(rt, state, "TextEncoder");
-    }
-}
-
-//
-// Makes a TextEncoder: new TextEncoder().
+// new TextEncoder(): a TextEncoder whose #encoding is 'utf-8'.
 //
 pub fn construct_text_encoder(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     try node_shared.require_new(rt, call, "TextEncoder");
@@ -246,1121 +573,579 @@ pub fn construct_text_encoder(rt: *Runtime, call: *const NativeCall) Thrown!Valu
     const prototype = try node_shared.prototype_from_new_target(rt, call, fallback);
     const made = object.create_object(rt, prototype);
     const encoders = try node_shared.state_get(rt, state, "encoders");
-    _ = try node_shared.call_weak_map(rt, encoders, "set", &.{ made, value_module.true_value });
-    assert(value_module.is_object(made));
+    _ = try node_shared.call_weak_map(rt, encoders, "set", &.{ made, node_shared.text_value(rt, "utf-8") });
     return made;
 }
 
 //
-// Returns the encoding of the TextEncoder `this` is, "utf-8".
+// Returns `this.#encoding`, or throws V8's TypeError for a `this` whose class did not
+// declare it.
 //
-pub fn encoder_encoding_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_encoder(rt, state, call.this);
-    return node_shared.text_value(rt, "utf-8");
+pub fn encoder_field(rt: *Runtime, state: Value, this: Value) Thrown!Value {
+    const encoders = try node_shared.state_get(rt, state, "encoders");
+    if (value_module.is_object(this)) {
+        const held = try node_shared.call_weak_map(rt, encoders, "get", &.{this});
+        if (held != undefined_value) {
+            return held;
+        }
+    }
+    return errors.throw_type_error(rt, "Cannot read private member #encoding from an object whose class did not declare it");
 }
 
 //
-// One step of encoding a string as UTF-8: how many UTF-16 units were read and how many
-// bytes written.
+// Checks that `this` has TextEncoder's private methods, as a call of this.#encode or
+// this.#encodeInto checks, throwing V8's TypeError when it does not.
 //
-pub const EncodeStep = struct {
-    units: u64,
-    size: u64,
+pub fn check_encoder_brand(rt: *Runtime, state: Value, this: Value) Thrown!void {
+    const encoders = try node_shared.state_get(rt, state, "encoders");
+    if (value_module.is_object(this)) {
+        const held = try node_shared.call_weak_map(rt, encoders, "get", &.{this});
+        if (held != undefined_value) {
+            return;
+        }
+    }
+    return errors.throw_type_error(rt, "Receiver must be an instance of class TextEncoder");
+}
+
+//
+// get encoding(): this.#encoding.
+//
+pub fn encoder_encoding_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    return encoder_field(rt, node_shared.state_of(call), call.this);
+}
+
+//
+// Makes a Uint8Array of `length` bytes with the Uint8Array the state holds, for
+// encodeUtf8String and #encode.
+//
+pub const ArrayMaker = struct {
+    state: Value,
+
+    //
+    // Makes the array.
+    //
+    pub fn make(self: ArrayMaker, rt: *Runtime, length: usize) Thrown!Value {
+        const constructor = try node_shared.state_get(rt, self.state, "Uint8Array");
+        const count = value_module.from_number(@floatFromInt(length));
+        return function.construct(rt, constructor, &.{count}, constructor);
+    }
 };
 
 //
-// Writes the UTF-8 of the code point at `index` of `units` into the byte array
-// `destination` at `offset`, a lone surrogate as U+FFFD, and returns how many UTF-16
-// units it read and bytes it wrote, or null when it does not fit in `limit` bytes.
+// encode(input = ''): checks the brand, then #encode: `${input}`, encodeUtf8String for a
+// string longer than 32 units, and otherwise encodeInto into a scratch buffer of 96 bytes
+// copied into a new Uint8Array of the bytes written.
 //
-pub fn encode_code_point(
-    rt: *Runtime,
-    units: string.Units,
-    index: u64,
-    destination: Value,
-    offset: u64,
-    limit: u64,
-) Thrown!?EncodeStep {
-    assert(index < string.units_length(units));
-    assert(value_module.is_object(destination));
-    var point: u32 = string.unit_at(units, @intCast(index));
-    var read: u64 = 1;
-    if (point >= 0xd800 and point <= 0xdbff and index + 1 < string.units_length(units)) {
-        const next: u32 = string.unit_at(units, @intCast(index + 1));
-        if (next >= 0xdc00 and next <= 0xdfff) {
-            point = 0x10000 + ((point - 0xd800) << 10) + (next - 0xdc00);
-            read = 2;
-        }
-    }
-    if (point >= 0xd800 and point <= 0xdfff) {
-        point = 0xfffd;
-    }
-    const size: u64 = utf8_size(point);
-    if (offset + size > limit) {
-        return null;
-    }
-    var bytes: [4]u8 = undefined;
-    _ = write_utf8(point, &bytes);
-    var at: u64 = 0;
-    while (at < size) : (at += 1) {
-        const byte = value_module.from_number(@floatFromInt(bytes[@intCast(at)]));
-        try node_shared.array_set(rt, destination, offset + at, byte);
-    }
-    assert(size >= 1 and size <= 4);
-    return .{ .units = read, .size = size };
-}
-
-//
-// Returns how many bytes the UTF-8 of code point `point` takes.
-//
-pub fn utf8_size(point: u32) u64 {
-    assert(point <= 0x10ffff);
-    if (point < 0x80) {
-        return 1;
-    }
-    if (point < 0x800) {
-        return 2;
-    }
-    if (point < 0x10000) {
-        return 3;
-    }
-    return 4;
-}
-
-//
-// Writes the UTF-8 of code point `point` into `bytes`, which holds at least four bytes,
-// and returns how many bytes it wrote.
-//
-pub fn write_utf8(point: u32, bytes: *[4]u8) u64 {
-    assert(point <= 0x10ffff);
-    const size = utf8_size(point);
-    if (size == 1) {
-        bytes[0] = @intCast(point);
-    } else if (size == 2) {
-        bytes[0] = @intCast(0xc0 | (point >> 6));
-        bytes[1] = @intCast(0x80 | (point & 0x3f));
-    } else if (size == 3) {
-        bytes[0] = @intCast(0xe0 | (point >> 12));
-        bytes[1] = @intCast(0x80 | ((point >> 6) & 0x3f));
-        bytes[2] = @intCast(0x80 | (point & 0x3f));
-    } else {
-        bytes[0] = @intCast(0xf0 | (point >> 18));
-        bytes[1] = @intCast(0x80 | ((point >> 12) & 0x3f));
-        bytes[2] = @intCast(0x80 | ((point >> 6) & 0x3f));
-        bytes[3] = @intCast(0x80 | (point & 0x3f));
-    }
-    assert(size >= 1);
-    return size;
-}
-
-//
-// Makes a Uint8Array of `length` bytes through the global Uint8Array, as the JavaScript
-// module made one with `new Uint8Array(length)`.
-//
-pub fn make_uint8_array(rt: *Runtime, length: u64) Thrown!Value {
-    const constructor = try node_shared.read_global(rt, "Uint8Array");
-    const count = value_module.from_number(@floatFromInt(length));
-    const made = try function.construct(rt, constructor, &.{count}, constructor);
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// encode(input): the UTF-8 bytes of `input` as a Uint8Array, a lone surrogate as U+FFFD.
-// With no argument the input is the empty string.
-//
-pub fn encode(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+pub fn encode_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
-    try check_encoder(rt, state, call.this);
     var input = argument(call, 0);
     if (input == undefined_value) {
         input = node_shared.text_value(rt, "");
     }
+    try check_encoder_brand(rt, state, call.this);
     const text = try node_shared.to_string_value(rt, input);
+    const maker: ArrayMaker = .{ .state = state };
+    if (string.length_of(text) > small_encode_length) {
+        return node_encoding_binding.encode_utf8_string(rt, text, maker);
+    }
+    var scratch: [small_encode_length * 3]u8 = undefined;
     const units = string.units_of(rt, text);
-    const length = string.units_length(units);
-    const bytes = try make_uint8_array(rt, length * 3);
-    var index: u64 = 0;
-    var offset: u64 = 0;
-    while (index < length) {
-        const step = try encode_code_point(rt, units, index, bytes, offset, length * 3);
-        assert(step != null);
-        index += step.?.units;
-        offset += step.?.size;
-    }
-    const start = value_module.from_number(0);
-    const end = value_module.from_number(@floatFromInt(offset));
-    return node_shared.call_method(rt, bytes, "slice", &.{ start, end });
-}
-
-//
-// encodeInto(source, destination): writes the UTF-8 of `source` into the Uint8Array
-// `destination` as far as it fits whole, and returns how many UTF-16 units were read and
-// bytes written, as an object with read and written.
-//
-pub fn encode_into(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const state = node_shared.state_of(call);
-    try check_encoder(rt, state, call.this);
-    const destination = argument(call, 1);
-    const uint8_array = try node_shared.read_global(rt, "Uint8Array");
-    if (!try operators.instance_of(rt, destination, uint8_array)) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
-        const name = node_shared.text_value(rt, "dest");
-        const kind = node_shared.text_value(rt, "Uint8Array");
-        return node_shared.throw_node_error(rt, constructor, &.{ name, kind, destination });
-    }
-    const text = try node_shared.to_string_value(rt, argument(call, 0));
-    const units = string.units_of(rt, text);
-    const length = string.units_length(units);
-    const limit = try node_shared.array_length(rt, destination);
-    var read: u64 = 0;
-    var written: u64 = 0;
-    while (read < length) {
-        const step = try encode_code_point(rt, units, read, destination, written, limit);
-        if (step == null) {
-            break;
-        }
-        read += step.?.units;
-        written += step.?.size;
-    }
-    const result = object.create_plain_object(rt);
-    const read_value = value_module.from_number(@floatFromInt(read));
-    node_shared.define_data(rt, result, "read", read_value, attribute.default_data);
-    const written_value = value_module.from_number(@floatFromInt(written));
-    node_shared.define_data(rt, result, "written", written_value, attribute.default_data);
-    assert(value_module.is_object(result));
+    const written = node_encoding_binding.write_utf8_v2(units, &scratch).written;
+    const result = try maker.make(rt, written);
+    @memcpy(node_encoding_util.view_bytes(result)[0..written], scratch[0..written]);
     return result;
 }
 
 //
-// Returns the encoding name for `label`, trimmed and lower-cased as the JavaScript read
-// it, or null when no encoding has that label. The label is the string value the
-// constructor converted its argument to.
+// encodeInto(src, dest): validateString(src, 'src'), ERR_INVALID_ARG_TYPE for a `dest`
+// that is not a Uint8Array, then the brand check and #encodeInto: the binding's encodeInto,
+// returned as { read, written }.
 //
-pub fn encoding_of_label(rt: *Runtime, label: Value) Thrown!?[]const u8 {
-    assert(value_module.is_string(label));
-    const units = string.units_of(rt, label);
-    const length = string.units_length(units);
-    var start: u64 = 0;
-    var end: u64 = length;
-    while (start < end and is_trim_space(string.unit_at(units, @intCast(start)))) {
-        start += 1;
+pub fn encode_into_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const src = argument(call, 0);
+    const dest = argument(call, 1);
+    _ = try call_import(rt, state, "validateString", &.{ src, node_shared.text_value(rt, "src") });
+    const is_uint8 = try call_import(rt, state, "isUint8Array", &.{dest});
+    if (!conversions.to_boolean(dest) or !conversions.to_boolean(is_uint8)) {
+        return throw_error(rt, state, "ERR_INVALID_ARG_TYPE", &.{ node_shared.text_value(rt, "dest"), node_shared.text_value(rt, "Uint8Array"), dest });
     }
-    while (end > start and is_trim_space(string.unit_at(units, @intCast(end - 1)))) {
-        end -= 1;
-    }
-    var buffer: [64]u8 = undefined;
-    if (end - start > buffer.len) {
-        return null;
-    }
-    var at: u64 = 0;
-    while (start + at < end) : (at += 1) {
-        var unit = string.unit_at(units, @intCast(start + at));
-        if (unit >= 'A' and unit <= 'Z') {
-            unit += 'a' - 'A';
+    try check_encoder_brand(rt, state, call.this);
+    const result = try node_encoding_binding.encode_into(rt, src, dest);
+    const made = object.create_plain_object(rt);
+    node_shared.define_data(rt, made, "read", value_module.from_number(@floatFromInt(result.read)), attribute.default_data);
+    node_shared.define_data(rt, made, "written", value_module.from_number(@floatFromInt(result.written)), attribute.default_data);
+    return made;
+}
+
+//
+// getConstructorOf(obj) of internal/util: the first `constructor` own data property up the
+// prototype chain that is a function with a name, or null.
+//
+pub fn get_constructor_of(rt: *Runtime, start: Value) Thrown!Value {
+    var obj = start;
+    while (conversions.to_boolean(obj)) {
+        if (!value_module.is_object(obj)) {
+            obj = try object.get_prototype_of(rt, try conversions.to_object(rt, obj));
+            continue;
         }
-        if (unit > 0x7f) {
-            return null;
-        }
-        buffer[@intCast(at)] = @intCast(unit);
-    }
-    const name = buffer[0..@intCast(end - start)];
-    for (encodings) |encoding| {
-        for (encoding.labels) |known| {
-            if (std.mem.eql(u8, name, known)) {
-                return encoding.name;
+        var descriptor: object.PropertyDescriptor = .{};
+        const key = runtime_state.name_value(rt, .constructor);
+        if (try object.get_own_property(rt, obj, key, &descriptor)) {
+            if (object.is_data_descriptor(&descriptor) and object.is_callable(descriptor.value)) {
+                const name = try node_shared.property(rt, descriptor.value, "name");
+                if (!(value_module.is_string(name) and string.length_of(name) == 0)) {
+                    return descriptor.value;
+                }
             }
         }
+        obj = try object.get_prototype_of(rt, obj);
     }
-    return null;
+    return null_value;
 }
 
 //
-// Returns whether `unit` is a space String.prototype.trim removes, for the label a
-// TextDecoder is made with.
+// Makes `{ __proto__: { constructor } }`, the object encoding.js's inspect methods fill.
 //
-pub fn is_trim_space(unit: u16) bool {
-    return switch (unit) {
-        0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029,
-        0x202f, 0x205f, 0x3000, 0xfeff => true,
-        else => false,
-    };
+pub fn inspect_holder(rt: *Runtime, constructor: Value) Value {
+    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
+    const inner = object.create_object(rt, object_prototype);
+    node_shared.define_data(rt, inner, "constructor", constructor, attribute.default_data);
+    return object.create_object(rt, inner);
 }
 
 //
-// Makes a TextDecoder: new TextDecoder(label, options), where label names the encoding
-// and options holds fatal and ignoreBOM. A label no encoding has throws node's
-// ERR_ENCODING_NOT_SUPPORTED.
+// TextEncoder's [inspect](depth, opts): `this` for a negative number depth, and otherwise
+// inspect of an object whose prototype names this's constructor, or TextEncoder, holding
+// this.#encoding.
+//
+pub fn encoder_inspect_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+    const state = node_shared.state_of(call);
+    const depth = argument(call, 0);
+    if (value_module.is_number(depth) and value_module.to_number_unchecked(depth) < 0) {
+        return call.this;
+    }
+    const ctor = try get_constructor_of(rt, call.this);
+    const fallback = try node_shared.state_get(rt, state, "TextEncoder");
+    const obj = inspect_holder(rt, if (ctor == null_value) fallback else ctor);
+    try node_shared.set_property(rt, obj, "encoding", try encoder_field(rt, state, call.this));
+    return call_import(rt, state, "inspect", &.{ obj, argument(call, 1) });
+}
+
+// --------------------------------------------------------------------------------------
+// TextDecoder
+// --------------------------------------------------------------------------------------
+
+//
+// Makes the TextDecoder class as encoding.js makes it: decode from the class body, then
+// ObjectDefineProperties with decode made enumerable, the shared encoding, fatal and
+// ignoreBOM getters, enumerable and configurable as an object literal's, the inspect
+// method, not enumerable, and Symbol.toStringTag.
+//
+pub fn create_text_decoder_class(rt: *Runtime, state: Value) Thrown!Value {
+    const object_prototype = runtime_state.intrinsic(rt, .object_prototype);
+    const prototype = object.create_object(rt, object_prototype);
+    const constructor = node_shared.create_class(rt, construct_text_decoder, "TextDecoder", 0, prototype, 0, state);
+    _ = node_shared.define_method_on(rt, prototype, "decode", decode_body, 0, state, true);
+    node_shared.define_accessor_on(rt, prototype, "encoding", decoder_encoding_getter, null, state, true);
+    node_shared.define_accessor_on(rt, prototype, "fatal", fatal_getter, null, state, true);
+    node_shared.define_accessor_on(rt, prototype, "ignoreBOM", ignore_bom_getter, null, state, true);
+    const inspect_key = try node_shared.state_get(rt, state, "customInspectSymbol");
+    define_symbol_method(rt, state, prototype, inspect_key, decoder_inspect_body, "[nodejs.util.inspect.custom]", 2);
+    node_shared.define_tag(rt, prototype, "TextDecoder");
+    return constructor;
+}
+
+//
+// validateDecoder(obj): ERR_INVALID_THIS for a `this` that is null or undefined or whose
+// [kDecoder] is not true.
+//
+pub fn validate_decoder(rt: *Runtime, state: Value, obj: Value) Thrown!void {
+    if (obj == undefined_value or obj == null_value or try get_slot(rt, state, obj, "kDecoder") != value_module.true_value) {
+        return throw_error(rt, state, "ERR_INVALID_THIS", &.{node_shared.text_value(rt, "TextDecoder")});
+    }
+}
+
+//
+// Calls validateObject(options, 'options', kValidateObjectAllowObjectsAndNull).
+//
+pub fn validate_options(rt: *Runtime, state: Value, options: Value) Thrown!void {
+    const allow = try node_shared.state_get(rt, state, "kValidateObjectAllowObjectsAndNull");
+    _ = try call_import(rt, state, "validateObject", &.{ options, node_shared.text_value(rt, "options"), allow });
+}
+
+//
+// Returns `options?.[name]`: undefined for null or undefined options, and otherwise the
+// property.
+//
+pub fn optional_property(rt: *Runtime, options: Value, name: []const u8) Thrown!Value {
+    if (options == undefined_value or options == null_value) {
+        return undefined_value;
+    }
+    return node_shared.property(rt, options, name);
+}
+
+//
+// new TextDecoder(encoding = 'utf-8', options = kEmptyObject): `${encoding}`, validateObject
+// of options, the encoding from its label or ERR_ENCODING_NOT_SUPPORTED, the flags from
+// options.fatal and options.ignoreBOM, the state under the decoder symbols in encoding.js's
+// order, and then the UTF-8 fast path, a single-byte decoder or the ICU converter.
 //
 pub fn construct_text_decoder(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     try node_shared.require_new(rt, call, "TextDecoder");
     const state = node_shared.state_of(call);
-    var label = argument(call, 0);
-    if (label == undefined_value) {
-        label = node_shared.text_value(rt, "utf-8");
-    }
-    const label_text = try node_shared.to_string_value(rt, label);
-    const encoding = try encoding_of_label(rt, label_text);
-    if (encoding == null) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_ENCODING_NOT_SUPPORTED");
-        const given = try node_shared.to_string_value(rt, label);
-        return node_shared.throw_node_error(rt, constructor, &.{given});
-    }
-    const options = argument(call, 1);
-    if (options != undefined_value and options != value_module.null_value) {
-        if (!node_shared.has_object_type(options)) {
-            const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
-            const name = node_shared.text_value(rt, "options");
-            const kind = node_shared.text_value(rt, "object");
-            return node_shared.throw_node_error(rt, constructor, &.{ name, kind, options });
-        }
-    }
     const constructor = try node_shared.state_get(rt, state, "TextDecoder");
     const fallback = try node_shared.property(rt, constructor, "prototype");
     const prototype = try node_shared.prototype_from_new_target(rt, call, fallback);
-    const made = object.create_object(rt, prototype);
-    const held = object.create_plain_object(rt);
-    const encoding_value = node_shared.text_value(rt, encoding.?);
-    node_shared.define_data(rt, held, "encoding", encoding_value, attribute.default_data);
-    try define_decoder_flag(rt, held, options, "fatal");
-    try define_decoder_flag(rt, held, options, "ignoreBOM");
-    const pending = try make_uint8_array(rt, 0);
-    node_shared.define_data(rt, held, "pending", pending, attribute.default_data);
-    node_shared.define_data(rt, held, "bomSeen", value_module.false_value, attribute.default_data);
-    const decoders = try node_shared.state_get(rt, state, "decoders");
-    _ = try node_shared.call_weak_map(rt, decoders, "set", &.{ made, held });
-    assert(value_module.is_object(made));
-    return made;
-}
-
-//
-// Defines flag `name` of a decoder's state from its options: Boolean(options[name]),
-// false when options is undefined or null, as the JavaScript read it with `?.`.
-//
-pub fn define_decoder_flag(
-    rt: *Runtime,
-    held: Value,
-    options: Value,
-    name: []const u8,
-) Thrown!void {
-    assert(name.len > 0);
-    assert(value_module.is_object(held));
-    var flag = value_module.false_value;
-    if (options != undefined_value and options != value_module.null_value) {
-        const given = try node_shared.property(rt, options, name);
-        flag = value_module.from_boolean(conversions.to_boolean(given));
+    const this = object.create_object(rt, prototype);
+    var encoding = argument(call, 0);
+    if (encoding == undefined_value) {
+        encoding = node_shared.text_value(rt, "utf-8");
     }
-    node_shared.define_data(rt, held, name, flag, attribute.default_data);
-}
-
-//
-// Returns the bytes of `input`, an ArrayBuffer, a SharedArrayBuffer or a view of one, as
-// a Uint8Array over the same bytes, or throws node's ERR_INVALID_ARG_TYPE for anything
-// else, with the message the JavaScript put on the error.
-//
-pub fn bytes_of(rt: *Runtime, state: Value, input: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    const array_buffer = try node_shared.read_global(rt, "ArrayBuffer");
-    const is_view = try node_shared.call_method(rt, array_buffer, "isView", &.{input});
-    const uint8_array = try node_shared.read_global(rt, "Uint8Array");
-    if (conversions.to_boolean(is_view)) {
-        const buffer = try node_shared.property(rt, input, "buffer");
-        const offset = try node_shared.property(rt, input, "byteOffset");
-        const length = try node_shared.property(rt, input, "byteLength");
-        const made = try function.construct(
-            rt,
-            uint8_array,
-            &.{ buffer, offset, length },
-            uint8_array,
-        );
-        assert(value_module.is_object(made));
-        return made;
+    var options = argument(call, 1);
+    encoding = try node_shared.to_string_value(rt, encoding);
+    if (options == undefined_value) {
+        options = object.create_object(rt, null_value);
     }
-    const is_buffer = try operators.instance_of(rt, input, array_buffer);
-    var is_shared = false;
-    const shared = node_shared.read_global(rt, "SharedArrayBuffer") catch blk: {
-        rt.pending_exception = undefined_value;
-        break :blk undefined_value;
+    try validate_options(rt, state, options);
+    const enc_name = try get_encoding_from_label(rt, encoding) orelse {
+        return throw_error(rt, state, "ERR_ENCODING_NOT_SUPPORTED", &.{encoding});
     };
-    if (shared != undefined_value and node_shared.is_function_value(rt, shared)) {
-        is_shared = try operators.instance_of(rt, input, shared);
+    const enc = node_shared.text_value(rt, enc_name);
+    var flags: u32 = 0;
+    if (options != null_value) {
+        if (conversions.to_boolean(try node_shared.property(rt, options, "fatal"))) {
+            flags |= converter_flags_fatal;
+        }
+        if (conversions.to_boolean(try node_shared.property(rt, options, "ignoreBOM"))) {
+            flags |= converter_flags_ignore_bom;
+        }
     }
-    if (is_buffer or is_shared) {
-        const made = try function.construct(rt, uint8_array, &.{input}, uint8_array);
-        assert(value_module.is_object(made));
-        return made;
+    try set_slot(rt, state, this, "kDecoder", value_module.true_value);
+    try set_slot(rt, state, this, "kFlags", value_module.from_number(@floatFromInt(flags)));
+    try set_slot(rt, state, this, "kEncoding", enc);
+    const ignore_bom = conversions.to_boolean(try optional_property(rt, options, "ignoreBOM"));
+    try set_slot(rt, state, this, "kIgnoreBOM", value_module.from_boolean(ignore_bom));
+    const fatal = conversions.to_boolean(try optional_property(rt, options, "fatal"));
+    try set_slot(rt, state, this, "kFatal", value_module.from_boolean(fatal));
+    try set_slot(rt, state, this, "kUTF8FastPath", value_module.false_value);
+    try set_slot(rt, state, this, "kHandle", undefined_value);
+    try set_slot(rt, state, this, "kSingleByte", undefined_value);
+    try set_slot(rt, state, this, "kChunk", null_value);
+    if (std.mem.eql(u8, enc_name, "utf-8")) {
+        try set_slot(rt, state, this, "kUTF8FastPath", value_module.true_value);
+        try set_slot(rt, state, this, "kBOMSeen", value_module.false_value);
+    } else if (conversions.to_boolean(try call_import(rt, state, "isSinglebyteEncoding", &.{enc}))) {
+        const decoder = try call_import(rt, state, "createSinglebyteDecoder", &.{ enc, try get_slot(rt, state, this, "kFatal") });
+        try set_slot(rt, state, this, "kSingleByte", decoder);
+    } else {
+        try prepare_converter(rt, state, this);
     }
-    const constructor = try node_shared.state_get(rt, state, "ERR_INVALID_ARG_TYPE");
-    const name = node_shared.text_value(rt, "list");
+    return this;
+}
+
+//
+// #prepareConverter(): with ICU, the converter of this[kEncoding], gbk taking gb18030's
+// decoder as the Encoding Standard says, made with this[kFlags], or
+// ERR_ENCODING_NOT_SUPPORTED when ICU opens none.
+//
+pub fn prepare_converter(rt: *Runtime, state: Value, this: Value) Thrown!void {
+    var icu_encoding = try get_slot(rt, state, this, "kEncoding");
+    if (value_module.is_string(icu_encoding) and string.equals_latin1(rt, icu_encoding, "gbk")) {
+        icu_encoding = node_shared.text_value(rt, "gb18030");
+    }
+    const flags = try conversions.to_uint32(rt, try get_slot(rt, state, this, "kFlags"));
+    const label = try label_bytes(rt, try node_shared.to_string_value(rt, icu_encoding));
+    defer runtime_state.system_allocator(rt).free(label);
+    const converters = try node_shared.state_get(rt, state, "converters");
+    const converter_prototype = try node_shared.state_get(rt, state, "Converter");
+    const handle = try node_i18n.get_converter(rt, converters, converter_prototype, label, flags);
+    if (handle == undefined_value) {
+        return throw_error(rt, state, "ERR_ENCODING_NOT_SUPPORTED", &.{try get_slot(rt, state, this, "kEncoding")});
+    }
+    try set_slot(rt, state, this, "kHandle", handle);
+}
+
+//
+// Returns the UTF-8 of a string, as node's C++ reads a label with Utf8Value, for the
+// caller to free.
+//
+pub fn label_bytes(rt: *Runtime, text: Value) Thrown![]u8 {
+    const gpa = runtime_state.system_allocator(rt);
+    var out: std.ArrayList(u8) = .empty;
+    string.append_utf8(rt, &out, gpa, text, false) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+    return out.toOwnedSlice(gpa) catch {
+        runtime_state.fatal(rt, "Fatal: the runtime ran out of memory.");
+    };
+}
+
+//
+// Constructs a FastBuffer with `arguments`, returning `empty` when that throws, as
+// parseInput's try and catch do.
+//
+pub fn fast_buffer_or_empty(rt: *Runtime, state: Value, arguments: []const Value) Thrown!Value {
+    const fast_buffer = try node_shared.state_get(rt, state, "FastBuffer");
+    return function.construct(rt, fast_buffer, arguments, fast_buffer) catch |caught| {
+        if (caught != error.Thrown) {
+            return caught;
+        }
+        rt.pending_exception = undefined_value;
+        return node_shared.state_get(rt, state, "empty");
+    };
+}
+
+//
+// parseInput(input): a FastBuffer over an ArrayBuffer or SharedArrayBuffer, or over the
+// bytes an ArrayBufferView sees, the empty FastBuffer when making it throws, and
+// ERR_INVALID_ARG_TYPE for anything else.
+//
+pub fn parse_input(rt: *Runtime, state: Value, input: Value) Thrown!Value {
+    if (conversions.to_boolean(try call_import(rt, state, "isAnyArrayBuffer", &.{input}))) {
+        return fast_buffer_or_empty(rt, state, &.{input});
+    }
+    if (conversions.to_boolean(try call_import(rt, state, "isArrayBufferView", &.{input}))) {
+        const parts = blk: {
+            const buffer = node_shared.property(rt, input, "buffer") catch break :blk null;
+            const offset = node_shared.property(rt, input, "byteOffset") catch break :blk null;
+            const length = node_shared.property(rt, input, "byteLength") catch break :blk null;
+            break :blk [3]Value{ buffer, offset, length };
+        };
+        if (parts) |given| {
+            return fast_buffer_or_empty(rt, state, &given);
+        }
+        rt.pending_exception = undefined_value;
+        return node_shared.state_get(rt, state, "empty");
+    }
     const kinds = node_shared.make_array(rt);
-    _ = try node_shared.array_push(rt, kinds, node_shared.text_value(rt, "SharedArrayBuffer"));
     _ = try node_shared.array_push(rt, kinds, node_shared.text_value(rt, "ArrayBuffer"));
     _ = try node_shared.array_push(rt, kinds, node_shared.text_value(rt, "ArrayBufferView"));
-    const error_value = try node_shared.make_node_error(rt, constructor, &.{ name, kinds, input });
-    const message = node_shared.text_value(
-        rt,
-        "The \"list\" argument must be an instance of SharedArrayBuffer, ArrayBuffer or " ++
-            "ArrayBufferView.",
-    );
-    try node_shared.set_property(rt, error_value, "message", message);
-    return runtime_state.throw_value(rt, error_value);
+    return throw_error(rt, state, "ERR_INVALID_ARG_TYPE", &.{ node_shared.text_value(rt, "input"), kinds, input });
 }
 
 //
-// Joins the code points in `points`, an array of numbers the decoders made, into a
-// string, in pieces small enough to pass as arguments, as the JavaScript joined them
-// through String.fromCodePoint.
+// Returns `value.length` as a whole number, for the FastBuffers decode works on.
 //
-pub fn string_of_points(rt: *Runtime, points: Value) Thrown!Value {
-    assert(value_module.is_object(points));
-    const length = try node_shared.array_length(rt, points);
-    var text = node_shared.text_value(rt, "");
-    var start: u64 = 0;
-    while (start < length) {
-        var end = start + 8192;
-        if (end > length) {
-            end = length;
-        }
-        const piece = try string_of_piece(rt, points, start, end);
-        text = try string.concat(rt, text, piece);
-        start = end;
+pub fn length_of(rt: *Runtime, value: Value) Thrown!f64 {
+    return conversions.to_number(rt, try node_shared.property(rt, value, "length"));
+}
+
+//
+// Calls `target.subarray(...numbers)`.
+//
+pub fn subarray(rt: *Runtime, target: Value, numbers: []const f64) Thrown!Value {
+    var arguments: [2]Value = undefined;
+    for (numbers, 0..) |number, at| {
+        arguments[at] = value_module.from_number(number);
     }
-    assert(value_module.is_string(text));
-    return text;
+    return node_shared.call_method(rt, target, "subarray", arguments[0..numbers.len]);
 }
 
 //
-// Returns the string of the code points in `points` from `start` to `end`, through
-// String.fromCodePoint read from the global String, as the JavaScript called it.
+// Calls the binding's decodeUTF8(input, ignoreBom, fatal), which counts a flag only when
+// it is true itself, as V8's IsTrue checks.
 //
-pub fn string_of_piece(rt: *Runtime, points: Value, start: u64, end: u64) Thrown!Value {
-    assert(start <= end);
-    assert(value_module.is_object(points));
-    const gpa = runtime_state.system_allocator(rt);
-    var arguments: std.ArrayList(Value) = .empty;
-    defer arguments.deinit(gpa);
-    var index = start;
-    while (index < end) : (index += 1) {
-        const point = try node_shared.array_at(rt, points, index);
-        arguments.append(gpa, point) catch {
-            return throw_out_of_memory(rt);
-        };
-    }
-    const string_constructor = try node_shared.read_global(rt, "String");
-    const from_code_point = try node_shared.property(rt, string_constructor, "fromCodePoint");
-    const made = try function.call(rt, from_code_point, string_constructor, arguments.items);
-    assert(value_module.is_string(made));
-    return made;
+pub fn decode_utf8_call(rt: *Runtime, input: Value, ignore_bom: Value, fatal: Value) Thrown!Value {
+    return node_encoding_binding.decode_utf8(rt, input, ignore_bom == value_module.true_value, fatal == value_module.true_value);
 }
 
 //
-// Throws a RangeError for an allocation the runtime could not make, as a JavaScript
-// operation that runs out of memory throws.
+// decode(input = empty, options = kEmptyObject): validateDecoder, validateObject of
+// options, then the single-byte decoder, the UTF-8 fast path with its streamed tail of
+// unfinished bytes, or the ICU converter, flushed unless options.stream.
 //
-pub fn throw_out_of_memory(rt: *Runtime) Thrown {
-    const constructor = runtime_state.intrinsic(rt, .range_error_constructor);
-    assert(value_module.is_object(constructor));
-    const message = node_shared.text_value(rt, "Out of memory");
-    const made = function.construct(rt, constructor, &.{message}, constructor) catch {
-        return error.Thrown;
-    };
-    return runtime_state.throw_value(rt, made);
-}
-
-//
-// The code points a decoder made and how many bytes at the end start a character more
-// bytes may finish, when the decode is streamed.
-//
-pub const Decoded = struct {
-    points: Value,
-    pending: u64,
-};
-
-//
-// Reads byte `index` of the Uint8Array `bytes` as a number.
-//
-pub fn byte_at(rt: *Runtime, bytes: Value, index: u64) Thrown!u32 {
-    assert(value_module.is_object(bytes));
-    const byte = try node_shared.array_at(rt, bytes, index);
-    const number = value_module.to_number_unchecked(byte);
-    assert(number >= 0 and number <= 255);
-    return @intFromFloat(number);
-}
-
-//
-// Decodes UTF-8 `bytes` into code points, each ill-formed sequence as U+FFFD as the
-// Encoding Standard says, and returns them with how many bytes at the end start a
-// character that more bytes may finish, when `stream` is set. Throws node's
-// ERR_ENCODING_INVALID_ENCODED_DATA for an ill-formed sequence when `fatal` is set.
-//
-pub fn decode_utf8(
-    rt: *Runtime,
-    state: Value,
-    bytes: Value,
-    stream: bool,
-    fatal: bool,
-) Thrown!Decoded {
-    assert(value_module.is_object(bytes));
-    const points = node_shared.make_array(rt);
-    const length = try node_shared.array_length(rt, bytes);
-    var index: u64 = 0;
-    while (index < length) {
-        const lead = try byte_at(rt, bytes, index);
-        if (lead < 0x80) {
-            const lead_value = value_module.from_number(@floatFromInt(lead));
-            _ = try node_shared.array_push(rt, points, lead_value);
-            index += 1;
-            continue;
-        }
-        const sequence = utf8_sequence(lead);
-        if (sequence.needed == 0) {
-            if (fatal) {
-                return throw_invalid_encoded_data(rt, state, "utf-8");
-            }
-            _ = try node_shared.array_push(rt, points, value_module.from_number(0xfffd));
-            index += 1;
-            continue;
-        }
-        const read = try read_utf8_continuation(rt, bytes, index, sequence, stream);
-        if (read.pending > 0) {
-            return .{ .points = points, .pending = read.pending };
-        }
-        if (!read.valid) {
-            if (fatal) {
-                return throw_invalid_encoded_data(rt, state, "utf-8");
-            }
-            _ = try node_shared.array_push(rt, points, value_module.from_number(0xfffd));
-            index += 1 + read.seen;
-            continue;
-        }
-        const point = value_module.from_number(@floatFromInt(read.point));
-        _ = try node_shared.array_push(rt, points, point);
-        index += 1 + sequence.needed;
-    }
-    return .{ .points = points, .pending = 0 };
-}
-
-//
-// What a UTF-8 lead byte starts: how many continuation bytes follow, the code point bits
-// the lead holds, and the range the first continuation byte must fall in. A needed count
-// of 0 means the byte starts no sequence.
-//
-pub const Utf8Sequence = struct {
-    needed: u64,
-    point: u32,
-    lower: u32,
-    upper: u32,
-};
-
-//
-// Returns the sequence lead byte `lead` starts, or a needed count of 0 when it starts
-// none, as the Encoding Standard's UTF-8 decoder reads it.
-//
-pub fn utf8_sequence(lead: u32) Utf8Sequence {
-    assert(lead >= 0x80 and lead <= 0xff);
-    if (lead >= 0xc2 and lead <= 0xdf) {
-        return .{ .needed = 1, .point = lead & 0x1f, .lower = 0x80, .upper = 0xbf };
-    }
-    if (lead >= 0xe0 and lead <= 0xef) {
-        var lower: u32 = 0x80;
-        var upper: u32 = 0xbf;
-        if (lead == 0xe0) {
-            lower = 0xa0;
-        }
-        if (lead == 0xed) {
-            upper = 0x9f;
-        }
-        return .{ .needed = 2, .point = lead & 0x0f, .lower = lower, .upper = upper };
-    }
-    if (lead >= 0xf0 and lead <= 0xf4) {
-        var lower: u32 = 0x80;
-        var upper: u32 = 0xbf;
-        if (lead == 0xf0) {
-            lower = 0x90;
-        }
-        if (lead == 0xf4) {
-            upper = 0x8f;
-        }
-        return .{ .needed = 3, .point = lead & 0x07, .lower = lower, .upper = upper };
-    }
-    return .{ .needed = 0, .point = 0, .lower = 0x80, .upper = 0xbf };
-}
-
-//
-// What reading the continuation bytes of a UTF-8 sequence gave: whether they were all
-// there and in range, the code point they make, how many were read before one was
-// missing or out of range, and how many bytes a streamed decode keeps for more bytes.
-//
-pub const Continuation = struct {
-    valid: bool,
-    point: u32,
-    seen: u64,
-    pending: u64,
-};
-
-//
-// Reads the continuation bytes of the sequence at `index` of `bytes`, as the Encoding
-// Standard's decoder does: a byte out of its range ends the sequence ill-formed, and
-// running out of bytes keeps the whole sequence pending when `stream` is set.
-//
-pub fn read_utf8_continuation(
-    rt: *Runtime,
-    bytes: Value,
-    index: u64,
-    sequence: Utf8Sequence,
-    stream: bool,
-) Thrown!Continuation {
-    assert(sequence.needed >= 1 and sequence.needed <= 3);
-    assert(value_module.is_object(bytes));
-    const length = try node_shared.array_length(rt, bytes);
-    var point = sequence.point;
-    var lower = sequence.lower;
-    var upper = sequence.upper;
-    var seen: u64 = 0;
-    while (seen < sequence.needed) {
-        const at = index + 1 + seen;
-        if (at >= length) {
-            if (stream) {
-                return .{
-                    .valid = false,
-                    .point = point,
-                    .seen = seen,
-                    .pending = length - index,
-                };
-            }
-            return .{ .valid = false, .point = point, .seen = seen, .pending = 0 };
-        }
-        const byte = try byte_at(rt, bytes, at);
-        if (byte < lower or byte > upper) {
-            return .{ .valid = false, .point = point, .seen = seen, .pending = 0 };
-        }
-        lower = 0x80;
-        upper = 0xbf;
-        point = (point << 6) | (byte & 0x3f);
-        seen += 1;
-    }
-    return .{ .valid = true, .point = point, .seen = seen, .pending = 0 };
-}
-
-//
-// Decodes UTF-16LE `bytes` into code points, a lone surrogate as U+FFFD, keeping an odd
-// byte or a high surrogate at the end for more bytes when `stream` is set. Throws node's
-// ERR_ENCODING_INVALID_ENCODED_DATA for a lone surrogate or an odd byte when `fatal` is
-// set.
-//
-pub fn decode_utf16(
-    rt: *Runtime,
-    state: Value,
-    bytes: Value,
-    stream: bool,
-    fatal: bool,
-) Thrown!Decoded {
-    assert(value_module.is_object(bytes));
-    const points = node_shared.make_array(rt);
-    const length = try node_shared.array_length(rt, bytes);
-    var index: u64 = 0;
-    while (index + 1 < length) {
-        const unit = try utf16_unit_at(rt, bytes, index);
-        if (unit >= 0xd800 and unit <= 0xdbff) {
-            if (index + 3 < length) {
-                const next = try utf16_unit_at(rt, bytes, index + 2);
-                if (next >= 0xdc00 and next <= 0xdfff) {
-                    const point = 0x10000 + ((unit - 0xd800) << 10) + (next - 0xdc00);
-                    const value = value_module.from_number(@floatFromInt(point));
-                    _ = try node_shared.array_push(rt, points, value);
-                    index += 4;
-                    continue;
-                }
-            } else if (stream) {
-                return .{ .points = points, .pending = length - index };
-            }
-        }
-        if (unit >= 0xd800 and unit <= 0xdfff) {
-            if (fatal) {
-                return throw_invalid_encoded_data(rt, state, "utf-16le");
-            }
-            _ = try node_shared.array_push(rt, points, value_module.from_number(0xfffd));
-        } else {
-            const value = value_module.from_number(@floatFromInt(unit));
-            _ = try node_shared.array_push(rt, points, value);
-        }
-        index += 2;
-    }
-    if (index < length) {
-        if (stream) {
-            return .{ .points = points, .pending = length - index };
-        }
-        if (fatal) {
-            return throw_invalid_encoded_data(rt, state, "utf-16le");
-        }
-        _ = try node_shared.array_push(rt, points, value_module.from_number(0xfffd));
-    }
-    return .{ .points = points, .pending = 0 };
-}
-
-//
-// Reads the UTF-16LE unit at byte `index` of `bytes`.
-//
-pub fn utf16_unit_at(rt: *Runtime, bytes: Value, index: u64) Thrown!u32 {
-    assert(value_module.is_object(bytes));
-    const low = try byte_at(rt, bytes, index);
-    const high = try byte_at(rt, bytes, index + 1);
-    const unit = low | (high << 8);
-    assert(unit <= 0xffff);
-    return unit;
-}
-
-//
-// Decodes windows-1252 `bytes` into code points, bytes 0x80 to 0x9f as the characters
-// windows-1252 gives them.
-//
-pub fn decode_windows_1252(rt: *Runtime, bytes: Value) Thrown!Value {
-    assert(value_module.is_object(bytes));
-    const points = node_shared.make_array(rt);
-    const length = try node_shared.array_length(rt, bytes);
-    var index: u64 = 0;
-    while (index < length) : (index += 1) {
-        const byte = try byte_at(rt, bytes, index);
-        var point: u32 = byte;
-        if (byte >= 0x80 and byte <= 0x9f) {
-            point = windows_1252_high[byte - 0x80];
-        }
-        _ = try node_shared.array_push(rt, points, value_module.from_number(@floatFromInt(point)));
-    }
-    assert(value_module.is_object(points));
-    return points;
-}
-
-//
-// Throws node's ERR_ENCODING_INVALID_ENCODED_DATA for `encoding`, as a fatal decode does
-// for ill-formed data.
-//
-pub fn throw_invalid_encoded_data(rt: *Runtime, state: Value, encoding: []const u8) Thrown {
-    assert(encoding.len > 0);
-    const constructor = try node_shared.state_get(rt, state, "ERR_ENCODING_INVALID_ENCODED_DATA");
-    const name = node_shared.text_value(rt, encoding);
-    return node_shared.throw_node_error(rt, constructor, &.{name});
-}
-
-//
-// decode(input, options): the string of the bytes in `input` in the decoder's encoding,
-// keeping an unfinished character for the next call when options.stream is set, and
-// leaving out a leading byte order mark unless ignoreBOM is set. With no input it decodes
-// no bytes, which ends a streamed decode.
-//
-pub fn decode(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+pub fn decode_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
-    const held = try decoder_state_of(rt, state, call.this);
-    const options = argument(call, 1);
-    var stream = false;
-    if (options != undefined_value and options != value_module.null_value) {
-        const given = try node_shared.property(rt, options, "stream");
-        stream = conversions.to_boolean(given);
+    const this = call.this;
+    var input = argument(call, 0);
+    if (input == undefined_value) {
+        input = try node_shared.state_get(rt, state, "empty");
     }
-    const input = argument(call, 0);
-    var bytes = try make_uint8_array(rt, 0);
-    if (input != undefined_value) {
-        bytes = try bytes_of(rt, state, input);
+    var options = argument(call, 1);
+    if (options == undefined_value) {
+        options = object.create_object(rt, null_value);
     }
-    const pending = try node_shared.property(rt, held, "pending");
-    const pending_length = try node_shared.array_length(rt, pending);
-    if (pending_length > 0) {
-        bytes = try join_bytes(rt, pending, bytes);
+    try validate_decoder(rt, state, this);
+    try validate_options(rt, state, options);
+    const single_byte = try get_slot(rt, state, this, "kSingleByte");
+    if (conversions.to_boolean(single_byte)) {
+        const parsed = try parse_input(rt, state, input);
+        return function.call(rt, single_byte, undefined_value, &.{parsed});
     }
-    const encoding = try node_shared.property(rt, held, "encoding");
-    const fatal_value = try node_shared.property(rt, held, "fatal");
-    const fatal = conversions.to_boolean(fatal_value);
-    var decoded: Decoded = undefined;
-    if (string.equals_latin1(rt, encoding, "windows-1252")) {
-        decoded = .{ .points = try decode_windows_1252(rt, bytes), .pending = 0 };
-    } else if (string.equals_latin1(rt, encoding, "utf-8")) {
-        decoded = try decode_utf8(rt, state, bytes, stream, fatal);
-    } else {
-        decoded = try decode_utf16(rt, state, bytes, stream, fatal);
+    const stream = try optional_property(rt, options, "stream");
+    if (conversions.to_boolean(try get_slot(rt, state, this, "kUTF8FastPath"))) {
+        return decode_utf8_fast_path(rt, state, this, input, conversions.to_boolean(stream));
     }
-    const byte_length = try node_shared.array_length(rt, bytes);
-    const kept = try slice_bytes(rt, bytes, byte_length - decoded.pending);
-    try node_shared.set_property(rt, held, "pending", kept);
-    try drop_byte_order_mark(rt, held, encoding, decoded.points);
+    const flags: u32 = if (conversions.to_boolean(stream)) 0 else converter_flags_flush;
+    const handle = try get_slot(rt, state, this, "kHandle");
+    const encoding = try get_slot(rt, state, this, "kEncoding");
+    const converters = try node_shared.state_get(rt, state, "converters");
+    const name = try label_bytes(rt, try node_shared.to_string_value(rt, encoding));
+    defer runtime_state.system_allocator(rt).free(name);
+    return node_i18n.decode(rt, converters, handle, input, flags, name);
+}
+
+//
+// decode's UTF-8 fast path, as encoding.js writes it: a decode with no stream and no
+// tail left is decodeUTF8 of the input; otherwise the tail kept in [kChunk] is merged with
+// the start of the input, the unfinished bytes at the end of a streamed input are kept as
+// the new tail, and the two parts are decoded, with the BOM seen once a streamed decode
+// succeeds and the tail dropped when it throws.
+//
+pub fn decode_utf8_fast_path(rt: *Runtime, state: Value, this: Value, input: Value, stream: bool) Thrown!Value {
+    const chunk = try get_slot(rt, state, this, "kChunk");
+    const ignore_bom_flag = try get_slot(rt, state, this, "kIgnoreBOM");
+    const ignore_bom = if (conversions.to_boolean(ignore_bom_flag)) ignore_bom_flag else try get_slot(rt, state, this, "kBOMSeen");
     if (!stream) {
-        try node_shared.set_property(rt, held, "bomSeen", value_module.false_value);
-        try node_shared.set_property(rt, held, "pending", try make_uint8_array(rt, 0));
+        try set_slot(rt, state, this, "kBOMSeen", value_module.false_value);
+        if (!conversions.to_boolean(chunk)) {
+            return decode_utf8_call(rt, input, ignore_bom, try get_slot(rt, state, this, "kFatal"));
+        }
     }
-    return string_of_points(rt, decoded.points);
+    var u = try parse_input(rt, state, input);
+    if (try length_of(rt, u) == 0 and stream) {
+        return node_shared.text_value(rt, "");
+    }
+    var prefix = undefined_value;
+    if (conversions.to_boolean(chunk)) {
+        const merged = try call_import(rt, state, "mergePrefixUtf8", &.{ u, try get_slot(rt, state, this, "kChunk") });
+        if (try length_of(rt, u) < 3) {
+            u = merged;
+        } else {
+            prefix = merged;
+            const add = try length_of(rt, prefix) - try length_of(rt, try get_slot(rt, state, this, "kChunk"));
+            if (add > 0) {
+                u = try subarray(rt, u, &.{add});
+            }
+        }
+        try set_slot(rt, state, this, "kChunk", null_value);
+    }
+    if (stream) {
+        const trail_value = try call_import(rt, state, "unfinishedBytesUtf8", &.{ u, try node_shared.property(rt, u, "length") });
+        const trail = value_module.to_number_unchecked(trail_value);
+        if (trail > 0) {
+            const fast_buffer = try node_shared.state_get(rt, state, "FastBuffer");
+            const tail = try subarray(rt, u, &.{-trail});
+            try set_slot(rt, state, this, "kChunk", try function.construct(rt, fast_buffer, &.{tail}, fast_buffer));
+            if (!conversions.to_boolean(prefix) and trail == try length_of(rt, u)) {
+                return node_shared.text_value(rt, "");
+            }
+            u = try subarray(rt, u, &.{ 0, -trail });
+        }
+    }
+    const res = decode_parts(rt, state, this, prefix, u, ignore_bom) catch |caught| {
+        if (caught == error.Thrown) {
+            const thrown = rt.pending_exception;
+            rt.pending_exception = undefined_value;
+            try set_slot(rt, state, this, "kChunk", null_value);
+            return runtime_state.throw_value(rt, thrown);
+        }
+        return caught;
+    };
+    if (stream) {
+        try set_slot(rt, state, this, "kBOMSeen", value_module.true_value);
+    }
+    return res;
 }
 
 //
-// Joins two Uint8Arrays into one holding the bytes of both, as the JavaScript joined a
-// streamed decode's pending bytes to the new input's.
+// `(prefix ? decodeUTF8(prefix, ignoreBom, this[kFatal]) : '') + decodeUTF8(u, ignoreBom ||
+// prefix, this[kFatal])`.
 //
-pub fn join_bytes(rt: *Runtime, first: Value, second: Value) Thrown!Value {
-    assert(value_module.is_object(first));
-    assert(value_module.is_object(second));
-    const first_length = try node_shared.array_length(rt, first);
-    const second_length = try node_shared.array_length(rt, second);
-    const joined = try make_uint8_array(rt, first_length + second_length);
-    _ = try node_shared.call_method(rt, joined, "set", &.{first});
-    const offset = value_module.from_number(@floatFromInt(first_length));
-    _ = try node_shared.call_method(rt, joined, "set", &.{ second, offset });
-    assert(value_module.is_object(joined));
-    return joined;
+pub fn decode_parts(rt: *Runtime, state: Value, this: Value, prefix: Value, u: Value, ignore_bom: Value) Thrown!Value {
+    var first = node_shared.text_value(rt, "");
+    if (conversions.to_boolean(prefix)) {
+        first = try decode_utf8_call(rt, prefix, ignore_bom, try get_slot(rt, state, this, "kFatal"));
+    }
+    const second_ignore = if (conversions.to_boolean(ignore_bom)) ignore_bom else prefix;
+    const second = try decode_utf8_call(rt, u, second_ignore, try get_slot(rt, state, this, "kFatal"));
+    return string.concat(rt, first, second);
 }
 
 //
-// Returns the bytes of `bytes` from `start` to its end, as slice(start) gives, for the
-// bytes a streamed decode keeps pending.
-//
-pub fn slice_bytes(rt: *Runtime, bytes: Value, start: u64) Thrown!Value {
-    assert(value_module.is_object(bytes));
-    const length = try node_shared.array_length(rt, bytes);
-    assert(start <= length);
-    const from = value_module.from_number(@floatFromInt(start));
-    return node_shared.call_method(rt, bytes, "slice", &.{from});
-}
-
-//
-// Leaves out a leading byte order mark from the code points a decode made, once per
-// streamed decode and never for windows-1252 or when ignoreBOM is set, as the JavaScript
-// did with its bomSeen flag.
-//
-pub fn drop_byte_order_mark(
-    rt: *Runtime,
-    held: Value,
-    encoding: Value,
-    points: Value,
-) Thrown!void {
-    assert(value_module.is_object(held));
-    assert(value_module.is_object(points));
-    const ignore = try node_shared.property(rt, held, "ignoreBOM");
-    const seen = try node_shared.property(rt, held, "bomSeen");
-    if (conversions.to_boolean(ignore) or conversions.to_boolean(seen)) {
-        return;
-    }
-    if (try node_shared.array_length(rt, points) == 0) {
-        return;
-    }
-    const first = try node_shared.array_at(rt, points, 0);
-    const is_mark = value_module.to_number_unchecked(first) == 0xfeff;
-    const is_windows = string.equals_latin1(rt, encoding, "windows-1252");
-    if (is_mark and !is_windows) {
-        _ = try node_shared.array_remove_at(rt, points, 0);
-    }
-    try node_shared.set_property(rt, held, "bomSeen", value_module.true_value);
-}
-
-//
-// Returns the encoding of the TextDecoder `this` is.
+// get encoding(): validateDecoder, then this[kEncoding].
 //
 pub fn decoder_encoding_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return decoder_field(rt, call, "encoding");
+    const state = node_shared.state_of(call);
+    try validate_decoder(rt, state, call.this);
+    return get_slot(rt, state, call.this, "kEncoding");
 }
 
 //
-// Returns whether the TextDecoder `this` is throws on ill-formed data.
+// Returns whether `(this[kFlags] & flag) === flag`, after validateDecoder.
+//
+pub fn flag_set(rt: *Runtime, call: *const NativeCall, flag: u32) Thrown!Value {
+    const state = node_shared.state_of(call);
+    try validate_decoder(rt, state, call.this);
+    const flags = try conversions.to_int32(rt, try get_slot(rt, state, call.this, "kFlags"));
+    const masked: i32 = flags & @as(i32, @intCast(flag));
+    return value_module.from_boolean(masked == @as(i32, @intCast(flag)));
+}
+
+//
+// get fatal(): whether this[kFlags] has CONVERTER_FLAGS_FATAL.
 //
 pub fn fatal_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return decoder_field(rt, call, "fatal");
+    return flag_set(rt, call, converter_flags_fatal);
 }
 
 //
-// Returns whether the TextDecoder `this` is keeps a leading byte order mark.
+// get ignoreBOM(): whether this[kFlags] has CONVERTER_FLAGS_IGNORE_BOM.
 //
 pub fn ignore_bom_getter(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    return decoder_field(rt, call, "ignoreBOM");
+    return flag_set(rt, call, converter_flags_ignore_bom);
 }
 
 //
-// Returns field `name` of the state of the TextDecoder `this` is, for the getters that
-// read one field each.
+// TextDecoder's [inspect](depth, opts): validateDecoder, `this` for a negative number
+// depth, and otherwise the name of this's constructor, or TextDecoder's, and inspect of an
+// object holding encoding, fatal and ignoreBOM, with [kFlags] and [kHandle] when
+// opts.showHidden.
 //
-pub fn decoder_field(rt: *Runtime, call: *const NativeCall, name: []const u8) Thrown!Value {
-    assert(name.len > 0);
+pub fn decoder_inspect_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const state = node_shared.state_of(call);
-    const held = try decoder_state_of(rt, state, call.this);
-    return node_shared.property(rt, held, name);
+    const this = call.this;
+    try validate_decoder(rt, state, this);
+    const depth = argument(call, 0);
+    if (value_module.is_number(depth) and value_module.to_number_unchecked(depth) < 0) {
+        return this;
+    }
+    var constructor = try get_constructor_of(rt, this);
+    if (!conversions.to_boolean(constructor)) {
+        constructor = try node_shared.state_get(rt, state, "TextDecoder");
+    }
+    const obj = inspect_holder(rt, constructor);
+    try node_shared.set_property(rt, obj, "encoding", try node_shared.property(rt, this, "encoding"));
+    try node_shared.set_property(rt, obj, "fatal", try node_shared.property(rt, this, "fatal"));
+    try node_shared.set_property(rt, obj, "ignoreBOM", try node_shared.property(rt, this, "ignoreBOM"));
+    const opts = argument(call, 1);
+    if (conversions.to_boolean(try node_shared.property(rt, opts, "showHidden"))) {
+        const flags_key = try node_shared.state_get(rt, state, "kFlags");
+        try set_key(rt, obj, flags_key, try get_key(rt, this, flags_key));
+        const handle_key = try node_shared.state_get(rt, state, "kHandle");
+        try set_key(rt, obj, handle_key, try get_key(rt, this, handle_key));
+    }
+    const shown = try call_import(rt, state, "inspect", &.{obj});
+    const name = try node_shared.to_string_value(rt, try node_shared.property(rt, constructor, "name"));
+    const shown_text = try node_shared.to_string_value(rt, shown);
+    return string.concat(rt, try string.concat(rt, name, node_shared.text_value(rt, " ")), shown_text);
 }
 
 //
-// Returns whether `unit` is ASCII whitespace, which a forgiving-base64 string may hold
-// besides the alphabet.
+// getUtf8Decoder(): the TextDecoder for UTF-8 with the default options that node's
+// internal modules share, made the first time it is asked for.
 //
-pub fn is_ascii_whitespace(unit: u16) bool {
-    return switch (unit) {
-        0x09, 0x0a, 0x0c, 0x0d, 0x20 => true,
-        else => false,
-    };
-}
-
-//
-// Makes the DOMException atob and btoa throw for a character they cannot take, an
-// InvalidCharacterError with node's message.
-//
-pub fn invalid_character_error(rt: *Runtime, state: Value) Thrown!Value {
-    assert(value_module.is_object(state));
-    const dom_exception = try node_shared.state_get(rt, state, "DOMException");
-    const message = node_shared.text_value(rt, "Invalid character");
-    const name = node_shared.text_value(rt, "InvalidCharacterError");
-    return node_shared.make_node_error(rt, dom_exception, &.{ message, name });
-}
-
-//
-// btoa(input): the base64 of `input`, a string of bytes, as node's forgiving btoa gives
-// it. A character above U+00FF throws an InvalidCharacterError, and no argument throws
-// node's ERR_MISSING_ARGS.
-//
-pub fn btoa(rt: *Runtime, call: *const NativeCall) Thrown!Value {
+pub fn get_utf8_decoder_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
     const state = node_shared.state_of(call);
-    if (call.arguments.len == 0) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_MISSING_ARGS");
-        const name = node_shared.text_value(rt, "input");
-        return node_shared.throw_node_error(rt, constructor, &.{name});
+    var decoder = try node_shared.state_get(rt, state, "utf8Decoder");
+    if (decoder == undefined_value or decoder == null_value) {
+        const constructor = try node_shared.state_get(rt, state, "TextDecoder");
+        decoder = try function.construct(rt, constructor, &.{}, constructor);
+        node_shared.state_set(rt, state, "utf8Decoder", decoder);
     }
-    const text = try node_shared.to_string_value(rt, argument(call, 0));
-    const units = string.units_of(rt, text);
-    const length = string.units_length(units);
-    const gpa = runtime_state.system_allocator(rt);
-    var result: std.ArrayList(u8) = .empty;
-    defer result.deinit(gpa);
-    var index: u64 = 0;
-    while (index < length) : (index += 3) {
-        const word = try base64_word(rt, state, units, index, length);
-        const count = @min(@as(u64, 3), length - index);
-        append_base64_group(&result, gpa, word, count) catch {
-            return throw_out_of_memory(rt);
-        };
-    }
-    const encoded = string.string_from_latin1(rt, result.items);
-    assert(value_module.is_string(encoded));
-    return node_shared.finish_construct(made, encoded);
-}
-
-//
-// Returns the three bytes at `index` of `units` as one word for btoa, the bytes past the
-// end of the string as 0, throwing an InvalidCharacterError for a character above
-// U+00FF, as the JavaScript checked each of the three codes.
-//
-pub fn base64_word(
-    rt: *Runtime,
-    state: Value,
-    units: string.Units,
-    index: u64,
-    length: u64,
-) Thrown!u32 {
-    assert(index < length);
-    assert(value_module.is_object(state));
-    var codes = [_]u32{ 0, 0, 0 };
-    var at: u64 = 0;
-    while (at < 3) : (at += 1) {
-        if (index + at < length) {
-            codes[@intCast(at)] = string.unit_at(units, @intCast(index + at));
-        } else if (index + at == length) {
-            codes[@intCast(at)] = 0;
-        }
-        if (index + at < length and codes[@intCast(at)] > 0xff) {
-            const error_value = try invalid_character_error(rt, state);
-            return runtime_state.throw_value(rt, error_value);
-        }
-    }
-    const count = @min(@as(u64, 3), length - index);
-    var word: u32 = codes[0] << 16;
-    if (count > 1) {
-        word |= codes[1] << 8;
-    }
-    if (count > 2) {
-        word |= codes[2];
-    }
-    assert(word <= 0xffffff);
-    return word;
-}
-
-//
-// Appends one group of four base64 characters for `word` to `result`, padding with `=`
-// for the bytes a final short group of `count` bytes does not hold.
-//
-pub fn append_base64_group(
-    result: *std.ArrayList(u8),
-    gpa: std.mem.Allocator,
-    word: u32,
-    count: u64,
-) std.mem.Allocator.Error!void {
-    assert(count >= 1 and count <= 3);
-    assert(word <= 0xffffff);
-    try result.append(gpa, base64_alphabet[(word >> 18) & 63]);
-    try result.append(gpa, base64_alphabet[(word >> 12) & 63]);
-    if (count > 1) {
-        try result.append(gpa, base64_alphabet[(word >> 6) & 63]);
-    } else {
-        try result.append(gpa, '=');
-    }
-    if (count > 2) {
-        try result.append(gpa, base64_alphabet[word & 63]);
-    } else {
-        try result.append(gpa, '=');
-    }
-}
-
-//
-// atob(input): the string of bytes the base64 `input` holds, as node's forgiving atob
-// reads it: ASCII whitespace is left out, padding may be missing, and anything else
-// throws an InvalidCharacterError. No argument throws node's ERR_MISSING_ARGS.
-//
-pub fn atob(rt: *Runtime, call: *const NativeCall) Thrown!Value {
-    const made = try node_shared.begin_construct(rt, call);
-    const state = node_shared.state_of(call);
-    if (call.arguments.len == 0) {
-        const constructor = try node_shared.state_get(rt, state, "ERR_MISSING_ARGS");
-        const name = node_shared.text_value(rt, "input");
-        return node_shared.throw_node_error(rt, constructor, &.{name});
-    }
-    const text = try node_shared.to_string_value(rt, argument(call, 0));
-    const units = string.units_of(rt, text);
-    const length = string.units_length(units);
-    const gpa = runtime_state.system_allocator(rt);
-    var values: std.ArrayList(u32) = .empty;
-    defer values.deinit(gpa);
-    const counts = try read_base64_values(rt, state, units, length, &values, gpa);
-    try check_base64_counts(rt, state, counts);
-    var result: std.ArrayList(u8) = .empty;
-    defer result.deinit(gpa);
-    var index: u64 = 0;
-    while (index < values.items.len) : (index += 4) {
-        const count = @min(@as(u64, 4), values.items.len - index);
-        append_decoded_group(&result, gpa, values.items, index, count) catch {
-            return throw_out_of_memory(rt);
-        };
-    }
-    const decoded = string.string_from_latin1(rt, result.items);
-    assert(value_module.is_string(decoded));
-    return node_shared.finish_construct(made, decoded);
-}
-
-//
-// How many characters a forgiving-base64 string held besides whitespace, and how many of
-// them were padding.
-//
-pub const Base64Counts = struct {
-    count: u64,
-    equals: u64,
-};
-
-//
-// Reads the base64 values of `units` into `values`, leaving out ASCII whitespace and
-// padding, and returns the counts check_base64_counts judges. A character outside the
-// alphabet, padding before the end, or a third padding character throws an
-// InvalidCharacterError, as the JavaScript threw it while reading.
-//
-pub fn read_base64_values(
-    rt: *Runtime,
-    state: Value,
-    units: string.Units,
-    length: u64,
-    values: *std.ArrayList(u32),
-    gpa: std.mem.Allocator,
-) Thrown!Base64Counts {
-    assert(value_module.is_object(state));
-    var count: u64 = 0;
-    var equals: u64 = 0;
-    var index: u64 = 0;
-    while (index < length) : (index += 1) {
-        const unit = string.unit_at(units, @intCast(index));
-        if (is_ascii_whitespace(unit)) {
-            continue;
-        }
-        count += 1;
-        if (unit == '=') {
-            equals += 1;
-            if (equals > 2) {
-                const error_value = try invalid_character_error(rt, state);
-                return runtime_state.throw_value(rt, error_value);
-            }
-            continue;
-        }
-        const value = base64_value(unit);
-        if (value == null or equals > 0) {
-            const error_value = try invalid_character_error(rt, state);
-            return runtime_state.throw_value(rt, error_value);
-        }
-        values.append(gpa, value.?) catch {
-            return throw_out_of_memory(rt);
-        };
-    }
-    assert(count >= equals);
-    return .{ .count = count, .equals = equals };
-}
-
-//
-// Returns the value of a base64 character, or null when `unit` is outside the alphabet.
-//
-pub fn base64_value(unit: u16) ?u32 {
-    if (unit > 0x7f) {
-        return null;
-    }
-    const byte: u8 = @intCast(unit);
-    for (base64_alphabet, 0..) |known, index| {
-        if (known == byte) {
-            assert(index < 64);
-            return @intCast(index);
-        }
-    }
-    return null;
-}
-
-//
-// Checks the counts of a forgiving-base64 string as the JavaScript did after reading it:
-// padding in a final group of the wrong length throws an InvalidCharacterError, and a
-// lone final character throws one with node's longer message.
-//
-pub fn check_base64_counts(rt: *Runtime, state: Value, counts: Base64Counts) Thrown!void {
-    assert(counts.count >= counts.equals);
-    assert(value_module.is_object(state));
-    var remainder = counts.count % 4;
-    if (remainder == 0) {
-        remainder = (counts.count - counts.equals) % 4;
-    } else if (counts.equals > 0) {
-        const error_value = try invalid_character_error(rt, state);
-        return runtime_state.throw_value(rt, error_value);
-    }
-    if (remainder == 1) {
-        const dom_exception = try node_shared.state_get(rt, state, "DOMException");
-        const message = node_shared.text_value(
-            rt,
-            "The string to be decoded is not correctly encoded.",
-        );
-        const name = node_shared.text_value(rt, "InvalidCharacterError");
-        return node_shared.throw_node_error(rt, dom_exception, &.{ message, name });
-    }
-}
-
-//
-// Appends the bytes one group of `count` base64 values at `index` of `values` holds to
-// `result`: three bytes for four values, fewer for a final short group.
-//
-pub fn append_decoded_group(
-    result: *std.ArrayList(u8),
-    gpa: std.mem.Allocator,
-    values: []const u32,
-    index: u64,
-    count: u64,
-) std.mem.Allocator.Error!void {
-    assert(count >= 2 and count <= 4);
-    assert(index + count <= values.len);
-    var word: u32 = values[@intCast(index)] << 18;
-    word |= values[@intCast(index + 1)] << 12;
-    if (count > 2) {
-        word |= values[@intCast(index + 2)] << 6;
-    }
-    if (count > 3) {
-        word |= values[@intCast(index + 3)];
-    }
-    try result.append(gpa, @intCast((word >> 16) & 0xff));
-    if (count > 2) {
-        try result.append(gpa, @intCast((word >> 8) & 0xff));
-    }
-    if (count > 3) {
-        try result.append(gpa, @intCast(word & 0xff));
-    }
+    return node_shared.finish_construct(made, decoder);
 }
 
 test {

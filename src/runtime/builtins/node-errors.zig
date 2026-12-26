@@ -82,6 +82,7 @@ pub const export_names = [_][]const u8{
     "kValidateObjectAllowArray",
     "kValidateObjectAllowFunction",
     "kValidateObjectAllowObjects",
+    "kValidateObjectAllowObjectsAndNull",
     "validateObject",
     "validateAbortSignal",
     "validateThisInternalField",
@@ -202,7 +203,7 @@ pub const Format = enum(u8) {
 pub fn evaluate_errors(rt: *Runtime, index: u64) Thrown!void {
     const state = try create_errors(rt);
     assert(value_module.is_object(state));
-    assert(export_names.len == 81);
+    assert(export_names.len == 82);
     for (export_names) |name| {
         const value = try node_shared.state_get(rt, state, name);
         assert(value != value_module.empty_value);
@@ -445,6 +446,7 @@ pub fn create_errors(rt: *Runtime) Thrown!Value {
     node_shared.state_set(rt, state, "kValidateObjectAllowArray", value_module.from_number(2));
     node_shared.state_set(rt, state, "kValidateObjectAllowFunction", value_module.from_number(4));
     node_shared.state_set(rt, state, "kValidateObjectAllowObjects", value_module.from_number(6));
+    node_shared.state_set(rt, state, "kValidateObjectAllowObjectsAndNull", value_module.from_number(7));
     const validate_object_fn = make_function(rt, state, validate_object_body, "validateObject", 2);
     node_shared.state_set(rt, state, "validateObject", validate_object_fn);
     const validate_abort_fn = make_function(

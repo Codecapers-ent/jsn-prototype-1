@@ -95,22 +95,6 @@ pub fn join_text(rt: *Runtime, parts: []const Value) runtime_state.Thrown!Value 
 }
 
 //
-// atob given to the binding module in tests: returns its argument unchanged.
-//
-pub fn test_atob(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
-    _ = rt;
-    return define.argument(call, 0);
-}
-
-//
-// btoa given to the binding module in tests: returns its argument unchanged.
-//
-pub fn test_btoa(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
-    _ = rt;
-    return define.argument(call, 0);
-}
-
-//
 // Creates the internal-buffer module state with its real dependencies and returns
 // the state holding its exports.
 //
@@ -118,15 +102,10 @@ pub fn make_internal(rt: *Runtime) !Value {
     const binding_state = node_shared.make_state(rt);
     const errors = try node_errors.create_errors(rt);
     const errors_object = object.create_object(rt, value_module.null_value);
-    const unknown = try property(rt, errors, "ERR_UNKNOWN_ENCODING");
-    node_shared.define_data(rt, errors_object, "ERR_UNKNOWN_ENCODING", unknown, 7);
+    for (binding.error_names) |name| {
+        node_shared.define_data(rt, errors_object, name, try property(rt, errors, name), 7);
+    }
     node_shared.state_set(rt, binding_state, "errors", errors_object);
-    const encoding = object.create_object(rt, value_module.null_value);
-    const atob = define.create_function(rt, test_atob, text(rt, "atob"), 1);
-    const btoa = define.create_function(rt, test_btoa, text(rt, "btoa"), 1);
-    node_shared.define_data(rt, encoding, "atob", atob, 7);
-    node_shared.define_data(rt, encoding, "btoa", btoa, 7);
-    node_shared.state_set(rt, binding_state, "encoding", encoding);
     try binding.create_buffer_binding(rt, binding_state);
     const state = node_shared.make_state(rt);
     const primordials = try node_primordials.__make_primordials(rt);

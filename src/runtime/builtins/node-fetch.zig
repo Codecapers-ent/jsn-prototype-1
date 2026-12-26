@@ -35,7 +35,7 @@ const Value = value_module.Value;
 // Defines the globals, writable, not enumerable and configurable, as node defines the
 // ones it takes from undici, and fills the module's exports. The dependencies are
 // node:internal/errors, node:util, node:internal/globals/web-streams, node:stream,
-// node:stream/web, node:internal/globals/encoding, node:internal/globals/url, node:buffer,
+// node:stream/web, node:internal/encoding, node:internal/globals/url, node:buffer,
 // node:assert, node:events, node:internal/globals/abort, node:zlib, node:http,
 // node:perf_hooks, node:crypto, node:net, node:async_hooks, node:diagnostics_channel and
 // node:querystring, in that order.

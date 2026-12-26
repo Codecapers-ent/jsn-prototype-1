@@ -94,24 +94,6 @@ pub fn call_state(
 }
 
 //
-// atob given to the binding module in tests: returns its argument with atob: in
-// front, so a test can tell the export is the dependency function.
-//
-pub fn test_atob(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
-    const given = define.argument(call, 0);
-    return operators.add(rt, node_shared.text_value(rt, "atob:"), given);
-}
-
-//
-// btoa given to the binding module in tests: returns its argument with btoa: in
-// front.
-//
-pub fn test_btoa(rt: *Runtime, call: *const define.NativeCall) runtime_state.Thrown!Value {
-    const given = define.argument(call, 0);
-    return operators.add(rt, node_shared.text_value(rt, "btoa:"), given);
-}
-
-//
 // util.inspect given to the module in tests: renders a plain object with no
 // prototype as node's inspect does, which Buffer's inspect slices the inside from.
 //
@@ -128,15 +110,10 @@ pub fn make_module(rt: *Runtime) !Value {
     const errors = try node_errors.create_errors(rt);
     const binding_state = node_shared.make_state(rt);
     const errors_object = object.create_object(rt, value_module.null_value);
-    const unknown = try property(rt, errors, "ERR_UNKNOWN_ENCODING");
-    node_shared.define_data(rt, errors_object, "ERR_UNKNOWN_ENCODING", unknown, 7);
+    for (binding.error_names) |name| {
+        node_shared.define_data(rt, errors_object, name, try property(rt, errors, name), 7);
+    }
     node_shared.state_set(rt, binding_state, "errors", errors_object);
-    const encoding = object.create_object(rt, value_module.null_value);
-    const atob = define.create_function(rt, test_atob, text(rt, "atob"), 1);
-    const btoa = define.create_function(rt, test_btoa, text(rt, "btoa"), 1);
-    node_shared.define_data(rt, encoding, "atob", atob, 7);
-    node_shared.define_data(rt, encoding, "btoa", btoa, 7);
-    node_shared.state_set(rt, binding_state, "encoding", encoding);
     try binding.create_buffer_binding(rt, binding_state);
     const primordials = try node_primordials.__make_primordials(rt);
     const util_types = try node_util_types.create_util_types(rt);
@@ -238,7 +215,7 @@ test "default export and constants" {
     try testing.expectEqual(undefined_value, try property(rt, default, "SlowBuffer"));
     const atob = try property(rt, state, "atob");
     const decoded = try function.call(rt, atob, undefined_value, &.{text(rt, "aGk=")});
-    try expect_text(rt, decoded, "atob:aGk=");
+    try expect_text(rt, decoded, "hi");
 }
 
 //
