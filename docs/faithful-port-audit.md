@@ -16,14 +16,14 @@ These files cite no upstream source in their header and read as written from nod
 - [x] `src/runtime/builtins/node-dom-exception.zig`: re-translate from lib/internal/per_context/domexception.js.
 - [ ] `src/runtime/builtins/node-warnings.zig`: re-translate from lib/internal/process/warning.js.
 - [ ] `src/runtime/builtins/node-encoding.zig`: re-translate from lib/internal/encoding.js and src/encoding_binding.cc.
-- [ ] `src/runtime/builtins/node-util-types.zig`: re-translate from lib/internal/util/types.js and src/node_types.cc.
+- [x] `src/runtime/builtins/node-util-types.zig`: re-translate from lib/internal/util/types.js and src/node_types.cc. Checked on 26 December 2026: the checks object now holds node's order and isKeyObject and isCryptoKey are neither writable nor configurable; their brand reading stays as a new item under node:crypto.
 - [ ] `src/runtime/builtins/node-diff.zig`: re-translate from lib/internal/assert/myers_diff.js and lib/internal/util/diff.js.
 - [ ] `src/runtime/builtins/node-web-streams.zig`: re-translate from lib/internal/webstreams/*.js, lib/internal/blob.js and lib/internal/file.js.
 - [ ] `src/runtime/builtins/node-url.zig`: re-translate from lib/internal/url.js and lib/url.js.
 - [ ] `src/runtime/builtins/node-url-parser.zig`: re-translate from ada (deps/ada), used unmodified as a library or ported.
 - [ ] `src/runtime/builtins/node-url-pattern.zig`: re-translate from ada's URLPattern (deps/ada).
 - [ ] `src/runtime/builtins/node-globals-process.zig`: re-translate from lib/internal/process/*.js, lib/internal/bootstrap/node.js and src/node_process_methods.cc.
-- [ ] `src/runtime/builtins/node-process-module.zig`: re-translate from lib/process.js.
+- [x] `src/runtime/builtins/node-process-module.zig`: re-translate from lib/process.js. Done on 26 December 2026: the named exports are the process's own enumerable keys read with getOwn, with no EventEmitter methods.
 - [ ] `src/runtime/builtins/node-process.zig`: re-translate from src/node_process_methods.cc.
 - [ ] `src/runtime/builtins/node-perf-hooks.zig`: re-translate from lib/perf_hooks.js, lib/internal/perf/*.js and src/node_perf.cc.
 - [ ] `src/runtime/builtins/node-clone.zig`: re-translate from src/node_messaging.cc and V8's ValueSerializer.
@@ -31,14 +31,15 @@ These files cite no upstream source in their header and read as written from nod
 - [ ] `src/runtime/builtins/node-buffer.zig`: re-translate from src/node_buffer.cc.
 - [ ] `src/runtime/builtins/node-zlib.zig`: re-translate from lib/zlib.js: the brotli and zstd paths and the ZIP API.
 - [ ] `src/runtime/builtins/node-zlib-core.zig`: re-translate from zlib and zstd, used unmodified as libraries.
-- [ ] `src/runtime/builtins/node-zlib-constants.zig`: re-translate from src/node_zlib.cc's constants.
+- [x] `src/runtime/builtins/node-zlib-constants.zig`: re-translate from src/node_zlib.cc's constants. Checked on 26 December 2026: every name and value matches DefineZlibConstants and node's zlib.constants.
 - [ ] `src/runtime/builtins/node-brotli-core.zig`: re-translate from brotli (deps/brotli), used unmodified as a library.
 - [ ] `src/runtime/builtins/node-zip-core.zig`: re-translate from node's ZIP archive code in lib/zlib.js and its native binding.
 - [ ] `src/runtime/builtins/node-net-core.zig`: re-translate from libuv (deps/uv) tcp and pipe, src/tcp_wrap.cc and src/pipe_wrap.cc.
 - [ ] `src/runtime/builtins/node-udp-wrap.zig`: re-translate from src/udp_wrap.cc and libuv udp.
-- [ ] `src/runtime/builtins/node-uv-errors.zig`: re-translate from deps/uv/include/uv/errno.h and src/uv.cc.
+- [x] `src/runtime/builtins/node-uv-errors.zig`: re-translate from deps/uv/include/uv/errno.h and src/uv.cc. Checked on 26 December 2026 against uv.h and uv/errno.h: ENODATA's Windows code was FreeBSD's and is now -4024.
 - [ ] `src/runtime/builtins/node-dns-core.zig`: re-translate from c-ares (deps/cares).
 - [ ] `src/runtime/builtins/node-crypto.zig`: re-translate from lib/crypto.js and lib/internal/crypto/*.js.
+- [ ] `node-util-types.zig` `isKeyObject` and `isCryptoKey`: node's types.js returns false when `process.versions.openssl` is not set and otherwise calls `isKeyObject` and `isCryptoKey` of lib/internal/crypto/keys.js; jsn reads a `Symbol.for` brand that node:crypto puts on its keys, which any program can also set.
 - [ ] `src/runtime/builtins/node-sqlite.zig`: re-translate from src/node_sqlite.cc.
 
 ## Specific spots
@@ -78,11 +79,11 @@ These files cite no upstream source in their header and read as written from nod
 
 ### Strict writes and deletes (`src/runtime/exports.zig`)
 
-- [ ] `__set_property` and `__delete_property`: V8's messages for a strict write or delete that fails, from V8's message templates (src/common/message-template.h): "Cannot create property 'x' on string 's'" for a new property of a primitive, "Cannot assign to read only property 'length' of string 's'" with the primitive shown as V8 shows it, and "Cannot delete property 'x' of #<Object>". jsn gives "Cannot assign to read only property 'x' of \"s\"" and "Cannot delete property 'x'". node-events.zig's `set_key` and `delete_key` give the same, so they follow.
+- [x] `__set_property` and `__delete_property`: V8's messages for a strict write or delete that fails, from V8's message templates (src/common/message-template.h): "Cannot create property 'x' on string 's'" for a new property of a primitive, "Cannot assign to read only property 'length' of string 's'" with the primitive shown as V8 shows it, and "Cannot delete property 'x' of #<Object>". jsn gives "Cannot assign to read only property 'x' of \"s\"" and "Cannot delete property 'x'". node-events.zig's `set_key` and `delete_key` give the same, so they follow.
 
 ### Timers (`src/runtime/event-loop.zig`)
 
-- [ ] `insert_timer` and its callers: start a timer at `getLibuvNow()`, which reads `Environment::GetNowUint64` (src/env.cc), and that calls `uv_update_time` before `uv_now`, so each new timer starts at the clock's time when it is set; jsn starts every timer set in one turn at the loop time read at the turn's start. Found on 24 December 2026, when a loaded macOS runner made node itself print `examples/builtins/promise/async-await.js`'s 210 ms worker before its 110 ms one.
+- [x] `insert_timer` and its callers: start a timer at `getLibuvNow()`, which reads `Environment::GetNowUint64` (src/env.cc), and that calls `uv_update_time` before `uv_now`, so each new timer starts at the clock's time when it is set; jsn starts every timer set in one turn at the loop time read at the turn's start. Found on 24 December 2026, when a loaded macOS runner made node itself print `examples/builtins/promise/async-await.js`'s 210 ms worker before its 110 ms one.
 
 ## Departures the code says it makes
 
@@ -95,7 +96,7 @@ Each line is a comment in the code that says jsn does something other than what 
 - [ ] `node-globals-process.zig:302`: "listener, where node restores the system's default action."
 - [ ] `node-globals-process.zig:600`: "and the parts jsn does not give yet, such as loadEnvFile and execve, are left out,"
 - [ ] `node-globals-process.zig:1860`: "it shows a Proxy, where node shows the variables, because jsn's inspect reads a"
-- [ ] `node-globals-process.zig:2458`: "layer does not read, so it gives 0 where node gives the system's figure."
+- [x] `node-globals-process.zig:2458`: "layer does not read, so it gives 0 where node gives the system's figure." Done on 26 December 2026: constrainedMemory and availableMemory are libuv's, ported in the platform layer.
 - [ ] `node-globals-process.zig:2468`: "jsn does not track them by kind, so it gives an empty array where node lists"
 - [ ] `node-globals-process.zig:3560`: "getBuiltinModule("...") or require("...") brings in. Where node would load a built-in"
 - [ ] `node-globals-process.zig:3915`: "objects alive until then, where node holds them weakly."
@@ -133,8 +134,8 @@ Each line is a comment in the code that says jsn does something other than what 
 - [ ] `node-sqlite.zig:5882`: "The SQLTagStore constructor, which node does not export and refuses to"
 - [ ] `node-net-core.zig:1370`: "rule, or returns null where node refuses the text in addCIDR. The"
 - [ ] `node-zip-core.zig:713`: "the length of a self-extracting stub for one that carries a stub."
-- [ ] `node-uv-errors.zig:103`: ".{ .name = "ENOSYS", .message = "function not implemented", .linux = -38, .macos = -78, .windows = -4054 },"
-- [ ] `node-process-module.zig:6`: "method on the process, as the JavaScript module's arrow functions did, where node's"
+- [x] `node-uv-errors.zig:103`: ".{ .name = "ENOSYS", .message = "function not implemented", .linux = -38, .macos = -78, .windows = -4054 }," Checked: "function not implemented" is libuv's own text for ENOSYS, not a departure.
+- [x] `node-process-module.zig:6`: "method on the process, as the JavaScript module's arrow functions did, where node's"
 - [ ] `node-zlib.zig:1108`: "stream in jsn, so a flush validates its kind and calls back on the"
 - [ ] `node-brotli-core.zig:4760`: ""lculatedsimplifiedle","
 

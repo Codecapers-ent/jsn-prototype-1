@@ -2062,7 +2062,7 @@ test "delete_at_or_throw deletes and throws for a fixed property" {
         rt,
         node_diff.delete_at_or_throw(rt, target, define.key_of(rt, "fixed")),
     );
-    try expect_thrown_message(rt, outcome, "TypeError", "Cannot delete property 'fixed'");
+    try expect_thrown_message(rt, outcome, "TypeError", "Cannot delete property 'fixed' of #<Object>");
 }
 
 test "make_constructor_function and constructed_result follow function declarations" {

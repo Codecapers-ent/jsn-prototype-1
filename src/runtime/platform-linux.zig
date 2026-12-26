@@ -94,6 +94,7 @@ pub const SystemCallNumbers = struct {
     shutdown: u64,
     getsockname: u64,
     getpeername: u64,
+    prlimit64: u64,
 };
 
 //
@@ -179,6 +180,7 @@ pub const x86_64_numbers: SystemCallNumbers = .{
     .shutdown = 48,
     .getsockname = 51,
     .getpeername = 52,
+    .prlimit64 = 302,
 };
 
 //
@@ -264,6 +266,7 @@ pub const aarch64_numbers: SystemCallNumbers = .{
     .shutdown = 210,
     .getsockname = 204,
     .getpeername = 205,
+    .prlimit64 = 261,
 };
 
 //
@@ -694,21 +697,6 @@ pub fn read_sysinfo(info: *Sysinfo) bool {
 }
 
 //
-// Returns the value in kibibytes of the `key` line of /proc/meminfo text, such as
-// "MemAvailable:", or null when the line is absent. The key includes its colon.
-//
-pub fn meminfo_value_kibibytes(text: []const u8, key: []const u8) ?u64 {
-    assert(key.len > 0);
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, key)) {
-            return parse_unsigned(line[key.len..]);
-        }
-    }
-    return null;
-}
-
-//
 // Parses the unsigned decimal integer at the start of `text`, after any spaces, and returns
 // it, or null when no digit follows the spaces. Parsing stops at the first character that is
 // not a digit.
@@ -730,41 +718,376 @@ pub fn parse_unsigned(text: []const u8) ?u64 {
 }
 
 //
-// Returns the total memory in bytes from sysinfo, or from /proc/meminfo when sysinfo fails,
-// or zero when both fail.
+// libuv's uv__slurp (src/unix/core.c): opens `path` read-only and close-on-exec, reads it
+// with one read of at most buffer.len - 1 bytes, retried while the read is interrupted, and
+// returns the bytes read, or null when the open or the read fails. libuv writes a NUL after
+// the bytes; the slice's length stands for it here.
 //
-pub fn total_memory() u64 {
-    var info: Sysinfo = std.mem.zeroes(Sysinfo);
-    if (read_sysinfo(&info)) {
-        assert(info.total_ram > 0);
-        return info.total_ram * info.memory_unit;
+pub fn slurp(path: [*:0]const u8, buffer: []u8) ?[]u8 {
+    assert(buffer.len > 0);
+    const opened = system_call(numbers.openat, at_current_directory, @intFromPtr(path), open_read_only_close_on_exec, 0, 0, 0);
+    if (is_error(opened)) {
+        return null;
     }
-    var buffer: [8192]u8 = undefined;
-    const text = read_file("/proc/meminfo", &buffer) orelse return 0;
-    const kibibytes = meminfo_value_kibibytes(text, "MemTotal:") orelse return 0;
-    return kibibytes * 1024;
+    const descriptor: u32 = @intCast(opened);
+    var result = system_call(numbers.read, descriptor, @intFromPtr(buffer.ptr), buffer.len - 1, 0, 0, 0);
+    while (is_error(result) and 0 -% result == 4) {
+        result = system_call(numbers.read, descriptor, @intFromPtr(buffer.ptr), buffer.len - 1, 0, 0, 0);
+    }
+    _ = system_call(numbers.close, descriptor, 0, 0, 0, 0, 0);
+    if (is_error(result)) {
+        return null;
+    }
+    assert(result < buffer.len);
+    return buffer[0..@intCast(result)];
 }
 
 //
-// Returns the free memory in bytes: MemAvailable from /proc/meminfo, the memory available
-// for new work without swapping, which is what node reports on Linux, then MemFree on a
-// kernel too old for MemAvailable, then the free ram of sysinfo.
+// The conversion of sscanf's "%" PRIu64, as glibc's strtoull makes it: white space is
+// skipped, an optional sign read, then decimal digits, saturating at the largest u64, and a
+// minus sign negates the result modulo 2^64. Returns null when no digit follows, where
+// sscanf matches nothing.
+//
+pub fn scan_unsigned(text: []const u8) ?u64 {
+    var index: usize = 0;
+    while (index < text.len and std.ascii.isWhitespace(text[index])) {
+        index += 1;
+    }
+    var negative = false;
+    if (index < text.len and (text[index] == '+' or text[index] == '-')) {
+        negative = text[index] == '-';
+        index += 1;
+    }
+    if (index >= text.len or !std.ascii.isDigit(text[index])) {
+        return null;
+    }
+    var value: u64 = 0;
+    var saturated = false;
+    while (index < text.len and std.ascii.isDigit(text[index])) {
+        const times = @mulWithOverflow(value, 10);
+        const plus = @addWithOverflow(times[0], text[index] - '0');
+        if (times[1] != 0 or plus[1] != 0) {
+            saturated = true;
+        }
+        value = plus[0];
+        index += 1;
+    }
+    if (saturated) {
+        return std.math.maxInt(u64);
+    }
+    if (negative) {
+        return 0 -% value;
+    }
+    return value;
+}
+
+//
+// libuv's uv__read_proc_meminfo (src/unix/linux.c): the value of the /proc/meminfo line
+// `what` names, such as "MemAvailable:", in bytes, read from the first place the text holds
+// `what`, or 0 when the file cannot be read, the text does not hold it or no number
+// follows it.
+//
+pub fn read_proc_meminfo(what: []const u8) u64 {
+    assert(what.len > 0);
+    var buffer: [4096]u8 = undefined;
+    const text = slurp("/proc/meminfo", &buffer) orelse return 0;
+    const found = std.mem.indexOf(u8, text, what) orelse return 0;
+    const rc = scan_unsigned(text[found + what.len ..]) orelse 0;
+    return rc *% 1024;
+}
+
+//
+// libuv's uv_get_free_memory on Linux: MemAvailable from /proc/meminfo, or sysinfo's free
+// ram when that reads 0, or 0 when both fail.
 //
 pub fn free_memory() u64 {
-    var buffer: [8192]u8 = undefined;
-    if (read_file("/proc/meminfo", &buffer)) |text| {
-        if (meminfo_value_kibibytes(text, "MemAvailable:")) |kibibytes| {
-            return kibibytes * 1024;
-        }
-        if (meminfo_value_kibibytes(text, "MemFree:")) |kibibytes| {
-            return kibibytes * 1024;
-        }
+    const rc = read_proc_meminfo("MemAvailable:");
+    if (rc != 0) {
+        return rc;
     }
     var info: Sysinfo = std.mem.zeroes(Sysinfo);
     if (read_sysinfo(&info)) {
-        return info.free_ram * info.memory_unit;
+        return info.free_ram *% info.memory_unit;
     }
     return 0;
+}
+
+//
+// libuv's uv_get_total_memory on Linux: MemTotal from /proc/meminfo, or sysinfo's total ram
+// when that reads 0, or 0 when both fail.
+//
+pub fn total_memory() u64 {
+    const rc = read_proc_meminfo("MemTotal:");
+    if (rc != 0) {
+        return rc;
+    }
+    var info: Sysinfo = std.mem.zeroes(Sysinfo);
+    if (read_sysinfo(&info)) {
+        return info.total_ram *% info.memory_unit;
+    }
+    return 0;
+}
+
+//
+// libuv's uv__read_uint64: the unsigned number at the start of the file `filename`, read
+// into 32 bytes, the largest u64 for a file holding "max\n", as cgroup2 writes for no
+// limit, or 0 when the file cannot be read or holds neither.
+//
+pub fn read_uint64(filename: [*:0]const u8) u64 {
+    var buffer: [32]u8 = undefined;
+    const text = slurp(filename, &buffer) orelse return 0;
+    if (scan_unsigned(text)) |rc| {
+        return rc;
+    }
+    if (std.mem.eql(u8, text, "max\n")) {
+        return std.math.maxInt(u64);
+    }
+    return 0;
+}
+
+//
+// libuv's uv__cgroup1_find_memory_controller: in the text of a cgroup1 /proc/self/cgroup,
+// the mount path of the memory controller, without its leading slash, up to the end of its
+// line, or null when no line names the memory controller.
+//
+pub fn cgroup1_find_memory_controller(text: []const u8) ?[]const u8 {
+    var position = std.mem.indexOfScalar(u8, text, ':');
+    while (position) |at| {
+        if (std.mem.startsWith(u8, text[at..], ":memory:")) {
+            break;
+        }
+        const line_end = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse {
+            position = null;
+            break;
+        };
+        position = std.mem.indexOfScalarPos(u8, text, line_end, ':');
+    }
+    const at = position orelse return null;
+    const start = @min(at + ":memory:/".len, text.len);
+    const length = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len;
+    return text[start..length];
+}
+
+//
+// Formats `prefix`, `path` and `suffix` into `buffer` as libuv's snprintf into its
+// 4097-byte filename does, cut short to fit with its NUL, and returns the NUL-ended name.
+//
+pub fn cgroup_filename(buffer: *[4097]u8, prefix: []const u8, path: []const u8, suffix: []const u8) [*:0]const u8 {
+    var length: usize = 0;
+    for ([_][]const u8{ prefix, path, suffix }) |part| {
+        const room = buffer.len - 1 - length;
+        const taken = @min(room, part.len);
+        @memcpy(buffer[length .. length + taken], part[0..taken]);
+        length += taken;
+    }
+    buffer[length] = 0;
+    return buffer[0..length :0].ptr;
+}
+
+//
+// The memory limits of a cgroup: memory.high and memory.max on cgroup2, the soft limit and
+// the limit on cgroup1, the largest u64 for none and 0 for one that cannot be read.
+//
+pub const MemoryLimits = struct {
+    //
+    // The limit past which the kernel reclaims memory from the group.
+    //
+    high: u64,
+    //
+    // The hard limit of the group.
+    //
+    max: u64,
+};
+
+//
+// libuv's uv__get_cgroup1_memory_limits: the limits of the memory controller the cgroup
+// text names, or of the global controller when the named one is missing or cannot be read,
+// with cgroup1's own "no limit", LONG_MAX rounded down to a page, read as the largest u64.
+//
+pub fn cgroup1_memory_limits(text: []const u8) MemoryLimits {
+    var filename: [4097]u8 = undefined;
+    var limits: MemoryLimits = .{ .high = 0, .max = 0 };
+    var found = false;
+    if (cgroup1_find_memory_controller(text)) |path| {
+        limits.high = read_uint64(cgroup_filename(&filename, "/sys/fs/cgroup/memory/", path, "/memory.soft_limit_in_bytes"));
+        limits.max = read_uint64(cgroup_filename(&filename, "/sys/fs/cgroup/memory/", path, "/memory.limit_in_bytes"));
+        found = limits.high != 0 and limits.max != 0;
+    }
+    if (!found) {
+        limits.high = read_uint64("/sys/fs/cgroup/memory/memory.soft_limit_in_bytes");
+        limits.max = read_uint64("/sys/fs/cgroup/memory/memory.limit_in_bytes");
+    }
+    const cgroup1_max: u64 = @as(u64, std.math.maxInt(i64)) & ~(page_size() - 1);
+    if (limits.high == cgroup1_max) {
+        limits.high = std.math.maxInt(u64);
+    }
+    if (limits.max == cgroup1_max) {
+        limits.max = std.math.maxInt(u64);
+    }
+    return limits;
+}
+
+//
+// libuv's uv__get_cgroup2_memory_limits: memory.max and memory.high of the cgroup2 group
+// whose path follows "0::/" in the cgroup text, up to the end of its line.
+//
+pub fn cgroup2_memory_limits(text: []const u8) MemoryLimits {
+    var filename: [4097]u8 = undefined;
+    const path = cgroup2_path(text);
+    const max = read_uint64(cgroup_filename(&filename, "/sys/fs/cgroup/", path, "/memory.max"));
+    const high = read_uint64(cgroup_filename(&filename, "/sys/fs/cgroup/", path, "/memory.high"));
+    return .{ .high = high, .max = max };
+}
+
+//
+// The group path of a cgroup2 /proc/self/cgroup text: what follows "0::/", up to the end of
+// its line, as libuv's strcspn finds it.
+//
+pub fn cgroup2_path(text: []const u8) []const u8 {
+    const start = @min("0::/".len, text.len);
+    const length = std.mem.indexOfScalarPos(u8, text, start, '\n') orelse text.len;
+    return text[start..length];
+}
+
+//
+// Returns whether the cgroup text is cgroup2's single entry, which starts "0::/".
+//
+pub fn is_cgroup2(text: []const u8) bool {
+    return std.mem.startsWith(u8, text, "0::/");
+}
+
+//
+// libuv's uv__get_cgroup_constrained_memory: the lower of the group's two limits, or 0 when
+// either cannot be read.
+//
+pub fn cgroup_constrained_memory(text: []const u8) u64 {
+    const limits = if (is_cgroup2(text)) cgroup2_memory_limits(text) else cgroup1_memory_limits(text);
+    if (limits.high == 0 or limits.max == 0) {
+        return 0;
+    }
+    return @min(limits.high, limits.max);
+}
+
+//
+// libuv's uv__get_rlimit_max_memory (src/unix/core.c): the lower of the soft RLIMIT_AS and
+// RLIMIT_DATA limits that are not infinite, or 0 when neither is set. getrlimit is glibc's
+// prlimit64 of the calling process.
+//
+pub fn rlimit_max_memory() u64 {
+    var result: u64 = 0;
+    if (read_soft_rlimit(9)) |value| {
+        result = value;
+    }
+    if (read_soft_rlimit(2)) |value| {
+        if (result == 0 or value < result) {
+            result = value;
+        }
+    }
+    return result;
+}
+
+//
+// Returns the soft limit of `resource`, or null when getrlimit fails or the limit is
+// RLIM_INFINITY.
+//
+pub fn read_soft_rlimit(resource: u64) ?u64 {
+    var limits: [2]u64 = .{ 0, 0 };
+    const result = system_call(numbers.prlimit64, 0, resource, 0, @intFromPtr(&limits), 0, 0);
+    if (is_error(result)) {
+        return null;
+    }
+    if (limits[0] == std.math.maxInt(u64)) {
+        return null;
+    }
+    return limits[0];
+}
+
+//
+// libuv's uv_get_constrained_memory on Linux: the lower of the cgroup's memory limit and the
+// rlimit one, either alone when the other is 0, or 0 when there is neither.
+//
+pub fn constrained_memory() u64 {
+    var buffer: [1024]u8 = undefined;
+    var cgroup_limit: u64 = 0;
+    if (slurp("/proc/self/cgroup", &buffer)) |text| {
+        cgroup_limit = cgroup_constrained_memory(text);
+    }
+    const rlimit_limit = rlimit_max_memory();
+    if (cgroup_limit == 0) {
+        return rlimit_limit;
+    }
+    if (rlimit_limit == 0) {
+        return cgroup_limit;
+    }
+    return @min(cgroup_limit, rlimit_limit);
+}
+
+//
+// libuv's uv__get_cgroup1_current_memory: memory.usage_in_bytes of the memory controller the
+// cgroup text names, or of the global controller when that reads 0.
+//
+pub fn cgroup1_current_memory(text: []const u8) u64 {
+    var filename: [4097]u8 = undefined;
+    if (cgroup1_find_memory_controller(text)) |path| {
+        const current = read_uint64(cgroup_filename(&filename, "/sys/fs/cgroup/memory/", path, "/memory.usage_in_bytes"));
+        if (current != 0) {
+            return current;
+        }
+    }
+    return read_uint64("/sys/fs/cgroup/memory/memory.usage_in_bytes");
+}
+
+//
+// libuv's uv__get_cgroup2_current_memory: memory.current of the cgroup2 group.
+//
+pub fn cgroup2_current_memory(text: []const u8) u64 {
+    var filename: [4097]u8 = undefined;
+    return read_uint64(cgroup_filename(&filename, "/sys/fs/cgroup/", cgroup2_path(text), "/memory.current"));
+}
+
+//
+// libuv's uv_get_available_memory on Linux: 0 when /proc/self/cgroup cannot be read; the
+// free memory when the group has no limit or a limit above the total memory; otherwise the
+// limit less the group's current use, or 0 when the use is past the limit.
+//
+pub fn available_memory() u64 {
+    var buffer: [1024]u8 = undefined;
+    const text = slurp("/proc/self/cgroup", &buffer) orelse return 0;
+    const constrained = cgroup_constrained_memory(text);
+    if (constrained == 0) {
+        return free_memory();
+    }
+    const total = total_memory();
+    if (constrained > total) {
+        return free_memory();
+    }
+    const current = if (is_cgroup2(text)) cgroup2_current_memory(text) else cgroup1_current_memory(text);
+    if (constrained < current) {
+        return 0;
+    }
+    return constrained - current;
+}
+
+//
+// sysconf(_SC_PAGESIZE) as glibc answers it: AT_PAGESZ from the auxiliary vector, read from
+// /proc/self/auxv, or 4096 when it cannot be read.
+//
+pub fn page_size() u64 {
+    var buffer: [4096]u8 = undefined;
+    const text = read_file("/proc/self/auxv", &buffer) orelse return 4096;
+    var offset: u32 = 0;
+    while (offset + 16 <= text.len) {
+        const kind = std.mem.readInt(u64, text[offset..][0..8], .little);
+        const value = std.mem.readInt(u64, text[offset + 8 ..][0..8], .little);
+        if (kind == 0) {
+            break;
+        }
+        if (kind == 6 and value > 0) {
+            return value;
+        }
+        offset += 16;
+    }
+    return 4096;
 }
 
 //

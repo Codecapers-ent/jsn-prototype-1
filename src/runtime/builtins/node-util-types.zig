@@ -42,9 +42,11 @@ pub const Check = struct {
 };
 
 //
-// Every check, in the order the JavaScript module exported them. The default export
-// object holds isNativeError first and then the rest in this order, as the object
-// literal in the JavaScript module listed them.
+// Every check, in the order node's module.exports holds them: the types binding's
+// VALUE_METHOD_MAP checks and then isAnyArrayBuffer and isBoxedPrimitive, as
+// InitializeTypes in src/node_types.cc sets them and the object literal spreads them,
+// then the checks the JavaScript module declares in its literal's order, and last
+// isKeyObject and isCryptoKey, which its ObjectDefineProperties adds.
 //
 pub const checks = [_]Check{
     .{ .name = "isArgumentsObject", .tag = "arguments" },
@@ -58,8 +60,8 @@ pub const checks = [_]Check{
     .{ .name = "isGeneratorObject" },
     .{ .name = "isMap", .tag = "map" },
     .{ .name = "isMapIterator", .tag = "map_iterator" },
-    .{ .name = "isNativeError", .tag = "error" },
     .{ .name = "isModuleNamespaceObject", .tag = "module_namespace" },
+    .{ .name = "isNativeError", .tag = "error" },
     .{ .name = "isNumberObject", .tag = "number_wrapper" },
     .{ .name = "isPromise", .tag = "promise" },
     .{ .name = "isProxy", .tag = "proxy" },
@@ -135,17 +137,26 @@ pub fn create_util_types(rt: *Runtime) Thrown!Value {
     }
     const types = object.create_plain_object(rt);
     node_shared.state_set(rt, state, "types", types);
-    const native_error = try node_shared.state_get(rt, state, "isNativeError");
-    node_shared.define_data(rt, types, "isNativeError", native_error, attribute.default_data);
     for (checks) |check| {
-        if (std.mem.eql(u8, check.name, "isNativeError")) {
-            continue;
-        }
         const made = try node_shared.state_get(rt, state, check.name);
-        node_shared.define_data(rt, types, check.name, made, attribute.default_data);
+        node_shared.define_data(rt, types, check.name, made, attributes_of(check.name));
     }
     assert(value_module.is_object(types));
     return state;
+}
+
+//
+// The attributes of the check `name` on the checks object: isKeyObject and isCryptoKey
+// are enumerable and neither writable nor configurable, as the descriptors node's
+// ObjectDefineProperties gives them say, and every other check is a plain data property,
+// as the object literal makes it.
+//
+pub fn attributes_of(name: []const u8) u64 {
+    assert(name.len > 0);
+    if (std.mem.eql(u8, name, "isKeyObject") or std.mem.eql(u8, name, "isCryptoKey")) {
+        return attribute.enumerable;
+    }
+    return attribute.default_data;
 }
 
 //

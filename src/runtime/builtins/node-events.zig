@@ -2231,7 +2231,7 @@ pub fn set_symbol(rt: *Runtime, state: Value, target: Value, symbol_name: []cons
 pub fn delete_key(rt: *Runtime, target: Value, key: Value) Thrown!void {
     const wrapper = try conversions.to_object(rt, target);
     if (!try object.delete(rt, wrapper, key)) {
-        return errors.throw_type_error_key(rt, "Cannot delete property '", key, "'");
+        return errors.throw_delete_failure(rt, key, target);
     }
 }
 

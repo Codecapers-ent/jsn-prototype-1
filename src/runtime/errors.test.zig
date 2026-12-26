@@ -66,7 +66,7 @@ test "throw helpers build the node messages" {
     try expect_pending(
         rt,
         errors.throw_read_only_assignment(rt, key, value_module.from_number(2)),
-        "TypeError: Cannot assign to read only property 'x' of 2",
+        "TypeError: Cannot create property 'x' on number '2'",
     );
     try expect_pending(
         rt,
@@ -174,4 +174,51 @@ test "error_header_text of an object with no name or message, and a function rec
         "TypeError: The \"n\" argument must be of type number. Received function Object",
     );
     try testing.expectEqualStrings("bigint", errors.type_name_of(bigint.from_integer(rt, 1)));
+}
+
+test "a refused strict write or delete gives V8's message for its reason" {
+    var platform: platform_module.Platform = undefined;
+    const rt = create_test_runtime(&platform);
+    defer _ = realm.destroy_runtime(rt);
+    const property_table = @import("property-table.zig");
+    const key = object.key_from_bytes(rt, "x");
+    const text = string.string_from_latin1(rt, "s");
+    // A primitive: a read-only own property of its wrapper, or none.
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, object.key_from_bytes(rt, "length"), text), "TypeError: Cannot assign to read only property 'length' of string 's'");
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, text), "TypeError: Cannot create property 'x' on string 's'");
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, value_module.true_value), "TypeError: Cannot create property 'x' on boolean 'true'");
+    // A primitive with a writable property on its prototype still cannot create one.
+    const number_prototype = runtime_state.intrinsic(rt, .number_prototype);
+    object.define_property_with_attributes(rt, number_prototype, key, value_module.from_number(1), property_table.attribute.default_data);
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, value_module.from_number(5)), "TypeError: Cannot create property 'x' on number '5'");
+    // An object: read-only, inherited read-only, getter only, not extensible.
+    const frozen = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    object.define_property_with_attributes(rt, frozen, key, value_module.from_number(1), 0);
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, frozen), "TypeError: Cannot assign to read only property 'x' of object '#<Object>'");
+    const child = object.create_object(rt, frozen);
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, child), "TypeError: Cannot assign to read only property 'x' of object '#<Object>'");
+    const getter_only = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    const getter = runtime_state.intrinsic(rt, .error_stack_header_getter);
+    object.define_accessor_with_attributes(rt, getter_only, key, getter, value_module.undefined_value, property_table.attribute.configurable);
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, getter_only), "TypeError: Cannot set property x of #<Object> which has only a getter");
+    const closed = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    _ = try object.prevent_extensions(rt, closed);
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, closed), "TypeError: Cannot add property x, object is not extensible");
+    const writable_parent = object.create_object(rt, runtime_state.intrinsic(rt, .object_prototype));
+    object.define_property_with_attributes(rt, writable_parent, key, value_module.from_number(1), property_table.attribute.default_data);
+    const sealed = object.create_object(rt, writable_parent);
+    _ = try object.prevent_extensions(rt, sealed);
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, sealed), "TypeError: Cannot add property x, object is not extensible");
+    // Delete: the object as NoSideEffectsToString writes it, a primitive's wrapper.
+    try expect_pending(rt, errors.throw_delete_failure(rt, key, frozen), "TypeError: Cannot delete property 'x' of #<Object>");
+    try expect_pending(rt, errors.throw_delete_failure(rt, object.key_from_bytes(rt, "length"), text), "TypeError: Cannot delete property 'length' of [object String]");
+    // A proxy's trap refused.
+    const proxy = switch (test_runtime.construct(rt, "Proxy", &.{ frozen, child })) {
+        .value => |made| made,
+        .thrown => return error.TestUnexpectedThrow,
+    };
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, proxy), "TypeError: 'set' on proxy: trap returned falsish for property 'x'");
+    try expect_pending(rt, errors.throw_delete_failure(rt, key, proxy), "TypeError: 'deleteProperty' on proxy: trap returned falsish for property 'x'");
+    const behind_proxy = object.create_object(rt, proxy);
+    try expect_pending(rt, errors.throw_read_only_assignment(rt, key, behind_proxy), "TypeError: 'set' on proxy: trap returned falsish for property 'x'");
 }

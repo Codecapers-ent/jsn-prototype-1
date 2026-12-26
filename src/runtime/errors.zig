@@ -327,21 +327,183 @@ pub fn throw_type_error_key(rt: *Runtime, prefix: []const u8, key: Value, suffix
 }
 
 //
-// Throws V8's TypeError for a failed assignment in strict code.
+// Throws V8's TypeError for an assignment in strict code that [[Set]] refused, `receiver`
+// being the value assigned to: the message V8's Object::SetProperty gives for the reason the
+// lookup finds, side-effect free, from receiver (made an object for a primitive) up its
+// prototype chain (src/objects/objects.cc):
 //
-pub fn throw_read_only_assignment(rt: *Runtime, key: Value, target: Value) Thrown {
+// - a proxy on the way: kProxyTrapReturnedFalsishFor, "'set' on proxy: trap returned
+//   falsish for property 'x'";
+// - a read-only data property: WriteToReadOnlyProperty's kStrictReadOnlyProperty, "Cannot
+//   assign to read only property 'x' of <typeof> '<receiver>'";
+// - an accessor with no setter: kNoSetterInCallback, "Cannot set property x of <holder>
+//   which has only a getter";
+// - a writable data property on the chain or none at all, for a primitive receiver:
+//   CannotCreateProperty's kStrictCannotCreateProperty, "Cannot create property 'x' on
+//   <typeof> '<receiver>'";
+// - none at all on an object that is not extensible: kObjectNotExtensible, "Cannot add
+//   property x, object is not extensible".
+//
+// The receiver and holder are written as NoSideEffectsToString writes them. A refusal none
+// of these explains, such as an array's length, gives the read-only message.
+//
+pub fn throw_read_only_assignment(rt: *Runtime, key: Value, receiver: Value) Thrown {
+    const reason = set_failure_reason(rt, key, receiver);
     var message: MessageText = .empty;
     defer message.deinit(runtime_state.system_allocator(rt));
-    append_text(rt, &message, "Cannot assign to read only property '");
+    switch (reason.kind) {
+        .proxy => {
+            append_text(rt, &message, "'set' on proxy: trap returned falsish for property '");
+            append_key(rt, &message, key);
+            append_text(rt, &message, "'");
+        },
+        .no_setter => {
+            append_text(rt, &message, "Cannot set property ");
+            append_key(rt, &message, key);
+            append_text(rt, &message, " of ");
+            append_plain_value(rt, &message, reason.holder);
+            append_text(rt, &message, " which has only a getter");
+        },
+        .cannot_create => {
+            append_text(rt, &message, "Cannot create property '");
+            append_key(rt, &message, key);
+            append_text(rt, &message, "' on ");
+            append_typeof(rt, &message, receiver);
+            append_text(rt, &message, " '");
+            append_plain_value(rt, &message, receiver);
+            append_text(rt, &message, "'");
+        },
+        .not_extensible => {
+            append_text(rt, &message, "Cannot add property ");
+            append_key(rt, &message, key);
+            append_text(rt, &message, ", object is not extensible");
+        },
+        .read_only => {
+            append_text(rt, &message, "Cannot assign to read only property '");
+            append_key(rt, &message, key);
+            append_text(rt, &message, "' of ");
+            append_typeof(rt, &message, receiver);
+            append_text(rt, &message, " '");
+            append_plain_value(rt, &message, receiver);
+            append_text(rt, &message, "'");
+        },
+    }
+    return throw_built(rt, .type_error, &message);
+}
+
+//
+// Why a [[Set]] was refused, as throw_read_only_assignment's lookup finds it, and the object
+// that holds the property found.
+//
+pub const SetFailure = struct {
+    //
+    // The reason, which picks the message.
+    //
+    kind: enum { proxy, read_only, no_setter, cannot_create, not_extensible },
+
+    //
+    // The object on the chain that holds the property, or undefined.
+    //
+    holder: Value = value_module.undefined_value,
+};
+
+//
+// The lookup of throw_read_only_assignment: walks receiver's chain, a primitive's from its
+// wrapper, reading own properties without running a getter or a trap, and says why a
+// [[Set]] there fails.
+//
+pub fn set_failure_reason(rt: *Runtime, key: Value, receiver: Value) SetFailure {
+    const is_primitive = !value_module.is_object(receiver);
+    var current = receiver;
+    if (is_primitive) {
+        current = conversions.to_object(rt, receiver) catch {
+            rt.pending_exception = value_module.undefined_value;
+            return .{ .kind = .read_only };
+        };
+    }
+    var steps: u64 = 0;
+    while (value_module.is_object(current) and steps < 100000) : (steps += 1) {
+        if (object_layout.class_of(current) == .proxy) {
+            return .{ .kind = .proxy, .holder = current };
+        }
+        var descriptor: object.PropertyDescriptor = .{};
+        const found = object.get_own_property(rt, current, key, &descriptor) catch {
+            rt.pending_exception = value_module.undefined_value;
+            return .{ .kind = .read_only };
+        };
+        if (found) {
+            if (object.is_data_descriptor(&descriptor)) {
+                if (descriptor.fields & object.descriptor_field.writable == 0) {
+                    return .{ .kind = .read_only, .holder = current };
+                }
+                if (is_primitive) {
+                    return .{ .kind = .cannot_create, .holder = current };
+                }
+                if (current != receiver and !receiver_extensible(rt, receiver)) {
+                    return .{ .kind = .not_extensible, .holder = current };
+                }
+                return .{ .kind = .read_only, .holder = current };
+            }
+            if (descriptor.setter == value_module.undefined_value) {
+                return .{ .kind = .no_setter, .holder = current };
+            }
+            return .{ .kind = .read_only, .holder = current };
+        }
+        current = object.get_prototype_of(rt, current) catch {
+            rt.pending_exception = value_module.undefined_value;
+            return .{ .kind = .read_only };
+        };
+    }
+    if (is_primitive) {
+        return .{ .kind = .cannot_create };
+    }
+    if (!receiver_extensible(rt, receiver)) {
+        return .{ .kind = .not_extensible };
+    }
+    return .{ .kind = .read_only };
+}
+
+//
+// Whether an object that is not a proxy is extensible, which asks no trap.
+//
+pub fn receiver_extensible(rt: *Runtime, receiver: Value) bool {
+    return object.is_extensible(rt, receiver) catch {
+        rt.pending_exception = value_module.undefined_value;
+        return true;
+    };
+}
+
+//
+// Appends `typeof value`.
+//
+pub fn append_typeof(rt: *Runtime, message: *MessageText, value: Value) void {
+    append_string(rt, message, @import("operators.zig").type_of(rt, value));
+}
+
+//
+// Throws V8's kStrictDeleteProperty for a delete in strict code that [[Delete]] refused:
+// "Cannot delete property 'x' of <object>", the object, made one from a primitive, written
+// as NoSideEffectsToString writes it; a proxy whose trap refused gives
+// kProxyTrapReturnedFalsishFor instead.
+//
+pub fn throw_delete_failure(rt: *Runtime, key: Value, target: Value) Thrown {
+    var message: MessageText = .empty;
+    defer message.deinit(runtime_state.system_allocator(rt));
+    if (value_module.is_object(target) and object_layout.class_of(target) == .proxy) {
+        // kProxyTrapReturnedFalsishFor, as JSProxy::DeletePropertyOrElement gives it.
+        append_text(rt, &message, "'deleteProperty' on proxy: trap returned falsish for property '");
+        append_key(rt, &message, key);
+        append_text(rt, &message, "'");
+        return throw_built(rt, .type_error, &message);
+    }
+    append_text(rt, &message, "Cannot delete property '");
     append_key(rt, &message, key);
     append_text(rt, &message, "' of ");
-    if (value_module.is_object(target)) {
-        append_text(rt, &message, "object '");
-        append_value(rt, &message, target);
-        append_text(rt, &message, "'");
-    } else {
-        append_value(rt, &message, target);
+    var shown = target;
+    if (!value_module.is_object(target)) {
+        shown = conversions.to_object(rt, target) catch target;
     }
+    append_plain_value(rt, &message, shown);
     return throw_built(rt, .type_error, &message);
 }
 

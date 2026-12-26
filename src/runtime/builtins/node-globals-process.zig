@@ -2443,24 +2443,23 @@ pub fn resource_usage_object(rt: *Runtime) Thrown!Value {
 }
 
 //
-// constrainedMemory(): the memory limit the system puts on the process, which
-// jsn's platform layer does not read, so it gives 0, as node gives where no limit
-// is set.
+// constrainedMemory(): node's GetConstrainedMemory (src/node_process_methods.cc), the
+// result of uv_get_constrained_memory as a double, which the platform layer gives.
 //
 pub fn process_constrained_memory(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
-    assert(call.callee != undefined_value);
-    return node_shared.finish_construct(made, value_module.from_number(0));
+    const value = platform_module.constrained_memory(&rt.platform);
+    return node_shared.finish_construct(made, value_module.from_number(@floatFromInt(value)));
 }
 
 //
-// availableMemory(): the memory the process may still use, which jsn's platform
-// layer does not read, so it gives 0 where node gives the system's figure.
+// availableMemory(): node's GetAvailableMemory, the result of uv_get_available_memory as a
+// double, which the platform layer gives.
 //
 pub fn process_available_memory(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     const made = try node_shared.begin_construct(rt, call);
-    assert(call.callee != undefined_value);
-    return node_shared.finish_construct(made, value_module.from_number(0));
+    const value = platform_module.available_memory(&rt.platform);
+    return node_shared.finish_construct(made, value_module.from_number(@floatFromInt(value)));
 }
 
 //

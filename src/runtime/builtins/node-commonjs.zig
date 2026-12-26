@@ -385,7 +385,7 @@ pub fn delete_key(rt: *Runtime, target: Value, key: Value) Thrown!void {
     const property_key = try conversions.to_property_key(rt, key);
     const deleted = try object.delete(rt, wrapper, property_key);
     if (!deleted) {
-        return errors.throw_type_error_key(rt, "Cannot delete property '", property_key, "'");
+        return errors.throw_delete_failure(rt, property_key, target);
     }
 }
 

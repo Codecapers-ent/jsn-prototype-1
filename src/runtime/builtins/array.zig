@@ -159,7 +159,7 @@ pub fn has_at(rt: *Runtime, target: Value, index: f64) Thrown!bool {
 pub fn delete_at(rt: *Runtime, target: Value, index: f64) Thrown!void {
     const key = key_at(rt, index);
     if (!try object.delete(rt, target, key)) {
-        return errors.throw_type_error_key(rt, "Cannot delete property '", key, "' of [object Array]");
+        return errors.throw_delete_failure(rt, key, target);
     }
 }
 

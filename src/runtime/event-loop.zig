@@ -199,7 +199,7 @@ pub fn start_timer(rt: *Runtime, callback: Value, delay: f64, arguments: Value, 
         .object = object_layout.value_of_object(&made.object),
         .callback = callback,
         .arguments = arguments,
-        .start_milliseconds = rt.loop_milliseconds,
+        .start_milliseconds = 0,
         .duration_milliseconds = delay,
         .repeat = @intFromBool(repeat),
         .referenced = 1,
@@ -211,8 +211,17 @@ pub fn start_timer(rt: *Runtime, callback: Value, delay: f64, arguments: Value, 
         .next = no_index,
     };
     rt.referenced_timer_count += 1;
-    insert_timer(rt, slot, rt.loop_milliseconds);
+    insert_timer(rt, slot, get_libuv_now(rt));
     return rt.timer_slots.items[slot].object;
+}
+
+//
+// binding.getLibuvNow(): Environment::GetNowUint64 (src/env.cc) calls uv_update_time before
+// uv_now, so the loop's clock is read afresh, and a timer set late in a turn starts when it
+// is set, not when the turn began.
+//
+pub fn get_libuv_now(rt: *Runtime) f64 {
+    return update_loop_time(rt);
 }
 
 //
@@ -475,14 +484,14 @@ pub fn refresh_timer(rt: *Runtime, handle: Value) void {
         // A timer refreshed from its own callback is in no list while the callback runs.
         // node's refresh puts it back, and listOnTimeout then keeps it rather than
         // destroying it, so it fires again a duration later.
-        insert_timer(rt, slot, rt.loop_milliseconds);
+        insert_timer(rt, slot, get_libuv_now(rt));
         return;
     }
     unlink_timer(rt, slot);
     if (rt.timer_lists.items[list_index].head == no_index) {
         remove_list(rt, list_index);
     }
-    insert_timer(rt, slot, rt.loop_milliseconds);
+    insert_timer(rt, slot, get_libuv_now(rt));
 }
 
 //
@@ -516,7 +525,7 @@ pub fn run_timers(rt: *Runtime, now: f64) Outcome {
 //
 // Node's listOnTimeout: runs the list's timers that are due, draining the microtasks after each;
 // at the first one that is not due, puts the list back with that timer's expiry (at least
-// now + 1) and a new id. Repeating timers start again from the loop time of their call.
+// now + 1) and a new id. Repeating timers start again from the clock read before their call.
 //
 pub fn run_timer_list(rt: *Runtime, list_index: u32, now: f64) Outcome {
     const list_id = rt.timer_lists.items[list_index].id;
@@ -540,7 +549,12 @@ pub fn run_timer_list(rt: *Runtime, list_index: u32, now: f64) Outcome {
         const this = timer.object;
         const arguments = timer.arguments;
         const async_id = timer.async_id;
-        const start = rt.loop_milliseconds;
+        // node reads binding.getLibuvNow() before a repeating timer's callback, for its
+        // next start.
+        var start: f64 = 0;
+        if (timer.repeat == 1) {
+            start = get_libuv_now(rt);
+        }
         const previous = async_context.enter(rt, .{
             .context = timer.async_context,
             .id = async_id,

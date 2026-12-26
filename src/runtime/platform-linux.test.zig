@@ -53,21 +53,62 @@ test "parse_decimal and parse_load_average read proc numbers" {
 }
 
 //
-// Checks meminfo_value_kibibytes reads the named line of /proc/meminfo text only.
+// Checks scan_unsigned converts as sscanf's %PRIu64 does: leading white space and a sign,
+// saturation past the largest u64, a minus sign negating modulo 2^64 and no match without a
+// digit.
 //
-test "meminfo_value_kibibytes reads the named line" {
-    const text = "MemTotal:        8189820 kB\nMemFree:          126016 kB\n" ++
-        "MemAvailable:     833892 kB\n";
-    try testing.expectEqual(
-        @as(u64, 8189820),
-        platform_linux.meminfo_value_kibibytes(text, "MemTotal:").?,
-    );
-    try testing.expectEqual(
-        @as(u64, 833892),
-        platform_linux.meminfo_value_kibibytes(text, "MemAvailable:").?,
-    );
-    try testing.expect(platform_linux.meminfo_value_kibibytes(text, "SwapTotal:") == null);
+test "scan_unsigned converts as sscanf's unsigned conversion does" {
+    try testing.expectEqual(@as(u64, 833892), platform_linux.scan_unsigned("     833892 kB\n").?);
+    try testing.expectEqual(@as(u64, 7), platform_linux.scan_unsigned("\n+7").?);
+    try testing.expectEqual(std.math.maxInt(u64), platform_linux.scan_unsigned("-1").?);
+    try testing.expectEqual(std.math.maxInt(u64), platform_linux.scan_unsigned("99999999999999999999999").?);
+    try testing.expect(platform_linux.scan_unsigned("max\n") == null);
+    try testing.expect(platform_linux.scan_unsigned("") == null);
+    try testing.expect(platform_linux.scan_unsigned(" -") == null);
 }
+
+//
+// Checks the cgroup text parsers find libuv's paths: cgroup1's memory controller line, past
+// other controllers, its absence, and cgroup2's single entry.
+//
+test "the cgroup parsers find the memory controller's path" {
+    const cgroup1 = "12:cpu,cpuacct:/a\n4:memory:/user.slice/x\n1:name=systemd:/b\n";
+    try testing.expectEqualStrings("user.slice/x", platform_linux.cgroup1_find_memory_controller(cgroup1).?);
+    try testing.expect(platform_linux.cgroup1_find_memory_controller("3:cpu:/a\n2:pids:/b\n") == null);
+    try testing.expect(platform_linux.cgroup1_find_memory_controller("") == null);
+    try testing.expect(!platform_linux.is_cgroup2(cgroup1));
+    const cgroup2 = "0::/system.slice/jsn.service\n";
+    try testing.expect(platform_linux.is_cgroup2(cgroup2));
+    try testing.expectEqualStrings("system.slice/jsn.service", platform_linux.cgroup2_path(cgroup2));
+    try testing.expectEqualStrings("", platform_linux.cgroup2_path("0::/"));
+    var filename: [4097]u8 = undefined;
+    const made = platform_linux.cgroup_filename(&filename, "/sys/fs/cgroup/", "a/b", "/memory.max");
+    try testing.expectEqualStrings("/sys/fs/cgroup/a/b/memory.max", std.mem.span(made));
+}
+
+//
+// Checks the memory readings agree with each other on this machine: the free memory is no
+// more than the total, the page size is a power of two, and the available memory is what
+// libuv's rules give from the constrained and free figures.
+//
+test "the memory readings agree with each other" {
+    if (builtin.os.tag != .linux) {
+        return error.SkipZigTest;
+    }
+    const total = platform_linux.total_memory();
+    try testing.expect(total > 0);
+    try testing.expect(platform_linux.free_memory() <= total);
+    try testing.expect(platform_linux.read_proc_meminfo("MemTotal:") == total);
+    try testing.expect(platform_linux.read_proc_meminfo("NoSuchLine:") == 0);
+    const page = platform_linux.page_size();
+    try testing.expect(page >= 4096 and std.math.isPowerOfTwo(page));
+    _ = platform_linux.constrained_memory();
+    try testing.expect(platform_linux.available_memory() <= @max(total, platform_linux.constrained_memory()));
+    try testing.expectEqual(@as(u64, 0), platform_linux.read_uint64("/no/such/file"));
+    try testing.expect(platform_linux.slurp("/no/such/file", &filename_buffer) == null);
+}
+
+var filename_buffer: [16]u8 = undefined;
 
 //
 // Checks parse_cpu_times converts a /proc/stat processor line's ticks to milliseconds and

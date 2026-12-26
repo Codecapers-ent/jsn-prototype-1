@@ -1304,7 +1304,7 @@ pub const macos_index = struct {
     pub const freeifaddrs: u32 = 23;
     pub const mach_host_self: u32 = 24;
     pub const mach_task_self: u32 = 25;
-    pub const host_statistics64: u32 = 26;
+    pub const host_statistics: u32 = 26;
     pub const host_processor_info: u32 = 27;
     pub const vm_deallocate: u32 = 28;
     pub const read: u32 = 29;
@@ -1405,6 +1405,8 @@ pub const macos_index = struct {
     pub const initgroups: u32 = 118;
     pub const getpwnam: u32 = 119;
     pub const getgrnam: u32 = 120;
+    pub const getrlimit: u32 = 121;
+    pub const sysconf: u32 = 122;
 };
 
 //
@@ -1516,7 +1518,7 @@ pub const macos_imports = [_]ImportedFunction{
     },
     .{
         .library = libsystem_path,
-        .name = "host_statistics64",
+        .name = "host_statistics",
     },
     .{
         .library = libsystem_path,
@@ -1892,6 +1894,14 @@ pub const macos_imports = [_]ImportedFunction{
     .{
         .library = libsystem_path,
         .name = "getgrnam",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getrlimit",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "sysconf",
     },
 };
 
@@ -2429,7 +2439,7 @@ pub const windows_imports = [_]ImportedFunction{
 };
 
 comptime {
-    assert(macos_imports.len == macos_index.getgrnam + 1);
+    assert(macos_imports.len == macos_index.sysconf + 1);
     assert(windows_imports.len == windows_index.GetStartupInfoW + 1);
 }
 
@@ -2486,6 +2496,13 @@ pub const Platform = struct {
     // platform-linux.zig is read over.
     //
     environment: u64,
+
+    //
+    // A fixed reading of the monotonic clock, for the event loop's unit tests, which move the
+    // clock by hand to test timers deterministically; 0, the default, reads the operating
+    // system's clock. Nothing outside the tests sets it.
+    //
+    test_monotonic_nanoseconds: u64 = 0,
 };
 
 //
@@ -2653,6 +2670,9 @@ pub fn exit_process(platform: *const Platform, code: u8) noreturn {
 // Returns nanoseconds of a clock that never goes backwards, for performance.now and timers.
 //
 pub fn monotonic_nanoseconds(platform: *const Platform) u64 {
+    if (platform.test_monotonic_nanoseconds != 0) {
+        return platform.test_monotonic_nanoseconds;
+    }
     switch (platform.os) {
         .linux => {
             return platform_linux.clock_nanoseconds(platform_linux.clock_monotonic);
@@ -3506,6 +3526,43 @@ pub fn free_memory(platform: *const Platform) u64 {
         },
         .macos => {
             return platform_macos.free_memory(platform.imports);
+        },
+        .windows => {
+            return platform_windows.free_memory(platform.imports);
+        },
+    }
+}
+
+//
+// libuv's uv_get_constrained_memory, for process.constrainedMemory: the memory limit the
+// system puts on the process, or zero when there is none or it is unknown, as Windows's
+// libuv always answers.
+//
+pub fn constrained_memory(platform: *const Platform) u64 {
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.constrained_memory();
+        },
+        .macos => {
+            return platform_macos.constrained_memory(platform.imports);
+        },
+        .windows => {
+            return 0;
+        },
+    }
+}
+
+//
+// libuv's uv_get_available_memory, for process.availableMemory: the memory the process may
+// still use. Windows's libuv answers with the free memory.
+//
+pub fn available_memory(platform: *const Platform) u64 {
+    switch (platform.os) {
+        .linux => {
+            return platform_linux.available_memory();
+        },
+        .macos => {
+            return platform_macos.available_memory(platform.imports);
         },
         .windows => {
             return platform_windows.free_memory(platform.imports);

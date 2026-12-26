@@ -104,7 +104,7 @@ A native Node.js module, such as `node:timers` or `node:path/posix`, is implemen
 | `node-encoding.zig` | `node:internal/globals/encoding`: the `TextEncoder`, `TextDecoder`, `atob` and `btoa` globals. |
 | `node-globals-process.zig` | `node:internal/globals/process`: the `process` global, its tick queue, streams and exit events. |
 | `node-assert.zig` | `node:assert` and `node:assert/strict`: the `assert` and `strict` functions, every method, `AssertionError` and the `Assert` class. |
-| `node-process-module.zig` | `node:process`: the `process` global as a module, with its named exports and EventEmitter wrappers. |
+| `node-process-module.zig` | `node:process`: the `process` global as a module, with its own enumerable keys as named exports, read with realm.js's getOwn. |
 | `node-async-hooks.zig` | `node:async_hooks`: `AsyncLocalStorage`, `AsyncResource`, `createHook` and the execution id functions, over the context machinery in `async-context.zig`, as [async-hooks.md](async-hooks.md) explains. |
 | `node-diagnostics-channel.zig` | `node:diagnostics_channel`: channels, bound stores, `BoundedChannel` and tracing, as [diagnostics-channel.md](diagnostics-channel.md) explains. |
 | `node-perf-hooks.zig` | `node:perf_hooks` and the performance globals: entries, marks and measures, observers, resource timing, timerify, event loop utilization and the histograms, as [perf-hooks.md](perf-hooks.md) explains. |

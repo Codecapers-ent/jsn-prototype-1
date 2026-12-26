@@ -2095,7 +2095,7 @@ test "the small helpers answer as the JavaScript expressions did" {
         rt,
         decorators_module.assign_named(rt, text(rt, "abc"), "count", number(1)),
         "TypeError",
-        "Cannot assign to read only property 'count' of \"abc\"",
+        "Cannot create property 'count' on string 'abc'",
     );
     const has = make_recorder(rt, holder, "has", record_return_body, true_value);
     const get = make_recorder(rt, holder, "get", record_return_body, number(1));

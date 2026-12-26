@@ -267,7 +267,8 @@ fn sysctl(arguments: *const fakes.Arguments) u64 {
 }
 
 //
-// Fills the free page count host_statistics64 reports, or fails when statistics_fail is set.
+// Fills the free, inactive and purgeable page counts of host_statistics's HOST_VM_INFO, after
+// checking the flavor and the count of fifteen, or fails when statistics_fail is set.
 //
 var statistics_fail = false;
 
@@ -275,7 +276,36 @@ fn host_statistics(arguments: *const fakes.Arguments) u64 {
     if (statistics_fail) {
         return 5;
     }
-    fakes.many(i32, arguments[2])[0] = 10;
+    std.debug.assert(arguments[1] == 2);
+    std.debug.assert(fakes.pointer(u32, arguments[3]).* == 15);
+    const counts = fakes.many(i32, arguments[2]);
+    counts[0] = 10;
+    counts[2] = 3;
+    counts[12] = 2;
+    return 0;
+}
+
+//
+// Answers sysconf(_SC_PAGESIZE) with 16384, as an Apple silicon Mac does.
+//
+fn sysconf(arguments: *const fakes.Arguments) u64 {
+    std.debug.assert(arguments[0] == 29);
+    return 16384;
+}
+
+//
+// Gives soft limits for RLIMIT_AS and RLIMIT_DATA from rlimits, RLIM_INFINITY standing for
+// none, or fails when rlimit_fail is set.
+//
+var rlimit_fail = false;
+var rlimits: [2]u64 = .{ std.math.maxInt(i64), std.math.maxInt(i64) };
+
+fn getrlimit(arguments: *const fakes.Arguments) u64 {
+    if (rlimit_fail) {
+        return minus_one;
+    }
+    const limits = fakes.pointer([2]u64, arguments[1]);
+    limits.* = .{ if (arguments[0] == 5) rlimits[0] else rlimits[1], std.math.maxInt(i64) };
     return 0;
 }
 
@@ -298,16 +328,30 @@ fn host_processor_info(arguments: *const fakes.Arguments) u64 {
 test "memory, uptime, load and processors" {
     var imports = macos_table();
     fakes.handlers[index.sysctlbyname] = sysctl;
-    fakes.handlers[index.host_statistics64] = host_statistics;
+    fakes.handlers[index.host_statistics] = host_statistics;
+    fakes.handlers[index.sysconf] = sysconf;
+    fakes.handlers[index.getrlimit] = getrlimit;
     fakes.results[index.mach_host_self] = 0x103;
     fakes.results[index.mach_task_self] = 0x203;
     sysctl_fails = false;
     statistics_fail = false;
     try testing.expectEqual(@as(u64, 10 * 16384), macos.free_memory(&imports));
-    sysctl_fails = true;
-    try testing.expectEqual(@as(u64, 10 * 4096), macos.free_memory(&imports));
+    try testing.expectEqual(@as(u64, 15 * 16384), macos.available_memory(&imports));
     statistics_fail = true;
     try testing.expectEqual(@as(u64, 0), macos.free_memory(&imports));
+    try testing.expectEqual(@as(u64, 0), macos.available_memory(&imports));
+    statistics_fail = false;
+    try testing.expectEqual(@as(u64, 0), macos.constrained_memory(&imports));
+    rlimits = .{ 8000, std.math.maxInt(i64) };
+    try testing.expectEqual(@as(u64, 8000), macos.constrained_memory(&imports));
+    rlimits = .{ 8000, 6000 };
+    try testing.expectEqual(@as(u64, 6000), macos.constrained_memory(&imports));
+    rlimits = .{ std.math.maxInt(i64), 6000 };
+    try testing.expectEqual(@as(u64, 6000), macos.constrained_memory(&imports));
+    rlimit_fail = true;
+    try testing.expectEqual(@as(u64, 0), macos.constrained_memory(&imports));
+    rlimit_fail = false;
+    rlimits = .{ std.math.maxInt(i64), std.math.maxInt(i64) };
     sysctl_fails = false;
 
     fakes.handlers[index.clock_gettime] = struct {

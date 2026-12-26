@@ -1398,12 +1398,7 @@ pub fn delete_at_or_throw(rt: *Runtime, target: Value, key: Value) Thrown!void {
     assert(value_module.is_object(target));
     assert(object.is_property_key(key));
     if (!try object.delete(rt, target, key)) {
-        return errors.throw_type_error_key(
-            rt,
-            "Cannot delete property '",
-            key,
-            "' of object",
-        );
+        return errors.throw_delete_failure(rt, key, target);
     }
 }
 

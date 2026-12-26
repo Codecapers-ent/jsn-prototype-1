@@ -10,6 +10,7 @@ const define = @import("define.zig");
 const function = @import("../function.zig");
 const node_shared = @import("node-shared.zig");
 const object = @import("../object.zig");
+const property_table = @import("../property-table.zig");
 const runtime_state = @import("../runtime-state.zig");
 const string = @import("../string.zig");
 const test_runtime = @import("../test-runtime.zig");
@@ -149,7 +150,8 @@ test "the checks keep their names, lengths and key order" {
     //
     // The tag checks have an empty name and length 0 and no prototype, the declared
     // checks keep their name, length 1 and a prototype, isArrayBufferView is
-    // ArrayBuffer.isView itself, and the checks object holds isNativeError first.
+    // ArrayBuffer.isView itself, and the checks object holds them in node's order, with
+    // isNativeError after isModuleNamespaceObject and isKeyObject and isCryptoKey last.
     //
     var host: test_runtime.TestRuntime = undefined;
     host.init();
@@ -184,10 +186,12 @@ test "the checks keep their names, lengths and key order" {
         "keys",
         &.{types},
     );
-    const first = try node_shared.array_at(rt, keys, 0);
-    try testing.expectEqualStrings("isNativeError", try text_of(rt, first));
-    const second = try node_shared.array_at(rt, keys, 1);
-    try testing.expectEqualStrings("isArgumentsObject", try text_of(rt, second));
+    for (node_util_types.checks, 0..) |each, position| {
+        const key = try node_shared.array_at(rt, keys, position);
+        try testing.expectEqualStrings(each.name, try text_of(rt, key));
+    }
+    try testing.expectEqualStrings("isNativeError", node_util_types.checks[12].name);
+    try testing.expectEqualStrings("isCryptoKey", node_util_types.checks[node_util_types.checks.len - 1].name);
     try testing.expectEqual(
         @as(u64, node_util_types.checks.len),
         try node_shared.array_length(rt, keys),
@@ -208,4 +212,29 @@ test "tag_of names no tag for a value that is not an object" {
     try testing.expectEqualStrings("map", node_util_types.tag_of(map));
     try testing.expect(node_util_types.is_declared_function("isDataView"));
     try testing.expect(!node_util_types.is_declared_function("isMap"));
+}
+
+test "isKeyObject and isCryptoKey are neither writable nor configurable" {
+    //
+    // node's ObjectDefineProperties gives the two checks enumerable, non-writable,
+    // non-configurable descriptors; every other check is a plain data property.
+    //
+    try testing.expectEqual(property_table.attribute.enumerable, node_util_types.attributes_of("isKeyObject"));
+    try testing.expectEqual(property_table.attribute.enumerable, node_util_types.attributes_of("isCryptoKey"));
+    try testing.expectEqual(property_table.attribute.default_data, node_util_types.attributes_of("isMap"));
+    var host: test_runtime.TestRuntime = undefined;
+    host.init();
+    defer host.deinit();
+    const rt = host.rt;
+    const state = try node_util_types.create_util_types(rt);
+    const types = try node_shared.state_get(rt, state, "types");
+    const descriptor = try node_shared.call_method(
+        rt,
+        try node_shared.read_global(rt, "Object"),
+        "getOwnPropertyDescriptor",
+        &.{ types, node_shared.text_value(rt, "isKeyObject") },
+    );
+    try testing.expectEqual(value_module.false_value, try property(rt, descriptor, "writable"));
+    try testing.expectEqual(value_module.false_value, try property(rt, descriptor, "configurable"));
+    try testing.expectEqual(value_module.true_value, try property(rt, descriptor, "enumerable"));
 }

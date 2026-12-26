@@ -2757,6 +2757,8 @@ test "the table has node's 85 errors with negative codes on every system" {
     try std.testing.expectEqual(@as(usize, 85), node_uv_errors.uv_errors.len);
     try std.testing.expectEqualStrings("E2BIG", node_uv_errors.uv_errors[0].name);
     try std.testing.expectEqual(@as(i32, -2), node_uv_errors.find_by_code(-2, .linux).?.linux);
+    // libuv's own code for ENODATA on Windows, where the system defines no ENODATA.
+    try std.testing.expectEqualStrings("ENODATA", node_uv_errors.find_by_code(-4024, .windows).?.name);
     const windows_entry = node_uv_errors.find_by_code(-4058, .windows).?;
     try std.testing.expectEqualStrings("ENOENT", windows_entry.name);
     try std.testing.expectEqualStrings("EOF", node_uv_errors.find_by_code(-4095, .macos).?.name);

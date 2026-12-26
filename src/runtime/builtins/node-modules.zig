@@ -654,9 +654,11 @@ pub fn evaluate_timers(rt: *Runtime, index: u64) Thrown!void {
 }
 
 //
-// Fills node:util/types' exports from node:internal/util/types: each check as a named export,
-// from the checks object that module's default export is, and a default export object holding
-// the same checks in the same order, without isNativeError, which node deprecates (DEP0197).
+// Fills node:util/types' exports from node:internal/util/types, as lib/util/types.js gives
+// that module's exports: each check as a named export, from the checks object that module's
+// default export is, and a default export object holding the same checks in the same order
+// and with the same attributes, without isNativeError, which node deprecates (DEP0197). In
+// node the two are one object; jsn makes a second one for the departure.
 //
 pub fn evaluate_util_types(rt: *Runtime, index: u64) Thrown!void {
     const types = try dependency_export(rt, index, 0, "default");
@@ -673,7 +675,14 @@ pub fn evaluate_util_types(rt: *Runtime, index: u64) Thrown!void {
         const check = try property_of(rt, types, name);
         assert(value_module.is_object(check));
         try set_export(rt, index, name, check);
-        define_enumerable(rt, made, name, check);
+    }
+    for (node_util_types.checks) |check| {
+        if (std.mem.eql(u8, check.name, "isNativeError")) {
+            continue;
+        }
+        const made_check = try property_of(rt, types, check.name);
+        assert(value_module.is_object(made_check));
+        define.define_value(rt, made, check.name, made_check, node_util_types.attributes_of(check.name));
     }
 }
 

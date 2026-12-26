@@ -159,7 +159,7 @@ pub const macos_imports = [_]ImportedFunction{
     },
     .{
         .library = libsystem_path,
-        .name = "host_statistics64",
+        .name = "host_statistics",
     },
     .{
         .library = libsystem_path,
@@ -535,6 +535,14 @@ pub const macos_imports = [_]ImportedFunction{
     .{
         .library = libsystem_path,
         .name = "getgrnam",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "getrlimit",
+    },
+    .{
+        .library = libsystem_path,
+        .name = "sysconf",
     },
 };
 

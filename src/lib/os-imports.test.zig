@@ -68,7 +68,9 @@ test "process, dns, child process and net imports are in the tables" {
     try testing.expectEqualStrings("getaddrinfo", macos[113].name);
     try testing.expectEqualStrings("if_nametoindex", macos[115].name);
     try testing.expectEqualStrings("getgroups", macos[116].name);
-    try testing.expectEqualStrings("getgrnam", macos[macos.len - 1].name);
+    try testing.expectEqualStrings("getgrnam", macos[120].name);
+    try testing.expectEqualStrings("host_statistics", macos[26].name);
+    try testing.expectEqualStrings("sysconf", macos[macos.len - 1].name);
     try testing.expectEqualStrings("stat", macos[79].name);
     try testing.expectEqualStrings("sigaction", macos[47].name);
     try testing.expectEqualStrings("_NSGetEnviron", macos[45].name);

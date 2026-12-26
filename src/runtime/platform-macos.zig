@@ -381,11 +381,6 @@ pub const FreeifaddrsFunction = *const fn (*Ifaddrs) callconv(.c) void;
 pub const MachSelfFunction = *const fn () callconv(.c) u32;
 
 //
-// The signature of host_statistics64.
-//
-pub const HostStatistics64Function = *const fn (u32, i32, [*]i32, *u32) callconv(.c) i32;
-
-//
 // The signature of host_processor_info.
 //
 pub const HostProcessorInfoFunction = *const fn (u32, i32, *u32, *[*]i32, *u32) callconv(.c) i32;
@@ -576,37 +571,89 @@ pub fn total_memory(imports: [*]const u64) u64 {
 }
 
 //
-// Returns the free memory in bytes: the free page count of host_statistics64's
-// HOST_VM_INFO64 times the page size, which is what node reports on macOS, or zero when the
-// count cannot be read.
+// The signature of host_statistics.
+//
+pub const HostStatisticsFunction = *const fn (u32, i32, [*]i32, *u32) callconv(.c) i32;
+
+//
+// The signature of getrlimit, which fills a struct rlimit of two rlim_t values.
+//
+pub const GetrlimitFunction = *const fn (i32, *[2]u64) callconv(.c) i32;
+
+//
+// The signature of sysconf.
+//
+pub const SysconfFunction = *const fn (i32) callconv(.c) i64;
+
+//
+// Reads host_statistics(mach_host_self(), HOST_VM_INFO, ...), the vm_statistics_data_t of
+// fifteen natural_t counts libuv's darwin.c reads, into `counts`, and returns whether it
+// succeeded with KERN_SUCCESS.
+//
+pub fn read_vm_info(imports: [*]const u64, counts: *[15]i32) bool {
+    const host_self = imported(MachSelfFunction, imports, macos_index.mach_host_self);
+    const statistics = imported(HostStatisticsFunction, imports, macos_index.host_statistics);
+    var count: u32 = counts.len;
+    return statistics(host_self(), 2, counts, &count) == 0;
+}
+
+//
+// sysconf(_SC_PAGESIZE), the page size libuv multiplies the page counts by.
+//
+pub fn page_size(imports: [*]const u64) u64 {
+    const function = imported(SysconfFunction, imports, macos_index.sysconf);
+    const value = function(29);
+    assert(value > 0);
+    return @intCast(value);
+}
+
+//
+// libuv's uv_get_free_memory on macOS: HOST_VM_INFO's free_count times the page size, or 0
+// when host_statistics fails.
 //
 pub fn free_memory(imports: [*]const u64) u64 {
-    const host_self = imported(MachSelfFunction, imports, macos_index.mach_host_self);
-    const statistics = imported(
-        HostStatistics64Function,
-        imports,
-        macos_index.host_statistics64,
-    );
-    //
-    // vm_statistics64 is 168 bytes, 42 integer_t values, and the count handed to
-    // host_statistics64 must cover the whole structure the kernel writes.
-    //
-    var counts: [42]i32 = std.mem.zeroes([42]i32);
-    var count: u32 = counts.len;
-    const host_port = host_self();
-    assert(host_port != 0);
-    if (statistics(host_port, 4, &counts, &count) != 0) {
+    var counts: [15]i32 = std.mem.zeroes([15]i32);
+    if (!read_vm_info(imports, &counts)) {
         return 0;
     }
-    const free_pages: u32 = @bitCast(counts[0]);
-    var page_size: u64 = 4096;
-    if (sysctl_integer(imports, "hw.pagesize")) |value| {
-        if (value > 0) {
-            page_size = value;
+    const free_count: u32 = @bitCast(counts[0]);
+    return @as(u64, free_count) *% page_size(imports);
+}
+
+//
+// libuv's uv_get_available_memory on macOS: HOST_VM_INFO's free, inactive and purgeable
+// page counts together, times the page size, or 0 when host_statistics fails.
+//
+pub fn available_memory(imports: [*]const u64) u64 {
+    var counts: [15]i32 = std.mem.zeroes([15]i32);
+    if (!read_vm_info(imports, &counts)) {
+        return 0;
+    }
+    const free_count: u64 = @as(u32, @bitCast(counts[0]));
+    const inactive_count: u64 = @as(u32, @bitCast(counts[2]));
+    const purgeable_count: u64 = @as(u32, @bitCast(counts[12]));
+    return (free_count + inactive_count + purgeable_count) *% page_size(imports);
+}
+
+//
+// libuv's uv_get_constrained_memory on macOS, which is uv__get_rlimit_max_memory
+// (src/unix/core.c): the lower of the soft RLIMIT_AS and RLIMIT_DATA limits that are not
+// RLIM_INFINITY, or 0 when neither is set.
+//
+pub fn constrained_memory(imports: [*]const u64) u64 {
+    const function = imported(GetrlimitFunction, imports, macos_index.getrlimit);
+    const rlim_infinity: u64 = std.math.maxInt(i64);
+    var result: u64 = 0;
+    var limits: [2]u64 = .{ 0, 0 };
+    if (function(5, &limits) == 0 and limits[0] != rlim_infinity) {
+        result = limits[0];
+    }
+    if (function(2, &limits) == 0 and limits[0] != rlim_infinity) {
+        if (result == 0 or limits[0] < result) {
+            result = limits[0];
         }
     }
-    assert(page_size >= 4096);
-    return @as(u64, free_pages) * page_size;
+    return result;
 }
 
 //

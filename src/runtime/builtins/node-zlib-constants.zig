@@ -1,9 +1,10 @@
 //
-// The zlib.constants table in node's order: the flush, result, level,
-// strategy, mode, window, chunk and memory level constants of zlib, the
-// brotli operation, parameter and decoder constants, and the zstd
-// parameter, strategy and error constants. node-zlib.zig makes the
-// constants object from this table.
+// The zlib.constants table: node v26.15.0's DefineZlibConstants in src/node_zlib.cc, each
+// NODE_DEFINE_CONSTANT in its order, with the entries its V(...) macros expand from
+// BROTLI_DECODER_ERROR_CODES_LIST and ZSTD_ERROR_CODES written out where the macros stand,
+// and each value as zlib.h, brotli's headers and zstd.h give it (Z_MAX_CHUNK is
+// node_zlib.h's std::numeric_limits<double>::infinity()). node-zlib.zig makes the constants
+// object from this table, as node's zlib.js takes it from the binding.
 //
 
 const std = @import("std");

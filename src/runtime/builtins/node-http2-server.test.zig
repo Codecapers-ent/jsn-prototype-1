@@ -633,6 +633,11 @@ test "connectionListener answers a socket without h2 with 403 and destroys it la
     try node_shared.set_property(rt, socket, "destroy", listener(rt, state, fake_destroy, 1));
     try test_runtime.expect_value(test_runtime.outcome_of(rt, function.call(rt, harness.get("connectionListener"), server, &.{socket})), undefined_value);
     try testing.expectEqual(number(1), try node_shared.call_method(rt, socket, "listenerCount", &.{text(rt, "close")}));
+    // The listener's timer is unref'd, as node's is, so on its own it does not keep the loop
+    // running; a referenced 20 ms timer, standing in for the rest of a server's work, does,
+    // and the 5 ms timer destroys the socket first.
+    const function_prototype = try node_shared.property(rt, try node_shared.read_global(rt, "Function"), "prototype");
+    _ = try function.call(rt, try node_shared.read_global(rt, "setTimeout"), undefined_value, &.{ function_prototype, number(20) });
     try harness.run_loop();
     const joined = try node_shared.call_method(rt, try node_shared.state_get(rt, state, "test.log"), "join", &.{text(rt, "|")});
     const actual = try text_of(rt, joined);

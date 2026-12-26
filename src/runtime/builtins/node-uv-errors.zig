@@ -4,7 +4,9 @@
 // v26.15.0, in that order, with each error's code on each operating system jsn runs on
 // as deps/uv/include/uv/errno.h gives it: the negated system errno where the system
 // defines the name, and libuv's own negative code where it does not, which is always the
-// case on Windows. The address-lookup errors, EOF and UNKNOWN have one code everywhere.
+// case on Windows (ENODATA's there is -4024; -9919 is FreeBSD's). The address-lookup
+// errors, EOF and UNKNOWN have one code everywhere. Each message is libuv's own, so
+// ENOSYS's "function not implemented" is uv_strerror's text, not a gap in jsn.
 // node-util.zig builds the functions on this table.
 //
 
@@ -130,7 +132,7 @@ pub const uv_errors = [_]UvError{
     .{ .name = "EFTYPE", .message = "inappropriate file type or format", .linux = -4028, .macos = -79, .windows = -4028 },
     .{ .name = "EILSEQ", .message = "illegal byte sequence", .linux = -84, .macos = -92, .windows = -4027 },
     .{ .name = "ESOCKTNOSUPPORT", .message = "socket type not supported", .linux = -94, .macos = -44, .windows = -4025 },
-    .{ .name = "ENODATA", .message = "no data available", .linux = -61, .macos = -96, .windows = -9919 },
+    .{ .name = "ENODATA", .message = "no data available", .linux = -61, .macos = -96, .windows = -4024 },
     .{ .name = "EUNATCH", .message = "protocol driver not attached", .linux = -49, .macos = -4023, .windows = -4023 },
     .{ .name = "ENOEXEC", .message = "exec format error", .linux = -8, .macos = -8, .windows = -4022 },
 };

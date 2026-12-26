@@ -92,6 +92,24 @@ test "clamp_delay keeps 1 to delay_max and turns the rest into 1" {
     try testing.expectEqual(event_loop.delay_max, event_loop.clamp_delay(event_loop.delay_max));
 }
 
+//
+// Stops the loop's clock at its next reading, as platform.zig's test_monotonic_nanoseconds
+// lets a test, and returns that reading in milliseconds.
+//
+fn freeze_clock(rt: *runtime_state.Runtime) f64 {
+    const now = event_loop.update_loop_time(rt);
+    set_clock(rt, now);
+    return now;
+}
+
+//
+// Sets the stopped clock to `milliseconds` after the loop started.
+//
+fn set_clock(rt: *runtime_state.Runtime, milliseconds: f64) void {
+    const offset: u64 = @intFromFloat(milliseconds * std.time.ns_per_ms);
+    rt.platform.test_monotonic_nanoseconds = rt.loop_start_nanoseconds + offset + 1;
+}
+
 test "timers run in order of expiry, lists of one duration share a list" {
     var harness: test_runtime.TestRuntime = undefined;
     harness.init();
@@ -100,8 +118,7 @@ test "timers run in order of expiry, lists of one duration share a list" {
     reset();
     const a = native(rt, callback_a);
     const b = native(rt, callback_b);
-    _ = event_loop.update_loop_time(rt);
-    const start = rt.loop_milliseconds;
+    const start = freeze_clock(rt);
     // Several durations so the heap sifts both ways.
     _ = event_loop.start_timer(rt, b, 30, undefined_value, false);
     _ = event_loop.start_timer(rt, a, 10, array.create_array_from(rt, &.{value_module.from_number(4)}), false);
@@ -131,8 +148,29 @@ test "timers run in order of expiry, lists of one duration share a list" {
     const slots = rt.timer_slots.items.len;
     _ = event_loop.start_timer(rt, a, 1, undefined_value, false);
     try testing.expectEqual(slots, rt.timer_slots.items.len);
+    // The loop waits on the operating system's clock again.
+    rt.platform.test_monotonic_nanoseconds = 0;
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_event_loop(rt));
     try testing.expectEqual(@as(u32, 7), calls);
+}
+
+test "a timer starts when it is set, reading the clock afresh as getLibuvNow does" {
+    var harness: test_runtime.TestRuntime = undefined;
+    harness.init();
+    defer harness.deinit();
+    const rt = harness.rt;
+    reset();
+    const a = native(rt, callback_a);
+    const b = native(rt, callback_b);
+    const start = freeze_clock(rt);
+    // b is set first for 210 ms; a is set 150 ms later in the same turn for 110 ms, so a,
+    // due at start + 260, runs after b, due at start + 210.
+    _ = event_loop.start_timer(rt, b, 210, undefined_value, false);
+    set_clock(rt, start + 150);
+    _ = event_loop.start_timer(rt, a, 110, undefined_value, false);
+    try testing.expectEqual(start + 150, rt.loop_milliseconds);
+    try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_timers(rt, start + 300));
+    try testing.expectEqualStrings("ba", order[0..order_length]);
 }
 
 test "a list whose head is not yet due is pushed back" {
@@ -142,9 +180,9 @@ test "a list whose head is not yet due is pushed back" {
     const rt = harness.rt;
     reset();
     const a = native(rt, callback_a);
-    const start = rt.loop_milliseconds;
+    const start = freeze_clock(rt);
     _ = event_loop.start_timer(rt, a, 10, undefined_value, false);
-    rt.loop_milliseconds = start + 5;
+    set_clock(rt, start + 5);
     _ = event_loop.start_timer(rt, a, 10, undefined_value, false);
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_timers(rt, start + 10));
     try testing.expectEqual(@as(u32, 1), calls);
@@ -162,7 +200,7 @@ test "clear, refresh, ref and unref by object and by id" {
     const rt = harness.rt;
     reset();
     const a = native(rt, callback_a);
-    const start = rt.loop_milliseconds;
+    const start = freeze_clock(rt);
     const first = event_loop.start_timer(rt, a, 10, undefined_value, false);
     const second = event_loop.start_timer(rt, a, 10, undefined_value, false);
     const third = event_loop.start_timer(rt, a, 50, undefined_value, false);
@@ -184,7 +222,7 @@ test "clear, refresh, ref and unref by object and by id" {
     event_loop.set_timer_referenced(rt, undefined_value, true);
 
     // refresh moves the timer to a later start; a list emptied by it goes away.
-    rt.loop_milliseconds = start + 30;
+    set_clock(rt, start + 30);
     event_loop.refresh_timer(rt, third);
     event_loop.refresh_timer(rt, undefined_value);
     // Clear the middle of a list, then its last member.
@@ -210,15 +248,15 @@ test "an interval repeats until its callback clears it" {
     reset();
     const a = native(rt, callback_a);
     const clears = native(rt, callback_clears_self);
-    const start = rt.loop_milliseconds;
+    const start = freeze_clock(rt);
     const interval = event_loop.start_timer(rt, a, 10, undefined_value, true);
     _ = event_loop.start_timer(rt, clears, 15, undefined_value, true);
     // The loop's clock moves with the turns, as update_loop_time would move it.
-    rt.loop_milliseconds = start + 10;
+    set_clock(rt, start + 10);
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_timers(rt, start + 10));
     try testing.expectEqual(@as(u32, 1), calls);
     try testing.expect(event_loop.find_timer(rt, interval) != null);
-    rt.loop_milliseconds = start + 20;
+    set_clock(rt, start + 20);
     try testing.expectEqual(event_loop.Outcome.completed, event_loop.run_timers(rt, start + 20));
     try testing.expectEqualStrings("aca", order[0..order_length]);
     event_loop.clear_timer(rt, interval);
@@ -237,8 +275,10 @@ test "a throwing timer or a rejection nothing handles ends the turn" {
     reset();
     const throws = native(rt, callback_throws);
     const rejects = native(rt, callback_rejects);
-    const start = rt.loop_milliseconds;
+    const start = freeze_clock(rt);
     _ = event_loop.start_timer(rt, throws, 1, undefined_value, false);
+    // A timer set later in the turn starts when it is set, as getLibuvNow reads it.
+    set_clock(rt, start + 1);
     const outcome = event_loop.run_timers(rt, start + 1);
     try test_runtime.expect_number(.{ .value = outcome.uncaught }, 7);
     _ = event_loop.start_timer(rt, rejects, 1, undefined_value, false);

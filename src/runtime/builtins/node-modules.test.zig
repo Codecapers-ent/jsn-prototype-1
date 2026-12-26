@@ -9,6 +9,8 @@ const define = @import("define.zig");
 const function = @import("../function.zig");
 const module_records = @import("../module-records.zig");
 const node_modules = @import("node-modules.zig");
+const node_shared = @import("node-shared.zig");
+const node_util_types = @import("node-util-types.zig");
 const object = @import("../object.zig");
 const program_info = @import("../program-info.zig");
 const runtime_state = @import("../runtime-state.zig");
@@ -298,7 +300,10 @@ test "evaluate_native_module fills module and util/types exports" {
     const is_builtin = object.create_plain_object(rt);
     const types = object.create_plain_object(rt);
     const is_map = object.create_plain_object(rt);
-    define.define_value(rt, types, "isMap", is_map, 7);
+    for (node_util_types.checks) |check| {
+        const made = if (std.mem.eql(u8, check.name, "isMap")) is_map else object.create_plain_object(rt);
+        define.define_value(rt, types, check.name, made, 7);
+    }
     const get_support = object.create_plain_object(rt);
     const set_support = object.create_plain_object(rt);
     const commonjs_exports = [_]ExportInfo{
@@ -407,6 +412,10 @@ test "evaluate_native_module fills module and util/types exports" {
     try testing.expectEqual(is_map, globals[11]);
     try testing.expectEqual(is_map, try property(rt, globals[10], "isMap"));
     try testing.expect(globals[10] != types);
+    // The default object holds the checks in node's order, without isNativeError.
+    const default_keys = try node_shared.call_method(rt, try node_shared.read_global(rt, "Object"), "keys", &.{globals[10]});
+    try testing.expectEqual(@as(u64, node_util_types.checks.len - 1), try node_shared.array_length(rt, default_keys));
+    try testing.expectEqual(value_module.undefined_value, try property(rt, globals[10], "isNativeError"));
 
     // syncBuiltinESMExports sets each named export from the default object's own property:
     // the class holds Module but no builtinModules, util/types keeps isMap, and the
@@ -770,7 +779,7 @@ const table_modules = [_]struct {
     .{ .path = "node:internal/util/types", .exports = &.{ "default", "isArgumentsObject",
         "isArrayBuffer", "isAsyncFunction", "isBigIntObject", "isBooleanObject", "isDate",
         "isExternal", "isGeneratorFunction", "isGeneratorObject", "isMap", "isMapIterator",
-        "isNativeError", "isModuleNamespaceObject", "isNumberObject", "isPromise", "isProxy",
+        "isModuleNamespaceObject", "isNativeError", "isNumberObject", "isPromise", "isProxy",
         "isRegExp", "isSet", "isSetIterator", "isSharedArrayBuffer", "isStringObject",
         "isSymbolObject", "isWeakMap", "isWeakSet", "isAnyArrayBuffer", "isBoxedPrimitive",
         "isArrayBufferView", "isDataView", "isTypedArray", "isUint8Array", "isUint8ClampedArray",
@@ -871,9 +880,7 @@ const table_modules = [_]struct {
         "setSourceMapsEnabled", "setUncaughtExceptionCaptureCallback", "setegid", "seteuid",
         "setgid", "setgroups", "setuid", "sourceMapsEnabled",
         "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask", "unref", "uptime",
-        "version", "versions", "addListener", "emit", "eventNames", "getMaxListeners",
-        "listenerCount", "listeners", "off", "on", "once", "prependListener", "prependOnceListener",
-        "rawListeners", "removeAllListeners", "removeListener", "setMaxListeners" }, .dependencies =
+        "version", "versions" }, .dependencies =
         &.{ "node:internal/globals/process" } },
     .{ .path = "node:querystring", .exports = &.{ "default", "unescapeBuffer", "unescape", "escape",
         "stringify", "encode", "parse", "decode" }, .dependencies = &.{ "node:buffer" } },

@@ -86,9 +86,7 @@ const process_exports = [_][]const u8{
     "release", "report", "resourceUsage", "setSourceMapsEnabled",
     "setUncaughtExceptionCaptureCallback", "setegid", "seteuid", "setgid", "setgroups", "setuid",
     "sourceMapsEnabled", "stderr", "stdin", "stdout", "threadCpuUsage", "title", "umask", "unref",
-    "uptime", "version", "versions", "addListener", "emit", "eventNames", "getMaxListeners",
-    "listenerCount", "listeners", "off", "on", "once", "prependListener", "prependOnceListener",
-    "rawListeners", "removeAllListeners", "removeListener", "setMaxListeners",
+    "uptime", "version", "versions",
 };
 
 //
@@ -456,7 +454,7 @@ pub const modules = [_]NodeModule{
     .{ .name = "internal/util/parse_args/parse_args", .is_internal = true, .native = .{ .exports = &.{"parseArgs"}, .dependencies = &.{ "node:internal/primordials", "node:internal/errors", "node:internal/util/parse_args/utils" } } },
     .{ .name = "internal/util/parse_args/utils", .is_internal = true, .native = .{ .exports = &.{ "findLongOptionForShort", "isLoneLongOption", "isLoneShortOption", "isLongOptionAndValue", "isOptionValue", "isOptionLikeValue", "isShortOptionAndValue", "isShortOptionGroup", "useDefaultValueOption", "objectGetOwn", "optionsGetOwn" }, .dependencies = &.{ "node:internal/primordials", "node:internal/errors" } } },
     .{ .name = "internal/util/throttle", .is_internal = true, .native = .{ .exports = &.{"default"}, .dependencies = &.{ "node:internal/errors", "node:events", "node:timers" } } },
-    .{ .name = "internal/util/types", .is_internal = true, .native = .{ .exports = &.{ "default", "isArgumentsObject", "isArrayBuffer", "isAsyncFunction", "isBigIntObject", "isBooleanObject", "isDate", "isExternal", "isGeneratorFunction", "isGeneratorObject", "isMap", "isMapIterator", "isNativeError", "isModuleNamespaceObject", "isNumberObject", "isPromise", "isProxy", "isRegExp", "isSet", "isSetIterator", "isSharedArrayBuffer", "isStringObject", "isSymbolObject", "isWeakMap", "isWeakSet", "isAnyArrayBuffer", "isBoxedPrimitive", "isArrayBufferView", "isDataView", "isTypedArray", "isUint8Array", "isUint8ClampedArray", "isUint16Array", "isUint32Array", "isInt8Array", "isInt16Array", "isInt32Array", "isFloat16Array", "isFloat32Array", "isFloat64Array", "isBigInt64Array", "isBigUint64Array", "isKeyObject", "isCryptoKey" }, .dependencies = &.{} } },
+    .{ .name = "internal/util/types", .is_internal = true, .native = .{ .exports = &.{ "default", "isArgumentsObject", "isArrayBuffer", "isAsyncFunction", "isBigIntObject", "isBooleanObject", "isDate", "isExternal", "isGeneratorFunction", "isGeneratorObject", "isMap", "isMapIterator", "isModuleNamespaceObject", "isNativeError", "isNumberObject", "isPromise", "isProxy", "isRegExp", "isSet", "isSetIterator", "isSharedArrayBuffer", "isStringObject", "isSymbolObject", "isWeakMap", "isWeakSet", "isAnyArrayBuffer", "isBoxedPrimitive", "isArrayBufferView", "isDataView", "isTypedArray", "isUint8Array", "isUint8ClampedArray", "isUint16Array", "isUint32Array", "isInt8Array", "isInt16Array", "isInt32Array", "isFloat16Array", "isFloat32Array", "isFloat64Array", "isBigInt64Array", "isBigUint64Array", "isKeyObject", "isCryptoKey" }, .dependencies = &.{} } },
     .{ .name = "internal/warnings", .is_internal = true, .native = .{ .exports = &.{ "emitWarning", "writeWarning" }, .dependencies = &.{} } },
     .{ .name = "fs", .native = .{ .exports = &fs_exports, .dependencies = &.{ "node:internal/errors", "node:buffer", "node:stream", "node:events", "node:internal/globals/process", "node:url" } } },
     .{ .name = "fs/promises", .native = .{ .exports = &fs_promises_exports, .dependencies = &.{"node:fs"} } },
