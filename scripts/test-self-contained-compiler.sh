@@ -3,11 +3,12 @@
 # Smoke test: jsn is one self-contained file. It copies the jsn compiler given as the first
 # argument, or with no argument the jsn on the PATH, followed through any symbolic links to the
 # file itself, alone into folders with nothing else beside it, and checks that each copy compiles
-# a TypeScript hello world that behaves exactly like node and writes an executable for every
-# target, both processors included, from a working directory away from the copy. The folders are
-# an empty folder, a bin folder with an empty lib folder beside it, as a compiler installed in
-# ~/.local/bin has, and a folder holding only a symbolic link to the copy. CLAUDE.md's rule "jsn
-# is one self-contained file" states the behaviour this test checks.
+# a TypeScript hello world whose executable prints "Hello, world!" and nothing else and exits
+# with code 0, and writes an executable for every target, both processors included, from a
+# working directory away from the copy. It needs nothing but the compiler, not node. The
+# folders are an empty folder, a bin folder with an empty lib folder beside it, as a compiler
+# installed in ~/.local/bin has, and a folder holding only a symbolic link to the copy.
+# CLAUDE.md's rule "jsn is one self-contained file" states the behaviour this test checks.
 #
 
 set -euo pipefail
@@ -15,8 +16,8 @@ set -euo pipefail
 if [ "$#" -gt 1 ]; then
   echo "Usage: scripts/test-self-contained-compiler.sh [<compiler>]" >&2
   echo "Copies <compiler>, or the jsn on the PATH, alone into folders with nothing beside it" >&2
-  echo "and checks each copy compiles hello.ts like node runs it and writes an executable" >&2
-  echo "for every target." >&2
+  echo "and checks each copy compiles hello.ts into an executable that prints Hello, world!" >&2
+  echo "and writes an executable for every target." >&2
   exit 2
 fi
 if [ "$#" -eq 1 ]; then
@@ -48,20 +49,16 @@ compiler=$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")
 echo "Testing the compiler $compiler."
 
 repository_root=$(cd "$(dirname "$0")/.." && pwd)
-source "$repository_root/scripts/smoke-test-lib.sh"
-smoke_test_require_node || exit 1
 mkdir -p "$repository_root/tmp"
 work_directory=$(mktemp -d "$repository_root/tmp/test-self-contained-compiler.XXXXXX")
 trap 'rm -rf "$work_directory"' EXIT
 
 #
-# The program: a TypeScript hello world, with a package.json beside it so node runs it as an ES
-# module, as jsn compiles it.
+# The program: a TypeScript hello world.
 #
 mkdir -p "$work_directory/program" "$work_directory/elsewhere"
 printf 'const greeting: string = "Hello, world!";\nconsole.log(greeting);\n' \
   > "$work_directory/program/hello.ts"
-printf '{ "type": "module" }\n' > "$work_directory/program/package.json"
 
 #
 # Prints `count` bytes of `file` from byte `offset` as lowercase hex with no spaces, so a check
@@ -107,8 +104,10 @@ expected_header() {
 failures=0
 
 #
-# Checks one copy of the compiler: hello.ts compiled by it behaves exactly like node, and it
-# writes an executable for every target, each run from a working directory away from the copy.
+# Checks one copy of the compiler: hello.ts compiled by it gives an executable that prints
+# "Hello, world!" and a line feed on standard output, nothing on standard error, and exits with
+# code 0, and it writes an executable for every target, each compile run from a working
+# directory away from the copy.
 #
 #   $1  the copy of the compiler, or a link to it
 #   $2  what the copy is, for the messages
@@ -119,17 +118,33 @@ check_copy() {
   local name
   name=$(basename "$(dirname "$copy")")
 
-  if smoke_test_compare_with_node "$copy" "$work_directory/program/hello.ts" \
-    "$work_directory/compare-$name"; then
-    echo "PASS: jsn $what compiled hello.ts, and the executable behaved exactly like node."
-  else
-    echo "FAIL: jsn $what did not compile hello.ts into an executable that behaves like node." >&2
+  local program="$work_directory/hello-$name"
+  local output
+  if ! output=$(cd "$work_directory/elsewhere" && "$copy" "$work_directory/program/hello.ts" \
+    "$program" 2>&1); then
+    echo "FAIL: jsn $what could not compile hello.ts. It printed: $output" >&2
     failures=$((failures + 1))
+  else
+    local exit_code=0
+    (cd "$work_directory/elsewhere" && "$program" > "$program.stdout" 2> "$program.stderr") \
+      || exit_code=$?
+    if [ "$exit_code" -ne 0 ]; then
+      echo "FAIL: the hello.ts jsn $what compiled exited with code $exit_code." >&2
+      failures=$((failures + 1))
+    elif ! printf 'Hello, world!\n' | cmp -s - "$program.stdout"; then
+      echo "FAIL: the hello.ts jsn $what compiled printed: $(cat "$program.stdout")" >&2
+      failures=$((failures + 1))
+    elif [ -s "$program.stderr" ]; then
+      echo "FAIL: the hello.ts jsn $what compiled wrote to standard error:" \
+        "$(cat "$program.stderr")" >&2
+      failures=$((failures + 1))
+    else
+      echo "PASS: jsn $what compiled hello.ts, and the executable printed Hello, world!"
+    fi
   fi
 
   local target
   local executable
-  local output
   for target in x86_64-linux aarch64-linux x86_64-macos aarch64-macos x86_64-windows; do
     executable="$work_directory/hello-$name-$target"
     if ! output=$(cd "$work_directory/elsewhere" && "$copy" --target "$target" \
@@ -174,5 +189,5 @@ if [ "$failures" -ne 0 ]; then
   echo "FAIL: $failures checks of the self-contained compiler failed." >&2
   exit 1
 fi
-echo "PASS: jsn compiled and ran hello.ts and wrote an executable for every target from each" \
-  "folder, with no other file beside it."
+echo "PASS: jsn compiled hello.ts, which printed Hello, world!, and wrote an executable for" \
+  "every target from each folder, with no other file beside it."
