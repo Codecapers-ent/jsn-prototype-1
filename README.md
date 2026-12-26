@@ -1,5 +1,7 @@
 # jsn-prototype-1
 
+A JavaScript/TypeScript to native compiler for all platforms aiming for compatibility with Node.js and Bun.
+
 jsn is a compiler, written in Zig, that compiles the whole of JavaScript, as ECMAScript 2025 defines it for modules, to native executables for Linux or macOS on x86_64 or aarch64 (64-bit Arm), or for Windows on x86_64. Each executable holds the program as machine code and the jsn runtime, written in Zig, which gives the program its garbage-collected values, objects, built-ins, promises and event loop. The program runs as machine code from start to end, never interpreted and with no bytecode virtual machine. [docs/language.md](docs/language.md) defines the language and [docs/how-it-works.md](docs/how-it-works.md) explains how jsn compiles it.
 
 ## Requirements
