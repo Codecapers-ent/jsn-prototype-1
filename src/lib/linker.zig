@@ -1041,7 +1041,7 @@ pub fn shake_for_program(
     names.names = name_list.items;
     const parents: ?[]u32 = if (options.runtime_parts != null) try gpa.alloc(u32, pack.node_size.len) else null;
     defer if (parents) |list| gpa.free(list);
-    runtime_shake.shake_runtime_with_names(gpa, pack, roots.items, names, image, parents) catch |err| switch (err) {
+    runtime_shake.shake_runtime_with_names(gpa, pack, roots.items, names, target_page_size(options.target), image, parents) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidRuntimePack => return error.InvalidProgram,
     };
@@ -1060,6 +1060,21 @@ pub fn shake_for_program(
             error.WriteFailed => {},
         };
     }
+}
+
+//
+// The page size of `target`'s executable format, which the shaken runtime's segments are laid
+// out on: 64 KiB for ELF on aarch64, whose kernels may use pages that large, 16 KiB for Mach-O
+// on aarch64 and 4 KiB elsewhere. The runtime package's own page size is the largest of these
+// for its processor.
+//
+pub fn target_page_size(target: Target) u64 {
+    const processor = target_module.target_processor(target);
+    return switch (target_module.target_operating_system(target)) {
+        .linux => elf_header.page_size(processor),
+        .macos => macho_file.page_size(processor),
+        .windows => pe_file.page_size,
+    };
 }
 
 //

@@ -51,7 +51,7 @@ pub fn shake_runtime(
     image: *RuntimeImage,
     parents: ?[]u32,
 ) ShakeError!void {
-    return shake_runtime_with_names(gpa, pack, roots, .{}, image, parents);
+    return shake_runtime_with_names(gpa, pack, roots, .{}, pack.page_size, image, parents);
 }
 
 //
@@ -87,7 +87,8 @@ pub const global_symbol_prefix = "jsn_global_";
 pub const all_members_symbol = "jsn_members_all";
 
 //
-// shake_runtime, which also keeps a built-in method when both its slot is kept, because the
+// shake_runtime with `page_size`, the target's page size, to lay the segments out on, which
+// also keeps a built-in method when both its slot is kept, because the
 // code that defines it is, and its name is used: by `names`, or by a kept node that refers to a
 // string of that text, which is how runtime code names a property it looks up.
 //
@@ -96,9 +97,11 @@ pub fn shake_runtime_with_names(
     pack: *const RuntimePack,
     roots: []const u32,
     names: ProgramNames,
+    page_size: u64,
     image: *RuntimeImage,
     parents: ?[]u32,
 ) ShakeError!void {
+    assert(std.math.isPowerOfTwo(page_size) and page_size >= runtime_image.page_size_min);
     const node_count: u32 = @intCast(pack.node_size.len);
     var reached = try std.DynamicBitSetUnmanaged.initEmpty(gpa, node_count);
     defer reached.deinit(gpa);
@@ -155,7 +158,6 @@ pub fn shake_runtime_with_names(
     // writable data followed by bss. Nodes that follow each other in the package and are both
     // kept stay as far apart as they are in the package, so a run of them is one copy of the
     // package's bytes.
-    const page_size: u64 = pack.page_size;
     var address: u64 = 0;
     var live_count: usize = 0;
     var relocation_total: u64 = 0;
@@ -168,7 +170,9 @@ pub fn shake_runtime_with_names(
         const node: u32 = @intCast(index);
         const kind = runtime_pack.node_kind_of(pack, node);
         const is_writable = kind == .data or kind == .bss;
-        const is_executable = kind == .code;
+        // Read-only data shares the code's segment: the linker puts both in the executable's
+        // text segment, so a page boundary between them would only add padding.
+        const is_executable = kind == .code or kind == .rodata;
         var starts_segment = false;
         if (current == null or current.?.is_writable != is_writable or current.?.is_executable != is_executable) {
             if (current) |segment| try segments.append(gpa, segment);

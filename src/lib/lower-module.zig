@@ -493,6 +493,7 @@ pub fn lower_module(
     assert(records.import_bindings.items.len == analysis.import_count);
     const instantiate_info = try compile_module_function(gpa, &module, items, true);
     const body_info = try compile_module_function(gpa, &module, items, false);
+    try lower_context.resolve_numeric_keys(gpa, &module);
     try finish_lowered_module(gpa, &module, &records, lowered);
     lowered.instantiate_info = instantiate_info;
     lowered.body_info = body_info;
@@ -920,15 +921,16 @@ pub fn emit_module_instantiation(gpa: Allocator, function: *FunctionLowering) Al
     while (binding != no_index) {
         const record = lower_context.binding_at(function, binding);
         switch (record.kind) {
+            // EMPTY is never read as a value, and undefined as a key names `undefined`, which
+            // names no method, so neither stops a binding from holding only numbers.
             .let_binding, .const_binding, .class_binding, .default_export => {
+                try lower_context.expect_numeric_store(gpa, function.module, null, null);
                 try lower_context.initialize_binding(gpa, function, binding, empty);
             },
-            .var_binding => try lower_context.initialize_binding(
-                gpa,
-                function,
-                binding,
-                undefined_slot,
-            ),
+            .var_binding => {
+                try lower_context.expect_numeric_store(gpa, function.module, null, null);
+                try lower_context.initialize_binding(gpa, function, binding, undefined_slot);
+            },
             else => {},
         }
         binding = record.next_in_scope;

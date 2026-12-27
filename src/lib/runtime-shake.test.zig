@@ -37,30 +37,28 @@ test "shaking keeps only what jsn_runtime_start reaches and lays it out by segme
     try testing.expectEqual(runtime_image.not_kept, parents[start]);
     try testing.expectEqual(start, parents[3]);
 
-    // Read-only data, code and writable data, each on its own page.
-    try testing.expectEqual(@as(usize, 3), image.segments.len);
-    try testing.expect(!image.segments[0].is_executable and !image.segments[0].is_writable);
-    try testing.expect(image.segments[1].is_executable);
-    try testing.expect(image.segments[2].is_writable);
+    // Read-only data and code in one segment, then writable data on its own page.
+    try testing.expectEqual(@as(usize, 2), image.segments.len);
+    try testing.expect(image.segments[0].is_executable and !image.segments[0].is_writable);
+    try testing.expect(image.segments[1].is_writable);
     try testing.expectEqual(@as(u64, 0x1000), image.segments[1].address);
-    try testing.expectEqual(@as(u64, 0x2000), image.segments[2].address);
-    try testing.expectEqual(@as(u64, 0x3000), image.end_address);
+    try testing.expectEqual(@as(u64, 0x2000), image.end_address);
     // The string keeps its offset from a multiple of the run alignment, and helper follows
     // jsn_runtime_start as in the package, in one run.
     // jsn_runtime_start's bytes are 16 bytes into the package's content, so its run starts 16
-    // bytes into the code page.
+    // bytes into the segment, after the string.
     try testing.expectEqual(@as(u32, 4), image.node_addresses[1]);
-    try testing.expectEqual(@as(u32, 0x1010), image.node_addresses[2]);
-    try testing.expectEqual(@as(u32, 0x1020), image.node_addresses[3]);
+    try testing.expectEqual(@as(u32, 0x10), image.node_addresses[2]);
+    try testing.expectEqual(@as(u32, 0x20), image.node_addresses[3]);
     try testing.expectEqual(@as(usize, 3), image.runs.len);
     try testing.expectEqual(@as(u32, 2), image.runs[1].node_count);
     try testing.expectEqual(@as(u32, 32), image.runs[1].size);
     try testing.expectEqual(@as(u64, 4), image.relocation_total);
     // Only exported symbols that are kept have an address.
-    try testing.expectEqual(@as(?u64, 0x1010), image.symbols.get("jsn_runtime_start"));
+    try testing.expectEqual(@as(?u64, 0x10), image.symbols.get("jsn_runtime_start"));
     try testing.expectEqual(@as(?u64, null), image.symbols.get("jsn_unused"));
     try testing.expectEqual(@as(u32, 1), image.symbols.count());
-    try testing.expectEqual(@as(u64, 0x1010), runtime_shake.symbol_address(&image, runtime_pack.find_symbol(&pack, "jsn_runtime_start").?));
+    try testing.expectEqual(@as(u64, 0x10), runtime_shake.symbol_address(&image, runtime_pack.find_symbol(&pack, "jsn_runtime_start").?));
     try testing.expectEqual(@as(usize, 0), image.relocations.len);
 
     // The code run's patches, for a runtime at 0x400000.
@@ -69,11 +67,11 @@ test "shaking keeps only what jsn_runtime_start reaches and lays it out by segme
     try testing.expectEqual(@as(usize, 4), count);
     // The call of helper: helper's address minus the end of the field.
     try testing.expectEqual(@as(u32, 1), patches[0].offset);
-    try testing.expectEqual(@as(u64, @as(u32, @bitCast(@as(i32, 0x1020 - 0x1011 - 4)))), patches[0].value);
+    try testing.expectEqual(@as(u64, @as(u32, @bitCast(@as(i32, 0x20 - 0x11 - 4)))), patches[0].value);
     // The second string's address minus the end of the field.
-    try testing.expectEqual(@as(u64, @as(u32, @bitCast(@as(i32, 4 - 0x1015 - 4)))), patches[1].value);
+    try testing.expectEqual(@as(u64, @as(u32, @bitCast(@as(i32, 4 - 0x15 - 4)))), patches[1].value);
     // The slot that holds weak's address.
-    try testing.expectEqual(@as(u64, @as(u32, @bitCast(@as(i32, @as(i32, @intCast(image.node_addresses[6])) - 0x1019 - 4)))), patches[2].value);
+    try testing.expectEqual(@as(u64, @as(u32, @bitCast(@as(i32, @as(i32, @intCast(image.node_addresses[6])) - 0x19 - 4)))), patches[2].value);
     // The call of the undefined weak symbol goes to the next instruction.
     try testing.expectEqual(@as(u64, 0), patches[3].value);
 }
@@ -141,14 +139,17 @@ test "aarch64 relocations patch the fields of their instructions" {
     const code_address = image.node_addresses[start];
     const far = image.node_addresses[start + 1];
     try testing.expectEqual(@as(u32, 0), image.node_addresses[0]);
-    try testing.expectEqual(@as(u64, 0x10000 + pack.node_content[start] % runtime_shake.run_alignment), code_address);
+    // The code follows the read-only data in the same segment, at its offset from a multiple of
+    // the run alignment.
+    try testing.expectEqual(@as(u64, pack.node_content[start] % runtime_shake.run_alignment), code_address % runtime_shake.run_alignment);
+    try testing.expect(code_address > value);
 
     const base: u64 = 0x100000000;
     var patches: [7]runtime_shake.Patch = undefined;
     const run = image.runs[1];
     try testing.expectEqual(@as(usize, 7), try runtime_shake.run_patches(&image, run, base, &patches));
-    // adrp: the value's page is 16 pages before the code's.
-    const pages: u32 = @bitCast(@as(i32, -16));
+    // adrp: the value's page less the code's page.
+    const pages: u32 = @bitCast(@as(i32, @intCast((@as(i64, value) >> 12) - (@as(i64, code_address) >> 12))));
     try testing.expectEqual(@as(u64, 0x90000000 | (pages & 3) << 29 | ((pages >> 2) & 0x7ffff) << 5), patches[0].value);
     try testing.expectEqual(@as(u64, 0x91000000 | @as(u32, value & 0xfff) << 10), patches[1].value);
     try testing.expectEqual(@as(u64, 0xf9400000 | @as(u32, (value & 0xfff) >> 3) << 10), patches[2].value);

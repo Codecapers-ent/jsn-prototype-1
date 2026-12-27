@@ -221,7 +221,7 @@ pub fn bind_object_pattern(
             else => {
                 const property = data.property;
                 if (property.is_computed) {
-                    lower_context.note_property_key(function.module, property.key);
+                    try lower_context.note_property_key(gpa, function.module, property.key);
                     try lower_expressions.lower_expression(gpa, function, property.key, key);
                     try call(gpa, function, key, "jsn_to_property_key", &.{key});
                 } else {

@@ -260,13 +260,18 @@ pub fn call_half_method(
     rt: *Runtime,
     state: Value,
     windows: bool,
-    name: []const u8,
+    comptime name: []const u8,
+    comptime body: define.NativeBody,
     arguments: []const Value,
 ) Thrown!Value {
     assert(name.len > 0);
     assert(value_module.is_object(state));
+    // Keeps the code of the path function `body` directly and reads it by a label, so its name
+    // keeps no other built-in's method of that name, such as String.prototype.normalize
+    // (docs/tree-shaking.md).
+    std.mem.doNotOptimizeAway(define.native_code(body));
     const half = try half_of(rt, state, windows);
-    const method = try node_shared.property(rt, half, name);
+    const method = try node_shared.property(rt, half, runtime_state.label(name));
     assert(method != value_module.empty_value);
     return function.call(rt, method, half, arguments);
 }
@@ -2560,7 +2565,7 @@ pub fn join_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         const joined = try join_units(rt, parts.items, '/');
         defer gpa.free(joined);
         const joined_value = try value_of_units(rt, joined);
-        return call_half_method(rt, state, false, "normalize", &.{joined_value});
+        return call_half_method(rt, state, false, "normalize", normalize_body, &.{joined_value});
     }
     const joined = try join_win32_units(rt, parts.items);
     defer gpa.free(joined);
@@ -2578,7 +2583,7 @@ pub fn join_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
         return value_of_list(rt, &built);
     }
     const joined_value = try value_of_units(rt, joined);
-    return call_half_method(rt, state, true, "normalize", &.{joined_value});
+    return call_half_method(rt, state, true, "normalize", normalize_body, &.{joined_value});
 }
 
 //
@@ -2771,8 +2776,8 @@ pub fn relative_body(rt: *Runtime, call: *const NativeCall) Thrown!Value {
     if (string.equals(rt, from, to)) {
         return node_shared.text_value(rt, "");
     }
-    const from_resolved = try call_half_method(rt, state, windows, "resolve", &.{from});
-    const to_resolved = try call_half_method(rt, state, windows, "resolve", &.{to});
+    const from_resolved = try call_half_method(rt, state, windows, "resolve", resolve_body, &.{from});
+    const to_resolved = try call_half_method(rt, state, windows, "resolve", resolve_body, &.{to});
     if (operators.strictly_equal(rt, from_resolved, to_resolved)) {
         return node_shared.text_value(rt, "");
     }
@@ -3195,7 +3200,7 @@ pub fn to_namespaced_path_body(rt: *Runtime, call: *const NativeCall) Thrown!Val
     }
     const state = node_shared.state_of(call);
     assert(value_module.is_object(state));
-    const resolved = try call_half_method(rt, state, true, "resolve", &.{given});
+    const resolved = try call_half_method(rt, state, true, "resolve", resolve_body, &.{given});
     const gpa = runtime_state.system_allocator(rt);
     const units = try resolved_units(rt, resolved);
     defer gpa.free(units);

@@ -14,6 +14,7 @@ const lower_statements = @import("lower-statements.zig");
 const scope_analysis = @import("scope-analysis.zig");
 const syntax_tree = @import("syntax-tree.zig");
 const fixture_module = @import("lower-fixture.test.zig");
+const lower_module = @import("lower-module.zig");
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -862,4 +863,41 @@ test "set_function_source points a FunctionInfo record at its source text" {
     try std.testing.expectEqual(1, blob.data_references.len);
     try std.testing.expectEqual(offsets.source_address, blob.data_references[0].offset);
     try std.testing.expectEqual(module.source_data.?, blob.data_references[0].data);
+}
+
+test "a key that is a number as long as the bindings it reads hold one names no method" {
+    const cases = [_]struct { source: []const u8, uses_computed_keys: bool }{
+        .{ .source = "const a = [1];\nfor (let i = 0; i < 1; i++) a[i];\n", .uses_computed_keys = false },
+        .{ .source = "const a = [1];\nlet i = 0;\ni = i + 1;\na[i];\n", .uses_computed_keys = false },
+        .{ .source = "const a = [1];\nlet i = 0;\ni += 2;\ni -= 1;\na[i - 1];\na[-i];\n", .uses_computed_keys = false },
+        .{ .source = "var j;\nconst a = [1];\na[j];\n", .uses_computed_keys = false },
+        .{ .source = "let i = 0, j = 0;\ni = j + 1;\nj = i + 1;\n[1][i];\n", .uses_computed_keys = false },
+        .{ .source = "let i = 0;\n({ [i]: globalThis.b } = {});\ni in {};\n", .uses_computed_keys = false },
+        .{ .source = "let i = 0;\n[1][i ? 1 : (2, 3)];\n[1][i++];\n[1][~i];\n", .uses_computed_keys = false },
+        .{ .source = "const a = [1];\nlet i = 0;\ni = 'x';\na[i];\n", .uses_computed_keys = true },
+        .{ .source = "const a = [1];\nlet i = 0;\ni += 'x';\na[i];\n", .uses_computed_keys = true },
+        .{ .source = "const a = [1];\nfor (const k in a) a[k];\n", .uses_computed_keys = true },
+        .{ .source = "let s = 'x';\nlet i = 0;\nlet j = 0;\ni = s + 1;\nj = i;\n[1][j];\n", .uses_computed_keys = true },
+        .{ .source = "function f(p) {\n  return [1][p];\n}\nf(0);\n", .uses_computed_keys = true },
+        .{ .source = "let i = 0;\n[i] = ['x'];\n[1][i];\n", .uses_computed_keys = true },
+        .{ .source = "const a = [1];\na[String(0)];\n", .uses_computed_keys = true },
+        .{ .source = "let i = 0;\nfunction g() {\n  i = 'x';\n}\ng();\n[1][i];\n", .uses_computed_keys = true },
+        .{ .source = "let i = 0;\ni ??= 'x';\n[1][i];\n", .uses_computed_keys = true },
+        .{ .source = "[1][undefined];\n", .uses_computed_keys = true },
+    };
+    for (cases) |case| {
+        var lowered: lower_module.LoweredModule = undefined;
+        try fixture_module.lower_source(std.testing.allocator, case.source, &lowered);
+        defer lower_module.free_lowered_module(std.testing.allocator, &lowered);
+        expectEqual(case.uses_computed_keys, lowered.uses_computed_keys) catch |err| {
+            std.debug.print("source:\n{s}\n", .{case.source});
+            return err;
+        };
+    }
+}
+
+test "working out whether keys are numbers frees what it took when an allocation fails" {
+    try fixture_module.check_allocation_failures(
+        "let i = 0, j = 0;\ni = j + 1;\nj += i;\ni++;\n[1][i];\n[1][j];\n",
+    );
 }

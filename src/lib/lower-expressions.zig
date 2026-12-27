@@ -960,7 +960,7 @@ pub fn lower_member_parts(
         }
     }
     if (fields.is_computed) {
-        lower_context.note_property_key(function.module, fields.property);
+        try lower_context.note_property_key(gpa, function.module, fields.property);
         try lower_expression(gpa, function, fields.property, key);
         return is_super;
     }
@@ -1663,7 +1663,7 @@ pub fn lower_binary(
         release_slots(function, mark);
         return;
     }
-    if (fields.operator == .in) lower_context.note_property_key(function.module, fields.left);
+    if (fields.operator == .in) try lower_context.note_property_key(gpa, function.module, fields.left);
     try lower_expression(gpa, function, fields.left, left);
     try lower_expression(gpa, function, fields.right, right);
     const name = binary_operator_function(fields.operator);

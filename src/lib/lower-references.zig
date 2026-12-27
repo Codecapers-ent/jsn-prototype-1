@@ -468,7 +468,9 @@ pub fn lower_assignment(
                         value,
                         name,
                     );
+                    try lower_context.expect_numeric_store(gpa, function.module, fields.right, null);
                     try put_reference(gpa, function, reference, value);
+                    function.module.numeric_store_reads = null;
                 },
             }
         },
@@ -500,7 +502,18 @@ pub fn lower_assignment(
                 compound_operator_function(fields.operator),
                 &.{ value, right },
             );
+            // Every compound operator but `+=` gives a number or a BigInt, and `+=` gives one
+            // when both the target and the right side are one.
+            if (fields.operator == .@"+=") {
+                const target = function.module.analysis.node_map[fields.left];
+                if (lower_context.node_of(function, fields.left).data == .identifier and target != no_index) {
+                    try lower_context.expect_numeric_store(gpa, function.module, fields.right, target);
+                }
+            } else {
+                try lower_context.expect_numeric_store(gpa, function.module, null, null);
+            }
             try put_reference(gpa, function, reference, value);
+            function.module.numeric_store_reads = null;
         },
     }
     try move(gpa, function, destination, value);
@@ -536,7 +549,9 @@ pub fn lower_update(
     } else {
         try call(gpa, function, updated, "jsn_decrement", &.{old});
     }
+    try lower_context.expect_numeric_store(gpa, function.module, null, null);
     try put_reference(gpa, function, reference, updated);
+    function.module.numeric_store_reads = null;
     if (fields.is_prefix) {
         try move(gpa, function, destination, updated);
     } else {

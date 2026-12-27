@@ -53,6 +53,7 @@ targets:
       - scripts/test-performance.sh
       - scripts/perf-test-lib.sh
       - scripts/perf-hello.sh
+      - scripts/perf-hello-size.sh
       - scripts/perf-large-program.sh
       - scripts/perf-many-modules.sh
       - scripts/perf-parallel-scaling.sh

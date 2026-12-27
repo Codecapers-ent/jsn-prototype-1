@@ -224,6 +224,40 @@ pub const ModuleLowering = struct {
     uses_computed_keys: bool = false,
 
     //
+    // The bindings the keys of `uses_computed_keys`'s kind read when each key is a number or a
+    // BigInt as long as those bindings hold one, as `i` in `value[i]` or `value[i + 1]`. Such a
+    // key names no method, so the module uses computed keys only when one of these bindings may
+    // hold something else (resolve_numeric_keys).
+    //
+    numeric_key_bindings: std.ArrayList(u32) = .empty,
+
+    //
+    // The bindings the module's code stores a value in that may be something other than a number
+    // or a BigInt, as far as the compiler can tell: every store but those note_binding_store
+    // takes as numeric.
+    //
+    not_numeric_bindings: std.ArrayList(u32) = .empty,
+
+    //
+    // Each store of a value that is a number or a BigInt as long as the bindings it reads hold
+    // one, as `j = i + 1` reads `i`: the binding stored into and one binding read, one edge for
+    // each binding read.
+    //
+    numeric_store_edges: std.ArrayList(NumericStoreEdge) = .empty,
+
+    //
+    // The bindings the next store into a binding reads when that store's value is a number or a
+    // BigInt as long as they hold one, set by expect_numeric_store just before the store, which
+    // takes it; null when the value may be anything.
+    //
+    numeric_store_reads: ?[]const u32 = null,
+
+    //
+    // The bindings expect_numeric_store's expression reads, which numeric_store_reads borrows.
+    //
+    numeric_store_scratch: std.ArrayList(u32) = .empty,
+
+    //
     // Whether the module's code holds an `import()` or `import.source()` call, whose import
     // attributes the runtime checks with node's errors, so the compiler compiles in
     // node:internal/errors.
@@ -242,13 +276,159 @@ pub fn note_global(gpa: Allocator, module: *ModuleLowering, name: []const u8) Al
 }
 
 //
-// Notes that the code of `module` names a property by the key expression `node`, which makes it
-// use computed keys unless the key is a string or number literal.
+// A store into a binding whose value is a number or a BigInt as long as `read` holds one.
 //
-pub fn note_property_key(module: *ModuleLowering, node: NodeIndex) void {
+pub const NumericStoreEdge = struct {
+    //
+    // The binding stored into.
+    //
+    binding: u32,
+
+    //
+    // A binding the stored value reads.
+    //
+    read: u32,
+};
+
+//
+// Notes that the code of `module` names a property by the key expression `node`, which makes it
+// use computed keys unless the key is a string or number literal, or a number or a BigInt as
+// long as the bindings it reads hold one, which resolve_numeric_keys checks once the module is
+// lowered. A number or a BigInt as a key names a property by its digits, or by `NaN`,
+// `Infinity` or `-Infinity`, and `undefined` from a var read before its store by `undefined`, and
+// no built-in method has any of those names.
+//
+pub fn note_property_key(gpa: Allocator, module: *ModuleLowering, node: NodeIndex) Allocator.Error!void {
     switch (syntax_tree.node_at(module.tree, node).data) {
-        .string_literal, .numeric_literal => {},
-        else => module.uses_computed_keys = true,
+        .string_literal, .numeric_literal => return,
+        else => {},
+    }
+    if (module.uses_computed_keys) return;
+    const start = module.numeric_key_bindings.items.len;
+    if (!try is_numeric_expression(gpa, module, node, &module.numeric_key_bindings)) {
+        module.numeric_key_bindings.shrinkRetainingCapacity(start);
+        module.uses_computed_keys = true;
+    }
+}
+
+//
+// Whether the value of the expression `node` is a number or a BigInt as long as each binding it
+// appends to `reads` holds one: a numeric literal, `++` or `--`, unary `-`, `+` or `~`, a binary
+// operator that converts both sides with ToNumeric, `+` of two such values, a conditional or
+// comma expression whose results are such values, or a read of a binding. A false answer may
+// leave bindings in `reads`. Anything else, such as a call or a property, may be anything.
+//
+pub fn is_numeric_expression(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    node: NodeIndex,
+    reads: *std.ArrayList(u32),
+) Allocator.Error!bool {
+    switch (syntax_tree.node_at(module.tree, node).data) {
+        .numeric_literal, .bigint_literal, .update_expression => return true,
+        .unary_expression => |fields| return switch (fields.operator) {
+            .@"-", .@"+", .@"~" => true,
+            else => false,
+        },
+        .binary_expression => |fields| switch (fields.operator) {
+            .@"+" => return try is_numeric_expression(gpa, module, fields.left, reads) and
+                try is_numeric_expression(gpa, module, fields.right, reads),
+            .@"-", .@"*", .@"/", .@"%", .@"**", .@"&", .@"|", .@"^", .@"<<", .@">>", .@">>>" => {
+                return true;
+            },
+            else => return false,
+        },
+        .conditional_expression => |fields| {
+            return try is_numeric_expression(gpa, module, fields.consequent, reads) and
+                try is_numeric_expression(gpa, module, fields.alternate, reads);
+        },
+        .sequence_expression => |list| {
+            const items = syntax_tree.node_list_items(module.tree, list);
+            return try is_numeric_expression(gpa, module, items[items.len - 1], reads);
+        },
+        .identifier => {
+            const binding = module.analysis.node_map[node];
+            if (binding == no_index or module.analysis.with_map[node] != no_index) return false;
+            try reads.append(gpa, binding);
+            return true;
+        },
+        else => return false,
+    }
+}
+
+//
+// Sets the store into a binding that comes next to be numeric, so it does not stop the binding
+// from holding only numbers: a store of the expression `node`'s value, when it is numeric, with
+// `also_read`, a binding the value also reads, such as the target of `+=`. A null `node` stores a
+// number or BigInt that reads only `also_read`. The caller clears numeric_store_reads after the
+// store, which takes it when the store is into a binding.
+//
+pub fn expect_numeric_store(
+    gpa: Allocator,
+    module: *ModuleLowering,
+    node: ?NodeIndex,
+    also_read: ?u32,
+) Allocator.Error!void {
+    module.numeric_store_reads = null;
+    if (module.uses_computed_keys) return;
+    module.numeric_store_scratch.clearRetainingCapacity();
+    if (node) |expression| {
+        if (!try is_numeric_expression(gpa, module, expression, &module.numeric_store_scratch)) return;
+    }
+    if (also_read) |binding| try module.numeric_store_scratch.append(gpa, binding);
+    module.numeric_store_reads = module.numeric_store_scratch.items;
+}
+
+//
+// Notes a store into `binding`: numeric, with the reads numeric_store_reads names, when that is
+// set, which this clears, and otherwise a store of a value that may be anything.
+//
+pub fn note_binding_store(gpa: Allocator, module: *ModuleLowering, binding: u32) Allocator.Error!void {
+    const reads = module.numeric_store_reads;
+    module.numeric_store_reads = null;
+    if (module.uses_computed_keys) return;
+    if (reads) |list| {
+        for (list) |read| {
+            try module.numeric_store_edges.append(gpa, .{ .binding = binding, .read = read });
+        }
+        return;
+    }
+    try module.not_numeric_bindings.append(gpa, binding);
+}
+
+//
+// Sets `module.uses_computed_keys` when a binding that a key of numeric_key_bindings reads may
+// hold something other than a number or a BigInt: a binding that is not a var, let or const
+// binding, one with a store that may be anything, or one with a numeric store that reads such a
+// binding, worked out until nothing changes.
+//
+pub fn resolve_numeric_keys(gpa: Allocator, module: *ModuleLowering) Allocator.Error!void {
+    if (module.uses_computed_keys or module.numeric_key_bindings.items.len == 0) return;
+    const bindings = module.analysis.bindings.items;
+    var not_numeric = try std.DynamicBitSetUnmanaged.initEmpty(gpa, bindings.len);
+    defer not_numeric.deinit(gpa);
+    for (bindings, 0..) |record, index| {
+        switch (record.kind) {
+            .var_binding, .let_binding, .const_binding => {},
+            else => not_numeric.set(index),
+        }
+    }
+    for (module.not_numeric_bindings.items) |binding| not_numeric.set(binding);
+    var is_changed = true;
+    while (is_changed) {
+        is_changed = false;
+        for (module.numeric_store_edges.items) |edge| {
+            if (not_numeric.isSet(edge.read) and !not_numeric.isSet(edge.binding)) {
+                not_numeric.set(edge.binding);
+                is_changed = true;
+            }
+        }
+    }
+    for (module.numeric_key_bindings.items) |binding| {
+        if (not_numeric.isSet(binding)) {
+            module.uses_computed_keys = true;
+            return;
+        }
     }
 }
 
@@ -296,6 +476,10 @@ pub fn deinit_module_lowering(gpa: Allocator, module: *ModuleLowering) void {
     assert(module.global_count >= module.analysis.import_count);
     module.global_names.deinit(gpa);
     module.string_names.deinit(gpa);
+    module.numeric_key_bindings.deinit(gpa);
+    module.not_numeric_bindings.deinit(gpa);
+    module.numeric_store_edges.deinit(gpa);
+    module.numeric_store_scratch.deinit(gpa);
 
     for (module.functions.items) |lowered| {
         gpa.free(lowered.function.instructions);
@@ -1500,6 +1684,7 @@ pub fn initialize_binding(
     binding: u32,
     source: ir.Slot,
 ) Allocator.Error!void {
+    try note_binding_store(gpa, function.module, binding);
     const mark = slot_mark(function);
     const place_value = try binding_place(gpa, function, binding);
     try store_place(gpa, function, place_value, source);
@@ -1517,6 +1702,7 @@ pub fn assign_binding(
     source: ir.Slot,
     reference: NodeIndex,
 ) Allocator.Error!void {
+    try note_binding_store(gpa, function.module, binding);
     const record = binding_at(function, binding);
     const mark = slot_mark(function);
     const place_value = try binding_place(gpa, function, binding);
