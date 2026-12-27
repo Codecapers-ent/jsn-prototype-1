@@ -86,9 +86,20 @@ test "the collector releases a resource nothing reaches" {
     make_and_drop(rt);
     var tries: u32 = 0;
     while (released_count == 0 and tries < 8) : (tries += 1) {
+        scrub_stack();
         gc.collect_garbage(rt);
     }
     try testing.expectEqual(@as(u32, 1), released_count);
+}
+
+//
+// Overwrites a stretch of stack below the caller with zeros, so no dead frame keeps a
+// pointer to the dropped resource for the conservative stack scan to find, as
+// gc.test.zig's scrub_stack does.
+//
+noinline fn scrub_stack() void {
+    var buffer: [16384]u8 = undefined;
+    @memset(@as([*]volatile u8, &buffer)[0..buffer.len], 0);
 }
 
 //

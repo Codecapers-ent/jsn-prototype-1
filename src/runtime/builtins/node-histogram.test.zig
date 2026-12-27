@@ -187,6 +187,12 @@ test "a default histogram gives node's statistics for its records" {
     defer host.deinit();
     const rt = host.rt;
     const state = try make_module(rt);
+    //
+    // These are node's x86_64 digits, which fuse no multiply and add, on every
+    // platform; the aarch64 test below checks the fused digits.
+    //
+    node_histogram.fuses_multiply_add = false;
+    defer node_histogram.note_platform(rt);
     const histogram = try value_of(create(rt, state, undefined_value));
     try testing.expectEqual(@as(f64, 0), try number_field(rt, histogram, "count"));
     try testing.expectEqual(@as(f64, 9223372036854775808.0), try number_field(rt, histogram, "min"));
@@ -204,10 +210,8 @@ test "a default histogram gives node's statistics for its records" {
     try testing.expectEqual(@as(f64, 1000190509055), try number_field(rt, histogram, "max"));
     try testing.expectEqual(@as(f64, 111102467137.66667), try number_field(rt, histogram, "mean"));
     try testing.expectEqual(@as(f64, 314245185490.53955), try number_field(rt, histogram, "stddev"));
-    if (!node_histogram.fuses_multiply_add) {
-        try testing.expectEqual(@as(f64, 2.4748737341528457), try number_field(rt, histogram, "skewness"));
-        try testing.expectEqual(@as(f64, 4.124999999999801), try number_field(rt, histogram, "kurtosis"));
-    }
+    try testing.expectEqual(@as(f64, 2.4748737341528457), try number_field(rt, histogram, "skewness"));
+    try testing.expectEqual(@as(f64, 4.124999999999801), try number_field(rt, histogram, "kurtosis"));
     try testing.expectEqual(@as(f64, 0), try number_field(rt, histogram, "ewmaMean"));
     try testing.expectEqual(@as(f64, 2), try number_call(rt, histogram, "countAt", &.{number(2049)}));
     try testing.expectEqual(@as(f64, 0.7777777777777778), try number_call(rt, histogram, "cdf", &.{number(2048)}));
@@ -233,6 +237,12 @@ test "the probe's histogram gives node's readings and analyses" {
     defer host.deinit();
     const rt = host.rt;
     const state = try make_module(rt);
+    //
+    // These are node's x86_64 digits, which fuse no multiply and add, on every
+    // platform; the aarch64 test below checks the fused digits.
+    //
+    node_histogram.fuses_multiply_add = false;
+    defer node_histogram.note_platform(rt);
     const h = try probe_histogram(rt, state);
     try testing.expectEqual(@as(f64, 1001), try number_field(rt, h, "count"));
     try testing.expectEqual(@as(f64, 91), try number_field(rt, h, "min"));
@@ -243,10 +253,8 @@ test "the probe's histogram gives node's readings and analyses" {
     try testing.expectEqual(@as(i64, 19007), try bigint_value(try value_of(call_method(rt, h, "percentileBigInt", &.{number(99.9)}))));
     try testing.expectEqual(@as(f64, 0.16383616383616384), try number_call(rt, h, "cdf", &.{number(5000)}));
     try testing.expectEqual(@as(f64, 0), try number_call(rt, h, "countAt", &.{number(7007)}));
-    if (!node_histogram.fuses_multiply_add) {
-        try testing.expectEqual(@as(f64, 31.591096995201937), try number_field(rt, h, "skewness"));
-        try testing.expectEqual(@as(f64, 995.9986086346561), try number_field(rt, h, "kurtosis"));
-    }
+    try testing.expectEqual(@as(f64, 31.591096995201937), try number_field(rt, h, "skewness"));
+    try testing.expectEqual(@as(f64, 995.9986086346561), try number_field(rt, h, "kurtosis"));
     const mean_ci = try value_of(call_method(rt, h, "meanCI", &.{}));
     try testing.expectEqual(@as(f64, 132814.2087912088), try number_field(rt, mean_ci, "mean"));
     try testing.expectEqual(@as(f64, -109150.66850902198), try number_field(rt, mean_ci, "lower"));
@@ -283,12 +291,10 @@ test "the probe's histogram gives node's readings and analyses" {
     const g = try value_of(create(rt, state, try options_of(rt, &.{ .{ "halfLife", number(10) }, .{ "threshold", number(5000) } })));
     var i: f64 = 1;
     while (i <= 500) : (i += 1) try record(rt, g, number(i * 11 + @mod(i, 7) * 900));
-    if (!node_histogram.fuses_multiply_add) {
-        try testing.expectEqual(@as(f64, 7927.062724941239), try number_field(rt, g, "ewmaMean"));
-        try testing.expectEqual(@as(f64, 1756.0746309552499), try number_field(rt, g, "ewmaStddev"));
-        try testing.expectEqual(@as(f64, 0.9952364582293625), try number_field(rt, g, "ewmaErrorRate"));
-        try testing.expectEqual(@as(f64, 99.52364582293616), try number_call(rt, g, "burnRate", &.{number(0.99)}));
-    }
+    try testing.expectEqual(@as(f64, 7927.062724941239), try number_field(rt, g, "ewmaMean"));
+    try testing.expectEqual(@as(f64, 1756.0746309552499), try number_field(rt, g, "ewmaStddev"));
+    try testing.expectEqual(@as(f64, 0.9952364582293625), try number_field(rt, g, "ewmaErrorRate"));
+    try testing.expectEqual(@as(f64, 99.52364582293616), try number_call(rt, g, "burnRate", &.{number(0.99)}));
     try testing.expectEqual(@as(f64, 0.4654605394605395), try number_call(rt, h, "ksTest", &.{g}));
     const welch = try value_of(call_method(rt, h, "welchTest", &.{g}));
     try testing.expectEqual(@as(f64, 1.0329207863342056), try number_field(rt, welch, "tStatistic"));
@@ -482,6 +488,12 @@ test "qrde works out node's quantiles and densities" {
     defer host.deinit();
     const rt = host.rt;
     _ = try make_module(rt);
+    //
+    // These are node's x86_64 digits, which fuse no multiply and add, on every
+    // platform; the aarch64 test below checks the fused digits.
+    //
+    node_histogram.fuses_multiply_add = false;
+    defer node_histogram.note_platform(rt);
     const squares = node_histogram.Histogram.create(rt, .{}).?;
     defer squares.release(rt);
     var i: i64 = 1;

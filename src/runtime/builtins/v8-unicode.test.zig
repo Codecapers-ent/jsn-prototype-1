@@ -147,5 +147,16 @@ test "utf8_length counts a lone surrogate as three bytes and a pair as four" {
     try testing.expectEqual(@as(u32, 0x1f600), v8_unicode.combine_surrogate_pair(0xd83d, 0xde00));
     try testing.expectEqual(@as(usize, 0), v8_unicode.non_ascii_start("\x80abc"));
     try testing.expectEqual(@as(usize, 20), v8_unicode.non_ascii_start("abcdefghijklmnopqrst"));
-    try testing.expectEqual(@as(usize, 17), v8_unicode.non_ascii_start("abcdefghijklmnopq\xc3\xa9"));
+    //
+    // Like V8's, the count stops at the start of the aligned word that holds the first
+    // non-ASCII byte, so where the bytes sit decides it: these copies are placed.
+    //
+    var aligned: [32]u8 align(@alignOf(usize)) = undefined;
+    const text = "abcdefghijklmnopq\xc3\xa9";
+    @memcpy(aligned[0..text.len], text);
+    try testing.expectEqual(@as(usize, 17), v8_unicode.non_ascii_start(aligned[0..text.len]));
+    // Six bytes past a word boundary, the bytes from 2 to 9 and then from 10 to 17 are
+    // read as words, and the second holds the non-ASCII byte.
+    @memcpy(aligned[6 .. 6 + text.len], text);
+    try testing.expectEqual(@as(usize, 10), v8_unicode.non_ascii_start(aligned[6 .. 6 + text.len]));
 }
