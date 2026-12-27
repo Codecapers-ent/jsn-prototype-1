@@ -499,7 +499,9 @@ run_probe() {
     fi
     stopped=$(grep '^TRY' "$output" | tail -n 1 | cut -f 2)
     printf '%s\t%s\n' "$category" "$stopped"
-    sed -i "s|^const skip = new Set(\[|const skip = new Set([\"$stopped\", |" "$probe"
+    # Written to a new file, since the `sed -i` of macOS and that of GNU take different arguments.
+    sed "s|^const skip = new Set(\[|const skip = new Set([\"$stopped\", |" "$probe" > "$probe.part"
+    mv "$probe.part" "$probe"
     if [ "$attempt" -eq 5 ]; then
       : > "$output"
     fi

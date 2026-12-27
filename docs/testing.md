@@ -82,6 +82,12 @@ Its `.md` file gives the commands that install acorn and clone Test262 into `/tm
 
 The compatibility checks measure jsn against what a complete implementation gives, beyond jsn's [scope](scope.md), so many of them fail and a failed check never fails a script or CI. Each writes a collapsible checklist, with a ticked box for each check jsn passes, to the run summary in CI and to standard output locally. They run node v26 as the reference.
 
+One command runs all five and prints the project's completion percentage, the share of their counted checks that jsn passes. [check-completion.md](../scripts/check-completion.md) says what it needs:
+
+```sh
+scripts/check-completion.sh
+```
+
 | Command | What it checks |
 | --- | --- |
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | ECMAScript, ES5 to ES2025 run as ES modules: every test of the [ECMAScript compatibility table](https://github.com/compat-table/compat-table), and the ES module checks in `compat/esm`. |

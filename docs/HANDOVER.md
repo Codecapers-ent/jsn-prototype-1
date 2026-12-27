@@ -243,6 +243,8 @@ From the maintainer, for this project:
 3. Run `zig build`.
 4. Run `scripts/install-hooks.sh` to turn on the pre-commit hook, which needs the what-changed that `mise install` put on the PATH. Its first commit in a clone runs every target, since none has passed there yet: about an hour and a half, since conformance alone takes about 25 minutes on four CPUs.
 
+`scripts/check-completion.sh` runs the five checklists and prints the completion percentage with one command. The README points people to it, so keep it working when a checklist's script or arguments change.
+
 Run every test before every push, as CLAUDE.md says.
 
 ## The parser check and the banned eval tests

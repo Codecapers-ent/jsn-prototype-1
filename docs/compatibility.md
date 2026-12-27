@@ -14,7 +14,7 @@ Every check runs the same program twice: under node v26, and as the executable j
 | JavaScript conformance | [check-conformance.sh](../scripts/check-conformance.md) | The tests of the JavaScript language standard, ECMA-262, from [Test262](https://github.com/tc39/test262), its official test suite: every test under `test/language` and `test/built-ins`, at a pinned commit, about 45,000 tests of what the syntax and every built-in do, case by case. | jsn compiles the test with the Test262 harness and runs it, and node runs the same file. A test passes when it ends with exit code 0 (and prints `Test262:AsyncTestComplete` when it is asynchronous), throws the error a negative test names, or, for a test that must not parse, is rejected by jsn's compiler. |
 | TypeScript | [check-compat-typescript.sh](../scripts/check-compat-typescript.md) | The checks in [compat/typescript](../compat/typescript), one folder per chapter of the TypeScript Handbook, and every single-file conformance test of TypeScript 6.0.3 in which the compiler finds no syntax or grammar error. | TypeScript's compiler makes the JavaScript node runs. jsn compiles the TypeScript itself and passes when the standard output and exit code are node's, also when the program throws. |
 
-[write-compat-completion.sh](../scripts/write-compat-completion.md) adds the five checklists up. The completion is the number of counted checks jsn passes divided by the number of counted checks, and each checklist shows its own share beside it.
+[write-compat-completion.sh](../scripts/write-compat-completion.md) adds the five checklists up. The completion is the number of counted checks jsn passes divided by the number of counted checks, and each checklist shows its own share beside it. [check-completion.sh](../scripts/check-completion.md) builds jsn, runs the five checklists and prints the completion, all with one command.
 
 ```mermaid
 flowchart LR
@@ -97,6 +97,7 @@ So the completion measures the reach of jsn's compatibility, the surface every p
 | `scripts/check-compat-*.sh` | One script per checklist, which lists its checks from its source, writes a program for each and runs them through compat-lib.sh. |
 | [scripts/check-conformance.sh](../scripts/check-conformance.md) | The JavaScript conformance checklist, which runs each Test262 test under jsn and node itself and writes its results in the same columns as the others. |
 | [scripts/write-compat-completion.sh](../scripts/write-compat-completion.md) | The completion, from the five results files. |
+| [scripts/check-completion.sh](../scripts/check-completion.md) | The one command that builds jsn, runs the five checklists and prints the completion, for a local run. |
 | `compat/` | The checks written for jsn: ES modules, Node.js behaviours and TypeScript Handbook chapters. |
 | [The Test Compiler workflow](workflows/test-compiler.md) | Runs the five checklists and the completion on Linux x86_64 and shows them on the run page. |
 

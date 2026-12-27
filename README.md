@@ -10,6 +10,7 @@ jsn is a compiler, written in Zig, that compiles the whole of JavaScript, as ECM
 | --- | --- |
 | One of the platforms in [Platforms](#platforms) | Running the compiler and the executables it writes. |
 | Zig, at the version `mise.toml` locks | Building and unit testing. |
+| node v26, with `npm` | The smoke tests, the compatibility checklists and the [completion percentage](#completion-percentage). |
 | `bash` | The smoke and performance tests. On Windows, the Git Bash that comes with Git for Windows. |
 | `kcov` and `jq` | The coverage check only, on Linux x86_64. |
 
@@ -46,6 +47,16 @@ cp zig-out/bin/jsn ~/.local/bin/jsn
 ```
 
 A symbolic link to `zig-out/bin/jsn` works too, and stays up to date each time you build. [scripts/test-self-contained-compiler.sh](scripts/test-self-contained-compiler.md) checks that a copy of jsn alone compiles and runs a program and writes an executable for every target.
+
+## Completion percentage
+
+One script prints how complete jsn is, as a percentage. It builds the compiler, runs the five compatibility checklists and adds them up:
+
+```sh
+scripts/check-completion.sh
+```
+
+It needs Zig, node v26 and, on macOS, `brew install coreutils`, and says what is missing before it starts. The first run takes about an hour on four CPUs. [scripts/check-completion.md](scripts/check-completion.md) shows how to use it, and [docs/compatibility.md](docs/compatibility.md) explains what the percentage counts.
 
 ## Use
 
@@ -148,6 +159,7 @@ Node is the only reference: the smoke tests read no stored output, except the tw
 | `scripts/test-examples.sh zig-out/bin/jsn tmp/examples` | Every smoke test, with each one's log and an overview of the results written to `tmp/examples`. Run `zig build` first. |
 | `scripts/test-performance.sh tmp/release/bin/jsn tmp/performance` | Every performance test, against the targets in [docs/performance.md](docs/performance.md). Run `zig build -Doptimize=ReleaseFast --prefix tmp/release` first. |
 | `scripts/check-test262-parser.sh tmp/release/bin/jsn tmp/test262-parser` | Checks the parser against Test262 and acorn, locally. |
+| `scripts/check-completion.sh` | Prints the project's [completion percentage](#completion-percentage): builds the compiler and runs the five checklists below. |
 | `scripts/check-conformance.sh zig-out/bin/jsn tmp/compat-conformance` | Runs the JavaScript conformance checklist, Test262's tests of the language, under jsn and node. |
 | `scripts/check-compat-esm.sh zig-out/bin/jsn tmp/compat-esm` | Checks how much of ECMAScript jsn gives, against the ECMAScript compatibility table and `compat/esm`, as a checklist. A failed check never fails it. |
 | `scripts/check-compat-stdlib.sh zig-out/bin/jsn tmp/compat-stdlib` | Checks how much of the JavaScript standard library jsn gives, against every built-in that MDN's browser compatibility data lists, as a checklist. A failed check never fails it. |
